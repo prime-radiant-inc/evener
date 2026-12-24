@@ -4,8 +4,9 @@
 // stands on the page before it opens anything, since opening a panel makes the client ask the hub again.
 
 import * as events from "../lib/events.mjs";
-import { changes, Survey } from "../lib/survey.mjs";
-import { button, find, findAll, visible } from "./page.mjs";
+import { describe } from "../lib/pictures.mjs";
+import { changes, outdated, Survey } from "../lib/survey.mjs";
+import { button, find, findAll, hidden, propsAbove, visible } from "./page.mjs";
 
 // ---- reading ----
 
@@ -62,13 +63,14 @@ export function lines(root, skip = () => false) {
     open.text += text;
   };
   const walk = (el, owner) => {
-    if (SILENT.has(el.localName) || !visible(el) || own(el) || skip(el)) return;
+    if (SILENT.has(el.localName) || hidden(el) || own(el) || skip(el)) return;
     if (el.localName === "time") return say(owner, `<${el.getAttribute("datetime")}>`);
     const starts = startsLine(el);
     if (starts) {
       end();
       open = { el, first: true, text: "" };
-      if (el.getAttribute("role") === "textbox") return end();
+      if (el.localName === "img") open.text = describe(el._picture);
+      if (el.localName === "img" || el.localName === "textarea" || el.getAttribute("role") === "textbox") return end();
       owner = el;
     }
     let word = false;
@@ -83,7 +85,7 @@ export function lines(root, skip = () => false) {
     }
     if (starts) end();
   };
-  walk(root, root);
+  if (visible(root)) walk(root, root);
   end();
   return out;
 }
@@ -150,36 +152,61 @@ const within = (el, root, test) => {
 };
 
 class WebSurvey extends Survey {
-  constructor(page, of) {
-    super(page.realm, of, () => loading(page.document), saying);
+  constructor(page, of, limit) {
+    super(page.realm, of, () => this.waiting(), saying, limit);
     this.page = page;
+    this.waitingAt = -1;
+  }
+  // Asked again whenever the page is idle, so it looks again only at a page that changed.
+  waiting() {
+    const { document } = this.page;
+    if (this.waitingAt !== document._version) {
+      this.shown = loading(document);
+      this.waitingAt = document._version;
+    }
+    return this.shown;
   }
   // Opens everything closed below `root()`, and answers with a function that closes it again.
-  async unfold(root, skip = () => false) {
+  async unfold(root, skip = () => false, rounds = ROUNDS) {
     const tried = new WeakSet();
     const opened = [];
-    for (let round = 0; round < ROUNDS; round++) {
+    for (let round = 0; round < rounds; round++) {
       const at = root();
       if (at === null) break;
       const closed = findAll(at, CLOSED, (el) => !tried.has(el) && !(el.localName === "summary" && el.parentElement.open) && !within(el, at, skip));
       if (closed.length === 0) break;
+      // The page draws what all of them change at once.
       for (const el of closed) {
         tried.add(el);
-        if (!el.isConnected) continue;
-        await this.toggle(el);
-        opened.push(el);
+        this.toggle(el);
       }
+      opened.push(...closed);
       await this.rest();
     }
+    const isOpen = (el) => el.isConnected && (el.localName === "summary" ? el.parentElement.open : el.getAttribute("aria-expanded") === "true");
     return async () => {
-      for (const el of opened.reverse()) if (el.isConnected && (el.localName === "summary" ? el.parentElement.open : el.getAttribute("aria-expanded") === "true")) await this.toggle(el);
+      if (opened.length === 0) return;
+      for (const el of opened.reverse()) if (isOpen(el)) this.toggle(el);
+      await this.page.settled();
+      // One that decides by what it last drew loses all but the last of several changes.
+      for (const el of opened) {
+        if (!isOpen(el)) continue;
+        this.toggle(el);
+        await this.page.settled();
+      }
     };
   }
   toggle(el) {
     const row = el.getAttribute("role") === "treeitem";
     const chevron = row ? find(el, "[data-testid=rail-chevron]") : null;
-    if (row && chevron === null) return this.page.key(el, el.getAttribute("aria-expanded") === "true" ? "ArrowLeft" : "ArrowRight");
-    return this.page.click(chevron ?? el);
+    if (row && chevron === null) this.page.stroke(el, el.getAttribute("aria-expanded") === "true" ? "ArrowLeft" : "ArrowRight");
+    else this.page.press(chevron ?? el);
+  }
+  // Goes to another page, to come back from it in the end.
+  async move(path) {
+    this.home ??= this.page.window.history.length - 1;
+    go(this.page, path);
+    await this.rest();
   }
   // Reads `root()` with everything in it open.
   async read(region, root, skip) {
@@ -191,30 +218,156 @@ class WebSurvey extends Survey {
   }
 }
 
+// ---- pages a person opens and leaves open ----
+
+// Named like the regions a survey reads them as.
+export const PAGES = [
+  "sessions",
+  "session notes",
+  "schedules",
+  ...["about", "links", "agents", "jobs", "watches", "tasks"].map((tab) => `overview ${tab}`),
+  ...["transcript", "credentials", "agents", "external-harnesses", "agents-md", "launch-evener", "plugins-manager", "skills", "mcp", "hub", "hosts"].map((section) => `settings ${section}`),
+];
+// How long a person waits for a page to appear.
+const PATIENCE = 5000;
+
+export const isNarrow = (window) => window.innerWidth < 900;
+const railOf = (doc) => find(doc, "[data-testid=rail]");
+const panelOf = (doc) => find(doc, "[data-testid=activity-sidebar]");
+const tabName = (tab) => /-tab-(\w+)$/.exec(tab.id)[1];
+const notesPanelOf = (doc) => find(doc, "[data-testid=top-notes-panel]");
+const notesOf = (doc) => find(doc, "[data-testid=top-notes-expanded-content]");
+// The page the address names, in the place of the conversation or in a pane of its own beside it.
+export const addressed = ({ location }) => /^\/(schedules$|settings\/([\w-]+)$)/.exec(location.pathname)?.[1].replace("/", " ") ?? null;
+
+// The pages that stand open now. The list of sessions is one only where it covers the conversation.
+export function pagesShown(window) {
+  const { document: doc } = window;
+  const out = [];
+  const front = addressed(window);
+  if (front !== null) out.push(front);
+  if (isNarrow(window) && window.location.pathname !== "/" && railOf(doc) !== null) out.push("sessions");
+  const panel = panelOf(doc);
+  const tab = panel === null ? null : find(panel, "[role=tab][aria-selected=true]");
+  if (tab !== null) out.push(`overview ${tabName(tab)}`);
+  if (notesOf(doc) !== null) out.push("session notes");
+  return out;
+}
+function rootOf(page, name) {
+  const { document: doc, window } = page;
+  if (name === "sessions") return railOf(doc);
+  if (!pagesShown(window).includes(name)) return null;
+  if (name === "session notes") return notesOf(doc);
+  return name === addressed(window) ? front(page) : find(panelOf(doc), "[role=tabpanel]");
+}
+const isNav = (el) => el.localName === "nav";
+const read = (page, name) => lines(rootOf(page, name), isNav);
+
+// Opens the page called `name`, brings `more` times more of it on screen, and leaves it open. Answers with what is in
+// the way, or null.
+export async function visit(page, name, more = 0) {
+  if (!PAGES.includes(name)) return `no page is called ${name}`;
+  const s = new WebSurvey(page, undefined, 1);
+  try {
+    if (!(await bring(page, name))) return `${name} did not open`;
+    page.realm.visited = { name, more };
+    if (more > 0) {
+      await s.rest(name);
+      await s.unfold(() => rootOf(page, name), isNav, more);
+    }
+    return null;
+  } finally {
+    s.close();
+  }
+}
+async function bring(page, name) {
+  const { document: doc } = page;
+  if (rootOf(page, name) !== null) return true;
+  if (name === "sessions") await page.click(showsRail(doc));
+  else if (name === "session notes") await page.click(find(notesPanelOf(doc), "summary"));
+  else if (name.startsWith("overview ")) {
+    if (!(await showOverview(page))) return false;
+    await page.click(find(panelOf(doc), "[role=tab]", (tab) => `overview ${tabName(tab)}` === name));
+  } else go(page, `/${name.replace(" ", "/")}`);
+  return page.realm.until(() => rootOf(page, name) !== null, PATIENCE);
+}
+// Opens the page of the Overview called `name` for as long as `then` takes, and leaves the Overview as it was. Answers with
+// what `then` does, or null when the page did not open.
+export async function beside(page, name, then) {
+  const before = pagesShown(page.window).find((p) => p.startsWith("overview "));
+  if (!(await bring(page, name))) return null;
+  const result = await then();
+  if (before === undefined) await hideOverview(page);
+  else if (before !== name) await bring(page, before);
+  return result;
+}
+// Shows the list of sessions for as long as `then` takes. A wide page always shows it. Answers with what `then` does, or
+// null when the list did not open.
+export async function besideList(page, then) {
+  if (!page.mobile || rootOf(page, "sessions") !== null) return then();
+  if (!(await bring(page, "sessions"))) return null;
+  const result = await then();
+  await hideSessions(page);
+  return result;
+}
+// Follows a link of the app to `path`.
+function go(page, path) {
+  page.window.history.pushState(null, "", path);
+  page.window.dispatchEvent(new events.PopStateEvent("popstate", { state: null }));
+}
+const showsRail = (doc) => button(doc, /^(Sessions$|Show sidebar)/);
+async function showOverview(page) {
+  return panelOf(page.document) !== null || page.click(button(page.document, /^(Show )?Overview$/));
+}
+export const hideSessions = (page) => page.click(button(page.document, /^Hide (Sessions|sidebar)$/));
+export const hideOverview = (page) => page.click(button(panelOf(page.document), "Hide Overview"));
+
+// ---- the survey ----
+
 export async function survey(page, of) {
   const { document: doc, realm, window } = page;
   if (doc.hidden) return "the page is not on screen";
   const s = new WebSurvey(page, of);
   const pane = () => find(doc, "[data-pane-scaffold-root]", (el) => el.getAttribute("data-pane-scaffold-root").startsWith("session:"));
   try {
-    const { pathname } = window.location;
     // A card that shows under the pointer goes with it.
     page.point(null);
     await s.rest();
-    const early = standing(doc);
+    const left = pagesShown(window).map((name) => ({ name, was: read(page, name) }));
+    if (s.wants("page")) for (const { name, was } of left) s.regions[`page ${name}`] = was;
+    if (s.stays) return s.end();
+    if (left.some(({ name }) => name === "sessions")) await hideSessions(page);
+    // Beside a page of its own the conversation is not the active pane, which the list and the controls show.
+    const editor = pane() === null ? null : find(pane(), "[data-testid=composer-form] [role=textbox]");
+    if (left.length > 0 && editor !== null) {
+      await page.click(editor);
+      editor.blur();
+      await s.rest();
+    }
+    const rest = () => standing(doc, [notesPanelOf(doc), ...left.map(({ name }) => rootOf(page, name))]);
+    const early = rest();
     if (s.wants("sessions")) await sessions(s);
     if (pane() !== null) await session(s, pane);
-    if (s.wants("corrected")) s.regions.corrected = corrected(early, standing(doc));
+    const found = corrected(early, rest());
     if (s.wants("schedules")) {
-      await visit(s, "/schedules");
+      await s.move("/schedules");
       await s.read("schedules", () => front(page));
     }
     if (s.wants("settings")) await settings(s);
-    while (window.location.pathname !== pathname) {
-      window.history.back();
+    // Every page above was pushed on top of the one it started on.
+    if (s.home !== undefined) {
+      window.history.go(s.home - (window.history.length - 1));
       await realm.until(() => true);
     }
     await s.rest();
+    for (const { name, was } of left) {
+      await bring(page, name);
+      await s.rest();
+      // What more of a page was brought on screen is folded again when the page is opened anew.
+      const folded = realm.visited?.name === name && realm.visited.more > 0;
+      found.push(...(folded ? outdated(was, s.regions[name]) : changes(was, read(page, name))));
+    }
+    if (s.wants("corrected")) s.regions.corrected = found;
   } finally {
     s.end();
   }
@@ -224,19 +377,19 @@ export async function survey(page, of) {
 async function sessions(s) {
   const { page } = s;
   const doc = page.document;
-  const rail = () => find(doc, "[data-testid=rail]");
-  const show = rail() === null ? button(doc, /^(Sessions$|Show sidebar)/) : null;
+  const rail = () => railOf(doc);
+  const show = rail() === null ? showsRail(doc) : null;
   if (show !== null) {
     await page.click(show);
     await s.rest();
   }
   await s.read("sessions", rail, (el) => el.getAttribute("role") === "separator");
-  if (show !== null) await page.click(button(doc, /^Hide (Sessions|sidebar)$/));
+  if (show !== null) await hideSessions(page);
   await s.rest();
 }
 
 // What stands on the page while everything stays as it is.
-const standing = (doc) => lines(doc.body, (el) => isRow(el) || isCount(el) || isJump(el) || el.getAttribute("role") === "tab");
+const standing = (doc, but) => lines(doc.body, (el) => but.includes(el) || isRow(el) || isCount(el) || isJump(el) || el.getAttribute("role") === "tab");
 // Opening something makes the client ask the hub, and the answer can put right what the page showed wrongly until then.
 // The regions would hide that, so the lines that went and came are a region of their own.
 function corrected(early, late) {
@@ -256,7 +409,7 @@ async function session(s, pane) {
   const first = counts();
   if (s.wants("session")) {
     const skip = (el) => isRow(el) || isCount(el);
-    const close = await s.unfold(pane, skip);
+    const close = await s.unfold(pane, (el) => skip(el) || el === notesPanelOf(page.document));
     // On the phone the header is the app's top bar, and the composer shows its controls once it is touched.
     const bar = find(page.document, "[data-testid=topbar]");
     const editor = find(pane(), "[data-testid=composer-form] [role=textbox]");
@@ -268,6 +421,14 @@ async function session(s, pane) {
     editor?.blur();
     await close();
     await s.rest();
+  }
+  // Any press beside the notes closes them.
+  if (s.wants("session notes") && notesPanelOf(page.document) !== null) {
+    const wasOpen = notesOf(page.document) !== null;
+    await bring(page, "session notes");
+    await s.rest("session notes");
+    await s.read("session notes", () => notesOf(page.document));
+    if (!wasOpen) await page.click(find(notesPanelOf(page.document), "summary"));
   }
   if (s.wants("transcript")) await transcript(s, pane);
   // A count the client had no reason to ask for yet is not known until its tab is opened.
@@ -296,19 +457,17 @@ async function menu(s, pane) {
 async function overview(s, unknown) {
   const { page } = s;
   const doc = page.document;
-  const panel = () => find(doc, "[data-testid=activity-sidebar]");
+  const panel = () => panelOf(doc);
   const wasOpen = panel() !== null;
   if (!wasOpen) {
-    const show = button(doc, /^(Show )?Overview$/);
-    if (show === null) return;
-    await page.click(show);
+    if (!(await showOverview(page))) return;
     await s.rest();
   }
   const tabs = () => findAll(panel(), "[role=tab]");
   const before = tabs().findIndex((el) => el.getAttribute("aria-selected") === "true");
   for (let i = 0; panel() !== null && i < tabs().length; i++) {
     const tab = tabs()[i];
-    const name = /-tab-(\w+)$/.exec(tab.id)[1];
+    const name = tabName(tab);
     const region = `overview ${name}`;
     if (!s.wants(region) && !unknown.includes(name)) continue;
     await page.click(tab);
@@ -317,7 +476,7 @@ async function overview(s, unknown) {
   }
   if (panel() === null) return;
   if (before >= 0) await page.click(tabs()[before]);
-  if (!wasOpen) await page.click(button(panel(), "Hide Overview"));
+  if (!wasOpen) await hideOverview(page);
   await s.rest();
 }
 
@@ -374,13 +533,6 @@ async function transcript(s, pane) {
 // Beside a session, a page opens in a pane of its own.
 const front = (page) => find(page.document, "[data-pane-scaffold-root]", (el) => !el.getAttribute("data-pane-scaffold-root").startsWith("session:"));
 
-async function visit(s, path) {
-  const { window } = s.page;
-  window.history.pushState(null, "", path);
-  window.dispatchEvent(new events.PopStateEvent("popstate", { state: null }));
-  await s.rest();
-}
-
 // These hold this browser's own choices and its cache; the other sections show the hub's state.
 const OWN = new Set(["theme", "keybindings", "notifications", "clients", "storage", "about"]);
 // Choices of what a section shows; the others change a setting.
@@ -389,20 +541,20 @@ const captionOf = (doc, group) => doc.getElementById(group.getAttribute("aria-la
 
 async function settings(s) {
   const { page } = s;
-  const { document: doc, window } = page;
-  await visit(s, "/settings/about");
+  const doc = page.document;
+  await s.move("/settings/about");
   const links = () => {
     const nav = find(doc, "nav[aria-label='Settings sections']");
     return nav === null ? [] : findAll(nav, "button");
   };
   for (let i = 0; i < links().length; i++) {
-    await page.click(links()[i]);
-    const id = window.location.pathname.split("/").at(-1);
+    const link = links()[i];
+    const { id } = propsAbove(link, (p) => typeof p.section?.id === "string").section;
     const region = `settings ${id}`;
     if (OWN.has(id) || !s.wants(region)) continue;
+    await page.click(link);
     await s.rest();
-    const skip = (el) => el.localName === "nav";
-    await s.read(region, () => front(page), skip);
+    await s.read(region, () => front(page), isNav);
     const views = () => findAll(front(page), "[role=radio]", (el) => VIEWS.has(captionOf(doc, el.closest("[role=radiogroup]"))));
     const first = views().findIndex((el) => el.getAttribute("aria-checked") === "true");
     for (let v = 0; v < views().length; v++) {
@@ -410,7 +562,7 @@ async function settings(s) {
       const name = views()[v].textContent.trim();
       await page.click(views()[v]);
       await s.rest();
-      await s.read(`${region} ${name}`, () => front(page), skip);
+      await s.read(`${region} ${name}`, () => front(page), isNav);
     }
     if (first >= 0) await page.click(views()[first]);
   }

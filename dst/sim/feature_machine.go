@@ -4,6 +4,8 @@ package sim
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -26,7 +28,7 @@ var _ = Register(&Feature{
 		if g.r.one(20) {
 			return 0
 		}
-		return int64(g.r.in(800, 3000)) // it takes several round trips
+		return int64(g.r.in(800, 3000) + 12*g.p.Slow) // it takes several round trips
 	},
 	Fault: []Move{
 		{25, func(g *generator, _ int) (Step, bool) {
@@ -102,6 +104,36 @@ func readyFar(r *Runner) {
 	if w := r.W; !w.stopped() && !w.Run(time.Minute, w.Far.attached) {
 		w.fault("unreachable", "the hub did not attach to the other machine within a minute of its start")
 	}
+	watchLink(r)
+}
+
+const detached = "detached"
+
+// watchLink counts the times without a channel to the other machine among the
+// troubles: what a person asks of it then may be turned down.
+func watchLink(r *Runner) {
+	var out *trouble
+	var look func()
+	look = func() {
+		if up := r.W.Far.attached(); up && out != nil {
+			out.to, out = r.W.Now(), nil
+		} else if !up && out == nil {
+			out = r.disturb(detached)
+			out.to = lasting
+		}
+		r.W.After(500*time.Millisecond, look)
+	}
+	look()
+}
+
+// apart reports whether a request for a conversation of the other machine was
+// made while the machines had no channel, or just after. The person could not
+// see then what others did.
+func (r *Runner) apart(x Refusal) bool {
+	asked := time.Duration(x.Asked) * time.Microsecond
+	return strings.HasPrefix(x.Thread, farHost+":") && slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
+		return t.what == detached && t.from < asked && asked-5*time.Second < t.to
+	})
 }
 
 // backWithin is how long a hub may take to attach again once nothing is in the

@@ -30,6 +30,12 @@ func userDraw() uint64
 func setClass(t *[1024]uint8)
 //go:linkname yieldPoint
 func yieldPoint()
+//go:linkname setLag
+func setLag(rate uint32) uint64
+//go:linkname stall
+func stall(gp uintptr, node, in int32, d int64)
+//go:linkname stalled
+func stalled() []uintptr
 //go:linkname nextTrap
 func nextTrap(a *[6]uintptr) (gp uintptr, trap uintptr, node int32)
 //go:linkname fork
@@ -84,6 +90,17 @@ func Draw() uint64                                            { return draw() }
 func UserDraw() uint64                                        { return userDraw() }
 func SetClass(t *[1024]uint8)                                 { setClass(t) }
 func YieldPoint()                                             { yieldPoint() }
+
+// Lag makes a goroutine fall asleep at a yield point with a probability of
+// rate in 2^32, and returns how often that has happened in this run.
+func Lag(rate uint32) uint64 { return setLag(rate) }
+
+// Stall makes a goroutine sleep for d nanoseconds at its in-th yield point from
+// now on, or whichever goroutine of the node gets to the in-th if gp is 0. A
+// zero in takes that back. Stalled returns where that was once it has happened.
+func Stall(gp uintptr, node, in int32, d int64) { stall(gp, node, in, d) }
+func Stalled() []uintptr                        { return stalled() }
+
 func NextTrap(a *[6]uintptr) (gp, trap uintptr, node int32)   { return nextTrap(a) }
 func Finish(gp, r1, r2, errno uintptr, now bool)              { finish(gp, r1, r2, errno, now) }
 

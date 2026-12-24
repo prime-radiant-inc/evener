@@ -1,7 +1,7 @@
 // The phone under the app: storage that outlives a launch, and the services its native modules answer from.
 
 import { DatabaseSync } from "node:sqlite";
-import { imageSize } from "../lib/values.mjs";
+import { decodePicture, imageSize } from "../lib/values.mjs";
 
 const gone = () => new Error("the app is gone");
 
@@ -163,12 +163,16 @@ export class Device {
   }
 
   // ---- events ----
-  // Runs a handler the way React Native runs one for a touch.
+  // Runs a handler the way React Native runs one for a touch. One that throws is an error of the app, and the event
+  // counts as handled.
   event(handler) {
     const before = this.priority;
     this.priority = DISCRETE;
     try {
       return handler();
+    } catch (error) {
+      this.realm.reportError(error);
+      return true;
     } finally {
       this.priority = before;
     }
@@ -299,6 +303,12 @@ export class Device {
     const uri = `file:///cache/${this.random.uuid()}`;
     this.files.set(uri, { type, bytes });
     return uri;
+  }
+  // Loads a picture as the native image view does, and ends with `done`, given the picture or null.
+  picture(uri, headers, done) {
+    const file = this.files.get(uri);
+    if (file === undefined) this.realm.loadPicture(uri, headers, done);
+    else this.later(() => done(decodePicture(file.bytes)));
   }
   imageSize(bytes) {
     const size = imageSize(bytes);

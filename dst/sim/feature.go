@@ -5,7 +5,9 @@ package sim
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 )
 
 // Feature is one part of Evener that runs exercise: what people, models and
@@ -141,6 +143,18 @@ func (g *generator) choose(moves func(f *Feature) []Move) *Move {
 		return &all[i-1]
 	}
 	return nil
+}
+
+// ordered adds up the numbers that a pattern finds in the messages so far.
+func (g *generator) ordered(work *regexp.Regexp) int {
+	sum := 0
+	for _, s := range g.p.Steps {
+		for _, m := range work.FindAllStringSubmatch(s.Text, -1) {
+			n, _ := strconv.Atoi(m[1])
+			sum += n
+		}
+	}
+	return sum
 }
 
 // feature adds a step of an active feature. It reports false when the built-in

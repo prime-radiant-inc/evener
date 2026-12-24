@@ -2,17 +2,25 @@
 
 package sim
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+)
+
+var longWork = regexp.MustCompile(`\[(?:jobs |x)(\d+) `)
 
 // long: conversations, job lists and answers that need more than one page.
 var _ = Register(&Feature{
 	Name:         "long",
 	ScriptWeight: 25,
 	Script: func(g *generator) string {
-		if g.r.one(30) {
-			return fmt.Sprintf("jobs %d %d", g.r.in(30, 60), g.r.in(200, 90000))
+		if g.ordered(longWork) > 50 {
+			return fmt.Sprintf("x%d run 0", g.r.in(2, 9))
 		}
-		return fmt.Sprintf("x%d run 0", g.r.in(20, 90))
+		if g.r.one(30) {
+			return fmt.Sprintf("jobs %d %d", g.r.in(30, 50), g.r.in(200, 90000))
+		}
+		return fmt.Sprintf("x%d run 0", g.r.in(20, 50))
 	},
 	User: []Move{
 		{25, func(g *generator, c int) (Step, bool) {

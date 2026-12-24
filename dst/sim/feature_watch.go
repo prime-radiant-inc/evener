@@ -14,7 +14,7 @@ import (
 
 var (
 	anyJob   = regexp.MustCompile(`\bjob_[0-9A-Za-z]+_[0-9A-Za-z]+`)
-	anyWatch = regexp.MustCompile(`\bwatch_[0-9A-Za-z_]+`)
+	anyWatch = regexp.MustCompile(`\bwatch_[0-9][0-9A-Za-z]+`)
 	timerSet = regexp.MustCompile(`watch_id (watch_[0-9A-Za-z]+) \S+ after ([0-9]+)s`)
 	timerOff = regexp.MustCompile(`cleared \S+ watch_id (watch_[0-9A-Za-z]+)`)
 	timerDue = regexp.MustCompile(`reason="after"[^>]* watch_id="(watch_[0-9A-Za-z]+)"`)
@@ -74,7 +74,7 @@ var _ = Register(&Feature{
 	Check: func(r *Runner, e *Evidence) {
 		for _, c := range r.chats() {
 			rec := e.Records[c.Slot]
-			if rec == nil || c.Daemon == nil || r.stopPressed(c) {
+			if rec == nil || c.Daemon == nil || r.stopPressed(c) || rec.asking() {
 				continue
 			}
 			fired := map[string]int{}

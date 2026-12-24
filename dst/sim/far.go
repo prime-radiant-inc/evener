@@ -3,12 +3,13 @@
 package sim
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/dst/kernel"
 )
@@ -18,7 +19,9 @@ import (
 // manager keeps its hub running.
 type Far struct {
 	*kernel.Machine
-	w *World
+	w     *World
+	state string // of the channel to this machine, as the first machine's hub last noted it
+	read  int64  // how much of that hub's log was read for it
 }
 
 // farHost is the name of the second machine, for ssh, in hub.toml and in refs.
@@ -37,7 +40,7 @@ evener_path = %q
 // it, as a hub that was attached to it when it last ran.
 func (w *World) AddFar() error {
 	w.K.First().Host = "near"
-	f := &Far{w.K.AddMachine(farHost, w.path(farHost)), w}
+	f := &Far{Machine: w.K.AddMachine(farHost, w.path(farHost)), w: w}
 	w.Far = f
 	for name, p := range map[string]kernel.Program{"ssh": w.ssh, "sshd": w.sshd, "login": w.loginShell} {
 		w.K.Programs[name] = p
@@ -108,13 +111,37 @@ func (f *Far) Hub() *kernel.Proc {
 	return nil
 }
 
-// attached reports whether the first machine's hub has had its channel to this
-// one's for a while, and the channel works.
+// attached reports whether the first machine's hub counts this one as attached
+// and the ssh that carries the channel is connected.
 func (f *Far) attached() bool {
-	return slices.ContainsFunc(f.w.K.First().Procs(), func(p *kernel.Proc) bool {
-		return base(p.Exe) == "ssh" && strings.Contains(strings.Join(p.Argv, " "), " hub attach ") && p.Connected() &&
-			time.Since(time.Unix(0, p.Start)) > 3*time.Second
+	f.follow()
+	return f.state == "attached" && slices.ContainsFunc(f.w.K.First().Procs(), func(p *kernel.Proc) bool {
+		return base(p.Exe) == "ssh" && strings.Contains(strings.Join(p.Argv, " "), " hub attach ") && p.Connected()
 	})
+}
+
+// follow reads on in the log of the first machine's hub, which notes every
+// change of the channel.
+func (f *Far) follow() {
+	log, err := os.Open(f.w.path("log/hub.log"))
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	b, _ := io.ReadAll(io.NewSectionReader(log, f.read, 1<<30))
+	b = b[:bytes.LastIndexByte(b, '\n')+1]
+	f.read += int64(len(b))
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if _, state, ok := strings.Cut(line, "sshconn: host "+farHost+" state="); ok {
+			f.state, _, _ = strings.Cut(state, " ")
+		}
+	}
+}
+
+// startOver forgets what an earlier hub of the first machine noted.
+func (f *Far) startOver() {
+	f.follow()
+	f.state = ""
 }
 
 // roots lists the directories the machines keep their files in.

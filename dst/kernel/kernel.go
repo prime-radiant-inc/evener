@@ -415,6 +415,8 @@ type Hold struct {
 	Quiet time.Duration // begin to count after the process has made no call for this long
 	After bool          // the call takes effect at once, but returns late
 	For   time.Duration
+	Locks int  // hold the goroutine not here but when it has come to so many more yield points
+	Any   bool // and count those of all goroutines of the process, and hold the last
 	Begin func()
 }
 

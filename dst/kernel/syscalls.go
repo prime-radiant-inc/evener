@@ -96,6 +96,16 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 		}
 		if h := k.holdDue(p, nr, a); h != nil {
 			k.Trace.add(p, "slow", unixName(nr)+" "+k.short(k.target(p, nr, a)))
+			if h.Locks > 0 {
+				of := gp
+				if h.Any {
+					of = 0
+				}
+				simrt.Stall(of, p.Image, int32(h.Locks), int64(h.For))
+				r, e := k.call(p, nr, a)
+				simrt.Finish(gp, r, 0, e, true)
+				return
+			}
 			call := func() (uintptr, uintptr) { return k.call(p, nr, a) }
 			if h.After {
 				r, e := call()

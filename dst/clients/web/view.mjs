@@ -1,20 +1,9 @@
 // What a person can see now, read off the rendered page: the DOM for controls and lists, and the props React
 // rendered the transcript with for the rows the virtual list keeps off screen. Nothing is recomputed here.
 
-import { createHash } from "node:crypto";
-import { editorText, enabled, find, findAll, propsAbove, propsBelow } from "./page.mjs";
-
-const digestOf = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 16);
-const digests = new Map();
-function sha(base64) {
-  let digest = digests.get(base64);
-  if (digest === undefined) {
-    if (digests.size > 2000) digests.clear();
-    digest = digestOf(Buffer.from(base64, "base64"));
-    digests.set(base64, digest);
-  }
-  return digest;
-}
+import { digestOf, promised, sha, shownAs } from "../lib/pictures.mjs";
+import { editorText, enabled, find, findAll, labelOf, propsAbove, propsBelow } from "./page.mjs";
+import { pagesShown } from "./screen.mjs";
 
 export const toastsOf = (doc) => findAll(doc, "section[aria-label=Notifications] > [data-kind]", (el) => el.getAttribute("data-motion") !== "closing");
 
@@ -24,6 +13,9 @@ export function view(realm) {
   const banner = propsBelow(root, (p) => typeof p.onClientReplaced === "function" && typeof p.state === "string");
   const phase = banner?.state ?? "loading";
   const out = { connected: phase === "ready", phase, path: realm.window.location.pathname, sessions: sessions(doc) };
+  Object.assign(out, organized(doc));
+  const pages = pagesShown(realm.window);
+  if (pages.length > 0) out.pages = pages;
   const toasts = toastsOf(doc).map((el) => el.textContent);
   if (toasts.length > 0) out.toasts = toasts;
   const panes = openPanes(doc);
@@ -67,6 +59,26 @@ function sessions(doc) {
   return out;
 }
 
+// How the list is ordered by a person: the sections of pinned sessions, and the projects that are favorites.
+function organized(doc) {
+  const pins = new Map();
+  const projects = [];
+  for (const title of findAll(doc, "[data-testid=rail-row-title]")) {
+    const session = propsAbove(title, (p) => p.session?.ref !== undefined)?.session;
+    const id = session?.pin_section_id;
+    if (id === undefined) continue;
+    const section = propsAbove(title, (p) => p.section?.id === id)?.section;
+    if (section === undefined) continue;
+    if (!pins.has(id)) pins.set(id, { section: section.name, sessions: [] });
+    pins.get(id).sessions.push(session.ref);
+  }
+  for (const row of findAll(doc, "[data-project-key]")) {
+    const project = propsAbove(row, (p) => p.node?.project !== undefined)?.node.project;
+    if (project !== undefined) projects.push({ key: project.key, name: project.name, ...(project.favorite ? { favorite: true } : {}) });
+  }
+  return { ...(pins.size === 0 ? {} : { pins: [...pins.values()] }), ...(projects.length === 0 ? {} : { projects }) };
+}
+
 function openPanes(doc) {
   const out = [];
   for (const scaffold of findAll(doc, "[data-pane-scaffold-root]")) {
@@ -76,9 +88,41 @@ function openPanes(doc) {
   return out;
 }
 
+const bodyOf = (list) => (list === null ? null : propsAbove(list, (p) => p.surface === "live" && p.model !== undefined && p.disclosureScope !== undefined));
+// The session as the page was drawn from it, by the transcript or, while there is none, by the line under the composer.
+function threadOf(root, body) {
+  if (body !== null) return body.model;
+  const line = find(root, "[data-testid=status-row]");
+  return line === null ? undefined : propsAbove(line, (p) => p.model?.capabilities !== undefined)?.model;
+}
+export const settings = ({ model, modelProfile, modelProvider, reasoningEffort, goal }) => ({
+  model: [modelProfile || (modelProvider !== model ? modelProvider : ""), model || modelProvider].filter(Boolean).join("/"),
+  effort: reasoningEffort ?? "",
+  ...(goal?.objective ? { goal: { objective: goal.objective, status: goal.status } } : {}),
+});
+
+// What the agent, or the harness it runs in, waits for permission to do, with the controls that answer.
+export function requests(root, thread = threadOf(root, bodyOf(find(root, "[data-testid=transcript-virtual-list]")))) {
+  const out = findAll(root, "[data-sandbox-escalation-card]").map((card) => {
+    const { escalationId, tool, deniedPath, requestedPath, mode } = propsAbove(card, (p) => p.escalation !== undefined).escalation;
+    const error = find(card, "[data-testid=sandbox-escalation-error]")?.textContent;
+    const choices = findAll(card, "button").map((el, i) => ({ el, verdict: i === 0 ? "allow" : "reject" }));
+    return { id: escalationId, kind: "sandbox", tool, path: deniedPath, ...(requestedPath ? { asked: requestedPath } : {}), mode, ...(error ? { error } : {}), choices };
+  });
+  if (thread?.pendingAcpPermissions?.length > 0) {
+    const cardOf = (el) => propsAbove(el, (p) => p.card?.requestId !== undefined)?.card;
+    const buttons = findAll(root, "button", (el) => cardOf(el) !== undefined);
+    if (buttons.length > 0) {
+      const { requestId, title, options } = cardOf(buttons[0]);
+      out.push({ id: requestId, kind: "harness", title, choices: buttons.map((el, i) => ({ el, verdict: options[i].kind.split("_")[0] })) });
+    }
+  }
+  return out;
+}
+
 function pane(root, ref) {
   const list = find(root, "[data-testid=transcript-virtual-list]");
-  const body = list === null ? null : propsAbove(list, (p) => p.surface === "live" && p.model !== undefined && p.disclosureScope !== undefined);
+  const body = bodyOf(list);
   const composer = find(root, "[data-testid=composer-form]");
   const model = body?.model;
   const editor = composer === null ? null : composer.querySelector("[role=textbox]");
@@ -87,6 +131,7 @@ function pane(root, ref) {
   const stop = find(root, "[data-testid=composer-stop]");
   const error = find(root, "[role=alert]")?.textContent.trim();
   const older = body?.loadOlderRow?.props;
+  const thread = threadOf(root, body);
   const skeleton = find(root, "[data-testid=session-loading-skeleton]") !== null;
   return {
     ref,
@@ -96,7 +141,9 @@ function pane(root, ref) {
     loading: skeleton || (body === null && composer === null && find(root, "[data-ask-batch]") === null),
     ...(error ? { error } : {}),
     rows: list === null ? [] : rows(list, body),
+    ...(thread === undefined ? {} : settings(thread)),
     pending: pendingRows(root),
+    requests: requests(root, thread).map(({ choices, ...request }) => ({ ...request, choices: choices.filter((c) => enabled(c.el)).map((c) => labelOf(c.el)) })),
     questions: questions(root),
     draft: { text: editor === null ? "" : editorText(editor), images: stagedImages(find(root, "[data-testid=pane-footer]")) },
     canSend: submit !== null && enabled(submit),
@@ -120,6 +167,7 @@ const KINDS = {
 
 function rows(list, body) {
   const shown = new Set(Array.from(list.querySelectorAll("[data-row-id]"), (el) => el.getAttribute("data-row-id")));
+  const { _realm: realm } = list;
   const out = [];
   for (const row of body?.preparedView?.rows ?? []) {
     const onScreen = shown.has(row.id);
@@ -128,7 +176,7 @@ function rows(list, body) {
       out.push({ key: row.id, kind: row.kind === "turnFooter" ? "turn" : row.kind, text: "", status: row.turn?.status ?? "", ...(row.turn?.error ? { error: text(row.turn.error) } : {}) });
       continue;
     }
-    for (const item of items) out.push(itemRow(item, items.length > 1 || row.kind !== "item" ? row.id : undefined, onScreen, row));
+    for (const item of items) out.push(itemRow(item, items.length > 1 || row.kind !== "item" ? row.id : undefined, onScreen, row, realm));
   }
   return out;
 }
@@ -140,13 +188,13 @@ function itemsOf(row) {
   return (row.entries ?? []).flatMap((e) => (e.item !== undefined ? [e.item] : (e.items ?? [])));
 }
 
-function itemRow(item, group, onScreen, row) {
+function itemRow(item, group, onScreen, row, realm) {
   const out = {
     key: item.transcriptKey ?? item.id,
     kind: item.error !== undefined && item.type === "error" ? "error" : (KINDS[item.type] ?? item.type),
     // A streaming item renders its pending chunks instead of its text.
     text: item.pendingText === undefined ? unwrapped(item) : Array.from(item.pendingText).join(""),
-    images: (item.images ?? []).map(imageId),
+    images: picturesOf(item, realm, onScreen),
     status: item.status ?? "",
     pending: false,
     turn: item.turnId || row.turn?.id || "",
@@ -170,14 +218,8 @@ const unwrapped = (item) => (KINDS[item.type] === "steering" ? item.text.replace
 
 const text = (v) => (typeof v === "string" ? v : (v?.message ?? JSON.stringify(v)));
 
-function imageId(image) {
-  if (typeof image === "string") return imageId({ url: image });
-  if (image.sha) return image.sha.slice(0, 16);
-  const url = image.url ?? image.src ?? image.previewUrl ?? "";
-  const inline = /^data:[^,]*;base64,(.*)$/s.exec(url)?.[1] ?? image.data ?? image.bytes;
-  if (typeof inline === "string") return sha(inline);
-  return /([0-9a-f]{16})[0-9a-f]{48}$/.exec(url)?.[1] ?? url;
-}
+// The page asks for a picture when its row is on screen.
+const picturesOf = (item, realm, onScreen = true) => (item?.images ?? []).map(({ src }) => (onScreen ? shownAs(realm, src) : promised(src)));
 
 // What the page says of a steered message that no running turn will take. The row carries no other sign of it.
 const WAITS = /\bnext turn\b/i;
@@ -194,7 +236,7 @@ function pendingRows(root) {
     return {
       key: item?.id ?? "",
       text: item?.text ?? li.querySelector("[data-message-body]")?.textContent ?? "",
-      images: (item?.images ?? []).map(imageId),
+      images: picturesOf(item, root._realm),
       state: PENDING_STATES[kind] ?? (WAITS.test(caption) ? "held" : "sending"),
       ...(kind === null ? {} : { kind }),
       caption,

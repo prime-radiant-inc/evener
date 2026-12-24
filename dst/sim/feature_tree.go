@@ -47,24 +47,29 @@ func brief(number, kind, ms int) string {
 	return fmt.Sprintf("d%[1]d "+works[kind%len(works)], number, ms)
 }
 
+// treeWork has a few new helpers start.
+func treeWork(g *generator) string {
+	n := g.r.in(1, 4)
+	g.helpers += n
+	return fmt.Sprintf("crew %d %d %d %d", 1000+g.helpers-n+1, n, g.r.n(len(works)), g.r.in(20, 6000))
+}
+
 // Helpers that have helpers, and all of them with commands that outlive the
 // turn: every piece of work reports to the one that ordered it.
 var _ = Register(&Feature{
 	Name:         "tree",
 	ScriptWeight: 90,
 	Script: func(g *generator) string {
-		if g.helpers > 0 && g.r.one(45) {
+		if g.helpers > 0 && g.r.one(45) || g.helpers > 12 {
 			switch g.r.n(4) {
 			case 0:
 				return "look"
 			case 1:
-				return "stopwork"
+				return g.r.pick("stopwork", fmt.Sprintf("meddle %d %d", g.r.n(4), g.r.n(6)))
 			}
 			return fmt.Sprintf("follow %d %d %d", g.r.n(4), g.r.n(len(works)), g.r.in(20, 3000))
 		}
-		n := g.r.in(1, 4)
-		g.helpers += n
-		return fmt.Sprintf("crew %d %d %d %d", 1000+g.helpers-n+1, n, g.r.n(len(works)), g.r.in(20, 6000))
+		return treeWork(g)
 	},
 	Model: map[string]func(t *Round, d directive){
 		"crew": func(t *Round, d directive) { // n helpers from number first on, of one kind
@@ -81,6 +86,21 @@ var _ = Register(&Feature{
 			}
 			number := 9000000 + numberOf(t.Marker)*1000 + t.Call.Round*10 + t.Try
 			t.Tool("delegate_send", map[string]any{"intent": "Asking for more", "to": all[d.n%len(all)], "content": brief(number, d.m, d.arg(0))})
+		},
+		"meddle": func(t *Round, d directive) { // several things at once for the same helper
+			all := t.ids(helperID)
+			if len(all) == 0 {
+				t.Text("nobody to ask")
+				return
+			}
+			to, number := all[d.n%len(all)], 9000000+numberOf(t.Marker)*1000+t.Call.Round*10+t.Try
+			for i := range 3 {
+				if d.m%3 == i {
+					t.Tool("job_stop", map[string]any{"intent": "Stopping", "job_id": to})
+				} else if i < 2 || d.m > 2 {
+					t.Tool("delegate_send", map[string]any{"intent": "Asking for more", "to": to, "content": brief(number*10+i, 0, 200)})
+				}
+			}
 		},
 		"look": func(t *Round, d directive) {
 			all := t.ids(workID)

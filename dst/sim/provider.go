@@ -211,7 +211,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	for _, m := range body.Messages {
 		switch m.Role {
 		case "user":
-			folded = folded || strings.Contains(m.text(), "[CONTEXT CHECKPOINT")
+			folded = folded || strings.Contains(m.text(), "[CONTEXT ")
 			for _, found := range message.FindAllStringSubmatch(report.ReplaceAllString(m.text(), ""), -1) {
 				if found[1][0] == 'd' && c.Marker != "" && c.Marker[0] == 'm' {
 					continue // a notice about a delegate quotes its brief

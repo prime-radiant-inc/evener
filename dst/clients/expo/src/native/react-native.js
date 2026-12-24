@@ -3,6 +3,7 @@
 // `__device` is the phone: it owns focus, dialogs, storage, app state and layout (device.mjs).
 
 import { createContext, createElement as h, PureComponent, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { jsx } from "react/jsx-runtime";
 
 const device = __device;
 const nothing = () => {};
@@ -42,29 +43,69 @@ function Referenced({ name, viewRef, props }) {
   useNode(viewRef);
   return props.onLayout ? h(Measured, { name, props }) : h(name, props);
 }
+// Most views have neither a ref nor a layout handler, and their element takes the component's props as they are.
 const plain = (name) => {
-  const component = ({ ref, ...props }) => {
-    if (ref) return h(Referenced, { name, viewRef: ref, props });
-    return props.onLayout ? h(Measured, { name, props }) : h(name, props);
-  };
+  const component = (props) => (props.ref || props.onLayout ? watched(name, props) : jsx(name, props));
   component.displayName = name;
   return component;
 };
+function watched(name, { ref, ...props }) {
+  return ref ? h(Referenced, { name, viewRef: ref, props }) : h(Measured, { name, props });
+}
 
 export const View = plain("View");
 export const Text = plain("Text");
-export const Image = plain("Image");
 export const ActivityIndicator = plain("ActivityIndicator");
 export const Switch = plain("Switch");
 export const KeyboardAvoidingView = View;
-Image.getSize = (uri, done) => device.later(() => done(64, 64));
-Image.prefetch = () => Promise.resolve(true);
+
+// ---- pictures ----
+// The native view loads its source once it is on screen, and again when the address or the headers change.
+const Picture = plain("Image");
+export function Image(props) {
+  const { source } = props;
+  const { uri, headers } = Array.isArray(source) ? (source[0] ?? {}) : (source ?? {});
+  const [view] = useState(() => ({ props, picture: undefined }));
+  useLayoutEffect(() => {
+    view.props = props;
+  });
+  const sent = JSON.stringify(headers ?? {});
+  useLayoutEffect(() => {
+    if (uri === undefined) return;
+    let wanted = true;
+    view.picture = undefined;
+    view.props.onLoadStart?.({ nativeEvent: {} });
+    device.picture(uri, JSON.parse(sent), (picture) => {
+      if (!wanted) return;
+      view.picture = picture;
+      const { onLoad, onError, onLoadEnd } = view.props;
+      if (picture === null) onError?.({ nativeEvent: { error: "the picture did not load" } });
+      else onLoad?.({ nativeEvent: { source: { uri, width: picture.width, height: picture.height } } });
+      onLoadEnd?.({ nativeEvent: {} });
+    });
+    return () => {
+      wanted = false;
+    };
+  }, [view, uri, sent]);
+  return h(Picture, { ...props, view });
+}
+const fetched = (uri, headers = {}) =>
+  new Promise((resolve, reject) => {
+    device.picture(uri, headers, (picture) => (picture === null ? reject(new Error(`the picture ${uri} did not load`)) : resolve(picture)));
+  });
+Image.getSizeWithHeaders = (uri, headers, done, failed) => {
+  const size = fetched(uri, headers).then(({ width, height }) => ({ width, height }));
+  if (done === undefined) return size;
+  size.then(({ width, height }) => done(width, height), failed ?? nothing);
+};
+Image.getSize = (uri, done, failed) => Image.getSizeWithHeaders(uri, {}, done, failed);
+Image.prefetch = (uri) => fetched(uri).then(() => true);
 
 const RELEASED = Object.freeze({ pressed: false, hovered: false, focused: false });
-export function Pressable({ ref, children, ...props }) {
-  const content = typeof children === "function" ? children(RELEASED) : children;
-  if (ref) return h(Referenced, { name: "Pressable", viewRef: ref, props: { ...props, children: content } });
-  return props.onLayout ? h(Measured, { name: "Pressable", props: { ...props, children: content } }) : h("Pressable", props, content);
+const Touchable = plain("Pressable");
+export function Pressable(props) {
+  const { children } = props;
+  return Touchable(typeof children === "function" ? { ...props, children: children(RELEASED) } : props);
 }
 
 // ---- text input ----

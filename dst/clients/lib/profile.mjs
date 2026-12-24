@@ -17,6 +17,8 @@ export class Profile {
     this.locks = new LockManager();
     this.clients = new Set();
     this.fault = null;
+    // The pictures the server let this device keep, by address.
+    this.pictures = new Map();
     // What only a phone has; its client kind fills it in.
     this.disk = null;
   }

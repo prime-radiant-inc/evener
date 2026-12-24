@@ -55,6 +55,7 @@ func Main(evener func()) {
 	seed := flag.Uint64("seed", 1, "first seed")
 	runs := flag.Int("n", 1, "how many seeds to run")
 	jobs := flag.Int("j", 1, "runs at the same time")
+	lag := flag.Int("lag", -1, "how often a goroutine gets no processor for a while, in 1/1000000, instead of what the seed says")
 	quiet := flag.Bool("q", false, "print only runs with problems")
 	shrink := flag.Bool("shrink", false, "cut each failing plan down to the steps that matter")
 	want := flag.String("want", "", "with -shrink: keep a problem that matches this regular expression, not the first one")
@@ -133,6 +134,9 @@ func Main(evener func()) {
 			p = plans[(next-1)%len(plans)]
 		} else {
 			p = Generate(*seed+uint64(next-1), kinds)
+			if *lag >= 0 {
+				p.Lag = *lag
+			}
 		}
 		if *twice {
 			again = &p
@@ -221,19 +225,20 @@ func readPlans(name string) ([]Plan, error) {
 
 // Result is what a run leaves behind.
 type Result struct {
-	Plan      Plan      `json:"plan"`
-	Events    uint64    `json:"events"`
-	Trace     string    `json:"trace"` // hash of every event in order
-	Sched     string    `json:"sched"` // hash of every scheduling decision
-	Switches  uint64    `json:"switches"`
-	Simulated float64   `json:"simulated_s"`
-	RealMS    float64   `json:"real_ms"`
-	ClientMS  float64   `json:"client_ms"`
-	Problems  []Problem `json:"problems,omitempty"`
-	Known     []Problem `json:"known,omitempty"`
-	Died      string    `json:"died,omitempty"` // the simulator itself failed
-	Refusals  []Refusal `json:"refusals,omitempty"`
-	Logged    []string  `json:"logged,omitempty"`
+	Plan      Plan           `json:"plan"`
+	Events    uint64         `json:"events"`
+	Trace     string         `json:"trace"` // hash of every event in order
+	Sched     string         `json:"sched"` // hash of every scheduling decision
+	Switches  uint64         `json:"switches"`
+	Simulated float64        `json:"simulated_s"`
+	RealMS    float64        `json:"real_ms"`
+	ClientMS  float64        `json:"client_ms"`
+	Problems  []Problem      `json:"problems,omitempty"`
+	Known     []Problem      `json:"known,omitempty"`
+	Died      string         `json:"died,omitempty"` // the simulator itself failed
+	Refusals  []Refusal      `json:"refusals,omitempty"`
+	Logged    []string       `json:"logged,omitempty"`
+	Asked     map[string]int `json:"asked,omitempty"`
 }
 
 // bad reports whether the run failed: a plan that guards against something
@@ -310,7 +315,7 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged()}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked}
 	if r.Film != nil {
 		if err := r.Film.write(o.Film, r, out.Trace); err != nil {
 			out.Died = err.Error()

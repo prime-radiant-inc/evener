@@ -146,8 +146,8 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 				r.W.fault("repeated", fmt.Sprintf("notice %s was delivered %d times to chat %d", id, n, c.Slot))
 			}
 		}
-		if c.Daemon.Exited {
-			continue // delivered when the session is resumed
+		if c.Daemon.Exited || rec.asking() {
+			continue // delivered when the session is resumed, or has its answer
 		}
 		text := plain.Replace(told.String())
 		for _, x := range rec.Entries {

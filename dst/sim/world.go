@@ -50,6 +50,7 @@ type World struct {
 	frames  int                                     // messages clients sent
 
 	troubles []*trouble
+	Asked    map[string]int // what clients asked the hub for, and how often
 	Refusals []Refusal
 	busy     map[string]bool    // conversations that run a turn, as last told to any client
 	began    map[string][]int64 // when they became busy
@@ -102,7 +103,7 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 		c.Limit = 5 * time.Minute
 	}
 	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
-	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, began: map[string][]int64{}}
+	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, began: map[string][]int64{}, Asked: map[string]int{}}
 	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "home/work", "log"} {
 		if err := os.MkdirAll(filepath.Join(c.Root, d), 0o700); err != nil {
 			return nil, err
@@ -205,6 +206,9 @@ func (w *World) StartProvider() error {
 
 // StartHub starts the hub.
 func (w *World) StartHub() error {
+	if w.Far != nil {
+		w.Far.startOver()
+	}
 	p, err := w.K.Start(kernel.Spec{Label: "hub", Exe: w.path("bin/evener"), Argv: []string{w.path("bin/evener"), "hub"},
 		Env: w.env(), Cwd: w.path("home"), Stdout: w.path("log/hub.log")})
 	w.Hub = p

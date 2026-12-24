@@ -2,16 +2,22 @@
 // is a directory with undo.patch, which takes one past fix out of the current
 // code again. The simulator gets the resulting program, a list of seeds and a
 // time limit, and nothing else. A case counts as found when a seed breaks a
-// rule with the fix undone and the same seed breaks none without it.
+// rule with the fix undone, and the current code breaks none with the same
+// seed nor with the same plan under other interleavings: any change to the
+// code shifts the timing, so one clean run would not show that the current
+// code is free of the same problem.
 package main
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,15 +38,20 @@ type options struct {
 
 // finding is what one seed reported.
 type finding struct {
-	Plan struct {
-		Seed uint64 `json:"seed"`
-	} `json:"plan"`
+	Plan     map[string]any `json:"plan"`
 	Problems []struct {
 		Kind string `json:"kind"`
 		What string `json:"detail"`
 	} `json:"problems"`
 	Died string `json:"died"`
 }
+
+func (f finding) seed() uint64 {
+	n, _ := f.Plan["seed"].(json.Number).Int64()
+	return uint64(n)
+}
+
+func (f finding) broken() bool { return len(f.Problems) > 0 || f.Died != "" }
 
 type verdict struct {
 	Case     string   `json:"case"`
@@ -49,6 +60,7 @@ type verdict struct {
 	Kinds    []string `json:"kinds,omitempty"`
 	First    string   `json:"first,omitempty"`
 	Seeds    int      `json:"seeds"`
+	Doubtful int      `json:"doubtful,omitempty"` // failures that the current code shows too
 	Seconds  float64  `json:"seconds"`
 	BuildErr string   `json:"build_error,omitempty"`
 }
@@ -150,16 +162,18 @@ func (o *options) try(name, patch string) verdict {
 			return fail(err, nil)
 		}
 		v.Seeds += len(got)
-		slices.SortFunc(got, func(a, b finding) int { return int(a.Plan.Seed) - int(b.Plan.Seed) })
+		slices.SortFunc(got, func(a, b finding) int { return cmp.Compare(a.seed(), b.seed()) })
 		for _, f := range got {
-			if len(f.Problems) == 0 && f.Died == "" {
+			if !f.broken() {
 				continue
 			}
-			base, err := o.seeds(o.clean, os.Environ(), filepath.Join(o.out, "clean"), f.Plan.Seed, 1, time.Minute)
-			if err != nil || len(base) != 1 || len(base[0].Problems) > 0 || base[0].Died != "" {
+			if ok, err := o.cleanWithout(f); err != nil {
+				return fail(err, nil)
+			} else if !ok {
+				v.Doubtful++
 				continue
 			}
-			v.Found, v.Seed = true, f.Plan.Seed
+			v.Found, v.Seed = true, f.seed()
 			for _, p := range f.Problems {
 				if !slices.Contains(v.Kinds, p.Kind) {
 					v.Kinds = append(v.Kinds, p.Kind)
@@ -181,14 +195,42 @@ func (o *options) try(name, patch string) verdict {
 	return v
 }
 
+const interleavings = 8
+
+// cleanWithout reports whether the current code passes the plan of f, with its
+// own seed and with others.
+func (o *options) cleanWithout(f finding) (bool, error) {
+	dir := filepath.Join(o.out, "clean")
+	plans := filepath.Join(dir, "plans")
+	if err := errors.Join(os.RemoveAll(plans), os.MkdirAll(plans, 0o700)); err != nil {
+		return false, err
+	}
+	for i := range uint64(interleavings) {
+		plan := maps.Clone(f.Plan)
+		plan["seed"] = f.seed() + i<<32
+		b, err := json.Marshal(plan)
+		if err != nil {
+			return false, err
+		}
+		if err := os.WriteFile(filepath.Join(plans, fmt.Sprintf("%d.json", i)), b, 0o600); err != nil {
+			return false, err
+		}
+	}
+	got, err := o.simulate(o.clean, os.Environ(), dir, "-plan", plans)
+	return err == nil && len(got) == interleavings && !slices.ContainsFunc(got, finding.broken), err
+}
+
 func (o *options) seeds(bin string, env []string, dir string, from uint64, n int, limit time.Duration) ([]finding, error) {
+	return o.simulate(bin, env, dir, "-seed", strconv.FormatUint(from, 10), "-n", strconv.Itoa(n), "-limit", limit.String())
+}
+
+func (o *options) simulate(bin string, env []string, dir string, what ...string) ([]finding, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	file := filepath.Join(dir, "results.jsonl")
 	_ = os.Remove(file)
-	cmd := exec.CommandContext(context.Background(), bin, "-seed", strconv.FormatUint(from, 10), "-n", strconv.Itoa(n), "-j", strconv.Itoa(o.jobs), "-q",
-		"-clients", o.clients, "-results", file, "-limit", limit.String())
+	cmd := exec.CommandContext(context.Background(), bin, append(what, "-j", strconv.Itoa(o.jobs), "-q", "-clients", o.clients, "-results", file)...)
 	cmd.Env = env
 	out, failed := cmd.CombinedOutput()
 	if exit := new(exec.ExitError); failed != nil && !errors.As(failed, &exit) {
@@ -205,7 +247,9 @@ func (o *options) seeds(bin string, env []string, dir string, from uint64, n int
 	sc.Buffer(nil, 1<<26)
 	for sc.Scan() {
 		var x finding
-		if err := json.Unmarshal(sc.Bytes(), &x); err != nil {
+		d := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		d.UseNumber()
+		if err := d.Decode(&x); err != nil {
 			return nil, err
 		}
 		list = append(list, x)

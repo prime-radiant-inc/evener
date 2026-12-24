@@ -4,6 +4,7 @@ package sim
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -30,6 +31,8 @@ type Entry struct {
 	Attention string
 	// Final marks an answer that ended its turn.
 	Final bool
+	// Broken is how a turn ended that did not complete.
+	Broken string
 	// Said names the call whose words the entry marks as given to the person.
 	Said string
 }
@@ -40,6 +43,10 @@ type SavedCall struct {
 	Name   string
 	Result bool
 	Text   string
+	To     string // whom a call sends something
+	Says   string // and what
+	Failed bool   // the result is an error
+	State  string // what a tool that keeps a state had after the call
 }
 
 // ReadRecord parses a transcript file.
@@ -77,11 +84,14 @@ func parseEntry(line []byte) (Entry, bool) {
 		Kind string `json:"kind"`
 		Seq  int    `json:"seq"`
 		Turn struct {
-			Kind        string    `json:"kind"`
-			TurnID      string    `json:"turn_id"`
-			At          time.Time `json:"timestamp"`
-			CopyOf      int       `json:"original_ordinal"`
-			Attention   string    `json:"attention_id"`
+			Kind       string    `json:"kind"`
+			TurnID     string    `json:"turn_id"`
+			At         time.Time `json:"timestamp"`
+			CopyOf     int       `json:"original_ordinal"`
+			Attention  string    `json:"attention_id"`
+			Completion struct {
+				Status string `json:"status"`
+			} `json:"completion"`
 			Communicate struct {
 				EndTurn bool   `json:"end_turn"`
 				CallID  string `json:"call_id"`
@@ -94,6 +104,8 @@ func parseEntry(line []byte) (Entry, bool) {
 					ToolResult *struct {
 						ID      string          `json:"tool_call_id"`
 						Content json.RawMessage `json:"content"`
+						State   json.RawMessage `json:"tool_state"`
+						Failed  bool            `json:"is_error"`
 					} `json:"tool_result"`
 				} `json:"content"`
 			} `json:"message"`
@@ -106,19 +118,22 @@ func parseEntry(line []byte) (Entry, bool) {
 		return Entry{}, true
 	}
 	x := Entry{Seq: e.Seq, At: e.Turn.At, Kind: e.Turn.Kind, Turn: e.Turn.TurnID, Raw: string(line), Attention: e.Turn.Attention, Final: e.Turn.Communicate.EndTurn, Said: e.Turn.Communicate.CallID}
+	if s := e.Turn.Completion.Status; s != "completed" {
+		x.Broken = s
+	}
 	var text []string
 	for _, c := range e.Turn.Message.Content {
 		if c.Text != "" {
 			text = append(text, c.Text)
 		}
 		if c.ToolCall != nil {
-			x.Calls = append(x.Calls, SavedCall{ID: c.ToolCall.ID, Name: c.ToolCall.Name})
+			x.Calls = append(x.Calls, SavedCall{ID: c.ToolCall.ID, Name: c.ToolCall.Name, To: c.ToolCall.Arguments.To, Says: c.ToolCall.Arguments.Content})
 			if c.ToolCall.Name == "communicate" { // this is how a model speaks to the user
-				text = append(text, c.ToolCall.Arguments.Content)
+				text = append(text, cmp.Or(c.ToolCall.Arguments.Content, c.ToolCall.Arguments.Message))
 			}
 		}
 		if c.ToolResult != nil {
-			x.Calls = append(x.Calls, SavedCall{ID: c.ToolResult.ID, Result: true, Text: string(c.ToolResult.Content)})
+			x.Calls = append(x.Calls, SavedCall{ID: c.ToolResult.ID, Result: true, Text: string(c.ToolResult.Content), State: string(c.ToolResult.State), Failed: c.ToolResult.Failed})
 		}
 	}
 	x.Text = strings.Join(text, "\n")
@@ -130,6 +145,8 @@ type savedTool struct {
 	Name      string `json:"name"`
 	Arguments struct {
 		Content string `json:"content"`
+		Message string `json:"message"` // its name in older versions
 		Next    string `json:"next"`
+		To      string `json:"to"`
 	} `json:"arguments"`
 }

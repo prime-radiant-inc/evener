@@ -4,13 +4,14 @@
 import * as events from "../lib/events.mjs";
 import { Blob, File } from "../lib/values.mjs";
 
-const all = (root, selector) => [...root.querySelectorAll(selector)];
-
+// Whether `el` itself is hidden, whatever holds it.
+export const hidden = (el) => el._attrs.has("hidden") || el._attrs.has("inert") || (el._style !== null && el._style.display === "none");
 export function visible(el) {
-  for (let n = el; n !== null && n.nodeType === 1; n = n.parentElement) {
-    if (n.hasAttribute("hidden") || n.hasAttribute("inert") || n._style?.display === "none") return false;
+  for (let n = el; n !== null; n = n.parentNode) {
+    if (n.nodeType !== 1) return n.nodeType === 9;
+    if (hidden(n)) return false;
   }
-  return el.isConnected;
+  return false;
 }
 export function enabled(el) {
   return !el.disabled && el.getAttribute("aria-disabled") !== "true";
@@ -19,21 +20,19 @@ export function labelOf(el) {
   return el.getAttribute("aria-label") ?? el.textContent.trim();
 }
 export function find(root, selector, test) {
-  return all(root, selector).find((el) => visible(el) && (test === undefined || test(el))) ?? null;
+  return root.querySelectorAll(selector).find((el) => visible(el) && (test === undefined || test(el))) ?? null;
 }
 export function findAll(root, selector, test) {
-  return all(root, selector).filter((el) => visible(el) && (test === undefined || test(el)));
+  return root.querySelectorAll(selector).filter((el) => visible(el) && (test === undefined || test(el)));
 }
 export const button = (root, label) => find(root, "button, [role=button], [role=menuitem]", (el) => (label instanceof RegExp ? label.test(labelOf(el)) : labelOf(el) === label));
 
 // ---- React ----
-let fiberKey = null;
 // The committed fibers from `el` up to the root, nearest first. A DOM node keeps whichever of its two fibers created
 // it, so each one is looked up again among the children of its committed parent.
 function lineage(el) {
-  if (fiberKey === null || !(fiberKey in el)) fiberKey = Object.keys(el).find((k) => k.startsWith("__reactFiber$")) ?? null;
   const path = [];
-  for (let f = fiberKey === null ? null : (el[fiberKey] ?? null); f !== null; f = f.return) path.push(f);
+  for (let f = el.__reactFiber$0 ?? null; f !== null; f = f.return) path.push(f);
   if (path.length === 0) return path;
   let current = path.at(-1).stateNode.current;
   path[path.length - 1] = current;
@@ -103,6 +102,12 @@ export class Page {
     move(el, "over", from);
   }
   async click(el) {
+    if (!this.press(el)) return false;
+    await this.settled();
+    return true;
+  }
+  // A click whose consequences the page has not drawn yet.
+  press(el) {
     if (el === null || !visible(el) || el.disabled) return false;
     const at = { bubbles: true, cancelable: true, composed: true, view: this.window, detail: 1 };
     const pointer = { ...at, pointerId: 1, pointerType: "mouse", isPrimary: true };
@@ -116,14 +121,18 @@ export class Page {
     el.dispatchEvent(new events.PointerEvent("pointerup", pointer));
     el.dispatchEvent(new events.MouseEvent("mouseup", at));
     el.click();
-    await this.settled();
     return true;
   }
-  async key(el, key, init = {}) {
+  async key(el, key, init) {
+    const proceed = this.stroke(el, key, init);
+    await this.settled();
+    return proceed;
+  }
+  // A key whose consequences the page has not drawn yet.
+  stroke(el, key, init = {}) {
     const at = { bubbles: true, cancelable: true, composed: true, key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, keyCode: KEY_CODES[key] ?? key.toUpperCase().charCodeAt(0), ...init };
     const proceed = el.dispatchEvent(new events.KeyboardEvent("keydown", at));
     el.dispatchEvent(new events.KeyboardEvent("keyup", at));
-    await this.settled();
     return proceed;
   }
   // Replaces the whole content of a text field or of the rich composer editor.
@@ -142,6 +151,17 @@ export class Page {
       el.dispatchEvent(new events.InputEvent("input", { bubbles: true, data: text, inputType: "insertText" }));
       el.dispatchEvent(new events.Event("change", { bubbles: true }));
     }
+    await this.settled();
+    return true;
+  }
+  // Picks an entry of a native list. One that is picked already changes nothing.
+  async choose(el, value) {
+    if (!visible(el) || el.disabled || !el.options.some((o) => o.value === value && !o.disabled)) return false;
+    el.focus();
+    if (el.value === value) return true;
+    el.value = value;
+    el.dispatchEvent(new events.InputEvent("input", { bubbles: true }));
+    el.dispatchEvent(new events.Event("change", { bubbles: true }));
     await this.settled();
     return true;
   }

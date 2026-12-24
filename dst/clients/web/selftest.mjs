@@ -4,10 +4,12 @@
 // requires one identity per message, nothing lost, and byte-identical answers from fresh and reused processes.
 
 import assert from "node:assert/strict";
-import { finish, methodOf, onceOnly, opened, PIXEL, places, resetsAsked, selftest, survey } from "./checks.mjs";
+import { finish, forks, methodOf, notes, onceOnly, opened, organize, pictures, PIXEL, places, resetsAsked, selftest, settings, survey, visits } from "./checks.mjs";
 import { REF } from "./fakehub.mjs";
 
 const PANE = `/s/${encodeURIComponent(REF)}`;
+
+const reopen = (s) => s.boot("a", "p", PANE);
 
 const SCENARIOS = {
   async "a reply lost with the connection"(host, options) {
@@ -78,6 +80,15 @@ const SCENARIOS = {
     const s = await opened(host, options);
     return survey(s, ["sessions", "session", "transcript", "session menu", "overview about", "overview tasks", "schedules", "settings hosts"]);
   },
+  "pages left open": async (host, options) => visits(await opened(host, options), ["overview about", "session notes", "settings hosts"]),
+  "a shared note": async (host, options) => notes(await opened(host, options), "session notes"),
+  "a picture": async (host, options) => pictures(await opened(host, options), reopen),
+  "what a person sets": async (host, options) => settings(await opened(host, options), true),
+  "a session from a message": async (host, options) => forks(await opened(host, options)),
+  async "order in the list"(host, options) {
+    const s = await opened(host, options);
+    return organize(s, () => s.act({ do: "visit", page: "sessions" }));
+  },
   async "full storage"(host, options) {
     const s = await opened(host, options);
     await s.raw({ op: "storage", profile: "p", fault: "quota" });
@@ -93,7 +104,7 @@ await selftest({
   kind: "web",
   scenarios: SCENARIOS,
   variants: [{ width: 1280 }, { width: 430 }],
-  reopen: (s) => s.boot("a", "p", PANE),
+  reopen,
   resets: resetsAsked(),
   async launch(s, deep) {
     await s.boot("a", "p", deep ? PANE : "/");

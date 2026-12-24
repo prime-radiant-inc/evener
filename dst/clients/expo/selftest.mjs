@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { finish, methodOf, onceOnly, opened, openSession, PIXEL, places, resetsAsked, selftest, survey } from "../web/checks.mjs";
+import { acted, finish, forks, methodOf, notes, onceOnly, opened, openSession, organize, pictures, PIXEL, places, resetsAsked, selftest, settings, survey, visits } from "../web/checks.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 async function relaunch(s) {
@@ -71,6 +71,31 @@ const SCENARIOS = {
     assert.deepEqual(places(await s.view(), "hi there"), ["transcript"]);
     return s;
   },
+  async "six messages waiting for a connection"(host, options) {
+    const s = await opened(host, options);
+    s.refuse = true;
+    await s.drop("a");
+    await s.pass(500);
+    const sent = Array.from({ length: 6 }, (_, i) => `message ${i}`);
+    for (const text of sent) assert.equal((await s.act({ do: "send", text })).taken, true);
+    const { pending, moreQueued } = (await s.view()).open;
+    assert.deepEqual(pending.map((p) => p.text), sent);
+    assert.ok(moreQueued > 0);
+    const folded = pending.filter((p) => p.offScreen);
+    assert.deepEqual(folded, pending.slice(-moreQueued));
+    // The ones the list only counts can be taken back too.
+    assert.equal((await s.act({ do: "remove-pending", key: folded.at(-1).key })).taken, true);
+    assert.equal((await s.act({ do: "edit-pending", key: folded.at(-2).key })).taken, true);
+    await s.pass(500);
+    const { open, path } = await s.view();
+    assert.equal(path, "Conversation");
+    assert.deepEqual([open.pending.map((p) => p.text), open.draft.text], [sent.slice(0, 4), sent[4]]);
+    s.refuse = false;
+    await s.pass(60_000);
+    for (const text of sent.slice(0, 4)) onceOnly(s, text);
+    assert.equal(s.hub.applied.length, 4);
+    return s;
+  },
   async "the background while a reply is due"(host, options) {
     const s = await opened(host, options);
     s.fate = (frame) => (methodOf(frame) === "turn/start" ? "lose" : "deliver");
@@ -97,6 +122,41 @@ const SCENARIOS = {
   async "everything two clients show"(host, options) {
     const s = await opened(host, options);
     return survey(s, ["sessions", "session", "transcript", "transcript full", "session menu", "overview tasks", "overview session info", "settings hosts"]);
+  },
+  "pages left open": async (host, options) => visits(await opened(host, options), ["overview session info", "overview notes and links", "settings hosts"], ["overview files"]),
+  "a shared note": async (host, options) => notes(await opened(host, options), "overview notes and links"),
+  "a picture": async (host, options) => pictures(await opened(host, options), relaunch),
+  "what a person sets": async (host, options) => settings(await opened(host, options), false),
+  "a session from a message": async (host, options) => forks(await opened(host, options)),
+  async "order in the list"(host, options) {
+    const s = await opened(host, options);
+    return organize(s, async () => {
+      while ((await s.view()).path !== "Sessions") await s.act({ do: "leave" });
+    });
+  },
+  async "a failed answer goes on, and a helper stops"(host, options) {
+    const s = await opened(host, options);
+    const { hub } = s;
+    assert.equal((await s.act({ do: "retry-turn" })).taken, false);
+    assert.equal((await s.act({ do: "send", text: "first try" })).taken, true);
+    const turn = hub.failTurn("the model gave up");
+    await s.publish(hub.updated(turn, turn.items), hub.status());
+    await s.pass(500);
+    assert.equal((await s.act({ do: "retry-turn" })).taken, true);
+    await s.pass(500);
+    assert.equal(hub.turns.length, 3);
+    assert.equal((await s.act({ do: "retry-turn" })).taken, false);
+    await s.publish(hub.help("look around"), hub.help("look elsewhere"));
+    await s.pass(500);
+    const [one, other] = hub.helpers;
+    assert.equal((await acted(s, { do: "stop-helper", helper: "local:none" })).taken, false);
+    assert.equal((await acted(s, { do: "stop-helper", helper: other.childRef })).taken, true);
+    assert.deepEqual([one.terminal, other.terminal], [false, true]);
+    assert.equal((await acted(s, { do: "stop-helper" })).taken, true);
+    assert.equal(one.terminal, true);
+    assert.equal((await acted(s, { do: "stop-helper" })).taken, false);
+    assert.equal((await s.view()).open.ref, s.hub.ref);
+    return s;
   },
   async "a full disk"(host, options) {
     const s = await opened(host, options);

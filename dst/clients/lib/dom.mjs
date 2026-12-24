@@ -13,18 +13,38 @@ const LINE = 20;
 
 let orderSeq = 0;
 
+// What a page has few of and is asked for often. Each element knows which of them it or anything below it may hold, so
+// that a search passes over the rest of the page. A mark stays once it was set; what is not listed is looked for
+// everywhere.
+export const MARKED = { tag: new Map(), attribute: new Map(), testid: new Map() };
+// Stands for whatever unparsed markup holds.
+export const UNPARSED = 1;
+let marks = 1;
+const mark = (kind, names) => {
+  for (const name of names.split(" ")) MARKED[kind].set(name, 1 << marks++);
+};
+mark("tag", "summary details textarea img");
+mark("attribute", "aria-busy aria-expanded data-activity-tab data-ask-batch data-index data-mermaid-diagram data-message-body data-pane-scaffold-root data-row-id data-sandbox-escalation-card data-session-ref data-view-anchor-id");
+mark("testid", "activity-sidebar composer-form composer-stop load-older-retry loader-grid next-needs-you-load-more rail rail-row-overflow session-loading-skeleton skeleton-line top-notes-panel topbar transcript-virtual-list");
+if (marks > 31) throw new Error("too many marks for one word");
+
 export class Node extends EventTarget {
   constructor(document) {
     super();
     this._doc = document;
     this.parentNode = null;
-    this.firstChild = null;
-    this.lastChild = null;
+    this._first = null;
+    this._last = null;
     this.nextSibling = null;
     this.previousSibling = null;
     this._childNodes = null;
     this._height = -1;
     this._html = null;
+    this._has = 0;
+    this._connected = false;
+    this._connectedAt = -1;
+    // React's side of the node (bundle.mjs gives it this name).
+    this.__reactFiber$0 = undefined;
   }
   get _realm() {
     return (this._doc ?? this)._ownRealm;
@@ -36,25 +56,41 @@ export class Node extends EventTarget {
     const p = this.parentNode;
     return p !== null && p.nodeType === 1 ? p : null;
   }
+  get firstChild() {
+    if (this._html !== null) this._materialize();
+    return this._first;
+  }
+  get lastChild() {
+    if (this._html !== null) this._materialize();
+    return this._last;
+  }
   get childNodes() {
     this._materialize();
     if (this._childNodes === null) {
       const list = [];
-      for (let n = this.firstChild; n !== null; n = n.nextSibling) list.push(n);
+      for (let n = this._first; n !== null; n = n.nextSibling) list.push(n);
       list.item = itemOf;
       this._childNodes = list;
     }
     return this._childNodes;
   }
   get isConnected() {
-    let n = this;
-    while (n.parentNode !== null) n = n.parentNode;
-    return n.nodeType === 9;
+    const doc = this._doc ?? this;
+    if (this._connectedAt !== doc._shape) {
+      let n = this;
+      while (n.parentNode !== null) n = n.parentNode;
+      this._connected = n.nodeType === 9;
+      this._connectedAt = doc._shape;
+    }
+    return this._connected;
   }
   get baseURI() {
     return this._realm.window.location.href;
   }
   _materialize() {}
+  _mark(bits) {
+    for (let n = this; n !== null && (n._has & bits) !== bits; n = n.parentNode) n._has |= bits;
+  }
   _changed() {
     this._childNodes = null;
     let n = this;
@@ -66,6 +102,7 @@ export class Node extends EventTarget {
     }
     const doc = this._doc ?? this;
     doc._version++;
+    doc._shape++;
   }
   _eventPath() {
     const path = [];
@@ -87,7 +124,7 @@ export class Node extends EventTarget {
   }
   hasChildNodes() {
     this._materialize();
-    return this.firstChild !== null;
+    return this._first !== null;
   }
   contains(other) {
     for (let n = other; n !== null && n !== undefined; n = n.parentNode) if (n === this) return true;
@@ -107,14 +144,14 @@ export class Node extends EventTarget {
     if (node === before) before = node.nextSibling;
     if (node.contains(this)) throw new DOMException("The new child element contains the parent.", "HierarchyRequestError");
     if (node.nodeType === 11) {
-      let child = node.firstChild;
+      let child = node._first;
       while (child !== null) {
         const following = child.nextSibling;
         this._link(child, before);
         child = following;
       }
-      node.firstChild = null;
-      node.lastChild = null;
+      node._first = null;
+      node._last = null;
       node._childNodes = null;
     } else {
       if (node.parentNode !== null) node.parentNode._unlink(node);
@@ -125,23 +162,26 @@ export class Node extends EventTarget {
   }
   _link(node, before) {
     if (node._doc !== this._doc && node._doc !== null && this._doc !== null) adopt(node, this._doc);
-    const previous = before === null ? this.lastChild : before.previousSibling;
+    const previous = before === null ? this._last : before.previousSibling;
     node.parentNode = this;
     node.previousSibling = previous;
     node.nextSibling = before;
-    if (previous === null) this.firstChild = node;
+    if (previous === null) this._first = node;
     else previous.nextSibling = node;
-    if (before === null) this.lastChild = node;
+    if (before === null) this._last = node;
     else before.previousSibling = node;
-    (this._doc ?? this)._inserted(node);
+    this._mark(node._has);
+    const doc = this._doc ?? this;
+    doc._shape++;
+    doc._inserted(node);
   }
   _unlink(node) {
     const doc = this._doc ?? this;
     doc._removing(node);
     const { previousSibling, nextSibling } = node;
-    if (previousSibling === null) this.firstChild = nextSibling;
+    if (previousSibling === null) this._first = nextSibling;
     else previousSibling.nextSibling = nextSibling;
-    if (nextSibling === null) this.lastChild = previousSibling;
+    if (nextSibling === null) this._last = previousSibling;
     else nextSibling.previousSibling = previousSibling;
     node.parentNode = null;
     node.previousSibling = null;
@@ -158,13 +198,13 @@ export class Node extends EventTarget {
     return this.removeChild(old);
   }
   _clear() {
-    while (this.firstChild !== null) this._unlink(this.firstChild);
+    while (this._first !== null) this._unlink(this._first);
   }
   normalize() {}
   get textContent() {
     this._materialize();
     let out = "";
-    for (let n = this.firstChild; n !== null; n = n.nextSibling) if (n.nodeType !== 8) out += n.textContent;
+    for (let n = this._first; n !== null; n = n.nextSibling) if (n.nodeType !== 8) out += n.textContent;
     return out;
   }
   set textContent(value) {
@@ -194,13 +234,14 @@ export class Node extends EventTarget {
     const copy = this._shallowClone();
     if (deep) {
       this._materialize();
-      for (let n = this.firstChild; n !== null; n = n.nextSibling) copy.appendChild(n.cloneNode(true));
+      for (let n = this._first; n !== null; n = n.nextSibling) copy.appendChild(n.cloneNode(true));
     }
     return copy;
   }
 }
 Object.assign(Node, constants());
 Object.assign(Node.prototype, constants());
+const typed = (C, nodeType) => Object.defineProperty(C.prototype, "nodeType", { value: nodeType });
 function constants() {
   return {
     ELEMENT_NODE: 1,
@@ -227,7 +268,7 @@ function ancestors(node) {
 }
 function adopt(node, doc) {
   node._doc = doc;
-  for (let n = node.firstChild; n !== null; n = n.nextSibling) adopt(n, doc);
+  for (let n = node._first; n !== null; n = n.nextSibling) adopt(n, doc);
 }
 
 export class CharacterData extends Node {
@@ -285,9 +326,6 @@ export class CharacterData extends Node {
   }
 }
 export class Text extends CharacterData {
-  get nodeType() {
-    return 3;
-  }
   get nodeName() {
     return "#text";
   }
@@ -299,9 +337,6 @@ export class Text extends CharacterData {
   }
 }
 export class Comment extends CharacterData {
-  get nodeType() {
-    return 8;
-  }
   get nodeName() {
     return "#comment";
   }
@@ -309,6 +344,9 @@ export class Comment extends CharacterData {
     return new Comment(this._doc, this._data);
   }
 }
+
+typed(Text, 3);
+typed(Comment, 8);
 
 function elementFrom(node, step) {
   while (node !== null && node.nodeType !== 1) node = node[step];
@@ -331,11 +369,11 @@ const parentMixin = {
   },
   get firstElementChild() {
     this._materialize();
-    return elementFrom(this.firstChild, "nextSibling");
+    return elementFrom(this._first, "nextSibling");
   },
   get lastElementChild() {
     this._materialize();
-    return elementFrom(this.lastChild, "previousSibling");
+    return elementFrom(this._last, "previousSibling");
   },
   get childElementCount() {
     return this.children.length;
@@ -361,7 +399,7 @@ const parentMixin = {
   },
   prepend(...nodes) {
     this._materialize();
-    insertAll(this, nodes, this.firstChild);
+    insertAll(this, nodes, this._first);
   },
   replaceChildren(...nodes) {
     this._html = null;
@@ -445,8 +483,12 @@ for (const [key, slot] of SLOTS) {
   });
 }
 
-const UPPER = /[A-Z]/;
-const lowerCase = (name) => (UPPER.test(name) ? name.toLowerCase() : name);
+const lowered = new Map();
+export function lowerCase(name) {
+  let lower = lowered.get(name);
+  if (lower === undefined) lowered.set(name, (lower = String(name).toLowerCase()));
+  return lower;
+}
 
 export class DOMTokenList {
   constructor(element) {
@@ -548,14 +590,15 @@ export class Element extends Node {
     this.localName = localName;
     this.namespaceURI = namespace;
     this._attrs = new Map();
+    this._has = MARKED.tag.get(localName) ?? 0;
     this._style = null;
     this._classList = null;
     this._dataset = null;
     this._scrollTop = 0;
     this._scrollLeft = 0;
-  }
-  get nodeType() {
-    return 1;
+    this._y = 0;
+    this._yAt = -1;
+    this.__reactProps$0 = undefined;
   }
   get tagName() {
     return this.namespaceURI === HTML_NS ? this.localName.toUpperCase() : this.localName;
@@ -568,7 +611,10 @@ export class Element extends Node {
   }
   getAttribute(name) {
     if (name === "style" && this._style !== null) return this._style.cssText;
-    return this._attrs.get(name) ?? this._attrs.get(name.toLowerCase()) ?? null;
+    const value = this._attrs.get(name);
+    if (value !== undefined) return value;
+    const lower = lowerCase(name);
+    return lower === name ? null : (this._attrs.get(lower) ?? null);
   }
   setAttribute(raw, value) {
     const text = String(value);
@@ -579,7 +625,12 @@ export class Element extends Node {
     }
     if (this._attrs.get(name) === text) return;
     this._attrs.set(name, text);
+    this._markFor(name, text);
     this._attributeChanged(name, text);
+  }
+  _markFor(name, text) {
+    const bit = name === "data-testid" ? MARKED.testid.get(text) : MARKED.attribute.get(name);
+    if (bit !== undefined) this._mark(bit);
   }
   _attributeChanged(name) {
     if (name === "hidden" || name === "rows" || name === "open") this._styled();
@@ -595,7 +646,9 @@ export class Element extends Node {
   }
   hasAttribute(name) {
     if (name === "style") return this._style !== null && this._style.cssText !== "";
-    return this._attrs.has(name) || this._attrs.has(name.toLowerCase());
+    if (this._attrs.has(name)) return true;
+    const lower = lowerCase(name);
+    return lower !== name && this._attrs.has(lower);
   }
   hasAttributes() {
     return this._attrs.size > 0;
@@ -712,7 +765,7 @@ export class Element extends Node {
   get innerHTML() {
     if (this._html !== null) return this._html;
     let out = "";
-    for (let n = this.firstChild; n !== null; n = n.nextSibling) out += serialize(n);
+    for (let n = this._first; n !== null; n = n.nextSibling) out += serialize(n);
     return out;
   }
   // Parsed on first use: most rendered prose is never inspected.
@@ -720,7 +773,10 @@ export class Element extends Node {
     this._html = null;
     this._clear();
     const text = html === null || html === undefined ? "" : String(html);
-    if (text !== "") this._html = text;
+    if (text !== "") {
+      this._html = text;
+      this._mark(UNPARSED);
+    }
     this._changed();
   }
   get outerHTML() {
@@ -740,7 +796,10 @@ export class Element extends Node {
   }
   _shallowClone() {
     const copy = this._doc.createElementNS(this.namespaceURI, this.localName);
-    for (const [k, v] of this._attrs) copy._attrs.set(k, v);
+    for (const [k, v] of this._attrs) {
+      copy._attrs.set(k, v);
+      copy._markFor(k, v);
+    }
     if (this._style !== null) copy.style.cssText = this._style.cssText;
     return copy;
   }
@@ -765,7 +824,7 @@ export class Element extends Node {
       else {
         this._materialize();
         let inline = false;
-        for (let n = this.firstChild; n !== null; n = n.nextSibling) {
+        for (let n = this._first; n !== null; n = n.nextSibling) {
           if (n.nodeType === 3) {
             if (!inline && n._data.trim() !== "") inline = true;
           } else if (n.nodeType === 1) {
@@ -781,7 +840,7 @@ export class Element extends Node {
   }
   _inlineLength() {
     let length = 0;
-    for (let n = this.firstChild; n !== null; n = n.nextSibling) {
+    for (let n = this._first; n !== null; n = n.nextSibling) {
       if (n.nodeType === 3) length += n._data.length;
       else if (n.nodeType === 1 && INLINE.has(n.localName)) length += n.textContent.length;
     }
@@ -803,6 +862,9 @@ export class Element extends Node {
     return this._doc._layout.width;
   }
   _top() {
+    const doc = this._doc;
+    const shape = doc._shape;
+    if (this._yAt === shape) return this._y;
     let y = 0;
     const transform = this._style?.transform;
     const translated = transform ? /translate(?:Y|3d)?\((?:[-\d.]+(?:px)?,\s*)?([-\d.]+)px/.exec(transform) : null;
@@ -811,7 +873,13 @@ export class Element extends Node {
       for (let n = this.previousSibling; n !== null; n = n.previousSibling)
         if (n.nodeType === 1 && !INLINE.has(n.localName)) y += n._layoutHeight();
     const parent = this.parentElement;
-    return parent === null ? y : parent._top() - parent._scrollTop + y;
+    if (parent !== null) y += parent._top() - parent._scrollTop;
+    // Measuring can parse content on the way, which counts as a change.
+    if (doc._shape === shape) {
+      this._y = y;
+      this._yAt = shape;
+    }
+    return y;
   }
   getBoundingClientRect() {
     if (!this.isConnected) return new DOMRect();
@@ -852,7 +920,7 @@ export class Element extends Node {
     if (!this.isConnected) return 0;
     let h = 0;
     this._materialize();
-    for (let n = this.firstChild; n !== null; n = n.nextSibling) if (n.nodeType === 1) h += n._layoutHeight();
+    for (let n = this._first; n !== null; n = n.nextSibling) if (n.nodeType === 1) h += n._layoutHeight();
     return Math.max(h, this._layoutHeight());
   }
   get scrollWidth() {
@@ -860,7 +928,10 @@ export class Element extends Node {
   }
   get scrollTop() {
     const max = Math.max(0, this.scrollHeight - this.clientHeight);
-    if (this._scrollTop > max) this._scrollTop = max;
+    if (this._scrollTop > max) {
+      this._scrollTop = max;
+      this._doc._shape++;
+    }
     return this._scrollTop;
   }
   set scrollTop(value) {
@@ -868,6 +939,7 @@ export class Element extends Node {
     const next = Math.min(max, Math.max(0, Number(value) || 0));
     if (next === this._scrollTop) return;
     this._scrollTop = next;
+    this._doc._shape++;
     this._realm.scrolled(this);
   }
   get scrollLeft() {
@@ -912,6 +984,7 @@ export class Element extends Node {
   }
 }
 mixin(Element.prototype, parentMixin);
+typed(Element, 1);
 
 const datasetHandler = {
   get(el, key) {
@@ -1260,6 +1333,8 @@ export class HTMLOptionElement extends HTMLElement {
     return this._selected ?? this._attrs.has("selected");
   }
   set selected(v) {
+    const list = v === true ? this.closest("select") : null;
+    if (list !== null && !list.multiple) for (const o of list.options) o._selected = false;
     this._selected = v === true;
   }
   get text() {
@@ -1368,6 +1443,8 @@ export class HTMLImageElement extends HTMLElement {
   naturalWidth = 0;
   naturalHeight = 0;
   _complete = false;
+  // The decoded picture, null when it did not load.
+  _picture = undefined;
   get src() {
     return this._attrs.get("src") ?? "";
   }
@@ -1508,9 +1585,6 @@ const TAGS = {
 };
 
 export class DocumentFragment extends Node {
-  get nodeType() {
-    return 11;
-  }
   get nodeName() {
     return "#document-fragment";
   }
@@ -1522,6 +1596,7 @@ export class DocumentFragment extends Node {
   }
 }
 mixin(DocumentFragment.prototype, parentMixin);
+typed(DocumentFragment, 11);
 export class ShadowRoot extends DocumentFragment {}
 
 export class Range {
@@ -1699,7 +1774,7 @@ export class TreeWalker {
     let descend = true;
     for (;;) {
       node._materialize();
-      if (descend && node.firstChild !== null) node = node.firstChild;
+      if (descend && node._first !== null) node = node._first;
       else {
         while (node !== this.root && node.nextSibling === null) node = node.parentNode;
         if (node === this.root) return null;
@@ -1720,7 +1795,9 @@ export class Document extends Node {
     super(null);
     this._ownRealm = realm;
     this._layout = layout;
+    // Counts every change of the tree or its attributes, and every change that can move something on the page.
     this._version = 0;
+    this._shape = 0;
     this._active = null;
     this._selection = new Selection(this);
     this._visibility = "visible";
@@ -1740,14 +1817,11 @@ export class Document extends Node {
     this.fonts = { ready: Promise.resolve(), addEventListener() {}, removeEventListener() {}, load: () => Promise.resolve([]), check: () => true };
     this.implementation = {};
   }
-  get nodeType() {
-    return 9;
-  }
   get nodeName() {
     return "#document";
   }
   get documentElement() {
-    return elementFrom(this.firstChild, "nextSibling");
+    return elementFrom(this._first, "nextSibling");
   }
   get head() {
     return this._head ?? null;
@@ -1826,7 +1900,7 @@ export class Document extends Node {
     return node;
   }
   getElementById(id) {
-    for (let n = this.firstChild; n !== null; n = walk(n, this)) if (n.nodeType === 1 && n._attrs.get("id") === id) return n;
+    for (let n = this._first; n !== null; n = walk(n, this)) if (n.nodeType === 1 && n._attrs.get("id") === id) return n;
     return null;
   }
   getSelection() {
@@ -1879,11 +1953,12 @@ export class Document extends Node {
   }
 }
 mixin(Document.prototype, parentMixin);
+typed(Document, 9);
 Object.defineProperty(Document.prototype, "ownerDocument", { get: () => null });
 
 function walk(node, root) {
   node._materialize();
-  if (node.firstChild !== null) return node.firstChild;
+  if (node._first !== null) return node._first;
   while (node !== root) {
     if (node.nextSibling !== null) return node.nextSibling;
     node = node.parentNode;

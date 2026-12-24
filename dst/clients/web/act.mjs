@@ -1,20 +1,18 @@
 // User-level actions, performed on the rendered controls. See "User actions" in ../PROTOCOL.md.
 
 import * as events from "../lib/events.mjs";
+import { draft, send } from "./compose.mjs";
+import * as manage from "./manage.mjs";
 import { button, editorText, enabled, find, findAll, labelOf, Page, propsAbove } from "./page.mjs";
-import { survey } from "./screen.mjs";
-import { toastsOf } from "./view.mjs";
-
-// How long a person waits for a screen to become usable before giving up, in virtual time.
-const PATIENCE = 5000;
-
-const taken = Object.freeze({ taken: true });
-const refused = (reason) => ({ taken: false, reason });
+import { composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
+import * as sessions from "./sessions.mjs";
+import { addressed, hideOverview, hideSessions, pagesShown, survey, visit } from "./screen.mjs";
 
 export async function act(realm, action) {
   const page = new Page(realm);
   const run = ACTIONS[action.do];
   if (run === undefined) return refused(`unknown action ${action.do}`);
+  if (IN_SESSION.has(action.do)) await uncover(page);
   return run(page, action);
 }
 
@@ -30,28 +28,22 @@ const ACTIONS = {
   "remove-pending": (page, { key }) => pendingAction(page, key, /^(Remove from queue|Dismiss)$/),
   "retry-pending": (page, { key }) => pendingAction(page, key, "Retry"),
   "steer-pending": (page, { key }) => pendingAction(page, key, "Steer now"),
-  rename: (page, { session, title }) => rename(page, session, title),
-  archive: (page, { session }) => menu(page, session, /^(Archive|Unarchive)$/),
   clear: (page) => send(page, { text: "/clear" }),
+  compact: (page) => send(page, { text: "/compact" }),
+  ...manage.ACTIONS,
+  ...sessions.ACTIONS,
   "load-older": loadOlder,
   press,
-  survey: async (page, { of }) => {
-    const reason = await survey(page, of);
-    return reason === null ? taken : refused(reason);
+  visit: async (page, { page: name, more }) => {
+    if (/^(overview|session) /.test(name) && !pagesShown(page.window).includes(name)) await uncover(page);
+    return ended(await visit(page, name, more));
   },
+  notes,
+  survey: async (page, { of }) => ended(await survey(page, of)),
 };
+const IN_SESSION = new Set(["send", "draft", "stop", "answer", "edit-pending", "remove-pending", "retry-pending", "steer-pending", "clear", "load-older", "notes", "compact", ...manage.IN_SESSION, ...sessions.IN_SESSION]);
 
 // ---- moving around ----
-
-const routeRef = (page) => {
-  const m = /^\/(?:s|thread)\/([^/]+)$/.exec(page.window.location.pathname);
-  return m === null ? null : decodeURIComponent(m[1]);
-};
-const paneOf = (page, ref) => find(page.document, "[data-pane-scaffold-root]", (el) => el.getAttribute("data-pane-scaffold-root") === `session:${ref}`);
-const openPane = (page) => {
-  const ref = routeRef(page);
-  return ref === null ? null : paneOf(page, ref);
-};
 
 async function open(page, { session }) {
   const { document: doc, realm } = page;
@@ -68,9 +60,25 @@ async function open(page, { session }) {
   return (await realm.until(() => routeRef(page) === session, PATIENCE)) ? taken : refused("the session did not open");
 }
 
+// Puts away what covers the open session, as a person would who wants to go on there.
+async function uncover(page) {
+  const { realm, window } = page;
+  if (page.mobile)
+    for (const name of pagesShown(window)) {
+      if (name === "sessions") await hideSessions(page);
+      else if (name.startsWith("overview ")) await hideOverview(page);
+    }
+  while (addressed(window) !== null && window.history.length > 1) {
+    const from = window.location.href;
+    window.history.back();
+    if (!(await realm.until(() => window.location.href !== from, PATIENCE))) return;
+  }
+  if (routeRef(page) !== null) await realm.until(() => composerOf(page) !== null, PATIENCE);
+}
+
 async function leave(page) {
   const { document: doc, realm, window } = page;
-  if (routeRef(page) === null) return refused("no session is open");
+  if (routeRef(page) === null && addressed(window) === null) return refused("no session is open");
   const back = find(doc, "[data-testid=topbar] button", (el) => /^back$/i.test(labelOf(el)));
   if (back !== null) await page.click(back);
   else {
@@ -84,49 +92,15 @@ async function leave(page) {
 
 // ---- the open session ----
 
-function composerOf(page) {
-  const pane = openPane(page);
-  return pane === null ? null : find(pane, "[data-testid=composer-form]");
-}
-
-async function compose(page, text, images) {
-  const form = composerOf(page);
-  if (form === null) return openPane(page) === null ? "no session is open" : "no composer";
-  const editor = find(form, "[role=textbox]");
-  if (editor === null) return "the composer is hidden";
-  if (images !== undefined && images.length > 0) {
-    const input = form.querySelector("input[type=file]");
-    if (input === null) return "no attachment control";
-    await page.files(input, images);
-  }
-  if (text !== undefined) {
-    // Attachment markers live in the text; typing goes after them, as with a real caret.
-    const ok = images?.length > 0 ? await page.append(editor, text) : await page.type(editor, text);
-    if (!ok) return "the composer is read-only";
-  }
-  return null;
-}
-
-async function draft(page, { text, images }) {
-  const reason = await compose(page, text, images);
-  return reason === null ? taken : refused(reason);
-}
-
-async function send(page, { text, images, mode = "auto" }) {
-  const reason = await compose(page, text, images);
+// Writes the shared note in place of what it says, and leaves the field.
+async function notes(page, { text }) {
+  const reason = await visit(page, "session notes");
   if (reason !== null) return refused(reason);
-  const form = composerOf(page);
-  if (form === null) return refused("the composer closed");
-  const control = find(form, mode === "steer" ? "[data-testid=composer-steer]" : "[data-testid=composer-submit]");
-  if (control === null) return refused(`no ${mode === "steer" ? "Steer" : "Send"} control`);
-  if (!enabled(control)) return refused("the control is disabled");
-  const before = new Set(toastsOf(page.document));
-  const pressed = editorText(find(form, "[role=textbox]"));
-  await page.click(control);
-  // The app may decline the press itself: it says why and leaves the text where it was.
-  const error = toastsOf(page.document).find((el) => el.getAttribute("data-kind") === "error" && !before.has(el));
-  const left = composerOf(page);
-  if (error !== undefined && left !== null && editorText(find(left, "[role=textbox]")) === pressed) return refused(error.textContent);
+  const field = find(page.document, "[data-testid=shared-notes-editor] textarea");
+  if (field === null) return refused("the note cannot be written");
+  await page.type(field, text);
+  field.blur();
+  await page.settled();
   return taken;
 }
 
@@ -216,34 +190,6 @@ async function pendingAction(page, key, label, then) {
   return then === undefined ? taken : then();
 }
 
-async function menu(page, session, label) {
-  const { document: doc } = page;
-  const trigger = find(doc, "button", (el) => el.querySelector("[data-session-actions-ref]")?.getAttribute("data-session-actions-ref") === session);
-  if (trigger === null) return refused("no session menu");
-  await page.click(trigger);
-  const item = find(doc, "[role=menuitem]", (el) => (label instanceof RegExp ? label.test(labelOf(el)) : labelOf(el) === label));
-  if (item === null || !enabled(item)) {
-    await page.key(doc.activeElement ?? doc.body, "Escape");
-    return refused(item === null ? "the menu does not offer it" : "the menu item is disabled");
-  }
-  await page.click(item);
-  return taken;
-}
-
-async function rename(page, session, title) {
-  const { document: doc } = page;
-  const result = await menu(page, session ?? routeRef(page), "Rename");
-  if (!result.taken) return result;
-  const dialog = find(doc, "[role=dialog]");
-  const input = dialog === null ? null : find(dialog, "input");
-  if (input === null) return refused("no name field");
-  await page.type(input, title);
-  const save = findAll(dialog, "button").find((el) => labelOf(el) === "Rename") ?? null;
-  if (save === null || !enabled(save)) return refused("Rename is disabled");
-  await page.click(save);
-  return taken;
-}
-
 // Any other visible control, by test id or accessible name.
 async function press(page, { testid, label }) {
   const el = testid === undefined ? button(page.document, label) : find(page.document, `[data-testid="${testid}"]`);
@@ -278,7 +224,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
   const resolving = () => find(doc, "[data-testid=spawn-effective-access]")?.getAttribute("data-state") === "pending";
   await realm.until(() => !resolving(), PATIENCE);
   if (model !== undefined || find(doc, "[data-testid=spawn-model-slot]")?.getAttribute("data-state") === "required") {
-    const reason = await chooseModel(page, model);
+    const reason = await manage.chooseModel(page, find(doc, "[data-testid=spawn-model-trigger]"), model);
     if (reason !== null) return refused(reason);
   }
   if (images.length > 0) {
@@ -322,15 +268,5 @@ async function chooseDirectory(page, cwd) {
   const use = () => button(doc, "Use this folder");
   if (!(await realm.until(() => use() !== null && enabled(use()), PATIENCE))) return "the directory was refused";
   await page.click(use());
-  return null;
-}
-
-async function chooseModel(page, model) {
-  const { document: doc, realm } = page;
-  if (!(await page.click(find(doc, "[data-testid=spawn-model-trigger]")))) return "no model control";
-  // An option's id ends in the provider and the model's own name; the text has the name people read.
-  const option = () => find(doc, "[role=option]", (el) => model === undefined || el.id.endsWith(`:${model}`) || el.id.endsWith(`/${model}`));
-  if (!(await realm.until(() => option() !== null, PATIENCE))) return "the model is not offered";
-  await page.click(option());
   return null;
 }

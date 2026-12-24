@@ -1,22 +1,8 @@
 // What a person can see now, read off the elements the app rendered. Nothing is recomputed here.
 
-import { createHash } from "node:crypto";
-import { conversationScreen, enabled, find, findAll, labelOf, Phone, propsAbove, testId, textOf } from "./screen.mjs";
-
-const digests = new Map();
-function sha(base64) {
-  let digest = digests.get(base64);
-  if (digest === undefined) {
-    if (digests.size > 2000) digests.clear();
-    digest = createHash("sha256").update(Buffer.from(base64, "base64")).digest("hex").slice(0, 16);
-    digests.set(base64, digest);
-  }
-  return digest;
-}
-const imageId = (url) => {
-  const inline = /^data:[^,]*;base64,(.*)$/s.exec(url)?.[1];
-  return inline !== undefined ? sha(inline) : (/([0-9a-f]{16})[0-9a-f]{48}(?:[/?#]|$)/.exec(url)?.[1] ?? url);
-};
+import { promised, shownAs } from "../lib/pictures.mjs";
+import { conversationScreen, enabled, find, findAll, keyAbove, labelOf, Phone, propsAbove, sourcesOf, testId, textOf } from "./screen.mjs";
+import { pageShown } from "./survey.mjs";
 
 // What the app's ConnectionProvider gives everything under it.
 export function connection(container) {
@@ -30,12 +16,14 @@ export function view(realm) {
   const link = connection(container);
   const phase = link?.state ?? "loading";
   const out = { connected: phase === "ready", phase, path: phone.route?.name ?? "", sessions: [] };
+  const page = pageShown(phone);
+  if (page !== null) out.pages = [page];
   const toasts = findAll(container, (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("toast:")).map((el) => textOf(find(el, (e) => e.type === "Text") ?? el));
   if (toasts.length > 0) out.toasts = toasts;
   if (device.dialogs.length > 0) out.dialog = { title: device.dialogs.at(-1).title, buttons: device.dialogs.at(-1).buttons.map((b) => b.label) };
   const screen = conversationScreen(container);
-  if (screen !== null) out.open = pane(screen);
-  if (phone.route?.name === "Sessions") out.sessions = sessions(phone.screen);
+  if (screen !== null) out.open = pane(screen, realm);
+  if (phone.route?.name === "Sessions") Object.assign(out, { sessions: sessions(phone.screen) }, organized(phone.screen));
   const prompt = find(container, testId("session-prompt"));
   if (prompt !== null) {
     const start = find(phone.screen, (el) => el.type === "Pressable" && /^Start/.test(labelOf(el)));
@@ -71,6 +59,22 @@ function sessions(screen) {
   return out;
 }
 
+export const projectOf = (el) => propsAbove(el, (p) => p.item?.kind === "project")?.item.project ?? null;
+// The pinned categories with the sessions the Board shows in them, and the projects it shows.
+function organized(screen) {
+  const pins = [];
+  for (const el of findAll(screen, testId("pin-section"))) {
+    const { name } = propsAbove(el, (p) => p.section?.name !== undefined).section;
+    const refs = findAll(el, isRow).map((row) => rowOf(row).row.ref);
+    if (refs.length > 0) pins.push({ section: name, sessions: [...new Set(refs)] });
+  }
+  const projects = findAll(screen, testId("project-row")).map((el) => {
+    const { key, name, favorite } = projectOf(el);
+    return { key, name, ...(favorite ? { favorite: true } : {}) };
+  });
+  return { ...(pins.length === 0 ? {} : { pins }), ...(projects.length === 0 ? {} : { projects }) };
+}
+
 // The open session's store: what the screen subscribes to.
 const storeOf = (screen) => {
   const any = find(screen, (el) => el !== screen && el.type === "View");
@@ -90,7 +94,7 @@ export function composerOf(screen) {
 
 export const transcript = (screen) => find(screen, (el) => el.type === "FlatList" && el.props.CellRendererComponent !== undefined);
 
-function pane(screen) {
+export function pane(screen, realm) {
   const { ref, title } = screen.props.route.params;
   const state = storeOf(screen)?.getState() ?? null;
   const conversation = state?.conversation ?? null;
@@ -106,9 +110,11 @@ function pane(screen) {
     status: conversation?.status.type ?? "",
     loading: conversation === null,
     ...(error ? { error: String(error.message ?? error) } : {}),
-    rows: transcriptRows(data),
-    pending: data.filter((row) => row.kind === "ghost").map((row) => ghost(row.ghost, screen)),
+    rows: transcriptRows(data, (image) => shownAs(realm, image.src)),
+    ...(conversation === null ? {} : settings(conversation)),
+    pending: waiting(screen).map(({ ghost, drawn }) => pending(ghost, screen, drawn)),
     ...(more === undefined ? {} : { moreQueued: more.count }),
+    requests: requests(screen, conversation).map(({ choices, ...request }) => ({ ...request, choices: choices.filter((c) => enabled(c.el)).map((c) => labelOf(c.el)) })),
     questions: questions(screen),
     draft: { text: field?.props.value ?? "", images: card === null ? [] : stagedImages(card) },
     canSend: slot !== null && !stopping && enabled(slot),
@@ -122,26 +128,26 @@ function pane(screen) {
 const base = (row, kind, text, extra) => ({ key: row.transcriptKey ?? row.id, kind, text, images: [], status: "completed", pending: false, turn: row.turnId ?? "", ...extra });
 
 // The phone draws a message's images as a row of their own right after it.
-function transcriptRows(data) {
+function transcriptRows(data, picture) {
   const rows = [];
   for (const row of data) {
     const owner = row.kind === "attachments" ? rows.findLast((r) => r.key === row.sourceTranscriptKey) : undefined;
-    if (owner === undefined) rows.push(...rowsOf(row));
-    else owner.images = owner.images.concat(row.items.map((a) => imageId(a.src)));
+    if (owner === undefined) rows.push(...rowsOf(row, picture));
+    else owner.images = owner.images.concat(row.items.map(picture));
   }
   return rows;
 }
 
-function rowsOf(row) {
+function rowsOf(row, picture) {
   switch (row.kind) {
     case "user":
       return [base(row, row.origin === "steered" ? "steering" : "user", row.text)];
     case "assistant":
       return [base(row, "assistant", row.markdown, { status: row.streaming ? "inProgress" : "completed" })];
     case "activity":
-      return [step(row)];
+      return [step(row, picture)];
     case "run":
-      return row.steps.map((s) => step(s, row.id));
+      return row.steps.map((s) => step(s, picture, row.id));
     case "failure":
       return [base(row, "error", row.title, { status: "failed", error: row.detail })];
     case "notice":
@@ -149,9 +155,9 @@ function rowsOf(row) {
     case "note":
       return [base(row, "note", row.text)];
     case "details":
-      return row.entries.map((e) => ({ ...rowsOf(e)[0], group: row.id }));
+      return row.entries.map((e) => ({ ...rowsOf(e, picture)[0], group: row.id }));
     case "attachments":
-      return [base(row, "attachments", "", { images: row.items.map((a) => imageId(a.src)) })];
+      return [base(row, "attachments", "", { images: row.items.map(picture) })];
     case "question":
       return [base(row, "question", row.questions.map((q) => q.question).join("\n"))];
     // What the list adds around the conversation is not of it.
@@ -164,13 +170,13 @@ function rowsOf(row) {
       return [base(row, row.kind, "")];
   }
 }
-function step(row, group) {
+function step(row, picture, group) {
   const { detail } = row;
   const thought = row.family === "reasoning";
   const summary = detail.description ?? detail.summary;
   return base(row, thought ? "reasoning" : "tool", thought ? (detail.output ?? "") : "", {
     status: row.state,
-    images: (row.images ?? []).map((a) => imageId(a.src)),
+    images: (row.images ?? []).map(picture),
     ...(thought ? {} : { tool: row.label }),
     ...(detail.callId ? { call: detail.callId } : {}),
     ...(detail.output && !thought ? { output: detail.output } : {}),
@@ -186,7 +192,26 @@ const STATES = { steering: "sending", queued: "queued", held: "held", sending: "
 const WAITS = /\bnext turn\b/i;
 const LABELS = { steerNow: "Steer now", sendNow: "Send now", edit: "Edit", cancel: "Cancel", check: "Check", discard: "Discard" };
 
-function ghost(ghost, screen) {
+// Every waiting message in the app's own order, and whether the list draws it. The list counts the queued ones past the
+// first few in a row of its own; the app made it from all of them, and keeps them as the text it compares them by.
+export function waiting(screen) {
+  const list = transcript(screen);
+  const data = list?.props.data ?? [];
+  const drawn = data.filter((row) => row.kind === "ghost").map((row) => row.ghost);
+  const folded = data.find((row) => row.kind === "moreQueued")?.count ?? 0;
+  if (folded === 0) return drawn.map((ghost) => ({ ghost, drawn: true }));
+  const keys = new Set(drawn.map((ghost) => ghost.key));
+  for (const source of sourcesOf(list, data)) {
+    const all = typeof source === "string" && source.startsWith("[") ? JSON.parse(source) : [];
+    if (all.length === drawn.length + folded) return all.map((ghost) => ({ ghost, drawn: keys.has(ghost.key) }));
+  }
+  throw new Error(`${folded} waiting messages cannot be read`);
+}
+
+// The control that opens the messages the list only counts.
+export const moreQueued = (screen) => find(transcript(screen), (el) => el.type === "Pressable" && keyAbove(el, (k) => k === "ghost:moreQueued") !== null);
+
+function pending(ghost, screen, onScreen) {
   const offered = [...new Set([...ghost.buttons, ...ghost.menu])];
   const drawn = ghost.showDraftAttachments || ghost.origin.kind === "draft" ? find(screen, (el) => el.props.testID === `ghost:${ghost.state}`) : null;
   return {
@@ -198,7 +223,31 @@ function ghost(ghost, screen) {
     caption: ghost.caption,
     ...(ghost.origin.clientMutationId ? { mutation: ghost.origin.clientMutationId } : {}),
     controls: offered.map((action) => (action === "cancel" && ghost.localQueued ? "Remove" : LABELS[action])),
+    ...(onScreen ? {} : { offScreen: true }),
   };
+}
+
+const settings = ({ model, modelProfile, modelProvider, reasoningEffort, goal }) => ({
+  model: [modelProfile || (modelProvider !== model ? modelProvider : ""), model || modelProvider].filter(Boolean).join("/"),
+  effort: reasoningEffort ?? "",
+  ...(goal?.objective ? { goal: { objective: goal.objective, status: goal.status } } : {}),
+});
+
+// What the agent, or the harness it runs in, waits for permission to do, with the controls that answer. The phone shows
+// one request at a time and counts the others.
+export function requests(screen, conversation = storeOf(screen)?.getState().conversation) {
+  const out = [];
+  const card = find(screen, testId("approval-dock"));
+  const front = card === null ? undefined : propsAbove(card, (p) => p.request?.escalationId !== undefined)?.request.escalationId;
+  for (const { escalationId, tool, deniedPath, requestedPath, mode } of conversation?.pendingEscalations ?? []) {
+    const choices = escalationId !== front ? [] : findAll(card, (el) => /^approval-(allow:|deny$)/.test(el.props.testID ?? "")).map((el) => ({ el, verdict: el.props.testID === "approval-deny" ? "reject" : "allow" }));
+    out.push({ id: escalationId, kind: "sandbox", tool, path: deniedPath, ...(requestedPath ? { asked: requestedPath } : {}), mode, ...(escalationId === front ? {} : { offScreen: true }), choices });
+  }
+  for (const { requestId, title, options } of conversation?.pendingAcpPermissions ?? []) {
+    const buttons = findAll(screen, (el) => el.type === "Pressable" && propsAbove(el, (p) => p.card?.requestId === requestId) !== null);
+    out.push({ id: requestId, kind: "harness", title, ...(buttons.length > 0 ? {} : { offScreen: true }), choices: buttons.map((el, i) => ({ el, verdict: options[i].kind.split("_")[0] })) });
+  }
+  return out;
 }
 
 export const dock = (screen) => find(screen, testId("question-dock"));
@@ -219,5 +268,5 @@ function questions(screen) {
 }
 
 function stagedImages(root) {
-  return findAll(root, (el) => el.type === "Image" && /^Image /.test(el.props.accessibilityLabel ?? "") && typeof el.props.source?.uri === "string").map((el) => imageId(el.props.source.uri));
+  return findAll(root, (el) => el.type === "Image" && /^Image /.test(el.props.accessibilityLabel ?? "") && typeof el.props.source?.uri === "string").map((el) => promised(el.props.source.uri));
 }

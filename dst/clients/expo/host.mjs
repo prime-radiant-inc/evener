@@ -9,7 +9,7 @@ import { serve, World } from "../lib/host.mjs";
 import { installBrowser } from "../lib/realm.mjs";
 import { act } from "./act.mjs";
 import { Device, Disk, runtimeScheduler } from "./device.mjs";
-import { screen } from "./survey.mjs";
+import { PAGES, screen } from "./survey.mjs";
 import { view } from "./view.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +38,7 @@ export function createExpoWorld(dist = process.env.DST_EXPO_DIST ?? path.join(he
   const kind = {
     name: "expo",
     capabilities: ["act", "view", "survey", "crash-after-tasks", "crash-after-steps"],
+    pages: PAGES,
     start(realm, { url, token, options = {} }) {
       const { profile } = realm;
       if (profile.clients.size > 1) throw new Error(`a phone runs one app at a time: profile ${profile.name} is in use`);

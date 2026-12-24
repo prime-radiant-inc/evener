@@ -227,6 +227,11 @@ function cloneWith(value, seen) {
 }
 
 // The pixel size of the image formats the product accepts, or null for bytes no browser would decode.
+// A picture as a device decodes it, or null when the bytes are none.
+export function decodePicture(bytes) {
+  const size = imageSize(bytes);
+  return size === null ? null : { bytes, ...size };
+}
 export function imageSize(bytes) {
   const b = bytes;
   if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47)

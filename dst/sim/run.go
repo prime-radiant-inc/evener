@@ -6,8 +6,12 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"simrt"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +31,7 @@ type Submission struct {
 	// Withdrawn is set when the user took the message back or replaced it.
 	Withdrawn string `json:"withdrawn,omitempty"`
 	starting  bool   // the first message of a new session
+	again     bool   // it came back to the box and was sent anew
 	text      string // as planned
 	boot      int    // which start of the client took it
 }
@@ -39,6 +44,7 @@ type Chat struct {
 	File   string
 	Daemon *kernel.Proc
 	Host   string // the machine it runs on; "" is the hub's own
+	Cut    bool   // an older version ended while a call of a tool had no result yet
 }
 
 // Runner carries out a plan.
@@ -53,12 +59,15 @@ type Runner struct {
 	Film     *Film
 	Ends     []End
 	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
+	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
 	vanished time.Duration                           // when connections last led nowhere
 	tookBy   map[string]*Client                      // by marker: the client that last took it
 	files    ledger
 	spoils   []spoiled
+	lacks    map[string][]string       // what the hub and the daemons that start now are too old for
+	version  map[*kernel.Proc][]string // the same for those that run
 }
 
 type restore struct {
@@ -122,7 +131,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	if r.Film != nil {
 		r.film(r.Film)
 	}
-	r.acting = map[string]func(bool, string){}
+	r.acting, r.editing = map[string]func(bool, string){}, map[*Client]bool{}
 	r.tookBy = map[string]*Client{}
 	r.answered = map[string]time.Duration{}
 	w.OnAct = func(id string, taken bool, why string) {
@@ -241,6 +250,9 @@ func (r *Runner) Do(s Step) {
 	w := r.W
 	w.K.Trace.Note("plan", "step", s.String())
 	c := r.client(s.On)
+	if c != nil && (s.Do == "send" || s.Do == "edit") { // the box is taken until the edited text is in it and sent again
+		w.Run(5*time.Second, func() bool { return !r.editing[c] })
+	}
 	switch s.Do {
 	case "send", "stop", "edit", "remove": // these go to whatever is on the screen
 		s.Chat = r.onScreen(c, s.Chat)
@@ -256,7 +268,8 @@ func (r *Runner) Do(s Step) {
 		if w.Far != nil {
 			form["host"], form["cwd"] = cmp.Or(s.Host, "local"), filepath.Join(w.Root, s.Host, "home/work")
 		}
-		if c != nil && c.Host.Kind == "expo" { // its form asks for a model only by refusing to start
+		// These forms ask for a model only by refusing to start.
+		if c != nil && (c.Host.Kind == "expo" || c.Host.Kind == "web" && s.Host != "") {
 			form["model"] = "sim/sim-1"
 		}
 		r.submit(c, s, form)
@@ -274,8 +287,15 @@ func (r *Runner) Do(s Step) {
 				r.Ends = append(r.Ends, End{chat.ID, w.Now().Microseconds(), "stopped"})
 			}
 		}
-		if ok, why := r.actThen(c, map[string]any{"do": "stop"}, stopped); ok {
-			stopped(true, why)
+		for range 30 { // the button may not be there yet, or be asleep because it has just come up
+			if ok, why := r.actThen(c, map[string]any{"do": "stop"}, stopped); ok || why == "pending" {
+				stopped(ok, why)
+				break
+			}
+			if s.When == nil {
+				break
+			}
+			w.Run(50*time.Millisecond, nil)
 		}
 	case "rename":
 		if chat != nil && chat.ID != "" {
@@ -503,6 +523,11 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 		return again
 	}
 	r.tookBy[held] = c
+	for _, x := range r.Sent {
+		if x.Marker == held {
+			x.again = true
+		}
+	}
 	return ""
 }
 
@@ -630,6 +655,7 @@ func (r *Runner) pending(c *Client, s Step) {
 		attach(action, s.Text)
 	}
 	done := func(taken bool, _ string) {
+		delete(r.editing, c)
 		if !taken {
 			return
 		}
@@ -638,8 +664,12 @@ func (r *Runner) pending(c *Client, s Step) {
 			r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
 		}
 	}
-	if taken, why := r.actThen(c, action, done); taken {
+	r.editing[c] = s.Do == "edit"
+	switch taken, why := r.actThen(c, action, done); {
+	case taken:
 		done(true, why)
+	case why != "pending":
+		delete(r.editing, c)
 	}
 }
 
@@ -665,45 +695,76 @@ func (r *Runner) asks(c *Client, limit time.Duration) {
 }
 
 // await lets the installation run until the condition of a step holds, and
-// returns how long that took.
+// returns how long that took. A process that is gone may be on its way back.
 func (r *Runner) await(s Step) time.Duration {
 	w, start := r.W, time.Now()
+	limit := ms2(int(s.When.Limit))
 	if c := r.client(s.When.On); c != nil {
 		if s.When.Ask {
-			r.asks(c, ms2(int(s.When.Limit)))
+			r.asks(c, limit)
 			return time.Since(start)
 		}
 		from := c.frames
-		w.Run(ms2(int(s.When.Limit)), func() bool { return c.frames >= from+s.When.Op })
+		w.Run(limit, func() bool { return c.frames >= from+s.When.Op })
 		return time.Since(start)
 	}
-	p := w.Hub
-	if s.When.On == farHost && w.Far != nil {
-		p = w.Far.Hub()
-	}
-	if s.When.On == "daemon" {
-		c := r.Chats[s.Chat]
-		if c == nil {
-			return 0
+	var p *kernel.Proc
+	w.Run(limit, func() bool {
+		switch p = w.Hub; {
+		case s.When.On == farHost && w.Far != nil:
+			p = w.Far.Hub()
+		case s.When.On == "daemon":
+			p = nil
+			if c := r.Chats[s.Chat]; c != nil {
+				p = c.Daemon
+			}
 		}
-		p = c.Daemon
-	}
+		return p == nil || !p.Exited && !p.Ending
+	})
 	if p == nil || p.Exited || p.Ending {
-		return 0
+		return time.Since(start)
 	}
 	met := false
 	p.HoldAt(&kernel.Hold{
 		Op: s.When.Op, File: s.When.File, Quiet: ms2(int(s.When.Quiet)), After: s.When.After, For: ms2(int(s.When.For)),
-		Begin: func() { met = true },
+		Locks: s.When.Locks, Any: s.When.Any, Begin: func() { met = true },
 	})
-	w.Run(ms2(int(s.When.Limit)), func() bool { return met })
+	w.Run(limit-time.Since(start), func() bool { return (met && s.When.Locks == 0) || simrt.Stalled() != nil })
 	p.HoldAt(nil)
+	if s.When.Locks > 0 {
+		w.K.Trace.Note("plan", "stall", where(simrt.Stalled()))
+		simrt.Stall(0, 0, 0, 0)
+	}
 	return time.Since(start)
+}
+
+// where names the functions of the program that a goroutine was in.
+func where(pcs []uintptr) string {
+	var out []string
+	if len(pcs) > 0 {
+		for frames, more := runtime.CallersFrames(pcs), true; more && len(out) < 4; {
+			var f runtime.Frame
+			if f, more = frames.Next(); strings.Contains(f.Function, "/evener/") {
+				out = append(out, path.Base(f.Function)+":"+strconv.Itoa(f.Line))
+			}
+		}
+		out = append(out, "")
+	}
+	return cmp.Or(strings.Join(out, " "), "not reached")
 }
 
 // Play runs the steps of the plan.
 func (r *Runner) Play() {
 	w := r.W
+	if r.Plan.Lag > 0 {
+		t := r.disturb("a busy processor")
+		t.to = lasting
+		simrt.Lag(uint32(uint64(r.Plan.Lag) << 32 / 1e6))
+		r.restores = append(r.restores, &restore{name: t.what, f: func() {
+			t.to = w.Now()
+			w.K.Trace.Note("plan", "lag", strconv.FormatUint(simrt.Lag(0), 10)+" times")
+		}})
+	}
 	base := time.Now()
 	for _, s := range r.Plan.Steps {
 		if wait := time.Until(base.Add(ms2(int(s.At)))); wait > 0 {

@@ -61,7 +61,7 @@ extension Phone {
                 if case .pending(let row) = block.content { row } else { nil }
             }
             : scope.transcript.pending.inTranscript(dockShowsWaiting: scope.transcript.dockShowsWaiting).shown
-        let pending = sending.map { Waiting($0) } + Waiting.messages(of: scope)
+        let pending = sending.map(Waiting.init(sending:)) + Waiting.messages(of: scope) + Waiting.folded(of: scope)
         return [
             "ref": .string(scope.ref),
             "title": .string(scope.title),

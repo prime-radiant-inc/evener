@@ -26,6 +26,7 @@ import (
 //	disagree    two clients, or a client and the record, show different things
 //	stuck       the installation is idle but something claims to be working
 //	unanswered  a saved message never reached the model
+//	unheeded    something went on although the person had stopped it
 //	broken      a process or client failed that nobody disturbed
 //	rewritten   a saved record changed after it was written
 
@@ -91,6 +92,7 @@ func (r *Runner) Check() {
 	r.checkRequests(records)
 	r.checkDeliveries(records)
 	r.checkWork(true)
+	r.checkStops()
 	r.each(func(f *Feature) {
 		if f.Check != nil {
 			f.Check(r, e)
@@ -173,6 +175,10 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 			}
 			for _, x := range p.Rows {
 				if x.Status == "running" || x.Status == "inProgress" || x.Status == "in_progress" {
+					if c.Cut {
+						w.known("tool of an older version", fmt.Sprintf("%s: row %q in chat %d is %s for ever", id, x.Text, c.Slot, x.Status))
+						continue
+					}
 					w.fault("stuck", fmt.Sprintf("%s: row %q (%s) in chat %d is %s for ever", id, x.Text, x.Kind, c.Slot, x.Status))
 				}
 			}
@@ -283,7 +289,7 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 	if rec == nil || p.HasOlder {
 		return
 	}
-	delivered := map[string]bool{}
+	delivered, loose := map[string]bool{}, map[string]bool{}
 	for _, e := range rec.Entries {
 		delivered[e.Said] = true
 		for _, x := range e.Calls {
@@ -299,9 +305,15 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 			saved = append(saved, markersIn(e.Text)...)
 		case "ASSISTANT":
 			// What the model says counts as said once it is marked as given
-			// to the person or the call that says it has its result.
+			// to the person or the call that says it has its result. An older
+			// version left no such mark, so both are right then.
+			marks := answerMark.FindAllString(e.Text, -1)
 			if !slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return x.Name == "communicate" && !delivered[x.ID] }) {
-				saved = append(saved, answerMark.FindAllString(e.Text, -1)...)
+				saved = append(saved, marks...)
+			} else if e.Turn == "" {
+				for _, m := range marks {
+					loose[m] = true
+				}
 			}
 		}
 	}
@@ -310,7 +322,11 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 		case "user", "steering":
 			seen = append(seen, markersIn(x.Text)...)
 		case "assistant":
-			seen = append(seen, answerMark.FindAllString(x.Text, -1)...)
+			for _, m := range answerMark.FindAllString(x.Text, -1) {
+				if !loose[m] {
+					seen = append(seen, m)
+				}
+			}
 		}
 	}
 	if d := diff(saved, seen); d != "" {
@@ -407,7 +423,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		} else if s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && kept[s.Marker] == "" {
 			w.fault("lost", fmt.Sprintf("message %s, taken by %s for chat %d, is neither saved nor shown", s.Marker, s.Client, s.Chat))
 		}
-		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 {
+		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again {
 			k := lane{s.Client, s.Chat}
 			if p := last[k]; p != nil && saved[p.Marker] > saved[s.Marker] && !r.stoppedBetween(s.Chat, p.At, s.At) {
 				what := fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat)
@@ -481,19 +497,21 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 				final = ""
 			case e.Kind == "COMMUNICATE" && e.Final:
 				final = e.Turn
-			case e.Kind == "ASSISTANT" && e.Turn == final:
+			case e.Kind == "ASSISTANT" && final != "" && e.Turn == final:
 				w.fault("repeated", fmt.Sprintf("chat %d answered in %s, and then again: %v", c.Slot, e.Turn, e.marks()))
 				final = ""
 			}
 		}
 		results := map[string]int{}
 		calls := map[string]bool{}
+		broken := map[string]bool{} // turns that ended before all tools had
 		for _, e := range rec.Entries {
 			if e.Kind == "ASSISTANT" {
 				for _, m := range e.marks() {
 					count[m]++
 				}
 			}
+			broken[e.Turn] = broken[e.Turn] || e.Broken != ""
 			for _, x := range e.Calls {
 				if x.Result {
 					results[x.ID]++
@@ -516,7 +534,7 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 				}
 				if n := results[x.ID]; n == 0 && w.hadBadDisk(e.At.Sub(Epoch), end) {
 					w.known("R01", fmt.Sprintf("the result of tool call %s (%s) in chat %d met a disk that took nothing", x.ID, x.Name, c.Slot))
-				} else if n != 1 && !(n == 0 && c.Daemon != nil && c.Daemon.Exited) { // resuming the session settles it
+				} else if n != 1 && !(n == 0 && (c.Daemon == nil || c.Daemon.Exited || broken[e.Turn] || c.Cut)) { // resuming the session settles it
 					kind := "lost"
 					if n > 1 {
 						kind = "repeated"
@@ -548,7 +566,11 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
 	for _, d := range r.Ends {
-		if d.Session == c.Session && d.At >= c.At && d.At <= c.Ended+2e6 {
+		from := c.At
+		if d.Why == "stopped" { // pressed a moment before the model was asked
+			from -= 1e6
+		}
+		if d.Session == c.Session && d.At >= from && d.At <= c.Ended+2e6 {
 			return true
 		}
 	}
@@ -592,11 +614,15 @@ func (r *Runner) checkRequests(records map[int]*Record) {
 		if rec == nil {
 			continue
 		}
+		idle := !slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool { return x.Session == c.ID && !x.Side })
 		for _, e := range rec.Entries {
 			if e.Kind != "USER_INPUT" && e.Kind != "STEERING" {
 				continue
 			}
 			for _, m := range markersIn(e.Text) {
+				if idle && r.past(m) { // the history goes to the model with the next message
+					continue
+				}
 				if !asked[m] && !r.stoppedChat(c) {
 					w.fault("unanswered", fmt.Sprintf("message %s in chat %d never reached the model", m, c.Slot))
 				}

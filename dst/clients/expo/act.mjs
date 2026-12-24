@@ -1,14 +1,12 @@
 // User-level actions, performed on the rendered controls. See "User actions" in ../PROTOCOL.md.
 
-import { batchOf, composerOf, connection, dock, isRow, rowOf, transcript } from "./view.mjs";
+import { batchOf, composerOf, connection, dock, isRow, moreQueued, pane, rowOf, transcript, waiting } from "./view.mjs";
+import { draft, send } from "./compose.mjs";
+import * as manage from "./manage.mjs";
+import { ended, open, PATIENCE, refOf, refused, row, session, sessionMenu, taken, toBoard } from "./reach.mjs";
 import { button, conversationScreen, enabled, find, findAll, keyAbove, labelOf, modals, Phone, propsAbove, testId, textOf } from "./screen.mjs";
-import { survey } from "./survey.mjs";
-
-// How long a person waits for a screen to become usable before giving up, in virtual time.
-const PATIENCE = 5000;
-
-const taken = Object.freeze({ taken: true });
-const refused = (reason) => ({ taken: false, reason });
+import * as sessions from "./sessions.mjs";
+import { endVisit, pageShown, survey, visit } from "./survey.mjs";
 
 export async function act(realm, action) {
   const phone = new Phone(realm);
@@ -16,6 +14,8 @@ export async function act(realm, action) {
   if (run === undefined) return refused(`unknown action ${action.do}`);
   // A dialog covers the app: only its own buttons, or Back, can be pressed.
   if (phone.device.dialogs.length > 0 && action.do !== "press" && action.do !== "leave") return refused(`a dialog is open: ${phone.device.dialogs.at(-1).title}`);
+  const inSession = action.do === "visit" ? /^overview /.test(action.page) && pageShown(phone) !== action.page : IN_SESSION.has(action.do);
+  if (inSession) await endVisit(phone, (ref) => reopen(phone, ref));
   return run(phone, action);
 }
 
@@ -23,7 +23,7 @@ const ACTIONS = {
   start,
   open,
   leave,
-  send,
+  send: (phone, action) => (action.mode === "steer" ? steer(phone, action) : send(phone, action)),
   draft,
   stop,
   answer,
@@ -31,45 +31,22 @@ const ACTIONS = {
   "remove-pending": (phone, { key }) => ghostAction(phone, key, ["Cancel", "Remove", "Discard", "Cancel message"]),
   "retry-pending": (phone, { key }) => ghostAction(phone, key, ["Check", "Send now"]),
   "steer-pending": (phone, { key }) => ghostAction(phone, key, ["Steer now"]),
-  rename: async () => refused("Android offers no Rename"),
-  archive,
   clear: (phone) => send(phone, { text: "/clear" }),
+  ...manage.ACTIONS,
+  ...sessions.ACTIONS,
   "load-older": loadOlder,
   press,
-  survey: async (phone, { of }) => {
-    const reason = await survey(phone, of, (session) => open(phone, { session }));
-    return reason === null ? taken : refused(reason);
-  },
+  visit: async (phone, { page, more }) => ended(await visit(phone, page, more)),
+  notes,
+  survey: async (phone, { of }) => ended(await survey(phone, of, (session) => open(phone, { session }))),
 };
-
-const refOf = (phone) => (phone.route?.name === "Conversation" || phone.route?.name === "Subagent" ? phone.route.params.ref : null);
-const session = (phone) => (refOf(phone) === null ? null : phone.screen);
+const IN_SESSION = new Set(["send", "draft", "stop", "answer", "edit-pending", "remove-pending", "retry-pending", "steer-pending", "clear", "load-older", "notes", ...manage.IN_SESSION, ...sessions.IN_SESSION]);
 
 // ---- moving around ----
 
-async function open(phone, { session: ref }) {
-  if (refOf(phone) === ref) return taken;
-  if (!(await toBoard(phone))) return refused("the session list cannot be reached");
-  const row = () => (phone.screen === null ? null : find(phone.screen, (el) => isRow(el) && rowOf(el)?.row.ref === ref));
-  if (row() !== null) await phone.press(row());
-  else {
-    // A session the Board does not show is opened the way an alert or a link to it does.
-    if (phone.screen === null) return refused("the app is still loading");
-    const { navigation } = phone.screen.props;
-    const hubId = connection(phone.container)?.activeProfile?.id;
-    if (hubId === undefined) return refused("no hub is chosen");
-    navigation.navigate("Conversation", { hubId, ref, title: "" });
-    await phone.settled();
-  }
-  return (await phone.until(() => refOf(phone) === ref, PATIENCE)) ? taken : refused("the session did not open");
-}
-
-// Backs out of whatever is in front until the Board shows.
-async function toBoard(phone) {
-  for (let i = 0; phone.route !== null && phone.route.name !== "Sessions"; i++) {
-    if (i > 8 || phone.route.name === "Hubs" || !(await phone.back())) return false;
-  }
-  return true;
+async function reopen(phone, ref) {
+  await open(phone, { session: ref });
+  await phone.until(() => session(phone) !== null && !pane(session(phone), phone.realm).loading, PATIENCE);
 }
 
 async function leave(phone) {
@@ -78,51 +55,8 @@ async function leave(phone) {
 
 // ---- the open session ----
 
-const field = (screen) => (screen === null ? null : find(screen, testId("composer-message")));
-
-async function compose(phone, text, images) {
-  const screen = session(phone);
-  if (screen === null) return "no session is open";
-  if (modals(phone.container).length > 0) return "a menu covers the composer";
-  if (field(screen) === null) return "no composer";
-  if (images !== undefined && images.length > 0) {
-    if (!(await phone.press(button(screen, "Add")))) return "no attachment control";
-    phone.device.photos = images;
-    if (!(await phone.choose("Photo library"))) return "the photo library is not offered";
-    await phone.settled();
-  }
-  if (text !== undefined && !(await phone.type(field(session(phone)), text, { append: images?.length > 0 }))) return "the composer is read-only";
-  return null;
-}
-
-async function draft(phone, { text, images }) {
-  const reason = await compose(phone, text, images);
-  return reason === null ? taken : refused(reason);
-}
-
-async function send(phone, { text, images, mode = "auto" }) {
-  if (mode === "steer") return steer(phone, text, images);
-  const reason = await compose(phone, text, images);
-  if (reason !== null) return refused(reason);
-  const { slot, stopping } = composerOf(session(phone));
-  if (slot === null || stopping) return refused("no Send control");
-  if (!enabled(slot)) return refused("Send is disabled");
-  const before = new Set(complaints(phone));
-  const pressed = field(session(phone)).props.value;
-  await phone.press(slot);
-  // The app may decline the press itself: it says why and leaves the text where it was.
-  const why = complaints(phone).find((text) => !before.has(text));
-  if (why !== undefined && pressed !== "" && field(session(phone))?.props.value === pressed) return refused(why);
-  return taken;
-}
-
-const complaints = (phone) => [
-  ...findAll(phone.screen, (el) => el.props.accessibilityRole === "alert").map(textOf),
-  ...phone.device.dialogs.map((d) => d.title),
-];
-
 // The phone has no Steer beside Send: a message is queued and then steered with.
-async function steer(phone, text, images) {
+async function steer(phone, { text, images }) {
   const before = new Set(ghosts(phone).map((g) => g.key));
   const result = await send(phone, { text, images });
   if (!result.taken) return result;
@@ -149,18 +83,6 @@ async function loadOlder(phone) {
   if (list === null) return refused("no transcript");
   phone.device.event(() => list.props.scroller.drag(0));
   await phone.settled();
-  return taken;
-}
-
-async function sessionMenu(phone, label) {
-  if (!(await phone.press(button(session(phone), "Session actions")))) return refused("no session menu");
-  const menu = modals(phone.container).at(-1) ?? null;
-  const item = menu === null ? null : find(menu, (el) => el.type === "Pressable" && labelOf(el).split(",")[0] === label);
-  if (item === null || !enabled(item)) {
-    await phone.back();
-    return refused(item === null ? "the menu does not offer it" : "the menu item is disabled");
-  }
-  await phone.press(item);
   return taken;
 }
 
@@ -211,18 +133,46 @@ async function answer(phone, { answers }) {
   return left !== null && enabled(left) && left.props.accessibilityLabel === props.accessibilityLabel ? refused("the answers were not sent") : taken;
 }
 
+// Writes the shared note in place of what it says, and leaves the field.
+async function notes(phone, { text }) {
+  const reason = await visit(phone, "overview notes and links");
+  if (reason !== null) return refused(reason);
+  const field = find(phone.screen, (el) => el.type === "TextInput" && el.props.accessibilityLabel === "Your note");
+  if (!(await phone.type(field, text))) return refused("the note cannot be written");
+  field.props.input.blur();
+  await phone.settled();
+  return taken;
+}
+
 // ---- waiting messages ----
 
 function ghosts(phone) {
   const screen = conversationScreen(phone.container);
-  const list = screen === null ? null : transcript(screen);
-  return (list?.props.data ?? []).filter((row) => row.kind === "ghost").map((row) => row.ghost);
+  return screen === null ? [] : waiting(screen).map(({ ghost }) => ghost);
 }
 
+const bubbleOf = (screen, key) => find(screen, (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("ghost:") && keyAbove(el, (k) => k === `ghost:${key}` || k === key) !== null);
 async function ghostAction(phone, key, labels, then) {
   const screen = session(phone);
-  const bubble = screen === null ? null : find(screen, (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("ghost:") && keyAbove(el, (k) => k === `ghost:${key}`) !== null);
-  if (bubble === null) return refused("no such pending row");
+  if (screen === null) return refused("no session is open");
+  const entry = waiting(screen).find(({ ghost }) => ghost.key === key);
+  if (entry === undefined) return refused("no such pending row");
+  if (entry.drawn) return pressGhost(phone, bubbleOf(screen, key), labels, then);
+  // The list only counts it. The row with the count opens all of them.
+  const { key: from } = phone.route;
+  await phone.press(moreQueued(screen));
+  const shown = () => (phone.route.key === from ? null : bubbleOf(phone.screen, key));
+  if (!(await phone.until(() => shown() !== null, PATIENCE))) return refused("no such pending row");
+  const result = await pressGhost(phone, shown(), labels, async () => {
+    // The page may close itself for the composer.
+    await phone.settled();
+    if (phone.route.key !== from) await phone.back();
+    return then === undefined ? taken : then();
+  });
+  if (!result.taken && phone.route.key !== from) await phone.back();
+  return result;
+}
+async function pressGhost(phone, bubble, labels, then) {
   const done = () => (then === undefined ? taken : then());
   const direct = find(bubble, (el) => el.type === "Pressable" && labels.includes(labelOf(el)));
   if (direct !== null) {
@@ -242,23 +192,6 @@ async function ghostAction(phone, key, labels, then) {
   return done();
 }
 
-// ---- the Board's row menu ----
-
-async function archive(phone, { session: ref }) {
-  if (refOf(phone) !== null && (ref === undefined || refOf(phone) === ref)) return sessionMenu(phone, "Archive");
-  if (phone.route?.name !== "Sessions") return refused("the session list is not on screen");
-  const row = find(phone.screen, (el) => isRow(el) && rowOf(el)?.row.ref === ref);
-  if (row === null) return refused("the list does not show the session");
-  if (!(await phone.press(row, "onLongPress"))) return refused("the row has no menu");
-  const item = button(phone.screen, /^(Archive|Unarchive)$/);
-  if (item === null || !enabled(item)) {
-    await phone.back();
-    return refused("the menu does not offer it");
-  }
-  await phone.press(item);
-  return taken;
-}
-
 // Any other visible control, by test id or accessible name, a dialog's buttons first.
 async function press(phone, { testid, label }) {
   if (phone.device.dialogs.length > 0) return (await phone.choose(label)) ? taken : refused("the dialog has no such button");
@@ -273,7 +206,6 @@ async function press(phone, { testid, label }) {
 // ---- starting a session ----
 
 const prompt = (phone) => (phone.screen === null ? null : find(phone.screen, testId("session-prompt")));
-const row = (phone, label) => find(phone.screen, (el) => el.type === "Pressable" && labelOf(el).split(",")[0] === label);
 
 // Without a text it presses Start for what the form already holds.
 async function start(phone, { text, images = [], host, cwd, model }) {
@@ -360,8 +292,7 @@ function shownFolder(phone) {
 
 async function chooseModel(phone, model) {
   if (!(await phone.press(find(phone.screen, testId("launch-option:model"))))) return "no Model control";
-  const named = ({ provider, model: id }) => model === `${provider}/${id}` || model === id;
-  const option = () => find(phone.screen, (el) => el.type === "Pressable" && propsAbove(el, (p) => p.entry?.model !== undefined && named(p.entry.model)) !== null);
+  const option = () => manage.modelRow(phone.screen, model);
   if (!(await phone.until(() => option() !== null, PATIENCE))) return "the model is not offered";
   await phone.press(option());
   if (phone.route?.name === "Model") await phone.back();

@@ -20,17 +20,26 @@ func pthread_get_stackaddr_np(_ thread: pthread_t) -> UnsafeMutableRawPointer? {
 
 func pthread_get_stacksize_np(_ thread: pthread_t) -> Int { stack(of: thread).size }
 
-// glibc declares this only under _GNU_SOURCE.
+// glibc declares these only under _GNU_SOURCE.
+@_silgen_name("gettid")
+private func gettid() -> pid_t
+
 @_silgen_name("pthread_getattr_np")
 private func pthread_getattr_np(_ thread: pthread_t, _ attributes: UnsafeMutablePointer<pthread_attr_t>) -> Int32
 
+/// The main thread's stack, which stays where it is. glibc reads the process's
+/// memory map each time it is asked, and the parser asks before every parse.
+nonisolated(unsafe) private var mainStack: (thread: pthread_t, lowest: UnsafeMutableRawPointer?, size: Int)?
+
 private func stack(of thread: pthread_t) -> (lowest: UnsafeMutableRawPointer?, size: Int) {
+    if let mainStack, mainStack.thread == thread { return (mainStack.lowest, mainStack.size) }
     var attributes = pthread_attr_t()
     var lowest: UnsafeMutableRawPointer?
     var size = 0
     guard pthread_getattr_np(thread, &attributes) == 0 else { return (nil, 0) }
     pthread_attr_getstack(&attributes, &lowest, &size)
     pthread_attr_destroy(&attributes)
+    if getpid() == gettid(), thread == pthread_self() { mainStack = (thread, lowest, size) }
     return (lowest, size)
 }
 

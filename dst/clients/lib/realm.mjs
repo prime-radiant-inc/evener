@@ -11,7 +11,7 @@ import { Random } from "./random.mjs";
 import * as values from "./values.mjs";
 
 const { Event, EventTarget } = events;
-const { Blob, imageSize } = values;
+const { Blob, decodePicture, imageSize } = values;
 
 const FRAME_MS = 16;
 const FRAMES_PER_OP = 3;
@@ -116,6 +116,10 @@ export class Realm {
     this.observedVersion = -1;
     this.scrollTargets = new Set();
     this.objectURLs = new Map();
+    // What became of each picture asked for, by address: the picture, null when it did not load, and while it is on its
+    // way those who wait for it.
+    this.waitingPictures = new Map();
+    this.pictures = new Map();
     this.window = null;
     this.liveTransactions = [];
     this.commits = 0;
@@ -304,6 +308,8 @@ export class Realm {
     this.resizeObservers.clear();
     this.scrollTargets.clear();
     this.objectURLs.clear();
+    this.waitingPictures.clear();
+    this.pictures.clear();
     this.profile.clients.delete(this);
     for (const channel of [...this.profile.channels]) if (channel._realm === this) this.profile.channels.delete(channel);
     this.profile.locks.drop(this);
@@ -312,22 +318,73 @@ export class Realm {
     this.window = null;
   }
 
-  // ---- images, canvas, links ----
-  imageBytes(url) {
-    if (url.startsWith("blob:")) return this.objectURLs.get(url)?._bytes ?? null;
-    const m = /^data:[^,]*;base64,(.*)$/s.exec(url);
-    return m === null ? undefined : new Uint8Array(Buffer.from(m[1], "base64"));
+  // ---- pictures, canvas, links ----
+  absolute(url) {
+    if (/^(data|blob|file):/.test(url)) return url;
+    try {
+      return new URL(url, this.window.location.href).href;
+    } catch {
+      return url;
+    }
   }
-  loadImage(img, url) {
-    const bytes = this.imageBytes(url);
-    this.task(() => {
-      if (img.getAttribute("src") !== url) return;
-      const size = bytes === undefined ? { width: 64, height: 64 } : bytes === null ? null : imageSize(bytes);
+  // Loads the picture at `url` for one view and ends with `done`, given the picture or null. All views of one page
+  // load share one request, and one that failed is asked for again by the next view. What the server lets a device
+  // keep stays on it beyond the page load.
+  loadPicture(url, headers, done) {
+    const waiting = this.waitingPictures.get(url);
+    if (waiting !== undefined) return void waiting.push(done);
+    let picture = this.pictures.get(url) ?? this.localPicture(url);
+    if (picture === undefined) {
+      const kept = this.profile.pictures.get(url);
+      if (kept !== undefined && kept.until > this.now) picture = kept.picture;
+    }
+    if (picture !== undefined) {
+      this.pictures.set(url, picture);
+      return this.task(() => done(picture));
+    }
+    this.pictures.delete(url);
+    const views = [done];
+    this.waitingPictures.set(url, views);
+    const end = (loaded) => {
+      this.waitingPictures.delete(url);
+      this.pictures.set(url, loaded);
+      for (const view of views) view(loaded);
+    };
+    this.request({
+      url,
+      method: "GET",
+      headers,
+      resolve: (response) => {
+        const loaded = decodePicture(response._bytes);
+        const seconds = /\bmax-age=(\d+)/.exec(response.headers.get("cache-control") ?? "")?.[1];
+        if (loaded !== null && response.ok && seconds !== undefined) this.profile.pictures.set(url, { picture: loaded, until: this.now + 1000 * seconds });
+        end(loaded);
+      },
+      reject: () => end(null),
+    });
+  }
+  // The picture behind an address no server is asked for.
+  localPicture(url) {
+    if (/^https?:/.test(url)) return undefined;
+    if (url.startsWith("blob:")) {
+      const blob = this.objectURLs.get(url);
+      return blob === undefined ? null : decodePicture(blob._bytes);
+    }
+    const inline = /^data:([^,]*),(.*)$/s.exec(url);
+    if (inline === null) return null;
+    // Drawings are not decoded.
+    if (/^image\/svg/.test(inline[1])) return { bytes: null, width: 64, height: 64 };
+    return decodePicture(/;base64$/.test(inline[1]) ? new Uint8Array(Buffer.from(inline[2], "base64")) : Buffer.from(decodeURIComponent(inline[2])));
+  }
+  loadImage(img, src) {
+    img._complete = false;
+    this.loadPicture(this.absolute(src), {}, (picture) => {
+      if (img.getAttribute("src") !== src) return;
       img._complete = true;
-      img._source = bytes ?? null;
-      img.naturalWidth = size?.width ?? 0;
-      img.naturalHeight = size?.height ?? 0;
-      img.dispatchEvent(new Event(size === null ? "error" : "load"));
+      img._picture = picture;
+      img.naturalWidth = picture?.width ?? 0;
+      img.naturalHeight = picture?.height ?? 0;
+      img.dispatchEvent(new Event(picture === null ? "error" : "load"));
     });
   }
   canvasContext(canvas) {
@@ -337,7 +394,7 @@ export class Realm {
       {
         get: (target, key) =>
           key === "drawImage"
-            ? (source) => canvas._draws.push(source._source ?? null)
+            ? (source) => canvas._draws.push(source._picture?.bytes ?? source._source ?? null)
             : key === "measureText"
               ? (text) => ({ width: text.length * 7, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 })
               : key in target
@@ -581,26 +638,22 @@ export function installBrowser(realm, { url, token, options, html, isPort }) {
     const { signal } = request;
     if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise((resolve, reject) => {
-      const req = `${realm.id}/${realm.boot}/${++realm.serial}`;
-      const pending = { resolve, reject, url: request.url };
-      realm.requests.set(req, pending);
+      const { method, url } = request;
+      const body = request._body === null || request._body instanceof values.FormData ? new Blob() : new Blob([request._body]);
+      const headers = Object.fromEntries([...request.headers].sort(([a], [b]) => (a < b ? -1 : 1)));
+      const req = realm.request({ url, method, headers, body: body._bytes, resolve, reject });
       signal?.addEventListener("abort", () => {
         if (!realm.requests.delete(req)) return;
         realm.effect({ t: "http.abort", req });
         reject(signal.reason);
       });
-      const body = request._body === null || request._body instanceof values.FormData ? new Blob() : new Blob([request._body]);
-      const headers = Object.fromEntries([...request.headers].sort(([a], [b]) => (a < b ? -1 : 1)));
-      realm.effect({
-        t: "http",
-        req,
-        method: request.method,
-        url: request.url,
-        headers,
-        body: Buffer.from(body._bytes).toString("base64"),
-        ...(token ? { token } : {}),
-      });
     });
+  };
+  realm.request = ({ url, method, headers, body = new Uint8Array(0), resolve, reject }) => {
+    const req = `${realm.id}/${realm.boot}/${++realm.serial}`;
+    realm.requests.set(req, { resolve, reject, url });
+    realm.effect({ t: "http", req, method, url, headers, body: Buffer.from(body).toString("base64"), ...(token ? { token } : {}) });
+    return req;
   };
 
   // ---- observers ----

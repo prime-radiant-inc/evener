@@ -17,7 +17,7 @@ import time
 from fakehub import REF, FakeHub, Refusal
 
 HERE = pathlib.Path(__file__).resolve().parent
-TOKEN = "0" * 32
+TOKEN = "simulated-hub-token-simulated-hub-token-0001"
 START = 1767603600000
 
 
@@ -508,6 +508,24 @@ def test_waiting_messages(host, hub):
     hub.finish()
     phone.run(5)
     equal((waiting(phone), said(phone.view()["open"])), ([], ["wait", "one", "three, better"]))
+
+
+def test_long_queue(host, hub):
+    """The dock shows the first messages of the queue and counts the others,
+    which the view names all the same, without a button."""
+    phone = busy(host, hub)
+    for text in ("four", "five"):
+        assert phone.act("send", text=text)["taken"]
+        phone.run(1)
+    rows = phone.view()["open"]["pending"]
+    equal([(p["text"], p.get("offScreen", False), bool(p["controls"])) for p in rows],
+          [("one", False, True), ("two", False, True), ("three", False, True), ("four", True, False), ("five", True, False)])
+    assert all(p["caption"] for p in rows)
+    equal(phone.act("remove-pending", key=rows[3]["key"])["taken"], False)
+    assert phone.act("remove-pending", key=rows[0]["key"])["taken"]
+    phone.run(1)
+    equal([(p["text"], p.get("offScreen", False)) for p in phone.view()["open"]["pending"]],
+          [("two", False), ("three", False), ("four", False), ("five", True)])
 
 
 def test_steer_takes_the_queue(host, hub):

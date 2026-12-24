@@ -14,6 +14,7 @@ import (
 	"image/color"
 	"image/png"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,27 +81,33 @@ func attach(action map[string]any, planned string) {
 	}
 }
 
+var bigWork = regexp.MustCompile(`\[(?:pad|image|fill|paper|memo|order|essay) (\d+)\]`)
+
 // big: long texts, pictures, and commands and tools with a lot to say.
 var _ = Register(&Feature{
 	Name:         "big",
 	ScriptWeight: 90,
 	Script: func(g *generator) string {
 		size := bigSizes[g.r.n(len(bigSizes))]
+		if g.ordered(bigWork) > 1_000_000 { // every client goes through all of it again and again
+			size = bigSizes[g.r.n(4)]
+		}
+		text := min(size, 300_000) // more than that no model writes, nor does it take it in
 		switch g.r.n(8) {
 		case 0:
-			return fmt.Sprintf("pad %d", min(size, 300_000))
+			return fmt.Sprintf("pad %d", text)
 		case 1, 2:
 			return fmt.Sprintf("image %d", size)
 		case 3:
 			return fmt.Sprintf("fill %d", size)
 		case 4:
-			return fmt.Sprintf("paper %d", size)
+			return fmt.Sprintf("paper %d", text)
 		case 5:
-			return fmt.Sprintf("load notes_agent_set] [memo %d", size)
+			return fmt.Sprintf("load notes_agent_set] [memo %d", text)
 		case 6:
 			return fmt.Sprintf("order %d", min(size, 140_000))
 		}
-		return fmt.Sprintf("essay %d", size)
+		return fmt.Sprintf("essay %d", text)
 	},
 	Model: map[string]func(t *Round, d directive){
 		"fill": func(t *Round, d directive) { // a command that prints n bytes

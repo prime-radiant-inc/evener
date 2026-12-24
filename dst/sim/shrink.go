@@ -93,6 +93,7 @@ func simpler(p Plan) []Plan {
 		}
 	}
 	add(func(c *Plan) bool { ok := c.Yield != 0; c.Yield = 0; return ok })
+	add(func(c *Plan) bool { ok := c.Lag != 0; c.Lag = 0; return ok })
 	add(func(c *Plan) bool { ok := c.Slow != 0; c.Slow = 0; return ok })
 	add(func(c *Plan) bool { ok := c.Think != 0; c.Think = 0; return ok })
 	for i, x := range p.Clients {
@@ -125,6 +126,12 @@ func simpler(p Plan) []Plan {
 		}
 		if s.When != nil {
 			add(func(c *Plan) bool { c.Steps[i].When = nil; return true })
+			add(func(c *Plan) bool {
+				w := *c.Steps[i].When
+				ok := w.Locks > 0
+				w.Locks, w.Any, c.Steps[i].When = 0, false, &w
+				return ok
+			})
 		}
 		if s.Mode == "steer" {
 			add(func(c *Plan) bool { c.Steps[i].Mode = ""; return true })

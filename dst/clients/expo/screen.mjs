@@ -1,26 +1,34 @@
 // Finding controls on the headless phone's screen and touching them. A control is a host element: it carries the
 // props the app gave the native view, so pressing it runs what the app would run.
 
-const CHILDLESS = [];
-const childrenOf = (node) => node.children ?? CHILDLESS;
-
-// Depth first, in render order. `enter` may refuse a subtree.
-export function* walk(node, enter = () => true) {
-  if (node.tag === "TEXT" || node.isHidden) return;
+// Depth first, in render order: calls `test` until it answers true, and answers with that element. `enter` may refuse a
+// subtree.
+function seek(node, test, enter) {
+  if (node.tag === "TEXT" || node.isHidden) return null;
   if (node.tag !== "CONTAINER") {
-    if (!enter(node)) return;
-    yield node;
+    if (enter !== undefined && !enter(node)) return null;
+    if (test(node)) return node;
   }
-  for (const child of childrenOf(node)) yield* walk(child, enter);
-}
-export function find(node, test) {
-  if (node === null) return null;
-  for (const el of walk(node)) if (test(el)) return el;
+  const { children } = node;
+  if (children !== undefined && children !== null)
+    for (let i = 0; i < children.length; i++) {
+      const found = seek(children[i], test, enter);
+      if (found !== null) return found;
+    }
   return null;
 }
-export function findAll(node, test) {
+export const find = (node, test, enter) => (node === null ? null : seek(node, test, enter));
+export function findAll(node, test, enter) {
   const out = [];
-  if (node !== null) for (const el of walk(node)) if (test(el)) out.push(el);
+  if (node !== null)
+    seek(
+      node,
+      (el) => {
+        if (test(el)) out.push(el);
+        return false;
+      },
+      enter,
+    );
   return out;
 }
 export const testId = (id) => (el) => el.props.testID === id;
@@ -30,38 +38,50 @@ export function textOf(node) {
   if (node.isHidden) return "";
   if (node.type === "Markdown") return node.props.markdown ?? "";
   let text = "";
-  for (const child of childrenOf(node)) text += textOf(child);
+  for (const child of node.children ?? []) text += textOf(child);
   return text;
 }
 export const labelOf = (el) => el.props.accessibilityLabel ?? textOf(el);
 export const enabled = (el) => el.props.disabled !== true && el.props.accessibilityState?.disabled !== true && typeof el.props.onPress === "function";
 const pressable = (el) => typeof el.props.onPress === "function" || el.type === "Pressable";
-const matches = (label, wanted) => (wanted instanceof RegExp ? wanted.test(label) : label === wanted);
+export const matches = (label, wanted) => (wanted instanceof RegExp ? wanted.test(label) : label === wanted);
 export const button = (node, wanted) => find(node, (el) => pressable(el) && matches(labelOf(el), wanted));
 
 // ---- React's side of an element ----
 // Keys and the props of the component that drew it. An element's fiber may be the previous render's copy, so only
 // what does not change between renders is read off it, or the copy the root holds now.
-export function* fibersAbove(el) {
-  for (let f = el.internalInstanceHandle; f !== null; f = f.return) yield f;
+function fibersAbove(el) {
+  const out = [];
+  for (let f = el.internalInstanceHandle; f !== null; f = f.return) out.push(f);
+  return out;
 }
-export function propsAbove(el, test) {
-  const above = [...fibersAbove(el)];
-  // Going down from the root, the copy a parent points to is the one on screen.
+// The components around an element, from the inside out, as they are on screen. Going down from the root, the copy a
+// parent points to is that one.
+function shownAbove(el) {
+  const above = fibersAbove(el);
   let shown = above.pop().stateNode.current;
   const path = [shown];
   while (above.length > 0) {
     const wanted = above.pop();
     let child = shown.child;
     while (child !== null && child !== wanted && child !== wanted.alternate) child = child.sibling;
-    if (child === null) return null;
+    if (child === null) return [];
     path.push((shown = child));
   }
-  for (const f of path.reverse()) {
-    const props = f.memoizedProps;
-    if (props !== null && typeof props === "object" && typeof f.type !== "string" && test(props)) return props;
-  }
+  return path.reverse().filter((f) => typeof f.type !== "string");
+}
+export function propsAbove(el, test) {
+  for (const { memoizedProps: props } of shownAbove(el)) if (props !== null && typeof props === "object" && test(props)) return props;
   return null;
+}
+// What the component that computed `value` with useMemo computed it from.
+export function sourcesOf(el, value) {
+  for (const f of shownAbove(el))
+    for (let hook = f.memoizedState; typeof hook?.next === "object"; hook = hook.next) {
+      const memo = hook.memoizedState;
+      if (Array.isArray(memo) && memo.length === 2 && memo[0] === value && Array.isArray(memo[1])) return memo[1];
+    }
+  return [];
 }
 export function keyAbove(el, test) {
   for (const f of fibersAbove(el)) if (f.key !== null && test(f.key)) return f.key;
@@ -70,25 +90,13 @@ export function keyAbove(el, test) {
 
 // ---- what is in front ----
 const isScreen = (el) => el.type === "Screen";
+const inFront = (el) => !isScreen(el) || el.props.focused;
 // The routes on screen from the back to the front, down through nested stacks.
-export function screens(container) {
-  const out = [];
-  const enter = (el) => !isScreen(el) || el.props.focused;
-  if (container !== null) for (const el of walk(container, enter)) if (isScreen(el)) out.push(el);
-  return out;
-}
-export const modals = (container) => {
-  const out = [];
-  if (container !== null) for (const el of walk(container, (e) => !isScreen(e) || e.props.focused)) if (el.type === "Modal") out.push(el);
-  return out;
-};
+export const screens = (container) => findAll(container, isScreen, inFront);
+export const modals = (container) => findAll(container, (el) => el.type === "Modal", inFront);
 // The screen a session is read on, whether or not a sheet covers it.
-export function conversationScreen(container) {
-  let found = null;
-  if (container !== null)
-    for (const el of walk(container)) if (isScreen(el) && (el.props.route.name === "Conversation" || el.props.route.name === "Subagent")) found = el;
-  return found;
-}
+export const conversationScreen = (container) =>
+  findAll(container, (el) => isScreen(el) && (el.props.route.name === "Conversation" || el.props.route.name === "Subagent")).at(-1) ?? null;
 const EVENT = () => ({ nativeEvent: { pageX: 0, pageY: 0, locationX: 0, locationY: 0, timestamp: 0 }, persist() {}, preventDefault() {}, stopPropagation() {} });
 
 export class Phone {

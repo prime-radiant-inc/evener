@@ -87,7 +87,7 @@ export class Sim {
       this.effects.push(e);
       const conn = e.conn;
       const to = e.client ?? client;
-      if (e.t === "http") work.push({ client: to, op: "http", req: e.req, status: 404, headers: {}, body: "" });
+      if (e.t === "http") work.push({ client: to, op: "http", req: e.req, ...(this.refuse ? { error: "network" } : (this.hub?.http?.(e) ?? { status: 404, headers: {}, body: "" })) });
       else if (e.t === "ws.connect") {
         this.links.set(conn, { client: to, up: !this.refuse });
         work.push(this.refuse ? { client: to, conn, event: "close", code: 1006, reason: "" } : { client: to, conn, event: "open" });

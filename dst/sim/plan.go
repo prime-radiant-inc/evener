@@ -17,6 +17,7 @@ type Plan struct {
 	Name     string       `json:"name,omitempty"`  // of the file it came from
 	Seed     uint64       `json:"seed"`            // interleaving, delays and random bytes
 	Yield    int          `json:"yield,omitempty"` // how often a goroutine is interrupted, in 1/1000
+	Lag      int          `json:"lag,omitempty"`   // how often a goroutine gets no processor for a while, in 1/1000000
 	Slow     int          `json:"slow,omitempty"`  // extra network delay, in ms
 	Think    int          `json:"think,omitempty"` // the longest time the model takes to begin an answer, in ms
 	Clients  []ClientPlan `json:"clients"`
@@ -65,8 +66,10 @@ type When struct {
 	Quiet int64  `json:"quiet,omitempty"` // count only after it has been idle for so many ms
 	After bool   `json:"after,omitempty"`
 	For   int64  `json:"for,omitempty"`
-	Ask   bool   `json:"ask,omitempty"` // for a client: until it shows a question
-	Limit int64  `json:"limit"`         // take the step anyway after so many ms
+	Locks int    `json:"locks,omitempty"` // stop its goroutine only after so many more locks
+	Any   bool   `json:"any,omitempty"`   // or whichever goroutine takes the last of them
+	Ask   bool   `json:"ask,omitempty"`   // for a client: until it shows a question
+	Limit int64  `json:"limit"`           // take the step anyway after so many ms
 }
 
 func (s Step) String() string {
@@ -117,7 +120,7 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	r := rng(mix(seed ^ 0x9e11))
 	p := Plan{Seed: seed}
 	var uses []*Feature
-	often := []int{0, 15, 40, 100}[r.weighted([]int{25, 35, 30, 10})]
+	often := []int{0, 15, 40, 100}[r.weighted([]int{25, 40, 31, 4})]
 	for _, f := range features {
 		draw := &r
 		if f.Apart {
@@ -130,7 +133,10 @@ func Generate(seed uint64, kinds Kinds) Plan {
 		}
 	}
 	if r.one(60) {
-		p.Yield = []int{1, 5, 20, 100}[r.n(4)]
+		p.Yield = []int{1, 5, 20, 100, 1000}[r.n(5)]
+	}
+	if own := rng(mix(seed ^ 0x1a6)); own.one(35) {
+		p.Lag = []int{50, 200, 800, 2500}[own.n(4)]
 	}
 	if r.one(30) {
 		p.Slow = r.in(5, 400)
@@ -154,6 +160,13 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	g.open, g.races = make([]int, n), r.pickInt(0, 0, 10, 50)
 	g.run()
 	p.Wake = r.one(50)
+	stalls := rng(mix(seed ^ 0x57a11))
+	for i := range p.Steps {
+		if w := p.Steps[i].When; w != nil && w.For > 0 && !w.Ask && !strings.Contains(w.On, "-") && stalls.one(45) {
+			w.Locks, w.Any = stalls.in(1, 2<<stalls.n(8)), stalls.one(40)
+			w.For = max(w.For, int64(stalls.in(30, 900)))
+		}
+	}
 	return p
 }
 

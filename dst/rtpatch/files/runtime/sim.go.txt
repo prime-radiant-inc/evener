@@ -29,6 +29,18 @@ var sim struct {
 	userRand  uint64
 	hostRand  uint64 // for the simulator itself, so that watching a run does not change it
 	yield     uint32 // a yield point yields when a 32-bit draw is below this
+	lag       uint32 // a yield point falls asleep when a 32-bit draw is below this
+	lagRand   uint64
+	lags      uint64 // how often that happened
+	stall     struct { // one stall at a chosen place
+		gp   guintptr // of this goroutine, or
+		node int32    // of any goroutine of this node
+		in   int32    // yield points to go
+		d    int64
+		met  bool
+		pcs  [24]uintptr // where that was
+		n    int
+	}
 	steps     uint64
 	budget    uint64 // steps left before the driver is resumed although others can run
 	hash      uint64
@@ -310,16 +322,59 @@ func simYield_m(gp *g) {
 //
 //go:nosplit
 func simYield() {
-	if sim.yield == 0 {
+	if sim.yield == 0 && sim.lag == 0 && sim.stall.in == 0 {
 		return
 	}
 	gp := getg()
 	if gp.simnode == 0 || gp.m.curg != gp || gp.m.locks != 0 || gp.simlocks != 0 {
 		return
 	}
+	if s := &sim.stall; s.in != 0 && (s.gp.ptr() == gp || s.gp == 0 && s.node == gp.simnode) {
+		if s.in--; s.in == 0 {
+			s.met, s.n = true, callers(1, s.pcs[:])
+			timeSleep(s.d)
+			return
+		}
+	}
+	if sim.lag != 0 && uint32(simmix(&sim.lagRand)>>32) < sim.lag {
+		simLag()
+		return
+	}
 	if uint32(simmix(&sim.schedRand)>>32) < sim.yield {
 		mcall(simYield_m)
 	}
+}
+
+// simLag keeps the goroutine from running for between 1 ms and 4 s, as when a
+// busy machine does not get round to its thread.
+func simLag() {
+	sim.lags++
+	x := simmix(&sim.lagRand)
+	d := int64(1<<20) << (x % 12)
+	timeSleep(d + int64(x>>32)%d)
+}
+
+//go:linkname sim_setLag simrt.setLag
+func sim_setLag(rate uint32) uint64 {
+	sim.lag = rate
+	return sim.lags
+}
+
+// sim_stall makes a goroutine sleep for d at its in-th yield point from now on,
+// or whichever goroutine of the node comes to the in-th one if gp is 0.
+//
+//go:linkname sim_stall simrt.stall
+func sim_stall(gp uintptr, node, in int32, d int64) {
+	s := &sim.stall
+	s.gp, s.node, s.in, s.d, s.met = guintptr(gp), node, in, d, false
+}
+
+//go:linkname sim_stalled simrt.stalled
+func sim_stalled() []uintptr {
+	if !sim.stall.met {
+		return nil
+	}
+	return sim.stall.pcs[:sim.stall.n]
 }
 
 func simTrap_m(gp *g) {
@@ -443,6 +498,8 @@ func sim_reseed(sched, user uint64, yield uint32, now int64, node0 int32) {
 	sim.schedRand = sched
 	sim.userRand = user
 	sim.yield = yield
+	sim.lag, sim.lagRand, sim.lags = 0, simmix(&sched), 0
+	sim_stall(0, 0, 0, 0)
 	sim.steps = 0
 	sim.idCount = max(sim.idCount, 1<<16)
 	sim.hash = 0xcbf29ce484222325

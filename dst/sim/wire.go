@@ -48,6 +48,7 @@ func (c *Client) asked(s *socket, data string) {
 		} `json:"params"`
 	}
 	if json.Unmarshal([]byte(data), &m) == nil && m.ID != "" && m.Method != "" {
+		c.w.Asked[m.Method]++
 		s.asks[m.ID.String()] = ask{m.Method, m.Params.Ref, m.Params.Revision != nil, c.w.Now().Microseconds()}
 	}
 }
@@ -157,6 +158,9 @@ func (r *Runner) checkWire() {
 	w := r.W
 	for _, x := range w.Refusals {
 		at := time.Duration(x.At) * time.Microsecond
+		if x.queueMoved() {
+			w.known("the queue moved", fmt.Sprintf("the hub refused %s of %s: %s", x.Method, x.Client, x.Message))
+		}
 		if !slices.Contains(wordy, x.Method) || x.Retry == "automatic" || x.Info == "mutationOutcomeUnknown" || r.W.hadBadDisk(at-time.Minute, at) {
 			continue
 		}
@@ -164,13 +168,24 @@ func (r *Runner) checkWire() {
 		if strings.HasPrefix(x.Message, "remote hub unavailable") && !r.calm(at, 3*time.Minute, 0) {
 			continue
 		}
+		// A session that did not come up in time leaves the text in the form.
+		if x.Method == "thread/start" && x.Info == "actionUnavailable" && !r.calm(at, time.Minute, 0) {
+			continue
+		}
 		what := fmt.Sprintf("the hub refused %s of %s for good: %s (%s)", x.Method, x.Client, x.Message, x.Info)
-		if x.Method == "turn/start" && x.Info == "conflict" && r.together(x) {
+		if x.Method == "turn/start" && x.Info == "conflict" && (r.together(x) || r.apart(x)) {
 			w.known("another turn began", what)
 			continue
 		}
 		w.fault("refused", what)
 	}
+}
+
+// queueMoved reports whether a steer that takes the waiting messages along was
+// turned down because one of them had just been taken by a turn or by somebody
+// else, which the person could not know.
+func (x Refusal) queueMoved() bool {
+	return x.Method == "turn/drainAsSteer" && x.Info == "conflict"
 }
 
 // together reports whether a turn began at the moment when x was sent, for
@@ -188,7 +203,7 @@ func (r *Runner) together(x Refusal) bool {
 var complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure|s)?|cannot|can't|could not|corrupt(ed)?|invalid|malformed|unreadable|panic|lost|skipp(ed|ing))\b`)
 
 // expected holds complaints that say nothing about saved work.
-var expected = regexp.MustCompile(`keepalive ping failed|error: context canceled|dangling alias|navigation build event=completed|sshconn: host \S+ state=reconnecting`)
+var expected = regexp.MustCompile(`keepalive ping failed|error: context canceled|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|failed to get reader: .*connection reset by peer`)
 
 // checkLogs reports failures that the hub or a daemon noticed by itself while
 // its disk was sound.

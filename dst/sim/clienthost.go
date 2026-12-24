@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"simrt"
@@ -175,11 +176,12 @@ type Client struct {
 	timer    time.Time // zero when the client waits for nothing
 	hc       *http.Client
 	Uncaught []string
-	joined   bool          // it has been connected since it was started
-	since    time.Duration // when it last connected
-	changed  bool          // something was done to it since it was last filmed
-	did      int           // how often something was done to it
-	frames   int           // messages that reached it
+	joined   bool            // it has been connected since it was started
+	since    time.Duration   // when it last connected
+	changed  bool            // something was done to it since it was last filmed
+	did      int             // how often something was done to it
+	frames   int             // messages that reached it
+	wrote    []time.Duration // when its user wrote or answered something
 }
 
 type socket struct {
@@ -284,7 +286,7 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	}
 	c.timer = time.Time{}
 	if r.NextTimer != nil {
-		c.timer = time.UnixMicro(int64(*r.NextTimer*1000) + 1)
+		c.timer = time.UnixMicro(int64(math.Round(*r.NextTimer*1000)) + 1)
 	}
 	for id := range r.Wake {
 		for _, o := range c.w.Clients {
@@ -295,7 +297,7 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	}
 	for _, a := range r.Acts {
 		if c.w.OnAct != nil {
-			c.w.OnAct(fmt.Sprint(a.Act), a.Taken, a.Reason)
+			c.w.OnAct(c.actKey(a.Act), a.Taken, a.Reason)
 		}
 	}
 	for _, e := range r.Effects {
@@ -479,8 +481,8 @@ func (c *Client) fetch(e Effect) {
 		for k, v := range e.Headers {
 			req.Header.Set(k, v)
 		}
-		if req.Header.Get("Authorization") == "" {
-			req.Header.Set("Authorization", "Bearer "+token)
+		if e.Token != "" && req.Header.Get("Authorization") == "" { // what a browser adds by itself
+			req.Header.Set("Authorization", "Bearer "+e.Token)
 		}
 		res, err := hc.Do(req)
 		if err != nil {
@@ -501,10 +503,17 @@ func (c *Client) fetch(e Effect) {
 	})
 }
 
+// actKey names an unfinished action among those of every client. Each app
+// numbers its own actions, from one at each start.
+func (c *Client) actKey(act any) string { return fmt.Sprintf("%s/%d/%v", c.ID, c.Boot, act) }
+
 // Act performs one user action and says whether the client took it.
 // An action that has to wait for the hub first returns its id in pending and
 // ends in a later OnAct.
 func (c *Client) Act(action map[string]any) (taken bool, reason, pending string) {
+	if !slices.Contains([]any{"open", "leave", "load-older", "draft", "rename", "archive", "stop"}, action["do"]) {
+		c.wrote = append(c.wrote, c.w.Now())
+	}
 	raw := c.do(map[string]any{"op": "act", "action": action})
 	var out struct {
 		Taken   bool   `json:"taken"`
@@ -514,7 +523,7 @@ func (c *Client) Act(action map[string]any) (taken bool, reason, pending string)
 	}
 	_ = json.Unmarshal(raw, &out)
 	if out.Pending {
-		pending = fmt.Sprint(out.Act)
+		pending = c.actKey(out.Act)
 	}
 	return out.Taken, out.Reason, pending
 }

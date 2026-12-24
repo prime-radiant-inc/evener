@@ -1,9 +1,10 @@
 // Everything a person could read on the phone, for comparing two clients. The survey goes through the screens with the
 // app's own controls and reads the elements it rendered; nothing is recomputed. See "Screen" in ../PROTOCOL.md.
 
-import { changes, Survey } from "../lib/survey.mjs";
-import { button, enabled, find, findAll, labelOf, modals, propsAbove, screens, testId, textOf, walk } from "./screen.mjs";
-import { isRow, transcript } from "./view.mjs";
+import { changes, outdated, Survey } from "../lib/survey.mjs";
+import { describe } from "../lib/pictures.mjs";
+import { button, enabled, find, findAll, labelOf, modals, propsAbove, screens, testId, textOf } from "./screen.mjs";
+import { isRow, moreQueued, transcript } from "./view.mjs";
 
 // ---- reading ----
 
@@ -70,6 +71,7 @@ function lineOf(el, text, place) {
   if (label !== undefined && squeeze(label) !== text) parts.push(`(${clocks(el, squeeze(label))})`);
   if (type === "Header") parts.push(squeeze(props.title));
   if (type === "TextInput") parts.push(`= ${props.testID === "composer-message" ? "" : squeeze(props.value ?? props.input?.text ?? "")}`.trim());
+  if (type === "Image" && props.source?.uri !== undefined) parts.push(describe(props.view.picture));
   if (type === "Switch") parts.push(props.value ? "= on" : "= off");
   if (text !== "") parts.push(clocks(el, text));
   if (parts.length === 0 && state.length === 0 && (type === "Text" || type === "Pressable" || type === "View")) return null;
@@ -100,23 +102,24 @@ const closed = (el) =>
 const isList = (el) => el.type === "FlatList" || el.type === "SectionList" || el.type === "ScrollView";
 
 class PhoneSurvey extends Survey {
-  constructor(phone, of) {
+  constructor(phone, of, limit) {
     super(
       phone.realm,
       of,
       () => (phone.screen === null ? [] : findAll(phone.screen, loading)),
       (el) => lines(el).join(" ") || idOf(el) || el.type,
+      limit,
     );
     this.phone = phone;
   }
   // Opens everything closed below `root()` and scrolls its lists to their ends, and answers with a function that puts
   // it back.
-  async unfold(root, skip = () => false) {
+  async unfold(root, skip = () => false, rounds = ROUNDS) {
     const { phone } = this;
     const tried = new Set();
     const opened = [];
     const from = new Map();
-    for (let round = 0; round < ROUNDS; round++) {
+    for (let round = 0; round < rounds; round++) {
       const at = root();
       if (at === null) break;
       let grew = false;
@@ -127,7 +130,7 @@ class PhoneSurvey extends Survey {
         phone.device.event(() => scroller.drag(scroller.end));
         grew = true;
       }
-      const next = [...walk(at, (el) => !skip(el))].filter((el) => !tried.has(el) && closed(el));
+      const next = findAll(at, (el) => !tried.has(el) && closed(el), (el) => !skip(el));
       if (next.length === 0 && !grew) break;
       for (const el of next) {
         tried.add(el);
@@ -165,12 +168,91 @@ class PhoneSurvey extends Survey {
 }
 const here = (root, el) => root !== null && find(root, (at) => at === el) !== null;
 
+// ---- pages a person opens and leaves open ----
+
+// The front screens that are such pages, by route, named like the regions a survey reads them as.
+const ROUTES = {
+  Activity: ({ kind }) => `overview ${kind}`,
+  TasksSheet: () => "overview tasks",
+  FilesSheet: () => "overview files",
+  NotesSheet: () => "overview notes and links",
+  SessionInfoSheet: () => "overview session info",
+  HubHome: () => "settings hub",
+  Hosts: () => "settings hosts",
+  Providers: () => "settings providers",
+  Plugins: () => "settings plugins",
+  KeybindingPreferences: () => "settings web keyboard shortcuts",
+  LaunchSettings: () => "settings launch defaults",
+  HubSettings: () => "settings hub settings",
+};
+export const PAGES = ["sessions", ...["agents", "jobs"].map((kind) => ROUTES.Activity({ kind })), ...Object.keys(ROUTES).slice(1).map((route) => ROUTES[route]())];
+export const pageShown = ({ route }) => (route === null ? null : (ROUTES[route.name]?.(route.params ?? {}) ?? null));
+const isShown = (phone, name) => (name === "sessions" ? phone.route?.name === "Sessions" : pageShown(phone) === name);
+
+// Goes back until the conversation or the Board shows.
+async function putAway(phone, board = false) {
+  for (let i = 0; phone.route !== null && phone.route.name !== "Sessions" && (board || phone.route.name !== "Conversation"); i++) if (i > 8 || !(await phone.back())) return false;
+  return phone.route !== null;
+}
+async function bring(phone, name) {
+  if (isShown(phone, name)) return true;
+  if (!(await putAway(phone, !name.startsWith("overview ")))) return false;
+  if (name.startsWith("overview ")) {
+    if (phone.route.name !== "Conversation") return false;
+    if (!(await phone.press(await choose(phone, () => phone.screen, (label) => overviewOf(label) === name)))) return false;
+  } else if (name !== "sessions") {
+    await phone.press(hubControl(phone));
+    await phone.settled();
+    if (name !== "settings hub") await phone.press(find(phone.screen, (el) => leading(el) && settingOf(nameOf(el)) === name));
+  }
+  return phone.until(() => isShown(phone, name), PATIENCE);
+}
+// How long a person waits for a page to appear.
+const PATIENCE = 5000;
+
+// Opens the page called `name`, brings `more` times more of it on screen, and leaves it open. Answers with what is in
+// the way, or null.
+export async function visit(phone, name, more = 0) {
+  if (!PAGES.includes(name)) return `no page is called ${name}`;
+  const { realm } = phone;
+  const s = new PhoneSurvey(phone, undefined, 1);
+  const ref = phone.route?.name === "Conversation" ? phone.route.params.ref : (realm.visited?.ref ?? null);
+  try {
+    if (!(await bring(phone, name))) return `${name} did not open`;
+    realm.visited = { name, more, ref };
+    if (more > 0) {
+      await s.rest(name);
+      await s.unfold(() => (isShown(phone, name) ? phone.screen : null), undefined, more);
+    }
+    return null;
+  } finally {
+    s.close();
+  }
+}
+// Puts away a page that a visit left open, and goes back to the session that was open then.
+export async function endVisit(phone, open) {
+  const { visited } = phone.realm;
+  if (visited === undefined || visited === null || !isShown(phone, visited.name)) return;
+  phone.realm.visited = null;
+  if ((await putAway(phone)) && phone.route.name === "Sessions" && visited.ref !== null) await open(visited.ref);
+}
+
+// ---- the survey ----
+
 // `open` opens a session from the list. Answers with what is in the way, or null.
 export async function survey(phone, of, open) {
   if (phone.realm.timersHeld) return "the app is not on screen";
   const s = new PhoneSurvey(phone, of);
   try {
     await s.rest();
+    const left = pageShown(phone);
+    const was = left === null ? null : lines(phone.screen);
+    if (left !== null) {
+      if (s.wants("page")) s.regions[`page ${left}`] = was;
+      if (s.stays) return s.end();
+      await putAway(phone);
+      await s.rest();
+    }
     const name = phone.route?.name;
     if (name !== "Sessions" && name !== "Conversation") return "neither the session list nor a session is on screen";
     if (modals(phone.container).length > 0) return "a menu is open";
@@ -178,9 +260,8 @@ export async function survey(phone, of, open) {
     const standing = front(phone);
     if (row === null) await list(s);
     else await session(s);
-    if (s.wants("corrected")) s.regions.corrected = changes(standing, front(phone));
-    if (row !== null) {
-      if (!s.wants("sessions") && !s.wants("settings")) return s.end();
+    const found = changes(standing, front(phone));
+    if (row !== null && (s.wants("sessions") || s.wants("settings"))) {
       await phone.back();
       await s.rest();
       await list(s);
@@ -190,6 +271,14 @@ export async function survey(phone, of, open) {
       await open(row);
       await s.rest();
     }
+    if (left !== null) {
+      await bring(phone, left);
+      await s.rest();
+      // What more of a page was brought on screen is folded again when the page is opened anew.
+      const { visited } = phone.realm;
+      found.push(...(visited?.name === left && visited.more > 0 ? outdated(was, s.regions[left]) : changes(was, lines(phone.screen))));
+    }
+    if (s.wants("corrected")) s.regions.corrected = found;
     return s.end();
   } finally {
     s.end();
@@ -222,32 +311,36 @@ async function session(s) {
   if (items !== null) {
     if (s.wants("session menu")) regions["session menu"] = items.lines;
     for (const label of items.pages) {
-      const region = `overview ${label.toLowerCase().replace(/ & /g, " and ")}`;
+      const region = overviewOf(label);
       if (!s.wants(region)) continue;
-      const el = await choose(phone, at, label);
+      const el = await choose(phone, at, (name) => name === label);
       if (el !== null) await s.page(region, el);
     }
   }
 }
 
 // What the session's menu offers, and which of its items lead to a page about this session.
-const PAGES = new Set(["Files", "Agents", "Jobs", "Tasks", "Notes & links", "Session info"]);
 const nameOf = (el) => labelOf(el).split(",")[0];
+const overviewOf = (label) => `overview ${label.toLowerCase().replace(/ & /g, " and ")}`;
+const settingOf = (label) => `settings ${label.toLowerCase()}`;
 async function menu(s, at) {
   const { phone } = s;
   if (!(await phone.press(button(at(), "Session actions")))) return null;
   const open = modals(phone.container).at(-1) ?? null;
   if (open === null) return null;
-  const pages = findAll(open, (el) => el.type === "Pressable" && enabled(el) && PAGES.has(nameOf(el))).map(nameOf);
+  const pages = findAll(open, (el) => el.type === "Pressable" && enabled(el) && PAGES.includes(overviewOf(nameOf(el)))).map(nameOf);
   const level = find(open, (el) => el.props.accessibilityState?.selected === true);
   const said = lines(open, (el) => propsAbove(el, (p) => p.level !== undefined) !== null);
   await phone.back();
   return { lines: said, pages, level: level === null ? null : nameOf(level) };
 }
-async function choose(phone, at, label) {
+async function choose(phone, at, named) {
   if (!(await phone.press(button(at(), "Session actions")))) return null;
   const open = modals(phone.container).at(-1) ?? null;
-  return open === null ? null : find(open, (el) => el.type === "Pressable" && nameOf(el) === label);
+  if (open === null) return null;
+  const item = find(open, (el) => el.type === "Pressable" && enabled(el) && named(nameOf(el)));
+  if (item === null) await phone.back();
+  return item;
 }
 
 // The messages at the level of detail the session stands at, then at the fullest with every row open.
@@ -264,14 +357,14 @@ async function messages(s, at) {
     await s.rest();
   }
   regions.transcript = lines(list());
-  const more = find(list(), (el) => el.type === "Pressable" && /^\d+ more queued$/.test(labelOf(el)));
+  const more = moreQueued(at());
   if (more !== null) await s.page("transcript waiting", more);
   const items = await menu(s, at);
   if (items?.level !== null && items !== null) {
-    await phone.press(await choose(phone, at, "Full"));
+    await phone.press(await choose(phone, at, (name) => name === "Full"));
     await s.rest();
     await s.read("transcript full", list);
-    await phone.press(await choose(phone, at, items.level));
+    await phone.press(await choose(phone, at, (name) => name === items.level));
   }
   phone.device.event(() => (atEnd ? scroller.scrollToEnd() : scroller.moveTo(from)));
   await s.rest();
@@ -283,13 +376,14 @@ const OWN = new Set(["Display", "In-app alerts", "Hubs"]);
 const LISTS = new Set(["Hosts", "Providers"]);
 const isView = (el) => el.props.accessibilityRole === "radio" && el.props.accessibilityState?.checked === false;
 const leading = (el) => el.type === "Pressable" && enabled(el) && propsAbove(el, (p) => p.chevron === true && typeof p.onPress === "function") !== null;
+const hubControl = (phone) => find(phone.screen, (el) => el.type === "Pressable" && propsAbove(el, (p) => p.hubName !== undefined && p.onOpen !== undefined) !== null);
 async function hub(s) {
   const { phone } = s;
-  const control = find(phone.screen, (el) => propsAbove(el, (p) => p.hubName !== undefined && p.onOpen !== undefined) !== null && el.type === "Pressable");
+  const control = hubControl(phone);
   if (control === null) return;
   await s.page("settings hub", control, async (home) => {
     for (const label of findAll(home(), leading).map(nameOf)) {
-      const region = `settings ${label.toLowerCase()}`;
+      const region = settingOf(label);
       if (OWN.has(label) || !s.wants(region)) continue;
       await s.page(region, find(home(), (el) => leading(el) && nameOf(el) === label), async (list) => {
         for (const view of findAll(list(), isView).map(labelOf)) {

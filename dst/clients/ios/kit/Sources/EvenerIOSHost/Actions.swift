@@ -415,7 +415,7 @@ extension Phone {
         guard let launch = app.hub?.launch else { throw Refused("no hub") }
         app.router.closeConversation()
         app.router.present(.newSession)
-        guard try await see({ launch.storageLoaded }) else { throw Refused("the form did not load") }
+        guard try await see({ launch.storageLoaded && self.screen.formDrawn }) else { throw Refused("the form did not load") }
         return launch
     }
 

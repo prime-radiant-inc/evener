@@ -36,30 +36,34 @@ var _ = Register(&Feature{
 			t.Tool("task_list", map[string]any{"intent": "Finishing", "update": []any{map[string]any{"id": max(d.n, 1), "status": "done"}}})
 		},
 	},
-	Check: func(r *Runner, e *Evidence) {
+	Check: func(r *Runner, _ *Evidence) {
 		for _, c := range r.chats() {
-			rec := e.Records[c.Slot]
-			if rec == nil || c.ID == "" {
-				continue
-			}
-			file := strings.Replace(strings.TrimSuffix(c.File, ".transcript.jsonl"), "/sessions/", "/tasks/", 1) + ".json"
-			if r.isSpoiled(file) {
-				continue
-			}
-			b, _ := os.ReadFile(file)
-			var saved []string
-			if len(b) > 0 && !json.Valid(b) {
-				r.W.fault("rewritten", fmt.Sprintf("the task list of chat %d is damaged", c.Slot))
-			}
-			saved = taskTitle.FindAllString(string(b), -1)
-			for _, x := range rec.Entries {
-				for _, call := range x.Calls {
-					if !call.Result {
-						continue
+			// Helpers work on a list of their own or on that of their parent.
+			files, saved := savedBy(c), map[string]bool{}
+			for _, file := range slices.Concat(files["tasks"], files["helper tasks"]) {
+				if !r.isSpoiled(file) {
+					b, _ := os.ReadFile(file)
+					r.checkTasks(b, r.W.K.Short(file))
+					for _, title := range taskTitle.FindAllString(string(b), -1) {
+						saved[title] = true
 					}
-					for _, title := range taskTitle.FindAllString(call.Text, -1) {
-						if !slices.Contains(saved, title) {
-							r.W.fault("lost", fmt.Sprintf("task %s was reported as added in chat %d, but is not in the saved list", title, c.Slot))
+				}
+			}
+			if slices.ContainsFunc(r.spoils, func(s spoiled) bool { return s.chat == c && strings.HasSuffix(s.kind, "tasks") }) {
+				continue // some of them are lost with the file
+			}
+			for _, file := range slices.Concat(files["record"], files["helper record"]) {
+				rec, _ := ReadRecord(file)
+				if rec == nil {
+					continue
+				}
+				for _, x := range rec.Entries {
+					for _, call := range x.Calls {
+						for _, title := range taskTitle.FindAllString(call.State, -1) {
+							if !saved[title] {
+								saved[title] = true
+								r.W.fault("lost", fmt.Sprintf("task %s was reported as added in chat %d, but is not in the saved list", title, c.Slot))
+							}
 						}
 					}
 				}
@@ -67,3 +71,20 @@ var _ = Register(&Feature{
 		}
 	},
 })
+
+// checkTasks looks at one saved list. Every task has a number of its own.
+func (r *Runner) checkTasks(text []byte, file string) {
+	var tasks []struct {
+		ID int `json:"id"`
+	}
+	if json.Unmarshal(text, &tasks) != nil {
+		r.W.fault("rewritten", "the task list "+file+" is damaged")
+	}
+	seen := map[int]bool{}
+	for _, t := range tasks {
+		if seen[t.ID] {
+			r.W.fault("repeated", fmt.Sprintf("task number %d is in %s twice", t.ID, file))
+		}
+		seen[t.ID] = true
+	}
+}

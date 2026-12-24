@@ -46,7 +46,10 @@ func (r *Runner) refused(c *Client, what, why string) {
 	if c == nil || !c.Running() || !c.joined || r.W.Now()-c.since < 5*time.Second || !r.calm(r.W.Now(), 10*time.Second, 0) {
 		return
 	}
-	if !strings.Contains(why, "failed: ") && (what != "start" || why == "pending") { // the control was not there
+	if !strings.Contains(why, "failed: ") && what != "start" { // the control was not there
+		return
+	}
+	if why == "pending" || why == "abandoned" { // the person turned to something else before it was done
 		return
 	}
 	r.W.fault("refused", fmt.Sprintf("%s refused to %s: %s", c.ID, what, why))
@@ -61,7 +64,8 @@ func (r *Runner) checkRefusals(kept map[string]string) {
 			continue
 		}
 		excused := slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
-			return x.Client == s.Client && x.Method == "turn/start" && x.Info == "conflict" && x.Asked >= s.At && x.Asked < s.At+5e6 && r.together(x)
+			return x.Client == s.Client && x.Asked >= s.At && x.Asked < s.At+5e6 &&
+				(x.queueMoved() || x.Method == "turn/start" && x.Info == "conflict" && r.together(x))
 		})
 		if !excused && r.calm(time.Duration(s.At)*time.Microsecond, 10*time.Second, 5*time.Second) {
 			r.W.fault("refused", fmt.Sprintf("message %s of %s for chat %d was given back to the person: %s", s.Marker, s.Client, s.Chat, how))

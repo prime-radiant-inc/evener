@@ -129,21 +129,20 @@ func (l *ledger) check() {
 }
 
 func (l *ledger) compare(name string, b *book, data []byte) {
-	at, n, missing, first := 0, 0, 0, 0
-	have := map[uint64]int{}
+	var have []uint64
 	for line := range bytes.Lines(data) {
-		have[sum(bytes.TrimSuffix(line, []byte("\n")))] = n
-		n++
+		have = append(have, sum(bytes.TrimSuffix(line, []byte("\n"))))
 	}
+	missing, first := 0, 0
 	for i, x := range b.lines {
-		pos, ok := have[x]
-		if !ok || pos < at {
+		at := slices.Index(have, x)
+		if at < 0 {
 			if missing++; missing == 1 {
 				first = i + 1
 			}
 			continue
 		}
-		at = pos
+		have = have[at+1:]
 	}
 	if missing > 0 {
 		l.w.fault("lost", fmt.Sprintf("%d of %d saved records are missing from %s, the first is record %d", missing, len(b.lines), name, first))

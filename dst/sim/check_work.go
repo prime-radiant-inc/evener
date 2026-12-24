@@ -25,7 +25,7 @@ type work struct {
 
 // helper is a delegate as the first session of its tree has saved it.
 type helper struct {
-	name     string
+	id, name string
 	parent   string // the helper that started it, or none
 	session  string
 	open     bool // at work
@@ -34,6 +34,7 @@ type helper struct {
 	reports  []string        // the ends of its work that its caller is to hear of, by the name of the notice
 	received map[string]bool // reports the caller has confirmed
 	notices  map[string]bool // what it is still to be told
+	unlike   []string        // ends of its work of which two accounts were saved that differ
 }
 
 func jsonLines[T any](file string, f func(x T)) {
@@ -94,6 +95,14 @@ type helperEvents struct {
 		} `json:"run_started"`
 		Finished struct {
 			Delivery string `json:"delivery_id"`
+			Outcome  struct {
+				Status string `json:"status"`
+			} `json:"outcome"`
+			Packet struct {
+				Metadata struct {
+					Outcome string `json:"outcome"`
+				} `json:"metadata"`
+			} `json:"packet"`
 		} `json:"run_finished"`
 		Received struct {
 			Delivery string `json:"delivery_id"`
@@ -116,7 +125,7 @@ func readHelpers(file string) map[string]*helper {
 		for _, e := range batch.Events {
 			h := all[e.ID]
 			if h == nil {
-				h = &helper{received: map[string]bool{}, notices: map[string]bool{}}
+				h = &helper{id: e.ID, received: map[string]bool{}, notices: map[string]bool{}}
 				all[e.ID] = h
 			}
 			switch e.Kind {
@@ -127,6 +136,9 @@ func readHelpers(file string) map[string]*helper {
 				h.open, h.inline = true, e.Started.Inline
 			case "delegate_run_finished":
 				h.open = false
+				if as, told := e.Finished.Outcome.Status, e.Finished.Packet.Metadata.Outcome; told != "" && (as == "completed") != (told == "completed") {
+					h.unlike = append(h.unlike, fmt.Sprintf("it is %s, but its caller is told it is %s", as, told))
+				}
 				if id := e.Finished.Delivery; id != "" && !h.inline {
 					h.reports = append(h.reports, "delegate:"+id)
 				}
@@ -160,7 +172,7 @@ func (r *Runner) checkWork(last bool) {
 			continue // reported with the records
 		}
 		dir := strings.TrimSuffix(c.File, ".transcript.jsonl")
-		alive := c.Daemon != nil && !c.Daemon.Exited && !r.stopPressed(c)
+		alive := c.Daemon != nil && !c.Daemon.Exited && !r.stopPressed(c) && !root.asking()
 		helpers := readHelpers(filepath.Join(dir, "delegates.jsonl"))
 		above := func(id string, is func(h *helper) bool) bool { // it, or somebody above it
 			for h := helpers[id]; h != nil; h = helpers[h.parent] {
@@ -191,6 +203,14 @@ func (r *Runner) checkWork(last bool) {
 				boss = p.session
 			}
 			heard := sessions[boss].notices()
+			for _, x := range h.unlike {
+				r.W.fault("disagree", fmt.Sprintf("work of %s ended: %s", names[h.session], x))
+			}
+			for _, d := range sessions[boss].refused("delegate_send", h.id) {
+				if slices.ContainsFunc(sessions[h.session].entries(), func(x Entry) bool { return slices.Contains(markersIn(x.Text), d) }) {
+					r.W.fault("disagree", fmt.Sprintf("message %s to %s was refused, but it is saved there", d, names[h.session]))
+				}
+			}
 			for _, x := range h.reports {
 				switch n := heard[x]; {
 				case n > 1:
@@ -236,6 +256,41 @@ func (r *Runner) checkWork(last bool) {
 			}
 		}
 	}
+}
+
+// asking reports whether the conversation waits for an answer of the person,
+// which comes as a message. Nothing else is told to the model until then.
+func (rec *Record) asking() bool {
+	open := false
+	for _, x := range rec.Entries {
+		open = (open || slices.ContainsFunc(x.Calls, func(c SavedCall) bool { return c.Name == "ask_user" && !c.Result })) && x.Kind != "USER_INPUT"
+	}
+	return open
+}
+
+// entries are the entries of a record, if there is one.
+func (rec *Record) entries() []Entry {
+	if rec == nil {
+		return nil
+	}
+	return rec.Entries
+}
+
+// refused lists the messages in calls of a tool that failed.
+func (rec *Record) refused(tool, to string) []string {
+	var out []string
+	sent := map[string][]string{}
+	for _, x := range rec.entries() {
+		for _, c := range x.Calls {
+			switch {
+			case !c.Result && c.Name == tool && c.To == to:
+				sent[c.ID] = markersIn(c.Says)
+			case c.Result && c.Failed:
+				out = append(out, sent[c.ID]...)
+			}
+		}
+	}
+	return out
 }
 
 // notices counts the notices in a record by their identity.

@@ -8,8 +8,9 @@ const TOO_LATE = 6;
 
 export class Survey {
   // `marks()` are the elements that say something is loading, `say(mark)` is what one of them says.
-  constructor(realm, of, marks, say) {
+  constructor(realm, of, marks, say, limit = TOO_LATE) {
     this.realm = realm;
+    this.limit = limit;
     this.of = of;
     this.marks = marks;
     this.say = say;
@@ -20,11 +21,15 @@ export class Survey {
     realm.asked = new Map();
   }
   get over() {
-    return this.missing.length >= TOO_LATE;
+    return this.missing.length >= this.limit;
   }
   // Whether the caller asked for `region`, or for a group it belongs to: "overview" is every "overview ...".
   wants(region) {
     return !this.over && (this.of === undefined || this.of.some((name) => region === name || region.startsWith(`${name} `) || name.startsWith(`${region} `)));
+  }
+  // Whether the caller asked for nothing but the pages that stand open.
+  get stays() {
+    return this.of?.every((name) => name === "page" || name.startsWith("page ")) === true;
   }
   loading() {
     const found = [];
@@ -46,9 +51,12 @@ export class Survey {
       this.missing.push(`${place}: ${what}`);
     }
   }
+  close() {
+    this.realm.asked = null;
+  }
   // Keeps what was read, and answers with what never came, or null.
   end() {
-    this.realm.asked = null;
+    this.close();
     this.realm.surveyed = this.regions;
     return this.missing.length === 0 ? null : `${this.over ? "stopped, " : ""}still loading: ${this.missing.join("; ")}`;
   }
@@ -67,3 +75,6 @@ export function changes(early, late) {
   };
   return [...less(early, late).map((line) => `was ${line}`), ...less(late, early).map((line) => `now ${line}`)];
 }
+
+// The lines of a page left open that are not on it any more when it is opened anew and read with everything in it open.
+export const outdated = (was, now) => (now === undefined ? [] : changes(was, now).filter((line) => line.startsWith("was ")));

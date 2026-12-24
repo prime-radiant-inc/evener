@@ -1,0 +1,65 @@
+{
+ "guards": "^(stuck|disagree|harness)",
+ "seed": 8005,
+ "think": 3000,
+ "clients": [
+  {
+   "id": "expo-1",
+   "kind": "expo"
+  }
+ ],
+ "steps": [
+  {
+   "at": 58,
+   "do": "start",
+   "on": "expo-1",
+   "chat": 1,
+   "host": "far",
+   "text": "m1 [say]"
+  },
+  {
+   "at": 33691,
+   "do": "far-hub",
+   "mode": "term",
+   "for": 36290
+  },
+  {
+   "at": 35689,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 48729,
+   "do": "reboot",
+   "mode": "lazy",
+   "for": 76845
+  },
+  {
+   "at": 48762,
+   "do": "leave",
+   "on": "expo-1"
+  },
+  {
+   "at": 240000,
+   "do": "open",
+   "on": "expo-1",
+   "chat": 1
+  },
+  {
+   "at": 250000,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m3 [say]"
+  }
+ ],
+ "uses": [
+  "machine",
+  "quiet",
+  "settings",
+  "tasks"
+ ],
+ "settings": "context_strategy = \"session-log\"\nmax_concurrent_delegate_turns = 1\nmax_retained_terminal = 1\n"
+}

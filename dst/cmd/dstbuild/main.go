@@ -75,7 +75,14 @@ func run(out, work, tags, patch string, pkgs []string) error {
 	if len(pkgs) == 0 {
 		return nil
 	}
-	args := []string{"build", "-overlay", file, "-ldflags=-checklinkname=0", "-tags", all}
+	// Without the paths of this checkout in it, a package that is the same in
+	// another one comes from the build cache.
+	args := []string{"build", "-trimpath", "-overlay", file, "-ldflags=-checklinkname=0", "-tags", all}
+	if patch != "" {
+		// Hundreds of changed programs are built for a few minutes of use each,
+		// and optimizing the two largest packages takes most of the time.
+		args = append(args, "-gcflags=primeradiant.com/evener/agent=-N -l", "-gcflags=primeradiant.com/evener/cmd/evener-hub=-N -l")
+	}
 	if out != "" {
 		args = append(args, "-o", out)
 	}

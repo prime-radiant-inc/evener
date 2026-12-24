@@ -9,7 +9,7 @@ import { serve, World } from "../lib/host.mjs";
 import * as events from "../lib/events.mjs";
 import { installBrowser } from "../lib/realm.mjs";
 import { act } from "./act.mjs";
-import { screen } from "./screen.mjs";
+import { PAGES, screen } from "./screen.mjs";
 import { view } from "./view.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +24,7 @@ export function createWebWorld(dist = process.env.DST_WEB_DIST ?? path.join(here
   const kind = {
     name: "web",
     capabilities: ["act", "view", "survey", "crash-after-tasks", "storage-slow", "shared-profile"],
+    pages: PAGES,
     start(realm, { url, token, options = {} }) {
       const window = installBrowser(realm, { url: options.path ? new URL(options.path, url).href : url, token, options, html: meta.html, isPort });
       const { document } = window;

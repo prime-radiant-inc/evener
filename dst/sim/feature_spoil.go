@@ -52,19 +52,37 @@ func savedBy(c *Chat) map[string][]string {
 	return out
 }
 
-// pickSaved picks one of the files. Half of the time it is one that a helper
-// cannot work without. Otherwise each kind has the same chance.
-func pickSaved(files map[string][]string, n int) (kind, path string) {
-	kinds := slices.Sorted(maps.Keys(files))
-	if vital := slices.DeleteFunc(slices.Clone(kinds), func(k string) bool { return !losable[k] }); n%2 == 0 && len(vital) > 0 {
-		kinds = vital
+// pickSaved picks one of the files of a kind, or of any kind if there is none.
+func pickSaved(files map[string][]string, kind string, n int) (string, string) {
+	if len(files[kind]) == 0 {
+		kinds := slices.Sorted(maps.Keys(files))
+		if len(kinds) == 0 {
+			return "", ""
+		}
+		kind, n = kinds[n%len(kinds)], n/len(kinds)
 	}
-	if len(kinds) == 0 {
-		return "", ""
-	}
-	n /= 2
-	kind = kinds[n%len(kinds)]
-	return kind, files[kind][n/len(kinds)%len(files[kind])]
+	return kind, files[kind][n%len(files[kind])]
+}
+
+// parts says which part of a conversation needs a kind of file: what makes it,
+// and what looks at it again.
+var parts = []struct {
+	kinds []string
+	verbs []string
+	make  func(g *generator) string
+	again func(g *generator) string
+}{
+	{[]string{"tasks"}, []string{"[tasks "}, func(g *generator) string { return fmt.Sprintf("tasks %d", g.r.in(1, 4)) },
+		func(g *generator) string { return g.r.pick("tasks 2", "done 1") }},
+	{[]string{"helper meta", "helper record", "helper jobs", "helper tasks", "helper attention", "helper log", "helper index", "helpers"}, []string{"[crew ", "[helpers "},
+		func(g *generator) string { return treeWork(g) },
+		func(g *generator) string {
+			return fmt.Sprintf("follow %d %d %d", g.r.n(4), g.r.n(len(works)), g.r.in(20, 3000))
+		}},
+	{[]string{"jobs"}, []string{"[job", "[ticks "}, func(g *generator) string { return fmt.Sprintf("jobs %d %d", g.r.in(1, 4), g.r.in(50, 9000)) },
+		func(g *generator) string { return "look" }},
+	{[]string{"meta"}, []string{"[note "}, func(g *generator) string { return "load notes_agent_set] [note 1" }, func(g *generator) string { return "load notes_agent_set] [note 2" }},
+	{kinds: []string{"record", "attention", "log", "index", "requests", "queue"}},
 }
 
 // spoiled is a file that a plan has damaged for good.
@@ -84,17 +102,44 @@ var losable = map[string]bool{
 	"tasks": false, "log": false, "index": false, "attention": false,
 }
 
+// reopened are the losable files that a daemon does not hold open.
+var reopened = map[string]bool{"helper meta": true, "helper attention": false, "attention": false}
+
+// hide makes a file unreadable for a while.
+func (r *Runner) hide(files map[string][]string, s Step) {
+	kind, path := pickSaved(files, s.Text, s.N)
+	if path == "" {
+		return
+	}
+	d := &r.W.K.Disk
+	b := kernel.BadFiles{Match: strings.TrimPrefix(path, r.W.path("home")), Op: "read", Errno: syscall.EIO}
+	r.W.K.Trace.Note("plan", "spoil", kind+" "+r.W.K.Short(path))
+	d.Bad = append(d.Bad, b)
+	r.later("bad file", s.For, func() {
+		if i := slices.Index(d.Bad, b); i >= 0 {
+			d.Bad = slices.Delete(d.Bad, i, i+1)
+		}
+	})
+}
+
 // spoil damages a file the way a failing disk or a careless hand does.
-func (r *Runner) spoil(c *Chat, how string, n int) {
-	files := savedBy(c)
+func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
+	files, how := savedBy(c), s.Mode
+	if how == "read" {
+		r.hide(files, s)
+		return
+	}
 	for kind := range files {
-		if _, ok := losable[kind]; !ok {
+		if _, ok := may[kind]; !ok {
 			delete(files, kind)
 		}
 	}
-	kind, path := pickSaved(files, n)
+	kind, path := pickSaved(files, s.Text, s.N)
 	if path == "" {
 		return
+	}
+	if kind == "helper record" {
+		how = "torn" // anything worse closes the whole conversation (docs/product/friction.md, R04)
 	}
 	text, _ := os.ReadFile(path)
 	switch how {
@@ -104,7 +149,7 @@ func (r *Runner) spoil(c *Chat, how string, n int) {
 	case "empty":
 		text = []byte{}
 	case "torn":
-		text = text[:len(text)-min(len(text), 1+n%200)]
+		text = text[:len(text)-min(len(text), 1+s.N%200)]
 	case "garbage":
 		text = slices.Clone(text)
 		for i := len(text) / 2; i < min(len(text), len(text)/2+40); i++ {
@@ -130,6 +175,9 @@ func (r *Runner) isLost(session string) bool {
 	return slices.ContainsFunc(r.spoils, func(s spoiled) bool { return losable[s.kind] && strings.Contains(s.path, session) })
 }
 
+// pause is a short time, now and then none.
+func (g *generator) pause() int64 { return int64(g.r.n(g.r.pickInt(20, 400, 4000))) }
+
 // spoil: a daemon starts and finds that it cannot read one of the files of its
 // conversation or of a helper. Either the file comes back after a while, and
 // then nothing may be missing, or it is damaged for good, and then everything
@@ -137,47 +185,63 @@ func (r *Runner) isLost(session string) bool {
 var _ = Register(&Feature{
 	Name: "spoil",
 	Fault: []Move{
-		{70, func(g *generator, c int) (Step, bool) {
-			chat := 1 + g.r.n(g.chats)
-			mode := "read"
-			if g.r.one(50) {
-				mode = g.r.pick("gone", "empty", "torn", "garbage")
+		{90, func(g *generator, c int) (Step, bool) {
+			chat := g.open[c]
+			if chat == 0 {
+				return Step{}, false
 			}
-			s := Step{Do: "spoil", On: "daemon", Chat: chat, Mode: mode, N: g.r.n(10000), For: g.hold()}
-			if g.r.one(70) { // while helpers and commands report
-				s.When = &When{On: "daemon", Op: g.r.in(1, 5), File: g.r.pick("delegates.jsonl", "delegates.jsonl", "jobs.jsonl"), After: g.r.one(70), For: 1, Limit: 6000}
+			say := func(verbs string) Step {
+				g.marker++
+				return Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: fmt.Sprintf("m%d [%s] [say]", g.marker, verbs)}
+			}
+			part := parts[g.r.n(len(parts))]
+			made := slices.ContainsFunc(g.p.Steps, func(s Step) bool {
+				return s.Chat == chat && slices.ContainsFunc(part.verbs, func(v string) bool { return strings.Contains(s.Text, v) })
+			})
+			if part.make != nil && !made {
+				g.add(say(part.make(g)))
+				g.at += g.pause()
+			}
+			s := Step{Do: "spoil", On: "daemon", Chat: chat, Text: g.r.pick(part.kinds...), Mode: "read", N: g.r.n(100), For: int64(g.r.in(2000, 40000))}
+			if g.r.one(50) {
+				s.Mode = g.r.pick("gone", "empty", "torn", "garbage")
+			}
+			next := Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: g.text()}
+			if part.again != nil && g.r.one(85) {
+				next = say(part.again(g))
+			}
+			journal := g.r.pick("delegates.jsonl", "delegates.jsonl", "jobs.jsonl") // written while helpers and commands report
+			switch g.r.n(8) {
+			case 0:
+				s.Do = "rot"
+			case 1, 2: // while the next daemon comes up
+				g.add(Step{Do: "kill", On: "daemon", Chat: chat})
+				g.at += 20
+				g.add(next)
+				g.at += 20
+				s.Do, s.When = "rot", &When{On: "daemon", Op: g.r.in(1, 40), File: g.r.pick(journal, ""), After: g.r.one(70), For: 1, Limit: 4000}
+				return s, true
+			case 3, 4, 5:
+				s.When = &When{On: "daemon", Op: g.r.in(1, 5), File: journal, After: g.r.one(70), For: 1, Limit: 6000}
 			}
 			g.add(s)
-			g.at += int64(g.r.in(1, 1500))
-			return Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: g.text()}, g.open[c] == chat
+			g.at += g.pause()
+			return next, true
 		}},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
-		"spoil": func(r *Runner, _ *Client, s Step) {
-			chat := r.Chats[s.Chat]
-			if chat == nil || chat.Daemon == nil {
-				return
-			}
-			if !chat.Daemon.Exited {
-				r.W.K.Kill(chat.Daemon, "killed by the plan")
-			}
-			if s.Mode != "read" {
-				r.spoil(chat, s.Mode, s.N)
-				return
-			}
-			kind, path := pickSaved(savedBy(chat), s.N)
-			if path == "" {
-				return
-			}
-			d := &r.W.K.Disk
-			b := kernel.BadFiles{Match: strings.TrimPrefix(path, r.W.path("home")), Op: "read", Errno: syscall.EIO}
-			r.W.K.Trace.Note("plan", "spoil", kind+" "+r.W.K.Short(path))
-			d.Bad = append(d.Bad, b)
-			r.later("bad file", s.For, func() {
-				if i := slices.Index(d.Bad, b); i >= 0 {
-					d.Bad = slices.Delete(d.Bad, i, i+1)
+		"spoil": func(r *Runner, _ *Client, s Step) { // and the daemon is gone
+			if c := r.Chats[s.Chat]; c != nil && c.Daemon != nil {
+				if !c.Daemon.Exited {
+					r.W.K.Kill(c.Daemon, "killed by the plan")
 				}
-			})
+				r.spoil(c, s, losable)
+			}
+		},
+		"rot": func(r *Runner, _ *Client, s Step) { // while the daemon runs
+			if c := r.Chats[s.Chat]; c != nil && c.Daemon != nil {
+				r.spoil(c, s, reopened)
+			}
 		},
 	},
 	Check: func(r *Runner, _ *Evidence) {

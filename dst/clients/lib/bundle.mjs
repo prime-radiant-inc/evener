@@ -50,7 +50,7 @@ export async function bundle({ name, entry, cwd, plugins, resolve, define, minif
     },
   });
   const { output } = await build.generate({ format: "iife", name: "__app", codeSplitting: false, sourcemap: false, minify });
-  const code = edit(literalFibers(shareNamespaces(output[0].code), warn), warn);
+  const code = edit(namedKeys(literalFibers(shareNamespaces(output[0].code), warn)), warn);
   const { modules } = output[0];
   const free = freeNames(parseAst(code)).filter((n) => !PURE.has(n));
   fs.mkdirSync(outDir, { recursive: true });
@@ -79,6 +79,17 @@ function literalFibers(code, warn) {
     for (const name of names.reverse()) fields.push(`${name}: ${value}`);
   }
   return code.replace(plain, `return { ${fields.join(", ")} };`);
+}
+
+// React keeps its side of an element in properties with a random part in their names, new for each page load, and takes
+// them off a deleted element, which makes a slow object of it. With one name each (dom.mjs declares them) all elements
+// keep one shape.
+function namedKeys(code) {
+  for (const [variable, name] of [["internalInstanceKey", "Fiber"], ["internalPropsKey", "Props"], ["internalEventHandlersKey", "Events"], ["internalEventHandlerListenersKey", "Listeners"], ["internalEventHandlesSetKey", "Handles"]]) {
+    const property = `.__react${name}$0`;
+    code = code.replace(new RegExp(`delete (\\w+)\\[${variable}\\];`), `void 0 !== $1${property} && ($1${property} = void 0);`).replaceAll(`[${variable}]`, property);
+  }
+  return code;
 }
 
 // Every importer of a CommonJS package gets its own copy of that package's namespace object. Nothing can tell the

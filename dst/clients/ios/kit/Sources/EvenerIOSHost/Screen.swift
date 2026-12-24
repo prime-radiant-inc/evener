@@ -29,6 +29,9 @@ final class Screen {
     private var approvals = Refresh()
     private var permissions = Refresh()
     private var sheet: [Task<Void, Never>] = []
+    /// Whether the New session form has been drawn with what it opens on. A
+    /// form that is just appearing still changes its host and project.
+    private(set) var formDrawn = false
     private var harnesses: (id: [String], task: Task<Void, Never>)?
     private(set) var stopShownAt: Int?
     /// The Stop press the app took, until the button goes.
@@ -211,19 +214,20 @@ final class Screen {
             scrollToEnd()
             changed = true
         }
-        let ids = presentation.blocks.map(\.id)
-        var start = max(0, ids.count - Self.blocksOnScreen)
+        let blocks = presentation.blocks
+        var start = max(0, blocks.count - Self.blocksOnScreen)
         if let top = page.top {
-            if let index = ids.firstIndex(of: top) { start = min(index, start) } else { page.top = nil }
+            if let index = blocks.firstIndex(where: { $0.id == top }) { start = min(index, start) } else { page.top = nil }
         }
-        let visible = Array(ids[start...].prefix(Self.blocksOnScreen))
+        let visible = blocks[start...].prefix(Self.blocksOnScreen).map(\.id)
+        let first = blocks.first?.id
 
         let nearTop = start == 0
-        if nearTop, !page.nearTop || ids.first != page.first {
+        if nearTop, !page.nearTop || first != page.first {
             changed = readOlder(scope) || changed
         }
         page.nearTop = nearTop
-        page.first = ids.first
+        page.first = first
 
         let demand = presentation.visibleDemand(for: visible)
         if demand != page.demand {
@@ -287,6 +291,8 @@ final class Screen {
                 await launch.run()
             }]
             changed = true
+        } else {
+            formDrawn = true
         }
         let id = [launch.source, String(launch.isReady)]
         if harnesses?.id != id {
@@ -300,6 +306,7 @@ final class Screen {
     private func closeSheet() {
         for task in sheet { task.cancel() }
         sheet = []
+        formDrawn = false
         harnesses?.task.cancel()
         harnesses = nil
     }

@@ -9,10 +9,22 @@ import (
 	"primeradiant.com/evener/dst/kernel"
 )
 
-// savedFiles are parts of the paths of what the hub and the daemons save.
-var savedFiles = []string{
-	"transcript.jsonl", "mutations/", ".meta.json", "jobs.jsonl", "delegates.jsonl", ".log.jsonl", "tasks/", "creations/",
-	".jsonl.index-", ".boot-generation", ".attention", "index.db", "/run/", "hostops/",
+// daemonFiles and hubFiles are parts of the paths of what these save.
+var (
+	daemonFiles = []string{
+		"transcript.jsonl", "mutations/", ".meta.json", "jobs.jsonl", "delegates.jsonl", ".log.jsonl", "tasks/",
+		".jsonl.index-", ".boot-generation", ".attention",
+	}
+	hubFiles   = []string{"creations/", ".meta.json", ".jsonl.index-", "index.db", "/run/", "hostops/"}
+	savedFiles = slices.Concat(daemonFiles, hubFiles)
+)
+
+// fileOf picks a kind of file that a program writes.
+func (g *generator) fileOf(on string) string {
+	if on == "hub" {
+		return hubFiles[g.r.n(len(hubFiles))]
+	}
+	return daemonFiles[g.r.n(len(daemonFiles))]
 }
 
 var _ = Register(&Feature{
@@ -21,8 +33,8 @@ var _ = Register(&Feature{
 		{40, func(g *generator, _ int) (Step, bool) {
 			// Half of the crashes aim at one kind of file, so rare ones get their share.
 			on := g.r.pick("daemon", "daemon", "hub")
-			return Step{Do: "crash", On: on, Chat: g.target(), Text: savedFiles[g.r.n(len(savedFiles))], N: g.r.in(1, 8),
-				Mode: g.r.pick("before", "during", "after"), For: g.hold()}, true
+			return Step{Do: "crash", On: on, Chat: g.target(), Text: g.fileOf(on), N: g.r.in(1, 8),
+				Mode: g.r.pick("before", "during", "during", "after"), For: g.hold()}, true
 		}},
 		{40, func(g *generator, _ int) (Step, bool) {
 			return Step{Do: "badfile", Text: savedFiles[g.r.n(len(savedFiles))], Mode: g.r.pick("read", "write", "sync", "replace"), For: g.hold()}, true

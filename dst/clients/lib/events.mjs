@@ -104,6 +104,13 @@ export const AnimationEvent = derive(Event, { animationName: "", elapsedTime: 0,
 export const ToggleEvent = derive(Event, { oldState: "", newState: "" });
 export const ProgressEvent = derive(Event, { lengthComputable: false, loaded: 0, total: 0 });
 
+// The property that holds the one handler set as `on<type>`.
+const properties = new Map();
+function propertyOf(type) {
+  let name = properties.get(type);
+  if (name === undefined) properties.set(type, (name = `on${type}`));
+  return name;
+}
 const NO_LISTENERS = Object.freeze([]);
 
 export class EventTarget {
@@ -176,14 +183,15 @@ export class EventTarget {
   _invoke(event, capture, realm) {
     event.currentTarget = this;
     const list = this._listeners?.get(event.type) ?? NO_LISTENERS;
-    for (const listener of list) {
+    for (let i = 0; i < list.length; i++) {
+      const listener = list[i];
       if (listener.capture !== capture || listener.removed) continue;
       if (listener.once) this.removeEventListener(event.type, listener.callback, capture);
       this._call(listener.callback, event, realm);
       if (event._stopNow) return;
     }
     if (!capture) {
-      const handler = this[`on${event.type}`];
+      const handler = this[propertyOf(event.type)];
       if (typeof handler === "function") this._call(handler, event, realm);
     }
   }
