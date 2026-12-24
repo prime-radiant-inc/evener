@@ -81,26 +81,17 @@ jobs:
   # timeout, which each lane's bound leaves room for. A lane that grows past
   # a third of its bound needs the bound raised with it.
   #
-  # A lane split over several runners is one matrix job. Its cells together run
-  # what the unsplit lane would, each test once (ci_lane_parts_test.go).
-  #
-  # The frontend gate runs on separate runners, because its parts share
-  # nothing: the unit suite in four vitest shards, the type, lint and script
-  # checks beside them, and the production build plus the Playwright E2E smoke
-  # suite in web-browser. `web`, the required check, passes only when every
-  # lane does.
+  # The frontend gate runs on separate runners, because its halves share
+  # nothing: the unit/type/lint checks in one lane, and the production build
+  # plus the Playwright E2E smoke suite in web-browser. `web`, the required
+  # check, passes only when both lanes do.
   #
   # Each lane the changes job can name runs unless it names it, and runs
   # when the changes job fails (!cancelled() instead of the implicit
   # success()).
   web-unit:
-    name: web-unit / ${{ matrix.part }}
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'web-unit') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [checks, tests-1, tests-2, tests-3, tests-4]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -126,39 +117,50 @@ jobs:
         with:
           kind: web-unit
 
-      - name: Frontend gate (${{ matrix.part }})
+      - name: Typecheck, unit tests, and lint
         env:
-          PART: ${{ matrix.part }}
-          EVENER_WEB_VITEST_JSON: /tmp/gate-web-vitest-${{ matrix.part }}.json
-        run: |
-          case "$PART" in
-          tests-*) make test-web WEB_PART="${PART#tests-}/4" ;;
-          *) make test-web WEB_PART="$PART" ;;
-          esac
+          EVENER_WEB_VITEST_JSON: /tmp/gate-web-vitest.json
+        run: make test-web
 
-      # The vitest JSON report carries each test file's duration, which
-      # timing-budget rolls up into one "web" row. Kept on every run, pass or
+      # The vitest JSON report carries each test file's duration, which the
+      # timing budget rolls up into one "web" row. Kept on every run, pass or
       # fail, so slow files can be ranked across runs. A gate that stopped
-      # before vitest ran leaves no report, which is not a second failure; a
-      # green one must leave it, or its tests would go unbudgeted. The name
-      # carries no attempt, so a rerun of one part replaces its own report and
-      # timing-budget still finds the others'.
+      # before vitest ran leaves no report, which is not a second failure.
       - name: Keep the vitest timing report
-        if: always() && matrix.part != 'checks'
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: gate-timing-web-${{ matrix.part }}-${{ github.run_id }}
-          path: /tmp/gate-web-vitest-${{ matrix.part }}.json
+          name: web-vitest-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/gate-web-vitest.json
           retention-days: 7
-          overwrite: true
-          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
+          if-no-files-found: ignore
 
-      # Every part builds the same Go code, the gate's own binary, so one part
-      # saves it for all of them.
+      # The cache save precedes the timing gate: the gate fails on wall time
+      # while the cache this run warmed is good, and a save after a failed
+      # step keeps everything it restored instead of trimming to this job's
+      # build, so a budget breach on main would grow the entry.
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() && matrix.part == 'checks' }}
+        if: ${{ !cancelled() }}
         with:
           job-status: ${{ job.status }}
+
+      # The frontend's durations come from the same vitest run above (issue
+      # #144): the JSON reporter it wrote is turned into the ratchet's rows and
+      # the "web" budget entry is enforced. This lane owns the frontend scope,
+      # so it enforces exactly the duration its own run measured.
+      #
+      # In a merge group the check is warn-only: a breach is reported and a
+      # broken measurement still fails. Every member's own pull-request run
+      # already enforced the budget, and a wall-time breach here removes the
+      # whole group from the queue, bystanders included, for what is most
+      # often the runner's load.
+      - name: Timing budget (web row from the same vitest run)
+        env:
+          BUDGET_POLICY: ${{ github.event_name == 'merge_group' && '--local' || '--strict' }}
+        run: |
+          . scripts/lib/timing-tsv-lib.sh
+          vitest_json_to_tsv /tmp/gate-web-vitest.json > /tmp/gate-web-timing.tsv
+          scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" --measured /tmp/gate-web-timing.tsv
 
   # Production frontend build + Playwright E2E smoke suite against real evener hub + fakellm.
   web-browser:
@@ -221,27 +223,20 @@ jobs:
 
   web:
     if: always()
-    needs: [changes, web-unit, web-browser, timing-budget]
+    needs: [changes, web-unit, web-browser]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Require every frontend lane
+      - name: Require both frontend lanes
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS"
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
-  # The native suites run as two vitest shards, with the Metro bundle and the
-  # type, lint and script checks beside them.
   native:
-    name: native / ${{ matrix.part }}
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'native') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [checks, tests-1, tests-2]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -254,15 +249,9 @@ jobs:
       - name: Install native dependencies
         run: npm ci --prefix mobile-native
 
-      - name: Native gate (${{ matrix.part }})
+      - name: Bundle, test native app and shared session core
         timeout-minutes: 30
-        env:
-          PART: ${{ matrix.part }}
-        run: |
-          case "$PART" in
-          tests-*) make test-native-unit NATIVE_SHARD="${PART#tests-}/2" ;;
-          *) make test-native-checks check-mermaid-freshness ;;
-          esac
+        run: make test-native check-mermaid-freshness
 
   api-package:
     needs: [changes]
@@ -321,16 +310,9 @@ jobs:
           job-status: ${{ job.status }}
           modules: "true"
 
-  # A change to a package most others import re-analyzes the workspace once per
-  # GOOS, however warm the caches, so each GOOS has its own runner.
   lint-golangci:
-    name: lint-golangci / ${{ matrix.pass }}
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-golangci') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        pass: [host, darwin]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -382,41 +364,27 @@ jobs:
       - name: Lint (golangci-lint across all go.work modules)
         env:
           LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
-          PASS: ${{ matrix.pass }}
-        run: make lint-golangci LINT_GOLANGCI_PASS="$PASS"
-
-      # The two passes share one entry of each cache, which holds only what the
-      # job saving it used, so the saver runs the other pass too.
-      - name: Fill the caches the darwin pass restores
-        if: ${{ github.event_name == 'push' && matrix.pass == 'host' }}
-        env:
-          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
-        run: make lint-golangci LINT_GOLANGCI_PASS=darwin
+        run: make lint-golangci
 
       - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && matrix.pass == 'host' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
         with:
           path: ${{ steps.golangci-cache.outputs.dir }}
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
 
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() && matrix.pass == 'host' }}
+        if: ${{ !cancelled() }}
         with:
           job-status: ${{ job.status }}
 
   # The tagged compile floors take minutes of their own, compiling and linting
   # every module under the evenerfuzz and eval tags, so they run on a runner
-  # beside the golangci sweep rather than after it, one per tag. Their compile
-  # output and golangci analysis differ from the untagged sweep's, so both
-  # caches are this lane's own kind. `static` requires this lane too.
+  # beside the golangci sweep rather than after it. Their compile output and
+  # golangci analysis differ from the untagged sweep's, so both caches are
+  # this lane's own kind. `static` requires this lane too.
   lint-tagged:
-    name: lint-tagged / ${{ matrix.tag }}
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-tagged') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        tag: [evenerfuzz, eval]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -458,27 +426,19 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           make tools-golangci
 
-      - name: Lint tagged compile floor (${{ matrix.tag }})
+      - name: Lint tagged compile floors (evenerfuzz and eval)
         env:
           LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
-          TAG: ${{ matrix.tag }}
-        run: make "lint-$TAG"
-
-      # As in lint-golangci: the saver fills what the other tag restores.
-      - name: Fill the caches the eval floor restores
-        if: ${{ github.event_name == 'push' && matrix.tag == 'evenerfuzz' }}
-        env:
-          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
-        run: make lint-eval
+        run: make lint-evenerfuzz lint-eval
 
       - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && matrix.tag == 'evenerfuzz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
         with:
           path: ${{ steps.golangci-cache.outputs.dir }}
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
 
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() && matrix.tag == 'evenerfuzz' }}
+        if: ${{ !cancelled() }}
         with:
           job-status: ${{ job.status }}
 
@@ -706,13 +666,10 @@ jobs:
           echo "$RESULTS"
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
-  # The root module's race run in parts, each on its own runner (RACE_ROOT_PART
-  # in make/testing.mk): cmd/evener-hub's ~2100 mostly serial tests as four
-  # parts of 32 equally weighted shards, cmd/evener, the repository's own test
-  # package, internal/transcriptindex, the other packages under internal/, and
-  # the rest. On one 4-core runner they competed for the same cores under
-  # -race's slowdown. `race-root`, the required check, passes only when every
-  # part does.
+  # The root module's race run is two lanes on separate runners: cmd/evener-hub
+  # (its ~2100 mostly serial tests, as 12 shards) and everything else. On one
+  # 4-core runner the two competed for the same cores under -race's slowdown.
+  # `race-root`, the required check, passes only when both lanes do.
   race-root-parts:
     name: race-root / ${{ matrix.part }}
     needs: [changes]
@@ -720,7 +677,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [hub-1, hub-2, hub-3, hub-4, cli, repo, index, internal, rest]
+        part: [hub, rest]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_root_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -745,14 +702,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-toolchain
-        if: ${{ startsWith(matrix.part, 'hub-') }}
         with:
-          go-cache-kind: race-root-hub
-
-      - uses: ./.github/actions/setup-toolchain
-        if: ${{ !startsWith(matrix.part, 'hub-') }}
-        with:
-          go-cache-kind: race-root-rest
+          go-cache-kind: race-root-${{ matrix.part }}
 
       # A dedicated runner's cores are all this job's, but the gate's
       # load-aware budgets read the one-minute load average, which on a fresh
@@ -761,22 +712,16 @@ jobs:
       # to the runner instead.
       - name: Test (race detector — root module, ${{ matrix.part }})
         env:
-          PART: ${{ matrix.part }}
           ROOT_P: 4
-          HUB_SHARD_COUNT: 32
           HUB_SHARD_CONCURRENCY: 4
           HUB_SHARD_PARALLEL: 2
           CLI_SHARD_CONCURRENCY: 4
           CLI_SHARD_PARALLEL: 2
-        run: |
-          case "$PART" in
-          hub-*) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART/4" ;;
-          *) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART" ;;
-          esac
+        run: make test-race RACE_SCOPE=root RACE_ROOT_PART=${{ matrix.part }}
 
       # Race skips the survey and timing capture, so raw hub output stays here.
       - name: Keep failed hub race logs
-        if: (failure() || cancelled()) && startsWith(matrix.part, 'hub-')
+        if: (failure() || cancelled()) && matrix.part == 'hub'
         uses: actions/upload-artifact@v7
         with:
           name: failed-go-race-root-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -786,18 +731,8 @@ jobs:
             /dev/shm/evener-module-tests.*/tmp/_/hub-test-shards.*/shard[0-9]*.log
             /tmp/evener-module-tests.*/tmp/_/hub-test-shards.*/shard[0-9]*.log
 
-      # Parts that share a cache kind have one saver, and go-cache-save keeps
-      # only what its own job used. Where the other parts build test binaries
-      # the saver does not, the saver builds them too, on main alone, so every
-      # part's builds stay warm without a kind of its own. -exec true runs none
-      # of their tests.
-      - name: Build what the other race-root-rest parts build
-        if: ${{ github.event_name == 'push' && matrix.part == 'repo' }}
-        run: go test -race -exec true $(go list ./... | grep -vx primeradiant.com/evener/cmd/evener-hub)
-
-      # The hub parts all build the same test binary.
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() && contains(fromJSON('["hub-1", "repo"]'), matrix.part) }}
+        if: ${{ !cancelled() }}
         with:
           job-status: ${{ job.status }}
 
@@ -807,20 +742,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Require every root race lane
+      - name: Require both root race lanes
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS"
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
-  # The agent module's race run is split across four runners (RACE_AGENT_PART
-  # in make/testing.mk): agent-1 to agent-3 each run a third of the agent
-  # package's 12 equally weighted shards, and agent-subpackages the module's
-  # other packages. All four restore one `race-agent` cache kind, which
-  # agent-1 saves for them, so they do not save duplicate builds per main push.
-  # nonagent runs every other non-root module. `race-modules`, the required
-  # check, passes only when every lane does.
+  # The agent module's race run is split across two runners, agent-1 and
+  # agent-2, each running half of its eight equally weighted shards
+  # (RACE_AGENT_PART); as one unsharded -race binary it was the longest lane.
+  # Both agent parts compile the same agent -race test binary and the same
+  # evener-dev runner and differ only in which shards run; the subpackages
+  # ride with the last part. One `race-agent` kind saved by agent-2 therefore
+  # holds every entry agent-1 used, so the two do not save a duplicate build
+  # per main push. nonagent runs every other non-root module. `race-modules`,
+  # the required check, passes only when every lane does.
   race-module-shards:
     name: race-modules / ${{ matrix.scope }}
     needs: [changes]
@@ -828,7 +765,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [agent-1, agent-2, agent-3, agent-subpackages, nonagent]
+        scope: [agent-1, agent-2, nonagent]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_module_shards || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -845,8 +782,8 @@ jobs:
         if: ${{ matrix.scope != 'nonagent' }}
         with:
           go-cache-kind: race-agent
-          # The entries saved under the retired race-agent-2 kind stand in
-          # until a race-agent save exists.
+          # agent-2 compiles every entry agent-1 uses, so the entries it wrote
+          # under race-agent-2 stand in until the first race-agent save exists.
           go-cache-fallback-kind: race-agent-2
 
       - uses: ./.github/actions/setup-toolchain
@@ -859,13 +796,11 @@ jobs:
       - name: Test (race detector — ${{ matrix.scope }})
         env:
           SCOPE: ${{ matrix.scope }}
-          AGENT_SHARD_COUNT: 12
           AGENT_SHARD_CONCURRENCY: 4
           AGENT_SHARD_PARALLEL: 3
         run: |
           case "$SCOPE" in
-          agent-[0-9]) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/3" ;;
-          agent-*) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}" ;;
+          agent-*) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/2" ;;
           *) make test-race RACE_SCOPE="$SCOPE" ;;
           esac
 
@@ -884,14 +819,8 @@ jobs:
             /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
             /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
 
-      # As in race-root: the saver also builds the subpackages' test binaries.
-      - name: Build what the other race-agent parts build
-        if: ${{ github.event_name == 'push' && matrix.scope == 'agent-1' }}
-        working-directory: agent
-        run: go test -race -exec true ./...
-
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() && contains(fromJSON('["agent-1", "nonagent"]'), matrix.scope) }}
+        if: ${{ !cancelled() && matrix.scope != 'agent-1' }}
         with:
           job-status: ${{ job.status }}
 
@@ -908,10 +837,9 @@ jobs:
           echo "$RESULTS"
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
-  # `make test` in parts, each on its own runner: the root module's full suite
-  # as TEST_ROOT_PART splits it (make/testing.mk), with the hub's shards in two
-  # parts, and every other module in nonroot. `tests` below keeps the required
-  # check name.
+  # The gate's two waves, the root module (full suite) and every other module,
+  # took 131s and 142s one after the other on a single runner; each part runs
+  # on its own runner instead. `tests` below keeps the required check name.
   tests-parts:
     name: tests / ${{ matrix.scope }}
     needs: [changes]
@@ -919,7 +847,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [root-hub-1, root-hub-2, root-cli, root-repo, root-index, root-internal, root-rest, nonroot]
+        scope: [root, nonroot]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_tests_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -933,26 +861,20 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-toolchain
-        if: ${{ matrix.scope != 'nonroot' }}
         with:
-          go-cache-kind: tests-root
-
-      - uses: ./.github/actions/setup-toolchain
-        if: ${{ matrix.scope == 'nonroot' }}
-        with:
-          go-cache-kind: tests-nonroot
+          go-cache-kind: tests-${{ matrix.scope }}
 
       - name: Prepare enforcing sandbox for root tests
-        if: matrix.scope != 'nonroot'
+        if: matrix.scope == 'root'
         uses: ./.github/actions/enforcing-sandbox
 
       # The probe-adoption regression needs a real bwrap and unprivileged user
-      # namespaces, which only the root parts provision; the nonroot lane runs
-      # the agent module but has no bwrap, so the test skips there. The root
-      # parts cover the root module alone, so the agent package is named
-      # directly, in the part with the least work of its own.
+      # namespaces, which only this lane provisions; the nonroot lane runs the
+      # agent module but has no bwrap, so the test skips there. This lane's
+      # `make test TEST_SCOPE=root` covers the root module alone, so the agent
+      # package is named directly.
       - name: Sandbox probe leaves no adopted child
-        if: matrix.scope == 'root-cli'
+        if: matrix.scope == 'root'
         working-directory: agent
         env:
           EVENER_TEST_BWRAP_PROBE_REQUIRED: "1"
@@ -971,7 +893,7 @@ jobs:
             /tmp/probe-adoption.json > /dev/null
 
       - name: Retirement timing environment
-        if: ${{ matrix.scope != 'nonroot' }}
+        if: ${{ matrix.scope == 'root' }}
         run: |
           uname -r
           nproc
@@ -985,44 +907,31 @@ jobs:
       # every Go budget came out as 2 of the 4 cores. Size them to the runner.
       - name: Deterministic tests (full root suite; frontend covered by web job)
         env:
-          SCOPE: ${{ matrix.scope }}
           LOAD_AWARE_LOAD1: "0"
-          HUB_SHARD_COUNT: 16
           EVENER_GATE_TIMING_TSV: /tmp/gate-timing-${{ matrix.scope }}.tsv
-        run: |
-          export ROOT_FULL=1 WEB=0
-          case "$SCOPE" in
-          root-hub-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}/2" ;;
-          root-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}" ;;
-          *) make test TEST_SCOPE="$SCOPE" ;;
-          esac
+        run: ROOT_FULL=1 WEB=0 make test TEST_SCOPE=${{ matrix.scope }}
 
-      # The timing ratchet's rows come from the test run above (issue #144), so
-      # timing-budget enforces the budget without a second full pass. A missing
-      # file fails the part rather than leaving its packages unbudgeted. The
-      # name carries no attempt, for the reason given in web-unit.
-      - name: Keep the timing rows
-        uses: actions/upload-artifact@v7
-        with:
-          name: gate-timing-${{ matrix.scope }}-${{ github.run_id }}
-          path: /tmp/gate-timing-${{ matrix.scope }}.tsv
-          retention-days: 7
-          overwrite: true
-          if-no-files-found: error
 
-      # As in race-root: the saver, whose own tests build the shipped binaries,
-      # also builds every other root part's test binaries.
-      - name: Build what the other tests-root parts build
-        if: ${{ github.event_name == 'push' && matrix.scope == 'root-repo' }}
-        run: go test -exec true ./...
-
+      # Same ordering rule as web-unit above: the cache save precedes the
+      # timing gate so a budget failure still saves a trimmed entry.
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() && contains(fromJSON('["root-repo", "nonroot"]'), matrix.scope) }}
+        if: ${{ !cancelled() }}
         with:
           job-status: ${{ job.status }}
 
+      # The timing ratchet's rows come from the test run above (issue #144), so
+      # the budget is enforced without a second full pass. Each lane checks its
+      # own scope: the rows name only the packages this lane measured, and a
+      # missing file fails the check rather than passing silently. A merge
+      # group is warn-only, for the reason given in web-unit.
+      - name: Timing budget (rows from the same test run)
+        env:
+          BUDGET_POLICY: ${{ github.event_name == 'merge_group' && '--local' || '--strict' }}
+        run: scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" --measured /tmp/gate-timing-${{ matrix.scope }}.tsv
+
       # Survey failure replay is abbreviated. Keep the full surveys and raw
       # timing-capture shard text, never the surrounding homes or test binaries.
+      # After the timing check so a timing-only failure still collects them.
       # A job stopped at its time limit can end cancelled rather than failed,
       # and a hang's logs are the ones most worth keeping, so a cancelled job
       # keeps them too. The same holds for every failed-log step in this workflow.
@@ -1065,65 +974,9 @@ jobs:
       - name: Hub integration tests
         run: make test-hub-integration
 
-  # The timing ratchet, over the rows every web-unit and tests part measured.
-  # A package or suite whose tests ran on several runners has a row from each,
-  # and the check adds them up, so a split lane is held to the same budget as
-  # the whole. A part that ran must have left its rows. The Go rows and the
-  # frontend's are checked apart, because the check scales a run's limits by how
-  # slow its packages were, and the vitest runners are not the Go ones.
-  #
-  # In a merge group the check is warn-only: a breach is reported and a broken
-  # measurement still fails. Every member's own pull-request run already
-  # enforced the budget, and a breach here removes the whole group from the
-  # queue, bystanders included, for what is most often the runner's load.
-  timing-budget:
-    needs: [web-unit, tests-parts]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-go@v7.1.0
-        with:
-          go-version-file: go.work
-          cache: false
-
-      - uses: ./.github/actions/go-cache-restore
-        with:
-          kind: web-unit
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: gate-timing-*-${{ github.run_id }}
-          path: /tmp/gate-timing
-          merge-multiple: true
-
-      - name: Timing budget (the rows of every part, added up)
-        env:
-          BUDGET_POLICY: ${{ github.event_name == 'merge_group' && '--local' || '--strict' }}
-          ROWS_DIR: /tmp/gate-timing
-          WEB_RESULT: ${{ needs.web-unit.result }}
-        run: |
-          . scripts/lib/timing-tsv-lib.sh
-          measured="$(mktemp -d)"
-          cat "$ROWS_DIR"/*.tsv > "$measured/go.tsv"
-          if [ "$WEB_RESULT" != skipped ]; then
-            for report in "$ROWS_DIR"/*.json; do
-              vitest_json_to_tsv "$report" >> "$measured/web.tsv"
-            done
-          fi
-          status=0
-          for rows in "$measured"/*.tsv; do
-            scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" --measured "$rows" || status=1
-          done
-          exit "$status"
-
   tests:
     if: always()
-    needs: [changes, tests-parts, hub-integration, timing-budget]
+    needs: [changes, tests-parts, hub-integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

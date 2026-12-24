@@ -44,9 +44,7 @@ func ciDiagnosticUploads(t *testing.T) map[string]ciDiagnosticStep {
 			if strings.Contains(step.Run, "make test") {
 				testIndex = i
 			}
-			// The timing rows a green job hands to timing-budget are not
-			// diagnostics.
-			if !strings.HasPrefix(step.Uses, "actions/upload-artifact@") || !strings.Contains(step.If, "failure()") {
+			if !strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
 				continue
 			}
 			if _, exists := uploads[job]; exists {
@@ -68,9 +66,9 @@ func TestCIFailureArtifactsWorkflowPolicy(t *testing.T) {
 		job, guard, matrixKey string
 		matrixValues          []string
 	}{
-		{"tests-parts", "failure() || cancelled()", "scope", []string{"root-hub-1", "root-hub-2", "root-cli", "root-repo", "root-index", "root-internal", "root-rest", "nonroot"}},
-		{"race-root-parts", "(failure() || cancelled()) && startsWith(matrix.part, 'hub-')", "part", []string{"hub-1", "hub-2", "hub-3", "hub-4"}},
-		{"race-module-shards", "(failure() || cancelled()) && startsWith(matrix.scope, 'agent-')", "scope", []string{"agent-1", "agent-2", "agent-3", "agent-subpackages"}},
+		{"tests-parts", "failure() || cancelled()", "scope", []string{"root", "nonroot"}},
+		{"race-root-parts", "(failure() || cancelled()) && matrix.part == 'hub'", "part", []string{"hub"}},
+		{"race-module-shards", "(failure() || cancelled()) && startsWith(matrix.scope, 'agent-')", "scope", []string{"agent-1", "agent-2"}},
 	} {
 		t.Run(tc.job, func(t *testing.T) {
 			step, ok := uploads[tc.job]

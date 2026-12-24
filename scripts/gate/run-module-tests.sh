@@ -127,19 +127,8 @@ done
 # the sharded split. A local -race run uses it: under -race everything is ~10x
 # slower and CPU-bound, and eight race shards on one 4-core runner took ~9.5
 # minutes against ~6.7 unsharded. Sharding pays under -race only across
-# runners, which is what CI's split race lane does: some runners each take one
-# AGENT_SHARD_PART of the shards with AGENT_REST=0, which leaves out the
-# module's subpackages, and one runs those alone with AGENT_SHARDS=elsewhere.
-# A mistyped toggle is refused, so it cannot quietly drop tests.
+# runners, which is what CI's split race lane does (AGENT_SHARD_PART).
 AGENT_SHARDS=${AGENT_SHARDS:-1}
-AGENT_REST=${AGENT_REST:-1}
-case "$AGENT_SHARDS/$AGENT_REST" in
-1/[01] | 0/1 | elsewhere/1) ;;
-*)
-	printf 'run-module-tests.sh: AGENT_SHARDS=%s AGENT_REST=%s is not a run: AGENT_SHARDS must be 1, 0 or elsewhere, and only AGENT_SHARDS=1 allows AGENT_REST=0\n' "$AGENT_SHARDS" "$AGENT_REST" >&2
-	exit 2
-	;;
-esac
 # ROOT_SHARDED, <PREFIX>_SHARDS and ROOT_REST: see scripts/lib/gate-root-shards.sh.
 # The -race gate keeps the hub and CLI sharded: their tests are mostly serial,
 # so one process uses about one core, and on a 4-core runner sharding took the
@@ -535,34 +524,6 @@ derive_list_flags() {
 	return 0
 }
 
-# run_agent_subpackages MODULE EXTRA — go test the agent module's packages other
-# than its sharded top-level one, with run_module's test_flags. EXTRA is the
-# gate's own -p/-parallel words, split deliberately.
-run_agent_subpackages() {
-	local m="$1" extra="$2" pkg agent_list
-	local -a subpkgs=()
-	timed_phase agent:list-flags derive_list_flags "$m" || return $?
-	agent_list="$logdir/agent.packages"
-	# Same bound and exit-status check as the root enumeration: a failed or
-	# hung go list must not pass as "no subpackages" over an already-green
-	# shard run.
-	timed_phase agent:enumeration run_enumeration "$m" "$agent_list" || return $?
-	while IFS= read -r pkg; do
-		[ -n "$pkg" ] || continue
-		[ "$pkg" = "primeradiant.com/evener/agent" ] || subpkgs+=("$pkg")
-	done <"$agent_list"
-	if [ "${#subpkgs[@]}" -eq 0 ]; then
-		[ "$AGENT_SHARDS" = 1 ] && return 0
-		printf 'run-module-tests.sh: go list ./... returned no agent subpackages to test\n' >&2
-		return 1
-	fi
-	if [ "$timing_enabled" -eq 1 ]; then
-		printf '%s\n' "${subpkgs[@]}" >"$timing_rows_dir/agent-subpkgs.packages"
-	fi
-	# shellcheck disable=SC2086
-	timed_phase agent:subpkgs run_go_test_capture agent-subpkgs "$timing_rows_dir/agent-subpkgs.packages" ${test_flags[@]+"${test_flags[@]}"} $extra -run "$GATE_TEST_RUN" -skip "$fuzz_test_skip" "${subpkgs[@]}"
-}
-
 run_module() {
 	local m="$1" extra="$2"
 	local -a test_flags
@@ -577,17 +538,22 @@ run_module() {
 		package_list="$logdir/root.packages"
 		timed_phase root:list-flags derive_list_flags "$m" || return $?
 		timed_phase root:enumeration run_enumeration "$m" "$package_list" || return $?
-		local label prefix
-		# A sharded package runs beside this go test instead (see below), or in
-		# another job entirely.
+		local -a sharded=()
+		local excluded label prefix
+		while IFS= read -r excluded; do
+			sharded+=("$excluded")
+		done < <(root_shard_excluded_packages)
 		while IFS= read -r pkg; do
 			case "$pkg" in
 				primeradiant.com/evener/cmd/evener-fuzzcov|primeradiant.com/evener/cmd/evener-fuzz-harvest)
 					continue
 					;;
 			esac
+			# A sharded package runs beside this go test instead (see below), or
+			# in another job entirely.
+			[[ " ${sharded[*]-} " == *" $pkg "* ]] && continue
 			packages+=("$pkg")
-		done < <(root_rest_packages <"$package_list")
+		done <"$package_list"
 		if root_rest_enabled && [ "${#packages[@]}" -eq 0 ]; then
 			printf 'run-module-tests.sh: go list ./... returned no test packages\n' >&2
 			return 1
@@ -639,11 +605,7 @@ run_module() {
 		[ "$root_status" -ne 0 ] && return "$root_status"
 		return "$status"
 	fi
-	if [ "$m" = "agent" ] && [ "$AGENT_SHARDS" = elsewhere ]; then
-		run_agent_subpackages "$m" "$extra"
-		return $?
-	fi
-	if [ "$m" = "agent" ] && [ "$AGENT_SHARDS" = 1 ]; then
+	if [ "$m" = "agent" ] && [ "$AGENT_SHARDS" -ne 0 ]; then
 		# The agent module's wall time is dominated by its top-level package, one
 		# binary holding ~3550 tests whose git-driving and CPU-bound halves want
 		# opposite -parallel settings. evener dev agent-shards runs those halves as
@@ -683,8 +645,33 @@ run_module() {
 		if [ "$timing_enabled" -eq 1 ] && [ "$shardStatus" -eq 0 ]; then
 			capture_shard_rows agent || shardStatus=1
 		fi
-		[ "$AGENT_REST" -eq 1 ] || return "$shardStatus"
-		run_agent_subpackages "$m" "$extra" || shardStatus=$?
+		# A split run (AGENT_SHARD_PART=k/m, one CI runner per part) runs the
+		# unsharded subpackages in the last part alone, so the split runs them
+		# once. Equal-weight packing hands any remainder tests to the
+		# lowest-numbered shards, so the last part has the least shard work.
+		# k and m compare as numbers, as the shard runner reads them; the
+		# runner has already refused a malformed part.
+		if [ -n "${AGENT_SHARD_PART:-}" ] && [ "${AGENT_SHARD_PART%%/*}" -ne "${AGENT_SHARD_PART#*/}" ]; then
+			return "$shardStatus"
+		fi
+		timed_phase agent:list-flags derive_list_flags "$m" || return $?
+		local subpkgs=()
+		local pkg agent_list
+		agent_list="$logdir/agent.packages"
+		# Same bound and exit-status check as the root enumeration: a failed or
+		# hung go list must not pass as "no subpackages" over an already-green
+		# shard run.
+		timed_phase agent:enumeration run_enumeration "$m" "$agent_list" || return $?
+		while IFS= read -r pkg; do
+			[ -n "$pkg" ] || continue
+			[ "$pkg" = "primeradiant.com/evener/agent" ] || subpkgs+=("$pkg")
+		done <"$agent_list"
+		if [ "${#subpkgs[@]}" -gt 0 ]; then
+			if [ "$timing_enabled" -eq 1 ]; then
+				printf '%s\n' "${subpkgs[@]}" >"$timing_rows_dir/agent-subpkgs.packages"
+			fi
+			timed_phase agent:subpkgs run_go_test_capture agent-subpkgs "$timing_rows_dir/agent-subpkgs.packages" ${test_flags[@]+"${test_flags[@]}"} $extra -run "$GATE_TEST_RUN" -skip "$fuzz_test_skip" "${subpkgs[@]}" || shardStatus=$?
+		fi
 		return "$shardStatus"
 	fi
 	if [ "$timing_enabled" -eq 1 ]; then
