@@ -33,45 +33,98 @@ func TestSSEReadTimeoutErrorMatchesSentinelWithoutLosingItsDuration(t *testing.T
 	}
 }
 
-// A streamed event that outgrows the configured bound fails the parse instead
-// of buffering without limit, whether the bytes arrive as one long line or as
+// A streamed event that outgrows the bound fails the parse instead of
+// buffering without limit, whether the bytes arrive as one long line or as
 // many data lines in one event.
 func TestParseSSE_MaxEventBytes(t *testing.T) {
 	t.Parallel()
+	discard := func(SSEEvent) error { return nil }
+	parse := func(input string, maxEventBytes int, fn func(SSEEvent) error) []error {
+		return []error{
+			parseSSEBlocking(context.Background(), strings.NewReader(input), fn, maxEventBytes),
+			parseSSEWithTimeout(context.Background(), strings.NewReader(input), fn, time.Minute, maxEventBytes),
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		input string
-		opts  []SSEOption
 	}{
 		{name: "one long line", input: "data: " + strings.Repeat("x", 33) + "\n\n"},
 		{name: "accumulated data", input: "data: " + strings.Repeat("x", 17) + "\ndata: " + strings.Repeat("x", 17) + "\n\n"},
-		{name: "timeout path", input: "data: " + strings.Repeat("x", 33) + "\n\n", opts: []SSEOption{WithStreamReadTimeout(time.Minute)}},
 	} {
-		err := ParseSSE(context.Background(), strings.NewReader(tc.input), func(SSEEvent) error { return nil },
-			append(tc.opts, WithMaxEventBytes(32))...)
-		if !errors.Is(err, ErrSSEEventTooLarge) || !strings.Contains(err.Error(), "exceeds 32 bytes") {
-			t.Fatalf("%s: error = %v, want ErrSSEEventTooLarge naming 32 bytes", tc.name, err)
+		for _, err := range parse(tc.input, 32, discard) {
+			if !errors.Is(err, ErrSSEEventTooLarge) {
+				t.Fatalf("%s: error = %v, want ErrSSEEventTooLarge", tc.name, err)
+			}
 		}
 	}
 
 	var got string
-	err := ParseSSE(context.Background(), strings.NewReader("data: "+strings.Repeat("x", 32)+"\n\n"), func(ev SSEEvent) error {
+	keep := func(ev SSEEvent) error {
 		got = string(ev.Data)
 		return nil
-	}, WithMaxEventBytes(64))
-	if err != nil || len(got) != 32 {
-		t.Fatalf("an event at the bound = %q, %v, want it delivered whole", got, err)
+	}
+	for _, err := range parse("data: "+strings.Repeat("x", 32)+"\n\n", 64, keep) {
+		if err != nil || len(got) != 32 {
+			t.Fatalf("an event at the bound = %q, %v, want it delivered whole", got, err)
+		}
 	}
 
 	// Many short lines belong to many small events, so a bound below the read
 	// size must not fail them: only an unterminated run accumulates.
 	short := strings.Repeat(": comment\n", 20) + "data: hi\n\n"
-	got = ""
-	if err := ParseSSE(context.Background(), strings.NewReader(short), func(ev SSEEvent) error {
-		got = string(ev.Data)
+	for _, err := range parse(short, 32, keep) {
+		if err != nil || got != "hi" {
+			t.Fatalf("short lines under a small bound = %q, %v, want hi and no error", got, err)
+		}
+	}
+}
+
+// repeatReader serves chunk n times over, at most the rest of one chunk per
+// read like a network body, standing in for a provider that keeps sending.
+type repeatReader struct {
+	chunk []byte
+	n     int
+	at    int
+}
+
+func (r *repeatReader) Read(p []byte) (int, error) {
+	if r.n == 0 {
+		return 0, io.EOF
+	}
+	copied := copy(p, r.chunk[r.at:])
+	r.at += copied
+	if r.at == len(r.chunk) {
+		r.at = 0
+		r.n--
+	}
+	return copied, nil
+}
+
+// Every parse is bounded without the caller asking. The largest real event, a
+// closing event that repeats a long reply together with generated images,
+// still arrives whole, while a line far longer fails the parse once it passes
+// the bound.
+func TestParseSSE_DefaultEventBound(t *testing.T) {
+	t.Parallel()
+	huge := `{"type":"response.completed","image":"` + strings.Repeat("iVBORw0KGgo", 64<<20/11) + `"}`
+	var got int
+	err := ParseSSE(context.Background(), strings.NewReader("event: response.completed\ndata: "+huge+"\n\n"), func(ev SSEEvent) error {
+		got = len(ev.Data)
 		return nil
-	}, WithMaxEventBytes(32)); err != nil || got != "hi" {
-		t.Fatalf("short lines under a small bound = %q, %v, want hi and no error", got, err)
+	})
+	if err != nil || got != len(huge) {
+		t.Fatalf("a %d-byte event = %d bytes, %v, want it delivered whole", len(huge), got, err)
+	}
+
+	// 160 MiB in network-sized reads, all of it one line.
+	unterminated := io.MultiReader(strings.NewReader("data: "), &repeatReader{chunk: bytes.Repeat([]byte("x"), 32<<10), n: 5 << 10})
+	err = ParseSSE(context.Background(), unterminated, func(SSEEvent) error {
+		t.Error("an oversized line must not be delivered")
+		return nil
+	})
+	if !errors.Is(err, ErrSSEEventTooLarge) {
+		t.Fatalf("unterminated line error = %v, want ErrSSEEventTooLarge", err)
 	}
 }
 

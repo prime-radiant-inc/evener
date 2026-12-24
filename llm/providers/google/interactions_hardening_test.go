@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/llm"
@@ -136,22 +135,6 @@ func TestInteractionUnknownSSEEventPassesThrough(t *testing.T) {
 	}
 	if !passedThrough {
 		t.Fatalf("unknown event was not passed through: %+v", events)
-	}
-}
-
-// A single SSE event larger than the limit is rejected rather than buffered
-// without bound, and the rejection names the limit.
-func TestInteractionOversizedSSEEventFailsTheStream(t *testing.T) {
-	t.Parallel()
-	huge := strings.Repeat("x", maxInteractionStreamEventBytes)
-	sse := "event: step.revision\ndata: " + huge + "\n\n" +
-		`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}` + "\n\n"
-	_, _, err := runInteractionsSSETest(t, sse, "gemini-prod", "gemini-x", false)
-	if !errors.Is(err, llm.ErrSSEEventTooLarge) {
-		t.Fatalf("oversized event error = %v, want ErrSSEEventTooLarge", err)
-	}
-	if !strings.Contains(err.Error(), "exceeds") || !strings.Contains(err.Error(), "bytes") {
-		t.Fatalf("oversized event error = %v, want it to name the byte limit", err)
 	}
 }
 

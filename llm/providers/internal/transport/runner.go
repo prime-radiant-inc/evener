@@ -60,8 +60,8 @@ type StreamRunner struct {
 	// TerminalError, when set, replaces the IncompleteMsg wrap: the runner
 	// publishes what it returns as the stream's terminal error. It is called
 	// for incomplete streams and adapter-owned context deadlines — never for a
-	// caller cancellation, a caller-owned context deadline, or a FatalStreamError,
-	// all of which stay the runner's. An adapter needs it when "the stream ended without
+	// caller cancellation, a caller-owned context deadline, a FatalStreamError,
+	// or a size bound violation, all of which stay the runner's. An adapter needs it when "the stream ended without
 	// completing" is more than one condition: the Responses transport has to
 	// tell a stall from a broken read from a stream that produced nothing its
 	// API can produce, and only the last of those says anything about whether
@@ -102,9 +102,13 @@ func (r *StreamRunner) adapterTimeoutSource(ctx context.Context) llm.APITimeoutS
 }
 
 // Run drives the SSE decode loop. It never cancels: cancellation happens in
-// Finish or in the adapter's OnEvent.
+// Finish or in the adapter's OnEvent. A response that outgrows
+// [maxStreamResponseBytes], or an event that outgrows ParseSSE's bound, ends
+// the stream with a permanent stream error: the same request would outgrow it
+// again.
 func (r *StreamRunner) Run(ctx context.Context) {
-	parseErr := llm.ParseSSE(ctx, r.Resp.Body, func(ev llm.SSEEvent) error {
+	body := BoundResponseBody(r.Resp.Body, maxStreamResponseBytes)
+	parseErr := llm.ParseSSE(ctx, body, func(ev llm.SSEEvent) error {
 		return r.OnEvent(ev)
 	}, r.SSEOpts...)
 
@@ -124,6 +128,8 @@ func (r *StreamRunner) Run(ctx context.Context) {
 			}
 		} else if fatal, ok := errors.AsType[*FatalStreamError](parseErr); ok {
 			terminalErr = fatal.Err
+		} else if errors.Is(parseErr, ErrResponseTooLarge) || errors.Is(parseErr, llm.ErrSSEEventTooLarge) {
+			terminalErr = llm.NewPermanentStreamError(r.Provider, parseErr.Error(), parseErr)
 		} else {
 			terminalErr = r.incomplete(parseErr)
 		}

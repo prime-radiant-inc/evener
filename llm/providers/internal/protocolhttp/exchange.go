@@ -13,6 +13,28 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+// maxResponseBodyBytes bounds a buffered 2xx body after decompression: a
+// non-streaming reply or a model listing. The largest real one is a
+// non-streaming reply carrying generated images, a few tens of MiB; the bound
+// sits several times above that.
+const maxResponseBodyBytes = 256 << 20
+
+// maxErrorBodyBytes bounds a non-2xx body after decompression. Provider error
+// bodies and proxy error pages run to kilobytes, and the status alone
+// classifies the failure when a body is cut short.
+const maxErrorBodyBytes = 1 << 20
+
+// readResponseBody buffers resp's body up to the bound for its status. A
+// longer body returns the bytes read so far with an error wrapping
+// [transport.ErrResponseTooLarge], so a non-2xx status still classifies.
+func readResponseBody(resp *http.Response) ([]byte, error) {
+	limit := int64(maxResponseBodyBytes)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		limit = maxErrorBodyBytes
+	}
+	return io.ReadAll(transport.BoundResponseBody(resp.Body, limit))
+}
+
 // Result is a completed 2xx exchange handed to the protocol's decoder.
 type Result struct {
 	StatusCode int
@@ -73,7 +95,7 @@ func Do(parentCtx context.Context, c *Call, finish func(r *Result) (*llm.Respons
 	}
 	statusCode = resp.StatusCode
 	defer func() { _ = resp.Body.Close() }()
-	rawBytes, readErr := io.ReadAll(resp.Body)
+	rawBytes, readErr := readResponseBody(resp)
 	responseBody = rawBytes
 	var raw map[string]any
 	jsonErr := json.Unmarshal(rawBytes, &raw)
@@ -88,7 +110,7 @@ func Do(parentCtx context.Context, c *Call, finish func(r *Result) (*llm.Respons
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return c.classify(resp.StatusCode, resp.Header, rawBytes)
 	}
-	if readErr != nil && c.Operation == "models.list" {
+	if readErr != nil && (c.Operation == "models.list" || errors.Is(readErr, transport.ErrResponseTooLarge)) {
 		return llm.WrapContextError(c.Res.Instance, readErr)
 	}
 	if finish == nil {

@@ -81,6 +81,25 @@ whole-attempt deadline with `llm.AdapterTimeout.Request`; its default is zero
 (disabled). `StreamRead` now controls response-byte idle time for both streaming
 and nonstreaming bodies. No default total request cap is imposed.
 
+## Provider response size bounds
+
+Provider response bodies are bounded at the transport, after gzip
+decompression, so one runaway response cannot exhaust the process. Each bound
+sits several times above the largest real response:
+
+| Body | Bound | Largest real response |
+| --- | --- | --- |
+| Buffered 2xx body (non-streaming reply, model listing) | 256 MiB | A reply carrying generated images, a few tens of MiB |
+| Non-2xx body | 1 MiB | Provider errors and proxy error pages, kilobytes |
+| One SSE event | 128 MiB | A closing event that repeats the reply and its images |
+| One streamed response | 512 MiB | A reply at the largest output-token limit in one-token deltas, under about 100 MiB |
+
+A bound violation ends that one request. A non-streaming reply fails with
+`ErrResponseTooLarge`. A stream ends with a permanent stream error, which the
+retry chain does not repeat. A non-2xx body cut short at its bound is still
+classified by its status, so rate limits and server errors keep their retry
+behavior.
+
 ## Request-path recovery guarantees
 
 Streaming retries never republish content the caller already saw. The
