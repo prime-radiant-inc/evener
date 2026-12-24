@@ -363,7 +363,8 @@ skipped, with provider listings read-only; the process working directory is
 never used instead. To run with no user layer, set `EVENER_PROVIDERS_CONFIG` to
 an empty value. After a failed
 provider-file load, children receive a private snapshot of the last good user
-layer if the hub retained one; otherwise they receive no user layer. Project
+layer if the hub retained one; otherwise the snapshot is empty and they resolve
+implicit instances only. Project
 overrides still apply with their normal precedence. See
 [provider-file reload](#provider-file-reload-and-isolation) for snapshot and startup
 behavior.
@@ -1059,7 +1060,7 @@ project overrides: a nonempty override selects that store, while an empty or
 whitespace override selects the original provider file's sibling store.
 Copies are kept beside the source
 so they retain its directory visibility, and are removed after the owning child
-or probe exits. Creating a copy needs a writable config directory; if the hub
+or probe exits. Creating a copy of a loaded file needs a writable config directory; if the hub
 exits before its detached child, the copy can remain. An invalid file at startup uses implicit instances until repaired. A launch
 before the next notice tick can still encounter the edited source before the
 hub observes its invalidity.

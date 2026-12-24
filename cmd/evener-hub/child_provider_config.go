@@ -1,7 +1,9 @@
 package hub
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -33,9 +35,30 @@ func prepareChildProviderConfig(path string, noUserLayer bool, reg *hubcore.Prov
 		return config, nil
 	}
 	if raw == nil {
-		config.noUserLayer = true
-		return config, nil
+		return neverLoadedProviderConfig(path), nil
 	}
+	return retainedProviderCopy(source, raw)
+}
+
+// neverLoadedProviderConfig gives a child no user layer while the path it holds
+// still leads ProviderCredentialPaths to the file that would not load: an empty
+// copy, or, where none can be written, the name of one that does not exist.
+func neverLoadedProviderConfig(path string) *childProviderConfig {
+	if config, err := retainedProviderCopy(path, nil); err == nil {
+		return config
+	}
+	source, err := filepath.Abs(path)
+	if err == nil {
+		absent := filepath.Join(filepath.Dir(source), userdirs.RetainedProvidersDirPrefix+"none", filepath.Base(source))
+		if _, err := os.Stat(absent); errors.Is(err, os.ErrNotExist) {
+			return &childProviderConfig{path: absent, sourcePath: source}
+		}
+	}
+	return &childProviderConfig{path: path, noUserLayer: true, sourcePath: path}
+}
+
+// retainedProviderCopy writes raw as a child's private copy of source.
+func retainedProviderCopy(source string, raw []byte) (*childProviderConfig, error) {
 	// A detached child can have a different working directory from the hub.
 	source, err := filepath.Abs(source)
 	if err != nil {
@@ -48,9 +71,7 @@ func prepareChildProviderConfig(path string, noUserLayer bool, reg *hubcore.Prov
 	if err != nil {
 		return nil, fmt.Errorf("create retained provider configuration: %w", err)
 	}
-	config.sourcePath = source
-	config.dir = dir
-	config.path = filepath.Join(dir, filepath.Base(source))
+	config := &childProviderConfig{path: filepath.Join(dir, filepath.Base(source)), sourcePath: source, dir: dir}
 	if err := spawnWriteFile(config.path, raw, 0o600); err != nil {
 		config.cleanup()
 		return nil, fmt.Errorf("write retained provider configuration: %w", err)
@@ -75,7 +96,7 @@ func (c *childProviderConfig) cleanupUnowned() {
 // provider file moves into its private directory.
 func (c *childProviderConfig) environment(in launchconfig.EnvInputs) []string {
 	env := launchconfig.ToEnv(in)
-	if c.dir == "" {
+	if c.path == c.sourcePath {
 		return env
 	}
 	prefix := envvars.EVENERCredentialsConfig.Name + "="

@@ -105,6 +105,54 @@ func TestRetainedProviderCopyPublishesItsOriginal(t *testing.T) {
 	}
 }
 
+// A providers.toml that has never loaded gives its children no user layer, and
+// their sandboxes must still learn where it is.
+func TestNeverLoadedProviderFilePublishesItsOriginal(t *testing.T) {
+	for name, mkdirErr := range map[string]error{"copy written": nil, "directory not writable": os.ErrPermission} {
+		t.Run(name, func(t *testing.T) {
+			original := filepath.Join(t.TempDir(), "house.toml")
+			if err := os.WriteFile(original, []byte("[providers.invalid\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reg := hubcore.NewProviderRegistry(func(opts ...registry.Option) (*registry.Registry, *credentials.Store, error) {
+				r, err := registry.Load(append([]registry.Option{registry.WithConfigPath(original), registry.WithStateRoot(t.TempDir()), registry.WithOffline(true), registry.WithoutCache()}, opts...)...)
+				return r, nil, err
+			})
+			if err := reg.Reload(); err == nil {
+				t.Fatal("invalid providers.toml loaded")
+			}
+			if mkdirErr != nil {
+				old := spawnMkdirTemp
+				t.Cleanup(func() { spawnMkdirTemp = old })
+				spawnMkdirTemp = func(string, string) (string, error) { return "", mkdirErr }
+			}
+			child, err := prepareChildProviderConfig(original, false, reg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(child.cleanup)
+			raw := child.environment(launchconfig.EnvInputs{ProvidersConfigPath: child.path, NoUserLayer: child.noUserLayer})
+			env := envToMap(raw)
+			lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+			secrets := userdirs.ProviderCredentialPaths(lookup, "")
+			for _, want := range []string{original, filepath.Join(filepath.Dir(original), "credentials.toml")} {
+				if !slices.ContainsFunc(secrets, func(s userdirs.CredentialPath) bool { return s.Path == want }) {
+					t.Errorf("published secrets %v omit %q", secrets, want)
+				}
+			}
+			var authored []string
+			for _, inst := range loadChildRegistry(t, raw).Instances() {
+				if !inst.Implicit {
+					authored = append(authored, inst.Name)
+				}
+			}
+			if len(authored) != 0 {
+				t.Errorf("child resolves authored instances %v, want only implicit ones", authored)
+			}
+		})
+	}
+}
+
 func loadChildRegistry(t *testing.T, env []string) *registry.Registry {
 	t.Helper()
 	values := envToMap(env)

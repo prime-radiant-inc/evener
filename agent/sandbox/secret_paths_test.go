@@ -131,6 +131,12 @@ func TestRelocatedRunDirIsMasked(t *testing.T) {
 	assertSecret(t, probedBwrapHost(t, map[string]string{"EVENER_RUN_DIR": runDir}), mainRepo(t), entry)
 }
 
+// How close to the root a run directory of its own sits does not matter.
+func TestTopLevelRunDirIsMasked(t *testing.T) {
+	t.Parallel()
+	assertProbedSecret(t, map[string]string{"EVENER_RUN_DIR": "/evener-run"}, "/evener-run/42.json")
+}
+
 // A run directory that also holds the user's work or Evener's other state
 // cannot be masked whole without hiding what the session may read.
 func TestSharedRunDirDoesNotHideOtherContent(t *testing.T) {

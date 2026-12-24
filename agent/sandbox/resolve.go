@@ -1205,7 +1205,7 @@ func withEvenerSecretMasks(masked []string, host HostFacts, worktree string, pre
 		for _, s := range secrets {
 			anchors = append(anchors, filepath.Dir(s.Path))
 		}
-		if NewRootGuard(anchors...).Permit(host.EvenerRunDir) != "" {
+		if !NewRootGuard(anchors...).holdsAnchor(CanonicalPath(host.EvenerRunDir)) {
 			secrets = append(slices.Clip(secrets), userdirs.CredentialPath{Path: host.EvenerRunDir, Precreate: true})
 		}
 	}

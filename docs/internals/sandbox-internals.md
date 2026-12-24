@@ -418,10 +418,8 @@ every root the daemon resolves:
   session's own environment, plus the private `retained-providers-*` copies the
   probe finds beside `providers.toml`.
 
-A configured run directory (`--run-dir`, `EVENER_RUN_DIR`) is masked whole too,
-unless it also holds the home, the worktree, a temp root or the directory of
-another of these credentials: masking it then would hide what the session may
-read. `Resolve` adds the whole list in one loop, in both layers, at each path as
+A run directory of its own (`--run-dir`, `EVENER_RUN_DIR`) is masked whole too.
+`Resolve` adds the whole list in one loop, in both layers, at each path as
 named and where its symlinks lead. The rest of a state root, including managed
 delegate worktrees under `projects/`, stays subject to the session's normal
 sandbox grants. A standalone CLI session builds its list from its own

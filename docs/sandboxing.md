@@ -87,7 +87,7 @@ A line saying `bwrap unconfirmed` means the host check timed out. Nothing that n
 - Evener's config directory, and the hub token, sign-in records and secrets in its state directory. Installed plugins and your skills directory stay readable.
 - `/proc`, `/sys`, parts of `/dev`, `/run/user`, and the Docker, Podman, containerd and D-Bus sockets.
 
-These stay hidden when you move them with `hub_state_root`, `run_dir`, `EVENER_PROVIDERS_CONFIG` or `EVENER_CREDENTIALS_CONFIG`. Give `run_dir` a directory of its own: one that also holds your home, the project, a temp directory, Evener's state directory or a moved provider file isn't hidden as a whole. A session hides the provider files its own launch settings name. A session you start yourself, outside the hub, goes by its own environment, not `hub.toml`.
+These stay hidden when you move them with `hub_state_root`, `run_dir`, `EVENER_PROVIDERS_CONFIG` or `EVENER_CREDENTIALS_CONFIG`. Give `run_dir` a directory of its own. A session hides the provider files its own launch settings name. A session you start yourself, outside the hub, goes by its own environment, not `hub.toml`.
 
 ## What changes inside a sandbox
 

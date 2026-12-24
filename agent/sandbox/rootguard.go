@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/envvars/userdirs"
@@ -113,10 +114,8 @@ func (g RootGuard) Permit(root string) string {
 	if PathDepth(root) < 2 {
 		return "" // "/", "/Users", "/home", "/private", "/var", "/opt", "/Volumes", …
 	}
-	for _, anchor := range g.shared {
-		if identifier.PathUnder(anchor, root) { // root is at or above this anchor
-			return ""
-		}
+	if g.holdsAnchor(root) {
+		return ""
 	}
 	if fi, err := os.Stat(root); err == nil {
 		// The depth floor above judges the CANONICAL spelling, but macOS's own
@@ -131,13 +130,20 @@ func (g RootGuard) Permit(root string) string {
 				return "" // a top-level directory reached through a symlink
 			}
 		}
-		for _, anchor := range g.sharedTree {
-			if os.SameFile(fi, anchor) { // the same directory, differently spelled
-				return ""
-			}
-		}
 	}
 	return root
+}
+
+// holdsAnchor reports whether root, a cleaned absolute path, is at or above a
+// shared anchor, under any spelling of either.
+func (g RootGuard) holdsAnchor(root string) bool {
+	for _, anchor := range g.shared {
+		if identifier.PathUnder(anchor, root) {
+			return true
+		}
+	}
+	fi, err := os.Stat(root)
+	return err == nil && slices.ContainsFunc(g.sharedTree, func(anchor os.FileInfo) bool { return os.SameFile(fi, anchor) })
 }
 
 // CanonicalPath resolves p to its absolute, SYMLINK-RESOLVED, alias-stripped

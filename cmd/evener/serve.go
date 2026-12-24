@@ -603,6 +603,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				sandbox:            *lf.sandbox,
 				sandboxNet:         *lf.sandboxNet,
 				stateDirExplicit:   *lf.stateDir != "",
+				runDir:             runDir,
 				provisionSandbox:   deps.provisionSandbox,
 			}
 		}
