@@ -29,7 +29,7 @@ Default tests must be deterministic. Keep `make test` and `go test ./...` indepe
 
 The gates are `make lint`, `make vet`, `make test`, and `make merge-approval-gate` (the canonical pre/post-merge sequence, including `make test-hub-integration`). Tool versions are pinned in `.tool-versions`; run `make tools` to install what CI runs. Run `make help` for every target summary, and see [docs/developing-evener/README.md](docs/developing-evener/README.md) for building, linting, coverage, fuzzing, and environment guides.
 
-Run fast, targeted tests locally, push, and let CI run the full suite (race, fuzz, and frontend lanes run faster in CI than locally). Reserve `make merge-approval-gate` for reproducing CI failures or other needed local full runs. Run heavy local gates (`make test-web`, `make vet`, `make lint`) one at a time to avoid CPU contention and timing-budget breaches.
+Run fast, targeted tests and `make lint-changed` locally, push, and let CI run the full suite and the full `make lint` set (race, fuzz, and frontend lanes run faster in CI than locally). Reserve `make merge-approval-gate` for reproducing CI failures or other needed local full runs. Run heavy local gates (`make test-web`, `make vet`, `make lint`) one at a time to avoid CPU contention and timing-budget breaches.
 
 ## Building web UI
 
@@ -59,7 +59,7 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 - **Duplicate delegates.** Check running delegates for one already working on the same question or commit before starting another.
 - **Polling and servers.** Avoid `sleep` and polling loops, and give any server or loop you start a time bound.
 - **Parallel PRs.** Open independent slices against `origin/main` as soon as their symbol dependencies land, and prepare dependent slices locally before waiting; see [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#sequencing-parallel-and-sibling-prs).
-- **Host load.** Run no stress or CPU-burner jobs on this machine. Run `make lint` once before pushing rather than after each edit.
+- **Host load.** Run no stress or CPU-burner jobs on this machine. Run `make lint-changed` once before pushing rather than after each edit, and leave the full `make lint` to CI; run the one failing target locally when CI reports it.
 - **Scope.** Keep requests to find, research, or audit read-only until implementation is requested. Commit only to repositories the request names. Keep the workflow unchanged during a layout redesign.
 - **Missing skill.** If a requested skill is not installed, say so directly without searching the filesystem for it.
 

@@ -156,7 +156,7 @@ became a `[]summarizationRoute` stranded a `//go:build eval` caller for
 six weeks.
 
 **`golangci-lint` still does not look inside a tagged file.**
-`make lint-golangci` invokes `golangci-lint` directly from the repo root, one
+`make lint-golangci` runs `golangci-lint` from the repo root, one
 invocation per build regime over `WORKSPACE_LINT_PATTERNS` (every `go.work`
 module — a bare `./...` resolves per-module under `go.work`).
 `.golangci.yml` sets no `build-tags`, so the lint rules

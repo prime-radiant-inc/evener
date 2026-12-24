@@ -14,6 +14,8 @@ FUZZ_GO_MODULES := $(GO_MODULES) fuzz
 ws-patterns = ./... $(foreach m,$(filter-out .,$(1)),./$(m)/...)
 WORKSPACE_LINT_PATTERNS := $(call ws-patterns,$(FUZZ_GO_MODULES))
 WORKSPACE_TEST_PATTERNS := $(call ws-patterns,$(GO_MODULES))
+# The packages holding the files .golangci-appwire.yml retains.
+APPWIRE_LINT_PATTERNS := ./server/... ./agent ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore
 
 # golangci-lint caches raw findings before path-based suppressions and
 # exclusions run. Keep that cache durable within this worktree, but never let
@@ -32,10 +34,12 @@ GOLANGCI_LINT_CACHE ?= $(shell scripts/lib/golangci-lint-cache.sh)
 # operator's explicit LINT_GOCACHE override.
 LINT_GOCACHE ?= $(shell scripts/lib/lint-gocache.sh)
 
+# Descriptor 9 is the caller's stderr, for the one thing worth saying while a
+# check is still running: that it is waiting (golangci-lint-serial.sh).
 define run_quiet_lint
 	@set -u; start="$$(date +%s)"; log="$$(mktemp "$${TMPDIR:-/tmp}/evener-lint-check.XXXXXX")" || exit 1; \
 	trap 'rm -f "$$log"' EXIT HUP INT TERM; \
-	( $(1) ) >"$$log" 2>&1; status=$$?; \
+	( $(1) ) 9>&2 >"$$log" 2>&1; status=$$?; \
 	if [ "$$status" -eq 0 ]; then \
 		if [ "$(2)" = preserve-gitleaks-warning ]; then \
 			grep -F 'warning: gitleaks not installed; skipping repo secret scan' "$$log" >&2 || :; \
