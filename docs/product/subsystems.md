@@ -543,7 +543,7 @@ S06 requires local `hub_state_root` storage with best-effort OS classification,
 not an exhaustive filesystem allowlist. Hub startup, session construction and
 session restore keep the state root owner-only: a missing root is created
 `0700`, a looser root the user owns is tightened to `0700` without touching its
-contents, and a root another account owns stops startup with one error. Unpersisted
+contents, and a root another account owns is refused with one error. Unpersisted
 sessions keep their work dirs in a per-process private temp directory that each
 session clears when it closes. Endpoint observation is non-owning,
 Linux owners retain flock plus an OFD marker, and hub/inspector upgrades must be
