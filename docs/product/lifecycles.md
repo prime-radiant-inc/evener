@@ -117,7 +117,9 @@ recorded the end. [Restore](../../agent/session_execution_answered.go) records
 the missing tool results and a `completed` completion dated to the answer, and
 does not call the model for that turn again. A message that only reported
 progress does not end the turn, and neither does an answer a configured Stop
-hook had not yet decided on: those turns are reclaimed.
+hook had not yet decided on: those turns are reclaimed. A turn an accepted Stop
+names ends `interrupted`, wherever between the Stop and the recorded end the
+daemon died.
 
 ### Job
 

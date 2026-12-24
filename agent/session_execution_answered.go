@@ -167,7 +167,7 @@ func (s *Session) settleAnsweredInput(turnID string) (bool, error) {
 		return true, nil
 	}
 	snapshot := s.clientMutations.snapshot()
-	if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == turnID {
+	if stopEndsTurn(snapshot, turnID) {
 		return false, nil
 	}
 	for id, pending := range snapshot.PendingExecutions {
@@ -182,6 +182,23 @@ func (s *Session) settleAnsweredInput(turnID string) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// stopEndsTurn reports whether an accepted Stop ends turnID: its fence names
+// the turn, or it has already settled the turn's message as interrupted, which
+// comes before the turn's completion is recorded. The Stop's own record proves
+// nothing: a message it put back on the queue runs again under the same name.
+func stopEndsTurn(snapshot clientMutationSnapshot, turnID string) bool {
+	if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == turnID {
+		return true
+	}
+	for _, record := range snapshot.Journal {
+		if record.StableTurnID == turnID && record.ExecutionState == "interrupted" &&
+			(record.Method == clientMutationMethodStart || record.Method == clientMutationMethodQueue) {
+			return true
+		}
+	}
+	return false
 }
 
 // recordAnsweredTurnEnd records what the crash cut off after answer: the

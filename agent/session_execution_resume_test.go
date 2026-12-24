@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/plugin"
@@ -708,16 +709,39 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 	}
 }
 
+// stopRunningTurn accepts a Stop of the running turn, as a daemon does: the
+// Stop cancels the turn and settles only once it has unwound.
+func stopRunningTurn(t *testing.T, s *Session, cancel func(), ended <-chan struct{}) {
+	fenced, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { <-done })
+	go func() {
+		defer close(done)
+		if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "cm-stop"}, func() {
+			cancel()
+			close(fenced)
+			<-ended
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	<-fenced
+}
+
 // Input accepted after the answer is not part of it: a steer runs as its own
 // turn, and a Stop still ends the turn it names, which nothing runs again.
 func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 	for name, tc := range map[string]struct {
-		accept func(*testing.T, *Session)
+		// accept takes the input in; cancel ends the running turn's context, and
+		// ended is closed once the turn has unwound.
+		accept func(t *testing.T, s *Session, cancel func(), ended <-chan struct{})
+		// cut is the entry behind the input the crash falls after; nil is right
+		// after the input, inside the answer's round.
+		cut    func(schema.Turn) bool
 		status schema.TurnCompletionStatus
 		calls  int
 	}{
 		"a steer": {
-			accept: func(t *testing.T, s *Session) {
+			accept: func(t *testing.T, s *Session, _ func(), _ <-chan struct{}) {
 				if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
 					ClientMutationID: "cm-steer", Input: clientMutationInput("and then?", nil, nil),
 				}); err != nil {
@@ -726,28 +750,29 @@ func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 			},
 			status: schema.TurnCompleted, calls: 1,
 		},
-		"a Stop": {
-			accept: func(t *testing.T, s *Session) {
-				fenced, done := make(chan struct{}), make(chan struct{})
-				t.Cleanup(func() { <-done })
-				go func() {
-					defer close(done)
-					if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "cm-stop"}, func() { close(fenced) }); err != nil {
-						t.Error(err)
-					}
-				}()
-				<-fenced
-			},
+		"a Stop": {accept: stopRunningTurn, status: schema.TurnInterrupted},
+		// The message is settled before the stopped turn records its end.
+		"a Stop that settled the message": {
+			accept: stopRunningTurn,
+			cut:    func(turn schema.Turn) bool { return turn.SteeringKind == events.SteeringKindInterrupted },
 			status: schema.TurnInterrupted,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, adapter := newExecutionSession(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ended := make(chan struct{})
 			image := filepath.Join(t.TempDir(), "crashed")
+			if tc.cut != nil {
+				image = crashImageAt(t, s, tc.cut)
+			}
 			// A call behind the answer holds its round open.
 			s.registerTool("crash_point", "", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
-				tc.accept(t, s)
-				copyCrashImage(t, s, image)
+				tc.accept(t, s, cancel, ended)
+				if tc.cut == nil {
+					copyCrashImage(t, s, image)
+				}
 				return "ok", nil
 			})
 			adapter.script(toolRound(
@@ -755,7 +780,8 @@ func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 				llm.ToolCallData{ID: "c2", Name: "crash_point", Arguments: []byte(`{}`), Type: "function"},
 			))
 			acceptStart(t, s, "cm-answered")
-			_ = runAcceptedInput(s) // the Stop cuts it short
+			_, _, _ = s.ProcessClientMutationStart(ctx, nil) // the Stop cuts it short
+			close(ended)
 			id := s.ID()
 			s.Close()
 
