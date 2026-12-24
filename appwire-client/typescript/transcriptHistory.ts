@@ -944,29 +944,31 @@ function visibleTurns(turns: TurnModel[], visible: (turn: TurnModel) => TurnMode
 
 // Whether no daemon can finish a call this model shows as running: the session
 // is shut down, on the word of a read its owner's absence backs. A saved read
-// that stands in for an unanswered daemon says nothing about that daemon.
+// that stands in for an unanswered daemon says nothing about that daemon, and
+// neither does a model put together without a read, which has no status.
 function callsAreCutOff(model: ThreadModel): boolean {
-  return SHUT_DOWN_STATUSES.has(model.status.type) && !historyFallback(model.servingFacts);
+  return SHUT_DOWN_STATUSES.has(model.status?.type) && !historyFallback(model.servingFacts);
 }
 
-// Unchanged recorded turns keep one settled object, so readers do not
-// re-render them.
+// Each turn is read once and keeps one settled object, itself when nothing in
+// it was cut off, so readers do not re-render unchanged turns.
 const cutOffTurns = new WeakMap<TurnModel, TurnModel>();
 
 // A cut-off call shows the status its interruption is recorded with once the
 // session is restored. History keeps the call as recorded: a client compares
 // versions, not statuses, and only the session's records settle it.
-function withCutOffCalls(turn: TurnModel, model: ThreadModel): TurnModel {
-  const running = (item: ItemModel) => item.type === "commandExecution" && isInProgressStatus(item.status);
-  if (!turn.items.some(running) || !callsAreCutOff(model)) return turn;
+function withCutOffCalls(turn: TurnModel): TurnModel {
   let settled = cutOffTurns.get(turn);
   if (!settled) {
-    settled = {
-      ...turn,
-      items: turn.items.map((item) =>
-        running(item) ? copyItemTextPresence(item, { ...item, status: "interrupted" }) : item,
-      ),
-    };
+    const running = (item: ItemModel) => item.type === "commandExecution" && isInProgressStatus(item.status);
+    settled = turn.items.some(running)
+      ? {
+          ...turn,
+          items: turn.items.map((item) =>
+            running(item) ? copyItemTextPresence(item, { ...item, status: "interrupted" }) : item,
+          ),
+        }
+      : turn;
     cutOffTurns.set(turn, settled);
   }
   return settled;
@@ -1001,7 +1003,7 @@ export function withDisplay<M extends ThreadModel>(
     ...model,
     history,
     overlay: shown,
-    turns: visibleTurns(turns, (turn) => withCutOffCalls(turn, model)),
+    turns: callsAreCutOff(model) ? visibleTurns(turns, withCutOffCalls) : turns,
   };
 }
 
