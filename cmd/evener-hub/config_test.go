@@ -761,6 +761,37 @@ exit 2
 		if got := argValue(args, "--daemon-idle-timeout"); got != (7 * time.Minute).String() {
 			t.Errorf("launch %d --daemon-idle-timeout = %q, want %q (argv %v)", i, got, (7 * time.Minute).String(), args)
 		}
+		if !slices.Contains(args, "--peer-messaging") {
+			t.Errorf("launch %d omits --peer-messaging with the hub switch on (argv %v)", i, args)
+		}
+	}
+}
+
+// TestPeerMessagingConfig pins the hub-wide switch: absent means on, and an
+// explicit false survives loading.
+func TestPeerMessagingConfig(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{name: "absent", body: "", want: true},
+		{name: "on", body: "peer_messaging = true\n", want: true},
+		{name: "off", body: "peer_messaging = false\n", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hub.toml")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.PeerMessaging != tc.want {
+				t.Fatalf("PeerMessaging = %v, want %v", cfg.PeerMessaging, tc.want)
+			}
+		})
 	}
 }
 
@@ -980,5 +1011,22 @@ func TestDaemonNiceSurvivesHubTOMLRewrite(t *testing.T) {
 	}
 	if cfg.DaemonNice != 12 {
 		t.Fatalf("DaemonNice after rewrite = %d, want 12", cfg.DaemonNice)
+	}
+}
+
+// TestHarnessLaunchCarriesPeerMessaging pins the harness argv, which omits
+// the ordinary launch layers but still follows the hub switch.
+func TestHarnessLaunchCarriesPeerMessaging(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{true, false} {
+		resolved := launchconfig.Resolved{PeerMessaging: on}
+		for name, args := range map[string][]string{
+			"spawn":  buildSpawnArgs(hubcore.SpawnRequest{ACPHarness: "claude", Resolved: resolved}),
+			"resume": buildResumeArgs(hubcore.ResumeRequest{SessionID: "s", ACPHarness: "claude", Resolved: resolved}),
+		} {
+			if got := slices.Contains(args, "--peer-messaging"); got != on {
+				t.Errorf("%s with switch %v: --peer-messaging = %v (argv %v)", name, on, got, args)
+			}
+		}
 	}
 }

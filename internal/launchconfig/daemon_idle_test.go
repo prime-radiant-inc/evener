@@ -1,6 +1,7 @@
 package launchconfig
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -32,5 +33,16 @@ func TestToArgsDaemonIdleTimeoutPositiveRendersDuration(t *testing.T) {
 	args := ToArgs(Resolved{DaemonIdleTimeout: time.Hour})
 	if got := daemonIdleArgValue(args, "--daemon-idle-timeout"); got != "1h0m0s" {
 		t.Fatalf("ToArgs(Resolved{DaemonIdleTimeout: 1h}) --daemon-idle-timeout = %q, want %q (args %v)", got, "1h0m0s", args)
+	}
+}
+
+// TestToArgsPeerMessaging pins the hub switch's launch contract: the flag is
+// present only when the hub has peer messaging on.
+func TestToArgsPeerMessaging(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		args := ToArgs(Resolved{PeerMessaging: on})
+		if got := slices.Contains(args, "--peer-messaging"); got != on {
+			t.Errorf("PeerMessaging %v rendered --peer-messaging = %v (args %v)", on, got, args)
+		}
 	}
 }

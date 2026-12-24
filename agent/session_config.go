@@ -238,6 +238,10 @@ type SessionConfig struct {
 	// reach. A start-time property: set once at launch, persisted with the
 	// session, and never changed afterwards.
 	Manager bool `json:"manager,omitempty"`
+	// PeerMessaging offers this session the tools for listing and messaging its
+	// hub's other sessions. The hub decides it at each launch, so it is never
+	// persisted: a resume follows the hub's current switch.
+	PeerMessaging bool `json:"-"`
 
 	// AskResponderAttached says this process answers ask_user questions for a
 	// NonInteractive session (`evener run --ask-responder`), so ask_user is

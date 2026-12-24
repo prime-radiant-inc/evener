@@ -107,6 +107,10 @@ type Resolved struct {
 	// It is never read from or written to launch.toml; the Hub assigns it on
 	// both spawn and resume, and its launcher applies it to the child process.
 	DaemonNice int
+	// PeerMessaging is a runtime-only launch parameter like DaemonIdleTimeout:
+	// the Hub's switch for sessions listing and messaging each other, assigned
+	// from its current config on both spawn and resume.
+	PeerMessaging bool
 }
 
 // TrustState describes the trust outcome of a configuration file kept in a

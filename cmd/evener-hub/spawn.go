@@ -285,6 +285,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	// timeout must reflect the Hub's CURRENT config, not the past launch's).
 	req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
 	req.Resolved.DaemonNice = h.Cfg.DaemonNice
+	req.Resolved.PeerMessaging = h.Cfg.PeerMessaging
 	// A start-time property, assigned here rather than read from launch config:
 	// only a start request can grant it, and the daemon persists it itself.
 	req.Resolved.Manager = req.Manager
@@ -427,6 +428,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	// timeout must reflect the Hub's CURRENT config, not the past launch's).
 	req.Resolved.DaemonIdleTimeout = h.Cfg.DaemonIdleTimeout
 	req.Resolved.DaemonNice = h.Cfg.DaemonNice
+	req.Resolved.PeerMessaging = h.Cfg.PeerMessaging
 	applyHubAPILogDefault(&req.Resolved, h.Cfg.APILog)
 	req.RunDir = h.RunDir
 	if req.Resolved.Effective.AppReplaySize != nil {
@@ -572,6 +574,9 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 		for _, choice := range req.ConfigOptions {
 			args = append(args, "--acp-config-option", choice.ConfigID+"="+choice.Value)
 		}
+		if req.Resolved.PeerMessaging {
+			args = append(args, "--peer-messaging")
+		}
 		return args
 	}
 	if req.PluginRoot != "" {
@@ -599,7 +604,11 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 		args = append(args, "--run-dir", req.RunDir)
 	}
 	if req.ACPHarness != "" {
-		return append(args, "--acp-harness", req.ACPHarness)
+		args = append(args, "--acp-harness", req.ACPHarness)
+		if req.Resolved.PeerMessaging {
+			args = append(args, "--peer-messaging")
+		}
+		return args
 	}
 	if req.AgentsDocPath != "" {
 		args = append(args, "--agents-doc", req.AgentsDocPath)

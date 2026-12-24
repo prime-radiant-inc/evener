@@ -140,6 +140,9 @@ func ToArgs(r Resolved) []string {
 	if r.Manager {
 		out = append(out, "--manager")
 	}
+	if r.PeerMessaging {
+		out = append(out, "--peer-messaging")
+	}
 	return out
 }
 

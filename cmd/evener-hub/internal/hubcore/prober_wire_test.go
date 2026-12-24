@@ -429,3 +429,21 @@ func TestStatusProberDoesNotMaskChildResumeBetweenSnapshots(t *testing.T) {
 		t.Fatalf("probe snapshot calls = %v, want the list alone for a named session", calls)
 	}
 }
+
+// TestStatusProberCarriesWhiteboardToLiveEntry follows a session's whiteboard
+// from its daemon to the roster row a peer listing reads.
+func TestStatusProberCarriesWhiteboardToLiveEntry(t *testing.T) {
+	const note = "Fixing the drain race\nNow: writing the regression test"
+	prober, entry := startProbeDaemon(t, probeDaemonConfig{
+		sessionID: "th_wire_note",
+		state:     appwire.ThreadStatusActive,
+		source:    wireProbeEnvelopeSource{meta: schema.SessionMeta{AgentNote: note}},
+	})
+	got := prober.Probe(entry)
+	if !got.OK {
+		t.Fatal("expected ok=true probing a real server")
+	}
+	if live := LiveEntryThreadFacts(LiveEntry{Entry: entry}, got); live.AgentNote != note {
+		t.Fatalf("live entry whiteboard = %q, want %q", live.AgentNote, note)
+	}
+}

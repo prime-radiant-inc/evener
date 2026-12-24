@@ -47,6 +47,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		fs.Int("app-replay-size", 0, "")
 		fs.Bool("non-interactive", false, "")
 		fs.Bool("manager", false, "")
+		fs.Bool("peer-messaging", false, "")
 		fs.String("plugin-root", "", "")
 		fs.String("agents-doc", "", "")
 		fs.Func("model-fallback", "", func(string) error { return nil })

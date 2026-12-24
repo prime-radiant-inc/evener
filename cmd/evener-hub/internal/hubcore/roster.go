@@ -121,6 +121,9 @@ type LiveEntry struct {
 	// this entry, which the row's task line shows. nil means the daemon cannot
 	// read its task state; a present zero is an authoritative empty list.
 	Tasks *appwire.TaskAggregate
+	// AgentNote is the session's whiteboard. Other sessions read it when they
+	// list their peers; no navigation row shows it.
+	AgentNote string
 	// Activity is the daemon's pulse meter sample for the root's whole tree,
 	// from the probe that produced this entry (S5). evener/activity/read serves
 	// it and navigation never does. rosterFingerprint leaves it out on purpose:
@@ -199,6 +202,8 @@ type ProbeResult struct {
 	// Tasks mirrors LiveEntry.Tasks: the root's task-list progress from the
 	// same projection cut as Status.
 	Tasks *appwire.TaskAggregate
+	// AgentNote mirrors LiveEntry.AgentNote.
+	AgentNote string
 	// Activity is the root tree's pulse meter sample (S5), nil from a daemon
 	// that predates it. See LiveEntry.Activity.
 	Activity *appwire.ThreadActivity
