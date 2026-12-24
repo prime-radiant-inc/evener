@@ -976,6 +976,46 @@ func TestSeatbeltLiveGitCredentialsStayMasked(t *testing.T) {
 	}
 }
 
+// TestSeatbeltLiveBrowserProfilesStayMasked runs real commands under the real
+// kernel policy against a synthetic home holding a Chrome cookie store and a
+// Safari history file. Both stay unreadable in a read-anywhere mode, the rest of
+// home stays readable, and the policy's many absent browser paths do not stop
+// the sandbox from starting.
+func TestSeatbeltLiveBrowserProfilesStayMasked(t *testing.T) {
+	requireLiveSeatbelt(t)
+	home := canonicalTempDir(t)
+	cookies := filepath.Join(home, "Library", "Application Support", "Google", "Chrome", "Default", "Cookies")
+	history := filepath.Join(home, "Library", "Safari", "History.db")
+	notes := filepath.Join(home, "notes.txt")
+	for _, path := range []string{cookies, history, notes} {
+		writeBrowserFixture(t, path)
+	}
+
+	facts := RealProber{}.Probe()
+	if !facts.SeatbeltAvailable() {
+		t.Skip("live seatbelt test: RealProber reports sandbox-exec unavailable")
+	}
+	facts.Home = home
+	cwd := materializeWorkspace(t, MainCheckout)
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	if out, exit := runUnderSeatbelt(t, rp, cwd, "/bin/cat", notes); exit != 0 {
+		t.Fatalf("an ordinary home file must stay readable (exit=%d):\n%s", exit, out)
+	}
+	for _, path := range []string{cookies, history} {
+		if out, exit := runUnderSeatbelt(t, rp, cwd, "/bin/cat", path); exit == 0 {
+			t.Errorf("browser store %s must be unreadable, but the read succeeded:\n%s", path, out)
+		}
+	}
+	if out, exit := runUnderSeatbelt(t, rp, cwd, "/bin/ls", filepath.Dir(filepath.Dir(cookies))); exit == 0 {
+		t.Errorf("the browser profile directory must not be listable:\n%s", out)
+	}
+}
+
 // TestSeatbeltLiveRestrictedGitWritesStillDenied pins what the READ-ONLY grant
 // must leave untouched: in restricted mode, with the global config readable, every
 // git config and hook WRITE surface is still denied — including the global config

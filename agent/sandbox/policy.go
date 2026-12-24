@@ -176,6 +176,52 @@ var defaultSecretHomePaths = []string{
 	".docker/config.json",
 	".kube",
 	".git-credentials",
+
+	// System browser profiles and cookie stores hold signed-in sessions and
+	// history for every site the user visits. A separate agent browser, such as
+	// the one scripts/ops/agent-chrome.sh starts, keeps its own --user-data-dir
+	// under TMPDIR and is driven over its DevTools port, so it is unaffected. A
+	// host without a given browser simply has nothing at that path to hide.
+	"Library/Application Support/Google/Chrome",
+	"Library/Application Support/Google/Chrome Beta",
+	"Library/Application Support/Google/Chrome Canary",
+	"Library/Application Support/Chromium",
+	"Library/Application Support/BraveSoftware",
+	"Library/Application Support/Microsoft Edge",
+	"Library/Application Support/Microsoft Edge Beta",
+	"Library/Application Support/Microsoft Edge Dev",
+	"Library/Application Support/Microsoft Edge Canary",
+	"Library/Application Support/Arc",
+	"Library/Application Support/Firefox",
+	"Library/Application Support/Vivaldi",
+	"Library/Application Support/Vivaldi Snapshot",
+	"Library/Application Support/com.operasoftware.Opera",
+	"Library/Safari",
+	"Library/Cookies",
+	"Library/Containers/com.apple.Safari",
+	".config/google-chrome",
+	".config/google-chrome-beta",
+	".config/google-chrome-unstable",
+	".config/chromium",
+	".config/BraveSoftware",
+	".config/microsoft-edge",
+	".config/microsoft-edge-beta",
+	".config/microsoft-edge-dev",
+	".config/vivaldi",
+	".config/vivaldi-snapshot",
+	".config/opera",
+	".mozilla",
+	".config/mozilla",
+	"snap/firefox",
+	"snap/chromium",
+	"snap/brave",
+	".var/app/org.mozilla.firefox",
+	".var/app/com.google.Chrome",
+	".var/app/org.chromium.Chromium",
+	".var/app/com.brave.Browser",
+	".var/app/com.microsoft.Edge",
+	".var/app/com.vivaldi.Vivaldi",
+	".var/app/com.opera.Opera",
 }
 
 // DefaultDenylist returns the spec's default masked set as absolute paths: the

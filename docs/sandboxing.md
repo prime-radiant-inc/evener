@@ -84,6 +84,7 @@ A line saying `bwrap unconfirmed` means the host check timed out. Nothing that n
 ## What every mode hides
 
 - Credential files in your home directory: `~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.netrc`, `~/.gnupg`, `~/.docker/config.json`, `~/.kube`, `~/.git-credentials`.
+- Your browsers' profiles, cookies and history: Chrome, Chromium, Brave, Edge, Arc, Firefox, Vivaldi, Opera and Safari, on macOS and Linux, including snap and flatpak installs. A separate browser with its own profile directory, driven over its DevTools port, is unaffected.
 - Evener's config directory, and the hub token, sign-in records and secrets in its state directory. Installed plugins and your skills directory stay readable.
 - `/proc`, `/sys`, parts of `/dev`, `/run/user`, and the Docker, Podman, containerd and D-Bus sockets.
 

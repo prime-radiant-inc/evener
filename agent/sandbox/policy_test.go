@@ -135,6 +135,7 @@ func TestDefaultDenylistIncludesPseudoFS(t *testing.T) {
 		".ssh", ".aws", ".config/gcloud", ".netrc", ".config/evener",
 		".gnupg", ".docker/config.json", ".kube", ".git-credentials",
 	}
+	wantSecrets = append(wantSecrets, wantBrowserProfiles...)
 	for _, rel := range wantSecrets {
 		abs := filepath.Join(home, rel)
 		if !slices.Contains(got, abs) {
@@ -163,6 +164,72 @@ func TestDefaultDenylistIncludesPseudoFS(t *testing.T) {
 	slices.Sort(gotSorted)
 	if !slices.Equal(gotSorted, want) {
 		t.Errorf("default denylist is not the exact spec set:\n got: %v\nwant: %v", gotSorted, want)
+	}
+}
+
+// wantBrowserProfiles are the system browsers' profile and cookie stores, on
+// macOS and Linux (native, snap and flatpak installs). They hold signed-in
+// sessions and history for every site the user visits.
+var wantBrowserProfiles = []string{
+	"Library/Application Support/Google/Chrome",
+	"Library/Application Support/Google/Chrome Beta",
+	"Library/Application Support/Google/Chrome Canary",
+	"Library/Application Support/Chromium",
+	"Library/Application Support/BraveSoftware",
+	"Library/Application Support/Microsoft Edge",
+	"Library/Application Support/Microsoft Edge Beta",
+	"Library/Application Support/Microsoft Edge Dev",
+	"Library/Application Support/Microsoft Edge Canary",
+	"Library/Application Support/Arc",
+	"Library/Application Support/Firefox",
+	"Library/Application Support/Vivaldi",
+	"Library/Application Support/Vivaldi Snapshot",
+	"Library/Application Support/com.operasoftware.Opera",
+	"Library/Safari",
+	"Library/Cookies",
+	"Library/Containers/com.apple.Safari",
+	".config/google-chrome",
+	".config/google-chrome-beta",
+	".config/google-chrome-unstable",
+	".config/chromium",
+	".config/BraveSoftware",
+	".config/microsoft-edge",
+	".config/microsoft-edge-beta",
+	".config/microsoft-edge-dev",
+	".config/vivaldi",
+	".config/vivaldi-snapshot",
+	".config/opera",
+	".mozilla",
+	".config/mozilla",
+	"snap/firefox",
+	"snap/chromium",
+	"snap/brave",
+	".var/app/org.mozilla.firefox",
+	".var/app/com.google.Chrome",
+	".var/app/org.chromium.Chromium",
+	".var/app/com.brave.Browser",
+	".var/app/com.microsoft.Edge",
+	".var/app/com.vivaldi.Vivaldi",
+	".var/app/com.opera.Opera",
+}
+
+// TestPolicyDenylistRemoveReopensBrowserProfile proves a browser profile is an
+// ordinary removable credential entry: a human-configured DenylistRemove opts
+// one profile back in while every other browser profile stays masked.
+func TestPolicyDenylistRemoveReopensBrowserProfile(t *testing.T) {
+	t.Parallel()
+	home := "/fixture-home/tester"
+	pol := SandboxPolicy{
+		Mode:           ModeWorkspaceWrite,
+		DenylistRemove: []string{"~/.mozilla"},
+	}
+	eff := pol.EffectiveDenylist(home)
+	if slices.Contains(eff, filepath.Join(home, ".mozilla")) {
+		t.Errorf("a removed browser profile must leave the effective denylist: %v", eff)
+	}
+	chrome := filepath.Join(home, ".config", "google-chrome")
+	if !slices.Contains(eff, chrome) {
+		t.Errorf("removing one browser profile must keep the others masked; %q missing from %v", chrome, eff)
 	}
 }
 

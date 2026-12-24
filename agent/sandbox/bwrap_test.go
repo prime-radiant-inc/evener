@@ -149,6 +149,40 @@ func TestBuildBwrapArgvMasksSecrets(t *testing.T) {
 	}
 }
 
+// TestBuildBwrapArgvMasksBrowserProfiles proves an existing browser profile is
+// hidden behind an empty tmpfs, and that the many profiles a host does not
+// have add no mount at all, so an absent browser can never abort the sandbox.
+func TestBuildBwrapArgvMasksBrowserProfiles(t *testing.T) {
+	home := t.TempDir()
+	chrome := filepath.Join(home, ".config", "google-chrome")
+	writeBrowserFixture(t, filepath.Join(chrome, "Default", "Cookies"))
+	cwd := materializeWorkspace(t, MainCheckout)
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	args := buildBwrapArgv(rp, "", cwd)
+
+	if !hasSeq(args, "--tmpfs", chrome) {
+		t.Errorf("browser profile %q must be masked with an empty tmpfs: %v", chrome, args)
+	}
+	for i := 0; i+1 < len(args); i++ {
+		var target string
+		switch {
+		case args[i] == "--tmpfs":
+			target = args[i+1]
+		case args[i] == "--ro-bind" && args[i+1] == "/dev/null" && i+2 < len(args):
+			target = args[i+2]
+		default:
+			continue
+		}
+		if strings.HasPrefix(target, home+string(filepath.Separator)) && target != chrome {
+			t.Errorf("an absent home path must add no mask mount, got %q: %v", target, args)
+		}
+	}
+}
+
 func TestBuildBwrapArgvProtectsGitConfig(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
 	args := buildBwrapArgv(rp, "", cwd)

@@ -393,6 +393,18 @@ file tool nor a spawned process can read them:
   is; removing `~/.config/evener` from the denylist removes both, and removing the
   relocated root removes that one. A masked path reached through a symlink is
   masked at its real location too, so neither spelling reads it.
+- **System browser profiles** (resolved against `$HOME`, listed in
+  `defaultSecretHomePaths`): the macOS `~/Library/Application Support` profile
+  directories of Chrome (stable, Beta, Canary), Chromium, Brave, Edge (stable,
+  Beta, Dev, Canary), Arc, Firefox, Vivaldi and Opera, plus `~/Library/Safari`,
+  `~/Library/Cookies` and `~/Library/Containers/com.apple.Safari`; the Linux
+  `~/.config` profile directories of the same Chromium-family browsers,
+  `~/.mozilla` and `~/.config/mozilla`, and their snap (`~/snap/<name>`) and
+  flatpak (`~/.var/app/<id>`) homes. Both platforms' paths are listed on every
+  host; a path that does not exist costs nothing (bwrap skips it, seatbelt's
+  deny matches nothing, and the file tools still refuse it if it appears later).
+  A separate browser with its own `--user-data-dir` outside these paths,
+  driven over its DevTools port, is unaffected.
 - **Pseudo-filesystems and runtime sockets**: `/proc`, `/sys`, `/dev/fd`,
   `/dev/mem`, `/run/user`, and the well-known privileged daemon control sockets
   (`/run/docker.sock`, `/var/run/docker.sock`, `/run/podman/podman.sock`,
