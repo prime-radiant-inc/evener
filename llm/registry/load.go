@@ -73,6 +73,20 @@ var loadEmbeddedOverlay = sync.OnceValues(func() (*Layer, error) {
 	return ParseOverlay(EmbeddedOverlay())
 })
 
+// loadEmbeddedCurated is mergeCurated over the embedded catalog and overlay.
+// Every load in the process shares its records, so nothing may write to one.
+var loadEmbeddedCurated = sync.OnceValues(func() (*Registry, error) {
+	catalog, err := loadEmbeddedCatalog()
+	if err != nil {
+		return nil, err
+	}
+	ov, err := loadEmbeddedOverlay()
+	if err != nil {
+		return nil, err
+	}
+	return mergeCurated(catalog.providers, LayerSnapshot, ov)
+})
+
 // WithConfigPath reads providers.toml from path instead of
 // EVENER_PROVIDERS_CONFIG / the default config root.
 func WithConfigPath(path string) Option {
@@ -313,40 +327,32 @@ func Load(opts ...Option) (*Registry, error) {
 			}
 		}
 	}
-	switch {
-	case upstream != nil:
-	case o.snapshot != nil:
-		var err error
-		upstream, err = FromModelsDev(o.snapshot)
+	merge := loadEmbeddedCurated
+	if upstream != nil || o.snapshot != nil || o.overlay != nil {
+		switch {
+		case upstream != nil:
+		case o.snapshot != nil:
+			var err error
+			upstream, err = FromModelsDev(o.snapshot)
+			if err != nil {
+				return nil, err
+			}
+		default:
+			catalog, err := loadEmbeddedCatalog()
+			if err != nil {
+				return nil, err
+			}
+			upstream = catalog.providers
+		}
+		ov, err := loadEmbeddedOverlay()
+		if o.overlay != nil {
+			ov, err = ParseOverlay(o.overlay)
+		}
 		if err != nil {
 			return nil, err
 		}
-	default:
-		catalog, err := loadEmbeddedCatalog()
-		if err != nil {
-			return nil, err
-		}
-		upstream = catalog.providers
+		merge = func() (*Registry, error) { return mergeCurated(upstream, r.catalogTag, ov) }
 	}
-	upstreamByID := make(map[string]Provider, len(upstream))
-	for _, p := range upstream {
-		upstreamByID[p.ID] = p
-	}
-	var ov *Layer
-	if o.overlay == nil {
-		var err error
-		ov, err = loadEmbeddedOverlay()
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		var err error
-		ov, err = ParseOverlay(o.overlay)
-		if err != nil {
-			return nil, err
-		}
-	}
-	r.presets, r.defaultOrder, r.topGlobs[LayerOverlay] = ov.Transports, ov.DefaultOrder, ov.TopGlobs
 
 	user, note, err := r.loadUserLayer(o)
 	if err != nil {
@@ -367,25 +373,17 @@ func Load(opts ...Option) (*Registry, error) {
 		r.topGlobs[LayerConfig] = user.TopGlobs
 	}
 
-	ids := make([]string, 0, len(upstreamByID)+len(ov.Providers))
-	for id := range upstreamByID {
-		ids = append(ids, id)
+	merged, err := merge()
+	if err != nil {
+		return nil, err
 	}
-	for id := range ov.Providers {
-		if _, ok := upstreamByID[id]; !ok {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		if _, err := r.curatedRecord(id, upstreamByID, ov, map[string]bool{}); err != nil {
-			return nil, err
-		}
-	}
-	for _, id := range sortedKeys(r.curated) {
-		if err := r.validateRecord(r.curated[id]); err != nil {
-			return nil, err
-		}
+	r.presets, r.defaultOrder, r.topGlobs[LayerOverlay] = merged.presets, merged.defaultOrder, merged.topGlobs[LayerOverlay]
+	r.warnings = append(r.warnings, merged.warnings...)
+	for id, rec := range merged.curated {
+		// The head's Hidden follows this load's environment; the rest of the
+		// record stays shared.
+		own := *rec
+		r.curated[id] = &own
 	}
 	if user != nil {
 		names := make([]string, 0, len(user.Providers))
@@ -419,6 +417,42 @@ func Load(opts ...Option) (*Registry, error) {
 		return nil, err
 	}
 	r.maybeStartRefresh(o)
+	return r, nil
+}
+
+// mergeCurated merges and validates layers 1–3: the registry ids of an upstream
+// catalog and an overlay. The result holds no environment, credential or user
+// layer, so equal inputs give equal records.
+func mergeCurated(upstream []Provider, tag string, ov *Layer) (*Registry, error) {
+	r := &Registry{
+		presets: ov.Transports, defaultOrder: ov.DefaultOrder,
+		topGlobs: map[string]map[string]Model{LayerOverlay: ov.TopGlobs},
+		curated:  map[string]*record{}, catalogTag: tag,
+	}
+	upstreamByID := make(map[string]Provider, len(upstream))
+	for _, p := range upstream {
+		upstreamByID[p.ID] = p
+	}
+	ids := make([]string, 0, len(upstreamByID)+len(ov.Providers))
+	for id := range upstreamByID {
+		ids = append(ids, id)
+	}
+	for id := range ov.Providers {
+		if _, ok := upstreamByID[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if _, err := r.curatedRecord(id, upstreamByID, ov, map[string]bool{}); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range sortedKeys(r.curated) {
+		if err := r.validateRecord(r.curated[id]); err != nil {
+			return nil, err
+		}
+	}
 	return r, nil
 }
 

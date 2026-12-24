@@ -158,3 +158,21 @@ func TestCallersCannotChangeTheSharedCatalog(t *testing.T) {
 		}
 	}
 }
+
+// Whether a curated provider's base URL resolves depends on the environment of
+// the load that asks, not on the loads that came before it.
+func TestLoadsKeepTheirOwnEnvironment(t *testing.T) {
+	t.Parallel()
+	hidden := func(r *Registry) bool {
+		provider, ok := r.Provider("google-vertex")
+		if !ok {
+			t.Fatal("the embedded catalog has no google-vertex")
+		}
+		return provider.Hidden
+	}
+	bare := loadShared(t, nil)
+	set := loadShared(t, map[string]string{"GOOGLE_VERTEX_PROJECT": "p", "GOOGLE_VERTEX_LOCATION": "global"})
+	if !hidden(bare) || hidden(set) || !hidden(loadShared(t, nil)) {
+		t.Errorf("google-vertex hidden = %v without its variables and %v with them, want true and false", hidden(bare), hidden(set))
+	}
+}
