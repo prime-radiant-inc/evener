@@ -147,8 +147,14 @@ func TestResumeScanDecodesEntriesConcurrently(t *testing.T) {
 	previousProcs := runtime.GOMAXPROCS(2)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
 
-	const entries = 200
-	path := writeResumeScanTranscript(t, resumeScanBody(entries))
+	// Entries travel in batches, so only a transcript of several batches can
+	// occupy two workers. Every entry is longer than 64 bytes.
+	const entries = 4 * resumeDecodeBatchBytes / 64
+	body := resumeScanBody(entries)
+	if len(body) < 4*resumeDecodeBatchBytes {
+		t.Fatalf("transcript is %d bytes, too short to fill several batches", len(body))
+	}
+	path := writeResumeScanTranscript(t, body)
 
 	var inFlight, peak atomic.Int32
 	var decodes atomic.Int64
@@ -222,16 +228,16 @@ func TestResumeDecodeReportsTheFirstFileOrderError(t *testing.T) {
 
 	firstInFile := errors.New("first line in file order")
 	laterInFile := errors.New("later line in file order")
-	firstEntry := Entry{Kind: "entry", Seq: 0}
-	laterEntry := Entry{Kind: "entry", Seq: 1}
+	firstBatch := []Entry{{Kind: "entry", Seq: 0}, {Kind: "entry", Seq: 1}}
+	laterBatch := []Entry{{Kind: "entry", Seq: 2}}
 
 	decode := newResumeDecoder(2, nil)
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		// Reverse order: the line at index 1 lands before index 0.
-		decode.results <- resumeDecodeResult{index: 1, entry: laterEntry, err: laterInFile}
-		decode.results <- resumeDecodeResult{index: 0, entry: firstEntry, err: firstInFile}
+		// Reverse order: the batch at index 1 lands before index 0.
+		decode.results <- resumeDecodeResult{index: 1, entries: laterBatch, err: laterInFile}
+		decode.results <- resumeDecodeResult{index: 0, entries: firstBatch, err: firstInFile}
 	}()
 	<-sent
 
@@ -239,8 +245,8 @@ func TestResumeDecodeReportsTheFirstFileOrderError(t *testing.T) {
 	if !errors.Is(err, firstInFile) {
 		t.Fatalf("decode error = %v, want the first line in file order (%v)", err, firstInFile)
 	}
-	if len(entries) != 2 || entries[0].Seq != 0 || entries[1].Seq != 1 {
-		t.Fatalf("entries = %+v, want the two entries in file order", entries)
+	if len(entries) != 3 || entries[0].Seq != 0 || entries[1].Seq != 1 || entries[2].Seq != 2 {
+		t.Fatalf("entries = %+v, want the three entries in file order", entries)
 	}
 }
 
