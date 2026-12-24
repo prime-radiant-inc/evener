@@ -194,7 +194,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 		// A durable source acknowledgement follows receiver fsync, so this order
 		// cannot observe a handoff as absent from both ledgers.
 		if storePath := requirements.shellStores[delegateID]; storePath != "" {
-			shells, err := collectShellRuntimeLossEvidence(storePath)
+			shells, err := requirements.shellEvidence.read(storePath)
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}

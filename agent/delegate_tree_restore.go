@@ -69,6 +69,7 @@ type delegateReconcileRequirements struct {
 	stopRequestSeq       uint64 // Zero requests general, full-tree attention evidence.
 	shellStores          map[string]string
 	attentionTranscripts map[string]string
+	shellEvidence        *shellEvidenceMemo
 }
 
 type delegateReconcileEvidence struct {
@@ -230,6 +231,7 @@ func (c *delegateTreeController) reconcileRequirementsLocked(stop *delegateStopS
 		evidenceVersion:      c.evidenceVersion,
 		shellStores:          make(map[string]string),
 		attentionTranscripts: make(map[string]string),
+		shellEvidence:        &c.shellEvidence,
 	}
 	if stop != nil {
 		requirements.stopRequestSeq = stop.requestSeq
