@@ -139,8 +139,32 @@ func WithinJSONDepth(raw []byte, maxDepth int) bool {
 // its root. Routes whose structured-output fallback downgrades json_schema to
 // json_object share this predicate with singlecall so both agree on which
 // schemas require prompt-only instructions instead of json_object mode.
+//
+// A $ref inside a cycle is assumed true while its own target is walked, and a
+// ref evaluated under that assumption can record true before the assumption
+// is disproved. A false answer is always sound, because assumptions only
+// widen answers toward true. Each walk therefore starts from the refs earlier
+// walks proved false, and the walks repeat until no new ref is proved false;
+// then every recorded answer is consistent with every other.
 func SchemaAllowsObjectRoot(schema map[string]any) bool {
-	return schemaNodeAllowsObjectRoot(schema, schema, map[string]bool{})
+	provedFalse := map[string]bool{}
+	for {
+		refResults := map[string]bool{}
+		for ref := range provedFalse {
+			refResults[ref] = false
+		}
+		allowed := schemaNodeAllowsObjectRoot(schema, schema, refResults)
+		proved := false
+		for ref, refAllowed := range refResults {
+			if !refAllowed && !provedFalse[ref] {
+				provedFalse[ref] = true
+				proved = true
+			}
+		}
+		if !proved {
+			return allowed
+		}
+	}
 }
 
 // schemaNodeAllowsObjectRoot walks cur with refResults holding each local

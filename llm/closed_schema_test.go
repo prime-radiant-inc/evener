@@ -324,11 +324,30 @@ func TestSchemaAllowsObjectRoot(t *testing.T) {
 			},
 		},
 	}
+	// a needs a string through b, and b only refers back to a, so neither
+	// def admits an object however the walk reaches them.
+	stringCycleDefs := map[string]any{
+		"a": map[string]any{"allOf": []any{map[string]any{"$ref": "#/$defs/b"}, map[string]any{"type": "string"}}},
+		"b": map[string]any{"$ref": "#/$defs/a"},
+	}
+	stringCycleThenB := map[string]any{
+		"anyOf": []any{map[string]any{"$ref": "#/$defs/a"}, map[string]any{"$ref": "#/$defs/b"}},
+		"$defs": stringCycleDefs,
+	}
+	stringCycleAllOfB := map[string]any{
+		"allOf": []any{
+			map[string]any{"anyOf": []any{map[string]any{"$ref": "#/$defs/a"}, map[string]any{"type": "object"}}},
+			map[string]any{"$ref": "#/$defs/b"},
+		},
+		"$defs": stringCycleDefs,
+	}
 	tests := []struct {
 		name   string
 		schema map[string]any
 		want   bool
 	}{
+		{"string cycle reached through either def", stringCycleThenB, false},
+		{"string cycle required alongside an object branch", stringCycleAllOfB, false},
 		{"object type", map[string]any{"type": "object"}, true},
 		{"string type", map[string]any{"type": "string"}, false},
 		{"union with an object branch", map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "object"}}}, true},
