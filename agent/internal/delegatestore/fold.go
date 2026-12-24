@@ -1253,15 +1253,17 @@ func (aggregate *Aggregate) publicProjection() publicProjection {
 	}
 }
 
-func cloneState(state State) (State, error) {
-	clone := make(State, len(state))
+// shareState returns a state that Apply can advance while state stays as it is:
+// Apply copies an aggregate before writing to it, so the two share the rest.
+func shareState(state State) (State, error) {
+	shared := make(State, len(state))
 	for id, aggregate := range state {
 		if aggregate == nil {
 			return nil, fmt.Errorf("delegate %q aggregate is nil", id)
 		}
-		clone[id] = cloneAggregate(aggregate)
+		shared[id] = aggregate
 	}
-	return clone, nil
+	return shared, nil
 }
 
 func cloneAggregate(aggregate *Aggregate) *Aggregate {

@@ -385,15 +385,20 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 }
 
 func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, storePath string) (err error) {
+	// Read before opening: opening a store decodes its whole journal, and is
+	// needed only to acknowledge a watch send or to cut a torn tail.
+	eventsLog, diagnostics, err := jobstore.ReadEventsWhere(storePath, func(event *jobstore.Event) bool { return event.WatchSend != nil })
+	if err != nil {
+		return err
+	}
+	if len(eventsLog) == 0 && !diagnostics.TornTail {
+		return nil
+	}
 	store, err := jobstore.Open(storePath)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	eventsLog, err := store.LoadEvents()
-	if err != nil {
-		return err
-	}
 	folded := jobstore.FoldWatchSends(eventsLog)
 	pending := make([]jobstore.WatchSendState, 0, len(folded.Pending))
 	current := make(map[stableWatchDeliveryIdentity]struct{}, len(folded.Pending))

@@ -288,7 +288,7 @@ func (s *Session) stageConversationInputsWithCoverage(turns []schema.Turn, cover
 	defer s.mu.Unlock()
 	wasUnknown := s.conversation.unknown
 	for _, turn := range turns {
-		if (turn.Kind == schema.TurnSummary || turn.Kind == schema.TurnCheckpoint) && turn.ConversationCoverageRef == "" {
+		if turn.Kind.IsCompaction() && turn.ConversationCoverageRef == "" {
 			s.conversation.unknown = true
 		}
 	}

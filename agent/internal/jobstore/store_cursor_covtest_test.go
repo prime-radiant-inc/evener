@@ -88,9 +88,9 @@ func TestAdvanceCursorLocked_UnterminatedLine(t *testing.T) {
 	if tail[0].JobID != "j1" || tail[0].Kind != EventJobFinished {
 		t.Errorf("tail event = %+v, want job_finished j1", tail[0])
 	}
-	// The cursor should have 1 committed event (the complete line).
-	if len(s.cursor.events) != 1 {
-		t.Errorf("expected 1 cursor event, got %d", len(s.cursor.events))
+	// The cursor folds the complete line and leaves the unterminated one out.
+	if got := s.cursor.folds.jobs["j1"]; got == nil || got.Status != StatusRunning {
+		t.Errorf("folded job = %+v, want the complete line's running start", got)
 	}
 }
 

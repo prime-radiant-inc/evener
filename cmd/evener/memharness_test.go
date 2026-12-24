@@ -1,3 +1,5 @@
+//go:build unix
+
 package main
 
 import (
@@ -10,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -483,6 +487,9 @@ func TestMemHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.MemProfileRate = 4096
+	// main tunes the collector before serve runs, and the harness starts serve
+	// itself, so it applies the same tuning to report a real daemon's heap.
+	tuneGCTarget(debug.SetGCPercent)
 	// The expected protocol comes from the chosen variant, never from the
 	// adapter: otherwise deleting the modern variant's note would also empty
 	// what the verifier expects.
@@ -768,6 +775,14 @@ func TestMemHarness(t *testing.T) {
 		t.Fatalf("runServe: %v", err)
 	}
 
+	usage, err := memHarnessProcessUsage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(reportFile, "daemon %s\n", usage); err != nil {
+		t.Fatal(err)
+	}
+
 	// Everything below is verification, deliberately after process exit and
 	// outside every CPU/heap sample. It reads the recorded transcript and the
 	// durable shell output journal, not any harness bookkeeping.
@@ -804,3 +819,19 @@ func TestMemHarness(t *testing.T) {
 }
 
 func memHarnessMB(b uint64) float64 { return float64(b) / (1 << 20) }
+
+// memHarnessProcessUsage reports what the process has cost so far. It is read
+// once the daemon has stopped and before the transcript is verified, because
+// verification decodes the whole transcript and can outgrow the daemon.
+func memHarnessProcessUsage() (string, error) {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		return "", err
+	}
+	peak := uint64(usage.Maxrss)
+	if runtime.GOOS == "linux" {
+		peak *= 1024 // Linux counts kibibytes, Darwin bytes.
+	}
+	cpu := time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+	return fmt.Sprintf("peakRSS=%.1fMB cpu=%.2fs", memHarnessMB(peak), cpu.Seconds()), nil
+}

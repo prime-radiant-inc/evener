@@ -38,8 +38,14 @@ func delegateTranscriptPathFromRef(stateDir, ref string) (string, string, error)
 	return transcriptPath(stateDir, sessionID), sessionID, nil
 }
 
+// readPendingDelegateAttention lists the attention a receiver's transcript still
+// owes, and none for a transcript that does not exist. An unchanged transcript
+// is served from delegateAttentionFoldCache.
 func readPendingDelegateAttention(path, expectedSessionID string) ([]string, error) {
-	fold, err := readDelegateAttentionFold(path, expectedSessionID)
+	fold, err := readExistingDelegateAttentionFold(path, expectedSessionID)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +87,8 @@ func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAtte
 	reader := bufio.NewReaderSize(r, 64*1024)
 	headerRead := from > 0
 	consumed := from
-	entries := make([]transcript.Entry, 0)
+	fold := prior
+	extended := false
 	for {
 		line, complete, read, readErr := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
 		if readErr != nil {
@@ -112,14 +119,17 @@ func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAtte
 		if err != nil {
 			return delegateAttentionFold{}, 0, err
 		}
-		entries = append(entries, entry)
+		// Folded as it is read, so the read holds one entry at a time however
+		// long the transcript is.
+		if !extended {
+			fold, extended = prior.clone(), true
+		}
+		if err := fold.apply(entry.Turn); err != nil {
+			return delegateAttentionFold{}, 0, err
+		}
 	}
 	if !headerRead {
 		return delegateAttentionFold{}, 0, errors.New("delegate attention transcript has no header")
-	}
-	fold, err := extendDelegateAttention(prior, entries)
-	if err != nil {
-		return delegateAttentionFold{}, 0, err
 	}
 	return fold, consumed, nil
 }
@@ -227,57 +237,65 @@ func extendDelegateAttention(prior delegateAttentionFold, entries []transcript.E
 	}
 	fold := prior.clone()
 	for _, entry := range entries {
-		turn := entry.Turn
-		if err := foldDelegateDeliveryCommits(&fold, turn); err != nil {
+		if err := fold.apply(entry.Turn); err != nil {
 			return delegateAttentionFold{}, err
 		}
-		if turn.AttentionID != "" {
-			if turn.Kind != schema.TurnSteering || turn.AttentionResolution != nil {
-				return delegateAttentionFold{}, fmt.Errorf("attention %q is not a steering turn", turn.AttentionID)
-			}
-			if previous, exists := fold.content[turn.AttentionID]; exists {
-				if !reflect.DeepEqual(previous, turn.Message) {
-					return delegateAttentionFold{}, fmt.Errorf("attention %q has conflicting content", turn.AttentionID)
-				}
-			} else {
-				fold.content[turn.AttentionID] = turn.Message
-				fold.turns[turn.AttentionID] = turn
-				fold.order = append(fold.order, turn.AttentionID)
-			}
-		}
-		resolution := turn.AttentionResolution
-		if resolution == nil {
-			if turn.Kind == schema.TurnAttentionResolution {
-				return delegateAttentionFold{}, errors.New("attention resolution turn has no resolution")
-			}
-			continue
-		}
-		if turn.Kind != schema.TurnAttentionResolution || turn.AttentionID != "" || resolution.AttentionID == "" {
-			return delegateAttentionFold{}, errors.New("invalid attention resolution turn")
-		}
-		disposition := delegateAttentionResolution(resolution.Disposition)
-		if disposition != delegateAttentionConsumed && disposition != delegateAttentionDiscarded {
-			return delegateAttentionFold{}, fmt.Errorf("attention %q has invalid resolution %q", resolution.AttentionID, resolution.Disposition)
-		}
-		if disposition == delegateAttentionDiscarded && resolution.ResumeGeneration != 0 {
-			return delegateAttentionFold{}, fmt.Errorf("discarded attention %q has resume generation %d", resolution.AttentionID, resolution.ResumeGeneration)
-		}
-		if _, exists := fold.content[resolution.AttentionID]; !exists {
-			return delegateAttentionFold{}, fmt.Errorf("attention %q resolved before it was appended", resolution.AttentionID)
-		}
-		if previous, exists := fold.resolutions[resolution.AttentionID]; exists {
-			if previous != disposition || fold.resumeGenerations[resolution.AttentionID] != resolution.ResumeGeneration {
-				return delegateAttentionFold{}, fmt.Errorf("attention %q has conflicting resolutions", resolution.AttentionID)
-			}
-			continue
-		}
-		if previousID, conflict := delegateAttentionResumeClaimConflict(fold, resolution.AttentionID, resolution.ResumeGeneration); conflict {
-			return delegateAttentionFold{}, fmt.Errorf("resume generation %d claims attention %q and %q", resolution.ResumeGeneration, previousID, resolution.AttentionID)
-		}
-		fold.resolutions[resolution.AttentionID] = disposition
-		fold.resumeGenerations[resolution.AttentionID] = resolution.ResumeGeneration
 	}
 	return fold, nil
+}
+
+// apply folds the transcript's next turn. A fold that returned an error is
+// partly applied and must be discarded.
+func (f *delegateAttentionFold) apply(turn schema.Turn) error {
+	if err := foldDelegateDeliveryCommits(f, turn); err != nil {
+		return err
+	}
+	if turn.AttentionID != "" {
+		if turn.Kind != schema.TurnSteering || turn.AttentionResolution != nil {
+			return fmt.Errorf("attention %q is not a steering turn", turn.AttentionID)
+		}
+		if previous, exists := f.content[turn.AttentionID]; exists {
+			if !reflect.DeepEqual(previous, turn.Message) {
+				return fmt.Errorf("attention %q has conflicting content", turn.AttentionID)
+			}
+		} else {
+			f.content[turn.AttentionID] = turn.Message
+			f.turns[turn.AttentionID] = turn
+			f.order = append(f.order, turn.AttentionID)
+		}
+	}
+	resolution := turn.AttentionResolution
+	if resolution == nil {
+		if turn.Kind == schema.TurnAttentionResolution {
+			return errors.New("attention resolution turn has no resolution")
+		}
+		return nil
+	}
+	if turn.Kind != schema.TurnAttentionResolution || turn.AttentionID != "" || resolution.AttentionID == "" {
+		return errors.New("invalid attention resolution turn")
+	}
+	disposition := delegateAttentionResolution(resolution.Disposition)
+	if disposition != delegateAttentionConsumed && disposition != delegateAttentionDiscarded {
+		return fmt.Errorf("attention %q has invalid resolution %q", resolution.AttentionID, resolution.Disposition)
+	}
+	if disposition == delegateAttentionDiscarded && resolution.ResumeGeneration != 0 {
+		return fmt.Errorf("discarded attention %q has resume generation %d", resolution.AttentionID, resolution.ResumeGeneration)
+	}
+	if _, exists := f.content[resolution.AttentionID]; !exists {
+		return fmt.Errorf("attention %q resolved before it was appended", resolution.AttentionID)
+	}
+	if previous, exists := f.resolutions[resolution.AttentionID]; exists {
+		if previous != disposition || f.resumeGenerations[resolution.AttentionID] != resolution.ResumeGeneration {
+			return fmt.Errorf("attention %q has conflicting resolutions", resolution.AttentionID)
+		}
+		return nil
+	}
+	if previousID, conflict := delegateAttentionResumeClaimConflict(*f, resolution.AttentionID, resolution.ResumeGeneration); conflict {
+		return fmt.Errorf("resume generation %d claims attention %q and %q", resolution.ResumeGeneration, previousID, resolution.AttentionID)
+	}
+	f.resolutions[resolution.AttentionID] = disposition
+	f.resumeGenerations[resolution.AttentionID] = resolution.ResumeGeneration
+	return nil
 }
 
 // delegateAttentionResumeClaimConflict scans the fold's resume claims for a
@@ -2244,7 +2262,11 @@ func (s *Session) resetDelegateAttentionRetryDelay() {
 // the whole transcript a second time. A nil list means the caller has no
 // decoded list to fold (a fresh session, or a refresh that produced none);
 // the fold then re-reads the file.
-func (s *Session) rearmRootDelegateAttentionFromTranscript(entries []transcript.Entry) error {
+//
+// entriesEnd is the transcript's recorded length when entries was read. If the
+// transcript has not grown since, the fold of entries is the fold of the file
+// through that offset, and the session's later attention reads resume from it.
+func (s *Session) rearmRootDelegateAttentionFromTranscript(entries []transcript.Entry, entriesEnd int64) error {
 	if !s.isRootDelegateAttentionReceiver() {
 		return nil
 	}
@@ -2272,6 +2294,9 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries []transcript.
 	var err error
 	if entries != nil {
 		fold, err = s.foldDelegateAttentionEntries(entries)
+		if err == nil && entriesEnd > 0 && writer.RecordedLength() == entriesEnd {
+			s.attentionFoldCursor = newDelegateAttentionFoldCursor(transcriptPath(stateDir, sessionID), sessionID, entriesEnd, fold)
+		}
 	} else {
 		fold, err = s.readDelegateAttentionFold(transcriptPath(stateDir, sessionID), sessionID)
 	}
@@ -2473,12 +2498,49 @@ func (c *delegateAttentionFoldCursor) read(path, sessionID string) (delegateAtte
 	if err != nil {
 		return delegateAttentionFold{}, err
 	}
-	tail := make([]byte, min(consumed, delegateAttentionFoldTailBytes))
-	if _, err := f.ReadAt(tail, consumed-int64(len(tail))); err != nil {
-		return delegateAttentionFold{}, fmt.Errorf("read delegate attention transcript tail: %w", err)
+	tail, err := delegateAttentionFoldTail(f, consumed)
+	if err != nil {
+		return delegateAttentionFold{}, err
 	}
 	*c = delegateAttentionFoldCursor{sessionID: sessionID, file: info, offset: consumed, tail: tail, fold: fold}
 	return fold, nil
+}
+
+// newDelegateAttentionFoldCursor returns a cursor over the transcript at path
+// whose first offset bytes fold to fold. A transcript that cannot be read back
+// gets the empty cursor, whose next read folds from the start. The cursor holds
+// its own copy of the fold, without the ranges restore attached to its turns,
+// so it answers exactly as a read of the file would.
+func newDelegateAttentionFoldCursor(path, sessionID string, offset int64, fold delegateAttentionFold) delegateAttentionFoldCursor {
+	f, err := os.Open(path)
+	if err != nil {
+		return delegateAttentionFoldCursor{}
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return delegateAttentionFoldCursor{}
+	}
+	tail, err := delegateAttentionFoldTail(f, offset)
+	if err != nil {
+		return delegateAttentionFoldCursor{}
+	}
+	fold = fold.clone()
+	for id, turn := range fold.turns {
+		turn.Stored = nil
+		fold.turns[id] = turn
+	}
+	return delegateAttentionFoldCursor{sessionID: sessionID, file: info, offset: offset, tail: tail, fold: fold}
+}
+
+// delegateAttentionFoldTail reads the bytes before offset that a resumed read
+// compares.
+func delegateAttentionFoldTail(f *os.File, offset int64) ([]byte, error) {
+	tail := make([]byte, min(offset, delegateAttentionFoldTailBytes))
+	if _, err := f.ReadAt(tail, offset-int64(len(tail))); err != nil {
+		return nil, fmt.Errorf("read delegate attention transcript tail: %w", err)
+	}
+	return tail, nil
 }
 
 // resumes reports whether f is the file c folded, grown only by appends since.

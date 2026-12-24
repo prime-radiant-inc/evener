@@ -162,7 +162,10 @@ func (jm *jobManager) outstandingDrainJobIDs() ([]string, error) {
 // announcement fire while real progress was one turn away.
 func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []string, err error) {
 	jm.mu.Lock()
-	recs, err := jm.store.Load()
+	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
+		_, running := jm.running[rec.JobID]
+		return running || (rec.NotifyState == jobstore.NotifyPending && isOwnedDrainJob(rec, jm.sessionID))
+	})
 	if err != nil {
 		jm.mu.Unlock()
 		return nil, nil, err
@@ -1822,7 +1825,9 @@ func (s *Session) rematerializeDurablePendings() error {
 	// extra finalization turn through a narrower window. jm.mu -> store.mu is
 	// the established order; the store never acquires jm.mu.
 	jm.mu.Lock()
-	recs, err := jm.store.Load()
+	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
+		return rec.NotifyState == jobstore.NotifyPending && rec.TerminalGen != "" && isOwnedDrainJob(rec, jm.sessionID)
+	})
 	if err != nil {
 		jm.mu.Unlock()
 		return err
@@ -1837,12 +1842,6 @@ func (s *Session) rematerializeDurablePendings() error {
 		hook()
 	}
 	for _, rec := range recs {
-		if !isOwnedDrainJob(rec, jm.sessionID) {
-			continue
-		}
-		if rec.NotifyState != jobstore.NotifyPending || rec.TerminalGen == "" {
-			continue
-		}
 		if _, live := liveRunning[rec.JobID]; live {
 			continue
 		}

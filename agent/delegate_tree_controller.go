@@ -83,6 +83,7 @@ type delegateTreeController struct {
 	// delegate carries the empty id, so a membership walk never follows a
 	// ""-keyed edge. Guarded by mu.
 	delegateChildren map[string]map[string]struct{}
+	shellEvidence    shellEvidenceMemo
 	activityKeys     []sessionActivityKey
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64

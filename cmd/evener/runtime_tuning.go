@@ -52,3 +52,28 @@ func tuneGCTarget(set func(percent int) int) {
 	}
 	set(gcTargetPercent)
 }
+
+// paceGCForRestore paces the collector for a session restore and returns the
+// function that ends it. gcTargetPercent buys fewer cycles for a heap where
+// little survives; a restore is the opposite, with a large live set while it
+// reads the session's journals and a small one afterward, so each cycle it
+// saves costs twice that live set in peak RSS. The restore therefore runs at
+// Go's own target, and its garbage goes back to the operating system when it
+// ends: a daemon that resumes a session and then waits for input would
+// otherwise hold the restore's peak through its idle time.
+//
+// An operator's GOGC governs the whole process, restore included, as in
+// tuneGCTarget.
+//
+// set and release are debug.SetGCPercent and debug.FreeOSMemory in production
+// and recorders in tests.
+func paceGCForRestore(set func(percent int) int, release func()) (end func()) {
+	if envvars.GoGC.Getenv() != "" {
+		return func() {}
+	}
+	previous := set(gcDefaultPercent)
+	return func() {
+		set(previous)
+		release()
+	}
+}

@@ -297,7 +297,7 @@ func (jm *jobManager) retirementNonBlockingJournalPending(sessionID string) bool
 // journalUnchangedAtEOF requires the same file, size and modification time
 // and a scan that reached the end of that file.
 func journalUnchangedAtEOF(before, after os.FileInfo, offset int64) bool {
-	return os.SameFile(before, after) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && offset == after.Size()
+	return sameJournalContent(before, after) && offset == after.Size()
 }
 
 // retirementJobJournal uses the canonical read-only decoder, not Store.Load:

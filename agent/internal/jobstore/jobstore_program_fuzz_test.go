@@ -864,8 +864,8 @@ func jcpStoreErrorPaths(t *testing.T, root string, r *jcpReader) {
 	missingFS := afero.NewMemMapFs()
 	missingRaw := jcpOpenAferoFile(t, missingFS, "/missing-read.jsonl")
 	missingStore := &Store{path: "/missing-read.jsonl", fs: missingFS, f: missingRaw}
-	if events, err := missingStore.readAllLocked(); err != nil || events != nil {
-		t.Fatalf("readAllLocked missing = %#v/%v", events, err)
+	if events, err := missingStore.LoadEvents(); err != nil || events != nil {
+		t.Fatalf("LoadEvents missing = %#v/%v", events, err)
 	}
 	_ = missingRaw.Close()
 
@@ -874,8 +874,8 @@ func jcpStoreErrorPaths(t *testing.T, root string, r *jcpReader) {
 		t.Fatalf("seed parse failure: %v", err)
 	}
 	parseRaw := jcpOpenAferoFile(t, parseFS, "/parse.jsonl")
-	if _, err := (&Store{path: "/parse.jsonl", fs: parseFS, f: parseRaw}).readAllLocked(); err == nil {
-		t.Fatal("readAllLocked accepted malformed event")
+	if _, err := (&Store{path: "/parse.jsonl", fs: parseFS, f: parseRaw}).LoadEvents(); err == nil {
+		t.Fatal("LoadEvents accepted malformed event")
 	}
 	_ = parseRaw.Close()
 
@@ -892,8 +892,8 @@ func jcpStoreErrorPaths(t *testing.T, root string, r *jcpReader) {
 		},
 		f: scanRaw,
 	}
-	if _, err := scanStore.readAllLocked(); err == nil {
-		t.Fatal("readAllLocked accepted a scanner failure")
+	if _, err := scanStore.LoadEvents(); err == nil {
+		t.Fatal("LoadEvents accepted a scanner failure")
 	}
 	_ = scanRaw.Close()
 

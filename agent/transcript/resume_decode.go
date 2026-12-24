@@ -117,11 +117,16 @@ type resumeDecoder struct {
 	entries  []Entry
 	firstErr error
 
+	// supersede, when set, is given each entry a later compaction replaced,
+	// and superseded counts the entries it has been given.
+	supersede  func(*Entry)
+	superseded int
+
 	// next is the submitting scanner's alone.
 	next int
 }
 
-func newResumeDecoder(workers int) *resumeDecoder {
+func newResumeDecoder(workers int, supersede func(*Entry)) *resumeDecoder {
 	if workers < 1 {
 		workers = 1
 	}
@@ -134,6 +139,7 @@ func newResumeDecoder(workers int) *resumeDecoder {
 		// in memory or must re-read the file.
 		entries:   make([]Entry, 0),
 		collected: make(chan struct{}),
+		supersede: supersede,
 	}
 	d.workers.Add(workers)
 	for range workers {
@@ -205,6 +211,11 @@ func (d *resumeDecoder) collect() {
 				break
 			}
 			delete(pending, next)
+			if d.supersede != nil && ready.entry.Turn.Kind.IsCompaction() {
+				for ; d.superseded < len(d.entries); d.superseded++ {
+					d.supersede(&d.entries[d.superseded])
+				}
+			}
 			d.entries = append(d.entries, ready.entry)
 			if ready.err != nil && d.firstErr == nil {
 				d.firstErr = ready.err

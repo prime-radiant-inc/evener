@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,17 +81,13 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	records, err := store.Load()
+	owed, err := store.LoadJobsWhere(func(record *jobstore.JobRecord) bool {
+		return record.Type == jobstore.JobShell && record.ParentDelegateID == target.delegateID && record.Status.IsTerminal() && record.TerminalGen != "" && record.NotifyState == jobstore.NotifyPending
+	})
 	if err != nil {
 		return err
 	}
-	jobIDs := make([]string, 0, len(records))
-	for jobID, record := range records {
-		if record != nil && record.Type == jobstore.JobShell && record.ParentDelegateID == target.delegateID && record.Status.IsTerminal() && record.TerminalGen != "" && record.NotifyState == jobstore.NotifyPending {
-			jobIDs = append(jobIDs, jobID)
-		}
-	}
-	slices.Sort(jobIDs)
+	jobIDs := slices.Sorted(maps.Keys(owed))
 	path, sessionID, err := delegateTranscriptPathFromRef(stateDir, target.descriptor.TranscriptRef)
 	if err != nil {
 		return err
@@ -99,11 +96,10 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		return fmt.Errorf("stable shell receiver transcript session %q does not match %q", sessionID, target.descriptor.ChildSessionID)
 	}
 	for _, jobID := range jobIDs {
-		records, err = store.Load()
+		record, err := store.LoadJob(jobID)
 		if err != nil {
 			return err
 		}
-		record := records[jobID]
 		if record == nil || record.Type != jobstore.JobShell || record.ParentDelegateID != target.delegateID || !record.Status.IsTerminal() || record.TerminalGen == "" || record.NotifyState != jobstore.NotifyPending {
 			continue
 		}
@@ -194,7 +190,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 		// A durable source acknowledgement follows receiver fsync, so this order
 		// cannot observe a handoff as absent from both ledgers.
 		if storePath := requirements.shellStores[delegateID]; storePath != "" {
-			shells, err := collectShellRuntimeLossEvidence(storePath)
+			shells, err := requirements.shellEvidence.read(storePath)
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}
@@ -313,9 +309,12 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	if err != nil {
 		return err
 	}
-	stored, err := store.LoadEvents()
-	if err != nil {
-		return err
+	var sends []jobstore.Event
+	if len(watches) > 0 {
+		sends, err = store.LoadEventsWhere(func(event *jobstore.Event) bool { return event.WatchSend != nil })
+		if err != nil {
+			return err
+		}
 	}
 	// Any frame this generation ever persisted means the watch already spoke,
 	// including a first output-match frame still pending after the crash. The
@@ -323,7 +322,7 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	// generation: the notice shares the frame's key and first UpdateSeq, so
 	// FoldWatchSends would replace the matched output with a claim that the
 	// condition never matched.
-	spoke := watchGenerationsThatSpoke(stored)
+	spoke := watchGenerationsThatSpoke(sends)
 
 	runningIDs := append([]string(nil), plan.runningJobIDs...)
 	slices.Sort(runningIDs)

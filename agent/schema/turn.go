@@ -260,6 +260,12 @@ func (k TurnKind) TranscriptOnly() bool {
 	}
 }
 
+// IsCompaction reports whether k marks a compaction: a resumed session's
+// history starts at the last such turn, which stands in for everything before.
+func (k TurnKind) IsCompaction() bool {
+	return k == TurnCheckpoint || k == TurnSummary
+}
+
 // HarnessContext reports whether entries of this kind are context the harness
 // projects into the model conversation rather than conversation a person or the
 // model produced: model-bound, text-only user-role messages that are only ever

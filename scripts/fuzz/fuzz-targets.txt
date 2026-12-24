@@ -53,7 +53,7 @@ native:agent:./memorypages:FuzzParsePage
 native:agent:./schema:FuzzSessionDisplayName
 native:agent:./schema:FuzzHookAnnouncement
 native:agent:./internal/jobstore:FuzzJobEventLogReplay
-native:agent:./internal/jobstore:FuzzCloneEventSharesNoMutableState
+native:agent:./internal/jobstore:FuzzStoreClonesShareNoMutableState
 native:agent:./internal/jobstore:FuzzJobstoreLifecycleProgram
 native:agent:./internal/jobstore:FuzzJobstorePackageUnion
 native:agent:./internal/delegatestore:FuzzFold

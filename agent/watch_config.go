@@ -539,11 +539,10 @@ func (jm *jobManager) validateWatchTarget(target string) error {
 	}
 	jm.mu.Unlock()
 
-	recs, err := jm.store.Load()
+	rec, err := jm.store.LoadJob(target)
 	if err != nil {
 		return err
 	}
-	rec := recs[target]
 	if rec == nil {
 		return watchTargetNotFoundError(target)
 	}
@@ -616,11 +615,10 @@ func (jm *jobManager) terminalWatchTargetStatus(target string) (status jobstore.
 	}
 	jm.mu.Unlock()
 
-	recs, err := jm.store.Load()
+	rec, err := jm.store.LoadJob(target)
 	if err != nil {
 		return "", "", false, err
 	}
-	rec := recs[target]
 	if rec == nil {
 		return "", "", false, nil
 	}

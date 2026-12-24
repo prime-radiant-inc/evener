@@ -294,35 +294,51 @@ func applyWatchEvent(watches map[string]*WatchRecord, e Event) {
 
 // FoldWatchSends reconstructs pending watch-send frames from durable events.
 func FoldWatchSends(events []Event) WatchSendRecord {
-	sorted := orderedBySeq(events)
-	rec := WatchSendRecord{Pending: make(map[WatchSendKey]*WatchSendState)}
-	terminalSeq := make(map[WatchSendKey]uint64)
-	for _, e := range sorted {
-		if e.WatchSend == nil {
-			continue
+	fold := newWatchSendFold()
+	for _, e := range orderedBySeq(events) {
+		fold.apply(e)
+	}
+	return fold.record
+}
+
+// watchSendFold is the pending watch sends plus the newest settled update of each
+// key, which is what stops a replayed older frame from becoming pending again.
+type watchSendFold struct {
+	record  WatchSendRecord
+	settled map[WatchSendKey]uint64
+}
+
+func newWatchSendFold() watchSendFold {
+	return watchSendFold{
+		record:  WatchSendRecord{Pending: make(map[WatchSendKey]*WatchSendState)},
+		settled: make(map[WatchSendKey]uint64),
+	}
+}
+
+func (f *watchSendFold) apply(e Event) {
+	if e.WatchSend == nil {
+		return
+	}
+	key := e.WatchSend.Key
+	switch e.Kind {
+	case EventWatchSendPending:
+		if settled, ok := f.settled[key]; ok && e.WatchSend.UpdateSeq <= settled {
+			return
 		}
-		key := e.WatchSend.Key
-		switch e.Kind {
-		case EventWatchSendPending:
-			if settled, ok := terminalSeq[key]; ok && e.WatchSend.UpdateSeq <= settled {
-				continue
-			}
-			if pending := rec.Pending[key]; pending != nil && e.WatchSend.UpdateSeq < pending.UpdateSeq {
-				continue
-			}
-			state := *e.WatchSend
-			state.Provenance = provenance.Clone(e.WatchSend.Provenance)
-			rec.Pending[key] = &state
-		case EventWatchSendDelivered, EventWatchSendDropped, EventWatchSendEvicted:
-			if settled, ok := terminalSeq[key]; !ok || e.WatchSend.UpdateSeq > settled {
-				terminalSeq[key] = e.WatchSend.UpdateSeq
-			}
-			if pending := rec.Pending[key]; pending != nil && e.WatchSend.UpdateSeq >= pending.UpdateSeq {
-				delete(rec.Pending, key)
-			}
+		if pending := f.record.Pending[key]; pending != nil && e.WatchSend.UpdateSeq < pending.UpdateSeq {
+			return
+		}
+		state := *e.WatchSend
+		state.Provenance = provenance.Clone(e.WatchSend.Provenance)
+		f.record.Pending[key] = &state
+	case EventWatchSendDelivered, EventWatchSendDropped, EventWatchSendEvicted:
+		if settled, ok := f.settled[key]; !ok || e.WatchSend.UpdateSeq > settled {
+			f.settled[key] = e.WatchSend.UpdateSeq
+		}
+		if pending := f.record.Pending[key]; pending != nil && e.WatchSend.UpdateSeq >= pending.UpdateSeq {
+			delete(f.record.Pending, key)
 		}
 	}
-	return rec
 }
 
 func applyEvent(r *JobRecord, e Event) {

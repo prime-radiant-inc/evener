@@ -392,7 +392,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 
 	// Jobs.
 	if s.jobManager != nil {
-		ds.Jobs = projectJobStatusInfos(detailedStatusJobRecords(s.jobManager.list(listFilter{})))
+		ds.Jobs = projectJobStatusInfos(s.jobManager.statusJobs())
 		// This manager's own rows only. Aggregating descendants here would reach
 		// into other sessions' job-manager locks from inside the envelope-sampling
 		// surface, which the sampling contract forbids (session_envelope_sampling.go:
@@ -680,6 +680,16 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 		}
 	}
 	return out
+}
+
+// statusJobs returns the job rows a status snapshot shows, and none when the
+// store cannot be read.
+func (jm *jobManager) statusJobs() []*jobstore.JobRecord {
+	jobs, err := jm.selectListedJobs(listFilter{}, detailedStatusJobRecords)
+	if err != nil {
+		return nil
+	}
+	return jobs
 }
 
 func detailedStatusJobRecords(records []*jobstore.JobRecord) []*jobstore.JobRecord {

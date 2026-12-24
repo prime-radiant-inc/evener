@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -834,6 +835,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 
 	var sess *agent.Session
 	if resuming {
+		endRestorePacing := paceGCForRestore(debug.SetGCPercent, debug.FreeOSMemory)
 		sess, err = deps.restoreSession(client, profile, env, resumedMeta, agent.RestoreSessionConfig{
 			MemoryStateRoot:             sessionCfg.MemoryStateRoot,
 			DisableMemory:               *lf.disableMemory,
@@ -864,6 +866,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			ExportATIFPath:            sessionCfg.ExportATIFPath,
 			ExportATIFProviderHandles: sessionCfg.ExportATIFProviderHandles,
 		})
+		endRestorePacing()
 		if err != nil {
 			// The restore reopens the session's kept scratch and can fail
 			// after that with no session built to own it. The scratch still

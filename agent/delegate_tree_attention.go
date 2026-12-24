@@ -53,8 +53,15 @@ func readExistingDelegateAttentionFold(path, expectedSessionID string) (delegate
 	// is an error, where readDelegateAttentionFold keeps missing-as-empty for
 	// its historical callers, and foldcache reports a missing path as an
 	// ordinary absent result rather than an error.
-	if _, err := os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		return delegateAttentionFold{}, fmt.Errorf("stat delegate attention transcript: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		// Only a regular file can be recognized as unchanged; anything else is
+		// folded as a stream every time.
+		fold, _, err := readExistingDelegateAttentionFoldCompute(path, expectedSessionID)
+		return fold, err
 	}
 	// The fold cache serves an unchanged transcript's fold without re-reading
 	// it: the status sweeps this function backs run per thread/read, and

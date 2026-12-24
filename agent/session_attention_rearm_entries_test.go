@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 	"weak"
 
@@ -139,7 +140,7 @@ func TestRootDelegateAttention_RearmFromTranscriptDoesNotOpenTheFile(t *testing.
 	restored.rootAttentionWake = false
 	restored.rootAttentionWakeIDs = nil
 	restored.attentionMu.Unlock()
-	if err := restored.rearmRootDelegateAttentionFromTranscript(foldedEntries); err != nil {
+	if err := restored.rearmRootDelegateAttentionFromTranscript(foldedEntries, 0); err != nil {
 		t.Fatalf("rearmRootDelegateAttentionFromTranscript after file removal: %v", err)
 	}
 	restored.attentionMu.Lock()
@@ -210,4 +211,89 @@ func TestRestoredSessionRetainsNoDecodedTranscript(t *testing.T) {
 		t.Fatal("the restored session still references its decoded transcript entries")
 	}
 	runtime.KeepAlive(restored)
+}
+
+// A resumed session's first attention read continues from the fold restore
+// made. Reading the transcript again from its start would decode the whole
+// session a second time on its first turn.
+func TestRestoredSessionResumesItsAttentionFold(t *testing.T) {
+	restored, pendingID := rearmFixtureSessionWithConfig(t, RestoreSessionConfig{})
+	defer restored.Close()
+	path := transcriptPath(restored.stateDir, restored.id)
+
+	restored.attentionMu.Lock()
+	defer restored.attentionMu.Unlock()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.attentionFoldCursor.resumes(f, info, restored.id) {
+		t.Fatal("restore left the session to fold its transcript from the start")
+	}
+	want, err := readDelegateAttentionFold(path, restored.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := restored.attentionFoldCursor.read(path, restored.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(want.pendingIDs(), []string{pendingID}) || !reflect.DeepEqual(got, want) {
+		t.Fatalf("resumed fold = %+v, want the file's fold %+v", got, want)
+	}
+}
+
+// Restore holds every entry of the transcript at once, so it must scan with the
+// release of superseded payloads in place.
+func TestRestoreHoldsNoSupersededPayloads(t *testing.T) {
+	stateDir := t.TempDir()
+	rootID := identifier.MustNewSessionID()
+	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := transcript.NewWriter(transcriptPath(stateDir, rootID), transcript.Header{SessionID: rootID, ProfileID: "openai", Model: "gpt-5.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("question")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("superseded")),
+		schema.NewTurn(schema.TurnSummary, llm.User("summary")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("current")),
+	} {
+		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+
+	var replies []string
+	restoreCfg := RestoreSessionConfig{StateDir: stateDir}
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(entries []transcript.Entry) (delegateAttentionFold, error) {
+		for _, entry := range entries {
+			if entry.Turn.Kind == schema.TurnAssistant {
+				replies = append(replies, entry.Turn.Message.Text())
+			}
+		}
+		return foldDelegateAttention(entries)
+	}
+	restored, err := RestoreSessionFromMetaWithConfig(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, restoreCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if want := []string{"", "current"}; !slices.Equal(replies, want) {
+		t.Fatalf("assistant text restore holds = %q, want %q", replies, want)
+	}
 }

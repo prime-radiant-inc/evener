@@ -637,7 +637,7 @@ func retainedFoldReplayTail(entries []transcript.Entry, folded []schema.Turn) []
 	}
 	var tail []schema.Turn
 	for _, live := range slices.Backward(folded) {
-		if live.Kind.TranscriptOnly() || isSessionNameCompactionTurn(live) {
+		if live.Kind.TranscriptOnly() || live.Kind.IsCompaction() {
 			continue
 		}
 		ordinal := -1
@@ -1041,7 +1041,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	var existingArtifacts []schema.Turn
 	if history != nil {
 		for _, turn := range *history {
-			if isSessionNameCompactionTurn(turn) {
+			if turn.Kind.IsCompaction() {
 				existingArtifacts = append(existingArtifacts, turn)
 			}
 		}
@@ -1083,7 +1083,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	var pendingCompactionTurns []schema.Turn
 	ctx = contextmgr.WithCompactionTurnCallback(ctx, func(turn schema.Turn) {
 		pendingCompactionTurns = append(pendingCompactionTurns, turn)
-		if isSessionNameCompactionTurn(turn) && !consumeMatchingCompactionArtifact(&existingArtifacts, turn) {
+		if turn.Kind.IsCompaction() && !consumeMatchingCompactionArtifact(&existingArtifacts, turn) {
 			artifactProduced = true
 		}
 	})
@@ -1236,7 +1236,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		markerLanded := false
 		for i, turn := range pendingCompactionTurns {
 			compactionTurnWriteErrs[i] = s.writeTranscriptLocked(turn)
-			if compactionTurnWriteErrs[i] == nil && isSessionNameCompactionTurn(turn) {
+			if compactionTurnWriteErrs[i] == nil && turn.Kind.IsCompaction() {
 				markerLanded = true
 			}
 		}

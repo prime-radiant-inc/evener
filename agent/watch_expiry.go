@@ -138,19 +138,22 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil && jm.emit != nil {
 		jm.emit(events.EventWarning, events.WarningData{Message: fmt.Sprintf("restart callback cancellation: %v", err)}, nil)
 	}
-	// One journal read for both consumers: LoadEvents returns the raw events
-	// and Fold derives the same job records Load would fold from them, so this
-	// path does one readAllLocked+fold instead of two. No cache is added — the
-	// events are a local of this call only.
-	stored, err := jm.store.LoadEvents()
+	targets := make(map[string]bool, len(jm.watchesLostAtRestore))
+	for _, watch := range jm.watchesLostAtRestore {
+		targets[watch.Target] = true
+	}
+	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return targets[rec.JobID] })
 	if err != nil {
 		return err
 	}
-	recs := jobstore.Fold(stored)
-	spoke := watchGenerationsThatSpoke(stored)
+	sends, err := jm.store.LoadEventsWhere(func(event *jobstore.Event) bool { return event.WatchSend != nil })
+	if err != nil {
+		return err
+	}
+	spoke := watchGenerationsThatSpoke(sends)
 	ended := make(map[watchFrameOrigin]bool)
-	for _, event := range stored {
-		if event.WatchSend != nil && event.WatchSend.EndNotice {
+	for _, event := range sends {
+		if event.WatchSend.EndNotice {
 			ended[watchFrameOrigin{watchID: event.WatchSend.Key.WatchID, generation: event.WatchSend.Key.WatchGeneration}] = true
 		}
 	}

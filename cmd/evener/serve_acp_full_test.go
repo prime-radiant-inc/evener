@@ -28,6 +28,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/reviewmcp"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 func TestAntigravityFullAdapterPrepareLaunchStagesIsolatedAgent(t *testing.T) {
@@ -441,7 +442,7 @@ func TestACPFullModeDelegateDriverGivesChildOwnEvenerMCP(t *testing.T) {
 	stateRoot := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateRoot)
 	stateDir := t.TempDir()
-	workDir := t.TempDir()
+	workDir := testfs.CanonicalTempDir(t)
 
 	// Point a manual "antigravity" profile at our own test binary running
 	// TestServeACPWirePeer in acp-wire-peer mode. Because prepareLaunch appends

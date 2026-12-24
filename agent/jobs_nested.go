@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,11 +14,10 @@ func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRe
 	if s == nil || s.jobManager == nil || s.jobManager.store == nil {
 		return nil, nil
 	}
-	recs, err := s.jobManager.store.Load()
+	rec, err := s.jobManager.store.LoadJob(jobID)
 	if err != nil {
 		return nil, nil
 	}
-	rec := recs[jobID]
 	if rec == nil || (rec.ParentJobID == "" && rec.ParentDelegateID == "") || rec.OwnerSessionID == "" || rec.OwnerSessionID == s.id {
 		return nil, rec
 	}
@@ -43,7 +41,7 @@ func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRe
 	if owner.store == nil {
 		return nil, rec
 	}
-	if _, err := owner.store.Load(); errors.Is(err, jobstore.ErrStoreClosed) {
+	if _, err := owner.store.LoadJob(jobID); errors.Is(err, jobstore.ErrStoreClosed) {
 		return nil, rec
 	}
 	return owner, rec
@@ -76,14 +74,7 @@ func (s *Session) walkDescendantJobs(filter listFilter) ([]jobListEntry, int, er
 	for _, row := range merged {
 		rows = append(rows, row)
 	}
-	// Match listWithError's ordering: started_at descending, tie-broken by
-	// job_id, applied once over the fully merged set.
-	slices.SortFunc(rows, func(a, b descendantWalkRow) int {
-		if c := b.rec.StartedAt.Compare(a.rec.StartedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.rec.JobID, b.rec.JobID)
-	})
+	slices.SortFunc(rows, func(a, b descendantWalkRow) int { return newestJobFirst(a.rec, b.rec) })
 	total := len(rows)
 	if filter.Offset > 0 {
 		if filter.Offset >= len(rows) {
@@ -375,10 +366,8 @@ func (s *Session) resolveDescendantJobOwner(jobID string) (*jobManager, *Session
 		// The child itself may own the job (a depth >= 2 owner with no further
 		// descendants below it). Its direct parent is s.
 		if child.jobManager != nil && child.jobManager.store != nil {
-			if recs, err := child.jobManager.store.Load(); err == nil {
-				if rec := recs[jobID]; rec != nil && rec.OwnerSessionID == child.id {
-					return child.jobManager, child, s, rec, true
-				}
+			if rec, err := child.jobManager.store.LoadJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
+				return child.jobManager, child, s, rec, true
 			}
 		}
 		// Recurse deeper into the live subtree.
@@ -454,17 +443,16 @@ func (s *Session) stopChildren(parentJobID string) ([]*jobstore.JobRecord, error
 	if err != nil {
 		return nil, err
 	}
-	recs, err := local.store.Load()
+	recs, err := local.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
+		return rec.ParentJobID == parentJobID && !rec.Status.IsTerminal()
+	})
 	if err != nil {
 		return nil, err
 	}
 
 	var stopped []*jobstore.JobRecord
 	var stopErr error
-	for jobID, rec := range recs {
-		if rec.ParentJobID != parentJobID || rec.Status.IsTerminal() {
-			continue
-		}
+	for jobID := range recs {
 		stoppedRec, err := s.stopNestedOrLocal(jobID)
 		if err != nil {
 			stopErr = errors.Join(stopErr, err)
@@ -529,10 +517,8 @@ func (s *Session) directChildOwningDescendant(jobID string) *Session {
 	for _, child := range s.liveSubagentSessions() {
 		// The direct child itself owns the job (a one-hop descendant).
 		if child.jobManager != nil && child.jobManager.store != nil {
-			if recs, err := child.jobManager.store.Load(); err == nil {
-				if rec := recs[jobID]; rec != nil && rec.OwnerSessionID == child.id {
-					return child
-				}
+			if rec, err := child.jobManager.store.LoadJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
+				return child
 			}
 		}
 		// A session deeper in this child's live subtree owns the job (two+ hops).
@@ -572,14 +558,13 @@ func (jm *jobManager) recoverForwardedTerminalEvents() error {
 		return nil
 	}
 
-	recs, err := jm.store.Load()
+	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
+		return jm.shouldRecoverForwardedTerminalRecord(rec, parentJobID, parentDelegateID)
+	})
 	if err != nil {
 		return err
 	}
 	for _, rec := range recs {
-		if !jm.shouldRecoverForwardedTerminalRecord(rec, parentJobID, parentDelegateID) {
-			continue
-		}
 		startedAt := rec.StartedAt
 		if err := forward(jobstore.Event{
 			Kind:             jobstore.EventJobStarted,
@@ -640,14 +625,13 @@ func (jm *jobManager) recoverForwardedPendingNotifications() error {
 		return nil
 	}
 
-	recs, err := jm.store.Load()
+	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
+		return rec.NotifyState == jobstore.NotifyPending && jm.shouldRecoverForwardedTerminalRecord(rec, parentJobID, parentDelegateID)
+	})
 	if err != nil {
 		return err
 	}
 	for _, rec := range recs {
-		if !jm.shouldRecoverForwardedTerminalRecord(rec, parentJobID, parentDelegateID) || rec.NotifyState != jobstore.NotifyPending {
-			continue
-		}
 		if err := forward(jobstore.Event{
 			Kind:        jobstore.EventJobNotificationPending,
 			TS:          jm.recoveredEventTime(rec),
@@ -692,12 +676,7 @@ func (jm *jobManager) alreadyForwarded(e jobstore.Event) (bool, error) {
 	default:
 		return false, nil
 	}
-	return jm.store.HasEvent(func(held *jobstore.Event) bool {
-		if held.Kind != e.Kind || held.JobID != e.JobID {
-			return false
-		}
-		return e.Kind == jobstore.EventJobStarted || held.TerminalGen == e.TerminalGen
-	})
+	return jm.store.HasJobEvent(e.Kind, e.JobID, e.TerminalGen)
 }
 
 func (jm *jobManager) forwardEvent(e jobstore.Event) error {
@@ -720,11 +699,10 @@ func (jm *jobManager) forwardEvent(e jobstore.Event) error {
 	if e.Kind != jobstore.EventJobNotificationPending || jm.enqueue == nil {
 		return nil
 	}
-	recs, err := jm.store.Load()
+	rec, err := jm.store.LoadJob(e.JobID)
 	if err != nil {
 		return err
 	}
-	rec := recs[e.JobID]
 	if rec == nil || !jobstore.ShouldDeliver(rec) {
 		return nil
 	}

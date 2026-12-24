@@ -1,23 +1,13 @@
 package jobstore
 
-// Ownership and allocation guards for the event view Store.Load folds from.
+// Ownership and allocation guards for the folds Store.Load reads from.
 //
-// A cache miss used to hand Fold a deep clone of the whole journal
-// (readAllLocked cloned every event, prefix and tail), and Fold then copied
-// that slice again to sort it. The prefix it clones is the store's own cursor,
-// which nothing outside the store may reach: Load holds s.mu across the read,
-// the fold and the final record copies, and the folded records it returns are
-// themselves deep copies (cloneFoldJobs). So the clone bought nothing
-// on that path.
-//
-// These tests pin the boundary from both sides. The allocation guard fails if
-// the full-history clone comes back. The ownership cases fail if the fix starts
-// letting store-owned events escape, or lets a fold mutate the events the
-// cursor keeps for the next load. The fixture ends with a job_finished event on
-// purpose: applyEvent fills the record's ExitCode, EndedAt, StructuredResult
-// and StructuredResultValid from that event's own pointers and map, so a Load
-// that skipped cloneFoldJobs would hand a caller the store's
-// payload and the next read of either side would report the caller's writes.
+// The store folds each decoded event into records it keeps, so a load after an
+// append must neither copy nor refold the history, and the records it hands out
+// must be copies of the store's own. The fixture ends with a job_finished event on
+// purpose: applyEvent fills the record's ExitCode, EndedAt, StructuredResult and
+// StructuredResultValid from that event's own pointers and map, so a Load that
+// skipped the copy would let a caller's writes reach the next load.
 
 import (
 	"fmt"
@@ -203,27 +193,16 @@ func requireEventsMatchFile(t *testing.T, got, want []Event, when string) {
 	}
 }
 
-// TestLoadCacheMissDoesNotCloneHistory is the red/green allocation guard. An
-// own append clears the fold cache while the cursor still accounts for the
-// whole prefix, so the next Load misses and re-folds the entire history. The
-// measured quantity is the bytes that Load alone allocates on such a miss.
+// TestLoadAfterAppendDoesNotRefoldHistory bounds what a load costs after an append:
+// the one new event, not the 4096 before it. Folding this history again allocates
+// megabytes, and the budget is far below that.
 //
-// The append sits OUTSIDE the measured window on purpose. Appending is not what
-// this change touches, and a window spanning both would let the append's own
-// cursor-slice growth (a history-sized slice per append) dominate the reading:
-// the clone being removed is a smaller share than that. Measuring Load alone is
-// also the quantity the issue states, "B/op for append+load ... cloned events",
-// with the clone isolated from the write.
-//
-// The budget is a literal between a path that deep-copies the history and one
-// that folds a borrowed view, not a value derived from the implementation under
-// test. On this fixture the two shapes measured 7,004,976 and 2,243,792 bytes;
-// the ceiling sits roughly midway so either side keeps real margin.
+// The append sits outside the measured window: Load is the quantity under test.
 //
 // Serial: it measures process-global TotalAlloc, so allocations from tests
 // running concurrently would land inside its windows.
-func TestLoadCacheMissDoesNotCloneHistory(t *testing.T) {
-	const budget int64 = 4_000_000
+func TestLoadAfterAppendDoesNotRefoldHistory(t *testing.T) {
+	const budget int64 = 200_000
 
 	s := newFoldInputStore(t)
 	var quietest int64
@@ -245,23 +224,16 @@ func TestLoadCacheMissDoesNotCloneHistory(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("bytes per cache-miss Load: %d, budget %d", quietest, budget)
+	t.Logf("bytes per Load after an append: %d, budget %d", quietest, budget)
 	if quietest >= budget {
-		t.Fatalf("one cache-miss Load allocated %d bytes, budget %d: Load is still deep-copying the history it folds", quietest, budget)
+		t.Fatalf("one Load after an append allocated %d bytes, budget %d: it is refolding or copying the history", quietest, budget)
 	}
 }
 
-// TestLoadCacheMissLeavesCursorEventsIntact pins the obligation the borrowed
-// view creates: Fold is handed the store's OWN events now, so anything Fold does
-// to its input is done to the events the cursor keeps for every later read.
-// Fold copies the slice before sorting for exactly that reason.
-//
-// The fixture's log holds its events in reverse seq order, which a foreign
-// rewrite may legitimately do. Sorting an uncopied input would reorder the
-// cursor in place and the store would then disagree with the file it just read,
-// while the fold's own result stayed correct - so this compares the store
-// against a fresh reopen of the same bytes rather than against Fold's output.
-func TestLoadCacheMissLeavesCursorEventsIntact(t *testing.T) {
+// TestLoadOfUnorderedLogLeavesFileOrderIntact covers a log whose events a foreign
+// rewrite left in reverse sequence order. The folds need sequence order and event
+// readers need the file's own, so serving one must not disturb the other.
+func TestLoadOfUnorderedLogLeavesFileOrderIntact(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.jsonl")
 	ordered := foldInputFixture()
 	reversed := make([]Event, 0, len(ordered))
@@ -283,8 +255,6 @@ func TestLoadCacheMissLeavesCursorEventsIntact(t *testing.T) {
 	}
 	requireFoldInputRecord(t, recs, "cache-miss load of an unordered log")
 
-	// The next read comes from the cursor this fold just borrowed. It must be
-	// the file's order and the file's fields, not the order Fold sorted into.
 	got, err := s.LoadEvents()
 	if err != nil {
 		t.Fatalf("load events: %v", err)
@@ -295,32 +265,22 @@ func TestLoadCacheMissLeavesCursorEventsIntact(t *testing.T) {
 	}
 	for i := range fresh {
 		if got[i].Seq != fresh[i].Seq {
-			t.Fatalf("event %d: store reports seq %d, the file holds %d - the fold reordered the cursor it borrowed", i, got[i].Seq, fresh[i].Seq)
+			t.Fatalf("event %d: store reports seq %d, the file holds %d - the fold changed the order events are read in", i, got[i].Seq, fresh[i].Seq)
 		}
 		if got[i].Kind != fresh[i].Kind || got[i].Command != fresh[i].Command {
-			t.Fatalf("event %d: store reports (%q,%q), the file holds (%q,%q) - the fold wrote through the cursor it borrowed",
+			t.Fatalf("event %d: store reports (%q,%q), the file holds (%q,%q) - the fold changed the events that are read",
 				i, got[i].Kind, got[i].Command, fresh[i].Kind, fresh[i].Command)
 		}
 	}
 }
 
-// TestLoadBorrowedViewIsIndependentAcrossReaders pins that removing Load's
-// clone did not loosen any reader's snapshot. A cache miss hands Fold the
-// store's own events, and Fold installs the job_finished payload into the
-// record by reference, so only cloneFoldJobs stands between a
-// caller and the cursor. The test writes through every shared field of a
-// Load result and then reads both sides again: Load (cache hit or refold) and
-// LoadEvents must still report the fixture's values, not the caller's. The
-// concurrent pass repeats that across interleaved readers.
-//
-// The cache miss also pins the cache's side of the boundary: the cache keeps
-// the fold it just computed, so the cached record aliases the terminal
-// event's payload. A cache-side clone would give it its own ExitCode.
+// TestLoadBorrowedViewIsIndependentAcrossReaders writes through every shared field
+// of a Load result and then reads both sides again: Load and LoadEvents must still
+// report the fixture's values, not the caller's. The concurrent pass repeats that
+// across interleaved readers.
 func TestLoadBorrowedViewIsIndependentAcrossReaders(t *testing.T) {
 	s := newFoldInputStore(t)
 
-	// An own append clears the fold cache while the cursor still accounts for
-	// the whole prefix, so the Load below folds the store's own events.
 	if err := s.Append(foldInputNotificationEvent(10_000)); err != nil {
 		t.Fatalf("append: %v", err)
 	}
@@ -331,22 +291,6 @@ func TestLoadBorrowedViewIsIndependentAcrossReaders(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	requireFoldInputRecord(t, recs, "cache-miss load")
-	var terminal *Event
-	for i := range s.cursor.events {
-		if s.cursor.events[i].Kind == EventJobFinished {
-			terminal = &s.cursor.events[i]
-		}
-	}
-	if terminal == nil {
-		t.Fatal("fixture has no job_finished event")
-	}
-	cached := s.folds.jobs["job_probe"]
-	if cached == nil {
-		t.Fatal("cache-miss load did not cache the folded job")
-	}
-	if cached.ExitCode != terminal.ExitCode {
-		t.Fatal("cached record owns its exit code instead of aliasing the decoded event")
-	}
 	probe := recs["job_probe"]
 	if probe == nil {
 		t.Fatalf("Load dropped the fixture's job")

@@ -462,7 +462,7 @@ func (s *Session) launchCompactionNamerGated(ctx context.Context, turn schema.Tu
 	if !s.sessionNamerUsable() {
 		return
 	}
-	if !isSessionNameCompactionTurn(turn) || strings.TrimSpace(turn.Message.Text()) == "" {
+	if !turn.Kind.IsCompaction() || strings.TrimSpace(turn.Message.Text()) == "" {
 		return
 	}
 	if !s.shouldNameFromCompaction() {
@@ -488,7 +488,7 @@ func (s *Session) launchCompactionNamerGated(ctx context.Context, turn schema.Tu
 }
 
 func (s *Session) nameSessionFromCompactionTurnGated(ctx context.Context, turn schema.Turn, publishedRevision int) error {
-	if !isSessionNameCompactionTurn(turn) {
+	if !turn.Kind.IsCompaction() {
 		return nil
 	}
 	text := strings.TrimSpace(turn.Message.Text())
@@ -501,17 +501,13 @@ func (s *Session) nameSessionFromCompactionTurnGated(ctx context.Context, turn s
 	return s.nameSessionFromTextGated(ctx, sessionNameSourceCompaction, text, publishedRevision)
 }
 
-func isSessionNameCompactionTurn(turn schema.Turn) bool {
-	return turn.Kind == schema.TurnSummary || turn.Kind == schema.TurnCheckpoint
-}
-
 func (s *Session) handleCompactionTurn(t schema.Turn) {
 	s.mu.Lock()
 	publishedRevision := s.newestPublishedFoldRevision
 	s.mu.Unlock()
 	s.attentionMu.Lock()
 	writeErr := s.writeTranscriptLocked(t)
-	if isSessionNameCompactionTurn(t) {
+	if t.Kind.IsCompaction() {
 		s.mu.Lock()
 		changed := s.resetEnvContextTrackerLocked()
 		s.mu.Unlock()
@@ -523,7 +519,7 @@ func (s *Session) handleCompactionTurn(t schema.Turn) {
 		s.attentionMu.Unlock()
 	}
 	s.handleCompactionTurnEffects(t, writeErr, false, publishedRevision, false)
-	if isSessionNameCompactionTurn(t) {
+	if t.Kind.IsCompaction() {
 		s.steerCompactionTaskReminderForFold(publishedRevision)
 	}
 	// A retained compaction-turn write (whole line landed, sync failed) returns
@@ -559,7 +555,7 @@ func (s *Session) handleCompactionTurn(t schema.Turn) {
 // fold published cannot finish later and overwrite the newer fold's name.
 func (s *Session) handleCompactionTurnEffects(t schema.Turn, writeErr error, superseded bool, publishedRevision int, withheld bool) {
 	s.reportCompactionTranscriptAppend(writeErr)
-	if isSessionNameCompactionTurn(t) {
+	if t.Kind.IsCompaction() {
 		// The projection resets are fold-dependent, not marker-dependent: the
 		// change gate must forget the last projected block and re-emit the
 		// current state (see resetNotesProjectionAfterCompaction), whether or

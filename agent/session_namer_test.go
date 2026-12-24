@@ -435,7 +435,7 @@ func TestApplySessionNameResult_UnchangedKeepsTitleAndSkipsEffects(t *testing.T)
 func TestApplySessionNameResult_ChangedUpdatesTitlePersistsAndGates(t *testing.T) {
 	t.Parallel()
 	fs := &metaWriteCountingFS{Fs: afero.NewMemMapFs()}
-	dir := t.TempDir()
+	dir := realTempDirForTest(t)
 	cfg := SessionConfig{StateDir: dir, testOnly: testConfig{metaFS: fs}}
 	cfg.spawn.descendantEvent = func(ev events.SessionEvent) {
 		if changed, ok := ev.Data.(events.SessionNameChangedData); ok {

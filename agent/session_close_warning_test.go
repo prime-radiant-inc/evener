@@ -97,7 +97,7 @@ func TestJoinWithinCloseBudgetReportsWhetherJoinCompleted(t *testing.T) {
 // written to that log after the transcript has closed.
 func TestCloseBudgetWarningIsOneActionableSessionLogEntry(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
+	stateDir := realTempDirForTest(t)
 	sess := newSession(t, withStateDir(stateDir))
 	before := time.Now().UTC().Add(-time.Second)
 	warning := expireCloseAndReadCloseBudgetWarning(t, sess)

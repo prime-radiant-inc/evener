@@ -223,12 +223,11 @@ func launchBinaryDigest(path string) (string, error) {
 		launchDigestInfo.Size() == info.Size() && launchDigestInfo.ModTime().Equal(info.ModTime()) {
 		return launchDigest, nil
 	}
-	data, err := io.ReadAll(f)
-	if err != nil {
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(data)
-	launchDigestInfo, launchDigest = info, hex.EncodeToString(sum[:])
+	launchDigestInfo, launchDigest = info, hex.EncodeToString(hash.Sum(nil))
 	return launchDigest, nil
 }
 

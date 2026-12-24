@@ -157,8 +157,7 @@ func wrapTranscriptCorrupt(sentinel error, err error) error {
 // the window rule lives in one place.
 func retainedFrom(entries []transcript.Entry) int {
 	for i := range slices.Backward(entries) {
-		kind := entries[i].Turn.Kind
-		if kind == schema.TurnCheckpoint || kind == schema.TurnSummary {
+		if entries[i].Turn.Kind.IsCompaction() {
 			return i
 		}
 	}

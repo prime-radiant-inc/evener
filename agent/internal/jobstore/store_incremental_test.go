@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -403,29 +402,48 @@ func TestStoreIncrementalReloadIndependentSnapshots(t *testing.T) {
 			t.Fatalf("append: %v", err)
 		}
 	}
-	before := freshFullRead(t, path)
-
-	first, err := s.LoadEvents()
-	if err != nil {
-		t.Fatalf("first load: %v", err)
-	}
-	for i := range first {
-		mutateEventDeeply(&first[i])
-	}
-	recs, err := s.Load()
-	if err != nil {
-		t.Fatalf("fold load: %v", err)
-	}
-	for _, r := range recs {
-		r.StructuredResult = "mutated"
+	load := func() (jobs map[string]*JobRecord, watches map[string]*WatchRecord, sends WatchSendRecord) {
+		t.Helper()
+		var errs [3]error
+		jobs, errs[0] = s.Load()
+		watches, errs[1] = s.LoadWatches()
+		sends, errs[2] = s.LoadWatchSends()
+		if err := errors.Join(errs[:]...); err != nil {
+			t.Fatal(err)
+		}
+		return jobs, watches, sends
 	}
 
-	after, err := s.LoadEvents()
-	if err != nil {
-		t.Fatalf("second load: %v", err)
+	jobs, watches, sends := load()
+	if len(jobs) == 0 || len(watches) == 0 || len(sends.Pending) == 0 {
+		t.Fatalf("fixture folds to %d jobs, %d watches and %d sends, want some of each", len(jobs), len(watches), len(sends.Pending))
 	}
-	if !reflect.DeepEqual(after, before) {
-		t.Fatalf("mutating a loaded snapshot changed a later load:\n got %+v\nwant %+v", after, before)
+	for _, job := range jobs {
+		job.Task = "mutated"
+		if result, ok := job.StructuredResult.(map[string]any); ok {
+			result["mutated"] = true
+		}
+		mutateCausal(job.Provenance)
+		mutateCausal(job.NotificationProvenance)
+	}
+	for _, watch := range watches {
+		watch.Condition = "mutated"
+	}
+	for _, send := range sends.Pending {
+		send.Frame = "mutated"
+		mutateCausal(send.Provenance)
+	}
+
+	events := freshFullRead(t, path)
+	jobs, watches, sends = load()
+	if want := Fold(events); !reflect.DeepEqual(jobs, want) {
+		t.Errorf("mutating loaded jobs changed a later load:\n got %+v\nwant %+v", jobs, want)
+	}
+	if want := FoldWatches(events); !reflect.DeepEqual(watches, want) {
+		t.Errorf("mutating loaded watches changed a later load:\n got %+v\nwant %+v", watches, want)
+	}
+	if want := FoldWatchSends(events); !reflect.DeepEqual(sends, want) {
+		t.Errorf("mutating loaded watch sends changed a later load:\n got %+v\nwant %+v", sends, want)
 	}
 }
 
@@ -489,74 +507,6 @@ func mutateCausal(p *provenance.Causal) {
 	}
 }
 
-// TestCloneEventCoversEveryReferenceField is the completeness net for
-// cloneEvent: it walks Event's TYPE graph for every field that carries a
-// reference (pointer, slice, map, interface) and fails when the set changes.
-// A new reference field must be added to cloneEvent, to the fixture in
-// incrementalTestEvent, and to mutateEventDeeply — then listed here.
-func TestCloneEventCoversEveryReferenceField(t *testing.T) {
-	t.Parallel()
-	want := []string{
-		"Event.EndedAt",
-		"Event.ExitCode",
-		"Event.ProcessStartTime",
-		"Event.Provenance",
-		"Event.Provenance.Chain",
-		"Event.Provenance.FireKeys",
-		"Event.Provenance.WatchKeys",
-		"Event.StartedAt",
-		"Event.StructuredResult",
-		"Event.StructuredResultValid",
-		"Event.Watch",
-		"Event.Watch.Config",
-		"Event.Watch.Config.EventFilter",
-		"Event.Watch.Config.Events",
-		"Event.WatchSend",
-		"Event.WatchSend.Provenance",
-		"Event.WatchSend.Provenance.Chain",
-		"Event.WatchSend.Provenance.FireKeys",
-		"Event.WatchSend.Provenance.WatchKeys",
-	}
-	got := referenceFieldPaths(reflect.TypeFor[Event](), "Event", map[reflect.Type]bool{})
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Event's reference fields changed; update cloneEvent, the test fixture and this list.\n got %#v\nwant %#v", got, want)
-	}
-}
-
-// referenceFieldPaths lists, in sorted order, every field path under t that
-// holds a pointer, slice, map or interface. time.Time is treated as a leaf
-// value: it is copied by assignment and carries no mutable state a caller can
-// reach.
-func referenceFieldPaths(t reflect.Type, prefix string, seen map[reflect.Type]bool) []string {
-	if seen[t] {
-		return nil
-	}
-	seen[t] = true
-	defer delete(seen, t)
-	var out []string
-	for f := range t.Fields() {
-		path := prefix + "." + f.Name
-		ft := f.Type
-		switch ft.Kind() {
-		case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
-			out = append(out, path)
-			elem := ft
-			for elem.Kind() == reflect.Pointer || elem.Kind() == reflect.Slice || elem.Kind() == reflect.Map {
-				elem = elem.Elem()
-			}
-			if elem.Kind() == reflect.Struct && elem != reflect.TypeFor[time.Time]() {
-				out = append(out, referenceFieldPaths(elem, path, seen)...)
-			}
-		case reflect.Struct:
-			if ft != reflect.TypeFor[time.Time]() {
-				out = append(out, referenceFieldPaths(ft, path, seen)...)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
 // TestStoreCursorSameSizeSameMTimeRewriteIsTheDocumentedBoundary states, as a
 // test rather than as a comment, exactly how far the cursor's coherence goes: a
 // foreign rewrite that preserves the log's length AND restores its modification
@@ -583,7 +533,7 @@ func TestStoreCursorSameSizeSameMTimeRewriteIsTheDocumentedBoundary(t *testing.T
 	if err := s.AppendBatch(seed); err != nil {
 		t.Fatalf("append batch: %v", err)
 	}
-	primed, err := s.LoadEvents()
+	primed, err := s.Load()
 	if err != nil {
 		t.Fatalf("primed load: %v", err)
 	}
@@ -607,7 +557,7 @@ func TestStoreCursorSameSizeSameMTimeRewriteIsTheDocumentedBoundary(t *testing.T
 		t.Fatalf("restore mtime: %v", err)
 	}
 
-	got, err := s.LoadEvents()
+	got, err := s.Load()
 	if err != nil {
 		t.Fatalf("load after undetectable rewrite: %v", err)
 	}
@@ -741,12 +691,12 @@ func TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites(t *testing.T) {
 	if err := s.Append(incrementalTestEvent(1)); err != nil {
 		t.Fatalf("second append: %v", err)
 	}
-	events, err := s.LoadEvents()
+	jobs, err := s.Load()
 	if err != nil {
 		t.Fatalf("load after same-tick append: %v", err)
 	}
-	if len(events) != 2 {
-		t.Fatalf("load after same-tick append returned %d events, want 2", len(events))
+	if len(jobs) != 2 {
+		t.Fatalf("load after same-tick append returned %d jobs, want 2", len(jobs))
 	}
 	if got := decoded.Load(); got > 1 {
 		t.Fatalf("load after a same-tick append decoded %d journal lines; want only the one appended line — a whole-journal re-decode is the cost the cursor exists to remove", got)
@@ -755,15 +705,15 @@ func TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open fresh store: %v", err)
 	}
-	want, err := fresh.LoadEvents()
+	want, err := fresh.Load()
 	if err != nil {
-		t.Fatalf("fresh LoadEvents: %v", err)
+		t.Fatalf("fresh Load: %v", err)
 	}
 	if err := fresh.Close(); err != nil {
 		t.Fatalf("close fresh store: %v", err)
 	}
-	if !reflect.DeepEqual(events, want) {
-		t.Fatalf("incremental events differ from a fresh full reread:\n got %+v\nwant %+v", events, want)
+	if !reflect.DeepEqual(jobs, want) {
+		t.Fatalf("incremental folds differ from a fresh full reread:\n got %+v\nwant %+v", jobs, want)
 	}
 
 	// The calibrated cursor still has to see a rewrite its mtime cannot reveal.
@@ -778,12 +728,12 @@ func TestStoreCursorVerifiesPrefixWhenMTimeCannotResolveWrites(t *testing.T) {
 	if err := afero.WriteFile(fs, path, rewritten, 0o644); err != nil {
 		t.Fatalf("rewrite log: %v", err)
 	}
-	after, err := s.LoadEvents()
+	after, err := s.Load()
 	if err != nil {
 		t.Fatalf("load after rewrite: %v", err)
 	}
-	if after[0].JobID != "job_X" {
-		t.Fatalf("load after rewrite returned job %q, want the rewritten job_X", after[0].JobID)
+	if after["job_X"] == nil || after["job_0"] != nil {
+		t.Fatalf("load after rewrite returned %v, want job_0 replaced by the rewritten job_X", after)
 	}
 }
 
@@ -842,12 +792,12 @@ func TestStoreCursorReleasesPrefixVerificationWhenMTimeMoves(t *testing.T) {
 	}
 	logSize, offset := info.Size(), s.cursor.offset
 	before := bytesRead
-	events, err := s.LoadEvents()
+	jobs, err := s.Load()
 	if err != nil {
-		t.Fatalf("LoadEvents: %v", err)
+		t.Fatalf("Load: %v", err)
 	}
-	if len(events) != 3 {
-		t.Fatalf("load after the release returned %d events, want 3", len(events))
+	if len(jobs) != 3 {
+		t.Fatalf("load after the release returned %d jobs, want 3", len(jobs))
 	}
 	// The trailing-byte probe every read makes explains the one-byte allowance.
 	if got := bytesRead - before; got > logSize-offset+1 {
@@ -898,15 +848,19 @@ func TestStoreCursorSeesRewriteThatPrecedesCalibration(t *testing.T) {
 	if err := s.Append(incrementalTestEvent(4)); err != nil {
 		t.Fatalf("append after rewrite: %v", err)
 	}
-	events, err := s.LoadEvents()
+	jobs, err := s.Load()
 	if err != nil {
 		t.Fatalf("load after calibration: %v", err)
 	}
-	if len(events) != 5 {
-		t.Fatalf("load after calibration returned %d events, want 5", len(events))
+	watches, err := s.LoadWatches()
+	if err != nil {
+		t.Fatalf("load watches after calibration: %v", err)
 	}
-	if events[0].JobID != "job_X" {
-		t.Fatalf("load served job %q for a prefix the file rewrote before calibration; want the rewritten job_X", events[0].JobID)
+	if len(jobs) != 4 || len(watches) != 1 {
+		t.Fatalf("load after calibration returned %d jobs and %d watches, want 4 and the appended 1", len(jobs), len(watches))
+	}
+	if jobs["job_X"] == nil || jobs["job_0"] != nil {
+		t.Fatalf("load served %v for a prefix the file rewrote before calibration; want job_0 replaced by job_X", jobs)
 	}
 }
 
@@ -1245,7 +1199,7 @@ func BenchmarkStoreRepeatLoad(b *testing.B) {
 // filesystem whose stat lags can otherwise leave cursor.offset ahead of
 // cursor.size while still reporting the old size; without the consumed-offset
 // check the stale stat keeps matching and repeated folded loads would serve
-// the old cached fold, hiding an out-of-band append that readAllLocked would
+// the old cached fold, hiding an out-of-band append that LoadEvents would
 // rescan for (info.Size() != cursor.offset).
 func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	t.Parallel()
@@ -1279,7 +1233,7 @@ func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	// the stale size, drops the cursor, and the next load rescans to the real
 	// EOF while the recorded size and mtime stay frozen — leaving
 	// cursor.offset ahead of cursor.size with a stat that still matches both
-	// recorded values, exactly what readAllLocked's rescan guard
+	// recorded values, exactly what LoadEvents's rescan guard
 	// (info.Size() != cursor.offset) is written to catch.
 	frozen, err := base.Stat(path)
 	if err != nil {

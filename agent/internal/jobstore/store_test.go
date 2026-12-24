@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -430,24 +431,83 @@ func closeStore(t *testing.T, s *Store) {
 	}
 }
 
-func TestStoreHasEventSeesAppendsAndLeavesJournalIntact(t *testing.T) {
+func TestStoreHasJobEventSeesAppendsAndLeavesJournalIntact(t *testing.T) {
 	s := openStore(t, filepath.Join(t.TempDir(), "jobs.jsonl"))
-	isFinished := func(e *Event) bool { return e.Kind == EventJobFinished && e.JobID == "job_A" }
-
-	if held, err := s.HasEvent(isFinished); err != nil || held {
-		t.Fatalf("empty journal HasEvent = %v, %v; want false, nil", held, err)
+	if held, err := s.HasJobEvent(EventJobFinished, "job_A", "GEN1"); err != nil || held {
+		t.Fatalf("empty journal HasJobEvent = %v, %v; want false, nil", held, err)
 	}
 	appendEvent(t, s, Event{Kind: EventJobStarted, JobID: "job_A", Type: JobShell})
-	if held, err := s.HasEvent(isFinished); err != nil || held {
-		t.Fatalf("started-only HasEvent = %v, %v; want false, nil", held, err)
+	if held, err := s.HasJobEvent(EventJobFinished, "job_A", "GEN1"); err != nil || held {
+		t.Fatalf("started-only HasJobEvent = %v, %v; want false, nil", held, err)
 	}
 	appendEvent(t, s, Event{Kind: EventJobFinished, JobID: "job_A", Status: StatusCompleted, TerminalGen: "GEN1"})
-	if held, err := s.HasEvent(isFinished); err != nil || !held {
-		t.Fatalf("finished HasEvent = %v, %v; want true, nil", held, err)
+	if held, err := s.HasJobEvent(EventJobFinished, "job_A", "GEN1"); err != nil || !held {
+		t.Fatalf("finished HasJobEvent = %v, %v; want true, nil", held, err)
 	}
 
 	events, err := s.LoadEvents()
 	if err != nil || len(events) != 2 {
-		t.Fatalf("LoadEvents after HasEvent = %d events, %v; want 2, nil", len(events), err)
+		t.Fatalf("LoadEvents after HasJobEvent = %d events, %v; want 2, nil", len(events), err)
+	}
+}
+
+// A record keeps only its first finish and the notifications that match it, so the
+// store has to remember the events that left no trace on the record.
+func TestStoreHasJobEventRemembersEventsTheRecordIgnored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.jsonl")
+	s := openStore(t, path)
+	appendEvent(t, s, Event{Kind: EventJobStarted, JobID: "job_A", Type: JobShell})
+	appendEvent(t, s, Event{Kind: EventJobFinished, JobID: "job_A", Status: StatusCompleted, TerminalGen: "GEN1"})
+	appendEvent(t, s, Event{Kind: EventJobFinished, JobID: "job_A", Status: StatusFailed, TerminalGen: "GEN2"})
+	appendEvent(t, s, Event{Kind: EventJobNotificationPending, JobID: "job_A", TerminalGen: "GEN2"})
+	check := func(s *Store, when string) {
+		t.Helper()
+		for _, c := range []struct {
+			kind  EventKind
+			jobID string
+			gen   string
+			want  bool
+		}{
+			{EventJobStarted, "job_A", "", true},
+			{EventJobStarted, "job_B", "", false},
+			{EventJobFinished, "job_A", "GEN1", true},
+			{EventJobFinished, "job_A", "GEN2", true},
+			{EventJobFinished, "job_A", "GEN3", false},
+			{EventJobNotificationPending, "job_A", "GEN1", false},
+			{EventJobNotificationPending, "job_A", "GEN2", true},
+		} {
+			got, err := s.HasJobEvent(c.kind, c.jobID, c.gen)
+			if err != nil || got != c.want {
+				t.Errorf("%s: HasJobEvent(%s, %s, %q) = %v, %v; want %v, nil", when, c.kind, c.jobID, c.gen, got, err, c.want)
+			}
+		}
+	}
+	check(s, "after appends")
+	closeStore(t, s)
+	check(openStore(t, path), "after reopening")
+}
+
+// A fold built one event at a time must agree with a fold of the whole journal,
+// and events a foreign writer left out of sequence must not break that.
+func TestStoreFoldsMatchAFullFoldWhenSequenceGoesBackwards(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.jsonl")
+	rewriteLog(t, path, []Event{
+		{Seq: 5, Kind: EventJobFinished, JobID: "job_A", Status: StatusFailed, TerminalGen: "LATE"},
+		{Seq: 1, Kind: EventJobStarted, JobID: "job_A", Type: JobShell, Command: "true"},
+		{Seq: 3, Kind: EventJobFinished, JobID: "job_A", Status: StatusCompleted, TerminalGen: "FIRST"},
+	})
+	s := openStore(t, path)
+	appendEvent(t, s, Event{Kind: EventJobNotificationPending, JobID: "job_A", TerminalGen: "FIRST"})
+	appendEvent(t, s, Event{Kind: EventJobStarted, JobID: "job_B", Type: JobShell})
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Fold(readAllEvents(t, s))
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("incremental folds = %+v, want %+v", got, want)
+	}
+	if a := got["job_A"]; a.TerminalGen != "FIRST" || a.NotifyState != NotifyPending {
+		t.Fatalf("job_A = %+v, want the earlier-sequenced finish to win and its notification pending", a)
 	}
 }

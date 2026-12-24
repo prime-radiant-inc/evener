@@ -288,11 +288,11 @@ func jobProvenanceForWatch(jm *jobManager, jobID string) *provenance.Causal {
 		return p
 	}
 	jm.mu.Unlock()
-	recs, err := jm.store.Load()
+	rec, err := jm.store.LoadJob(jobID)
 	if err != nil {
 		return nil
 	}
-	if rec := recs[jobID]; rec != nil {
+	if rec != nil {
 		return provenance.Clone(rec.Provenance)
 	}
 	return nil
