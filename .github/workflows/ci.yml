@@ -86,7 +86,7 @@ jobs:
   # what the unsplit lane would, each test once (ci_lane_parts_test.go).
   #
   # The frontend gate runs on separate runners, because its parts share
-  # nothing: the unit suite in four vitest shards, the type, lint and script
+  # nothing: the unit suite in five vitest shards, the type, lint and script
   # checks beside them, and the production build plus the Playwright E2E smoke
   # suite in web-browser. `web`, the required check, passes only when every
   # lane does.
@@ -1357,12 +1357,12 @@ jobs:
             exit 1
           fi
 
-          # What failed, for readers deciding what broke the group. The five
-          # aggregates only restate their lanes, so they are left out; fuzz
-          # runs its own steps, so its failures are reported like any lane's.
+          # What failed, for readers deciding what broke the group. The
+          # aggregates this job needs only restate their lanes, so they are
+          # left out.
           failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
             --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")
-                   | select(.name as $n | ["web","tests","static","race-root","race-modules"] | index($n) | not)
+                   | select(.name as $n | ["web","tests","static","race-root","race-modules","fuzz"] | index($n) | not)
                    | .name as $job | .steps[]?
                    | select(.conclusion == "failure" or .conclusion == "cancelled")
                    | ($job + " — " + .name)] | unique' || true)"

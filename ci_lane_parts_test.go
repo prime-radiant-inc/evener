@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // These tests run each matrix cell's own step from ci.yml against a stand-in
@@ -594,5 +596,64 @@ func TestEveryMeasuringLaneHandsItsRowsToTheTimingBudget(t *testing.T) {
 				t.Errorf("%s %v uploads no rows from %q", job, cell, file)
 			}
 		}
+	}
+}
+
+// The comment on a dropped pull request names the lanes that failed. The jobs
+// merge-group-report needs fail with them and only restate them.
+func TestMergeGroupReportNamesLanesNotTheirAggregates(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skipf("jq not installed: %v", err)
+	}
+	data, err := os.ReadFile(".github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Needs any                 `yaml:"needs"`
+			Steps []cacheWorkflowStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	report := workflow.Jobs["merge-group-report"]
+	program := regexp.MustCompile(`(?s)/jobs\?per_page=100" \\\s*--jq '([^']*)'`).FindStringSubmatch(report.Steps[0].Run)
+	aggregates, _ := report.Needs.([]any)
+	if program == nil || len(aggregates) == 0 {
+		t.Fatal("merge-group-report needs no job, or lists no failed jobs")
+	}
+	type step struct {
+		Name       string `json:"name"`
+		Conclusion string `json:"conclusion"`
+	}
+	type job struct {
+		step
+		Steps []step `json:"steps"`
+	}
+	failed := func(name string) job {
+		return job{step{name, "failure"}, []step{{"run", "failure"}}}
+	}
+	jobs := []job{failed("fuzz / agent"), failed("lint-repository")}
+	for _, name := range aggregates {
+		jobs = append(jobs, failed(fmt.Sprint(name)))
+	}
+	listing, err := json.Marshal(map[string]any{"jobs": jobs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("jq", "-c", program[1])
+	cmd.Stdin = strings.NewReader(string(listing))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("listing the failed lanes: %v\n%s", err, out)
+	}
+	var named []string
+	if err := json.Unmarshal(out, &named); err != nil {
+		t.Fatalf("the failed lanes: %v\n%s", err, out)
+	}
+	if len(named) != 2 || !strings.HasPrefix(named[0], "fuzz / agent") || !strings.HasPrefix(named[1], "lint-repository") {
+		t.Errorf("reported %q, want the two failed lanes and none of the jobs that restate them", named)
 	}
 }
