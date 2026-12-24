@@ -7,8 +7,11 @@ import (
 
 func TestIsSecretEnvName(t *testing.T) {
 	secret := []string{
-		"OPENAI_API_KEY", "openai_api_key", "MY_SECRET", "GITHUB_TOKEN",
-		"DB_PASSWORD", "AWS_CREDENTIAL_FILE", "ANTHROPIC_API_KEY",
+		"OPENAI_API_KEY", "openai_api_key", "ANTHROPIC_API_KEY", "WATSONX_AI_APIKEY", "Watsonx_Ai_ApiKey",
+		"AZURE_STORAGE_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "SSH_PRIVATE_KEY",
+		"GITHUB_PAT", "AZURE_DEVOPS_EXT_PAT", "GITHUB_TOKEN", "HF_TOKEN", "GITLAB_PRIVATE_TOKEN",
+		"MY_SECRET", "CLIENT_SECRET", "DB_PASSWORD", "PGPASSWORD", "DB_PASSWD", "SMTP_PASS",
+		"AWS_CREDENTIAL_FILE", "GOOGLE_APPLICATION_CREDENTIALS", "signing.key",
 	}
 	for _, name := range secret {
 		if !IsSecretEnvName(name) {
@@ -21,6 +24,42 @@ func TestIsSecretEnvName(t *testing.T) {
 			t.Errorf("IsSecretEnvName(%q) = true, want false", name)
 		}
 	}
+}
+
+// TestScrubSecretEnvKeepsWhatRealToolsNeed: a developer's ordinary shell
+// environment survives the scrub whole. A credential marker matches a whole
+// name segment, so a name that merely contains one (PATH holds PAT, KEYCHAIN
+// and MONKEY hold KEY, TOKENIZERS holds TOKEN) is kept, as are the ssh-agent
+// handle and askpass helpers that git needs outside the sandbox.
+func TestScrubSecretEnvKeepsWhatRealToolsNeed(t *testing.T) {
+	env := []string{
+		"PATH=/opt/homebrew/bin:/usr/bin:/bin", "MANPATH=/usr/share/man", "INFOPATH=/usr/share/info",
+		"PKG_CONFIG_PATH=/usr/lib/pkgconfig", "LD_LIBRARY_PATH=/opt/lib", "DYLD_FALLBACK_LIBRARY_PATH=/opt/lib",
+		"HOME=/Users/dev", "USER=dev", "LOGNAME=dev", "SHELL=/bin/zsh", "PWD=/Users/dev/src", "OLDPWD=/Users/dev",
+		"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=iTerm.app", "LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8",
+		"TMPDIR=/var/folders/xy/T/", "EDITOR=vim", "PAGER=less", "DISPLAY=:0", "XDG_CONFIG_HOME=/Users/dev/.config",
+		"GOPATH=/Users/dev/go", "GOROOT=/usr/local/go", "GOPRIVATE=example.com/*", "GOFLAGS=-mod=mod",
+		"GOMODCACHE=/Users/dev/go/pkg/mod", "CARGO_HOME=/Users/dev/.cargo", "RUSTUP_HOME=/Users/dev/.rustup",
+		"NVM_DIR=/Users/dev/.nvm", "PYENV_ROOT=/Users/dev/.pyenv", "VIRTUAL_ENV=/Users/dev/src/.venv",
+		"JAVA_HOME=/opt/jdk", "HOMEBREW_PREFIX=/opt/homebrew", "SSH_AUTH_SOCK=/tmp/agent.sock", "SSH_AGENT_PID=42",
+		"GPG_TTY=/dev/ttys001", "GIT_ASKPASS=/usr/libexec/git-askpass", "SSH_ASKPASS=/usr/bin/ssh-askpass",
+		"TOKENIZERS_PARALLELISM=false", "KEYCHAIN_PATH=/Users/dev/Library/Keychains", "KEYTIMEOUT=1",
+		"MONKEY=banana", "XKB_DEFAULT_KEYMAP=us", "SECURITYSESSIONID=186a6", "__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0",
+	}
+	if got := ScrubSecretEnv(env); !slices.Equal(got, env) {
+		t.Errorf("ScrubSecretEnv dropped %v from an ordinary developer environment", droppedEntries(env, got))
+	}
+}
+
+// droppedEntries lists the entries of in that out no longer carries.
+func droppedEntries(in, out []string) []string {
+	var dropped []string
+	for _, kv := range in {
+		if !slices.Contains(out, kv) {
+			dropped = append(dropped, kv)
+		}
+	}
+	return dropped
 }
 
 func TestScrubSecretEnv(t *testing.T) {

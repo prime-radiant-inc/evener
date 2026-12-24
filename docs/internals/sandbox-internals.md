@@ -620,9 +620,13 @@ persistent writable-root exceptions above still apply to the overlay strategy.
 
 ## The environment floor
 
-On top of Evener's existing scrub of `*KEY*`/`*SECRET*`/`*TOKEN*`/`*PASSWORD*`/
-`*CREDENTIAL*` variables, a sandboxed session raises an additional floor on every
-spawned process:
+Every spawned process (shell and exec commands, hooks, stdio MCP servers) loses
+inherited credential-named variables first: a name with a `KEY`, `APIKEY`,
+`PRIVATE`, `TOKEN`, `TOKENS`, `PAT`, `PASS` or `PASSWD` segment (segments split at
+every character that is not a letter or digit, so `PATH`, `KEYCHAIN_PATH` and
+`TOKENIZERS_PARALLELISM` stay), or one that contains `SECRET`, `PASSWORD` or
+`CREDENTIAL` anywhere. On top of that scrub, a sandboxed session raises an
+additional floor on every spawned process:
 
 - Drops `SSH_AUTH_SOCK` (a live ssh-agent socket is sign-anything even with `~/.ssh`
   masked), `GNUPGHOME`, and `DOCKER_HOST`.
@@ -634,6 +638,14 @@ spawned process:
   variables (`GOCACHE`/`GOMODCACHE`/`GOPATH`/`npm_config_cache`/`CARGO_HOME`)
   there: all of them under the session-private cache strategy, and under the
   overlay the Go ones whose directory it does not serve.
+
+The floored environment belongs to the confined process alone. The sandbox
+launcher (bwrap, or sandbox-exec and its child-env reader) runs with a fixed
+`PATH=/usr/bin:/bin` and nothing else, so loader variables such as
+`LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` from a launch layer or an MCP server's
+`env` take effect only inside the sandbox. The spawn's environment travels to
+the confined side over a private file descriptor: bwrap's `--args`, or a reader
+that applies it after sandbox-exec's `--`.
 
 **Known residual: Go telemetry noise is not suppressed.** Go's telemetry
 counter/token file lives under the user's Go config directory (outside every

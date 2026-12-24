@@ -13,9 +13,9 @@ import (
 )
 
 // floorExactDrops are environment variables removed from every spawned process in
-// a sandboxed session, in addition to evener's existing *KEY*/*SECRET*/*TOKEN*/…
-// scrub. A live ssh-agent socket is sign-anything/exfil even with ~/.ssh masked,
-// so its handle must not survive into a spawned command.
+// a sandboxed session, in addition to evener's credential-name scrub
+// (IsSecretEnvName). A live ssh-agent socket is sign-anything/exfil even with
+// ~/.ssh masked, so its handle must not survive into a spawned command.
 var floorExactDrops = []string{
 	"SSH_AUTH_SOCK",
 	// GNUPGHOME would redirect gpg to a home outside the masked ~/.gnupg.
