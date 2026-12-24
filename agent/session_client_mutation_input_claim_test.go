@@ -119,31 +119,31 @@ func TestHeadlessInputStartRequireIdleAndQueueOrder(t *testing.T) {
 		t.Fatalf("RequireIdle start with a queued entry data = %+v, want not-accepted TargetBusy", data)
 	}
 
-	// A fresh non-idle start clears the holds and runs before the queue.
-	start := acceptHeadlessStart(t, store, "start-first", "start now", false)
+	// A start accepted behind a queued message runs behind it.
+	start := acceptHeadlessStart(t, store, "start-second", "start after", false)
 	claim, ok, err := store.ClaimNextTurn()
-	if err != nil || !ok || claim.Kind != HeadlessInputStart || claim.ClientMutationID != "start-first" {
-		t.Fatalf("first claim = %+v ok=%t err=%v, want the start ahead of the queue", claim, ok, err)
-	}
-	if claim.TurnID != start.Turn.ID {
-		t.Fatalf("claim turn = %q, want %q", claim.TurnID, start.Turn.ID)
+	if err != nil || !ok || claim.Kind != HeadlessInputQueue || claim.ClientMutationID != "queue-idle" || claim.Text != "queued first" {
+		t.Fatalf("first claim = %+v ok=%t err=%v, want the queued message ahead of the start", claim, ok, err)
 	}
 	if err := store.IncorporateClaim(claim); err != nil {
-		t.Fatalf("IncorporateClaim start: %v", err)
+		t.Fatalf("IncorporateClaim queue: %v", err)
 	}
 	if err := store.CompleteTurn(claim, "terminal"); err != nil {
-		t.Fatalf("CompleteTurn start: %v", err)
+		t.Fatalf("CompleteTurn queue: %v", err)
 	}
 
 	next, ok, err := store.ClaimNextTurn()
-	if err != nil || !ok || next.Kind != HeadlessInputQueue || next.ClientMutationID != "queue-idle" || next.Text != "queued first" {
-		t.Fatalf("queued claim = %+v ok=%t err=%v, want queue-idle next", next, ok, err)
+	if err != nil || !ok || next.Kind != HeadlessInputStart || next.ClientMutationID != "start-second" {
+		t.Fatalf("second claim = %+v ok=%t err=%v, want the start next", next, ok, err)
+	}
+	if next.TurnID != start.Turn.ID {
+		t.Fatalf("claim turn = %q, want %q", next.TurnID, start.Turn.ID)
 	}
 	if err := store.IncorporateClaim(next); err != nil {
-		t.Fatalf("IncorporateClaim queue: %v", err)
+		t.Fatalf("IncorporateClaim start: %v", err)
 	}
 	if err := store.CompleteTurn(next, "terminal"); err != nil {
-		t.Fatalf("CompleteTurn queue: %v", err)
+		t.Fatalf("CompleteTurn start: %v", err)
 	}
 }
 

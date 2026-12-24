@@ -666,20 +666,6 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 	return queued, nil
 }
 
-// queueHeadClaimable reports whether the queue head is one popQueueHead may
-// take. It is the whole of that decision, so every caller that needs to know
-// whether this session has a queued message it could actually run asks the same
-// question the pop asks -- a wake that answered it differently would act on work
-// the pop would refuse.
-//
-// A Stop is accepted before it is finalized, and the runner is being cancelled
-// for the whole of that window. Claiming the queue head there hands the message
-// to a turn that is already dying, so it is refused -- the same rule
-// AcceptClientMutationStart and claimClientMutationStart hold at the other two
-// claim sites. QueueHeld is the same refusal held past the fence's finalize: a
-// Stop parks the queue until the user asks for something to run, and this is the
-// single gate both restart rails claim through -- the drain loop and
-// ProcessPendingUserInput behind the wake (kata wms7).
 // queueHeadClaimOptions selects the caller-owned policy around claiming the
 // queue head: whether a missing stable turn ID is reserved and whether this
 // claim installs the active turn slot.
@@ -723,11 +709,50 @@ func claimQueueHeadInput(snapshot *clientMutationSnapshot, opts queueHeadClaimOp
 	return entry, record, true
 }
 
+// queueHeadClaimable reports whether the queue head is one popQueueHead may
+// take. It is the whole of that decision, so every caller that needs to know
+// whether this session has a queued message it could actually run asks the same
+// question the pop asks -- a wake that answered it differently would act on work
+// the pop would refuse.
+//
+// A Stop is accepted before it is finalized, and the runner is being cancelled
+// for the whole of that window. Claiming the queue head there hands the message
+// to a turn that is already dying, so it is refused -- the same rule
+// AcceptClientMutationStart and claimClientMutationStart hold at the other two
+// claim sites. QueueHeld is the same refusal held past the fence's finalize: a
+// Stop parks the queue until the user asks for something to run, and this is the
+// single gate both restart rails claim through -- the drain loop and
+// ProcessPendingUserInput behind the wake (kata wms7).
+//
+// Accepted input runs in the order it was accepted, so a turn/start accepted
+// before the head also refuses it: the start path runs that start first.
 func queueHeadClaimable(snapshot *clientMutationSnapshot) bool {
 	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
 		return false
 	}
-	return !clientMutationQueueEntryReserved(snapshot, snapshot.InputQueue[0].ID)
+	head := snapshot.InputQueue[0]
+	return !clientMutationQueueEntryReserved(snapshot, head.ID) &&
+		!startWaitsAheadOf(snapshot, snapshot.Journal[head.ClientMutationID].StableTurnID)
+}
+
+// startWaitsAheadOf reports whether a turn/start waiting to be claimed goes
+// before the queued message that reserved queuedTurnID. Every acceptance
+// reserves the next turn id, so the ids hold the order of acceptance. A start
+// the transcript already holds is a turn to finish and goes first, and so does
+// any start when one of the two ids carries no place in that order: a legacy
+// inherited turn, or a message queued by a daemon that reserved none.
+func startWaitsAheadOf(snapshot *clientMutationSnapshot, queuedTurnID string) bool {
+	queued, queuedOrdered := clientMutationStartSequence(queuedTurnID)
+	for _, pending := range snapshot.PendingExecutions {
+		if !isClaimableStartPending(pending) {
+			continue
+		}
+		start, startOrdered := clientMutationStartSequence(pending.TurnID)
+		if pending.ExecutionState == "incorporated" || !queuedOrdered || !startOrdered || start < queued {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Session) pushQueueHead(entry queuedInput) error {

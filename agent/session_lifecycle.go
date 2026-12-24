@@ -405,6 +405,10 @@ type drainInputs struct {
 	// is not the receipt's -- so the input settles and the next external wake
 	// carries the steer. User work (a queued message) still runs.
 	SteeringParked bool
+	// StartWaiting reports that an accepted turn/start is the next input to
+	// run. Only the serve loop claims a start, so this input ends and nothing
+	// autonomous runs ahead of it.
+	StartWaiting bool
 }
 
 // drainAction is the next action the drain loop takes after a completed turn.
@@ -468,6 +472,8 @@ func selectDrainNextAction(in drainInputs) (action drainAction, skipGoalGate boo
 	switch {
 	case queued:
 		return runQueued, skipGoalGate
+	case in.StartWaiting:
+		return goIdle, true
 	case in.HookStoppedInput:
 		// The hook stopped the input, not only its turn. Nothing autonomous runs
 		// behind it: a goal continuation would send the stopped prompt to the
@@ -955,7 +961,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// which goes on and completes -- is one attempt per external
 		// wake, and this rung is not one. The selector sees the park too
 		// and takes goIdle ahead of the autonomous rungs.
-		if !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
+		//
+		// Nor is it claimed while an accepted start is next: that start opens
+		// its own turn, and pending steering rides in it.
+		startWaiting := !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.hasRunnableClientMutationStart()
+		if !startWaiting && !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
 			carrier, carrierRefusal := s.claimSteeringCarrierInput()
 			if carrierRefusal != nil {
 				return strings.Join(outputs, "\n"), s.refuseTurnOnUnhealthyTranscript(processCtx)
@@ -999,6 +1009,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			QueuedCarrier:        queued.SteeringCarrier,
 			SteeringParked:       steeringParked,
 			HookStoppedInput:     hookStoppedInput,
+			StartWaiting:         startWaiting,
 		})
 
 		if action == runQueued {

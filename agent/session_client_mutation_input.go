@@ -34,6 +34,8 @@ func prepareQueueInput(
 	snapshot.NextQueueEntrySequence++
 	entryID := fmt.Sprintf("queue_%d", snapshot.NextQueueEntrySequence)
 	record.StableQueueEntryIDs = []string{entryID}
+	// The turn id is the message's place among everything accepted.
+	reserveClientMutationTurnID(snapshot, record)
 	record.ExecutionState = "accepted"
 	snapshot.BudgetReservations[params.ClientMutationID] = clientMutationBudgetReservation{Slots: 1}
 	return nil

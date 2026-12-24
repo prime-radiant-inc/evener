@@ -1300,12 +1300,25 @@ func (s *Session) AcceptClientMutationCancelQueued(params appwire.TurnCancelQueu
 	}
 	s.reflectDurableInputQueue(consumedClientMutationIDs...)
 	s.wakeForPendingQueuedInput()
+	// The cancelled message may have been the one a waiting start stood behind.
+	s.wakeRunnableClientMutationStartAfterFence()
 	return response, nil
 }
 
 func reserveClientMutationTurnID(snapshot *clientMutationSnapshot, record *clientMutationRecord) {
 	snapshot.NextTurnSequence++
 	record.StableTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
+}
+
+// moveQueueBehindStart gives every queued message a new place behind the start
+// just accepted. A Stop parked those messages, and the start that lets them go
+// runs ahead of them.
+func moveQueueBehindStart(snapshot *clientMutationSnapshot) {
+	for _, entry := range snapshot.InputQueue {
+		record := snapshot.Journal[entry.ClientMutationID]
+		reserveClientMutationTurnID(snapshot, &record)
+		snapshot.Journal[entry.ClientMutationID] = record
+	}
 }
 
 // acceptedClientMutationProjection reports the projection state a mutation
@@ -1342,12 +1355,18 @@ func mutationReceipt(
 	disposition appwire.MutationDisposition,
 	projectionState appwire.MutationProjectionState,
 ) appwire.MutationReceipt {
+	turnID := record.StableTurnID
+	if record.Method == clientMutationMethodQueue && record.ExecutionState == "accepted" {
+		// A message still in the queue has no turn: it can be steered or
+		// cancelled before one takes it.
+		turnID = ""
+	}
 	return appwire.MutationReceipt{
 		ClientMutationID: record.ClientMutationID,
 		Disposition:      disposition,
 		ThreadID:         threadID,
 		InstanceID:       threadID,
-		TurnID:           record.StableTurnID,
+		TurnID:           turnID,
 		QueueEntryIDs:    append([]string(nil), record.StableQueueEntryIDs...),
 		ProjectionState:  projectionState,
 	}
@@ -1433,6 +1452,8 @@ func removeQueuedMutationSource(snapshot *clientMutationSnapshot, entry clientMu
 	record.ExecutionState = executionState
 	record.ProjectionState = appwire.MutationProjectionRemoved
 	record.Payload = nil
+	// No turn ran it, so the one it reserved names nothing.
+	record.StableTurnID = ""
 	snapshot.Journal[entry.ClientMutationID] = record
 }
 

@@ -207,14 +207,17 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
+		reserveClientMutationTurnID(snapshot, record)
 		if !params.RequireIdle {
 			// The user is speaking again, so the wait a Stop started is over.
+			if snapshot.QueueHeld {
+				moveQueueBehindStart(snapshot)
+			}
 			snapshot.QueueHeld = false
 			// A user-initiated run releases the parked steer too: the opening
 			// turn drains the steering queue at its boundary.
 			snapshot.SteeringHeld = false
 		}
-		reserveClientMutationTurnID(snapshot, record)
 		record.ExecutionState = "accepted"
 		snapshot.BudgetReservations[record.ClientMutationID] = clientMutationBudgetReservation{
 			TurnID: record.StableTurnID,
@@ -283,9 +286,9 @@ func joinHeadlessSteering(steering []HeadlessSteeringInput) string {
 // ClaimNextTurn claims the next runnable input turn, or reports ok=false when
 // the thread is idle or every runnable input is parked.
 //
-// The order is native's: an accepted turn/start claims first, then a
-// claimable queue head, then a pending-user-steering carrier when no queue
-// head exists. No claim is made while a Stop fence exists or a different turn
+// The order is native's: an accepted turn/start and a claimable queue head in
+// the order they were accepted, then a pending-user-steering carrier when no
+// queue head exists. No claim is made while a Stop fence exists or a different turn
 // owns the active slot. Pending user steering rides in the same claim as the
 // start or queue head, and a claim's steering entries stay pending until
 // IncorporateClaim records their transcript append.
@@ -329,7 +332,8 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool,
 				return strings.Compare(aID, bID)
 			}
 		})
-		if len(startIDs) > 0 {
+		queueFirst := queueHeadClaimable(snapshot)
+		if len(startIDs) > 0 && !queueFirst {
 			id := startIDs[0]
 			pending := snapshot.PendingExecutions[id]
 			record := snapshot.Journal[id]
@@ -358,11 +362,13 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool,
 			found = true
 			return nil
 		}
-		if snapshot.ActiveTurnID != "" {
+		// A start that has not run holds the free slot only until something
+		// does, so it does not keep an older queue head waiting.
+		if snapshot.ActiveTurnID != "" && len(startIDs) == 0 {
 			return nil
 		}
 		// 2. Claimable queue head.
-		if queueHeadClaimable(snapshot) {
+		if queueFirst {
 			entry, _, ok := claimQueueHeadInput(snapshot, queueHeadClaimOptions{reserveTurnID: true, setActiveTurnID: true})
 			if !ok {
 				return nil

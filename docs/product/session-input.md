@@ -66,6 +66,14 @@ separate transcript turns but reach the model as one prompt. ACP steering
 arrives at the turn boundary instead of interrupting the current step, so both
 clients describe the timing as sending when the turn ends.
 
+Messages run in the order the daemon accepted them, whether they arrived as
+`turn/start` or `turn/queue`. Each acceptance reserves the next turn number, so
+the order also holds after a restart. A start accepted while another turn runs,
+ends or is being recovered waits for that turn, runs after the messages queued
+before it and ahead of those queued after it, and no goal continuation or
+notification turn goes in between. A Stop's hold is the one exception: the start
+that releases it runs first, and the parked messages follow in their own order.
+
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and

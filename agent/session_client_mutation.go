@@ -835,17 +835,20 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			}).Error()))
 			return nil
 		}
+		reserveClientMutationTurnID(snapshot, record)
 		if !params.RequireIdle {
 			// The user is speaking again, so the wait a Stop started is over. Their
 			// new turn runs first and the drain loop takes the parked messages after
 			// it, which is the ordinary queue behaviour they were promised (wms7).
+			if snapshot.QueueHeld {
+				moveQueueBehindStart(snapshot)
+			}
 			snapshot.QueueHeld = false
 			// A user-initiated run releases the parked steer too: the opening turn
 			// will drain the steering queue at its boundary, so the steer the Stop
 			// parked is delivered into it (issue #174).
 			snapshot.SteeringHeld = false
 		}
-		reserveClientMutationTurnID(snapshot, record)
 		record.ExecutionState = "accepted"
 		snapshot.BudgetReservations[record.ClientMutationID] = clientMutationBudgetReservation{
 			TurnID: record.StableTurnID,
@@ -1002,6 +1005,11 @@ func activeIncorporatedQueueMutation(snapshot *clientMutationSnapshot) (string, 
 	return "", appwire.PendingMutation{}, false
 }
 
+func isClaimableStartPending(pending appwire.PendingMutation) bool {
+	return pending.Method == clientMutationMethodStart &&
+		(pending.ExecutionState == "accepted" || pending.ExecutionState == "incorporated")
+}
+
 // claimableClientMutationStartIDs returns the mutation ids of the starts the
 // claim path may claim, in the order the user spoke them: the inherited
 // recovered turn first, then each follow-up in reserved turn sequence order.
@@ -1014,12 +1022,13 @@ func activeIncorporatedQueueMutation(snapshot *clientMutationSnapshot) (string, 
 // and run a follow-up before the turn the user spoke first. Both the claim path
 // (which takes the head as the one start it claims) and the runnable predicate
 // (which must name that same head) call this, so the two can never disagree.
-func isClaimableStartPending(pending appwire.PendingMutation) bool {
-	return pending.Method == clientMutationMethodStart &&
-		(pending.ExecutionState == "accepted" || pending.ExecutionState == "incorporated")
-}
-
+//
+// It names none while the queue head may run: that message was accepted before
+// every waiting start (queueHeadClaimable), so it runs first.
 func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot) []string {
+	if queueHeadClaimable(snapshot) {
+		return nil
+	}
 	startIDs := make([]string, 0, len(snapshot.PendingExecutions))
 	for id, pending := range snapshot.PendingExecutions {
 		if !isClaimableStartPending(pending) {
@@ -2109,10 +2118,9 @@ func (s *Session) runnableClientMutationStartTurnIn(snapshot *clientMutationSnap
 	}
 	if snapshot.InterruptFence == nil {
 		if startIDs := s.claimableClientMutationStartIDs(snapshot); len(startIDs) > 0 {
-			// The start branch is settled BEFORE the queue-head branch, because the claim
-			// path claims the ordered start head whenever a start is claimable, fence
-			// aside. Answering from the map's order instead could name a claimable queue
-			// entry while the claim takes a start, arming cancellation for the wrong turn.
+			// The start branch is settled BEFORE the queue-head branch, as the claim
+			// path settles it, so the turn named here is the one the claim takes. A
+			// queue head that goes before every start leaves this list empty.
 			// An incorporated queue row owning the active slot has already been
 			// handled above so it can settle before a queued answer starts.
 			startTurnID := snapshot.PendingExecutions[startIDs[0]].TurnID
