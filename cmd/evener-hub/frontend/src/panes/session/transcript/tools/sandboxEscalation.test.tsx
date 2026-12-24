@@ -400,7 +400,10 @@ test("nothing pending renders no sticky rail wrapper at all", async () => {
   expect(container.firstChild).toBeNull();
 });
 
-test("an escalation arriving focuses the Allow button", async () => {
+// The card arrives at a moment the agent chooses, so arrival focus lands on
+// the card itself: a Space or Enter the reader aimed elsewhere grants nothing,
+// and Tab reaches Allow in one step.
+test("an escalation arriving focuses the card rather than any of its actions", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
   await threadsStore.getState().ensureThread("ref_a");
@@ -410,14 +413,53 @@ test("an escalation arriving focuses the Allow button", async () => {
     fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
   });
 
-  const allow = await screen.findByRole("button", { name: /allow/i });
-  expect(document.activeElement).toBe(allow);
+  const card = await screen.findByRole("group");
+  expect(document.activeElement).toBe(card);
 });
 
-// Reviewed fix: the autofocus edge fires on mount too, not just on a later
-// arrival, so a cold-open escalation showing up while the reader is already
-// mid-keystroke in the composer must not steal focus onto Allow - the very
-// next Enter/Space they type would approve an escalation they haven't read.
+test("Space or Enter at the arrival focus resolves nothing", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => readResponse("ref_a"));
+  fake.on("evener/sandbox/escalation/resolve", () => ({}));
+  const user = userEvent.setup();
+  await threadsStore.getState().ensureThread("ref_a");
+
+  render(<SandboxEscalationRail sessionRef="ref_a" />);
+  act(() => {
+    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
+  });
+  await screen.findByRole("group");
+
+  await user.keyboard(" ");
+  await user.keyboard("{Enter}");
+  expect(fake.calls.filter((c) => c.method === "evener/sandbox/escalation/resolve")).toEqual([]);
+  expect((screen.getByRole("button", { name: /allow/i }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("Tab then Enter from the arrival focus approves", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => readResponse("ref_a"));
+  fake.on("evener/sandbox/escalation/resolve", () => ({}));
+  const user = userEvent.setup();
+  await threadsStore.getState().ensureThread("ref_a");
+
+  render(<SandboxEscalationRail sessionRef="ref_a" />);
+  act(() => {
+    fake.emitNotification({ method: "evener/sandbox/escalation/requested", params: requested() });
+  });
+  await screen.findByRole("group");
+
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /allow/i }));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.queryByRole("group")).toBeNull());
+  const call = fake.calls.find((c) => c.method === "evener/sandbox/escalation/resolve");
+  expect(call?.params).toEqual({ ref: "ref_a", escalationId: "esc_1", approve: true });
+});
+
+// The autofocus edge fires on mount too, not just on a later arrival, so a
+// cold-open escalation showing up while the reader is mid-keystroke in the
+// composer must leave focus in the composer.
 test("does not steal focus while a textarea is focused", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
@@ -471,12 +513,12 @@ test("a later escalation that only grows an already-open rail does not steal foc
   expect(document.activeElement).toBe(firstDeny);
 });
 
-test("Mod+Enter approves the card it's fired from", async () => {
+test("Mod+Enter on the focused card approves", async () => {
   const onApprove = vi.fn();
   const onDeny = vi.fn();
   render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={onDeny} resolved={false} />);
 
-  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter", metaKey: true });
+  fireEvent.keyDown(screen.getByRole("group"), { key: "Enter", metaKey: true });
   expect(onApprove).toHaveBeenCalledTimes(1);
   expect(onDeny).not.toHaveBeenCalled();
 });
@@ -485,7 +527,7 @@ test("Ctrl+Enter also approves (the non-Mac modifier)", async () => {
   const onApprove = vi.fn();
   render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
 
-  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter", ctrlKey: true });
+  fireEvent.keyDown(screen.getByRole("group"), { key: "Enter", ctrlKey: true });
   expect(onApprove).toHaveBeenCalledTimes(1);
 });
 
@@ -493,7 +535,7 @@ test("a plain Enter (no modifier) does not approve - only Mod+Enter does", async
   const onApprove = vi.fn();
   render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
 
-  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter" });
+  fireEvent.keyDown(screen.getByRole("group"), { key: "Enter" });
   expect(onApprove).not.toHaveBeenCalled();
 });
 
@@ -505,7 +547,7 @@ test("an IME-confirm Enter does not approve", async () => {
   const onApprove = vi.fn();
   render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
 
-  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), {
+  fireEvent.keyDown(screen.getByRole("group"), {
     key: "Enter",
     metaKey: true,
     isComposing: true,
@@ -517,7 +559,7 @@ test("an IME commit reported only through keyCode 229 (no isComposing) does not 
   const onApprove = vi.fn();
   render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
 
-  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter", metaKey: true, keyCode: 229 });
+  fireEvent.keyDown(screen.getByRole("group"), { key: "Enter", metaKey: true, keyCode: 229 });
   expect(onApprove).not.toHaveBeenCalled();
 });
 
@@ -528,7 +570,7 @@ test("a consumed Mod+Enter does not propagate to window-level listeners", async 
   const listener = (event: KeyboardEvent) => seen.push(event.key);
   window.addEventListener("keydown", listener);
   try {
-    fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter", metaKey: true });
+    fireEvent.keyDown(screen.getByRole("group"), { key: "Enter", metaKey: true });
     expect(seen).toEqual([]);
   } finally {
     window.removeEventListener("keydown", listener);
@@ -541,7 +583,7 @@ test("Escape does not deny - denial is never a single accidental keypress", asyn
   const onDeny = vi.fn();
   render(<SandboxEscalationCard escalation={requested()} onApprove={() => {}} onDeny={onDeny} resolved={false} />);
 
-  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Escape" });
+  fireEvent.keyDown(screen.getByRole("group"), { key: "Escape" });
   expect(onDeny).not.toHaveBeenCalled();
 });
 
@@ -549,6 +591,17 @@ test("Mod+Enter does nothing once the card is resolved", async () => {
   const onApprove = vi.fn();
   render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={true} />);
 
-  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter", metaKey: true });
+  fireEvent.keyDown(screen.getByRole("group"), { key: "Enter", metaKey: true });
+  expect(onApprove).not.toHaveBeenCalled();
+});
+
+// A focused control keeps its own keys: Mod+Enter from Deny must never turn
+// a denial into a grant.
+test("Mod+Enter from a focused action button does not approve", async () => {
+  const onApprove = vi.fn();
+  render(<SandboxEscalationCard escalation={requested()} onApprove={onApprove} onDeny={() => {}} resolved={false} />);
+
+  fireEvent.keyDown(screen.getByRole("button", { name: /deny/i }), { key: "Enter", metaKey: true });
+  fireEvent.keyDown(screen.getByRole("button", { name: /allow/i }), { key: "Enter", ctrlKey: true });
   expect(onApprove).not.toHaveBeenCalled();
 });

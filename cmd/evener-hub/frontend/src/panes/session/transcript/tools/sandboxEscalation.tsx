@@ -37,7 +37,16 @@
 
 import type { SandboxEscalationRequested } from "@evener/appwire-client";
 import { sessionActionError } from "@evener/appwire-client";
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useCardPrimaryAction } from "../../../../keybindings/cardPrimaryAction";
 import { threadsStore, useThreadsStore } from "../../../../stores/threads";
 import { Button, Card, InlineNotice } from "../../../../widgets";
@@ -71,18 +80,32 @@ export interface SandboxEscalationCardProps {
 // SECOND "a human is needed right now" moment after askDock's ask batch, so
 // it gets the same Card tone="attention" container.
 //
-// Mod+Enter approves (handleKeyDown below); Escape deliberately does NOT
-// deny - denial must never be one accidental keypress away, so Deny stays
-// mouse/tab-reachable only.
+// Mod+Enter approves (handleKeyDown below) from anywhere in the card except
+// a focused button, whose keys belong to that button: the chord from Deny
+// must never grant. Escape deliberately does NOT deny - denial must never be
+// one accidental keypress away, so Deny stays mouse/tab-reachable only.
 export function SandboxEscalationCard({ escalation, onApprove, onDeny, resolved, error }: SandboxEscalationCardProps) {
-  const handleKeyDown = useCardPrimaryAction({ onPrimary: onApprove, enabled: !resolved });
+  const handlePrimaryChord = useCardPrimaryAction({ onPrimary: onApprove, enabled: !resolved });
+  const handleKeyDown = (event: ReactKeyboardEvent) => {
+    if ((event.target as HTMLElement | null)?.closest?.("button") != null) return;
+    handlePrimaryChord(event);
+  };
 
   return (
     // role="group" + Mod+Enter's onKeyDown makes this an interactive
     // grouping, not a hand-rolled generic <div> - the WAI-ARIA "group"
     // role is the right one for a set of controls with a shared
-    // keybinding, and there is no native element for it.
-    <Card tone="attention" role="group" aria-label="Sandbox approval" onKeyDown={handleKeyDown}>
+    // keybinding, and there is no native element for it. tabIndex={-1}
+    // makes the card itself the arrival focus target (see the rail's
+    // autofocus effect) without adding a Tab stop.
+    <Card
+      tone="attention"
+      role="group"
+      aria-label="Sandbox approval"
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      data-sandbox-escalation-card
+    >
       <div className={CLASS.content}>
         <div className={CLASS.label}>Sandbox approval — requested by evener, not the agent</div>
         {/* deniedPath is where an approval lands, every symlink in its parent
@@ -102,7 +125,7 @@ export function SandboxEscalationCard({ escalation, onApprove, onDeny, resolved,
           </InlineNotice>
         )}
         <div className={CLASS.actions}>
-          <Button variant="primary" size="sm" onClick={onApprove} disabled={resolved} data-sandbox-escalation-allow>
+          <Button variant="primary" size="sm" onClick={onApprove} disabled={resolved}>
             Allow
           </Button>
           <Button variant="danger" size="sm" onClick={onDeny} disabled={resolved}>
@@ -209,19 +232,21 @@ function SandboxEscalationContent({
   // a SUCCESSFUL resolve never has to clear it explicitly: resolve() itself
   // drops the escalation from `pending`, which unmounts the card.
 
-  // Autofocuses the Allow button the moment an escalation arrives (empty ->
-  // non-empty), edge-triggered on pending.length exactly like AskDock.tsx's
-  // own dock-activation effect - so a LATER escalation that only grows an
-  // already-open rail never steals focus from a card already on screen. A
-  // plain [data-sandbox-escalation-allow] query on the rail's own root finds
-  // the first pending card's Allow button without threading a ref down into
-  // SandboxEscalationCard for a one-time, edge-triggered action.
+  // Focuses the first pending card itself the moment an escalation arrives
+  // (empty -> non-empty), edge-triggered on pending.length exactly like
+  // AskDock.tsx's own dock-activation effect - so a LATER escalation that
+  // only grows an already-open rail never steals focus from a card already
+  // on screen. The card arrives at a moment the agent chooses, so focus
+  // lands on the non-actionable card, never on Allow: a Space or Enter the
+  // reader aimed elsewhere grants nothing, Tab reaches Allow in one step,
+  // and Mod+Enter from the card approves. A plain [data-sandbox-escalation-card]
+  // query on the rail's own root finds the first card without threading a
+  // ref down into SandboxEscalationCard for a one-time action.
   //
   // Skipped entirely while the reader is mid-keystroke in an editable surface
   // (the composer's textarea, most likely): this same edge fires on mount as
-  // well as empty->non-empty, so a cold-open escalation arriving while
-  // someone is typing must not steal focus onto Allow - the very next
-  // Enter/Space they type would approve an escalation they haven't read yet.
+  // well as empty->non-empty, and moving focus out of text entry would drop
+  // the reader's next keystrokes.
   const railRef = useRef<HTMLDivElement>(null);
   const wasEmptyRef = useRef(true);
   useEffect(() => {
@@ -230,7 +255,7 @@ function SandboxEscalationContent({
     wasEmptyRef.current = isEmpty;
     if (!wasEmpty || isEmpty) return;
     if (isEditableElement(document.activeElement)) return;
-    railRef.current?.querySelector<HTMLElement>("[data-sandbox-escalation-allow]")?.focus();
+    railRef.current?.querySelector<HTMLElement>("[data-sandbox-escalation-card]")?.focus();
   }, [pending.length]);
 
   async function handleResolve(escalationId: string, approve: boolean) {
