@@ -44,6 +44,7 @@ import {
   delegateStableState,
   removeSubagentRow,
   rowKeyForDelegateItem,
+  type SubagentRowKind,
   turnScopeKey,
   upsertSubagentRow,
 } from "./tools/subagentModuleStore";
@@ -146,20 +147,34 @@ interface ToolCallItemBodyProps extends ItemRenderProps {
   thread?: ThreadModel;
 }
 
-function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderContext, thread }: ToolCallItemBodyProps) {
+// The entity map changes for other delegates too. Only the dot's kind belongs
+// to the tool row; the status line and expanded card read their own details.
+function ToolCallItemBody(props: ToolCallItemBodyProps) {
+  const { item, live, sessionRef, thread } = props;
+  const isDelegate = item.toolName === "delegate";
+  const entities = useEntityViews(isDelegate);
+  const entityOwner = useEntityOwnerRef() ?? sessionRef;
+  const delegateKind = isDelegate ? delegateStableState(item, live, entityOwner, thread, entities).kind : undefined;
+  return <ToolCallContent {...props} delegateKind={delegateKind} />;
+}
+
+const ToolCallContent = memo(function ToolCallContent({
+  item,
+  live,
+  sessionRef,
+  projectedSummary,
+  renderContext,
+  thread,
+  delegateKind,
+}: ToolCallItemBodyProps & { delegateKind?: SubagentRowKind }) {
   const context = renderContext;
   const { config } = context;
   const disclosureScope = disclosureScopeForSession(context, sessionRef);
   const descriptor = toolRendererFor(item.toolName ?? "");
   const Body = descriptor.body;
-  const isDelegate = item.toolName === "delegate";
-  const entities = useEntityViews(isDelegate);
-  const entityOwner = useEntityOwnerRef() ?? sessionRef;
-  const delegateState = isDelegate ? delegateStableState(item, live, entityOwner, thread, entities) : undefined;
+  const isDelegate = delegateKind !== undefined;
   const delegateStatus =
-    isDelegate && delegateState !== undefined && delegateState.kind !== "unknown" ? (
-      <StatusDot state={DELEGATE_STATUS[delegateState.kind].cadence} />
-    ) : undefined;
+    isDelegate && delegateKind !== "unknown" ? <StatusDot state={DELEGATE_STATUS[delegateKind].cadence} /> : undefined;
   const delegateScopeKey = turnScopeKey(sessionRef, item.turnId);
 
   useLayoutEffect(() => {
@@ -533,7 +548,7 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
       )}
     </div>
   );
-}
+});
 
 function ProviderToolCallItem(props: ItemRenderProps) {
   const context = props.renderContext;

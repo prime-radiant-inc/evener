@@ -90,6 +90,7 @@ test("inline activity updates only the affected tool without remeasuring the tra
   onTestFinished(() => geometry.restore());
   const client = activityClient();
   let delegate = activityDelegate({ delegateId: "dlg_work" });
+  let other = activityDelegate({ delegateId: "dlg_other", childRef: "remote:other" });
   const model = seedCurrentDelegate(activityRef, delegate.delegateId, "running", undefined, {
     transcriptRef: delegate.childRef,
   });
@@ -99,11 +100,16 @@ test("inline activity updates only the affected tool without remeasuring the tra
     status: "running",
   });
   let delegateReads = 0;
+  let attachmentReads = 0;
   const receipt = {
     ...subagentWireStep("call_delegate_1"),
     get output() {
       delegateReads++;
       return output;
+    },
+    get outputImages() {
+      attachmentReads++;
+      return undefined;
     },
   };
   let fileReads = 0;
@@ -123,7 +129,7 @@ test("inline activity updates only the affected tool without remeasuring the tra
   client.on("evener/thread/delegates/list", () => ({
     context: activityContext(),
     scope: "subtree",
-    delegates: [delegate],
+    delegates: [delegate, other],
     page: { complete: true, issues: [] },
   }));
   connectionStore.setState({ client, state: "ready" });
@@ -140,10 +146,13 @@ test("inline activity updates only the affected tool without remeasuring the tra
   );
   await act(async () => geometry.notify());
   const status = () => screen.getByTestId("delegate-status-word").getAttribute("data-kind");
+  const dot = () => screen.getByTestId("tool-row-status").querySelector("[data-state]")?.getAttribute("data-state");
   expect(status()).toBe("running");
+  expect(dot()).toBe("working");
   expect(screen.getAllByTestId("tool-call-item")).toHaveLength(2);
   expect(fileReads).toBeGreaterThan(0);
   expect(delegateReads).toBeGreaterThan(0);
+  expect(attachmentReads).toBeGreaterThan(0);
   expect(measurements).toBeGreaterThan(0);
   fileReads = 0;
   delegateReads = 0;
@@ -161,9 +170,21 @@ test("inline activity updates only the affected tool without remeasuring the tra
   expect.soft(fileReads).toBe(0);
   fileReads = 0;
   measurements = 0;
+  attachmentReads = 0;
+  other = { ...other, status: "completed", outcome: "done", terminal: true, projectionRevision: 2 };
+  await act(async () => client.emitNotification(activityChangedNotification(target, ["delegates"])));
+  expect(
+    sessionActivitySnapshot(client, activityRef, "subtree")?.delegates.rows.find(
+      (row) => row.delegateId === other.delegateId,
+    )?.terminal,
+  ).toBe(true);
+  expect(status()).toBe("running");
+  expect(dot()).toBe("working");
+  expect.soft(attachmentReads).toBe(0);
   delegate = { ...delegate, status: "completed", outcome: "done", terminal: true, projectionRevision: 2 };
   await act(async () => client.emitNotification(activityChangedNotification(target, ["delegates"])));
   expect(status()).toBe("done");
+  expect(dot()).toBe("ended");
   expect(measurements).toBe(0);
   expect(fileReads).toBe(0);
 });
