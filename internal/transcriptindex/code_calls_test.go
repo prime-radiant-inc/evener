@@ -57,7 +57,7 @@ func TestTranscriptIndex_SubLMUsageAndModelPreservation(t *testing.T) {
 	if !reflect.DeepEqual(gotUsage, wantUsage) || gotFailures != 0 {
 		t.Fatalf("DerivedTotals = (%+v, %d), want (%+v, 0)", gotUsage, gotFailures, wantUsage)
 	}
-	scanUsage, scanFailures, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, testMaxLineBytes, 0)
+	scanUsage, scanFailures, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, 0)
 	if err != nil {
 		t.Fatalf("DerivedTotalsFromFile: %v", err)
 	}

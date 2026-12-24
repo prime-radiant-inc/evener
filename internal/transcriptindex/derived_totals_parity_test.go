@@ -63,7 +63,7 @@ func TestDerivedTotalsMatchScan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DerivedTotals(%d): %v", d, err)
 		}
-		wantUsage, wantFailures, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, testMaxLineBytes, d)
+		wantUsage, wantFailures, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, d)
 		if err != nil {
 			t.Fatalf("scan(%d): %v", d, err)
 		}
@@ -97,7 +97,7 @@ func TestDerivedTotalsExcludeLegacyFoldCopies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DerivedTotals: %v", err)
 	}
-	wantUsage, wantFailures, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, testMaxLineBytes, 0)
+	wantUsage, wantFailures, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, 0)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestDerivedTotalsRefusesAMidTurnCut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DerivedTotals(0): %v", err)
 	}
-	wantUsage, wantFailures, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, testMaxLineBytes, 0)
+	wantUsage, wantFailures, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, 0)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}

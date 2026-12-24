@@ -118,7 +118,7 @@ func TestDerivedTotalsMemoAgreesWithTheScan(t *testing.T) {
 
 	for from := 0; from <= len(lines)+1; from++ {
 		gotUsage, gotFailures, gotErr := x.DerivedTotals(from)
-		wantUsage, wantFailures, wantErr := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, testMaxLineBytes, from)
+		wantUsage, wantFailures, wantErr := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, from)
 		if wantErr != nil {
 			t.Fatalf("cut %d: scan failed: %v", from, wantErr)
 		}
