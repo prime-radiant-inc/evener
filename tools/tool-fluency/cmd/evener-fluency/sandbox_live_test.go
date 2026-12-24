@@ -7,6 +7,7 @@ import (
 	"flag"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -100,10 +101,16 @@ func TestDefaultSandboxIsWorkspaceWrite(t *testing.T) {
 
 // enforceableSandboxHost is a host that can serve the full mode matrix: bwrap
 // present and able to create its namespaces. Tests use it instead of probing
-// the live host so the assertion never depends on the machine.
+// the live host so the assertion never depends on the machine. The "bwrap" is
+// this host's true, which exits 0 whatever it is asked to run; it lives in
+// /usr/bin on macOS and /bin or /usr/bin on Linux.
 func enforceableSandboxHost(t *testing.T) sandbox.HostFacts {
 	t.Helper()
-	return sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/bin/true", BwrapCapable: true}
+	fakeBwrap, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatalf("find a true binary to stand in for bwrap: %v", err)
+	}
+	return sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: fakeBwrap, BwrapCapable: true}
 }
 
 // TestRestrictedProbeCannotReadItsTaskManifest: a task's answer key is the

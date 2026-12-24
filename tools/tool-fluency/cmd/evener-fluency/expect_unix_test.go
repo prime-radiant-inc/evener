@@ -24,7 +24,7 @@ func TestRunCheckKillsWhatAHungCheckStarted(t *testing.T) {
 	// loaded full-suite run, 200ms was sometimes too short for that.
 	// The sleeper must outlive testwait's ceiling: if the check's kill misses
 	// it, the wait must fail rather than see the sleeper exit on its own.
-	if ok, _ := runCheck(work, checkSpec{Name: "hang", Run: "sleep 300 & echo $! > child.pid; wait"}, 2*time.Second); ok {
+	if ok, _ := checkPasses(t, work, checkSpec{Name: "hang", Run: "sleep 300 & echo $! > child.pid; wait"}, 2*time.Second); ok {
 		t.Fatal("a hung check passed")
 	}
 	data, err := os.ReadFile(filepath.Join(work, "child.pid"))

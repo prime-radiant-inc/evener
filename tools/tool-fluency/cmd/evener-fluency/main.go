@@ -34,7 +34,6 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
-	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
 	"primeradiant.com/evener/llm/registry"
@@ -1059,7 +1058,7 @@ func runProbe(cfg runConfig, probe probeFile, rep int, available map[string]bool
 		}
 		res.Findings = append(res.Findings, finding{Category: category, Title: "probe command failed", Detail: err.Error()})
 	}
-	res.Findings = append(res.Findings, evaluateExpectations(workDir, probe, res)...)
+	res.Findings = append(res.Findings, evaluateExpectations(cfg, workDir, probe, res)...)
 	if len(res.Findings) == 0 {
 		res.Status = "passed"
 	} else if res.Status == "failed" {
@@ -1585,14 +1584,25 @@ func commitFixture(workDir string) error {
 	return nil
 }
 
-// fixtureEnv is the environment for anything that acts on a fixture: the
-// agent's evener process and the task checks. It cuts the fixture off from any
+// fixtureEnvVars are the variables for anything that acts on a fixture: the
+// agent's evener process and the task checks. They cut the fixture off from any
 // Go workspace or git repository above it, so results that land inside a
 // repository, such as evener's own, still run each fixture as its own project.
-func fixtureEnv(workDir string) []string {
-	env := append(os.Environ(), "GOWORK=off")
+func fixtureEnvVars(workDir string) map[string]string {
+	vars := map[string]string{"GOWORK": "off"}
 	if parent, err := filepath.Abs(filepath.Dir(workDir)); err == nil {
-		env = append(env, "GIT_CEILING_DIRECTORIES="+parent)
+		vars["GIT_CEILING_DIRECTORIES"] = parent
+	}
+	return vars
+}
+
+// fixtureEnv is the agent's evener process environment: the operator's own,
+// with fixtureEnvVars over it.
+func fixtureEnv(workDir string) []string {
+	env := os.Environ()
+	vars := fixtureEnvVars(workDir)
+	for _, name := range slices.Sorted(maps.Keys(vars)) {
+		env = append(env, name+"="+vars[name])
 	}
 	return env
 }
@@ -1698,7 +1708,9 @@ func callCount(res probeResult, name string) int {
 	return max(res.CanonicalToolCounts[name], res.ModelToolCounts[name])
 }
 
-func evaluateExpectations(workDir string, probe probeFile, res probeResult) []finding {
+// evaluateExpectations grades a finished probe against its expectations. Its
+// outcome checks run under cfg's sandbox for the probe (runChecks).
+func evaluateExpectations(cfg runConfig, workDir string, probe probeFile, res probeResult) []finding {
 	var out []finding
 	for _, call := range probe.Expect.Calls {
 		minCalls := call.Min
@@ -1758,15 +1770,7 @@ func evaluateExpectations(workDir string, probe probeFile, res probeResult) []fi
 			}
 		}
 	}
-	for _, check := range probe.Expect.Checks {
-		if ok, detail := runCheck(workDir, check, checkTimeout); !ok {
-			out = append(out, finding{
-				Category: "outcome",
-				Title:    "check failed: " + check.Name,
-				Detail:   detail,
-			})
-		}
-	}
+	out = append(out, runChecks(cfg, probe, workDir)...)
 	for _, want := range probe.Expect.FinalContains {
 		if !resultContains(res, want) {
 			out = append(out, finding{
@@ -1806,35 +1810,76 @@ func resultContains(res probeResult, want string) bool {
 // terminal or on a child process cannot stall a run.
 const checkTimeout = 2 * time.Minute
 
-// runCheck runs one check in workDir with no stdin. It reports whether the
-// check passed and, when it failed, why.
-func runCheck(workDir string, check checkSpec, timeout time.Duration) (bool, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", check.Run)
-	cmd.Dir = workDir
-	cmd.Env = fixtureEnv(workDir)
-	// The check runs in its own process group, so the kill at the deadline
-	// reaches everything it started, such as a go test binary stuck in a loop.
-	// The cost: a Ctrl-C of the runner no longer reaches a running check.
-	cmd.SysProcAttr = procgroup.SysProcAttr()
-	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			procgroup.Kill(cmd.Process.Pid)
-		}
+// runChecks runs a probe's outcome checks in the execution environment its
+// worker ran in: the probe's sandbox mode and network (probeSandbox), the env
+// floor and credential scrub, rooted at workDir. A check executes
+// agent-authored code, so it never runs with more reach than the agent had. A
+// check that cannot start is a harness failure on that check, and the other
+// checks still run.
+func runChecks(cfg runConfig, probe probeFile, workDir string) []finding {
+	if len(probe.Expect.Checks) == 0 {
 		return nil
 	}
-	// A descendant that left the group can still hold the output pipe; stop
-	// waiting for it shortly after the kill.
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.CombinedOutput()
+	env, dispose, envErr := checkEnvironment(cfg, probe, workDir)
+	if envErr == nil {
+		defer dispose()
+	}
+	var out []finding
+	for _, check := range probe.Expect.Checks {
+		if envErr != nil {
+			out = append(out, finding{Category: "infra", Title: "check could not start: " + check.Name, Detail: envErr.Error()})
+			continue
+		}
+		if f := runCheck(env, check, checkTimeout); f != nil {
+			out = append(out, *f)
+		}
+	}
+	return out
+}
+
+// checkEnvironment provisions the execution environment a probe's checks run
+// in, the way runLiveProbe provisions the worker's, and returns how to dispose
+// of its session scratch.
+func checkEnvironment(cfg runConfig, probe probeFile, workDir string) (*execenv.LocalExecutionEnvironment, func(), error) {
+	var sessCfg agent.SessionConfig
+	if err := cmdutil.ConfigureSandbox(&sessCfg, probeSandbox(cfg, probe), cfg.sandboxNet); err != nil {
+		return nil, nil, err
+	}
+	env := execenv.NewLocalExecutionEnvironment(workDir)
+	dispose := func() {
+		_ = env.DisposeSessionScratch()
+		if sessCfg.SessionID != "" {
+			_ = sandbox.RemoveSessionScratchTree(sessCfg.SessionID)
+		}
+	}
+	if err := cmdutil.ProvisionSandbox(env, &sessCfg, workDir, func() sandbox.HostFacts { return liveProbeSandboxHost(workDir) }); err != nil {
+		dispose()
+		return nil, nil, err
+	}
+	return env, dispose, nil
+}
+
+// runCheck runs one check in env's root with no stdin. It returns nil when the
+// check passed, an outcome finding when it ran and failed, and an infra finding
+// when it could not start. A timeout stops the check's whole process group.
+func runCheck(env *execenv.LocalExecutionEnvironment, check checkSpec, timeout time.Duration) *finding {
+	res, err := env.ExecCommand(context.Background(), check.Run, int(timeout.Milliseconds()), env.RootDir, fixtureEnvVars(env.RootDir))
 	if err == nil {
-		return true, ""
+		return nil
 	}
-	if ctx.Err() != nil {
-		return false, fmt.Sprintf("timed out after %s", timeout)
+	failed := &finding{Category: "outcome", Title: "check failed: " + check.Name}
+	_, exited := errors.AsType[*exec.ExitError](err)
+	_, refused := errors.AsType[*execenv.CommandStartError](err)
+	switch {
+	case res.TimedOut:
+		failed.Detail = fmt.Sprintf("timed out after %s", timeout)
+	case exited || refused:
+		out := strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + strings.TrimSpace(res.Stderr))
+		failed.Detail = fmt.Sprintf("%v: %s", err, lastBytes(out, 1500))
+	default:
+		return &finding{Category: "infra", Title: "check could not start: " + check.Name, Detail: err.Error()}
 	}
-	return false, fmt.Sprintf("%v: %s", err, lastBytes(strings.TrimSpace(string(out)), 1500))
+	return failed
 }
 
 // lastBytes keeps the end of s, where a failing command says why it failed.

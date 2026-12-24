@@ -8,6 +8,25 @@ import (
 	"time"
 )
 
+// unsandboxedChecks runs checks the way an operator's --sandbox off run does:
+// through the probe's execution environment with no kernel confinement.
+var unsandboxedChecks = runConfig{sandbox: "off", sandboxExplicit: true}
+
+// checkPasses runs check in workDir under unsandboxedChecks and reports whether
+// it passed and, when it did not, why.
+func checkPasses(t *testing.T, workDir string, check checkSpec, timeout time.Duration) (bool, string) {
+	t.Helper()
+	env, dispose, err := checkEnvironment(unsandboxedChecks, probeFile{}, workDir)
+	if err != nil {
+		t.Fatalf("check environment: %v", err)
+	}
+	defer dispose()
+	if f := runCheck(env, check, timeout); f != nil {
+		return false, f.Detail
+	}
+	return true, ""
+}
+
 func TestEvaluateExpectationsReportsFailedChecks(t *testing.T) {
 	t.Parallel()
 	work := t.TempDir()
@@ -18,7 +37,7 @@ func TestEvaluateExpectationsReportsFailedChecks(t *testing.T) {
 		{Name: "ok exists", Run: "test -f ok.txt"},
 		{Name: "missing exists", Run: "test -f missing.txt"},
 	}}}
-	got := evaluateExpectations(work, probe, probeResult{})
+	got := evaluateExpectations(unsandboxedChecks, work, probe, probeResult{})
 	if len(got) != 1 || got[0].Category != "outcome" || got[0].Title != "check failed: missing exists" {
 		t.Fatalf("findings = %+v, want one failed check named missing exists", got)
 	}
@@ -31,7 +50,7 @@ func TestEvaluateExpectationsReportsFailedChecks(t *testing.T) {
 func TestRunCheckStopsAHungCommand(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	ok, detail := runCheck(t.TempDir(), checkSpec{Name: "hang", Run: "sleep 30; true"}, 200*time.Millisecond)
+	ok, detail := checkPasses(t, t.TempDir(), checkSpec{Name: "hang", Run: "sleep 30; true"}, 200*time.Millisecond)
 	if ok || !strings.Contains(detail, "timed out") {
 		t.Fatalf("runCheck = %v, %q; want a timeout failure", ok, detail)
 	}
@@ -43,8 +62,8 @@ func TestRunCheckStopsAHungCommand(t *testing.T) {
 func TestEvaluateExpectationsCapsToolCalls(t *testing.T) {
 	t.Parallel()
 	probe := probeFile{Expect: expectSpec{MaxCalls: map[string]int{"job_status": 1}}}
-	within := evaluateExpectations(t.TempDir(), probe, probeResult{CanonicalToolCounts: map[string]int{"job_status": 1}})
-	over := evaluateExpectations(t.TempDir(), probe, probeResult{CanonicalToolCounts: map[string]int{"job_status": 3}})
+	within := evaluateExpectations(unsandboxedChecks, t.TempDir(), probe, probeResult{CanonicalToolCounts: map[string]int{"job_status": 1}})
+	over := evaluateExpectations(unsandboxedChecks, t.TempDir(), probe, probeResult{CanonicalToolCounts: map[string]int{"job_status": 3}})
 	if len(within) != 0 {
 		t.Fatalf("at the cap: findings = %+v, want none", within)
 	}
@@ -56,8 +75,8 @@ func TestEvaluateExpectationsCapsToolCalls(t *testing.T) {
 func TestEvaluateExpectationsAllowToolErrors(t *testing.T) {
 	t.Parallel()
 	res := probeResult{ToolErrors: map[string]int{"read_file": 2}}
-	strict := evaluateExpectations(t.TempDir(), probeFile{}, res)
-	lenient := evaluateExpectations(t.TempDir(), probeFile{Expect: expectSpec{AllowToolErrors: true}}, res)
+	strict := evaluateExpectations(unsandboxedChecks, t.TempDir(), probeFile{}, res)
+	lenient := evaluateExpectations(unsandboxedChecks, t.TempDir(), probeFile{Expect: expectSpec{AllowToolErrors: true}}, res)
 	if len(strict) != 1 || strict[0].Category != "arguments" {
 		t.Fatalf("strict: findings = %+v, want one arguments finding", strict)
 	}
