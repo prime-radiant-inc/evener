@@ -886,6 +886,28 @@ func TestMessageSearchFilesAreOwnerOnly(t *testing.T) {
 	}
 }
 
+// A configured index can live outside the private state root, so an existing
+// database left readable is made owner-only when the hub opens it.
+func TestMessageSearchTightensAnExistingLooseIndex(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "search.db")
+	if err := os.WriteFile(dbPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dbPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index, err := OpenMessageSearch(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubtest.AssertFileMode0600(t, info, filepath.Base(dbPath))
+}
+
 // An index of another schema version is a cache of the transcripts, so
 // opening it drops it and starts empty rather than failing.
 func TestMessageSearchRebuildsAnotherSchemaVersion(t *testing.T) {
