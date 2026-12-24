@@ -43,8 +43,10 @@ const maxHookOutputBytes = 1 << 20
 // runner: command form, marshaled stdin, scrubbed hook environment (including
 // CLAUDE_PROJECT_DIR), timeout, and optional sandbox wrapper.
 type commandHookInvocation struct {
-	Program        string
-	Args           []string
+	Program string
+	Args    []string
+	// Dir is the session's working directory, where the hook runs.
+	Dir            string
 	InputJSON      []byte
 	Env            []string
 	Timeout        time.Duration
@@ -122,22 +124,25 @@ func (r systemCommandHookRuntime) Run(ctx context.Context, invocation commandHoo
 
 	cmd := exec.CommandContext(ctx, invocation.Program, invocation.Args...)
 	cmd.Stdin = bytes.NewReader(invocation.InputJSON)
+	cmd.Dir = invocation.Dir
+	cmd.Env = invocation.Env
 
 	// In a sandboxed session, kernel-confine the hook and its descendants to the
-	// session policy, raise the sandbox env floor on top of the secret scrub, and
-	// empty ExtraFiles so the hook inherits no evener fds beyond stdio.
-	env := invocation.Env
+	// session policy and raise the sandbox env floor on top of the secret scrub.
+	// The hook inherits no evener fds beyond stdio: the only extra fd is
+	// Confine's private child-env channel, released below once the hook ends.
 	if sbx := invocation.SandboxWrapper; sbx != nil {
 		// The floor must judge npm's project config from the directory the hook
 		// is confined to, not the session's launch dir.
 		workingDir := sbx.Policy().Git.WorktreeRoot
-		env = sandbox.ApplyEnvFloor(env, sbx.Policy(), sbx.SessionTmp(), workingDir)
+		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, sbx.Policy(), sbx.SessionTmp(), workingDir)
 		// Confine wraps the argv and, for Seatbelt, sets cmd.Dir to the worktree
 		// (sandbox-exec has no chdir flag, unlike bwrap's --chdir).
-		sbx.Confine(cmd, workingDir)
-		cmd.ExtraFiles = nil
+		if err := sbx.Confine(cmd, workingDir); err != nil {
+			return hookResult{}, err
+		}
+		defer sandbox.ReleaseChildEnv(cmd)
 	}
-	cmd.Env = env
 
 	// Capped captures drain the whole stream, so a flooding hook still runs to
 	// its own exit code; only the retained bytes are bounded (head and tail).
@@ -223,6 +228,7 @@ func prepareCommandHookInvocation(hook plugin.RegisteredHook, input Input, inher
 	}
 
 	invocation := commandHookInvocation{
+		Dir:            input.CWD,
 		InputJSON:      inputJSON,
 		Timeout:        time.Duration(hook.Timeout) * time.Second,
 		SandboxWrapper: sbx,
@@ -244,11 +250,9 @@ func prepareCommandHookInvocation(hook plugin.RegisteredHook, input Input, inher
 		}
 	}
 
-	// Hook commands historically built their env straight from os.Environ(),
-	// bypassing the *KEY*/*SECRET*/*TOKEN*/*PASSWORD*/*CREDENTIAL* scrub that shell
-	// tools already apply — so a hook saw evener's provider API key regardless of
-	// sandboxing. Scrub it here so hook commands get the same secret hygiene as
-	// every other spawned command (reconciliation #5).
+	// Hook commands get the same credential-name scrub as every other spawned
+	// command (sandbox.IsSecretEnvName), so a hook never sees evener's provider
+	// API key, sandboxed or not.
 	env := sandbox.ScrubSecretEnv(inheritedEnv)
 	env = append(env,
 		"CLAUDE_PLUGIN_ROOT="+hook.PluginDir,

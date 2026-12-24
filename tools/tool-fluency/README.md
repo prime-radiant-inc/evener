@@ -96,6 +96,15 @@ only when debugging a probe that genuinely needs the wider host. A mode you
 name wins over the default, and an empty value (`--sandbox "$MODE"` with `MODE`
 unset) keeps the safe default rather than reading as off.
 
+A probe's `expect.checks` run agent-written code, so they run in the same
+sandbox mode and network as the probe, with the same credential scrub, in the
+probe's work dir. Checks see an empty global and system git config, so a git
+check grades the fixture's repository the same way on every host. A check that
+needs scratch space should use `$TMPDIR`, which
+points into the session's scratch. A check that cannot start (the host cannot
+provide the sandbox, for example) is reported as an `infra` finding on that
+check, and the probe's other results stand.
+
 To test prompt or tool-description improvements without editing the product
 prompt first, pass one or more append files:
 

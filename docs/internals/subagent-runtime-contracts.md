@@ -195,8 +195,9 @@ reserved. (`agent/plugin/hooks.go`, `agent/internal/hooks/`.)
 - **Handlers:** only `command` and `prompt` execute; `http`/`mcp_tool`/`agent` are
   reserved and skipped-with-diagnostic. `command` supports shell-form (`bash -c`) and
   exec-form (`args`); `${CLAUDE_PLUGIN_ROOT}`/`${PLUGIN_ROOT}` expand in command/prompt/
-  args; the runner sets `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CLAUDE_PROJECT_DIR`, and
-  `CLAUDE_EFFORT` (only when configured). It does not set `CLAUDE_CODE_REMOTE`
+  args; the runner starts the command in the session's working directory (the
+  worktree root under a sandbox) and sets `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`,
+  `CLAUDE_PROJECT_DIR`, and `CLAUDE_EFFORT` (only when configured). It does not set `CLAUDE_CODE_REMOTE`
   or `CLAUDE_PLUGIN_DATA`. `prompt`
   is evener-native sugar that runs an LLM call with
   `$TOOL_INPUT/$TOOL_RESULT/$USER_PROMPT/$MESSAGE/$TOOL_NAME` substitution.

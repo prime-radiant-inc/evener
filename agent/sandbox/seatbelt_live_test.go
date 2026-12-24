@@ -1298,7 +1298,7 @@ func TestSeatbeltLiveRestrictedNetworkUnixSockets(t *testing.T) {
 }
 
 // TestSeatbeltLiveChildEnvFdReachesConfinedChild drives the production
-// ConfineWithChildEnv path against the real kernel: a configured environment
+// Confine path against the real kernel: a spawn's environment
 // with a secret value and a dotted name (legal in a process environment, which
 // /usr/bin/env used to carry, but not a shell identifier) must reach the
 // confined child over the private fd, with neither the launcher's argv nor its
@@ -1316,12 +1316,10 @@ func TestSeatbeltLiveChildEnvFdReachesConfinedChild(t *testing.T) {
 
 	const secret = "EVENER-LIVE-CHILD-ENV-7009"
 	cmd := exec.Command("/usr/bin/env") //nolint:noctx // argv[0] is the hard-coded /usr/bin/sandbox-exec after confinement
-	cmd.Env = ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir)
-	if err := w.ConfineWithChildEnv(cmd, cwd, ChildEnvDelta{Set: map[string]string{
-		"logging.level.root": "debug",
-		"MCP_SERVER_TOKEN":   secret,
-	}}); err != nil {
-		t.Fatalf("ConfineWithChildEnv: %v", err)
+	cmd.Env = append(ApplyEnvFloor(os.Environ(), rp, sessionTmp, rp.SessionDir),
+		"logging.level.root=debug", "MCP_SERVER_TOKEN="+secret)
+	if err := w.Confine(cmd, cwd); err != nil {
+		t.Fatalf("Confine: %v", err)
 	}
 	t.Cleanup(func() {
 		for _, f := range cmd.ExtraFiles {

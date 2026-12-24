@@ -83,7 +83,9 @@ func TestSystemCommandRuntimeConfigurationMatchesDirectCommandSetup(t *testing.T
 	direct.Env = config.Env
 	direct.Path = config.ExecutablePath
 	direct.Err = nil
-	wrapCommandForSandbox(direct, nil, config.Dir)
+	if err := wrapCommandForSandbox(direct, nil, config.Dir); err != nil {
+		t.Fatal(err)
+	}
 
 	got := configured.cmd
 	if got.Path != direct.Path || got.Dir != direct.Dir || !reflect.DeepEqual(got.Args, direct.Args) || !reflect.DeepEqual(got.Env, direct.Env) {

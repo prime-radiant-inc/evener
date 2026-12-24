@@ -148,8 +148,9 @@ func TestExecuteCommandHook_Environment(t *testing.T) {
 		Timeout:   5,
 		PluginDir: "/my/plugin/dir",
 	}
+	project := t.TempDir()
 	input := Input{
-		CWD:           "/my/project",
+		CWD:           project,
 		HookEventName: "PreToolUse",
 	}
 
@@ -163,8 +164,26 @@ func TestExecuteCommandHook_Environment(t *testing.T) {
 	if !strings.Contains(result.Stdout, "PLUGIN=/my/plugin/dir") {
 		t.Errorf("stdout should contain PLUGIN=/my/plugin/dir, got %q", result.Stdout)
 	}
-	if !strings.Contains(result.Stdout, "PROJECT=/my/project") {
-		t.Errorf("stdout should contain PROJECT=/my/project, got %q", result.Stdout)
+	if !strings.Contains(result.Stdout, "PROJECT="+project) {
+		t.Errorf("stdout should contain PROJECT=%s, got %q", project, result.Stdout)
+	}
+}
+
+// TestExecuteCommandHookRunsInTheSessionDirectory: a hook acts on the session's
+// tree, so a relative path or a git command it runs resolves against the
+// session's working directory, never evener's own process directory.
+func TestExecuteCommandHookRunsInTheSessionDirectory(t *testing.T) {
+	session, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := plugin.RegisteredHook{Type: "command", Command: "pwd -P", Timeout: 5}
+	result, err := executeCommandHook(context.Background(), hook, Input{CWD: session, HookEventName: "PreToolUse"}, newSystemCommandHookRuntime())
+	if err != nil {
+		t.Fatalf("executeCommandHook: %v", err)
+	}
+	if got := strings.TrimSpace(result.Stdout); got != session {
+		t.Errorf("hook ran in %q, want the session directory %q", got, session)
 	}
 }
 
@@ -179,7 +198,7 @@ func TestExecuteCommandHook_OfficialEnv(t *testing.T) {
 		PluginDir: "/pd",
 		Command:   "echo EFFORT=$CLAUDE_EFFORT PLUGIN=$PLUGIN_ROOT CR=$CLAUDE_PLUGIN_ROOT",
 	}
-	res, err := executeCommandHook(context.Background(), hook, Input{CWD: "/proj", HookEventName: "X", Effort: &Effort{Level: "high"}}, newSystemCommandHookRuntime())
+	res, err := executeCommandHook(context.Background(), hook, Input{CWD: t.TempDir(), HookEventName: "X", Effort: &Effort{Level: "high"}}, newSystemCommandHookRuntime())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +222,7 @@ func TestExecuteCommandHook_OfficialEnv_NoEffort(t *testing.T) {
 		PluginDir: "/pd",
 		Command:   "echo EFFORT=$CLAUDE_EFFORT",
 	}
-	res, err := executeCommandHook(context.Background(), hook, Input{CWD: "/proj", HookEventName: "X"}, newSystemCommandHookRuntime())
+	res, err := executeCommandHook(context.Background(), hook, Input{CWD: t.TempDir(), HookEventName: "X"}, newSystemCommandHookRuntime())
 	if err != nil {
 		t.Fatal(err)
 	}

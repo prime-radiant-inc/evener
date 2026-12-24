@@ -236,37 +236,129 @@ func (w *Wrapper) Confirm(ctx context.Context) error {
 	}
 }
 
-// Confine rewrites cmd to run under the wrapper's backend confinement: it prepends
-// the backend invocation to cmd.Args (updating cmd.Path via Wrap) and, for the
-// Seatbelt backend, sets cmd.Dir to dir. sandbox-exec has no chdir flag (unlike
-// bwrap's --chdir, which Wrap encodes in the argv), so without this the confined
-// child would inherit evener's process cwd instead of the worktree. It is the single
-// spawn-site helper every kernel-wrapped command routes through (execenv, hooks,
-// mcp) so the Seatbelt cwd handling lives in one place rather than being duplicated
-// at each site. A nil wrapper leaves cmd unchanged (byte-identical to an
-// unsandboxed spawn); an empty dir leaves cmd.Dir as the caller set it.
-func (w *Wrapper) Confine(cmd *exec.Cmd, dir string) {
-	if w == nil {
-		return
-	}
-	if w.policy.Backend == BackendSeatbelt && dir != "" {
-		cmd.Dir = dir
-	}
-	argv := w.Wrap(cmd.Args, dir)
-	cmd.Path = argv[0]
-	cmd.Args = argv
+// launcherEnv is the whole environment of the sandbox launcher (bwrap, or
+// sandbox-exec and the Seatbelt child-env reader). The launchers are dynamically
+// linked, and their loader reads LD_PRELOAD, LD_LIBRARY_PATH,
+// DYLD_INSERT_LIBRARIES and the rest from this environment before any
+// namespace, mount or Seatbelt policy exists, so it is a fixed constant and
+// never carries a spawn's own environment. PATH only lets a launcher that finds
+// no assignment to apply still resolve a bare program name.
+var launcherEnv = []string{"PATH=/usr/bin:/bin"}
+
+// Confine rewrites cmd to run under the wrapper's backend confinement. It
+// prepends the backend invocation to cmd.Args (updating cmd.Path), and for the
+// Seatbelt backend it sets cmd.Dir to dir: sandbox-exec has no chdir flag
+// (unlike bwrap's --chdir, which Wrap encodes in the argv), so without this the
+// confined child would inherit evener's process cwd instead of the worktree.
+//
+// cmd.Env (os.Environ when nil) is the environment of the CONFINED child.
+// Confine replaces cmd.Env with launcherEnv and delivers the child's
+// environment as the difference from it over a private fd (cmd.ExtraFiles)
+// that the launcher reads at startup: bwrap's --args, or a reader process after
+// sandbox-exec's "--". The values never appear in the launcher's environment or
+// argv, and they apply on the far side of the confinement, where the loader
+// that reads them is the child's own. The spawn site owns that fd and releases
+// it with ReleaseChildEnv once the launcher has started.
+//
+// It is the single helper every kernel-wrapped spawn routes through (execenv,
+// hooks, mcp). A nil wrapper leaves cmd unchanged (an unsandboxed spawn's
+// environment is already its child's); an empty dir leaves cmd.Dir as the
+// caller set it. It fails when the environment carries a NUL byte (the private
+// channel is NUL-delimited) or the private fd cannot be created.
+func (w *Wrapper) Confine(cmd *exec.Cmd, dir string) error {
+	return w.confine(cmd, dir, false)
 }
 
 // ConfineTrustedInfra confines cmd exactly like Confine — same filesystem
-// binds, exec floor, fd hygiene — EXCEPT the network is never severed, even
-// under a net=off session policy. It exists for trusted-infrastructure spawns:
-// MCP server subprocesses, launched only from config layers the model cannot
-// write (docs/internals/sandbox-internals.md), get a network carve-out because the config that
-// started them is trusted, not model-directed. Model-authored spawned
-// processes (the shell, hooks, rg) must go through Confine, which stays
-// network-severed under net=off — this method must never be used for those.
-func (w *Wrapper) ConfineTrustedInfra(cmd *exec.Cmd, dir string) {
-	w.withNetworkAllowed().Confine(cmd, dir)
+// binds, exec floor, fd hygiene, child-env delivery — EXCEPT the network is
+// never severed, even under a net=off session policy. It exists for
+// trusted-infrastructure spawns: MCP server subprocesses, launched only from
+// config layers the model cannot write (docs/internals/sandbox-internals.md),
+// get a network carve-out because the config that started them is trusted, not
+// model-directed. Model-authored spawned processes (the shell, hooks, rg) must
+// go through Confine, which stays network-severed under net=off — this method
+// must never be used for those.
+func (w *Wrapper) ConfineTrustedInfra(cmd *exec.Cmd, dir string) error {
+	return w.confine(cmd, dir, true)
+}
+
+func (w *Wrapper) confine(cmd *exec.Cmd, dir string, trustedInfra bool) error {
+	if w == nil {
+		return nil
+	}
+	childEnv := cmd.Env
+	if childEnv == nil {
+		childEnv = os.Environ()
+	}
+	delta := envDelta(launcherEnv, childEnv)
+	if err := delta.validate(); err != nil {
+		return err
+	}
+	target := w
+	if trustedInfra {
+		target = w.withNetworkAllowed()
+	}
+	if target.policy.Backend == BackendSeatbelt && dir != "" {
+		cmd.Dir = dir
+	}
+	original := cmd.Args
+	argv := target.Wrap(original, dir)
+	if !delta.empty() {
+		fd := childEnvFdBase + len(cmd.ExtraFiles)
+		channel, err := childEnvFile(target.policy.Backend, delta)
+		if err != nil {
+			return err
+		}
+		argv = childEnvArgv(target.policy.Backend, argv, len(original), fd)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, channel)
+	}
+	cmd.Path = argv[0]
+	cmd.Args = argv
+	cmd.Env = slices.Clone(launcherEnv)
+	return nil
+}
+
+// ReleaseChildEnv closes this process's copy of every extra fd cmd carries,
+// which for a confined spawn is Confine's private child-env channel. Call it
+// once the launcher has started (it holds its own copy from exec on) or when
+// cmd will not start.
+func ReleaseChildEnv(cmd *exec.Cmd) {
+	for _, f := range cmd.ExtraFiles {
+		_ = f.Close()
+	}
+	cmd.ExtraFiles = nil
+}
+
+// envDelta is the childEnvDelta that turns the launcher environment into the
+// child environment: every name child assigns differently from launcher, plus
+// every name launcher carries and child does not. Names compare as exec reads them, the
+// last occurrence winning.
+func envDelta(launcher, child []string) childEnvDelta {
+	base, want := envByName(launcher), envByName(child)
+	delta := childEnvDelta{Set: map[string]string{}}
+	for name, value := range want {
+		if b, present := base[name]; !present || b != value {
+			delta.Set[name] = value
+		}
+	}
+	for name := range base {
+		if _, present := want[name]; !present {
+			delta.Unset = append(delta.Unset, name)
+		}
+	}
+	return delta
+}
+
+// envByName indexes env by name, last occurrence wins, matching exec. An entry
+// without "=" names nothing exec would set, so it is skipped.
+func envByName(env []string) map[string]string {
+	out := make(map[string]string, len(env))
+	for _, entry := range env {
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			out[name] = value
+		}
+	}
+	return out
 }
 
 // childEnvReader is the program the Seatbelt backend runs immediately after its
@@ -303,35 +395,27 @@ close $fh;
 exec { $ARGV[0] } @ARGV;
 die "evener: exec $ARGV[0]: $!\n";`
 
-// ChildEnvDelta is the difference between the sandbox LAUNCHER's environment
-// (cmd.Env) and the environment the CONFINED child must observe: Set carries
-// every assignment the child gains, and Unset names every variable the child
-// must not inherit from the launcher. Unset is sorted by name so the generated
-// payload is deterministic.
-//
-// The delta is a difference rather than an overlay because the two environments
-// are not related by one. The floor DERIVES assignments from the environment it
-// judges — an npm_config_cache redirect is computed from npm's effective config,
-// which a configured npm_config_userconfig can move — so merging a server's
-// cfg.Env can change names cfg.Env never mentions. And it REMOVES names a config
-// supplied, which an overlay of assignments alone cannot express: bwrap starts
-// the child from the launcher's environment, so a variable the floor dropped
-// from the child's environment would reach it anyway.
-type ChildEnvDelta struct {
+// childEnvDelta is the difference between the sandbox launcher's environment
+// (launcherEnv) and the environment the CONFINED child must observe: Set
+// carries every assignment the child gains, and Unset names every variable the
+// child must not inherit from the launcher. It is a difference rather than an
+// overlay because bwrap starts the child from the launcher's environment, so a
+// launcher name the child must not see has to be removed explicitly.
+type childEnvDelta struct {
 	Set   map[string]string
 	Unset []string
 }
 
 // empty reports whether the delta changes nothing, so a backend pays for no
 // private file and no flag when there is nothing to apply.
-func (d ChildEnvDelta) empty() bool { return len(d.Set) == 0 && len(d.Unset) == 0 }
+func (d childEnvDelta) empty() bool { return len(d.Set) == 0 && len(d.Unset) == 0 }
 
 // validate rejects a name or value carrying a NUL byte. The private channel is
 // NUL-delimited, so an embedded NUL would split one record into several: on the
 // bwrap path a configured value could inject trailing --args flags, and on the
 // Seatbelt path it could inject another assignment. The error names the
 // variable but never repeats its value.
-func (d ChildEnvDelta) validate() error {
+func (d childEnvDelta) validate() error {
 	nulName := func(name string) error {
 		if strings.IndexByte(name, 0) >= 0 {
 			return fmt.Errorf("sandbox: environment variable %q contains a NUL byte", name)
@@ -351,72 +435,6 @@ func (d ChildEnvDelta) validate() error {
 			return err
 		}
 	}
-	return nil
-}
-
-// ConfineWithChildEnv confines cmd exactly like Confine and delivers childEnv to
-// the CONFINED process instead of to the backend launcher.
-//
-// The distinction is load-bearing. cmd.Env is the environment of bwrap or
-// sandbox-exec themselves, and their dynamic loader reads LD_PRELOAD,
-// LD_LIBRARY_PATH, DYLD_INSERT_LIBRARIES and friends BEFORE any namespace,
-// mount, or Seatbelt policy exists. A configured environment whose contents come
-// from a config layer a repository can write therefore must not ride there.
-// The assignments instead ride a private fd (cmd.ExtraFiles) that the launcher
-// reads at startup — bwrap's --args, or a reader process after sandbox-exec's
-// "--" — so their VALUES never appear in the launcher's argv, where host
-// process-list diagnostics would see them. They still apply on the far side of the
-// confinement: the namespaces and mounts are in place before the assignment is
-// applied, and the loader that reads it is the child's own.
-//
-// Assignments are ordered by name so the payload is deterministic. The channel
-// is appended to cmd.ExtraFiles: the spawn site owns it and must close it once
-// the launcher has started (the launcher reads it during startup). A nil
-// wrapper has no backend to apply them behind, so they join cmd.Env: an
-// unconfined spawn's own environment IS the child's.
-func (w *Wrapper) ConfineWithChildEnv(cmd *exec.Cmd, dir string, childEnv ChildEnvDelta) error {
-	return w.confineWithChildEnv(cmd, dir, childEnv, false)
-}
-
-// ConfineTrustedInfraWithChildEnv is ConfineWithChildEnv with
-// ConfineTrustedInfra's network carve-out: identical confinement except that
-// egress is never severed, for trusted-infrastructure spawns.
-func (w *Wrapper) ConfineTrustedInfraWithChildEnv(cmd *exec.Cmd, dir string, childEnv ChildEnvDelta) error {
-	return w.confineWithChildEnv(cmd, dir, childEnv, true)
-}
-
-// confineWithChildEnv is the shared body: it wraps cmd.Args and splices
-// childEnv's private fd into the wrapped invocation on the child's side of the
-// separator.
-func (w *Wrapper) confineWithChildEnv(cmd *exec.Cmd, dir string, childEnv ChildEnvDelta, trustedInfra bool) error {
-	if err := childEnv.validate(); err != nil {
-		return err
-	}
-	if w == nil {
-		cmd.Env = mergeChildEnvAssignments(cmd.Env, childEnv)
-		return nil
-	}
-	target := w
-	if trustedInfra {
-		target = w.withNetworkAllowed()
-	}
-	if target.policy.Backend == BackendSeatbelt && dir != "" {
-		cmd.Dir = dir
-	}
-	original := cmd.Args
-	wrapped := target.Wrap(original, dir)
-	argv := wrapped
-	if !childEnv.empty() {
-		fd := childEnvFdBase + len(cmd.ExtraFiles)
-		channel, err := childEnvFile(target.policy.Backend, childEnv)
-		if err != nil {
-			return err
-		}
-		argv = childEnvArgv(target.policy.Backend, wrapped, len(original), fd)
-		cmd.ExtraFiles = append(cmd.ExtraFiles, channel)
-	}
-	cmd.Path = argv[0]
-	cmd.Args = argv
 	return nil
 }
 
@@ -476,7 +494,7 @@ func childEnvScript(fd int) string {
 // The unset names go first, so a name that somehow appeared in both halves
 // would end up set rather than unset — the direction the merged environment,
 // which cannot contain an unset name, actually assigns.
-func childEnvPayload(backend Backend, childEnv ChildEnvDelta) []byte {
+func childEnvPayload(backend Backend, childEnv childEnvDelta) []byte {
 	unset := slices.Sorted(slices.Values(childEnv.Unset))
 	names := childEnvNames(childEnv.Set)
 	var payload []byte
@@ -503,31 +521,6 @@ func childEnvPayload(backend Backend, childEnv ChildEnvDelta) []byte {
 		}
 	}
 	return payload
-}
-
-// mergeChildEnvAssignments applies childEnv to env by NAME: an unset name loses
-// its entry, then a set name replaces any entry it had. It never mutates env.
-func mergeChildEnvAssignments(env []string, childEnv ChildEnvDelta) []string {
-	if childEnv.empty() {
-		return env
-	}
-	unset := make(map[string]bool, len(childEnv.Unset))
-	for _, name := range childEnv.Unset {
-		unset[name] = true
-	}
-	out := make([]string, 0, len(env)+len(childEnv.Set))
-	for _, kv := range env {
-		if name, _, ok := strings.Cut(kv, "="); ok {
-			if _, overridden := childEnv.Set[name]; overridden || unset[name] {
-				continue
-			}
-		}
-		out = append(out, kv)
-	}
-	for _, name := range childEnvNames(childEnv.Set) {
-		out = append(out, name+"="+childEnv.Set[name])
-	}
-	return out
 }
 
 // withNetworkAllowed returns a Wrapper identical to w except its policy's

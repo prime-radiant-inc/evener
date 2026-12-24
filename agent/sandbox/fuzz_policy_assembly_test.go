@@ -531,7 +531,9 @@ func fuzzReRootAndWrapperBoundaries(t *testing.T, fixture structuralFixture, hom
 	}
 	cmd := exec.Command("/fixture/raw") //nolint:noctx // never started; exercises nil confinement only
 	cmd.Dir = fixture.root
-	nilWrapper.Confine(cmd, main)
+	if err := nilWrapper.Confine(cmd, main); err != nil {
+		t.Fatalf("Confine: %v", err)
+	}
 	if cmd.Dir != fixture.root {
 		t.Fatalf("nil Wrapper.Confine changed command dir to %q", cmd.Dir)
 	}
@@ -557,7 +559,7 @@ func fuzzReRootAndWrapperBoundaries(t *testing.T, fixture structuralFixture, hom
 					t.Fatal("seatbelt wrapper bypassed the non-darwin fail-closed panic")
 				}
 			}()
-			stub.Confine(stubCmd, main)
+			_ = stub.Confine(stubCmd, main)
 		}()
 		if stubCmd.Dir != main {
 			t.Fatalf("seatbelt Confine failed to set cwd before refusal: %q", stubCmd.Dir)
@@ -646,7 +648,9 @@ func fuzzBackendAssembly(t *testing.T, fixture structuralFixture, program byte) 
 		t.Fatalf("wrapper argv = %v", wrapped)
 	}
 	cmd := exec.Command("/fixture/tool", "--flag") //nolint:noctx // never started; validates argv assembly only
-	wrapper.Confine(cmd, work)
+	if err := wrapper.Confine(cmd, work); err != nil {
+		t.Fatalf("Confine: %v", err)
+	}
 	if cmd.Path != "/fixture/bwrap" || cmd.Args[0] != "/fixture/bwrap" {
 		t.Fatalf("Confine did not rewrite command: path=%q args=%v", cmd.Path, cmd.Args)
 	}

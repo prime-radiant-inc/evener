@@ -84,7 +84,9 @@ func TestConfineWrapsBwrapAndLeavesDir(t *testing.T) {
 	}
 	cmd := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
 	orig := slices.Clone(cmd.Args)
-	w.Confine(cmd, cwd)
+	if err := w.Confine(cmd, cwd); err != nil {
+		t.Fatalf("Confine: %v", err)
+	}
 
 	if cmd.Args[0] != "/usr/bin/bwrap" || cmd.Path != "/usr/bin/bwrap" {
 		t.Errorf("Confine must prepend the bwrap binary: args[0]=%q path=%q", cmd.Args[0], cmd.Path)
@@ -104,7 +106,9 @@ func TestConfineNilIsIdentity(t *testing.T) {
 	var w *Wrapper
 	cmd := exec.Command("/bin/echo", "hi") //nolint:noctx // test-only cmd, never run
 	want := slices.Clone(cmd.Args)
-	w.Confine(cmd, "/somewhere")
+	if err := w.Confine(cmd, "/somewhere"); err != nil {
+		t.Fatalf("Confine: %v", err)
+	}
 	if !slices.Equal(cmd.Args, want) || cmd.Dir != "" {
 		t.Errorf("nil wrapper must be identity, got args=%v dir=%q", cmd.Args, cmd.Dir)
 	}
@@ -124,13 +128,17 @@ func TestConfineTrustedInfraKeepsNetworkUnderNetOff(t *testing.T) {
 	}
 
 	ordinary := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
-	w.Confine(ordinary, cwd)
+	if err := w.Confine(ordinary, cwd); err != nil {
+		t.Fatalf("Confine: %v", err)
+	}
 	if !slices.Contains(ordinary.Args, "--unshare-net") {
 		t.Errorf("model-authored spawn must be network-severed under net=off: %v", ordinary.Args)
 	}
 
 	infra := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
-	w.ConfineTrustedInfra(infra, cwd)
+	if err := w.ConfineTrustedInfra(infra, cwd); err != nil {
+		t.Fatalf("ConfineTrustedInfra: %v", err)
+	}
 	if slices.Contains(infra.Args, "--unshare-net") {
 		t.Errorf("trusted-infrastructure spawn (MCP) must keep network under net=off: %v", infra.Args)
 	}
@@ -146,7 +154,9 @@ func TestConfineTrustedInfraNilIsIdentity(t *testing.T) {
 	var w *Wrapper
 	cmd := exec.Command("/bin/echo", "hi") //nolint:noctx // test-only cmd, never run
 	want := slices.Clone(cmd.Args)
-	w.ConfineTrustedInfra(cmd, "/somewhere")
+	if err := w.ConfineTrustedInfra(cmd, "/somewhere"); err != nil {
+		t.Fatalf("ConfineTrustedInfra: %v", err)
+	}
 	if !slices.Equal(cmd.Args, want) || cmd.Dir != "" {
 		t.Errorf("nil wrapper must be identity, got args=%v dir=%q", cmd.Args, cmd.Dir)
 	}
@@ -247,14 +257,14 @@ func assertNoArgvValue(t *testing.T, args []string, want string) {
 	}
 }
 
-// TestConfineWithChildEnvAppliesConfigBehindBwrap is the backend half of the
-// rule that a server's configured environment must never reach the sandbox
-// LAUNCHER: bwrap is dynamically linked, so LD_PRELOAD et al. in its own
-// environment run before any namespace or mount exists. The assignments ride a
-// private fd (bwrap --args) that bwrap applies to the child after confinement is
-// in place, so neither the launcher's environment nor its argv carries them, and
-// the argv after "--" stays the original command.
-func TestConfineWithChildEnvAppliesConfigBehindBwrap(t *testing.T) {
+// TestConfineAppliesEnvBehindBwrap is the backend half of the rule that a
+// spawn's environment must never reach the sandbox LAUNCHER: bwrap is
+// dynamically linked, so LD_PRELOAD et al. in its own environment run before any
+// namespace or mount exists. The assignments ride a private fd (bwrap --args)
+// that bwrap applies to the child after confinement is in place, so neither the
+// launcher's environment nor its argv carries them, and the argv after "--"
+// stays the original command.
+func TestConfineAppliesEnvBehindBwrap(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
 	w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
 	if err != nil {
@@ -262,13 +272,14 @@ func TestConfineWithChildEnvAppliesConfigBehindBwrap(t *testing.T) {
 	}
 	const hidden = "/tmp/evil.so"
 	cmd := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
+	cmd.Env = []string{"LD_PRELOAD=" + hidden, "MY_SERVER_FLAG=1"}
 	orig := slices.Clone(cmd.Args)
-	if err := w.ConfineWithChildEnv(cmd, cwd, ChildEnvDelta{Set: map[string]string{"LD_PRELOAD": hidden, "MY_SERVER_FLAG": "1"}}); err != nil {
-		t.Fatalf("ConfineWithChildEnv: %v", err)
+	if err := w.Confine(cmd, cwd); err != nil {
+		t.Fatalf("Confine: %v", err)
 	}
 
 	if cmd.Path != "/usr/bin/bwrap" {
-		t.Errorf("ConfineWithChildEnv must still prepend the backend: path=%q", cmd.Path)
+		t.Errorf("Confine must still prepend the backend: path=%q", cmd.Path)
 	}
 	// The command itself is untouched and still last.
 	sep := slices.Index(cmd.Args, "--")
@@ -296,8 +307,9 @@ func TestConfineWithChildEnvAppliesConfigBehindBwrap(t *testing.T) {
 		t.Fatalf("NewWrapper: %v", err)
 	}
 	infra := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
-	if err := wOff.ConfineTrustedInfraWithChildEnv(infra, cwdOff, ChildEnvDelta{Set: map[string]string{"MY_SERVER_FLAG": "1"}}); err != nil {
-		t.Fatalf("ConfineTrustedInfraWithChildEnv: %v", err)
+	infra.Env = []string{"MY_SERVER_FLAG=1"}
+	if err := wOff.ConfineTrustedInfra(infra, cwdOff); err != nil {
+		t.Fatalf("ConfineTrustedInfra: %v", err)
 	}
 	if slices.Contains(infra.Args, "--unshare-net") {
 		t.Errorf("trusted-infrastructure child env must keep the network carve-out: %v", infra.Args)
@@ -307,27 +319,23 @@ func TestConfineWithChildEnvAppliesConfigBehindBwrap(t *testing.T) {
 	}
 }
 
-// TestConfineWithChildEnvUnsetsFloorRemovedNames is the bwrap half of Medium
-// #2's proof at the backend.
-//
-// bwrap starts the confined child from the LAUNCHER's environment, so a name the
-// floor removed from the child's environment would reach the child anyway
-// unless the child-env channel says otherwise. --unsetenv is that statement,
-// delivered over the private fd beside the assignments. The reductions arrive
-// sorted so the payload stays deterministic.
-func TestConfineWithChildEnvUnsetsFloorRemovedNames(t *testing.T) {
+// TestConfineUnsetsLauncherNamesTheChildLacks: bwrap starts the confined child
+// from the LAUNCHER's environment, so a launcher name the child's environment
+// does not carry would reach the child anyway unless the child-env channel says
+// otherwise. --unsetenv is that statement, delivered over the private fd beside
+// the assignments. A child environment identical to the launcher's needs no
+// channel, so the argv and fds stay untouched.
+func TestConfineUnsetsLauncherNamesTheChildLacks(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
 	w, err := NewWrapper(rp, "/usr/bin/bwrap", "/tmp/evener-session")
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
 	cmd := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
+	cmd.Env = []string{"npm_config_cache=/tmp/scratch/npm"}
 	orig := slices.Clone(cmd.Args)
-	if err := w.ConfineWithChildEnv(cmd, cwd, ChildEnvDelta{
-		Set:   map[string]string{"npm_config_cache": "/tmp/scratch/npm"},
-		Unset: []string{"SSH_AUTH_SOCK", "AWS_SECRET_ACCESS_KEY"},
-	}); err != nil {
-		t.Fatalf("ConfineWithChildEnv: %v", err)
+	if err := w.Confine(cmd, cwd); err != nil {
+		t.Fatalf("Confine: %v", err)
 	}
 
 	sep := slices.Index(cmd.Args, "--")
@@ -335,33 +343,21 @@ func TestConfineWithChildEnvUnsetsFloorRemovedNames(t *testing.T) {
 		t.Fatalf("original command must survive after --: %v", cmd.Args)
 	}
 	set, unset := bwrapChildEnv(t, cmd)
-	if !slices.Equal(unset, []string{"AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK"}) {
-		t.Errorf("child-env unsets = %v, want both floor-removed names in sorted order", unset)
+	if !slices.Equal(unset, []string{"PATH"}) {
+		t.Errorf("child-env unsets = %v, want the launcher's PATH the child lacks", unset)
 	}
 	if got := set["npm_config_cache"]; got != "/tmp/scratch/npm" {
-		t.Errorf("child-env set npm_config_cache = %q, want the derived redirect", got)
-	}
-	// Both halves ride the private fd, never the launcher's command line.
-	for _, name := range unset {
-		assertNoArgvValue(t, cmd.Args, name)
+		t.Errorf("child-env set npm_config_cache = %q, want the child's value", got)
 	}
 
-	// An unset-only delta still gets a channel; a delta with neither half leaves
-	// the argv and fds untouched, so no backend pays for an unused file.
-	unsetOnly := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
-	if err := w.ConfineWithChildEnv(unsetOnly, cwd, ChildEnvDelta{Unset: []string{"DOCKER_HOST"}}); err != nil {
-		t.Fatalf("ConfineWithChildEnv: %v", err)
+	same := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
+	same.Env = slices.Clone(launcherEnv)
+	want := slices.Clone(same.Args)
+	if err := w.Confine(same, cwd); err != nil {
+		t.Fatalf("Confine: %v", err)
 	}
-	if _, unset := bwrapChildEnv(t, unsetOnly); !slices.Equal(unset, []string{"DOCKER_HOST"}) {
-		t.Errorf("an unset-only delta delivered %v, want [DOCKER_HOST]", unset)
-	}
-	empty := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
-	want := slices.Clone(empty.Args)
-	if err := w.ConfineWithChildEnv(empty, cwd, ChildEnvDelta{}); err != nil {
-		t.Fatalf("ConfineWithChildEnv: %v", err)
-	}
-	if sep := slices.Index(empty.Args, "--"); sep < 0 || !slices.Equal(empty.Args[sep+1:], want) || slices.Contains(empty.Args, "--args") || empty.ExtraFiles != nil {
-		t.Errorf("an empty delta must leave the child argv unchanged: %v", empty.Args)
+	if sep := slices.Index(same.Args, "--"); sep < 0 || !slices.Equal(same.Args[sep+1:], want) || slices.Contains(same.Args, "--args") || same.ExtraFiles != nil {
+		t.Errorf("a child environment equal to the launcher's must leave the child argv unchanged: %v", same.Args)
 	}
 }
 
@@ -396,7 +392,7 @@ func TestChildEnvArgvSeatbeltUsesReaderAfterSeparator(t *testing.T) {
 // bwrap flags, while the Seatbelt helper reads "-NAME" and "+NAME=VALUE".
 // Unsets come first and names are sorted, so the payload is deterministic.
 func TestChildEnvPayloadRecords(t *testing.T) {
-	delta := ChildEnvDelta{
+	delta := childEnvDelta{
 		Set:   map[string]string{"MULTI": "line1\nline2", "LD_PRELOAD": "/tmp/evil.so"},
 		Unset: []string{"SSH_AUTH_SOCK"},
 	}
@@ -432,7 +428,7 @@ func TestChildEnvScriptAppliesTheFdWithoutEvaluatingValues(t *testing.T) {
 		t.Skipf("child-env reader %s not installed: %v", childEnvReader, err)
 	}
 	const value = "line1\nline2 $HOME $(id) `id`"
-	f, err := childEnvFile(BackendSeatbelt, ChildEnvDelta{
+	f, err := childEnvFile(BackendSeatbelt, childEnvDelta{
 		Set: map[string]string{
 			"SECRET_VALUE":       value,
 			"logging.level.root": "debug",
@@ -467,7 +463,7 @@ func TestChildEnvScriptAppliesTheFdWithoutEvaluatingValues(t *testing.T) {
 	// The reader closes the private fd before exec, so the server inherits no
 	// extra descriptor.
 	if _, err := os.Stat("/dev/fd"); err == nil {
-		probe, err := childEnvFile(BackendSeatbelt, ChildEnvDelta{Set: map[string]string{"PROBE": "x"}})
+		probe, err := childEnvFile(BackendSeatbelt, childEnvDelta{Set: map[string]string{"PROBE": "x"}})
 		if err != nil {
 			t.Fatalf("childEnvFile: %v", err)
 		}
@@ -500,18 +496,18 @@ func TestChildEnvRejectsEmbeddedNUL(t *testing.T) {
 	const injected = "fixture-value-before-the-nul"
 	cases := []struct {
 		name     string
-		delta    ChildEnvDelta
+		env      string
 		wantName string
 	}{
-		{"set value", ChildEnvDelta{Set: map[string]string{"MCP_TOKEN": injected + "\x00--args"}}, "MCP_TOKEN"},
-		{"set name", ChildEnvDelta{Set: map[string]string{"MCP\x00TOKEN": "x"}}, "MCP"},
-		{"unset name", ChildEnvDelta{Unset: []string{"MCP\x00TOKEN"}}, "MCP"},
+		{"value", "MCP_TOKEN=" + injected + "\x00--args", "MCP_TOKEN"},
+		{"name", "MCP\x00TOKEN=x", "MCP"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("/bin/bash", "-c", "echo hi") //nolint:noctx // test-only cmd, never run
+			cmd.Env = []string{tc.env}
 			orig := slices.Clone(cmd.Args)
-			err := w.ConfineWithChildEnv(cmd, cwd, tc.delta)
+			err := w.Confine(cmd, cwd)
 			if err == nil {
 				t.Fatal("a child env carrying a NUL byte must be refused")
 			}
@@ -526,24 +522,17 @@ func TestChildEnvRejectsEmbeddedNUL(t *testing.T) {
 			}
 		})
 	}
-	// The unconfined path frames no records, but a NUL still cannot survive an
-	// exec, so it refuses there too rather than half-applying the delta.
-	var nilWrapper *Wrapper
-	cmd := exec.Command("/bin/echo", "hi") //nolint:noctx // test-only cmd, never run
-	if err := nilWrapper.ConfineWithChildEnv(cmd, "", ChildEnvDelta{Set: map[string]string{"MCP_TOKEN": injected + "\x00x"}}); err == nil {
-		t.Error("a NUL byte must be refused on the unconfined path too")
-	}
 }
 
-// TestConfineWithChildEnvWiresSeatbeltReader proves the production Seatbelt
+// TestConfineWiresSeatbeltReader proves the production Seatbelt
 // wiring on a host that cannot run sandbox-exec: it drives the real
-// ConfineWithChildEnv, so the test fails if the wrapper stops attaching the
+// Confine, so the test fails if the wrapper stops attaching the
 // payload fd or stops splicing the reader at the fd the payload actually landed
 // on. Only the platform-specific policy rendering is stubbed (wrapSeatbelt is
 // the package's existing seam); the same argv builder the darwin path uses still
 // produces the sandbox-exec command. The live darwin suite proves the whole
 // thing against the real kernel.
-func TestConfineWithChildEnvWiresSeatbeltReader(t *testing.T) {
+func TestConfineWiresSeatbeltReader(t *testing.T) {
 	rp, cwd, _ := resolveFixture(t, ModeRestricted, true)
 	rp.Backend = BackendSeatbelt
 	sessionTmp := t.TempDir()
@@ -560,11 +549,10 @@ func TestConfineWithChildEnvWiresSeatbeltReader(t *testing.T) {
 
 	const secret = "seatbelt-fixture-secret-value-7009"
 	cmd := exec.Command("/usr/bin/env") //nolint:noctx // test-only cmd, never run
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.Env = []string{"logging.level.root=debug", "MCP_SERVER_TOKEN=" + secret}
 	orig := slices.Clone(cmd.Args)
 	// A pre-existing extra file makes the payload land on child fd 4, so the
-	// reader script must name the fd ConfineWithChildEnv computed, not a
-	// hardcoded 3.
+	// reader script must name the fd Confine computed, not a hardcoded 3.
 	prior, err := os.CreateTemp(t.TempDir(), "prior-fd-*")
 	if err != nil {
 		t.Fatalf("create prior extra fd: %v", err)
@@ -572,11 +560,8 @@ func TestConfineWithChildEnvWiresSeatbeltReader(t *testing.T) {
 	t.Cleanup(func() { _ = prior.Close() })
 	cmd.ExtraFiles = []*os.File{prior}
 
-	if err := w.ConfineWithChildEnv(cmd, cwd, ChildEnvDelta{
-		Set:   map[string]string{"logging.level.root": "debug", "MCP_SERVER_TOKEN": secret},
-		Unset: []string{"SSH_AUTH_SOCK"},
-	}); err != nil {
-		t.Fatalf("ConfineWithChildEnv: %v", err)
+	if err := w.Confine(cmd, cwd); err != nil {
+		t.Fatalf("Confine: %v", err)
 	}
 
 	if len(cmd.ExtraFiles) != 2 {
@@ -586,8 +571,8 @@ func TestConfineWithChildEnvWiresSeatbeltReader(t *testing.T) {
 	if set["MCP_SERVER_TOKEN"] != secret || set["logging.level.root"] != "debug" {
 		t.Errorf("private child-env fd did not carry the assignments: set=%v unset=%v", set, unset)
 	}
-	if !slices.Equal(unset, []string{"SSH_AUTH_SOCK"}) {
-		t.Errorf("private child-env fd unsets = %v, want [SSH_AUTH_SOCK]", unset)
+	if !slices.Equal(unset, []string{"PATH"}) {
+		t.Errorf("private child-env fd unsets = %v, want the launcher's PATH", unset)
 	}
 
 	reader := slices.Index(cmd.Args, childEnvReader)
@@ -628,9 +613,9 @@ func TestChildEnvFdRoundTripsThroughRealBwrap(t *testing.T) {
 	}
 	const secret = "child-env-fixture-value-4e11"
 	cmd := exec.Command("/bin/sh", "-c", `printf '%s' "$MCP_SERVER_TOKEN"`)
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
-	if err := w.ConfineWithChildEnv(cmd, cwd, ChildEnvDelta{Set: map[string]string{"MCP_SERVER_TOKEN": secret}}); err != nil {
-		t.Fatalf("ConfineWithChildEnv: %v", err)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "MCP_SERVER_TOKEN=" + secret}
+	if err := w.Confine(cmd, cwd); err != nil {
+		t.Fatalf("Confine: %v", err)
 	}
 	t.Cleanup(func() {
 		for _, f := range cmd.ExtraFiles {
@@ -644,28 +629,6 @@ func TestChildEnvFdRoundTripsThroughRealBwrap(t *testing.T) {
 	}
 	if string(out) != secret {
 		t.Errorf("confined child saw MCP_SERVER_TOKEN=%q, want %q", out, secret)
-	}
-}
-
-// TestConfineWithChildEnvNilWrapperJoinsCmdEnv pins the unconfined case: with no
-// backend there is no launcher, so the child's own environment is cmd.Env and
-// the assignments belong there. A nil wrapper must not panic on the missing
-// separator.
-func TestConfineWithChildEnvNilWrapperJoinsCmdEnv(t *testing.T) {
-	var w *Wrapper
-	cmd := exec.Command("/bin/echo", "hi") //nolint:noctx // test-only cmd, never run
-	cmd.Env = []string{"KEEP=1", "OVERRIDE=old"}
-	wantArgs := slices.Clone(cmd.Args)
-	if err := w.ConfineWithChildEnv(cmd, "/somewhere", ChildEnvDelta{Set: map[string]string{"OVERRIDE": "new", "ADDED": "2"}, Unset: []string{"KEEP"}}); err != nil {
-		t.Fatalf("ConfineWithChildEnv: %v", err)
-	}
-
-	if !slices.Equal(cmd.Args, wantArgs) {
-		t.Errorf("an unsandboxed spawn must not gain argv: %v", cmd.Args)
-	}
-	joined := strings.Join(cmd.Env, "\n")
-	if strings.Contains(joined, "KEEP=1") || !strings.Contains(joined, "ADDED=2") || strings.Contains(joined, "OVERRIDE=old") || !strings.Contains(joined, "OVERRIDE=new") {
-		t.Errorf("nil-wrapper child env = %v", cmd.Env)
 	}
 }
 
