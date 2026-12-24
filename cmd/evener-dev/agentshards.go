@@ -494,6 +494,18 @@ func runShards(cfg shardsConfig) int {
 		return 1
 	}
 	buildArgs = append(buildArgs, "-o", build, buildTarget)
+	// A -race test build shares no compiled package with the live-stack build,
+	// and spends most of its time in one compile that uses one core, so the two
+	// run side by side. A plain test build compiles the same packages, so the
+	// live-stack build follows it and finds them cached.
+	liveStack := func() liveStackBuild { return cfg.timedLiveStack(in, logdir) }
+	if cfg.liveStack && slices.Contains(parsed.build, "-race") {
+		started := make(chan liveStackBuild, 1)
+		go func() { started <- cfg.timedLiveStack(in, logdir) }()
+		liveStack = sync.OnceValue(func() liveStackBuild { return <-started })
+		// A failed test build returns early; its sibling must not outlive the run.
+		defer liveStack()
+	}
 	buildStart := time.Now()
 	if err = cfg.runToLog(in, buildLog, buildDir, "go", buildArgs...); err != nil {
 		if code := in.exitCode(); code != 0 {
@@ -510,17 +522,16 @@ func runShards(cfg shardsConfig) int {
 
 	phases := []phaseTime{{"build", buildSeconds}}
 	if cfg.liveStack {
-		liveStackStart := time.Now()
-		env, err := cfg.prepareLiveStack(in, logdir)
-		phases = append(phases, phaseTime{"live-stack", time.Since(liveStackStart).Seconds()})
-		if err != nil {
+		live := liveStack()
+		phases = append(phases, phaseTime{"live-stack", live.seconds})
+		if err := live.err; err != nil {
 			if code := in.exitCode(); code != 0 {
 				return code
 			}
 			_, _ = fmt.Fprintf(cfg.stderr, "%s-shards: %v\n", cfg.label, err)
 			return 1
 		}
-		cfg.env = env
+		cfg.env = live.env
 	}
 
 	// The test set's identity keys the survey cache; the same listing also
@@ -1074,6 +1085,19 @@ func writeFileAtomic(path string, data []byte) error {
 	}
 	tmpName = ""
 	return nil
+}
+
+// liveStackBuild is what one prepareLiveStack returned and its wall seconds.
+type liveStackBuild struct {
+	env     []string
+	err     error
+	seconds float64
+}
+
+func (cfg shardsConfig) timedLiveStack(in *interrupter, logdir string) liveStackBuild {
+	start := time.Now()
+	env, err := cfg.prepareLiveStack(in, logdir)
+	return liveStackBuild{env, err, time.Since(start).Seconds()}
 }
 
 // prepareLiveStack builds ./cmd/evener once for the whole run and returns the
