@@ -787,6 +787,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	srv.SetClientConversationProvenanceFunc(w.conversationProvenance)
 	if fullHost != nil {
 		srv.SetPendingAskSnapshotFunc(fullHost.session.PendingAskSnapshot)
+		srv.SetSessionTools(func() *agent.Session { return fullHost.session })
 	}
 	srv.RefreshThreadEnvelope()
 	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{

@@ -17,7 +17,9 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
@@ -636,5 +638,90 @@ func TestToolsOnlyAskUserRootOnlyAndPendingSnapshot(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// RestoreExternalPendingAskFromTranscript restores unanswered asks even when
+	// the ACP harness emitted trailing assistant text after ask_user, and drops
+	// asks whose turn settled as interrupted (Stop).
+	writeTranscript := func(turns []schema.Turn) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "transcript.jsonl")
+		w, err := transcript.NewWriter(p, transcript.Header{SessionID: root.ID(), WorkingDir: workDir})
+		if err != nil {
+			t.Fatalf("NewWriter: %v", err)
+		}
+		for _, turn := range turns {
+			if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorSynced, Place: transcript.PlaceInTurn(turn.TurnID)}); err != nil {
+				_ = w.Close()
+				t.Fatalf("Record: %v", err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		return p
+	}
+	askStateJSON, err := json.Marshal(schema.AskUserState{
+		Version: 1,
+		Questions: []schema.AskUserQuestion{{
+			Header:   "Region",
+			Question: "Which region should we target?",
+			Options:  []schema.AskUserOption{{Label: "us-east-1"}, {Label: "eu-west-1"}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	askTurnWithTrailingText := []schema.Turn{
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnUserInput, Message: llm.User("deploy")},
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnAssistant, Message: llm.Message{
+			Role: llm.RoleAssistant,
+			Content: []llm.ContentPart{{
+				Kind:     llm.ContentToolCall,
+				ToolCall: &llm.ToolCallData{ID: "acp-call-1", Name: "ask_user", Arguments: args},
+			}},
+		}},
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnToolResults, Message: llm.Message{
+			Role: llm.RoleTool,
+			Content: []llm.ContentPart{{
+				Kind:       llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{ToolCallID: "acp-call-1", Name: "ask_user", Content: askUserAckText, ToolState: askStateJSON},
+			}},
+		}},
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnAssistant, Message: llm.Assistant("Waiting for your choice.")},
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}},
+	}
+	restored, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:       true,
+		ToolsOnlyResume: true,
+		StateDir:        stateDir,
+		testOnly:        testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(restored): %v", err)
+	}
+	defer restored.Close()
+	restored.RestoreExternalPendingAskFromTranscript(writeTranscript(askTurnWithTrailingText))
+	if q, st := restored.PendingAskSnapshot(); q == nil || q.CallID != "acp-call-1" || q.TurnID != "turn-acp-1" || len(st.Calls) != 1 {
+		t.Fatalf("restored pending ask with trailing text = q:%+v st:%+v, want acp-call-1/turn-acp-1", q, st)
+	}
+
+	// Interrupted turn (Stop) must not restore pending ask.
+	interruptedTurns := append(slices.Clone(askTurnWithTrailingText[:len(askTurnWithTrailingText)-1]),
+		schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnInterrupted}},
+	)
+	restoredStopped, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:       true,
+		ToolsOnlyResume: true,
+		StateDir:        stateDir,
+		testOnly:        testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(restoredStopped): %v", err)
+	}
+	defer restoredStopped.Close()
+	restoredStopped.RestoreExternalPendingAskFromTranscript(writeTranscript(interruptedTurns))
+	if q, st := restoredStopped.PendingAskSnapshot(); q != nil || len(st.Calls) != 0 {
+		t.Fatalf("interrupted turn must not restore pending ask, got q:%+v st:%+v", q, st)
 	}
 }

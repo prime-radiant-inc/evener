@@ -288,12 +288,12 @@ func TestACPMCPServiceFullModeLifecycleAndStreaming(t *testing.T) {
 	for _, td := range tools {
 		toolNames = append(toolNames, td.Name)
 	}
-	for _, want := range []string{"read_file", "edit_file", "shell", "memory_write", "notes_agent_set", "find_session_transcripts"} {
+	for _, want := range []string{"read_file", "edit_file", "shell", "memory_write", "notes_agent_set", "find_session_transcripts", "ask_user"} {
 		if !slices.Contains(toolNames, want) {
 			t.Fatalf("/tools missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"communicate", "compact_context", "ask_user", "delegate", "delegate_send"} {
+	for _, forbidden := range []string{"communicate", "compact_context", "delegate", "delegate_send"} {
 		if slices.Contains(toolNames, forbidden) {
 			t.Fatalf("/tools must omit %q", forbidden)
 		}

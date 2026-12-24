@@ -448,13 +448,16 @@ func (s *Server) RefreshPendingAskAndNotify() {
 		if threadID == "" || processing {
 			return nil
 		}
-		return []appserver.SequencedNotification{
-			s.appNotifier.Record(ref, appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+		return s.recordAppNotifications(threadID, []pendingAppNotification{{
+			threadID: threadID,
+			ref:      ref,
+			method:   appwire.NotifyThreadStatusChanged,
+			params: appwire.ThreadStatusChangedParams{
 				ThreadID: threadID,
 				Ref:      ref,
 				Status:   appwire.ThreadStatus{Type: statusType},
-			}),
-		}
+			},
+		}})
 	})
 }
 
