@@ -23,12 +23,14 @@ import (
 
 // Capability-URL authentication for the hub web edge.
 //
-// The hub generates (or loads) a long-lived random token at startup and
-// prints an auth URL with the token as a path segment. A user visits
-// the URL once per browser; the /auth/<token> handler validates the token
-// and sets a httpOnly + SameSite=Lax cookie, named per-hub (cookieName) so
-// hubs sharing a host don't clobber each other's cookie. The cookie holds a
-// random secret of that browser's own (BrowserSessions), never the token.
+// The hub generates (or loads) a long-lived random token at startup. The
+// sign-in links it prints carry a single-use code instead (sign_in_code.go).
+// A link holding the token itself, as phone pairing and older bookmarks and
+// installed apps do, keeps working: the /auth/<token> handler validates the
+// token. Either way the hub sets a httpOnly + SameSite=Lax cookie, named
+// per-hub (cookieName) so hubs sharing a host don't clobber each other's
+// cookie. The cookie holds a random secret of that browser's own
+// (BrowserSessions), never the token.
 // Every subsequent request must carry the cookie, or the token itself in an
 // "Authorization: Bearer" header for scripted and native clients.
 //
@@ -194,10 +196,9 @@ func AuthGuard(sessions *BrowserSessions) func(http.Handler) http.Handler {
 				if strings.Contains(r.Header.Get("Accept"), "text/html") {
 					http.Error(w,
 						"Unauthorized.\n\n"+
-							"This browser hasn't been authorized for this hub. Get the\n"+
-							"auth URL from the hub operator (logged at startup) or read\n"+
-							"the auth token from "+TokenFileName+" in the hub state\n"+
-							"directory, then visit /auth/<value>.",
+							"This browser isn't signed in to this hub. Run\n"+
+							"'evener hub login-url' on the hub's computer, then open\n"+
+							"the link it prints here.",
 						http.StatusUnauthorized)
 					return
 				}
@@ -209,6 +210,9 @@ func AuthGuard(sessions *BrowserSessions) func(http.Handler) http.Handler {
 			// app is in use. Bearer (scripted) clients get no cookie.
 			if secret != "" {
 				setAuthCookie(w, token, secret)
+				var done func()
+				r, done = sessions.admit(r, secret)
+				defer done()
 			}
 			next.ServeHTTP(w, r)
 		})

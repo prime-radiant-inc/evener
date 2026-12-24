@@ -1,6 +1,8 @@
 package hubedge
 
 import (
+	"cmp"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,10 +14,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
@@ -65,6 +69,10 @@ type BrowserSessions struct {
 	loaded   bool // the stored sessions are in sessions, so a save cannot lose any
 	sessions map[string]browserSession
 	upgrades map[string]browserUpgrade
+	codes    map[string]time.Time // unused sign-in codes by hash, with their expiry
+	// open holds each browser's requests in progress, its socket among them, so
+	// that revoking the browser ends them.
+	open map[string]map[*http.Request]context.CancelFunc
 }
 
 type browserUpgrade struct {
@@ -82,6 +90,8 @@ func LoadBrowserSessions(hubStateRoot, token string, log *slog.Logger) *BrowserS
 		log:      log,
 		sessions: map[string]browserSession{},
 		upgrades: map[string]browserUpgrade{},
+		codes:    map[string]time.Time{},
+		open:     map[string]map[*http.Request]context.CancelFunc{},
 	}
 	if hubStateRoot == "" || token == "" {
 		b.loaded = true
@@ -164,13 +174,7 @@ func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, credent
 	switch {
 	case secret != "":
 	case tokensEqual(credential, b.token):
-		b.mu.Lock()
-		var err error
-		secret, err = b.create(r, time.Now())
-		b.mu.Unlock()
-		if err != nil {
-			b.log.Warn("browser signed in only until the hub restarts", "path", b.path, "error", err)
-		}
+		secret = b.start(r)
 	case b.use(credential):
 		secret = credential
 	default:
@@ -178,6 +182,108 @@ func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, credent
 	}
 	setAuthCookie(w, b.token, secret)
 	return true
+}
+
+// start signs the requesting browser in as a new session.
+func (b *BrowserSessions) start(r *http.Request) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	secret, err := b.create(r, time.Now())
+	if err != nil {
+		b.log.Warn("browser signed in only until the hub restarts", "path", b.path, "error", err)
+	}
+	return secret
+}
+
+type browserSessionContextKey struct{}
+
+// admit ties a request to the browser session that signed it in: List can tell
+// which session is asking, and Revoke ends the request. The caller must call
+// done when the request finishes.
+func (b *BrowserSessions) admit(r *http.Request, secret string) (admitted *http.Request, done func()) {
+	key := hashBrowserSecret(secret)
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), browserSessionContextKey{}, key))
+	admitted = r.WithContext(ctx)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.sessions[key]; !ok { // revoked since the cookie was checked
+		cancel()
+		return admitted, cancel
+	}
+	if b.open[key] == nil {
+		b.open[key] = map[*http.Request]context.CancelFunc{}
+	}
+	b.open[key][admitted] = cancel
+	return admitted, func() {
+		cancel()
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.open[key], admitted)
+		if len(b.open[key]) == 0 {
+			delete(b.open, key)
+		}
+	}
+}
+
+// List describes the signed-in browsers, the one ctx's request came from first
+// and the rest by most recent use.
+func (b *BrowserSessions) List(ctx context.Context) ([]appwire.SignInEntry, error) {
+	current, _ := ctx.Value(browserSessionContextKey{}).(string)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.load(); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	entries := []appwire.SignInEntry{}
+	for id, s := range b.sessions {
+		if s.expired(now) {
+			continue
+		}
+		entries = append(entries, appwire.SignInEntry{
+			ID:         id,
+			UserAgent:  s.UserAgent,
+			CreatedAt:  s.CreatedAt.UnixMilli(),
+			LastUsedAt: s.LastUsedAt.UnixMilli(),
+			Current:    id == current,
+		})
+	}
+	slices.SortFunc(entries, func(x, y appwire.SignInEntry) int {
+		if x.Current != y.Current {
+			if x.Current {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(y.LastUsedAt, x.LastUsedAt), cmp.Compare(y.CreatedAt, x.CreatedAt), cmp.Compare(x.ID, y.ID))
+	})
+	return entries, nil
+}
+
+// Revoke signs out the browser List calls id, along with any installed app that
+// shares its session, and ends its requests in progress. A revocation that
+// cannot be saved fails and changes nothing, because a restart would undo it.
+func (b *BrowserSessions) Revoke(id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.load(); err != nil {
+		return err
+	}
+	session, ok := b.sessions[id]
+	if !ok {
+		return nil
+	}
+	delete(b.sessions, id)
+	if err := b.save(time.Now()); err != nil {
+		b.sessions[id] = session
+		return err
+	}
+	maps.DeleteFunc(b.upgrades, func(_ string, u browserUpgrade) bool { return hashBrowserSecret(u.secret) == id })
+	for _, cancel := range b.open[id] {
+		cancel()
+	}
+	return nil
 }
 
 // upgrade replaces a cookie that holds the hub token with a secret of the

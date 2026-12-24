@@ -5645,6 +5645,48 @@ export interface SettingsStorageOverview {
   stateDir?: string;
 }
 
+export interface SignInCreateLinkResponse {
+  /**
+   * Path is relative to the hub's origin. It signs in one browser, once.
+   */
+  path: string;
+  /**
+   * ExpiresAt is Unix milliseconds.
+   */
+  expiresAt: number;
+}
+
+export interface SignInEntry {
+  /**
+   * ID names the sign-in for evener/signIn/revoke. It grants no access.
+   */
+  id: string;
+  /**
+   * UserAgent is what the client called itself when it signed in.
+   */
+  userAgent: string;
+  /**
+   * CreatedAt is Unix milliseconds.
+   */
+  createdAt: number;
+  /**
+   * LastUsedAt is Unix milliseconds, recorded at most once a day.
+   */
+  lastUsedAt: number;
+  /**
+   * Current marks the sign-in this connection was opened with.
+   */
+  current?: boolean;
+}
+
+export interface SignInListResponse {
+  signIns: SignInEntry[];
+}
+
+export interface SignInRevokeParams {
+  id: string;
+}
+
 export interface SkillDirsResponse {
   homeSkillsDir?: string;
   userSkillsDir?: string;
@@ -7337,6 +7379,9 @@ export const METHOD_NAMES = [
   "evener/devicePairing/read",
   "evener/devicePairing/approve",
   "evener/devicePairing/cancel",
+  "evener/signIn/list",
+  "evener/signIn/revoke",
+  "evener/signIn/createLink",
   "evener/navigation/read",
   "evener/favorite/set",
   "evener/archive/set",
@@ -8065,6 +8110,9 @@ export interface MethodTypes {
   "evener/devicePairing/read": { params: DevicePairingParams; result: DevicePairingStatus };
   "evener/devicePairing/approve": { params: DevicePairingApproveParams; result: DevicePairingStatus };
   "evener/devicePairing/cancel": { params: DevicePairingParams; result: DevicePairingStatus };
+  "evener/signIn/list": { params: EmptyParams; result: SignInListResponse };
+  "evener/signIn/revoke": { params: SignInRevokeParams; result: EmptyResponse };
+  "evener/signIn/createLink": { params: EmptyParams; result: SignInCreateLinkResponse };
   "evener/navigation/read": { params: NavigationReadParams; result: NavigationReadResponse };
   "evener/favorite/set": { params: FavoriteSetParams; result: FavoriteSetResponse };
   "evener/archive/set": { params: ArchiveParams; result: ArchiveResponse };

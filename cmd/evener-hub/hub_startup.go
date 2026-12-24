@@ -112,7 +112,8 @@ func publishEndpoint(web *WebServer, endpoint EndpointConfig, configIdentity, hu
 func announceHub(
 	stderr io.Writer,
 	record hubendpoint.Record,
-	runDir, hubStateRoot, authToken string,
+	runDir, hubStateRoot string,
+	createSignInCode func() (path string, expires time.Time),
 	hostname func() (string, error),
 	dist fs.FS,
 ) {
@@ -122,14 +123,14 @@ func announceHub(
 	if origin, originErr := browserLoginOrigin(record, hostname); originErr == nil {
 		log.Info(fmt.Sprintf("Browser address: %s (local: %s)", origin, record.LocalURL))
 		if isTerminalWriter(stderr) {
-			link := hubedge.AuthURLFor(origin, authToken)
-			log.Info("Private sign-in link (treat as a password): " + link)
+			path, _ := createSignInCode()
+			log.Info("Private sign-in link (signs in one browser, within ten minutes): " + origin + path)
 		}
 	} else {
 		log.Info(fmt.Sprintf("cannot advertise browser origin: %v", originErr))
 	}
 	log.Info("Keep this terminal running while you use Evener in the browser.")
-	log.Info("retrieve a browser login URL deliberately with evener hub login-url [--config PATH]; treat it as a password")
+	log.Info("get a new sign-in link at any time with evener hub login-url [--config PATH]; keep it private")
 	log.Info(fmt.Sprintf("Auth token file: %s (use as Authorization: Bearer ... for scripted clients)", filepath.Join(hubStateRoot, hubedge.TokenFileName)))
 	warnUnbuiltWebApp(stderr, dist)
 }

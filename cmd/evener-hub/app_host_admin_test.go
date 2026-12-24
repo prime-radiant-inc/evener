@@ -477,17 +477,21 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/devicePairing/read":    false,
 		"evener/devicePairing/approve": false,
 		"evener/devicePairing/cancel":  false,
-		"evener/dirs/create":           true, // discovery: create the host directory the spawn form asked for
-		"evener/favorite/set":          false,
-		"evener/files/search":          true, // discovery: fuzzy-search files under a remote host directory
-		"evener/git/head":              true, // discovery: read-only branch metadata for a remote path
-		"evener/harnesses/list":        true, // discovery: the host's own harnesses
-		"evener/harness/list":          true,
-		"evener/harness/action":        true,
-		"evener/harness/setMode":       true,
-		"evener/harness/diagnostic":    true,
-		"evener/harness/options":       true, // discovery: one harness's advertised config options
-		"evener/host/request":          false,
+		// Sign-ins admit clients to this Hub alone.
+		"evener/signIn/list":        false,
+		"evener/signIn/revoke":      false,
+		"evener/signIn/createLink":  false,
+		"evener/dirs/create":        true, // discovery: create the host directory the spawn form asked for
+		"evener/favorite/set":       false,
+		"evener/files/search":       true, // discovery: fuzzy-search files under a remote host directory
+		"evener/git/head":           true, // discovery: read-only branch metadata for a remote path
+		"evener/harnesses/list":     true, // discovery: the host's own harnesses
+		"evener/harness/list":       true,
+		"evener/harness/action":     true,
+		"evener/harness/setMode":    true,
+		"evener/harness/diagnostic": true,
+		"evener/harness/options":    true, // discovery: one harness's advertised config options
+		"evener/host/request":       false,
 		// Private Manager input requires the caller's authenticated bridge
 		// binding and must never be available through the generic admin proxy.
 		"evener/hub/session-tools/input": false,
