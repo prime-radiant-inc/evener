@@ -27,7 +27,7 @@ func TestS3Cov_ParseMakefileTargets(t *testing.T) {
 		".PHONY: build",
 		"",
 	}, "\n"))
-	got := parseMakefileTargets(filepath.Join(dir, "Makefile"))
+	got := makefileTargetsAt(t, filepath.Join(dir, "Makefile"))
 	want := map[string]bool{"build": true, "test": true, "lint": true}
 	if len(got) != len(want) {
 		t.Fatalf("targets = %v, want keys %v", got, want)
@@ -38,7 +38,7 @@ func TestS3Cov_ParseMakefileTargets(t *testing.T) {
 		}
 	}
 	// Missing file returns nil.
-	if parseMakefileTargets(filepath.Join(dir, "nope")) != nil {
+	if makefileTargetsAt(t, filepath.Join(dir, "nope")) != nil {
 		t.Fatal("expected nil for missing file")
 	}
 }
@@ -58,7 +58,7 @@ func TestS3Cov_ParseMakefileTargets_ScanError(t *testing.T) {
 		"test: build",
 		"",
 	}, "\n"))
-	got := parseMakefileTargets(filepath.Join(dir, "Makefile"))
+	got := makefileTargetsAt(t, filepath.Join(dir, "Makefile"))
 	if got != nil {
 		t.Fatalf("expected nil targets on scan error, got %v", got)
 	}
@@ -68,22 +68,22 @@ func TestS3Cov_ParsePackageJsonScripts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s3cov_write(t, dir, "package.json", `{"scripts":{"test":"jest","build":"tsc"}}`)
-	got := parsePackageJsonScripts(filepath.Join(dir, "package.json"))
+	got := packageJSONScriptsAt(t, filepath.Join(dir, "package.json"))
 	if len(got) != 2 || got[0] != "build" || got[1] != "test" {
 		t.Fatalf("scripts = %v, want sorted [build test]", got)
 	}
 	// Missing file and invalid JSON both return nil.
-	if parsePackageJsonScripts(filepath.Join(dir, "nope")) != nil {
+	if packageJSONScriptsAt(t, filepath.Join(dir, "nope")) != nil {
 		t.Fatal("expected nil for missing file")
 	}
 	s3cov_write(t, dir, "bad.json", "{not json")
-	if parsePackageJsonScripts(filepath.Join(dir, "bad.json")) != nil {
+	if packageJSONScriptsAt(t, filepath.Join(dir, "bad.json")) != nil {
 		t.Fatal("expected nil for invalid JSON")
 	}
 	// No scripts stays nil rather than becoming an empty slice: the key
 	// collection preserves the previous shape.
 	s3cov_write(t, dir, "empty.json", `{"scripts":{}}`)
-	if got := parsePackageJsonScripts(filepath.Join(dir, "empty.json")); got != nil {
+	if got := packageJSONScriptsAt(t, filepath.Join(dir, "empty.json")); got != nil {
 		t.Fatalf("no scripts = %v, want nil", got)
 	}
 }

@@ -2,15 +2,19 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"primeradiant.com/evener/agent/schema"
 )
@@ -19,6 +23,11 @@ const (
 	maxDirDepth  = 3   // how deep to show directories
 	maxFileDepth = 2   // how deep to show files (shallower to save tokens)
 	maxEntries   = 200 // cap tree entries to keep prompt manageable
+
+	// maxWorkspaceMetaFileBytes is a backstop far above any real go.mod,
+	// package.json or Makefile. It only stops a pathological file from
+	// exhausting the daemon that hosts every session.
+	maxWorkspaceMetaFileBytes = 16 << 20
 )
 
 // excludedDirs are directories skipped during workspace scanning.
@@ -218,30 +227,38 @@ func formatTree(root string, entries []treeEntry, truncated bool, entryLimit int
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// detectBuildSystem examines the workspace root for build system files and
-// extracts useful metadata (targets, scripts, project type).
-func detectBuildSystem(root string) string {
+// detectBuildSystem examines the workspace for build system files and
+// extracts useful metadata (targets, scripts, project type). Every lookup goes
+// through one os.Root, so no absolute path, "..", or symlink pulls a file from
+// outside the workspace into the model prompt.
+func detectBuildSystem(dir string) string {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }() // read-only handle; close error is immaterial
+
 	var parts []string
 
 	// Makefile: extract targets.
-	if targets := parseMakefileTargets(filepath.Join(root, "Makefile")); len(targets) > 0 {
+	if targets := parseMakefileTargets(root, "Makefile"); len(targets) > 0 {
 		parts = append(parts, "Makefile targets: "+strings.Join(targets, ", "))
-	} else if targets := parseMakefileTargets(filepath.Join(root, "makefile")); len(targets) > 0 {
+	} else if targets := parseMakefileTargets(root, "makefile"); len(targets) > 0 {
 		parts = append(parts, "Makefile targets: "+strings.Join(targets, ", "))
 	}
 
 	// package.json: extract scripts.
-	if scripts := parsePackageJsonScripts(filepath.Join(root, "package.json")); len(scripts) > 0 {
+	if scripts := parsePackageJsonScripts(root, "package.json"); len(scripts) > 0 {
 		parts = append(parts, "package.json scripts: "+strings.Join(scripts, ", "))
 	}
 
 	// CMakeLists.txt.
-	if _, err := os.Stat(filepath.Join(root, "CMakeLists.txt")); err == nil {
+	if _, err := root.Stat("CMakeLists.txt"); err == nil {
 		parts = append(parts, "CMake project (CMakeLists.txt)")
 	}
 
 	// go.mod.
-	if b, err := os.ReadFile(filepath.Join(root, "go.mod")); err == nil {
+	if b, ok := readWorkspaceMetaFile(root, "go.mod"); ok {
 		for line := range strings.SplitSeq(string(b), "\n") {
 			if mod, ok := strings.CutPrefix(line, "module "); ok {
 				parts = append(parts, "Go module (go.mod): "+mod)
@@ -251,33 +268,59 @@ func detectBuildSystem(root string) string {
 	}
 
 	// Cargo.toml.
-	if _, err := os.Stat(filepath.Join(root, "Cargo.toml")); err == nil {
+	if _, err := root.Stat("Cargo.toml"); err == nil {
 		parts = append(parts, "Rust project (Cargo.toml)")
 	}
 
 	// pyproject.toml or setup.py.
-	if _, err := os.Stat(filepath.Join(root, "pyproject.toml")); err == nil {
+	if _, err := root.Stat("pyproject.toml"); err == nil {
 		parts = append(parts, "Python project (pyproject.toml)")
-	} else if _, err := os.Stat(filepath.Join(root, "setup.py")); err == nil {
+	} else if _, err := root.Stat("setup.py"); err == nil {
 		parts = append(parts, "Python project (setup.py)")
 	}
 
 	// pytest.ini or setup.cfg with pytest section.
-	if _, err := os.Stat(filepath.Join(root, "pytest.ini")); err == nil {
+	if _, err := root.Stat("pytest.ini"); err == nil {
 		parts = append(parts, "pytest configured (pytest.ini)")
 	}
 
 	// Dockerfile.
-	if _, err := os.Stat(filepath.Join(root, "Dockerfile")); err == nil {
+	if _, err := root.Stat("Dockerfile"); err == nil {
 		parts = append(parts, "Dockerfile present")
 	}
-	if _, err := os.Stat(filepath.Join(root, "docker-compose.yml")); err == nil {
+	if _, err := root.Stat("docker-compose.yml"); err == nil {
 		parts = append(parts, "docker-compose.yml present")
-	} else if _, err := os.Stat(filepath.Join(root, "docker-compose.yaml")); err == nil {
+	} else if _, err := root.Stat("docker-compose.yaml"); err == nil {
 		parts = append(parts, "docker-compose.yaml present")
 	}
 
 	return strings.Join(parts, "\n")
+}
+
+// readWorkspaceMetaFile reads one build-hint file inside root. Only a regular
+// file within the cap counts; a FIFO, device, directory, link out of root, or
+// oversized file reads as absent. The open is nonblocking so a FIFO cannot
+// stall the scan waiting for a writer.
+func readWorkspaceMetaFile(root *os.Root, name string) ([]byte, bool) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }() // read-only handle; close error is immaterial
+
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxWorkspaceMetaFileBytes+1))
+	if err != nil {
+		return nil, false
+	}
+	if len(b) > maxWorkspaceMetaFileBytes {
+		slog.Warn("workspace build hint skipped: file exceeds size cap", "file", name, "cap_bytes", maxWorkspaceMetaFileBytes)
+		return nil, false
+	}
+	return b, true
 }
 
 // makefileAssignment matches a variable assignment operator (":=", "::=",
@@ -300,16 +343,10 @@ var makefileInclude = regexp.MustCompile(`^-?include\s+(?:\$\(dir \$\(lastword \
 // of variables and an include line, with rules living in included files)
 // still yields its real targets. Only includes named targets (not pattern
 // rules or implicit rules).
-func parseMakefileTargets(path string) []string {
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = root.Close() }()
-
+func parseMakefileTargets(root *os.Root, name string) []string {
 	var targets []string
 	seen := make(map[string]bool)
-	if !appendMakefileTargets(root, filepath.Base(path), &targets, seen, 0) {
+	if !appendMakefileTargets(root, name, &targets, seen, 0) {
 		return nil
 	}
 	return targets
@@ -327,13 +364,12 @@ func parseMakefileTargets(path string) []string {
 // Returns false on a scan error, telling the caller to discard the whole
 // (now-partial) result rather than publish it as if it were complete.
 func appendMakefileTargets(root *os.Root, path string, targets *[]string, seen map[string]bool, depth int) bool {
-	f, err := root.Open(path)
-	if err != nil {
-		return true // an unreadable file (missing Makefile, bad include) isn't a scan error
+	b, ok := readWorkspaceMetaFile(root, path)
+	if !ok {
+		return true // an absent file (missing Makefile, bad include) isn't a scan error
 	}
-	defer func() { _ = f.Close() }() // read-only handle; close error is immaterial
 
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(bytes.NewReader(b))
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -390,7 +426,7 @@ func appendMakefileTargets(root *os.Root, path string, targets *[]string, seen m
 		}
 	}
 
-	// A scan error (I/O failure or a line over the 64KB token limit) looks
+	// A scan error (a line over the 64KB token limit) looks
 	// identical to a clean EOF unless we check Err(): Scan() returns false
 	// for both. Treat a scan error the same as a file we couldn't open at
 	// all, rather than silently returning a partial, misleadingly-"complete"
@@ -399,9 +435,9 @@ func appendMakefileTargets(root *os.Root, path string, targets *[]string, seen m
 }
 
 // parsePackageJsonScripts extracts script names from a package.json file.
-func parsePackageJsonScripts(path string) []string {
-	b, err := os.ReadFile(path)
-	if err != nil {
+func parsePackageJsonScripts(root *os.Root, name string) []string {
+	b, ok := readWorkspaceMetaFile(root, name)
+	if !ok {
 		return nil
 	}
 

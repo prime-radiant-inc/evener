@@ -8,6 +8,28 @@ import (
 	"testing"
 )
 
+// openWorkspaceRootFor opens the directory holding path as the workspace root
+// the build-hint parsers read through, returning it with path's base name.
+func openWorkspaceRootFor(t *testing.T, path string) (*os.Root, string) {
+	t.Helper()
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	return root, filepath.Base(path)
+}
+
+func makefileTargetsAt(t *testing.T, path string) []string {
+	t.Helper()
+	return parseMakefileTargets(openWorkspaceRootFor(t, path))
+}
+
+func packageJSONScriptsAt(t *testing.T, path string) []string {
+	t.Helper()
+	return parsePackageJsonScripts(openWorkspaceRootFor(t, path))
+}
+
 // TestParseMakefileTargetsFollowsIncludes pins the split-Makefile shape: rules
 // live in make/*.mk and the root holds only variables and the include line. A
 // parser that reads the root alone returns variable names here, which is worse
@@ -29,7 +51,7 @@ func TestParseMakefileTargetsFollowsIncludes(t *testing.T) {
 	write("make/building.mk", ".PHONY: build\n\nbuild:\n\t@echo build\n")
 	write("make/testing.mk", ".PHONY: test vet\n\ntest:\n\t@echo test\n\nvet:\n\t@echo vet\n")
 
-	got := parseMakefileTargets(filepath.Join(root, "Makefile"))
+	got := makefileTargetsAt(t, filepath.Join(root, "Makefile"))
 
 	for _, want := range []string{"build", "test", "vet"} {
 		if !slices.Contains(got, want) {
@@ -63,7 +85,7 @@ func TestParseMakefileTargetsSkipsPlainEqualsAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := parseMakefileTargets(filepath.Join(root, "Makefile"))
+	got := makefileTargetsAt(t, filepath.Join(root, "Makefile"))
 
 	if !slices.Contains(got, "build") {
 		t.Errorf("missing target %q; got %v", "build", got)
