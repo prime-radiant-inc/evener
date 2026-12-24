@@ -316,12 +316,10 @@ func resolvePaths(name LayerName, in Layer, resolve func(string) (string, error)
 		if value == "" {
 			return ""
 		}
-		path, err := resolve(value)
-		if err != nil {
-			diags = append(diags, Diagnostic{Layer: name, Field: field, Message: err.Error()})
-			return ""
+		if kept := list(field, []string{value}); len(kept) > 0 {
+			return kept[0]
 		}
-		return path
+		return ""
 	}
 	in.SkillsDirs = list("skills_dirs", in.SkillsDirs)
 	in.PluginDirs = list("plugin_dirs", in.PluginDirs)
