@@ -13,7 +13,6 @@ public struct ContextGauge: Equatable, Sendable {
     public let used: Int
     public let ceiling: Int
     public let pressure: Double
-    public let remaining: Int
     public let hasCustomThreshold: Bool
 
     public init(model: ThreadModel) {
@@ -29,11 +28,11 @@ public struct ContextGauge: Equatable, Sendable {
         } else {
             pressure = 0
         }
-        remaining = max(0, ceiling - model.contextUsed)
     }
 
-    public var percent: Int {
-        Int((pressure * 100).rounded())
+    /// The pressure as a whole percent, or none past any whole percent.
+    public var percent: Int? {
+        Int(exactly: (pressure * 100).rounded())
     }
 
     public var tone: Tone {
