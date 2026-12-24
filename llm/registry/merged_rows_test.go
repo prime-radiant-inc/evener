@@ -8,6 +8,7 @@ import (
 // Every process that loads a registry keeps it, so a load may add little to the
 // parsed catalog that its layers share.
 func TestLoad_MergedRecordsRetainLittleBesideTheCatalog(t *testing.T) {
+	// Not parallel: it reads process-global heap statistics.
 	load := func() *Registry {
 		r, err := Load(WithStateRoot(t.TempDir()), WithNoUserLayer(), WithOffline(true), WithEnv(mapEnv(nil)))
 		if err != nil {

@@ -1016,7 +1016,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 	}
 	row := Model{ID: ref.Model, WireID: hit.wireID}
 	if hit.rowID != "" {
-		row = rec.rows[hit.rowID].model()
+		row = cloneRow(rec.rows[hit.rowID]).model()
 		row.WireID = hit.wireID
 	}
 	// Surface, Family, and Headers are rebuilt by the replay so glob rows

@@ -318,7 +318,7 @@ func (r *Registry) canonicalRow(base *record, ref, altID, rowID string) Model {
 	var row Model
 	if rowID != "" {
 		if m, ok := base.rows[rowID]; ok {
-			row = m.model()
+			row = cloneRow(m).model()
 		}
 	}
 	// The caps and provenance sinks are discarded: only the transport

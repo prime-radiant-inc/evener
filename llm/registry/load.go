@@ -209,9 +209,9 @@ type mergedRow struct {
 	Disabled  *bool
 }
 
-// model returns the row as a Model that shares no transport or header with it.
+// model returns the row as a Model that shares its transport and headers. A
+// caller that edits those takes it from cloneRow's copy.
 func (row mergedRow) model() Model {
-	row = cloneRow(row)
 	return Model{
 		ID: row.ID, WireID: row.WireID, AliasOf: row.AliasOf, Family: row.Family,
 		Protocol: row.Protocol, Transport: row.Transport, Headers: row.Headers,
@@ -1465,6 +1465,7 @@ func (r *Registry) Provider(id string) (Provider, bool) {
 		return Provider{}, false
 	}
 	provider := cloneProviderView(rec.head)
+	provider.Models = make(map[string]Model, len(rec.rows))
 	for id, row := range rec.rows {
 		provider.Models[id] = cloneModelView(row.model())
 	}
