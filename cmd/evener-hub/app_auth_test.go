@@ -931,8 +931,9 @@ func TestOpenAIStateDirFromEnvUsesLaunchEnvStateHome(t *testing.T) {
 // launch env with no home falls back to the account database's home, as the
 // session started under it does, and a relative home names none.
 func TestOpenAIStateDirFromEnvMapUsesLaunchEnvHome(t *testing.T) {
-	got, err := openAIStateDirFromEnvMap(map[string]string{envvars.Home.Name: "/launch/home"})
-	if want := filepath.Join("/launch/home", ".local", "state", "evener"); err != nil || got != want {
+	launchHome := t.TempDir()
+	got, err := openAIStateDirFromEnvMap(map[string]string{envvars.Home.Name: launchHome})
+	if want := filepath.Join(launchHome, ".local", "state", "evener"); err != nil || got != want {
 		t.Fatalf("stateDir=%q, %v, want launch home %q", got, err, want)
 	}
 	if _, err := openAIStateDirFromEnvMap(map[string]string{envvars.Home.Name: "home"}); !errors.Is(err, userdirs.ErrNoStateHome) {
