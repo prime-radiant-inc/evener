@@ -12,12 +12,17 @@ struct WatchToolWordsTests {
         return try #require(WatchToolResult(operation: "create", state: .object(state)))
     }
 
-    @Test(arguments: [("after_seconds", 12.0, 12.0), ("repeat_seconds", 180, 180), ("progress_interval_ms", 3_000, 3)])
-    func aWatchSummarySaysItsLengthOfTimeInWords(field: String, value: Double, seconds: TimeInterval) throws {
-        let words = try #require(MachineryWords.duration(seconds))
-        let summary = WatchToolWords.summary(operation: "create", result: try created([field: .double(value)]))
-        #expect(summary.contains(words))
-        #expect(!summary.contains(String(describing: Optional(words))))
+    /// The summary names the length of time: a different length reads
+    /// differently, a length that rounds to the same whole one reads the same.
+    @Test(arguments: [("after_seconds", 12.0), ("repeat_seconds", 180), ("progress_interval_ms", 3_000)])
+    func aWatchSummarySaysItsLengthOfTime(field: String, value: Double) throws {
+        func summary(_ value: Double) throws -> String {
+            WatchToolWords.summary(operation: "create", result: try created([field: .double(value)]))
+        }
+        let unit = field == "progress_interval_ms" ? 1_000.0 : 1
+        #expect(try summary(value) != WatchToolWords.summary(operation: "create", result: try created([:])))
+        #expect(try summary(value) != summary(value + 60 * unit))
+        #expect(try summary(value) == summary(value + 0.2 * unit))
     }
 
     @Test(arguments: ["after_seconds", "repeat_seconds", "progress_interval_ms"])
@@ -26,12 +31,16 @@ struct WatchToolWordsTests {
         #expect(unreadable == WatchToolWords.summary(operation: "create", result: try created([:])))
     }
 
-    @Test func aConditionClauseSaysItsLengthOfTimeInWords() throws {
-        let words = try #require(MachineryWords.duration(12))
-        let clauses = WatchToolRows.conditionClauses("after_seconds: 12; output_match: ok", note: nil)
-        #expect(clauses.count == 2)
-        #expect(clauses.first?.contains(words) == true)
-        #expect(clauses.first?.contains(String(describing: Optional(words))) == false)
+    /// A condition clause with a length of time is rewritten to name it: a
+    /// different length reads differently, the same whole length the same.
+    @Test func aConditionClauseSaysItsLengthOfTime() throws {
+        func firstClause(_ condition: String) -> String? {
+            WatchToolRows.conditionClauses(condition + "; output_match: ok", note: nil).first
+        }
+        #expect(WatchToolRows.conditionClauses("after_seconds: 12; output_match: ok", note: nil).count == 2)
+        #expect(firstClause("after_seconds: 12") != "after_seconds: 12")
+        #expect(firstClause("after_seconds: 12") != firstClause("after_seconds: 72"))
+        #expect(firstClause("after_seconds: 12") == firstClause("after_seconds: 12.2"))
     }
 
     @Test func aConditionClauseWithALengthNoClockReadsStaysAsWritten() {

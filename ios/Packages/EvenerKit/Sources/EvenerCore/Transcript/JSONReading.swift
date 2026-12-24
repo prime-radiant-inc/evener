@@ -6,8 +6,9 @@ import Foundation
 // parseJSONObject). Every reader degrades to "absent" rather than throwing,
 // because none of this JSON has a shape the client controls.
 
-/// The largest integer a JavaScript client reads exactly: the hub's bound on
-/// every count it sends.
+/// The largest integer a JavaScript client reads exactly. The hub sends no
+/// navigation count past it, and the client reads any other count past it as
+/// unknown or clamps it here.
 let maxWireCount = 9_007_199_254_740_991
 
 extension JSONValue {

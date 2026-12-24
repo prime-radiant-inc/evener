@@ -415,7 +415,9 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             queue: QueueState(depth: .max, ids: ["a"]), statusType: "active",
             pending: [PendingInput(id: "m", text: "x", attachmentCount: 0, delivery: .queued)])
         #expect(rows.shown.map(\.id) == ["queue:a", "queue:index-1", "queue:index-2"])
-        #expect(rows.moreQueued > 1_000_000)
+        // Every entry the depth counts, clamped to the wire bound, and the
+        // local queued message, less the ones shown.
+        #expect(rows.moreQueued == maxWireCount + 1 - shownQueuedLimit)
     }
 
     @Test func attachmentCountsTooLargeToAddAreMissing() {
