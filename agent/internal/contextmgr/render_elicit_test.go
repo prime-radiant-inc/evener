@@ -168,3 +168,13 @@ func TestRenderTurnForElicitEscapesModelAuthoredFrames(t *testing.T) {
 		})
 	}
 }
+
+// renderTurnForElicit is one turn's entry as renderHistoryForElicit writes it
+// when the budget keeps it whole, or "" for a turn with no textual content.
+func renderTurnForElicit(t schema.Turn) string {
+	label, body := elicitEntry(t)
+	if body == "" {
+		return ""
+	}
+	return helperEntry(label, body)
+}

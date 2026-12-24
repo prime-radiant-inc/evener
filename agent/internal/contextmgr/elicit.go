@@ -106,22 +106,12 @@ func renderHistoryForElicit(history []schema.Turn, maxChars int) string {
 	return strings.Join(parts, "")
 }
 
-// renderTurnForElicit renders one turn as a helper-prompt entry (helperEntry)
-// including tool-call arguments and tool-result content — the parts that carry
-// the exact values the elicitor must preserve. Returns "" for turns with no
-// textual content.
-func renderTurnForElicit(t schema.Turn) string {
-	label, body := elicitEntry(t)
-	if body == "" {
-		return ""
-	}
-	return helperEntry(label, body)
-}
-
 // elicitEntry is the heading and body of t's entry in the note-elicitation
-// prompt, with an empty body for a turn with no textual content.
+// prompt, including tool-call arguments and tool-result content (the parts that
+// carry the exact values the elicitor must preserve), with an empty body for a
+// turn with no textual content.
 //
-// The escape replay applies to model prose applies here too
+// The escape that replay applies to model prose applies here too
 // (escapeHelperText): a frame a model wrote in its own reply, in an input an
 // agent recorded, or in a steer an agent sent reaches the elicitor escaped, and
 // a compaction artifact's fenced bodies are read through. A reply the person
