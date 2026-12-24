@@ -33,6 +33,26 @@ type workspace struct {
 	// goReadByTypeScript are the Go files TypeScript-tree code names, such
 	// as tests that read Go source to pin its constants.
 	goReadByTypeScript map[string]bool
+	// embeds are the //go:embed patterns of every package.
+	embeds []embedPattern
+}
+
+// embedPattern is a //go:embed pattern in the package in dir, or in its tests
+// alone.
+type embedPattern struct {
+	dir, pattern string
+	test         bool
+}
+
+// takesIn reports whether the pattern matches file or a directory holding it,
+// which is how go build picks what it embeds, Go source included.
+func (e embedPattern) takesIn(file string) bool {
+	for p := file; p != e.dir && atOrUnder(p, e.dir); p = path.Dir(p) {
+		if matched, err := path.Match(path.Join(e.dir, e.pattern), p); matched && err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // goFileLiteral matches a quoted string naming a Go file, optionally as a
@@ -104,6 +124,7 @@ type parsedFile struct {
 	test    bool
 	imports []string
 	names   []string
+	embeds  []string
 	// walks reports a call that walks a directory tree.
 	walks bool
 }
@@ -181,6 +202,9 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		if file.test {
 			deps = &ws.packages[file.dir].test
 		}
+		for _, pattern := range file.embeds {
+			ws.embeds = append(ws.embeds, embedPattern{file.dir, pattern, file.test})
+		}
 		for _, imp := range file.imports {
 			if dir, ok := importDirs[imp]; ok {
 				deps.add(dir)
@@ -246,7 +270,7 @@ func (ws *workspace) packageSource(file string) (string, bool) {
 // parseGoFile collects a file's imports and the paths it names: each
 // string literal, the literal arguments of a Join call joined into one path
 // (filepath.Join(root, "cmd", "evener-hub", "frontend") names the frontend,
-// while its "frontend" alone names nothing), and each //go:embed pattern.
+// while its "frontend" alone names nothing), and its //go:embed patterns.
 func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 	parsed := parsedFile{dir: path.Dir(file), test: strings.HasSuffix(file, "_test.go")}
 	f, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(file)), nil, parser.ParseComments|parser.SkipObjectResolution)
@@ -285,7 +309,11 @@ func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 		for _, comment := range group.List {
 			if patterns, ok := strings.CutPrefix(comment.Text, "//go:embed "); ok {
 				for pattern := range strings.FieldsSeq(patterns) {
-					parsed.names = append(parsed.names, embedDir(pattern))
+					pattern = strings.TrimPrefix(pattern, "all:")
+					if quoted, err := strconv.Unquote(pattern); err == nil {
+						pattern = quoted
+					}
+					parsed.embeds = append(parsed.embeds, pattern)
 				}
 			}
 		}
@@ -320,19 +348,6 @@ func joinedLiteralRuns(args []ast.Expr, joined map[*ast.BasicLit]bool) []string 
 	}
 	flush()
 	return runs
-}
-
-// embedDir is the directory part of an embed pattern before its first glob
-// character, or the pattern itself when it has none.
-func embedDir(pattern string) string {
-	pattern = strings.TrimPrefix(pattern, "all:")
-	if pattern, err := strconv.Unquote(pattern); err == nil {
-		return pattern
-	}
-	if i := strings.IndexAny(pattern, "*?["); i >= 0 {
-		return path.Dir(pattern[:i])
-	}
-	return pattern
 }
 
 // readsWholeTree reports whether a test file may read the whole repository:
