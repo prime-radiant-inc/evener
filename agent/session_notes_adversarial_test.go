@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -122,6 +123,10 @@ func TestCanonicalSessionURLServedRoots(t *testing.T) {
 	if err := os.Symlink(filepath.Join(artifacts, "report.md"), insideArtifactsLink); err != nil {
 		t.Fatal(err)
 	}
+	brokenLink := filepath.Join(cwd, "broken.md")
+	if err := os.Symlink("missing.md", brokenLink); err != nil {
+		t.Fatal(err)
+	}
 	artifactsAlias := filepath.Join(base, "artifacts-alias")
 	if err := os.Symlink(artifacts, artifactsAlias); err != nil {
 		t.Fatal(err)
@@ -137,6 +142,8 @@ func TestCanonicalSessionURLServedRoots(t *testing.T) {
 		{"artifacts absolute bare path", filepath.Join(artifacts, "report.md"), fileURL(filepath.Join(artifacts, "report.md"))},
 		{"scratch file URL", fileURL(filepath.Join(scratch, "shot.png")), fileURL(filepath.Join(scratch, "shot.png"))},
 		{"symlink staying inside artifacts", fileURL(insideArtifactsLink), fileURL(insideArtifactsLink)},
+		{"file not created yet", "docs/later/new.md", fileURL(filepath.Join(cwd, "docs", "later", "new.md"))},
+		{"alias to a file not created yet rebases", fileURL(filepath.Join(artifactsAlias, "new.md")), fileURL(filepath.Join(artifacts, "new.md"))},
 		{"alias outside the advertised root rebases", fileURL(filepath.Join(artifactsAlias, "report.md")), fileURL(filepath.Join(artifacts, "report.md"))},
 	}
 	for _, tc := range accepted {
@@ -167,10 +174,15 @@ func TestCanonicalSessionURLServedRoots(t *testing.T) {
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := canonicalSessionURL(tc.input, cwd, artifacts, scratch)
-			if err == nil || !strings.Contains(err.Error(), "outside the session scope") {
+			if !errors.Is(err, errOutsideSessionScope) {
 				t.Fatalf("canonicalSessionURL(%q) = %q, %v; want an out-of-scope refusal", tc.input, got, err)
 			}
 		})
+	}
+	for _, input := range []string{"broken.md", fileURL(brokenLink), "broken.md/new.md"} {
+		if got, err := canonicalSessionURL(input, cwd, artifacts, scratch); !errors.Is(err, execenv.ErrUnresolvedPath) {
+			t.Errorf("canonicalSessionURL(%q) = %q, %v; want ErrUnresolvedPath", input, got, err)
+		}
 	}
 	if got, err := canonicalSessionURL("docs/plan.md", "", artifacts, scratch); err == nil {
 		t.Fatalf("relative path without cwd = %q; want refusal", got)

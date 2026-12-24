@@ -636,9 +636,9 @@ func canonicalFilePath(path, cwd string, extraRoots []string, raw string) (strin
 		return "", fmt.Errorf("urls/add: absolute path %q has no session working directory", raw)
 	}
 	abs = filepath.Clean(abs)
-	canonicalAbs, ok := canonicalScopePath(abs, cwd, extraRoots)
-	if !ok {
-		return "", fmt.Errorf("urls/add: path %q is outside the session scope", raw)
+	canonicalAbs, err := canonicalScopePath(abs, cwd, extraRoots)
+	if err != nil {
+		return "", fmt.Errorf("urls/add: path %q %w", raw, err)
 	}
 	abs = canonicalAbs
 	// Serialize through net/url so path delimiters in filenames (#, ?, %)
@@ -653,14 +653,17 @@ func canonicalFilePath(path, cwd string, extraRoots []string, raw string) (strin
 	return out, nil
 }
 
+var errOutsideSessionScope = errors.New("is outside the session scope")
+
 // canonicalScopePath resolves abs against the session's served roots. A path
 // already spelled under one of the roots is kept as given so clients can bind
 // it; a path that reaches a root only through a symlink alias is rebased onto
 // the accepting root's spelling so the hub's advertised root still contains
-// it. The bool reports whether abs resolved inside a root; containment runs
+// it. The error is execenv.ErrUnresolvedPath when abs does not resolve and
+// errOutsideSessionScope when it resolves outside every root; containment runs
 // after symlink resolution, so neither a symlink nor a traversal can carry a
 // path outside the roots.
-func canonicalScopePath(abs, cwd string, extraRoots []string) (string, bool) {
+func canonicalScopePath(abs, cwd string, extraRoots []string) (string, error) {
 	roots := append([]string{cwd}, extraRoots...)
 	type acceptingRoot struct {
 		root     string
@@ -675,17 +678,19 @@ func canonicalScopePath(abs, cwd string, extraRoots []string) (string, bool) {
 		if !ok {
 			continue
 		}
-		if _, err := rb.ResolveUnderRoot(abs); err != nil {
+		if _, err := rb.ResolveUnderRoot(abs); errors.Is(err, execenv.ErrUnresolvedPath) {
+			return "", execenv.ErrUnresolvedPath
+		} else if err != nil {
 			continue
 		}
 		accepting = append(accepting, acceptingRoot{root: root, boundary: rb})
 	}
 	if len(accepting) == 0 {
-		return "", false
+		return "", errOutsideSessionScope
 	}
 	for _, root := range roots {
 		if strings.TrimSpace(root) != "" && pathWithinNotesScope(abs, root) {
-			return abs, true
+			return abs, nil
 		}
 	}
 	for _, accepted := range accepting {
@@ -701,9 +706,9 @@ func canonicalScopePath(abs, cwd string, extraRoots []string) (string, bool) {
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
-		return filepath.Join(filepath.Clean(accepted.root), rel), true
+		return filepath.Join(filepath.Clean(accepted.root), rel), nil
 	}
-	return "", false
+	return "", errOutsideSessionScope
 }
 
 // notesRootBoundary returns the RootBoundary view of a local execution
