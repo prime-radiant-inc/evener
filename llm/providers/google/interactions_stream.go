@@ -18,6 +18,15 @@ import (
 	"primeradiant.com/evener/llm/providers/internal/transport"
 )
 
+// A step or held-back event costs the decoder many times its wire bytes, so the
+// stream's byte budget alone does not bound one interaction's memory. Real
+// interactions run to at most hundreds of steps, and hold back at most one
+// reply's deltas while an earlier step stays open.
+const (
+	maxInteractionSteps          = 1 << 16
+	maxInteractionDeferredEvents = 1 << 20
+)
+
 type interactionStreamSlot struct {
 	index          int
 	stepType       string
@@ -121,6 +130,7 @@ type interactionStreamAccumulator struct {
 
 	slots         map[int]*interactionStreamSlot
 	nextEmitIndex int
+	deferredCount int // events held across every slot's deferredEvents
 }
 
 func newInteractionStreamAccumulator(stream *llm.ChanStream, instance, wireModel, requestedModel string, summariesDisabled bool) *interactionStreamAccumulator {
@@ -149,6 +159,18 @@ func (a *interactionStreamAccumulator) ensureSlot(idx int, stepType string) *int
 	return slot
 }
 
+// checkSize reports an interaction that has outgrown its step or held-back
+// event limit.
+func (a *interactionStreamAccumulator) checkSize(steps int) error {
+	if steps > maxInteractionSteps {
+		return fmt.Errorf("%w: exceeds %d interaction steps", transport.ErrResponseTooLarge, maxInteractionSteps)
+	}
+	if a.deferredCount > maxInteractionDeferredEvents {
+		return fmt.Errorf("%w: exceeds %d out-of-order interaction events", transport.ErrResponseTooLarge, maxInteractionDeferredEvents)
+	}
+	return nil
+}
+
 func (a *interactionStreamAccumulator) send(ev llm.StreamEvent) {
 	if a.stream != nil {
 		a.stream.Send(ev)
@@ -159,6 +181,7 @@ func (a *interactionStreamAccumulator) flushDeferred(slot *interactionStreamSlot
 	for _, ev := range slot.deferredEvents {
 		a.send(ev)
 	}
+	a.deferredCount -= len(slot.deferredEvents)
 	slot.deferredEvents = nil
 }
 
@@ -173,6 +196,7 @@ func (a *interactionStreamAccumulator) emit(slot *interactionStreamSlot, ev llm.
 	}
 	if slot.index > a.nextEmitIndex {
 		slot.deferredEvents = append(slot.deferredEvents, ev)
+		a.deferredCount++
 		return
 	}
 	a.send(ev)
@@ -546,6 +570,9 @@ func (a *interactionStreamAccumulator) complete(payload map[string]any, evData [
 	var rawTermArgs []json.RawMessage
 	var rawTermCaptured bool
 	termSteps, _ := interCopy["steps"].([]any)
+	if err := a.checkSize(len(termSteps)); err != nil {
+		return llm.Response{}, err
+	}
 	for stepIdx, rawStep := range termSteps {
 		stepMap, ok := rawStep.(map[string]any)
 		if !ok {
@@ -872,8 +899,12 @@ func decodeInteractionStream(
 				case "step.stop":
 					acc.handleStepStop(idx, protocolhttp.DecodeObject(event.Usage))
 				}
+				return acc.checkSize(len(acc.slots))
 			case "interaction.completed":
 				r, err := acc.complete(protocolhttp.DecodeObject(ev.Data), ev.Data)
+				if errors.Is(err, transport.ErrResponseTooLarge) {
+					return err
+				}
 				if err != nil {
 					return &transport.FatalStreamError{Err: llm.RewriteErrorProvider(err, provider)}
 				}

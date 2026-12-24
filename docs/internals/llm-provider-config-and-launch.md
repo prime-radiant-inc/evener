@@ -94,12 +94,16 @@ limit. Each bound sits above the largest real response:
 | One streamed response | 512 MiB | A reply at the largest output-token limit in one-token deltas, under about 100 MiB |
 
 The bounds count bytes, not memory: decoded JSON takes more memory than its
-bytes, so they limit a response's footprint without fixing its exact size.
+bytes, so they limit a response's footprint without fixing its exact size. A
+streamed Google interaction, whose steps and out-of-order events each cost many
+times their bytes, is also bounded at 65,536 steps and 1,048,576 events held
+back for an earlier step.
 
 A successful response that outgrows a bound is a retryable stream error, so it
 follows the same retry path as a reply cut off mid-stream. The one exception is
-a stored Google interaction, which may still be running at Google: it stays a
-permanent pending-interaction error carrying the interaction's ID. A non-2xx
+a streamed, stored Google interaction whose ID has arrived, which may still be
+running at Google: it stays a permanent pending-interaction error carrying that
+ID. A non-2xx
 body cut short at its bound is still classified by its status.
 
 ## Request-path recovery guarantees

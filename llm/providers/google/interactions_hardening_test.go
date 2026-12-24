@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/internal/transport"
 )
 
 // interactionSteps builds the response "steps" array from step maps.
@@ -150,6 +152,14 @@ func TestInteractionOversizedSSEEventFailsTheStream(t *testing.T) {
 	sse := `data: {"event_type":"interaction.created","interaction":{"id":"int_huge","status":"in_progress"}}` + "\n\n" +
 		"event: step.revision\ndata: " + strings.Repeat("x", 65<<20) + "\n\n" +
 		`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}` + "\n\n"
+	requireOversizedInteraction(t, sse, llm.ErrSSEEventTooLarge)
+}
+
+// requireOversizedInteraction decodes sse as an unstored and as a stored
+// interaction and requires both to fail with want: retryable when unstored,
+// pending under the interaction's ID when stored.
+func requireOversizedInteraction(t *testing.T, sse string, want error) {
+	t.Helper()
 	for _, stored := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.Background())
 		stream := llm.NewChanStream(cancel)
@@ -162,8 +172,8 @@ func TestInteractionOversizedSSEEventFailsTheStream(t *testing.T) {
 			}
 		}
 		cancel()
-		if !errors.Is(err, llm.ErrSSEEventTooLarge) {
-			t.Fatalf("stored=%t: error = %v, want ErrSSEEventTooLarge", stored, err)
+		if !errors.Is(err, want) {
+			t.Fatalf("stored=%t: error = %v, want %v", stored, err, want)
 		}
 		if got := errors.Is(err, ErrPendingInteractionStatus); got != stored {
 			t.Fatalf("stored=%t: error = %v, pending = %t", stored, err, got)
@@ -181,4 +191,69 @@ func hardeningJSON(t *testing.T, v any) []byte {
 		t.Fatalf("marshal: %v", err)
 	}
 	return b
+}
+
+// A stream that opens steps, or holds back events for a step whose turn has not
+// come, without end fails like any other oversized response, whether the steps
+// arrive one by one or together in the closing event.
+func TestInteractionUnboundedStepStateFailsTheStream(t *testing.T) {
+	t.Parallel()
+	const created = `data: {"event_type":"interaction.created","interaction":{"id":"int_huge","status":"in_progress"}}` + "\n\n"
+	const completed = `data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}` + "\n\n"
+	const steps = 200_000
+	for _, tc := range []struct {
+		name string
+		body func(b *strings.Builder)
+	}{
+		{"streamed steps", func(b *strings.Builder) {
+			for i := range steps {
+				fmt.Fprintf(b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{}}\n\n", i)
+			}
+			b.WriteString(completed)
+		}},
+		{"held-back events", func(b *strings.Builder) {
+			content := `{"type":"text","text":"x"}` + strings.Repeat(`,{"type":"text","text":"x"}`, 100_000)
+			b.WriteString(strings.Repeat(`data: {"event_type":"step.start","index":1,"step":{"type":"model_output","content":[`+content+"]}}\n\n", 11))
+			b.WriteString(completed)
+		}},
+		{"closing event steps", func(b *strings.Builder) {
+			b.WriteString(`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed","steps":[{}`)
+			b.WriteString(strings.Repeat(",{}", steps))
+			b.WriteString("]}}\n\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if raceDetectorEnabled && tc.name == "held-back events" {
+				t.Skip("holds back a million events, which race instrumentation slows many times over")
+			}
+			var b strings.Builder
+			b.WriteString(created)
+			tc.body(&b)
+			requireOversizedInteraction(t, b.String(), transport.ErrResponseTooLarge)
+		})
+	}
+}
+
+// A very long real interaction completes: thousands of steps, and a reply of
+// over a hundred thousand deltas held back behind a step that never closes.
+func TestInteractionLongRealStreamCompletes(t *testing.T) {
+	t.Parallel()
+	const steps, deltas = 5_000, 150_000
+	var b strings.Builder
+	b.WriteString(`data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}` + "\n\n")
+	for i := 1; i <= steps; i++ {
+		fmt.Fprintf(&b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{\"type\":\"google_search_call\",\"id\":\"s%d\"}}\n\n", i, i)
+		fmt.Fprintf(&b, "data: {\"event_type\":\"step.stop\",\"index\":%d}\n\n", i)
+	}
+	fmt.Fprintf(&b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{\"type\":\"model_output\"}}\n\n", steps+1)
+	b.WriteString(strings.Repeat(fmt.Sprintf("data: {\"event_type\":\"step.delta\",\"index\":%d,\"delta\":{\"type\":\"text\",\"text\":\"token \"}}\n\n", steps+1), deltas))
+	b.WriteString(`data: {"event_type":"interaction.completed","interaction":{"id":"int_long","status":"completed"}}` + "\n\n")
+	resp, _, err := runInteractionsSSETest(t, b.String(), "gemini-prod", "gemini-x", false)
+	if err != nil {
+		t.Fatalf("long interaction failed: %v", err)
+	}
+	if got, want := len(resp.Text()), deltas*len("token "); got != want {
+		t.Fatalf("reply holds %d bytes, want %d", got, want)
+	}
 }
