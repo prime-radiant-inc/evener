@@ -66,6 +66,9 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 	srv.SetNotesHumanSetFunc(func(outerID, note string) (appwire.NotesHumanSetResponse, error) {
 		return live.session().SetHumanNote(outerID, note)
 	})
+	srv.SetSessionMessageFunc(func(m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+		return live.session().AcceptPeerMessage(m)
+	})
 	srv.SetUrlsRemoveFunc(func(outerID, id string) (bool, error) {
 		return live.session().RemoveSessionURL(outerID, id)
 	})

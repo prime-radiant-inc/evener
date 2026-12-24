@@ -5136,6 +5136,22 @@ export interface SessionJobsResponse {
   jobs: JobActivityJob[];
 }
 
+export interface SessionMessageDeliverParams {
+  ref: string;
+  expectedInstanceId: string;
+  clientMutationId: string;
+  proof: SessionActorProof | null;
+  fromName: string;
+  fromProject?: string;
+  text: string;
+  provenance?: Causal;
+}
+
+export interface SessionMessageResponse {
+  delivery: string;
+  messageId: string;
+}
+
 export interface SessionObservationMetadata {
   ref: string;
   instanceId?: string;
@@ -7390,6 +7406,7 @@ export const METHOD_NAMES = [
   "evener/daemon/retire",
   "evener/daemon/status",
   "evener/daemon/idle-timeout/set",
+  "evener/session/message",
   "evener/thread/transcripts/list",
   "evener/thread/metadata/read",
   "evener/thread/activity/read",
@@ -7984,6 +8001,7 @@ export const STEERING_KINDS = [
   "provider-failure",
   "human-note",
   "delegate-nudge",
+  "session-message",
 ] as const;
 
 export type SteeringKind = (typeof STEERING_KINDS)[number];
@@ -8121,6 +8139,7 @@ export interface MethodTypes {
   "evener/daemon/retire": { params: DaemonRetireParams; result: DaemonRetireResponse };
   "evener/daemon/status": { params: DaemonStatusParams; result: DaemonStatusResponse };
   "evener/daemon/idle-timeout/set": { params: DaemonIdleTimeoutSetParams; result: DaemonIdleTimeoutSetResponse };
+  "evener/session/message": { params: SessionMessageDeliverParams; result: SessionMessageResponse };
   "evener/thread/transcripts/list": { params: ThreadTranscriptListParams; result: ThreadTranscriptListResponse };
   "evener/thread/metadata/read": { params: ThreadMetadataReadParams; result: ThreadReadResponse };
   "evener/thread/activity/read": { params: SessionActivityReadParams; result: SessionActivitySummary };

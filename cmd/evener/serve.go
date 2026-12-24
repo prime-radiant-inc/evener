@@ -105,6 +105,7 @@ type serveServer interface {
 	SetCompactFunc(func(context.Context) error)
 	SetGoalFunc(func(string) (bool, error))
 	SetNotesHumanSetFunc(func(outerID, note string) (appwire.NotesHumanSetResponse, error))
+	SetSessionMessageFunc(func(agent.PeerMessage) (appwire.SessionMessageDelivery, error))
 	SetUrlsRemoveFunc(func(outerID, id string) (bool, error))
 	// SetThreadEnvelopeSource replaces sixteen read-time session callbacks with
 	// one seam the daemon samples at change time. See server/thread_envelope.go.

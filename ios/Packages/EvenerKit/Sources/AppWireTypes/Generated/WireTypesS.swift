@@ -3740,6 +3740,116 @@ public struct SessionJobsResponse: Codable, Hashable, Sendable {
     }
 }
 
+public struct SessionMessageDeliverParams: Codable, Hashable, Sendable {
+    public var ref: String
+    public var expectedInstanceId: String
+    public var clientMutationId: String
+    public var proof: SessionActorProof?
+    public var fromName: String
+    public var fromProject: String
+    public var text: String
+    public var provenance: Causal?
+
+    public init(
+        ref: String = "",
+        expectedInstanceId: String = "",
+        clientMutationId: String = "",
+        proof: SessionActorProof? = nil,
+        fromName: String = "",
+        fromProject: String = "",
+        text: String = "",
+        provenance: Causal? = nil
+    ) {
+        self.ref = ref
+        self.expectedInstanceId = expectedInstanceId
+        self.clientMutationId = clientMutationId
+        self.proof = proof
+        self.fromName = fromName
+        self.fromProject = fromProject
+        self.text = text
+        self.provenance = provenance
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ref
+        case expectedInstanceId
+        case clientMutationId
+        case proof
+        case fromName
+        case fromProject
+        case text
+        case provenance
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SessionMessageDeliverParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+        self.expectedInstanceId = try container.decodeIfPresent(String.self, forKey: .expectedInstanceId) ?? ""
+        self.clientMutationId = try container.decodeIfPresent(String.self, forKey: .clientMutationId) ?? ""
+        self.proof = try container.decodeIfPresent(SessionActorProof.self, forKey: .proof)
+        self.fromName = try container.decodeIfPresent(String.self, forKey: .fromName) ?? ""
+        self.fromProject = try container.decodeIfPresent(String.self, forKey: .fromProject) ?? ""
+        self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.provenance = try container.decodeIfPresent(Causal.self, forKey: .provenance)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.ref, forKey: .ref)
+        try container.encode(self.expectedInstanceId, forKey: .expectedInstanceId)
+        try container.encode(self.clientMutationId, forKey: .clientMutationId)
+        if let value = self.proof {
+            try container.encode(value, forKey: .proof)
+        } else {
+            try container.encodeNil(forKey: .proof)
+        }
+        try container.encode(self.fromName, forKey: .fromName)
+        if !self.fromProject.isEmpty {
+            try container.encode(self.fromProject, forKey: .fromProject)
+        }
+        try container.encode(self.text, forKey: .text)
+        try container.encodeIfPresent(self.provenance, forKey: .provenance)
+    }
+}
+
+public struct SessionMessageResponse: Codable, Hashable, Sendable {
+    public var delivery: SessionMessageDelivery
+    public var messageId: String
+
+    public init(
+        delivery: SessionMessageDelivery = SessionMessageDelivery(rawValue: ""),
+        messageId: String = ""
+    ) {
+        self.delivery = delivery
+        self.messageId = messageId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case delivery
+        case messageId
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SessionMessageResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.delivery = try container.decodeIfPresent(SessionMessageDelivery.self, forKey: .delivery) ?? SessionMessageDelivery(rawValue: "")
+        self.messageId = try container.decodeIfPresent(String.self, forKey: .messageId) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.delivery, forKey: .delivery)
+        try container.encode(self.messageId, forKey: .messageId)
+    }
+}
+
 public struct SessionObservationMetadata: Codable, Hashable, Sendable {
     public var ref: String
     public var instanceId: String

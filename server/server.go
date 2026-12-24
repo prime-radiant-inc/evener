@@ -354,6 +354,9 @@ type Server struct {
 	// notesHumanSetFunc is called by the appwire notes/human/set method. The
 	// callback returns the full atomic acceptance result, including its receipt.
 	notesHumanSetFunc func(outerID, note string) (appwire.NotesHumanSetResponse, error)
+	// sessionMessageFunc is called by the evener/session/message method once the
+	// sender's proof is verified.
+	sessionMessageFunc func(agent.PeerMessage) (appwire.SessionMessageDelivery, error)
 	// urlsRemoveFunc is called by the appwire urls/remove method. The callback
 	// removes one URL list entry by id, reporting whether one was found. The
 	// outer clientMutationId travels with it so the session can journal the
@@ -704,6 +707,14 @@ func (s *Server) SetGoalFunc(fn func(objective string) (bool, error)) {
 func (s *Server) SetNotesHumanSetFunc(fn func(outerID, note string) (appwire.NotesHumanSetResponse, error)) {
 	s.mu.Lock()
 	s.notesHumanSetFunc = fn
+	s.mu.Unlock()
+}
+
+// SetSessionMessageFunc sets the function that durably accepts a message from
+// another session.
+func (s *Server) SetSessionMessageFunc(fn func(agent.PeerMessage) (appwire.SessionMessageDelivery, error)) {
+	s.mu.Lock()
+	s.sessionMessageFunc = fn
 	s.mu.Unlock()
 }
 
