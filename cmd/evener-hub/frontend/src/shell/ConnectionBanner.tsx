@@ -244,8 +244,9 @@ export function ConnectionBanner({
   // either way.
   if (state === "reconnecting") {
     const action: BannerAction = { label: "Retry now", onClick: () => client?.retryNow() };
-    if (closedReason === "auth")
+    if (closedReason === "auth") {
       return <Banner tone="danger" message={CLOSED_MESSAGES.auth} action={action} reason="auth" />;
+    }
     return <Banner tone="attention" message={RECONNECTING_MESSAGE} action={action} />;
   }
 

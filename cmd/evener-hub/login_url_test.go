@@ -62,7 +62,7 @@ func TestLoginURLCommandUsesRunningPublicURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	path, isRunning := strings.CutPrefix(strings.TrimSuffix(out.String(), "\n"), "https://running.example.test:9443")
-	if !isRunning || strings.ContainsAny(path, "\n") {
+	if !isRunning || strings.Contains(path, "\n") {
 		t.Fatalf("retrieval followed edited config: %q", out.String())
 	}
 	if strings.Contains(out.String()+stderr.String(), publicationToken) || strings.Contains(stderr.String(), path) {

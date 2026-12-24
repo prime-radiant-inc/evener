@@ -6,6 +6,7 @@ import surfaceStyles from "../../../styles/surface.module.css";
 import { Button, Card, Chip, ConfirmDialog, InlineNotice, ListRow, Skeleton } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./clients.module.css";
+import { DATE_WITH_YEAR } from "./hubStamp";
 import { useConnectedEffect } from "./useConnectedEffect";
 
 const CLASS = {
@@ -15,8 +16,6 @@ const CLASS = {
   signIns: requireClass(styles.signIns, "clients.module.css", "signIns"),
 };
 const HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
-
-const DAY = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" });
 
 type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; signIns: SignInEntry[] };
 
@@ -89,27 +88,30 @@ export function SignInsCard() {
         )}
         {load.kind === "ready" && (
           <ul className={CLASS.signIns}>
-            {load.signIns.map((entry) => (
-              <li key={entry.id}>
-                <ListRow
-                  data-sign-in={entry.id}
-                  aria-current={entry.current ? "true" : undefined}
-                  label={describeUserAgent(entry.userAgent)}
-                  chips={entry.current ? <Chip>This browser</Chip> : undefined}
-                  meta={`Last used ${DAY.format(entry.lastUsedAt)} · Signed in ${DAY.format(entry.createdAt)}`}
-                  action={
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      aria-label={`Sign out ${describeUserAgent(entry.userAgent)}`}
-                      onClick={() => setPending(entry)}
-                    >
-                      Sign out
-                    </Button>
-                  }
-                />
-              </li>
-            ))}
+            {load.signIns.map((entry) => {
+              const name = describeUserAgent(entry.userAgent);
+              return (
+                <li key={entry.id}>
+                  <ListRow
+                    data-sign-in={entry.id}
+                    aria-current={entry.current ? "true" : undefined}
+                    label={name}
+                    chips={entry.current ? <Chip>This browser</Chip> : undefined}
+                    meta={`Last used ${DATE_WITH_YEAR.format(entry.lastUsedAt)} · Signed in ${DATE_WITH_YEAR.format(entry.createdAt)}`}
+                    action={
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        aria-label={`Sign out ${name}`}
+                        onClick={() => setPending(entry)}
+                      >
+                        Sign out
+                      </Button>
+                    }
+                  />
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
