@@ -81,9 +81,6 @@ func fuzzScenarioDecisionStoresSurfaceStorageFailures(t *testing.T) {
 		if err := i.rebuildFTS(context.Background(), nil, nil); !errors.Is(err, errBoom) {
 			t.Fatal(err)
 		}
-		if err := chmodSQLiteIndexFilesFS(failingFs{Fs: afero.NewMemMapFs(), chmodErr: errBoom}, "x"); !errors.Is(err, errBoom) {
-			t.Fatal(err)
-		}
 	})
 
 	t.Run("real database errors", func(t *testing.T) {

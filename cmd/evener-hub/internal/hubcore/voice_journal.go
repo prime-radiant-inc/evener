@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -319,14 +318,7 @@ func NewVoiceJournal(root string) (*VoiceJournal, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, "journal.db")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err := file.Close(); err != nil {
-		return nil, err
-	}
-	db, err := sql.Open("sqlite", sqliteDSNFullImmediate(path)+"&_pragma=foreign_keys(ON)")
+	db, err := openSQLiteDB(path, sqliteDSNFullImmediate(path)+"&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return nil, err
 	}

@@ -21,8 +21,8 @@ import (
 //
 // It drives the two hubcore persistence helpers that are FULLY afero-mediated:
 //   - ensureDir            (roster.go)  — the runDir MkdirAll(0o700)
-//   - chmodSQLiteIndexFilesFS (past.go) — the SQLite index chmod-sidecars loop,
-//     which tolerates a missing sidecar via os.IsNotExist
+//   - prepareSQLiteIndexFS (sqlite_dsn.go) — the owner-only create of the
+//     SQLite index file and its directory before the first connection
 //
 // plus the afero primitives they compose against (WriteFile / Remove / MkdirAll)
 // to set up and perturb the on-disk state between helper calls.
@@ -48,11 +48,11 @@ import (
 // every path beneath it); the mem lane never touches disk. No SQLite, no
 // network, no subprocess.
 func FuzzHubcorePersistFS(f *testing.F) {
-	// op, operand... programs. Ops: 0=mkdir(1) 1=write(2) 2=remove(1) 3=chmoddb(0).
-	f.Add([]byte{opMkdir, 1, opWrite, 0, 42, opChmodDB, opWrite, 4, 7, opRemove, 4})
-	f.Add([]byte{opWrite, 0, 1, opWrite, 1, 2, opWrite, 2, 3, opWrite, 3, 4, opChmodDB})
-	f.Add([]byte{opChmodDB, opChmodDB, opMkdir, 2, opMkdir, 3})
-	f.Add([]byte{opRemove, 0, opRemove, 4, opChmodDB})
+	// op, operand... programs. Ops: 0=mkdir(1) 1=write(2) 2=remove(1) 3=preparedb(0).
+	f.Add([]byte{opMkdir, 1, opWrite, 0, 42, opPrepareDB, opWrite, 4, 7, opRemove, 4})
+	f.Add([]byte{opWrite, 0, 1, opWrite, 1, 2, opWrite, 2, 3, opWrite, 3, 4, opPrepareDB})
+	f.Add([]byte{opPrepareDB, opPrepareDB, opMkdir, 2, opMkdir, 3})
+	f.Add([]byte{opRemove, 0, opRemove, 4, opPrepareDB})
 	f.Add([]byte{})
 
 	f.Fuzz(func(t *testing.T, program []byte) {
@@ -80,10 +80,10 @@ func FuzzHubcorePersistFS(f *testing.F) {
 				errOS := osFs.Remove(file)
 				errMem := memFs.Remove(file)
 				requirePersistErrParity(t, "remove", errOS, errMem)
-			case opChmodDB:
-				errOS := chmodSQLiteIndexFilesFS(osFs, persistDBBase)
-				errMem := chmodSQLiteIndexFilesFS(memFs, persistDBBase)
-				requirePersistErrParity(t, "chmoddb", errOS, errMem)
+			case opPrepareDB:
+				errOS := prepareSQLiteIndexFS(osFs, persistDBBase)
+				errMem := prepareSQLiteIndexFS(memFs, persistDBBase)
+				requirePersistErrParity(t, "preparedb", errOS, errMem)
 			}
 
 			requireSameTree(t, osFs, memFs)
@@ -96,7 +96,7 @@ const (
 	opMkdir = iota
 	opWrite
 	opRemove
-	opChmodDB
+	opPrepareDB
 	persistOpCount
 )
 
@@ -109,7 +109,7 @@ const persistDBBase = "/idx/index.db"
 var persistDirs = []string{"/idx", "/idx/a", "/idx/a/b", "/idx/c"}
 
 // persistFiles is the fixed set of files the program may write/remove: the
-// SQLite index base plus its 3 chmod sidecars, plus two ordinary files.
+// SQLite index base plus its 3 sidecars, plus two ordinary files.
 var persistFiles = []string{
 	persistDBBase,
 	persistDBBase + "-journal",

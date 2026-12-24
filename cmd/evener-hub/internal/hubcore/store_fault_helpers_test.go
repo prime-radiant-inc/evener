@@ -28,7 +28,6 @@ type failingFs struct {
 	afero.Fs
 	mkdirErr error
 	statErr  error
-	chmodErr error
 }
 
 func (f failingFs) Mkdir(string, os.FileMode) error    { return f.mkdirErr }
@@ -39,7 +38,6 @@ func (f failingFs) Stat(string) (os.FileInfo, error) {
 	}
 	return nil, os.ErrNotExist
 }
-func (f failingFs) Chmod(string, os.FileMode) error { return f.chmodErr }
 
 // errInjectedFault is the non-retryable failure errorDriver injects.
 var errInjectedFault = errors.New("injected non-retryable fault")

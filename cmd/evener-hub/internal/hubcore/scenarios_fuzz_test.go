@@ -82,7 +82,6 @@ func FuzzHubcoreScenarios(f *testing.F) {
 		fuzzScenarioBuildTree_TruncatesLongOriginalPromptTitles,
 		fuzzScenarioBuildTree_UsesGeneratedNameForForkBaseTitle,
 		fuzzScenarioBuildTree_UsesGeneratedNameForSessionTitle,
-		fuzzScenarioChmodSQLiteIndexFiles_Error,
 		fuzzScenarioClassifySession,
 		fuzzScenarioCoBasenameProjectsAreDistinctNodes,
 		fuzzScenarioCompareOrderText,

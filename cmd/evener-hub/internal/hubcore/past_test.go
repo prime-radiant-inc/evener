@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -1794,25 +1793,6 @@ func fuzzScenarioPastIndex_SearchFTSSpecialCharsOnly(t *testing.T) {
 	got := idx.Search("!@#$%", 50, 0)
 	if len(got) != 0 {
 		t.Fatalf("expected no results for special-char-only query: got %v", got)
-	}
-}
-
-func fuzzScenarioChmodSQLiteIndexFiles_Error(t *testing.T) {
-	dir := t.TempDir()
-	// Place the db path under a parent component that is a regular file, not a
-	// directory. chmod on any path beneath it returns ENOTDIR regardless of uid,
-	// so this exercises the error path even when the test runs as root.
-	blocker := filepath.Join(dir, "blocker")
-	if err := os.WriteFile(blocker, []byte("project-x-0123456789"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dbPath := filepath.Join(blocker, "db")
-	err := chmodSQLiteIndexFiles(dbPath)
-	if err == nil {
-		t.Fatal("expected error when a parent path component is a regular file")
-	}
-	if !errors.Is(err, syscall.ENOTDIR) {
-		t.Fatalf("expected ENOTDIR, got %v", err)
 	}
 }
 

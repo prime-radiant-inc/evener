@@ -1357,10 +1357,10 @@ func (i *PastIndex) rewriteFTSDelta(ctx context.Context, prev, next []PastEntry,
 	})
 }
 
-// writeFTSTx opens the FTS index, ensures its schema, runs fn inside one
-// transaction, and commits and closes (then chmods the index files) before
-// returning. Both the full rewrite and the incremental delta go through it so
-// they share the open/schema/commit/close/chmod discipline.
+// writeFTSTx prepares the FTS index owner-only, opens it, ensures its schema,
+// runs fn inside one transaction, and commits and closes before returning.
+// Both the full rewrite and the incremental delta go through it so they share
+// the prepare/open/schema/commit/close discipline.
 //
 // The transaction takes ctx, so ending that lifetime rolls the write back
 // wherever it has got to: at a statement, between rows, or after the last row
@@ -1369,8 +1369,7 @@ func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	dbDir := filepath.Dir(i.dbPath)
-	if err := i.fs.MkdirAll(dbDir, 0o700); err != nil {
+	if err := prepareSQLiteIndexFS(i.fs, i.dbPath); err != nil {
 		return err
 	}
 	// Immediate transaction: the delta reads (row count, baseline token) before
@@ -1428,7 +1427,7 @@ func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) erro
 		return err
 	}
 	closed = true
-	return chmodSQLiteIndexFilesFS(i.fs, i.dbPath)
+	return nil
 }
 
 // readHandle returns the index's shared read handle, creating it on first use.
@@ -1525,23 +1524,6 @@ func resolveFTSPrompt(entry PastEntry, prompts map[string]string) string {
 		return entry.row.PromptPrefix
 	}
 	return meta.OriginalPrompt
-}
-
-// chmodSQLiteIndexFiles chmods the SQLite index file and its sidecars on the OS
-// filesystem. It is the direct-os entry point; chmodSQLiteIndexFilesFS is the
-// filesystem-seam variant that production (rebuildFTS) drives through the
-// index's injected fs.
-func chmodSQLiteIndexFiles(dbPath string) error {
-	return chmodSQLiteIndexFilesFS(afero.NewOsFs(), dbPath)
-}
-
-func chmodSQLiteIndexFilesFS(fs afero.Fs, dbPath string) error {
-	for _, path := range []string{dbPath, dbPath + "-journal", dbPath + "-wal", dbPath + "-shm"} {
-		if err := fs.Chmod(path, 0o600); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return nil
 }
 
 func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {

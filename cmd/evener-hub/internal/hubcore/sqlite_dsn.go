@@ -1,30 +1,44 @@
 package hubcore
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/spf13/afero"
 )
 
 // sqliteBusyTimeoutMS bounds both a writer's wait for a lock and the entire
 // lock retry budget in HubIdentityStore.connect.
 const sqliteBusyTimeoutMS = 5000
 
-// SQLite gives new WAL and shared-memory files the database's mode. Create
-// the database owner-only before the first connection and restrict old files.
+// SQLite gives new WAL and shared-memory files the database's mode, so
+// creating the database owner-only before the first connection keeps every
+// file of it owner-only from the first byte written.
 func prepareSQLiteIndex(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	return prepareSQLiteIndexFS(afero.NewOsFs(), path)
+}
+
+func prepareSQLiteIndexFS(fs afero.Fs, path string) error {
+	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := fs.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
+	return f.Close()
+}
+
+// openSQLiteDB opens the database at path with dsn after preparing it
+// owner-only.
+func openSQLiteDB(path, dsn string) (*sql.DB, error) {
+	if err := prepareSQLiteIndex(path); err != nil {
+		return nil, err
 	}
-	return chmodSQLiteIndexFiles(path)
+	return sql.Open("sqlite", dsn)
 }
 
 // sqliteURIPathEscaper escapes the characters SQLite's URI parser would

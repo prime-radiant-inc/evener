@@ -184,10 +184,7 @@ type transcriptItems struct {
 // when it is missing and rebuilding it empty when it holds another schema
 // version.
 func OpenMessageSearch(path string) (*MessageSearch, error) {
-	if err := prepareSQLiteIndex(path); err != nil {
-		return nil, fmt.Errorf("prepare message search index: %w", err)
-	}
-	db, err := sql.Open("sqlite", sqliteDSN(path))
+	db, err := openSQLiteDB(path, sqliteDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open message search index: %w", err)
 	}
