@@ -59,6 +59,20 @@ func TestRunCheckStopsAHungCommand(t *testing.T) {
 	}
 }
 
+// TestRunCheckGradesAPipelineByItsLastCommand: a check such as
+// `./bin/tool | head -n 1 | grep -qx want` passes on its last command's status.
+// A producer that is still writing when head exits dies of SIGPIPE, and that
+// says nothing about the agent's work. `yes` always dies that way.
+func TestRunCheckGradesAPipelineByItsLastCommand(t *testing.T) {
+	t.Parallel()
+	if ok, detail := checkPasses(t, t.TempDir(), checkSpec{Name: "pipeline", Run: "yes | head -n 1 | grep -qx y"}, checkTimeout); !ok {
+		t.Fatalf("a pipeline whose last command succeeds failed: %s", detail)
+	}
+	if ok, _ := checkPasses(t, t.TempDir(), checkSpec{Name: "pipeline", Run: "yes | head -n 1 | grep -qx n"}, checkTimeout); ok {
+		t.Fatal("a pipeline whose last command fails passed")
+	}
+}
+
 func TestEvaluateExpectationsCapsToolCalls(t *testing.T) {
 	t.Parallel()
 	probe := probeFile{Expect: expectSpec{MaxCalls: map[string]int{"job_status": 1}}}

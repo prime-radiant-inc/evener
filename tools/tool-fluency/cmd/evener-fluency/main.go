@@ -1870,11 +1870,17 @@ func checkEnvVars(workDir string) map[string]string {
 	return vars
 }
 
+// checkScriptPrelude turns off the pipefail the execution environment's shell
+// sets. A check is a plain bash script graded by its last command, so in
+// `./bin/tool | head -n 1 | grep -qx want` a producer that dies of SIGPIPE
+// after head has its line does not fail a correct answer.
+const checkScriptPrelude = "set +o pipefail\n"
+
 // runCheck runs one check in env's root with no stdin. It returns nil when the
 // check passed, an outcome finding when it ran and failed, and an infra finding
 // when it could not start. A timeout stops the check's whole process group.
 func runCheck(env *execenv.LocalExecutionEnvironment, check checkSpec, timeout time.Duration) *finding {
-	res, err := env.ExecCommand(context.Background(), check.Run, int(timeout.Milliseconds()), env.RootDir, checkEnvVars(env.RootDir))
+	res, err := env.ExecCommand(context.Background(), checkScriptPrelude+check.Run, int(timeout.Milliseconds()), env.RootDir, checkEnvVars(env.RootDir))
 	if err == nil {
 		return nil
 	}

@@ -620,8 +620,8 @@ persistent writable-root exceptions above still apply to the overlay strategy.
 
 ## The environment floor
 
-Every spawned process (shell and exec commands, hooks, stdio MCP servers) loses
-inherited credential-named variables first: a name that contains `SECRET`,
+Shell and exec commands and hooks always lose inherited credential-named
+variables, and so do stdio MCP servers in a sandboxed session: a name that contains `SECRET`,
 `PASSWORD`, `CREDENTIAL`, `TOKEN`, `APIKEY` or `API_KEY` anywhere, or that has a
 `KEY`, `PRIVATE`, `PAT`, `PASS` or `PASSWD` segment, numbered or plural
 (segments split at every character that is not a letter or digit, so `PATH`,
