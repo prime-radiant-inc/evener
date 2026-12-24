@@ -406,10 +406,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		ds.Watches = s.jobManager.liveWatchStatusesForSession(s.ID())
 	}
 	if s.delegateController != nil {
-		rootID := s.delegateController.rootSessionID
-		for _, row := range s.delegateController.sessionSubtreeSnapshot(s.ID()) {
-			ds.Delegates = append(ds.Delegates, delegateStatusInfoFromSnapshot(now, rootID, row))
-		}
+		ds.Delegates = s.delegateController.sessionSubtreeStatuses(now, s.ID())
 	}
 
 	// Plugin agent names (sorted).

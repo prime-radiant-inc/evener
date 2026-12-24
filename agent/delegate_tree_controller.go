@@ -82,8 +82,11 @@ type delegateTreeController struct {
 	// delegate carries the empty id, so a membership walk never follows a
 	// ""-keyed edge. Guarded by mu.
 	delegateChildren map[string]map[string]struct{}
-	shellEvidence    shellEvidenceMemo
-	activityKeys     []sessionActivityKey
+	// settledStatuses keeps the roster status of each delegate with no live
+	// state and no open run. Guarded by mu; see sessionSubtreeStatuses.
+	settledStatuses map[string]settledDelegateStatus
+	shellEvidence   shellEvidenceMemo
+	activityKeys    []sessionActivityKey
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64
 	activityAdmission  uint64
@@ -1570,12 +1573,47 @@ func (c *delegateTreeController) Snapshot() delegateUpdatePlan {
 	return delegateUpdatePlan{rows: c.captureDelegateSnapshotsLocked(ids)}
 }
 
-// sessionSubtreeSnapshot captures, in id order, the delegates in sessionID's
-// subtree (sessionSubtreeDelegateIDs): a session's own delegate roster.
-func (c *delegateTreeController) sessionSubtreeSnapshot(sessionID string) []delegateSnapshot {
+// settledDelegateStatus is a delegate's status and the aggregate it projects.
+type settledDelegateStatus struct {
+	aggregate *delegatestore.Aggregate
+	status    DelegateStatusInfo
+}
+
+// sessionSubtreeStatuses projects, in id order, the delegates in sessionID's
+// subtree (sessionSubtreeDelegateIDs): a session's own delegate roster. The
+// status of a delegate that is not running is a function of its aggregate
+// alone, and the store replaces an aggregate whenever it changes, so that
+// status is projected once per aggregate. Rows share what they point at with
+// later samples and are read-only.
+func (c *delegateTreeController) sessionSubtreeStatuses(now time.Time, sessionID string) []DelegateStatusInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.captureDelegateSnapshotsLocked(sessionSubtreeDelegateIDs(c.durable, sessionID))
+	ids := sessionSubtreeDelegateIDs(c.durable, sessionID)
+	if len(ids) == 0 {
+		return nil
+	}
+	if c.settledStatuses == nil {
+		c.settledStatuses = make(map[string]settledDelegateStatus)
+	}
+	statuses := make([]DelegateStatusInfo, 0, len(ids))
+	for _, id := range ids {
+		aggregate := c.durable[id]
+		if c.live[id] != nil || aggregate.CurrentRunOpen {
+			delete(c.settledStatuses, id)
+			statuses = append(statuses, delegateStatusInfoFromSnapshot(now, c.rootSessionID, c.captureDelegateSnapshotLocked(id)))
+			continue
+		}
+		settled, ok := c.settledStatuses[id]
+		if !ok || settled.aggregate != aggregate {
+			settled = settledDelegateStatus{
+				aggregate: aggregate,
+				status:    delegateStatusInfoFromSnapshot(now, c.rootSessionID, c.captureDelegateSnapshotLocked(id)),
+			}
+			c.settledStatuses[id] = settled
+		}
+		statuses = append(statuses, settled.status)
+	}
+	return statuses
 }
 
 // snapshotsForChildSession captures, in id order, only the delegates whose
