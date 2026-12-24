@@ -1,0 +1,66 @@
+name: Restore an iPhone build tree
+description: >-
+  Restore the newest build tree of one kind that a push to main made from
+  scratch, and give the unchanged sources the modification times they had when
+  it was made, so the build compiles only what differs. Run it after Xcode is
+  selected and the Swift project is generated. Records the key and paths that
+  .github/actions/ios-build-tree/save needs.
+inputs:
+  kind:
+    description: >-
+      Which build this job does. Builds with different settings must use
+      different kinds.
+    required: true
+  path:
+    description: The build tree, relative to the repository root.
+    required: true
+  sources:
+    description: The directory the tree is built from, relative to the repository root.
+    required: true
+  from-scratch:
+    description: >-
+      "true" to restore nothing, so the job proves a build from scratch and
+      leaves a tree worth saving.
+    required: false
+    default: "false"
+outputs:
+  restored:
+    description: '"true" when there is a restored build tree to build on.'
+    value: ${{ steps.restore.outputs.cache-matched-key != '' }}
+runs:
+  using: composite
+  steps:
+    # A tree is good for one runner image and one Xcode: compiled modules
+    # record the SDK headers they were made from, by path and time. There is
+    # no fallback to another image, which would cost more than it saves. The
+    # delete prefix leaves both out, so the first save on a new image retires
+    # the old image's tree.
+    - name: Resolve the build tree key
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        TREE: ${{ inputs.path }}
+        SOURCES: ${{ inputs.sources }}
+      run: |
+        set -euo pipefail
+        xcode="$(xcodebuild -version | awk '/^Build version/ { print $3 }')"
+        prefix="ios-deriveddata-$KIND-$ImageOS-$ImageVersion-xcode-$xcode-"
+        {
+          echo "IOS_BUILD_TREE=$TREE"
+          echo "IOS_BUILD_TREE_SOURCES=$SOURCES"
+          echo "IOS_BUILD_TREE_PREFIX=$prefix"
+          echo "IOS_BUILD_TREE_KEY=$prefix$GITHUB_SHA"
+          echo "IOS_BUILD_TREE_DELETE_PREFIX=ios-deriveddata-$KIND-"
+        } >> "$GITHUB_ENV"
+    - name: Restore the build tree
+      id: restore
+      if: ${{ inputs.from-scratch != 'true' }}
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ env.IOS_BUILD_TREE_KEY }}
+        restore-keys: ${{ env.IOS_BUILD_TREE_PREFIX }}
+    - name: Match the sources to the build tree
+      if: ${{ steps.restore.outputs.cache-matched-key != '' }}
+      shell: bash
+      run: ios/scripts/build-tree.py restore "$IOS_BUILD_TREE/sources.json" "$IOS_BUILD_TREE_SOURCES"
