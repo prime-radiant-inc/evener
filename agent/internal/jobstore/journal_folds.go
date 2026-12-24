@@ -1,6 +1,11 @@
 package jobstore
 
-import "slices"
+import (
+	"reflect"
+	"slices"
+
+	"primeradiant.com/evener/agent/provenance"
+)
 
 // journalFolds is every fold the store serves, extended one event at a time. It
 // is exact while events arrive in sequence order, which is how the store appends
@@ -11,6 +16,7 @@ type journalFolds struct {
 	watches    map[string]*WatchRecord
 	sends      watchSendFold
 	seen       map[string]jobEventsSeen
+	repeated   repeatedJobValues
 	lastSeq    int64
 	outOfOrder bool
 }
@@ -27,8 +33,43 @@ func (f *journalFolds) apply(e Event) {
 	}
 	f.lastSeq = max(f.lastSeq, e.Seq)
 	Apply(f.jobs, f.watches, e)
+	if IsJobRecordEvent(e.Kind) {
+		f.repeated.share(f.jobs[e.JobID])
+	}
 	f.sends.apply(e)
 	f.noteSeen(e)
+}
+
+// repeatedJobValues lets the retained records of jobs that ran in one place,
+// for one session, under one lineage hold those values once. A journal keeps
+// tens of thousands of jobs and only a few hundred of these values. The records
+// stay inside the store, which clones each one it returns, so nothing edits a
+// shared value.
+type repeatedJobValues struct {
+	strings map[string]string
+	lineage *provenance.Causal
+}
+
+func (v *repeatedJobValues) share(r *JobRecord) {
+	if v.strings == nil {
+		v.strings = make(map[string]string)
+	}
+	for _, s := range []*string{&r.OwnerSessionID, &r.VisibleToSession, &r.ParentSessionID, &r.ParentDelegateID, &r.WorkingDir} {
+		if known, ok := v.strings[*s]; ok {
+			*s = known
+		} else {
+			v.strings[*s] = *s
+		}
+	}
+	for _, lineage := range []**provenance.Causal{&r.Provenance, &r.NotificationProvenance} {
+		switch {
+		case *lineage == nil || *lineage == v.lineage:
+		case reflect.DeepEqual(*lineage, v.lineage):
+			*lineage = v.lineage
+		default:
+			v.lineage = *lineage
+		}
+	}
 }
 
 // jobEventsSeen records which events the journal holds for a job, including the
