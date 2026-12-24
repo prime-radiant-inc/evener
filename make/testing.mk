@@ -214,7 +214,7 @@ define root_part_toggles
 case "$(2)" in \
 		all) ;; \
 		hub-*/*) export CLI_SHARDS=elsewhere ROOT_REST=0 HUB_SHARD_NO_SURVEY=1 HUB_SHARD_PART="$(patsubst hub-%,%,$(2))";; \
-		cli) export HUB_SHARDS=elsewhere ROOT_REST=0;; \
+		cli) export HUB_SHARDS=elsewhere ROOT_REST=0 CLI_SHARD_NO_SURVEY=1;; \
 		repo) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=repo;; \
 		index|internal) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=$(2);; \
 		rest) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=others;; \
@@ -225,13 +225,15 @@ endef
 # $(call agent_part_toggles,SCOPE,PART) is the shell that exports the toggles
 # running one part of the agent module: k/m is part k of m of the agent
 # package's shards, which only the agent scope runs alone, and subpackages the
-# module's other packages beside whatever else the scope holds. all leaves the
-# caller's toggles alone.
+# module's other packages beside whatever else the scope holds: after the other
+# modules, not among them, or their compiles stretch these packages' wall times
+# past the timing budget. all leaves the caller's toggles alone.
 define agent_part_toggles
 case "$(1)/$(2)" in \
 		*/all) ;; \
 		agent/*/*) export AGENT_SHARDS=1 AGENT_REST=0 AGENT_SHARD_NO_SURVEY=1 AGENT_SHARD_PART="$(2)";; \
-		agent/subpackages|nonroot/subpackages) export AGENT_SHARDS=elsewhere AGENT_REST=1;; \
+		agent/subpackages) export AGENT_SHARDS=elsewhere AGENT_REST=1;; \
+		nonroot/subpackages) export AGENT_SHARDS=elsewhere AGENT_REST=1 WAVE1="$(filter-out agent,$(SCOPE_MODULES_nonroot))" WAVE2=agent;; \
 		*) echo "make $@: the agent module's part must be all, k/m in the agent scope, or subpackages in the agent or nonroot scope (got $(2) in $(1))" >&2; exit 2;; esac
 endef
 
