@@ -126,7 +126,7 @@ func TestSessionStartsWithMemoryUnavailableWhenItsMemoryRootIsForeign(t *testing
 		t.Fatal("restored session kept memory on a foreign-owned memory root")
 	}
 	warnings := 0
-	for _, line := range strings.Split(logged.String(), "\n") {
+	for line := range strings.SplitSeq(logged.String(), "\n") {
 		if strings.Contains(line, "level=WARN") && strings.Contains(line, "session="+id) {
 			warnings++
 		}
