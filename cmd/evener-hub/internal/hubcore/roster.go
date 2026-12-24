@@ -279,6 +279,11 @@ func cloneChildQuotaWaits(in map[string]*appwire.ThreadFailure) map[string]*appw
 	return out
 }
 
+// ProbedName is the session's current name as its daemon last reported it.
+func (e LiveEntry) ProbedName() string {
+	return e.probedName
+}
+
 // CloneLiveEntry returns a copy of in that shares no slice, map or pointer
 // with it, so a roster hand-off never aliases the roster's own snapshot.
 func CloneLiveEntry(in LiveEntry) LiveEntry {
