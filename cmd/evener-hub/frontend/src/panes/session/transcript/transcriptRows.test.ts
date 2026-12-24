@@ -61,6 +61,17 @@ function rowId(prefix: string): string {
   return `${prefix}-${turnSequence}`;
 }
 
+function countReads<T extends object>(target: T, key: keyof T, counter: { reads: number }) {
+  const value = target[key];
+  Object.defineProperty(target, key, {
+    configurable: true,
+    get() {
+      counter.reads += 1;
+      return value;
+    },
+  });
+}
+
 describe("transcriptRowsForProjection item rows", () => {
   test("flattens a multi-item turn into item rows and one folded tool run", () => {
     const first = readCall(rowId("read"), "turn_1");
@@ -245,32 +256,22 @@ describe("createTranscriptAnchorPlanner anchor reuse", () => {
     const changedRows = planRows(changedProjection);
     const reference = transcriptAnchorEntriesForRows(changedRows);
 
-    let reads = 0;
-    function countReads<T extends object>(target: T, key: keyof T) {
-      const value = target[key];
-      Object.defineProperty(target, key, {
-        configurable: true,
-        get() {
-          reads += 1;
-          return value;
-        },
-      });
-    }
+    const counter = { reads: 0 };
     expect(changedRows[0]?.kind).toBe(kind);
     for (const row of changedRows) {
       if (row.kind === "quietYieldGroup") {
         expect(row.entries).toHaveLength(2);
-        for (const entry of row.entries) countReads(entry, "sourceIndex");
+        for (const entry of row.entries) countReads(entry, "sourceIndex", counter);
       }
       if (row.kind !== "item" || row.item.id === "tail_1") continue;
       const historical = row.entry.item;
-      countReads(row, "entry");
-      countReads(historical, "id");
-      countReads(historical, "transcriptKey");
+      countReads(row, "entry", counter);
+      countReads(historical, "id", counter);
+      countReads(historical, "transcriptKey", counter);
     }
-    reads = 0;
+    counter.reads = 0;
     const next = plan(changedRows);
-    expect(reads).toBe(0);
+    expect(counter.reads).toBe(0);
     expect(next).toBe(first);
     expect(next).toEqual(reference);
   });
@@ -453,6 +454,30 @@ describe("transcriptRowsForProjection action groups", () => {
     if (footer?.kind !== "turnFooter") throw new Error("expected the final turn's footer");
     expect(footer.id).toBe("turn-footer:turn_2");
     expect(footer.showTurnSeparator).toBe(true);
+  });
+
+  test("appending an action keeps earlier group members without rereading their IDs", () => {
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    const calls = ["first", "middle", "last"].map((id) => readCall(id, "turn_1"));
+    const project = (items: ItemModel[]) =>
+      projector.project(threadWith([{ id: "turn_1", status: "inProgress", items }]), preset("intent"));
+    const [initial] = plan(project(calls));
+    if (initial?.kind !== "intentGroup") throw new Error("missing initial action group");
+    const middle = initial.entries[1];
+    if (!middle) throw new Error("missing middle action");
+    const appended = project([...calls, readCall("next", "turn_1")]);
+    expect(appended.turns[0]?.entries[1]).toBe(middle);
+    const counter = { reads: 0 };
+    countReads(middle, "id", counter);
+
+    const rows = plan(appended);
+    expect(rows).toHaveLength(1);
+    const [group] = rows;
+    if (group?.kind !== "intentGroup") throw new Error("missing appended action group");
+    expect(group.id).toBe(initial.id);
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["first", "middle", "last", "next"]);
+    expect(counter.reads).toBe(0);
   });
 
   test("a growing intent group only rechecks suppression for changed calls", () => {
