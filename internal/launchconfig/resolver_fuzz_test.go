@@ -15,16 +15,16 @@ import (
 // FuzzLaunchConfigResolve promotes the decode-only corpus to drive the real
 // resolver. It plants the fuzzed bytes as an on-disk launch layer inside a
 // throwaway sandbox (a state root + a repo root, both t.TempDir) and runs
-// Resolve, exercising LoadLayer, the trust gate, validateAndExpandRepoLayer,
-// validateAbsolutePaths, and mergeLayers — none of which the decode-only
+// Resolve, exercising LoadLayer, the trust gate, resolvePaths,
+// and mergeLayers — none of which the decode-only
 // FuzzLaunchConfigDecode reaches. Two arms, selected by `which`:
 //
 //	even — the fuzzed bytes are the in-repo .evener/launch.toml, marked trusted
 //	       via a matching meta.toml, so a cleanly-hashing layer flows through
-//	       validateAndExpandRepoLayer (repo-relative expansion + escape
+//	       resolvePaths (repo-relative expansion + escape
 //	       rejection).
 //	odd  — the fuzzed bytes are the global layer, flowing through
-//	       validateAbsolutePaths.
+//	       resolvePaths.
 //
 // Oracles (real post-conditions, not bare never-panic):
 //   - determinism: Resolve is a pure function of its on-disk inputs, so two
@@ -33,7 +33,7 @@ import (
 //   - no-escape: every path the trusted repo layer contributes after expansion
 //     stays inside the repo root — nothing resolves outside the sandbox.
 //   - absolute-only: every path the global layer contributes is absolute
-//     (validateAbsolutePaths drops the rest).
+//     (resolvePaths drops the rest).
 func FuzzLaunchConfigResolve(f *testing.F) {
 	f.Add(0, []byte("skills_dirs = [\"skills\"]\nplugin_dirs = [\"plugins\"]\n"))
 	f.Add(0, []byte("skills_dirs = [\"../escape\"]\n"))
@@ -93,8 +93,8 @@ func FuzzLaunchConfigResolve(f *testing.F) {
 }
 
 // plantRepoLayer writes raw as the in-repo launch.toml and, when it hashes
-// cleanly, records a trusted meta.toml so loadRepoLayer takes the trusted
-// branch into validateAndExpandRepoLayer.
+// cleanly, records a trusted meta.toml so the loader takes the trusted
+// branch into resolvePaths.
 func plantRepoLayer(t *testing.T, stateRoot, cwd string, raw []byte) {
 	t.Helper()
 	repoDir := filepath.Join(cwd, ".evener")
@@ -139,7 +139,7 @@ func assertNoEscape(t *testing.T, root string, layer Layer, raw []byte) {
 	}
 }
 
-// assertAllAbsolute verifies validateAbsolutePaths dropped every relative path
+// assertAllAbsolute verifies resolvePaths dropped every relative path
 // from the global layer.
 func assertAllAbsolute(t *testing.T, layer Layer, raw []byte) {
 	t.Helper()

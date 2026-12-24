@@ -199,14 +199,12 @@ func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir string) (configFiles, i
 // launchMCPDiagnostics renders the launch-resolution diagnostics that concern
 // the fields this probe consumes: the MCP fields themselves (mcp_configs,
 // mcps), the plugin dirs and selection, the env map — including a key the
-// credential blocklist dropped, whose Field carries the key (env.NAME) — the
-// repo layer's own file, whose read, hash or decode failure means it
-// contributes nothing to the merged set, and the local launch.local.toml the
-// probe deliberately never applies, whose exclusion note says why the probed
-// list may differ from a launched session's. A resolution can succeed while
-// dropping, blocking or excluding any of these, and that must surface beside
-// the servers that did load rather than silently shrinking the list;
-// diagnostics about other fields belong to the sections that read them.
+// credential blocklist dropped, whose Field carries the key (env.NAME) — and
+// the project's launch.toml and launch.local.toml, each of which contributes
+// nothing to the merged set while it is unusable or unapproved. A resolution
+// can succeed while dropping, blocking or excluding any of these, and that must
+// surface beside the servers that did load rather than silently shrinking the
+// list; diagnostics about other fields belong to the sections that read them.
 func launchMCPDiagnostics(diags []launchconfig.Diagnostic) []string {
 	var out []string
 	for _, d := range diags {
@@ -225,14 +223,10 @@ func launchMCPDiagnostics(diags []launchconfig.Diagnostic) []string {
 	return out
 }
 
-// mcpOverviewResolveLaunch resolves every launch layer for dir that the
-// probe may treat as user authorization: ResolveTrustedOnly keeps the
-// global and trust-approved repo layers and excludes the
-// checkout-controlled launch.local.toml, which must never reach the probe
-// as trusted input (see its doc). A non-empty directory that does not exist
-// or is not a directory is refused so a stale path cannot silently narrow the
-// launch layers to the user-global ones; only a genuinely empty directory
-// uses ResolveUserOnly.
+// mcpOverviewResolveLaunch resolves the launch layers a session started in dir
+// would use. A non-empty directory that does not exist or is not a directory is
+// refused so a stale path cannot silently narrow the launch layers to the
+// user-global ones; only a genuinely empty directory uses ResolveUserOnly.
 func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
 	if dir == "" {
 		return launchconfig.ResolveUserOnly(root, launchconfig.Layer{})
@@ -244,5 +238,5 @@ func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
 	if !info.IsDir() {
 		return launchconfig.Resolved{}, errors.New("MCP working directory is not a directory")
 	}
-	return launchconfig.ResolveTrustedOnly(root, dir, launchconfig.Layer{})
+	return launchconfig.Resolve(root, dir, launchconfig.Layer{})
 }

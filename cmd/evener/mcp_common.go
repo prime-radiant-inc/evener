@@ -154,7 +154,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 			err      error
 		)
 		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
-			resolved, err = launchconfig.ResolveTrustedOnly(launchRoot, dir, launchconfig.Layer{})
+			resolved, err = launchconfig.Resolve(launchRoot, dir, launchconfig.Layer{})
 		} else {
 			resolved, err = launchconfig.ResolveUserOnly(launchRoot, launchconfig.Layer{})
 		}
