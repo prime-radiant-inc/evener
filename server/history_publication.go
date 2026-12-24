@@ -67,6 +67,15 @@ func (h *threadHistory) readableLengthLocked() int64 {
 	return h.recordedLength
 }
 
+// announcing reports whether the publication's history may still commit: it is
+// served, or it was retired before it announced its last recorded entry.
+func (p *historyPublication) announcing() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h := p.history
+	return h == nil || !h.closed || h.published < h.readableLengthLocked()
+}
+
 func (p *historyPublication) conversationProvenance() *appwire.ConversationProvenanceState {
 	p.mu.Lock()
 	defer p.mu.Unlock()

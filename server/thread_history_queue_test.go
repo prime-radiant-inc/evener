@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -529,52 +531,145 @@ func snapshotLengths(updates []appwire.HistoryUpdatedParams) []int64 {
 	return lengths
 }
 
-// A delegate's entries recorded just before its closing SESSION_END reach
-// clients as history/updated: the release publishes them before it stops. The
-// child's producer owns its publication boundary, as every delegate's does.
-func TestAClosingDelegatePublishesItsLastEntries(t *testing.T) {
-	root := newServedTranscript(t, NewServer(ServerConfig{}), "root")
-	srv := root.srv
-	childPath := writeDelegateTranscript(t, "child", "child history")
-	srv.SetDescendantTranscriptPathFunc(func(string) string { return childPath })
-	child, _, err := transcript.OpenWriterForSession(childPath, "child")
+// delegateRun is one in-process run of the delegate "child": a producer bound
+// to its thread, which owns the history's publication boundary.
+type delegateRun struct {
+	srv    *Server
+	writer *transcript.Writer
+	hooks  agent.TranscriptPublicationHooks
+}
+
+func startDelegateRun(t *testing.T, srv *Server, path string) *delegateRun {
+	t.Helper()
+	writer, _, err := transcript.OpenWriterForSession(path, "child")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = child.Close() })
-	hooks := srv.TranscriptHistoryHooks("child")
-	child.OnRecorded(hooks.Recorded)
-	hooks.Published(child.RecordedLength(), nil)
+	t.Cleanup(func() { _ = writer.Close() })
+	run := &delegateRun{srv: srv, writer: writer, hooks: srv.TranscriptHistoryHooks("child")}
+	writer.OnRecorded(run.hooks.Recorded)
+	run.hooks.Published(writer.RecordedLength(), nil)
 	srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionStartData{}))
-	record := func(text string) {
-		t.Helper()
-		rec, err := child.Record(schema.NewTurn(schema.TurnUserInput, llm.User(text)), transcript.RecordOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hooks.Published(rec.Offset+rec.Length, nil)
+	return run
+}
+
+func (d *delegateRun) record(t *testing.T, text string) {
+	t.Helper()
+	rec, err := d.writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User(text)), transcript.RecordOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	park := parkPublish(t, 1, nil)
-	cursor := srv.appNotifier.CurrentSequence()
-	record("parked")
-	awaitClosed(t, park.parked, "the delegate's publish to park")
-	record("last words")
-	history := srv.appHistories.get("child")
+	d.hooks.Published(rec.Offset+rec.Length, nil)
+}
+
+// end releases the delegate and returns once its history has begun closing;
+// the channel closes when the release is done.
+func (d *delegateRun) end(t *testing.T) <-chan struct{} {
+	t.Helper()
+	history := d.srv.appHistories.get("child")
+	released := make(chan struct{})
 	go func() {
-		<-history.stop
-		park.release()
+		defer close(released)
+		d.srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionEndData{Reason: "shutdown", State: appwire.ThreadStatusClosed}))
 	}()
-	srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionEndData{Reason: "shutdown", State: appwire.ThreadStatusClosed}))
-	published := false
-	for _, n := range srv.AppNotificationsAfter(cursor, "child") {
-		if n.Notification.Method == appwire.NotifyHistoryUpdated {
-			for _, item := range notificationParams[appwire.HistoryUpdatedParams](t, n).Items {
-				published = published || item.Text == "last words"
+	awaitClosed(t, history.stop, "the delegate's history to begin closing")
+	return released
+}
+
+// delegateClosingBehindAPublish is a delegate being released while its first
+// publish is parked and its last entry, "last words", is unannounced.
+func delegateClosingBehindAPublish(t *testing.T) (srv *Server, path string, park *parkedPublishes, released <-chan struct{}, announced func() []string) {
+	t.Helper()
+	srv = newServedTranscript(t, NewServer(ServerConfig{}), "root").srv
+	path = writeDelegateTranscript(t, "child", "child history")
+	srv.SetDescendantTranscriptPathFunc(func(string) string { return path })
+	run := startDelegateRun(t, srv, path)
+	park = parkPublish(t, 1, nil)
+	cursor := srv.appNotifier.CurrentSequence()
+	run.record(t, "parked")
+	awaitClosed(t, park.parked, "the delegate's publish to park")
+	run.record(t, "last words")
+	released = run.end(t)
+	return srv, path, park, released, func() []string {
+		var texts []string
+		var length int64
+		for _, n := range srv.AppNotificationsAfter(cursor, "child") {
+			if n.Notification.Method != appwire.NotifyHistoryUpdated {
+				continue
+			}
+			params := notificationParams[appwire.HistoryUpdatedParams](t, n)
+			if params.Snapshot.Length < length {
+				t.Errorf("an update through %d followed one through %d", params.Snapshot.Length, length)
+			}
+			length = params.Snapshot.Length
+			for _, item := range params.Items {
+				texts = append(texts, item.Text)
 			}
 		}
+		return texts
 	}
-	if !published {
-		t.Fatal("the delegate's last entry did not reach clients before its history closed")
+}
+
+// A delegate's entries recorded just before its closing SESSION_END reach
+// clients as history/updated: the release publishes them before it stops.
+func TestAClosingDelegatePublishesItsLastEntries(t *testing.T) {
+	_, _, park, released, announced := delegateClosingBehindAPublish(t)
+	park.release()
+	awaitClosed(t, released, "the release")
+	if got, want := announced(), []string{"parked", "last words"}; !slices.Equal(got, want) {
+		t.Fatalf("the closing delegate announced %q, want %q", got, want)
+	}
+}
+
+// A delegate resumed while its previous run is still closing announces
+// nothing before that run has announced its last entries, even when the
+// resumed run ends first.
+func TestAResumedDelegateAnnouncesAfterItsPreviousRun(t *testing.T) {
+	for name, endsFirst := range map[string]bool{"resumed run outlives the close": false, "resumed run ends first": true} {
+		t.Run(name, func(t *testing.T) {
+			srv, path, park, released, announced := delegateClosingBehindAPublish(t)
+			resumed := startDelegateRun(t, srv, path)
+			resumed.record(t, "second run")
+			var ended <-chan struct{}
+			if endsFirst {
+				ended = resumed.end(t)
+			}
+			park.release()
+			awaitClosed(t, released, "the first release")
+			if !endsFirst {
+				ended = resumed.end(t)
+			}
+			awaitClosed(t, ended, "the resumed run's release")
+			if got, want := announced(), []string{"parked", "last words", "second run"}; !slices.Equal(got, want) {
+				t.Fatalf("the delegate announced %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A tree's replacement ends what its delegates' histories may announce, even
+// for a delegate the new tree serves under the same thread ID.
+func TestAReplacedTreesClosingDelegateAnnouncesNothing(t *testing.T) {
+	srv, path, park, released, announced := delegateClosingBehindAPublish(t)
+	newServedTranscriptAt(t, srv, "root2", "2")
+	srv.SetDescendantTranscriptPathFunc(func(string) string { return path })
+	srv.RecordDescendantAppEvent("root2", threadEvent("child", events.SessionStartData{}))
+	park.release()
+	awaitClosed(t, released, "the release")
+	if got := announced(); len(got) != 0 {
+		t.Fatalf("a replaced tree's delegate announced %q", got)
+	}
+}
+
+// A resume that binds its producer and then fails leaves the closing run to
+// announce its last entries.
+func TestAFailedResumeKeepsTheClosingDelegatesLastEntries(t *testing.T) {
+	srv, _, park, released, announced := delegateClosingBehindAPublish(t)
+	srv.TranscriptHistoryHooks("child")
+	park.release()
+	awaitClosed(t, released, "the release")
+	if got, want := announced(), []string{"parked", "last words"}; !slices.Equal(got, want) {
+		t.Fatalf("the closing delegate announced %q, want %q", got, want)
 	}
 }
 
