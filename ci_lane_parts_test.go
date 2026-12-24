@@ -371,6 +371,27 @@ func TestCINativeLanesRunTheWholeGateOnce(t *testing.T) {
 	}
 }
 
+// The static-build cells build the shipped binaries and every package, and vet
+// the workspace for the host and for Windows, each once.
+func TestCIStaticBuildLanesRunEachCheckOnce(t *testing.T) {
+	job := readCacheWorkflow(t, ".github/workflows/ci.yml")["static-build"]
+	ran := map[string]int{}
+	for _, cell := range matrixCells(job) {
+		for _, step := range job.Steps {
+			if step.Run == "" || !stepRunsInCell(step, cell) || strings.Contains(step.If, "github.event_name == 'push'") {
+				continue
+			}
+			for command := range strings.SplitSeq(strings.TrimSpace(step.Run), " && ") {
+				ran[command]++
+			}
+		}
+	}
+	want := map[string]int{"make build": 1, "make build-go": 1, "make vet": 1, "GOOS=windows make vet": 1}
+	if !maps.Equal(ran, want) {
+		t.Errorf("the cells run %v, want %v", ran, want)
+	}
+}
+
 // The fuzz cells run every command of `make fuzz` once. Two of its commands take
 // the modules to replay, so those count once per module.
 func TestCIFuzzLanesRunTheWholeReplayOnce(t *testing.T) {

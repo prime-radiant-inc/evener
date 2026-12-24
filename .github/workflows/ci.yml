@@ -283,9 +283,16 @@ jobs:
       - name: Qualify installed AppWire package
         run: make test-api-package
 
+  # An agent change makes the build and each vet recompile most of the
+  # workspace, so each has its own runner.
   static-build:
+    name: static-build / ${{ matrix.part }}
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'static-build') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [build, vet, vet-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -302,9 +309,11 @@ jobs:
           go-cache-kind: static-build
 
       - name: Build runtime pair and all Go workspace packages
+        if: matrix.part == 'build'
         run: make build && make build-go
 
       - name: Vet (all go.work modules)
+        if: matrix.part == 'vet'
         run: make vet
 
       # Nothing ships for Windows (.goreleaser.yml builds linux and darwin
@@ -312,12 +321,18 @@ jobs:
       # file that reaches for Mkfifo, Stat_t, or an fd-based sandbox seam has to
       # say so in a constraint instead of compiling by accident (issue #897).
       - name: Vet (GOOS=windows — Unix-only sources must carry a build tag)
+        if: matrix.part == 'vet-windows'
         run: GOOS=windows make vet
+
+      # As in lint-golangci: the saver fills what the vets restore.
+      - name: Fill the cache the vets restore
+        if: ${{ github.event_name == 'push' && matrix.part == 'build' }}
+        run: make vet && GOOS=windows make vet
 
       # Building and vetting every GO_MODULES module downloads the modules
       # nearly every kind needs, so this lane saves the shared module cache.
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'build' }}
         with:
           job-status: ${{ job.status }}
           modules: "true"

@@ -295,6 +295,7 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 		"tests-root":     {7, "go test -exec true ./..."},
 		"tests-nonroot":  {3, "go test -exec true ./..."},
 		"fuzz":           {2, "make fuzz FUZZ_PART=others"},
+		"static-build":   {3, "make vet && GOOS=windows make vet"},
 		"lint-golangci":  {2, "make lint-golangci LINT_GOLANGCI_PASS=darwin"},
 		"lint-tagged":    {2, "make lint-eval"},
 	} {
