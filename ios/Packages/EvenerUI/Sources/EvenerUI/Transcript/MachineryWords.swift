@@ -142,13 +142,13 @@ enum MachineryWords {
     /// with what is known of its size and time.
     static func thought(tokens: Int? = nil, duration: TimeInterval?) -> Text {
         let word = Text("Thought", comment: "The line of agent reasoning, by the plain word.")
-        let timed = duration.flatMap { $0 >= 1 ? $0 : nil }
+        let timed = duration.flatMap { $0 >= 1 ? Self.duration($0) : nil }
         switch (tokens.flatMap { $0 > 0 ? $0 : nil }, timed) {
         case (nil, nil):
             return word
         case (nil, let duration?):
             return Text(
-                "\(word) · \(Self.duration(duration))",
+                "\(word) · \(duration)",
                 comment: "A line of agent reasoning. The placeholder is how long it took, like 12s.")
         case (let tokens?, nil):
             return Text(
@@ -156,7 +156,7 @@ enum MachineryWords {
                 comment: "A line of agent reasoning, then about how many tokens it is, like ~300 tokens.")
         case (let tokens?, let duration?):
             return Text(
-                "\(word) · \(Self.tokens(tokens)) · \(Self.duration(duration))",
+                "\(word) · \(Self.tokens(tokens)) · \(duration)",
                 comment: "A line of agent reasoning, about how many tokens it is, then how long it took, like 12s.")
         }
     }
@@ -167,13 +167,13 @@ enum MachineryWords {
     static func thought(preview: String, tokens: Int, duration: TimeInterval?, readingScale: CGFloat) -> Text {
         let words = Text(verbatim: preview).font(TextStyle.aside.font.scaled(by: readingScale)).italic()
         let size = Self.tokens(tokens)
-        guard let duration, duration >= 1 else {
+        guard let duration, duration >= 1, let took = Self.duration(duration) else {
             return Text(
                 "\(words) · \(size)",
                 comment: "A folded thought: its preview words, then about how many tokens it is, like ~300 tokens.")
         }
         return Text(
-            "\(words) · \(size) · \(Self.duration(duration))",
+            "\(words) · \(size) · \(took)",
             comment: "A folded thought: its preview words, about how many tokens it is, then how long it took, like 12s.")
     }
 
@@ -181,11 +181,11 @@ enum MachineryWords {
     /// say that it is one.
     static func thoughtLabel(preview: String, tokens: Int, duration: TimeInterval?) -> Text {
         let size = Self.tokens(tokens)
-        guard let duration, duration >= 1 else {
+        guard let duration, duration >= 1, let took = Self.duration(duration) else {
             return Text("Thought: \(preview). \(size)", comment: "VoiceOver label of a folded thought: its preview words, then about how many tokens it is.")
         }
         return Text(
-            "Thought: \(preview). \(size), \(Self.duration(duration))",
+            "Thought: \(preview). \(size), \(took)",
             comment: "VoiceOver label of a folded thought: its preview words, about how many tokens it is, then how long it took.")
     }
 
@@ -197,8 +197,9 @@ enum MachineryWords {
     }
 
     /// A length of time in the narrowest units that say it: 12s, 3m, 1h 4m.
-    static func duration(_ interval: TimeInterval) -> String {
-        let seconds = Int(interval.rounded())
+    /// None for a length no whole count of seconds holds.
+    static func duration(_ interval: TimeInterval) -> String? {
+        guard let seconds = Int64(exactly: interval.rounded()) else { return nil }
         let duration = Duration.seconds(seconds)
         if seconds < 60 {
             return duration.formatted(.units(allowed: [.seconds], width: .narrow))

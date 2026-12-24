@@ -388,8 +388,8 @@ private struct EvidenceHeader: View {
            let code = command.exitCode, code == 0 || command.output.stoppedOnTimeout {
             facts.append(Text("Exit \(code)", comment: "Evidence fact: a shell command's exit code."))
         }
-        if let duration = activity.duration, duration >= 0 {
-            facts.append(Text(verbatim: elapsed(duration)))
+        if let duration = activity.duration, duration >= 0, let took = elapsed(duration) {
+            facts.append(Text(verbatim: took))
         }
         guard let first = facts.first else { return nil }
         return facts.dropFirst().reduce(first) { line, fact in

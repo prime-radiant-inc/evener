@@ -230,12 +230,13 @@ private struct JobState {
     }
 
     private func running(at now: Date) -> Text {
-        guard let started = job.startedDate, now.timeIntervalSince(started) >= 60 else {
+        // Whole minutes, because the line is redrawn once a minute.
+        guard let started = job.startedDate, now.timeIntervalSince(started) >= 60,
+            let minutes = elapsed((now.timeIntervalSince(started) / 60).rounded(.down) * 60)
+        else {
             return Text("Running", comment: "Job log state: the job is running.")
         }
-        // Whole minutes, because the line is redrawn once a minute.
-        let minutes = (now.timeIntervalSince(started) / 60).rounded(.down) * 60
-        return Text("Running for \(elapsed(minutes))", comment: "Job log state: how long the job has run.")
+        return Text("Running for \(minutes)", comment: "Job log state: how long the job has run.")
     }
 
     private var failed: Text {
@@ -246,7 +247,7 @@ private struct JobState {
     }
 
     private var done: Text {
-        let took = job.startedDate.flatMap { start in job.endedDate.map { elapsed($0.timeIntervalSince(start)) } }
+        let took = job.startedDate.flatMap { start in job.endedDate.flatMap { elapsed($0.timeIntervalSince(start)) } }
         switch (job.exitCode, took) {
         case (let code?, let took?):
             return Text("Exited with status \(code) after \(took)", comment: "Job log state: the job finished. The variables are its exit status and how long it ran.")

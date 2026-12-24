@@ -100,8 +100,10 @@ func codeLanguage(of path: String?) -> String? {
 }
 
 /// How long something took, to the second or, under one, to the millisecond.
-func elapsed(_ seconds: TimeInterval) -> String {
-    let duration = Duration.milliseconds(Int64((seconds * 1000).rounded()))
+/// None for a length no whole count of milliseconds holds.
+func elapsed(_ seconds: TimeInterval) -> String? {
+    guard let milliseconds = Int64(exactly: (seconds * 1000).rounded()) else { return nil }
+    let duration = Duration.milliseconds(milliseconds)
     let units: Set<Duration.UnitsFormatStyle.Unit> =
         seconds < 1 ? [.milliseconds] : [.hours, .minutes, .seconds]
     return duration.formatted(.units(allowed: units, width: .abbreviated, maximumUnitCount: 2))
