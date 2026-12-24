@@ -315,13 +315,20 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 	// default state root whatever hub_state_root says, so a hub with no state
 	// home cannot start; say so rather than run with auth that has nowhere to
 	// keep records.
-	if _, err := DefaultHubStateRoot(); err != nil {
+	defaultStateRoot, err := DefaultHubStateRoot()
+	if err != nil {
 		r.logf("state home: %v", err)
 		return nil, err
 	}
 	if err := hostlock.CheckStorage(cfg.HubStateRoot, deps.inspectFilesystem); err != nil {
 		r.logf("%v", err)
 		return nil, err
+	}
+	for _, root := range []string{defaultStateRoot, cfg.HubStateRoot} {
+		if err := userdirs.EnsurePrivateStateRoot(root); err != nil {
+			r.logf("%v", err)
+			return nil, err
+		}
 	}
 	// Stamp the build User-Agent once: previously every registry-client
 	// construction rewrote this process global per request, racing
