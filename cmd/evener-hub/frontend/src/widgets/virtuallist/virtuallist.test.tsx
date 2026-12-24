@@ -1378,6 +1378,26 @@ describe("anchorToEnd", () => {
     }
   });
 
+  test("layout checks use the mounted rows without searching their contents", async ({ onTestFinished }) => {
+    const scene = await renderReadinessList({ rowHeights: [50, 50, 50], estimate: 50, onLayout: true });
+    onTestFinished(() => scene.restore());
+    const list = scene.ref.current;
+    const sizer = list?.getScrollElement()?.firstElementChild;
+    const row = sizer?.firstElementChild;
+    if (!list || !sizer || !(row instanceof HTMLElement)) throw new Error("Expected a mounted row");
+    const scans = vi.spyOn(sizer, "querySelectorAll");
+    onTestFinished(() => scans.mockRestore());
+    expect(list.isLayoutCurrent?.()).toBe(true);
+    row.dataset.index = "4";
+    expect.soft(list.isLayoutCurrent?.()).toBe(false);
+    row.dataset.index = "0";
+    row.remove();
+    expect.soft(list.isLayoutCurrent?.()).toBe(false);
+    sizer.prepend(row);
+    expect(list.isLayoutCurrent?.()).toBe(true);
+    expect(scans).not.toHaveBeenCalled();
+  });
+
   test("a dynamic-only reader with fractional rows within a subpixel of their estimate is measurement-ready", async () => {
     const scene = await renderReadinessList({
       rowHeights: [96.4, 96.4, 96.4, 96.4, 96.4],
