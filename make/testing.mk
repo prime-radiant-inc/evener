@@ -1,4 +1,4 @@
-.PHONY: test-web test-web-browser test-hub-integration test-native test-native-bundle native-preflight api-package-preflight test-api-package test test-race check-mermaid-freshness merge-approval-gate vet test-timing-budget test-rebaseline
+.PHONY: test-web test-web-browser test-hub-integration test-native test-native-checks test-native-unit test-native-bundle native-preflight api-package-preflight test-api-package test test-race check-mermaid-freshness merge-approval-gate vet test-timing-budget test-rebaseline
 
 # test-web is the frontend's single gate entry point: typecheck, unit tests,
 # then lint. The three checks are independent readers of the same sources, so
@@ -14,10 +14,12 @@
 ##   installed Node dependencies; deterministic after those. Each check owns a
 ##   private process home plus temporary/XDG roots and disables Node's compile
 ##   cache; no real browser, provider, or network service.
+##   WEB_PART splits the gate across CI's runners: k/n runs the k-th of n
+##   vitest shards, and checks runs everything else.
 ## fails-when: Any of the three streams is nonzero; a missing or unhealthy
 ##   frontend install fails preflight.
 test-web: web-preflight build-dev
-	@scripts/web/test-web.sh
+	@scripts/web/test-web.sh $(WEB_PART)
 
 # test-web-browser runs the Playwright E2E smoke suite against a real built
 # `evener hub` (serving embedded frontend/dist) and a scripted fakellm provider
@@ -90,8 +92,28 @@ check-mermaid-freshness: native-preflight
 ##   moment its body runs.
 ## fails-when: Bundling, native tests, native
 ##   typechecking, formatting, or script module resolution fail.
-test-native: test-native-bundle
-	@cd mobile-native && NODE_DISABLE_COMPILE_CACHE=1 npm test && NODE_DISABLE_COMPILE_CACHE=1 npm run check && NODE_DISABLE_COMPILE_CACHE=1 npm run lint && NODE_DISABLE_COMPILE_CACHE=1 npm run check:scripts
+test-native: test-native-checks test-native-unit
+
+## The native gate without its Vitest suites; CI runs it on its own runner.
+## proves: Metro bundles the real Android entry point, the strict native
+##   TypeScript compilation passes, the sources match the native Biome config,
+##   and the hand-run scripts/*.mts tools resolve their module graph under tsx.
+## trigger: Native CI; make test-native.
+## requires: The same installed dependency tree as test-native.
+## fails-when: Bundling, typechecking, formatting, or script module resolution
+##   fails.
+test-native-checks: test-native-bundle
+	@cd mobile-native && NODE_DISABLE_COMPILE_CACHE=1 npm run check && NODE_DISABLE_COMPILE_CACHE=1 npm run lint && NODE_DISABLE_COMPILE_CACHE=1 npm run check:scripts
+
+## The native Vitest suites.
+## proves: The native Vitest suites pass against the checked-in Expo/React
+##   Native sources. NATIVE_SHARD=k/n runs the k-th of Vitest's n shards of
+##   them, which is how CI splits the suites across runners.
+## trigger: Native CI; make test-native.
+## requires: The same installed dependency tree as test-native.
+## fails-when: Any suite of the shard fails.
+test-native-unit: native-preflight
+	@cd mobile-native && NODE_DISABLE_COMPILE_CACHE=1 npm test $(if $(NATIVE_SHARD),-- --shard=$(NATIVE_SHARD))
 
 # native-preflight turns the misleading Metro failure a fresh worktree gets into
 # a message naming the missing install and the command to run. A symlinked
