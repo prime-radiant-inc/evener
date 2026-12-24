@@ -1,6 +1,7 @@
 package execenv
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,47 +10,57 @@ import (
 	gitignore "github.com/sabhiram/go-gitignore"
 )
 
-// BenchmarkGlobRepoTree measures Glob("agent/*.go")'s wall time against this
-// repo's own worktree — the case I4 raised: loadIgnoreSet's own walk (run
-// before every glob/grep to collect .gitignore rules) must not pay to
-// descend into dot-directories (.git, .worktrees, .claude scratch dirs, ...),
-// mirroring the dot-dir skip loadIgnoreSet's caller already applies when
-// filtering matches. This worktree checkout has no node_modules or sibling
-// .worktrees of its own, so the absolute numbers here are modest; a
-// standalone timing comparison against the full repo root (which does carry
-// a ~1GB .worktrees tree) showed the fix taking a >2s walk down to ~300ms —
-// see the fix-wave report for those numbers.
-func BenchmarkGlobRepoTree(b *testing.B) {
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		b.Fatalf("abs: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(repoRoot)
-	for b.Loop() {
-		matches, err := env.Glob(b.Context(), "agent/*.go", "")
-		if err != nil {
-			b.Fatalf("Glob: %v", err)
+// globBenchTree writes the working tree these benchmarks search: 20 packages
+// of 5 subdirectories, a rules file at the root and in every fourth package,
+// ignored files and directories among the sources, and a dot-directory holding
+// a second copy of the layout, the way a scratch checkout does. No rule names
+// the dot-directory, so only its leading dot keeps ignore discovery out of it.
+// The tree is fixed, so the counts the benchmarks report compare across
+// checkouts.
+func globBenchTree(b *testing.B) (root string) {
+	b.Helper()
+	root = b.TempDir()
+	write := func(rel, data string) {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			b.Fatal(err)
 		}
-		if len(matches) == 0 {
-			b.Fatal("expected matches under agent/*.go")
+		if err := os.WriteFile(full, []byte(data), 0o644); err != nil {
+			b.Fatal(err)
 		}
 	}
+	// The root rules are all literal, so every path is tested by string scans.
+	// One negation or character class sends its whole file to the regex
+	// matcher, so those sit in the package files, which few paths reach.
+	write(".gitignore", "/out\ncache/\nvendored\n*.log\nreports/*\n")
+	for p := range 20 {
+		pkg := fmt.Sprintf("pkg%02d", p)
+		if p%4 == 0 {
+			write(pkg+"/.gitignore", "*.tmp\n/generated/\n*.py[co]\n!keep.tmp\n")
+		}
+		write(pkg+"/cache/entry.bin", "")
+		write(pkg+"/generated/types.go", "")
+		for d := range 5 {
+			dir := fmt.Sprintf("%s/sub%d", pkg, d)
+			for _, name := range []string{"a.go", "b.go", "c.md", "d.txt", "e.tmp", "f.pyc", "g.log", "keep.tmp"} {
+				write(dir+"/"+name, "")
+			}
+			write(".scratch/"+dir+"/a.go", "")
+		}
+	}
+	return root
 }
 
-// BenchmarkGlobBraceExpansion measures one brace-expanded glob against this
-// repo's own tree: agent/**/*.{go,md} expands to two recursive patterns under
-// one prefix, which is the shape the shared walk collapses into a single
-// traversal. It reports the directory listings the call charged its budget,
-// next to the wall time, because the listing count is what the change moves —
-// 860 before, 344 after, over the 12,124 files and 846 directories of this
-// repo — and unlike the wall time it does not move with host load.
+// BenchmarkGlobBraceExpansion measures one brace-expanded glob that expands
+// to two recursive patterns under one prefix, which is the shape the shared
+// walk collapses into a single traversal. It reports the directory listings the
+// call charged its budget, next to the wall time, because the listing count is
+// what sharing the walk moves and, unlike the wall time, it does not move with
+// host load.
 func BenchmarkGlobBraceExpansion(b *testing.B) {
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		b.Fatalf("abs: %v", err)
-	}
-	env := NewLocalExecutionEnvironment(repoRoot)
-	const pattern = "agent/**/*.{go,md}"
+	root := globBenchTree(b)
+	env := NewLocalExecutionEnvironment(root)
+	const pattern = "pkg00/**/*.{go,md}"
 	reportListings := func(b *testing.B, budget *GlobBudget, matches int) {
 		b.Helper()
 		if matches == 0 {
@@ -75,7 +86,7 @@ func BenchmarkGlobBraceExpansion(b *testing.B) {
 		var count int
 		for b.Loop() {
 			budget := NewGlobBudget()
-			fsys := cancelFS{ctx: b.Context(), fsys: globBaseFS(b.Context(), repoRoot, budget)}
+			fsys := cancelFS{ctx: b.Context(), fsys: globBaseFS(b.Context(), root, budget)}
 			ignores, err := loadIgnoreSet(b.Context(), fsys, nil, budget, ignoreScopeForPatterns(patterns))
 			if err != nil {
 				b.Fatalf("loadIgnoreSet: %v", err)
@@ -94,7 +105,7 @@ func BenchmarkGlobBraceExpansion(b *testing.B) {
 					if drop {
 						continue
 					}
-					seen[filepath.Join(repoRoot, m.path)] = struct{}{}
+					seen[filepath.Join(root, m.path)] = struct{}{}
 				}
 			}
 			last, count = budget, len(seen)
@@ -124,21 +135,18 @@ func BenchmarkGlobBraceExpansion(b *testing.B) {
 // load-bearing — an earlier version of this benchmark called
 // loadIgnoreSetCached with a cache handed to it, which measured the helper and
 // stayed green while no production call site passed a cache at all. It reports
-// two per-call metrics, both load-independent: the matcher compiles, where this
-// repo's six rules files cost six on a cold call and none on a repeat over an
-// unchanged tree, and the directory listings the call charged its budget, which
-// the cache does not change. The listing count is read from the call's own
-// budget, never assumed, so it stays true of whatever tree the checkout holds.
+// two per-call metrics, both load-independent: the matcher compiles, one per
+// rules file on a cold call and none on a repeat over an unchanged tree, and
+// the directory listings the call charged its budget, which the cache does not
+// change. The listings rise if ignore discovery descends into the tree's
+// dot-directory.
 //
 // The two arms differ only in whether the environment keeps its cache: the
 // "unwarmed" arm gets a fresh environment each iteration, which is what a
 // session that has not searched this tree yet looks like, and the "reused" arm
 // keeps one environment, so only its first call compiles.
 func BenchmarkIgnoreMatcherReuse(b *testing.B) {
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		b.Fatalf("abs: %v", err)
-	}
+	root := globBenchTree(b)
 	const pattern = "**/*.{go,md}"
 	compiles := new(int)
 	orig := compileIgnoreLines
@@ -153,7 +161,7 @@ func BenchmarkIgnoreMatcherReuse(b *testing.B) {
 			*compiles = 0
 			// A fresh environment per iteration: nothing is cached yet, which is
 			// the cost a session paid on every call before this change.
-			env := NewLocalExecutionEnvironment(repoRoot)
+			env := NewLocalExecutionEnvironment(root)
 			budget := NewGlobBudget()
 			if _, _, err := env.GlobWithBudget(b.Context(), pattern, "", false, budget); err != nil {
 				b.Fatalf("GlobWithBudget: %v", err)
@@ -163,7 +171,7 @@ func BenchmarkIgnoreMatcherReuse(b *testing.B) {
 		}
 	})
 	b.Run("reused-environment", func(b *testing.B) {
-		env := NewLocalExecutionEnvironment(repoRoot)
+		env := NewLocalExecutionEnvironment(root)
 		// Warm the cache before timing: this arm is a session whose rules files
 		// are already compiled, so its per-op compile count is exactly zero.
 		if _, _, err := env.GlobWithBudget(b.Context(), pattern, "", false, NewGlobBudget()); err != nil {
@@ -182,16 +190,13 @@ func BenchmarkIgnoreMatcherReuse(b *testing.B) {
 }
 
 // BenchmarkIgnoreSetMatches measures the exclusion check itself: one
-// ignoreSet built from this repo's own .gitignore files, one pass of matches()
-// over the repo's real paths, files and directories both. The rule fold
-// answers the literal rule shapes with string scans and runs the regex only
-// for rules carrying syntax, so this is the cost the fast paths leave.
+// ignoreSet built from the tree's .gitignore files, one pass of matches() over
+// every path in it, files and directories both. The rule fold answers a
+// file of literal rules with string scans and runs the regex only for a file
+// carrying other syntax, so this is the cost the fast paths leave.
 func BenchmarkIgnoreSetMatches(b *testing.B) {
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		b.Fatalf("abs: %v", err)
-	}
-	fsys := os.DirFS(repoRoot)
+	root := globBenchTree(b)
+	fsys := os.DirFS(root)
 	set, err := loadIgnoreSet(b.Context(), fsys, nil, newGlobBudget("glob"), wholeBaseIgnoreScope())
 	if err != nil {
 		b.Fatalf("loadIgnoreSet: %v", err)
@@ -213,9 +218,6 @@ func BenchmarkIgnoreSetMatches(b *testing.B) {
 	})
 	if err != nil {
 		b.Fatalf("collecting candidates: %v", err)
-	}
-	if len(files) == 0 {
-		b.Fatal("no candidate paths under the repo root")
 	}
 	b.ReportAllocs()
 	hits := 0
