@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { entityKindOf, findEntityIds, jobOwnerSessionId } from "./entityIds";
 
 // Real shapes from identifier/*.go; the owner payload is a valid UUIDv7.
@@ -23,6 +23,22 @@ test("detects each kind at its exact length", () => {
   expect(found.map((m) => m.id)).toEqual([JOB, DELEGATE, WATCH]);
   expect(found[0]?.start).toBe(2);
   expect(found[0]?.end).toBe(2 + JOB.length);
+});
+
+test("ordinary prose does not add entity prefix checks", () => {
+  function prefixChecks(prose: string) {
+    const before = `${prose}watch_invalid 🧭`;
+    const probe = vi.spyOn(String.prototype, "startsWith");
+    try {
+      const matches = findEntityIds(`${before}${JOB}。`);
+      const count = probe.mock.calls.length;
+      expect(matches).toEqual([{ kind: "job", id: JOB, start: before.length, end: before.length + JOB.length }]);
+      return count;
+    } finally {
+      probe.mockRestore();
+    }
+  }
+  expect(prefixChecks("plain_text ".repeat(64))).toBe(prefixChecks(""));
 });
 
 test("rejects wrong lengths, bad alphabet, and bad UUIDv7 payloads", () => {
