@@ -636,15 +636,13 @@ persistent writable-root exceptions above still apply to the overlay strategy.
 ## The environment floor
 
 Shell and exec commands and hooks always lose inherited credential-named
-variables, and so do stdio MCP servers in a sandboxed session: a name that contains `SECRET`,
-`PASSWORD`, `CREDENTIAL`, `TOKEN`, `APIKEY` or `API_KEY` anywhere, or that has a
-`KEY`, `PRIVATE`, `PAT`, `PASS` or `PASSWD` segment, numbered or plural
-(segments split at every character that is not a letter or digit, so `PATH`,
-`KEYCHAIN_PATH` and `SSH_ASKPASS` stay). The `TOKENIZ` stem (`TOKENIZER`,
-`TOKENIZE`, `TOKENIZATION`) is not a credential marker, so
-`TOKENIZERS_PARALLELISM` stays too, and git's `GIT_CONFIG_KEY_<n>` names are
-exempt from the segment rule so the `GIT_CONFIG_COUNT` triple stays whole. On top of that scrub, a sandboxed session raises an
-additional floor on every spawned process:
+variables, and so do stdio MCP servers in a sandboxed session: a name that contains
+`API_KEY`, `SECRET`, `TOKEN`, `PASSWORD` or `CREDENTIAL`, in any case. The
+`TOKENIZ` stem (`TOKENIZER`, `TOKENIZE`, `TOKENIZATION`) does not count as `TOKEN`,
+so `TOKENIZERS_PARALLELISM` stays. Other names stay too, including ones such as
+`DB_PASS` or `AZURE_STORAGE_KEY` that a project's own commands may need. On top of
+that scrub, a sandboxed session raises an additional floor on every spawned
+process:
 
 - Drops `SSH_AUTH_SOCK` (a live ssh-agent socket is sign-anything even with `~/.ssh`
   masked), `GNUPGHOME`, and `DOCKER_HOST`.
