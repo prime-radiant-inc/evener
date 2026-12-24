@@ -13,8 +13,10 @@ every lane when no lane reads any of them, and otherwise none.
 
 ios/ci-lanes.json lists what each lane reads. An entry that ends in a slash is
 a directory, any other is one file, and an entry that names another list
-stands for that list. A path under ios/ that no list holds runs every lane:
-nobody has said yet what reads it.
+stands for that list. What no list holds is a path nobody has placed yet: one
+under ios/ runs every lane, and one outside it runs the pairing lane, which
+builds the hub, if something else in the change concerns the iPhone check. A
+change without a path is one that could not be read, and skips nothing.
 
 Run from the repository root.
 """
@@ -43,9 +45,13 @@ def load(name=LISTS):
 
 def skipped(changed, lanes, no_lane):
     placed = lambda path: holds(no_lane, path) or any(holds(reads, path) for reads in lanes.values())
-    if any(path.startswith("ios/") and not placed(path) for path in changed):
+    unplaced = [path for path in changed if not placed(path)]
+    if not changed or any(path.startswith("ios/") for path in unplaced):
         return []
-    return [lane for lane, reads in lanes.items() if not any(holds(reads, path) for path in changed)]
+    run = {lane for lane, reads in lanes.items() if any(holds(reads, path) for path in changed)}
+    if unplaced and len(unplaced) < len(changed):
+        run.add("pairing")
+    return [lane for lane in lanes if lane not in run]
 
 
 if __name__ == "__main__":

@@ -62,10 +62,12 @@
       "testdata/hubendpoint/"
     ],
     "pairing": [
+      "agent/events/payloads.go",
       "go.mod",
       "go.sum",
       "go.work",
       "go.work.sum",
+      "internal/apptranscript/apptranscript.go",
       "ios/Packages/EvenerKit/",
       "ios/scripts/test-kit.sh",
       "ios/scripts/test-live.sh",

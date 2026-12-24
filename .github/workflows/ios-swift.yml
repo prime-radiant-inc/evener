@@ -54,10 +54,10 @@ env:
 
 jobs:
   # Names the lanes to skip: on a pull request, each lane the change cannot
-  # affect; in a merge group, all of them or none, so a lane wrongly skipped on
-  # a pull request still runs before main. A push and a dispatch have no base
-  # to compare with and run every lane, and so does a run whose changes job
-  # fails.
+  # affect; in a merge group, all of them or none. A push and a dispatch have
+  # no base to compare with and run every lane, and so does a run whose changes
+  # job fails. main does not require this workflow, so the merge queue does not
+  # wait for it: a lane skipped wrongly on a pull request shows on main.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -78,17 +78,18 @@ jobs:
       - id: lanes
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
-          SKIP: ${{ github.event_name == 'merge_group' && 'all' || 'each' }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          # A queue candidate can span several pull requests, so its base is
-          # not its parent. The two trees are compared directly.
-          if [ "$BASE" != 'HEAD^1' ]; then
-            git fetch --depth=1 --filter=blob:none --no-tags origin "$BASE"
+          base='HEAD^1' skip=each
+          if [ -n "$QUEUE_BASE" ]; then
+            # A queue candidate can span several pull requests, so its base is
+            # not its parent. The two trees are compared directly.
+            base="$QUEUE_BASE" skip=all
+            git fetch --depth=1 --filter=blob:none --no-tags origin "$base"
           fi
-          git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"
-          ios/scripts/ci-lanes.py --skip "$SKIP" < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+          git diff --name-only --no-renames -z "$base" HEAD > "$RUNNER_TEMP/changed"
+          ios/scripts/ci-lanes.py --skip "$skip" < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
 
   distribution:
     needs: [changes]
@@ -118,17 +119,11 @@ jobs:
       - name: Check the design boards match their sources
         run: ios/scripts/build-design-boards.py --check
 
-  # The kit's tests run one at a time, so they are split across two runners.
-  # One pattern makes both halves: what the first selects, the second skips.
   kit:
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'kit') }}
     runs-on: xcode-27
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [filter, skip]
     steps:
       # Only what ios/ci-lanes.json says the kit reads is checked out, so a
       # test that reads anything else fails here instead of going unrun when
@@ -141,18 +136,18 @@ jobs:
           sparse-checkout-cone-mode: false
       - *toolchain
       - name: Check client behavior
-        run: ios/scripts/test-kit.sh --${{ matrix.part }} '^EvenerCoreTests\.[A-P]'
+        run: ios/scripts/test-kit.sh
       - name: Save failed iPhone kit diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: swift-iphone-kit-${{ matrix.part }}-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          name: swift-iphone-kit-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: ios/build/logs/test-kit-*.log
           if-no-files-found: ignore
           retention-days: 7
 
-  # Reads all of the hub's Go source, which ios/ci-lanes.json does not list:
-  # a change to Go alone does not run this lane.
+  # Builds the hub, so it runs for whatever a change holds outside ios/ that no
+  # list names. A change to the hub alone does not start this workflow.
   pairing:
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'pairing') }}

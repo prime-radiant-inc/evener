@@ -23,7 +23,7 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 | Lane | What it proves |
 | --- | --- |
 | `distribution` | The signing and TestFlight controls hold against a local Apple API fixture, and the design boards match their sources. |
-| `kit` | Every `EvenerKit` test, one at a time, in two halves. One pattern makes both: the first half selects by it and the second skips by it. |
+| `kit` | Every `EvenerKit` test, one at a time. |
 | `pairing` | The Swift client pairs with a hub built from the same commit and loads its empty Board. |
 | `archive` | The app and share extension archive in Release and the bundles carry the shipping identity. |
 | `simulator` | In a new iPhone Duo simulator: opening a session and sending a line, and in a second runner the share and view tests. |
@@ -32,17 +32,21 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 reads, and the `changes` job compares a change with those lists
 (`ios/scripts/ci-lanes.py`). A pull request skips each lane that reads none of
 it. A merge group runs every lane if any lane reads some of it, and otherwise
-none, so a lane wrongly skipped on a pull request still runs before main. A
-path under `ios/` that no list holds runs every lane.
+none. `main` does not require this workflow, so the merge queue does not wait
+for it: the pull request's run is the one to read before merging, and a lane
+skipped wrongly there shows on `main`. A path under `ios/` that no list holds
+runs every lane.
 When a lane starts reading something new, add it to its list, and to the
 workflow's `paths` if it is outside `ios/`. The kit lane checks out only what
 its list names, so a test that reads anything else fails there. The
 `qualification` job passes only when every lane succeeded or was skipped by
 name.
 
-The `pairing` lane builds the hub from all of the repository's Go source, but
-only `go.mod`, `go.sum` and `go.work` among it start the lane. A change to
-hub code alone that breaks pairing shows on the next change that runs it.
+The `pairing` lane builds the hub from all of the repository's Go source, so it
+runs whenever a change that starts the workflow also holds a path outside
+`ios/` that no list names. A change to hub code alone does not start the
+workflow. If it breaks pairing, that shows on the next change that runs the
+lane.
 
 Every lane builds from scratch. Each prints how long its compile took apart
 from how long its tests took. The simulator starts only after the build: the

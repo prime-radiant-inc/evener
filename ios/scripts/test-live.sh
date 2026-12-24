@@ -51,16 +51,15 @@ hub_log="$run_dir/hub.log"
 mkdir -p "$run_dir"
 
 echo "$SCRIPT_NAME: building the hub and the tests" >&2
-(cd "$repo_root" && go build -o "$run_dir/evener" ./cmd/evener && echo "$SCRIPT_NAME: building the hub took $SECONDS s" >&2) &
-go_build=$!
-"$ios_dir/scripts/test-kit.sh" --build-only || {
-  pkill -P "$go_build" || true
-  exit 1
-}
-wait "$go_build" || {
+"$ios_dir/scripts/test-kit.sh" --build-only &
+kit_build=$!
+(cd "$repo_root" && go build -o "$run_dir/evener" ./cmd/evener) || {
   echo "$SCRIPT_NAME: go build ./cmd/evener failed" >&2
+  pkill -P "$kit_build" || true
   exit 1
 }
+echo "$SCRIPT_NAME: building the hub took $SECONDS s" >&2
+wait "$kit_build"
 
 # Every process of this hub was started from the run directory, so its path
 # in a command line marks the process as this run's own.
