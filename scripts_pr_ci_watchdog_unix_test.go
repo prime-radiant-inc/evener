@@ -12,11 +12,11 @@ import (
 )
 
 // watchdogGHStub stands in for gh: it answers the PR lookup and the run lookup
-// on stdout and writes GH_STUB_STDERR to stderr on every call, as gh does with
-// notices that accompany a successful answer. The call whose first word is
-// GH_STUB_FAILS exits 1 with no answer.
+// on stdout and writes GH_STUB_STDERR, suffixed with the call's first word, to
+// stderr on every call, as gh does with notices that accompany a successful
+// answer. The call whose first word is GH_STUB_FAILS exits 1 with no answer.
 const watchdogGHStub = `#!/usr/bin/env bash
-printf '%s\n' "$GH_STUB_STDERR" >&2
+printf '%s-%s\n' "$GH_STUB_STDERR" "$1" >&2
 if [ "$1" = "${GH_STUB_FAILS:-}" ]; then exit 1; fi
 case "$1" in
 pr) printf 'OPEN\tfeature\tmain\t%s\n' "$GH_STUB_HEAD" ;;
@@ -74,7 +74,7 @@ func TestPRCIWatchdogReportsFailedGHLookups(t *testing.T) {
 			if status != 2 {
 				t.Errorf("exit = %d, want 2 for a failed lookup\nstdout: %s\nstderr: %s", status, stdout, stderr)
 			}
-			if !strings.Contains(stderr, cause) {
+			if !strings.Contains(stderr, cause+"-"+call) {
 				t.Errorf("stderr dropped gh's own error:\n%s", stderr)
 			}
 		})
