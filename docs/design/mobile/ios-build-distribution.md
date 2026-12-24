@@ -29,9 +29,11 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 | `simulator` | In a new iPhone Duo simulator: opening a session and sending a line, and in a second runner the share and view tests. |
 
 [`ios/ci-lanes.json`](../../../ios/ci-lanes.json) lists the paths each lane
-reads. On a pull request and in the merge queue the `changes` job compares
-the change with those lists (`ios/scripts/ci-lanes.py`) and skips the lanes
-that read none of it. A path under `ios/` that no list holds runs every lane.
+reads, and the `changes` job compares a change with those lists
+(`ios/scripts/ci-lanes.py`). A pull request skips each lane that reads none of
+it. A merge group runs every lane if any lane reads some of it, and otherwise
+none, so a lane wrongly skipped on a pull request still runs before main. A
+path under `ios/` that no list holds runs every lane.
 When a lane starts reading something new, add it to its list, and to the
 workflow's `paths` if it is outside `ios/`. The kit lane checks out only what
 its list names, so a test that reads anything else fails there. The
@@ -40,7 +42,7 @@ name.
 
 The `pairing` lane builds the hub from all of the repository's Go source, but
 only `go.mod`, `go.sum` and `go.work` among it start the lane. A change to
-hub code alone that breaks pairing shows on the next change to `EvenerKit`.
+hub code alone that breaks pairing shows on the next change that runs it.
 
 A push to main builds every lane from scratch and saves the build trees that
 pull requests and the merge queue build on

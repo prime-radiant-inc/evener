@@ -75,9 +75,9 @@ func TestIOSLaneInputsStartTheWorkflow(t *testing.T) {
 }
 
 // skippedIOSLanes runs the shipped script over a change.
-func skippedIOSLanes(t *testing.T, changed ...string) []string {
+func skippedIOSLanes(t *testing.T, skip string, changed ...string) []string {
 	t.Helper()
-	cmd := exec.Command("ios/scripts/ci-lanes.py")
+	cmd := exec.Command("ios/scripts/ci-lanes.py", "--skip", skip)
 	cmd.Stdin = strings.NewReader(strings.Join(changed, "\x00") + "\x00")
 	out, err := cmd.Output()
 	if err != nil {
@@ -119,11 +119,35 @@ func TestIOSLanesRunForWhatTheyRead(t *testing.T) {
 					want = append(want, lane)
 				}
 			}
-			if got := skippedIOSLanes(t, c.changed...); !slices.Equal(got, want) {
+			if got := skippedIOSLanes(t, "each", c.changed...); !slices.Equal(got, want) {
 				t.Errorf("skipped %v, want %v", got, want)
+			}
+			if len(c.run) > 0 {
+				want = nil
+			}
+			if got := skippedIOSLanes(t, "all", c.changed...); !slices.Equal(got, want) {
+				t.Errorf("all or none: skipped %v, want %v", got, want)
 			}
 		})
 	}
+}
+
+// A lane wrongly skipped on a pull request still runs in the merge group,
+// because a merge group runs every lane unless the candidate affects none.
+func TestIOSMergeGroupsSkipAllLanesOrNone(t *testing.T) {
+	for _, step := range readWorkflow(t, iosSwiftWorkflowPath).Jobs["changes"].Steps {
+		if step.ID != "lanes" {
+			continue
+		}
+		if got, want := step.Env["SKIP"], "${{ github.event_name == 'merge_group' && 'all' || 'each' }}"; got != want {
+			t.Errorf("SKIP = %q, want %q", got, want)
+		}
+		if !strings.Contains(step.Run, `ci-lanes.py --skip "$SKIP"`) {
+			t.Errorf("the lanes step does not pass SKIP on:\n%s", step.Run)
+		}
+		return
+	}
+	t.Fatal("the changes job has no lanes step")
 }
 
 // A lane outside the lists is never skipped and never reported, one the lists

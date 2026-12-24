@@ -62,9 +62,11 @@ env:
     | all(.value.result == "success" or (.value.result == "skipped" and (.key as $job | $skipped | any(. == $job))))
 
 jobs:
-  # Names the lanes a pull request or merge group cannot affect. A push and a
-  # dispatch have no base to compare with and run every lane, and so does a
-  # run whose changes job fails.
+  # Names the lanes to skip: on a pull request, each lane the change cannot
+  # affect; in a merge group, all of them or none, so a lane wrongly skipped on
+  # a pull request still runs before main. A push and a dispatch have no base
+  # to compare with and run every lane, and so does a run whose changes job
+  # fails.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -86,6 +88,7 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          SKIP: ${{ github.event_name == 'merge_group' && 'all' || 'each' }}
         run: |
           set -euo pipefail
           # A queue candidate can span several pull requests, so its base is
@@ -94,7 +97,7 @@ jobs:
             git fetch --depth=1 --filter=blob:none --no-tags origin "$BASE"
           fi
           git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed"
-          ios/scripts/ci-lanes.py < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+          ios/scripts/ci-lanes.py --skip "$SKIP" < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
 
   distribution:
     needs: [changes]
