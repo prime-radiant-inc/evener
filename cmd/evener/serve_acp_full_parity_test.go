@@ -408,6 +408,27 @@ func TestServeACPFullParityAskUserPluginsAndToolState(t *testing.T) {
 	if threadAfter.Thread.Evener.AskPending || threadAfter.Thread.Evener.PendingQuestion != nil {
 		t.Fatalf("expected AskPending=false after clear, got %+v", threadAfter.Thread.Evener)
 	}
+	if threadAfter.Thread.Evener.Manager {
+		t.Fatalf("expected non-manager ACP root to report Manager=false")
+	}
+
+	// Publishing Manager on a full-mode ACP server exposes Evener.Manager=true
+	// over both thread/read and thread/list so the hub admits Manager tool calls.
+	srv.SetManager(true)
+	mgrRead, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
+	if err != nil {
+		t.Fatalf("ThreadRead(manager): %v", err)
+	}
+	if !mgrRead.Thread.Evener.Manager {
+		t.Fatalf("expected ThreadRead Evener.Manager=true for full-mode Manager")
+	}
+	mgrList, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("ThreadList(manager): %v", err)
+	}
+	if len(mgrList.Data) == 0 || !mgrList.Data[0].Evener.Manager {
+		t.Fatalf("expected ThreadList Evener.Manager=true for full-mode Manager, got %+v", mgrList.Data)
+	}
 }
 
 type stubManagerHubClient struct {

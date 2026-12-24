@@ -585,7 +585,8 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	mcpToolsEnabled := surfaceEver
 	mcpDelegationEnabled := delegationEver
 	mcpFullMode := fullEver
-	if (!mcpToolsEnabled || !mcpDelegationEnabled || !mcpFullMode) && resume != "" {
+	mcpManager := fullEver && fullCfg.manager
+	if (!mcpToolsEnabled || !mcpDelegationEnabled || !mcpFullMode || !mcpManager) && resume != "" {
 		// A resumed root that opted in keeps its human-verb, task, and activity
 		// surfaces even when the harness could not be restored: the persisted
 		// opt-in outlives the profile that recorded it, and the verbs below
@@ -595,6 +596,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			mcpToolsEnabled = mcpToolsEnabled || meta.MCPToolsEnabled
 			mcpDelegationEnabled = mcpDelegationEnabled || len(meta.MCPChildrenEnabled) > 0
 			mcpFullMode = mcpFullMode || meta.MCPMode == acpprofile.MCPModeFull
+			mcpManager = mcpManager || (mcpFullMode && (meta.Manager || meta.Config.Manager))
 		}
 	}
 	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, MCPDelegationEnabled: mcpDelegationEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
@@ -755,6 +757,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	srv.UpdateSessionInfo(id, "", "")
 	srv.SetWorkingDir(cwd)
+	srv.SetManager(mcpManager)
 	srv.SetState(appwire.ThreadStatusIdle)
 	srv.SetShutdownFunc(cancel)
 	srv.SetPreShutdownFunc(func() {
