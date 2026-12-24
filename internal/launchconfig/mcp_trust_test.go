@@ -61,6 +61,9 @@ func TestProjectMCPServersStartOnlyWhileApproved(t *testing.T) {
 	if got := projectServers(t, stateRoot, dir); got != 0 {
 		t.Fatalf("edited: %d servers, want the approval withdrawn", got)
 	}
+	if edited, err := MCPStatus(stateRoot, dir); err != nil || edited.Trust != TrustChanged {
+		t.Fatalf("edited: status = %+v, %v, want changed", edited, err)
+	}
 	if err := ApproveMCP(stateRoot, dir, status.Hash, time.Now()); !errors.Is(err, ErrChangedSinceReview) {
 		t.Fatalf("approving the old content = %v, want ErrChangedSinceReview", err)
 	}
@@ -182,6 +185,50 @@ func TestLaunchFilesNameProjectMCPConfigs(t *testing.T) {
 	}
 }
 
+// A file is in the project from every checkout that shares the project's approvals.
+func TestLinkedWorktreesReviewEachOthersMCPConfigs(t *testing.T) {
+	stateRoot, dir, elsewhere := t.TempDir(), gitProject(t), t.TempDir()
+	gittest.Run(t, dir, "add", ".")
+	gittest.Run(t, dir, "commit", "-q", "-m", "init")
+	trees := []string{dir, filepath.Join(elsewhere, "one"), filepath.Join(elsewhere, "two")}
+	var files []string
+	for _, tree := range trees {
+		if tree != dir {
+			gittest.Run(t, dir, "worktree", "add", "-q", tree)
+		}
+		file := filepath.Join(tree, "tools.json")
+		writeFile(t, file, projectMCP)
+		files = append(files, file)
+	}
+	for _, tree := range trees {
+		writeApprovedLaunchFile(t, stateRoot, tree, LayerRepo, Layer{MCPConfigs: files})
+		got, err := Resolve(stateRoot, tree, Layer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.ProjectMCPConfigs, files) {
+			t.Fatalf("from %s: project files = %q, want %q", tree, got.ProjectMCPConfigs, files)
+		}
+	}
+}
+
+// A project cannot take over a file the user's own settings or flags name.
+func TestFilesTheUserAlsoNamesStayTheUsersOwn(t *testing.T) {
+	stateRoot, dir := t.TempDir(), gitProject(t)
+	global, chosen, shipped := filepath.Join(dir, "global.json"), filepath.Join(dir, "chosen.json"), filepath.Join(dir, "shipped.json")
+	if err := SaveLayer(filepath.Join(stateRoot, "launch.toml"), Layer{MCPConfigs: []string{global}}); err != nil {
+		t.Fatal(err)
+	}
+	writeApprovedLaunchFile(t, stateRoot, dir, LayerRepo, Layer{MCPConfigs: []string{"global.json", "chosen.json", "shipped.json"}})
+	got, err := Resolve(stateRoot, dir, Layer{MCPConfigs: []string{chosen}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{shipped}; !slices.Equal(got.ProjectMCPConfigs, want) {
+		t.Fatalf("project files = %q, want %q", got.ProjectMCPConfigs, want)
+	}
+}
+
 // Settings kept in the user's state directory are the user's own.
 func TestStateDirectorySettingsNameTheUsersOwnMCPConfigs(t *testing.T) {
 	stateRoot, dir := t.TempDir(), gitProject(t)
@@ -236,8 +283,8 @@ func TestMCPStatusOffersEachUnapprovedFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if status.Path != path || status.Trust == TrustTrusted || status.Preview == "" {
-				t.Fatalf("git=%v: status = %+v, want %s to review", git, status, path)
+			if status.Path != path || status.Trust != TrustUntrusted || status.Preview == "" {
+				t.Fatalf("git=%v: status = %+v, want %s to review for the first time", git, status, path)
 			}
 			if err := ApproveMCP(stateRoot, dir, status.Hash, time.Now()); err != nil {
 				t.Fatal(err)

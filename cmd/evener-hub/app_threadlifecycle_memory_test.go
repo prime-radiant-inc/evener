@@ -107,7 +107,7 @@ func TestThreadStart_MemoryEnabledOverGlobalDefault(t *testing.T) {
 }
 
 // TestResumeRequestCarriesNoMemoryLaunchLayer pins the resume side of the
-// opt-out contract: resume resolves launch layers only for api_log, and a
+// opt-out contract: resume resolves launch layers for other options, and a
 // session's memory state stays whatever its saved meta says. Carrying
 // memory_enabled here would silently re-decide a settled choice.
 func TestResumeRequestCarriesNoMemoryLaunchLayer(t *testing.T) {

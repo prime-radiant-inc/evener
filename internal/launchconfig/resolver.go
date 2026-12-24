@@ -1,17 +1,16 @@
 package launchconfig
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/spf13/afero"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
@@ -106,8 +105,10 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	}
 	layers[LayerGlobal] = global
 
-	// namedMCP are the MCP config files the project's launch files name.
+	// namedMCP are the MCP config files the project's launch files name, and
+	// userMCP those the user's own settings and flags name.
 	var namedMCP []string
+	userMCP := slices.Concat(global.MCPConfigs, overrides.MCPConfigs)
 	inProject := func(path string) (string, error) { return projectFilePath(cwd, path) }
 
 	repoStatus, repo, repoDiags := loadRepoFileFS(fs, paths)
@@ -135,6 +136,8 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	layers[LayerProject] = local
 	if localStatus.Trust == TrustTrusted {
 		namedMCP = append(namedMCP, local.MCPConfigs...)
+	} else {
+		userMCP = append(userMCP, local.MCPConfigs...)
 	}
 
 	layers[LayerLaunch] = overrides
@@ -143,7 +146,9 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	resolved.Project = paths.Project
 	resolved.Repo = repoStatus
 	resolved.Local = localStatus
-	resolved.ProjectMCPConfigs = pathsInProject(cwd, namedMCP)
+	// A file the user also named is theirs.
+	namedMCP = slices.DeleteFunc(namedMCP, func(path string) bool { return slices.Contains(userMCP, path) })
+	resolved.ProjectMCPConfigs = pathsInProject(project, namedMCP)
 	resolved.Diagnostics = append(resolved.Diagnostics, diags...)
 	return resolved, unusable
 }
@@ -305,23 +310,24 @@ func projectFilePath(dir, path string) (string, error) {
 	return filepath.Join(dir, path), nil
 }
 
-// pathsInProject returns the paths that are in the project a session in cwd works
-// on: its Git checkout, or cwd itself outside Git. A path counts whether it lies
-// there by name or by following links.
-func pathsInProject(cwd string, paths []string) []string {
+// pathsInProject returns the paths that lie in project: in any checkout that
+// shares its approvals, or in its directory outside Git. A path counts whether it
+// lies there by name or by following links.
+func pathsInProject(project identifier.Project, paths []string) []string {
 	if len(paths) == 0 {
 		return nil
 	}
-	rootPath, _ := execenv.GitRootOrEmptyFreshDefinitive(execenv.NewLocalExecutionEnvironment(cwd), cwd)
-	root, err := os.Stat(cmp.Or(rootPath, cwd))
-	if err != nil {
-		return paths
-	}
-	// Directories are compared by identity, so another spelling of the root still matches.
+	root, rootErr := os.Stat(project.CanonicalPath)
 	below := func(path string) bool {
 		for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-			if info, err := os.Stat(dir); err == nil && os.SameFile(info, root) {
-				return true
+			if owner, err := identifier.ResolveProject(dir); err == nil {
+				if owner == project {
+					return true
+				}
+				// Another spelling of the project's directory still matches.
+				if info, err := os.Stat(owner.CanonicalPath); err == nil && rootErr == nil && os.SameFile(info, root) {
+					return true
+				}
 			}
 			if dir == filepath.Dir(dir) {
 				return false

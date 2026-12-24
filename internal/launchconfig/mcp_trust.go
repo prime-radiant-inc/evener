@@ -50,8 +50,9 @@ func ApprovedProjectMCP(stateRoot string) mcpconfig.ProjectApproval {
 // reported, so approving each in turn reaches them all.
 func MCPStatus(stateRoot, cwd string) (*RepoStatus, error) {
 	var files []string
-	if path := mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(cwd)); path != "" {
-		files = append(files, path)
+	own := mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(cwd))
+	if own != "" {
+		files = append(files, own)
 	}
 	// Launch settings that cannot be resolved name no file a session would use.
 	if resolved, err := ResolveForMCPListing(stateRoot, cwd); err == nil {
@@ -61,6 +62,11 @@ func MCPStatus(stateRoot, cwd string) (*RepoStatus, error) {
 	var unreadable error
 	for _, path := range files {
 		status, err := mcpFileStatus(stateRoot, cwd, path)
+		if err == nil && path != own && status.Trust == TrustChanged {
+			// The project's files share one record, which cannot tell a named
+			// file's edit from its first review.
+			status.Trust = TrustUntrusted
+		}
 		switch {
 		case err != nil:
 			unreadable = cmp.Or(unreadable, err)
