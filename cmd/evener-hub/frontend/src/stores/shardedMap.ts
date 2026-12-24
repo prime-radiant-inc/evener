@@ -19,8 +19,7 @@ const SHARD_MASK = SHARD_COUNT - 1;
 // FNV-1a over the whole string as an unsigned 32-bit value. Uniformity is
 // what matters for sharding: a shard that collects a large share of the keys
 // returns the per-write cost toward a whole-map copy. The digest is a stable
-// content hash, so callers outside sharding may key identity by it. Ref keys
-// are short, so the hash is a few dozen nanoseconds.
+// content hash, so callers outside sharding may key identity by it.
 export function fnv1a32(text: string): number {
   let hash = 0x811c9dc5;
   for (let index = 0; index < text.length; index += 1) {
@@ -40,6 +39,8 @@ type Shards<V> = ReadonlyArray<ReadonlyMap<string, V> | undefined>;
 export class ShardedMap<V> implements ReadonlyMap<string, V> {
   private readonly shards: Shards<V>;
   private readonly entryCount: number;
+  #readKey?: string;
+  #readShard?: ReadonlyMap<string, V>;
 
   private constructor(shards: Shards<V>, entryCount: number) {
     this.shards = shards;
@@ -71,12 +72,21 @@ export class ShardedMap<V> implements ReadonlyMap<string, V> {
     return this.entryCount;
   }
 
+  // Many selectors read the same ref in succession. A snapshot's shards never change.
+  private shardForRead(key: string): ReadonlyMap<string, V> | undefined {
+    if (key !== this.#readKey) {
+      this.#readShard = this.shards[shardOf(key)];
+      this.#readKey = key;
+    }
+    return this.#readShard;
+  }
+
   get(key: string): V | undefined {
-    return this.shards[shardOf(key)]?.get(key);
+    return this.shardForRead(key)?.get(key);
   }
 
   has(key: string): boolean {
-    return this.shards[shardOf(key)]?.has(key) === true;
+    return this.shardForRead(key)?.has(key) === true;
   }
 
   *keys(): IterableIterator<string> {
