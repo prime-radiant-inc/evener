@@ -157,7 +157,7 @@ const QUIET_WAKE_BOUNDARY_EVENT_KINDS: ReadonlySet<string> = new Set([
   "tool_repair",
 ]);
 
-function isRoutineDaemonNotificationSteer(item: ItemModel): boolean {
+const isRoutineDaemonNotificationSteer = weakMemo((item: ItemModel) => {
   if (
     item.type !== "steering" ||
     item.source === "user" ||
@@ -169,7 +169,7 @@ function isRoutineDaemonNotificationSteer(item: ItemModel): boolean {
   const fragments = steeringNotificationFragments(item.text ?? "");
   if (hasFailedNotification(fragments)) return false;
   return item.steeringKind === "notification" || fragments !== null;
-}
+});
 
 function isQuietWakeSystemBoundary(item: ItemModel, turnStatus: string | undefined): boolean {
   if (isErrorEvent(item) || attentionWarningNotice(item) !== null) return true;
