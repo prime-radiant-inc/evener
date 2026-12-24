@@ -402,29 +402,48 @@ func TestStoreIncrementalReloadIndependentSnapshots(t *testing.T) {
 			t.Fatalf("append: %v", err)
 		}
 	}
-	before := freshFullRead(t, path)
-
-	first, err := s.LoadEvents()
-	if err != nil {
-		t.Fatalf("first load: %v", err)
-	}
-	for i := range first {
-		mutateEventDeeply(&first[i])
-	}
-	recs, err := s.Load()
-	if err != nil {
-		t.Fatalf("fold load: %v", err)
-	}
-	for _, r := range recs {
-		r.StructuredResult = "mutated"
+	load := func() (jobs map[string]*JobRecord, watches map[string]*WatchRecord, sends WatchSendRecord) {
+		t.Helper()
+		var errs [3]error
+		jobs, errs[0] = s.Load()
+		watches, errs[1] = s.LoadWatches()
+		sends, errs[2] = s.LoadWatchSends()
+		if err := errors.Join(errs[:]...); err != nil {
+			t.Fatal(err)
+		}
+		return jobs, watches, sends
 	}
 
-	after, err := s.LoadEvents()
-	if err != nil {
-		t.Fatalf("second load: %v", err)
+	jobs, watches, sends := load()
+	if len(jobs) == 0 || len(watches) == 0 || len(sends.Pending) == 0 {
+		t.Fatalf("fixture folds to %d jobs, %d watches and %d sends, want some of each", len(jobs), len(watches), len(sends.Pending))
 	}
-	if !reflect.DeepEqual(after, before) {
-		t.Fatalf("mutating a loaded snapshot changed a later load:\n got %+v\nwant %+v", after, before)
+	for _, job := range jobs {
+		job.Task = "mutated"
+		if result, ok := job.StructuredResult.(map[string]any); ok {
+			result["mutated"] = true
+		}
+		mutateCausal(job.Provenance)
+		mutateCausal(job.NotificationProvenance)
+	}
+	for _, watch := range watches {
+		watch.Condition = "mutated"
+	}
+	for _, send := range sends.Pending {
+		send.Frame = "mutated"
+		mutateCausal(send.Provenance)
+	}
+
+	events := freshFullRead(t, path)
+	jobs, watches, sends = load()
+	if want := Fold(events); !reflect.DeepEqual(jobs, want) {
+		t.Errorf("mutating loaded jobs changed a later load:\n got %+v\nwant %+v", jobs, want)
+	}
+	if want := FoldWatches(events); !reflect.DeepEqual(watches, want) {
+		t.Errorf("mutating loaded watches changed a later load:\n got %+v\nwant %+v", watches, want)
+	}
+	if want := FoldWatchSends(events); !reflect.DeepEqual(sends, want) {
+		t.Errorf("mutating loaded watch sends changed a later load:\n got %+v\nwant %+v", sends, want)
 	}
 }
 
@@ -1180,7 +1199,7 @@ func BenchmarkStoreRepeatLoad(b *testing.B) {
 // filesystem whose stat lags can otherwise leave cursor.offset ahead of
 // cursor.size while still reporting the old size; without the consumed-offset
 // check the stale stat keeps matching and repeated folded loads would serve
-// the old cached fold, hiding an out-of-band append that readAllLocked would
+// the old cached fold, hiding an out-of-band append that LoadEvents would
 // rescan for (info.Size() != cursor.offset).
 func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	t.Parallel()
@@ -1214,7 +1233,7 @@ func TestStoreFoldCacheSeesForeignAppendAfterStaleStat(t *testing.T) {
 	// the stale size, drops the cursor, and the next load rescans to the real
 	// EOF while the recorded size and mtime stay frozen — leaving
 	// cursor.offset ahead of cursor.size with a stat that still matches both
-	// recorded values, exactly what readAllLocked's rescan guard
+	// recorded values, exactly what LoadEvents's rescan guard
 	// (info.Size() != cursor.offset) is written to catch.
 	frozen, err := base.Stat(path)
 	if err != nil {

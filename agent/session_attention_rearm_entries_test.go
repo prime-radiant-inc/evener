@@ -247,3 +247,53 @@ func TestRestoredSessionResumesItsAttentionFold(t *testing.T) {
 		t.Fatalf("resumed fold = %+v, want the file's fold %+v", got, want)
 	}
 }
+
+// Restore holds every entry of the transcript at once, so it must scan with the
+// release of superseded payloads in place.
+func TestRestoreHoldsNoSupersededPayloads(t *testing.T) {
+	stateDir := t.TempDir()
+	rootID := identifier.MustNewSessionID()
+	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := transcript.NewWriter(transcriptPath(stateDir, rootID), transcript.Header{SessionID: rootID, ProfileID: "openai", Model: "gpt-5.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("question")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("superseded")),
+		schema.NewTurn(schema.TurnSummary, llm.User("summary")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("current")),
+	} {
+		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+
+	var replies []string
+	restoreCfg := RestoreSessionConfig{StateDir: stateDir}
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(entries []transcript.Entry) (delegateAttentionFold, error) {
+		for _, entry := range entries {
+			if entry.Turn.Kind == schema.TurnAssistant {
+				replies = append(replies, entry.Turn.Message.Text())
+			}
+		}
+		return foldDelegateAttention(entries)
+	}
+	restored, err := RestoreSessionFromMetaWithConfig(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, restoreCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if want := []string{"", "current"}; !slices.Equal(replies, want) {
+		t.Fatalf("assistant text restore holds = %q, want %q", replies, want)
+	}
+}

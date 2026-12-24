@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1217,12 +1218,7 @@ func (jm *jobManager) selectListedJobs(filter listFilter, choose func([]*jobstor
 				jobs = append(jobs, rec)
 			}
 		}
-		slices.SortFunc(jobs, func(a, b *jobstore.JobRecord) int {
-			if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
-				return c
-			}
-			return cmp.Compare(a.JobID, b.JobID)
-		})
+		slices.SortFunc(jobs, newestJobFirst)
 		return choose(jobs)
 	})
 	if err != nil {
@@ -1243,6 +1239,12 @@ func (jm *jobManager) selectListedJobs(filter listFilter, choose func([]*jobstor
 		}
 	}
 	return selected, nil
+}
+
+// newestJobFirst is the order every job listing shows: latest start first, ties
+// broken by job ID.
+func newestJobFirst(a, b *jobstore.JobRecord) int {
+	return cmp.Or(b.StartedAt.Compare(a.StartedAt), cmp.Compare(a.JobID, b.JobID))
 }
 
 // keepListedJobRow is the pure per-record filter decision lifted out of
@@ -2326,7 +2328,6 @@ func rearmTerminalNotificationDecision(rec *jobstore.JobRecord, sessionID string
 }
 
 func (jm *jobManager) armPendingTerminalNotifications() error {
-	jobs := make([]*jobstore.JobRecord, 0)
 	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
 		// Restore re-arm filters to OWNED records (spec §3 settle). A forwarded
 		// copy of a direct child's own job (OwnerSessionID is the child, not this
@@ -2340,17 +2341,7 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 	if err != nil {
 		return err
 	}
-	for _, rec := range recs {
-		jobs = append(jobs, rec)
-	}
-	slices.SortFunc(jobs, func(a, b *jobstore.JobRecord) int {
-		if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.JobID, b.JobID)
-	})
-
-	for _, rec := range jobs {
+	for _, rec := range slices.SortedFunc(maps.Values(recs), newestJobFirst) {
 		pending := jobstore.Event{
 			Kind:        jobstore.EventJobNotificationPending,
 			TS:          jm.now(),

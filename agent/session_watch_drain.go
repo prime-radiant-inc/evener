@@ -355,10 +355,7 @@ func (s *Session) settleDrivenChildForwardedPendings(childSessionID string) {
 	}
 	jm := s.jobManager
 	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.OwnerSessionID == childSessionID &&
-			rec.VisibleToSession == jm.sessionID &&
-			rec.TerminalGen != "" &&
-			rec.NotifyState == jobstore.NotifyPending
+		return rec.OwnerSessionID == childSessionID && jm.owesDescendantNotification(rec)
 	})
 	if err != nil {
 		return

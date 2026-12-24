@@ -25,11 +25,8 @@ type shellEvidenceEntry struct {
 }
 
 // read returns path's evidence, decoding the journal only when it is not the
-// file the kept evidence came from. A nil memo always decodes.
+// file the kept evidence came from.
 func (m *shellEvidenceMemo) read(path string) (shellRuntimeLossEvidence, error) {
-	if m == nil {
-		return collectShellRuntimeLossEvidence(path)
-	}
 	// Sampled before the read: an append racing the read leaves the entry
 	// describing a shorter file, which the next call misses on.
 	journal, statErr := os.Stat(path)

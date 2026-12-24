@@ -212,7 +212,7 @@ func openFs(fs afero.Fs, path string) (*Store, error) {
 		return nil, fmt.Errorf("jobstore: stat %s: %w", path, err)
 	}
 	// Establish the content baseline before anything reads it. Opening repairs a
-	// torn tail itself (readAllLocked below), so a journal that was cut
+	// torn tail itself (foldsLocked below), so a journal that was cut
 	// mid-record while no store was open must not look untouched to the first
 	// boundary read after this one: without a baseline sampled here, that read
 	// would have no earlier length to compare against and would report the cut
@@ -868,22 +868,8 @@ func (s *Store) LoadEvents() ([]Event, error) {
 // decoder LoadEvents uses, never a cached fold, under the store's existing
 // serialization boundary. It neither closes the store nor appends an event.
 func (s *Store) CheckRetirementReady() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.ensureOpenLocked(); err != nil {
-		return err
-	}
-	_, err := s.readAllLocked()
+	_, err := s.LoadEventsWhere(func(*Event) bool { return false })
 	return err
-}
-
-// readAllLocked repairs a torn tail and returns every durable event in the log.
-func (s *Store) readAllLocked() ([]Event, error) {
-	if err := s.recoverTrailingPartialLineLocked(); err != nil {
-		return nil, err
-	}
-	events, _, err := s.readJournalLocked()
-	return events, err
 }
 
 // readJournalLocked decodes the whole file, an unterminated last line included,
@@ -1854,8 +1840,7 @@ func (s *Store) cursorAtEndLocked() (bool, error) {
 func cloneFoldWatches(in map[string]*WatchRecord) map[string]*WatchRecord {
 	out := make(map[string]*WatchRecord, len(in))
 	for k, r := range in {
-		c := *r
-		out[k] = &c
+		out[k] = clonePtr(r)
 	}
 	return out
 }

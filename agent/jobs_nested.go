@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -75,14 +74,7 @@ func (s *Session) walkDescendantJobs(filter listFilter) ([]jobListEntry, int, er
 	for _, row := range merged {
 		rows = append(rows, row)
 	}
-	// Match listWithError's ordering: started_at descending, tie-broken by
-	// job_id, applied once over the fully merged set.
-	slices.SortFunc(rows, func(a, b descendantWalkRow) int {
-		if c := b.rec.StartedAt.Compare(a.rec.StartedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.rec.JobID, b.rec.JobID)
-	})
+	slices.SortFunc(rows, func(a, b descendantWalkRow) int { return newestJobFirst(a.rec, b.rec) })
 	total := len(rows)
 	if filter.Offset > 0 {
 		if filter.Offset >= len(rows) {

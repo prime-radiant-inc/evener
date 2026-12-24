@@ -309,9 +309,12 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	if err != nil {
 		return err
 	}
-	stored, err := store.LoadEvents()
-	if err != nil {
-		return err
+	var sends []jobstore.Event
+	if len(watches) > 0 {
+		sends, err = store.LoadEventsWhere(func(event *jobstore.Event) bool { return event.WatchSend != nil })
+		if err != nil {
+			return err
+		}
 	}
 	// Any frame this generation ever persisted means the watch already spoke,
 	// including a first output-match frame still pending after the crash. The
@@ -319,7 +322,7 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	// generation: the notice shares the frame's key and first UpdateSeq, so
 	// FoldWatchSends would replace the matched output with a claim that the
 	// condition never matched.
-	spoke := watchGenerationsThatSpoke(stored)
+	spoke := watchGenerationsThatSpoke(sends)
 
 	runningIDs := append([]string(nil), plan.runningJobIDs...)
 	slices.Sort(runningIDs)

@@ -77,7 +77,7 @@ func TestAppendBatchEmptyIsNoop(t *testing.T) {
 	}
 }
 
-// TestReadAllSkipsBlankLines pins the blank-line-continue arm of readAllLocked:
+// TestReadAllSkipsBlankLines pins the blank-line-continue arm of LoadEvents:
 // a blank interior line is skipped, not parsed, and the surrounding events load.
 func TestReadAllSkipsBlankLines(t *testing.T) {
 	fs := afero.NewMemMapFs()
@@ -595,7 +595,7 @@ func TestStoreOpenTrailingRecoveryFaults(t *testing.T) {
 	}
 }
 
-// TestStoreLoadReadFaultsPropagate pins the readAllLocked-error propagation arm
+// TestStoreLoadReadFaultsPropagate pins the LoadEvents-error propagation arm
 // of every Load* reader: an fs fault while a reader re-reads the log surfaces as
 // a wrapped error rather than a partial or empty fold. Each reader gets a fresh
 // store seeded with one event; a clean open consumes fs ops 0..8, so faulting op

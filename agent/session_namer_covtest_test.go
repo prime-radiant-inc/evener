@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -136,27 +135,6 @@ func TestSessionNamerUserPrompt(t *testing.T) {
 	got = sessionNamerUserPrompt(sessionNameSourceCompaction, "summary text", "")
 	if strings.Contains(got, "Current title:") {
 		t.Fatalf("empty current title should not render prefix: %q", got)
-	}
-}
-
-// TestIsSessionNameCompactionTurn covers the turn kind check (lines
-// 329-330).
-func TestIsSessionNameCompactionTurn(t *testing.T) {
-	t.Parallel()
-	// Summary turn.
-	if !isSessionNameCompactionTurn(schema.Turn{Kind: schema.TurnSummary}) {
-		t.Fatal("expected true for TurnSummary")
-	}
-	// Checkpoint turn.
-	if !isSessionNameCompactionTurn(schema.Turn{Kind: schema.TurnCheckpoint}) {
-		t.Fatal("expected true for TurnCheckpoint")
-	}
-	// Other turn kinds.
-	if isSessionNameCompactionTurn(schema.Turn{Kind: schema.TurnUserInput}) {
-		t.Fatal("expected false for TurnUserInput")
-	}
-	if isSessionNameCompactionTurn(schema.Turn{Kind: schema.TurnAssistant}) {
-		t.Fatal("expected false for TurnAssistant")
 	}
 }
 

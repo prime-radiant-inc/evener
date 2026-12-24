@@ -28,7 +28,7 @@ func pendingAskReplayTail(entries []transcript.Entry, ids []string) ([]schema.Tu
 				found[turn.TurnID] = true
 			}
 		}
-		if !started || turn.Kind.TranscriptOnly() || turn.Kind == schema.TurnCheckpoint || turn.Kind == schema.TurnSummary {
+		if !started || turn.Kind.TranscriptOnly() || turn.Kind.IsCompaction() {
 			continue
 		}
 		ordinal := uint64(i)

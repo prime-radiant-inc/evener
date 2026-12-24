@@ -1,6 +1,10 @@
 package jobstore
 
-import "primeradiant.com/evener/agent/provenance"
+import (
+	"slices"
+
+	"primeradiant.com/evener/agent/provenance"
+)
 
 // clonePtr copies the pointee. Only for types whose fields are all values.
 func clonePtr[T any](p *T) *T {
@@ -9,17 +13,6 @@ func clonePtr[T any](p *T) *T {
 	}
 	v := *p
 	return &v
-}
-
-// cloneSlice copies a slice, preserving the nil/empty distinction so a clone
-// stays byte-identical to the same payload decoded fresh from the log.
-func cloneSlice[T any](in []T) []T {
-	if in == nil {
-		return nil
-	}
-	out := make([]T, len(in))
-	copy(out, in)
-	return out
 }
 
 // cloneJSONValue deep-copies a value decoded by encoding/json into an any: the
@@ -53,9 +46,9 @@ func cloneCausal(p *provenance.Causal) *provenance.Causal {
 		return nil
 	}
 	out := *p
-	out.WatchKeys = cloneSlice(p.WatchKeys)
-	out.Chain = cloneSlice(p.Chain)
-	out.FireKeys = cloneSlice(p.FireKeys)
+	out.WatchKeys = slices.Clone(p.WatchKeys)
+	out.Chain = slices.Clone(p.Chain)
+	out.FireKeys = slices.Clone(p.FireKeys)
 	return &out
 }
 

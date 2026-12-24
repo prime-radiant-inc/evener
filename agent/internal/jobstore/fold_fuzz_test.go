@@ -43,7 +43,7 @@ func canonicalWatchSends(rec WatchSendRecord) []*WatchSendState {
 }
 
 // decodeEvents splits a JSONL blob into events, tolerantly skipping lines that
-// do not decode (mirroring readAllLocked's per-line decode, minus the hard
+// do not decode (mirroring LoadEvents's per-line decode, minus the hard
 // error). This is the fuzz entry point's view of arbitrary on-disk bytes.
 func decodeEvents(raw []byte) []Event {
 	var events []Event
@@ -96,7 +96,7 @@ func openNoSync(path string) (*Store, error) {
 //   - PERSIST → RELOAD idempotence for ALL SIX reducer/loader pairs: appending
 //     the events to a real fsync'd store and reloading must reproduce the
 //     in-memory fold. This is the daemon-restart path at its purest reducer; a
-//     field that Append writes but readAllLocked/applyEvent drops, a Seq-ordering
+//     field that Append writes but LoadEvents/applyEvent drops, a Seq-ordering
 //     regression, or a marshal asymmetry on `any`/pointer fields diverges here.
 //   - One-at-a-time Append == AppendBatch: the single and batch write paths must
 //     assign Seq and persist identically.

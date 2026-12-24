@@ -107,3 +107,19 @@ func TestDelegateShellEvidenceFollowsJournalChanges(t *testing.T) {
 		t.Fatalf("a removed journal reports running jobs %v", got)
 	}
 }
+
+// Every resume runs the watch repair over every journal in the tree, and nearly
+// all of them hold no watch delivery to repair.
+func TestBootstrapWatchRepairDecodesAnIdleJournalOnce(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerIdle(t, c, "dlg_a", "")
+	path := seedSettledShellJournal(t, c, "dlg_a")
+	const eventsPerJournal = 4
+	decoded := countJournalDecodes(t)
+	if err := repairStableWatchStoreForBootstrap(c.stableWatchBootstrapSnapshot(), path); err != nil {
+		t.Fatal(err)
+	}
+	if got := decoded.Load(); got != eventsPerJournal {
+		t.Fatalf("repairing an idle journal of %d events decoded %d", eventsPerJournal, got)
+	}
+}
