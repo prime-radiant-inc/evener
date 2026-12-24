@@ -278,7 +278,7 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 		parts int
 		fills []string
 	}{
-		"race-root-hub":  {4, []string{"go test -exec true ./cmd/evener"}},
+		"race-root-hub":  {4, []string{"go test -exec true ./cmd/evener", "go test -race -exec true ./server"}},
 		"race-root-rest": {5, []string{"go test -race -exec true", "CGO_ENABLED=0 go build"}},
 		"race-agent":     {4, []string{"go test -race -exec true ./..."}},
 		"tests-root":     {7, []string{"go test -exec true ./...", "CGO_ENABLED=0 go build"}},

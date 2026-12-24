@@ -845,11 +845,11 @@ jobs:
           go test -race -exec true $(go list ./... | grep -vx primeradiant.com/evener/cmd/evener-hub)
           CGO_ENABLED=0 go build -o /dev/null internal/codeworker/testdata/containmentprobe/main.go
 
-      # The hub parts all build the same test binary, and one hub test builds
-      # cmd/evener's.
+      # The hub parts all build the same test binary, and two hub tests build
+      # those of cmd/evener and server.
       - name: Build what the other race-root-hub parts build
         if: ${{ github.event_name == 'push' && matrix.part == 'hub-1' }}
-        run: go test -exec true ./cmd/evener
+        run: go test -exec true ./cmd/evener && go test -race -exec true ./server
 
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() && contains(fromJSON('["hub-1", "repo"]'), matrix.part) }}
