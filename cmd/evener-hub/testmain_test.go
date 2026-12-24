@@ -903,8 +903,11 @@ const evenerEnvScrubHelperVar = "EVENER_HUB_TEST_ENV_SCRUB_HELPER"
 // harness: fake". Fifteen e2e cases failed on one machine and passed on
 // another with the same commit.
 //
-// The assertion is on the whole EVENER_* set, not on the one variable that bit
-// us, because the failure mode is a scrub list that falls behind the product.
+// The provider variables are held to the same rule: a key alone must never make
+// a test use a real service.
+//
+// The assertion is on the whole set, not on the one variable that bit us,
+// because the failure mode is a scrub list that falls behind the product.
 func TestHostEvenerEnvNeverReachesTheTestEnvironment(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -913,7 +916,7 @@ func TestHostEvenerEnvNeverReachesTheTestEnvironment(t *testing.T) {
 
 	env := append([]string{}, os.Environ()...)
 	seeded := 0
-	for _, v := range hubtestenv.ProductEvenerEnvVars() {
+	for _, v := range hubtestenv.HostConfigEnvVars() {
 		env = append(env, v.Assignment("host-value-that-must-not-survive"))
 		seeded++
 	}
@@ -937,9 +940,15 @@ func TestEvenerEnvScrubHelper(t *testing.T) {
 	if os.Getenv(evenerEnvScrubHelperVar) == "" {
 		t.Skip("re-executed helper for TestHostEvenerEnvNeverReachesTheTestEnvironment")
 	}
-	for _, v := range hubtestenv.ProductEvenerEnvVars() {
+	for _, v := range hubtestenv.HostConfigEnvVars() {
 		if sandboxtest.Redirected(v) {
 			continue // the test rig's own value, which replaced the seeded one
+		}
+		if v.Name == envvars.EVENEROffline.Name {
+			if v.Getenv() != "1" {
+				t.Errorf("%s=%q after TestMain: every evener these tests start would fetch the model catalog", v.Name, v.Getenv())
+			}
+			continue
 		}
 		if value, ok := os.LookupEnv(v.Name); ok {
 			t.Errorf("%s=%q survived TestMain; the hub, its daemons and `evener launch-check` all inherit it", v.Name, value)

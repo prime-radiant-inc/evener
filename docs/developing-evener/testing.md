@@ -23,6 +23,15 @@ Use this boundary when adding or fixing tests:
   `EVENER_LIVE_TESTS=1` style environment variable in addition to the provider
   credential. A provider key by itself must never make the default suite issue
   live requests.
+- Default tests reach only this machine and take no provider settings from the
+  environment. The hub's test setup (`cmd/evener-hub/internal/hubtestenv`)
+  clears every variable the provider registry reads and sets
+  `EVENER_OFFLINE=1`, which the hubs and daemons its tests start inherit. The
+  end-to-end hub stack also sends outside requests to a proxy that refuses them,
+  and fails the test that made one. `./agent` and `./cmd/evener` run behind
+  `internal/loopbackguard`, which fails the run when a test dials anything but
+  loopback. The live opt-ins above keep the provider settings and lift the
+  proxy and the guard.
 - Do not use sleeps, polling races, or large string snapshots to prove behavior
   when a structured event, state field, file result, or fake transport script can
   prove the same contract.

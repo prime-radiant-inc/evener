@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/codeworker"
 	"primeradiant.com/evener/internal/devtool/shardrun"
+	"primeradiant.com/evener/internal/loopbackguard"
 )
 
 // retiredEvenerEnvVars are names the product no longer declares but that a
@@ -141,18 +142,11 @@ func TestMain(m *testing.M) {
 	os.Setenv("XDG_CACHE_HOME", envRoot+"/cache")
 	// A default test must not reach a real provider whatever credentials the
 	// environment holds; only the explicit live run (-live-config) may.
-	var guard *loopbackGuard
-	if guardsLoopbackOnly(*liveConfig, os.Getenv) {
-		guard = &loopbackGuard{}
-		guard.install()
+	report := func(code int) int { return code }
+	if *liveConfig == "" {
+		report = loopbackguard.ForTests()
 	}
-	code := m.Run()
-	if guard != nil {
-		if refused := guard.attempts(); len(refused) > 0 {
-			fmt.Fprintf(os.Stderr, "evener TestMain: tests dialed non-loopback hosts: %v\n", refused)
-			code = 1
-		}
-	}
+	code := report(m.Run())
 	os.RemoveAll(stateDir)
 	os.RemoveAll(envRoot)
 	if err := hostTemp.Discard(); err != nil {

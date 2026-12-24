@@ -1,11 +1,18 @@
 package hubtestenv
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/loopbackguard"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func TestRedirectClearsRetiredHubAddr(t *testing.T) {
@@ -34,6 +41,73 @@ func TestRedirectClearsRetiredHubAddr(t *testing.T) {
 	cmd.Env = append(cmd.Env, "EVENER_HUB_ADDR=127.0.0.1:19371", RootVar+"="+t.TempDir(), helper+"=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("retired setting isolation: %v\n%s", err, out)
+	}
+}
+
+// TestRedirectKeepsProviderSettingsOnlyForLiveRuns re-executes this binary with
+// a provider key set: a default run must not see it, and a run that opts in to
+// real services must.
+func TestRedirectKeepsProviderSettingsOnlyForLiveRuns(t *testing.T) {
+	const helper = "EVENER_HUB_TEST_PROVIDER_ENV_HELPER"
+	key := envvars.OpenAICompatibleAPIKey
+	if want, ok := os.LookupEnv(helper); ok {
+		env := Redirect("evener-hub-provider-env-test-")
+		defer env.Discard()
+		if got := key.Getenv(); got != want {
+			t.Fatalf("%s = %q after Redirect, want %q", key.Name, got, want)
+		}
+		return
+	}
+	for _, tc := range []struct{ name, optIn, want string }{
+		{"default run", "EVENER_LIVE_TESTS=0", ""},
+		{"live tests", "EVENER_LIVE_TESTS=1", "a-key"},
+		{"an end-to-end switch", "EVENER_VOICE_RELAY_E2E=1", "a-key"},
+	} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(withoutLiveSwitches(os.Environ()), RootVar+"="+t.TempDir(), key.Assignment("a-key"), tc.optIn, helper+"="+tc.want)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v\n%s", tc.name, err, out)
+		}
+	}
+}
+
+func withoutLiveSwitches(environ []string) []string {
+	return slices.DeleteFunc(environ, func(entry string) bool { return loopbackguard.OptedIn([]string{entry}) })
+}
+
+// TestRedirectClearsWhatTheProviderRegistryReads records every variable the
+// registry looks up when all of them answer, so a new provider's key is either
+// cleared or fails here. HOME is redirected instead.
+func TestRedirectClearsWhatTheProviderRegistryReads(t *testing.T) {
+	if loopbackguard.OptedIn(os.Environ()) {
+		t.Skip("a live run keeps its provider settings")
+	}
+	var mu sync.Mutex
+	read := map[string]bool{}
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(name string) (string, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			read[name] = true
+			return "set", true
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Instances()) == 0 {
+		t.Fatal("no instances resolved, so nothing was recorded")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	delete(read, envvars.Home.Name)
+	for _, v := range HostConfigEnvVars() {
+		delete(read, v.Name)
+	}
+	if len(read) > 0 {
+		t.Fatalf("the provider registry reads variables Redirect leaves in place: %v", slices.Sorted(maps.Keys(read)))
 	}
 }
 

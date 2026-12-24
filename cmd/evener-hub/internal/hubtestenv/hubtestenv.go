@@ -1,7 +1,7 @@
 // Package hubtestenv builds the throwaway environment the evener-hub test
 // binaries run in: HOME, the XDG bases and CODEX_HOME redirected under a
-// temporary root, Evener's own EVENER_* configuration cleared, and the Go
-// caches pinned back to their real locations.
+// temporary root, Evener's and the providers' configuration cleared, the model
+// catalog kept offline, and the Go caches pinned back to their real locations.
 //
 // It lives in a non-test package so cmd/evener-hub and each of its
 // sub-packages can share one implementation. Per-package TestMain functions
@@ -19,6 +19,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/loopbackguard"
 )
 
 // RootVar hands an inherited throwaway root down to re-executed test helpers.
@@ -52,7 +53,8 @@ type NamedPath struct {
 }
 
 // Redirect builds (or inherits) a throwaway root, redirects HOME, the XDG bases
-// and CODEX_HOME into it, and clears every EVENER_* variable the product reads.
+// and CODEX_HOME into it, clears every variable the product takes configuration
+// from (HostConfigEnvVars), and sets EVENER_OFFLINE.
 // prefix names the temporary directory so a leak can be traced to the package
 // that leaked it. It writes to stderr and exits the process on failure, which is
 // the only useful answer before m.Run.
@@ -117,12 +119,15 @@ func Redirect(prefix string) *Env {
 	// sandboxtest.RedirectHostTemp exported before calling this: it is the rig's
 	// own, not the developer's, and it keeps the evener binaries the tests start
 	// from sweeping the developer's /tmp at startup.
-	for _, v := range ProductEvenerEnvVars() {
+	for _, v := range HostConfigEnvVars() {
 		if sandboxtest.Redirected(v) {
 			continue
 		}
 		_ = os.Unsetenv(v.Name)
 	}
+	// Every evener these tests start would otherwise fetch the model catalog
+	// from models.dev in the background.
+	_ = os.Setenv(envvars.EVENEROffline.Name, "1")
 	return env
 }
 
@@ -180,20 +185,27 @@ func BaseRoots() []NamedPath {
 	}
 }
 
-// ProductEvenerEnvVars is every EVENER_* variable Evener itself reads. Redirect
+// HostConfigEnvVars is every variable Evener reads its configuration from: the
+// EVENER_* set, and the provider keys, base URLs and cloud projects. Redirect
 // clears the lot, bar the host temp bases a sandboxtest redirect set;
-// TestHostEvenerEnvNeverReachesTheTestEnvironment asserts it did. Deriving the set from envvars rather than writing it out is the point: a
-// variable added to the product is isolated from these tests the day it exists,
-// which a hand-kept list does not manage (EVENER_PROVIDERS_CONFIG was missing
-// from one for as long as it took a developer to export it).
+// TestHostEvenerEnvNeverReachesTheTestEnvironment asserts it did. Deriving the set
+// from envvars rather than writing it out is the point: a variable added to the
+// product is isolated from these tests the day it exists, which a hand-kept list
+// does not manage (EVENER_PROVIDERS_CONFIG was missing from one for as long as
+// it took a developer to export it).
+//
+// A key alone must never make a test use a real service, so the provider
+// variables stay only for a run that opts in to one, which reads its keys from
+// them.
 //
 // The harness's own EVENER_-prefixed variables — RootVar, the env-scrub helper
 // gate, EVENER_LIVE_TESTS, EVENER_TEST_PROVIDER and EVENER_TEST_MODEL — name the
 // test rig, not the product, so they are absent from envvars and survive.
-func ProductEvenerEnvVars() []envvars.Var {
+func HostConfigEnvVars() []envvars.Var {
+	live := loopbackguard.OptedIn(os.Environ())
 	out := []envvars.Var{}
 	for _, v := range envvars.All() {
-		if strings.HasPrefix(v.Name, "EVENER_") {
+		if strings.HasPrefix(v.Name, "EVENER_") || v.Visibility == envvars.Public && !live {
 			out = append(out, v)
 		}
 	}
