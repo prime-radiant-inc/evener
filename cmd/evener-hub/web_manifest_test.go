@@ -94,6 +94,44 @@ func TestWeb_Manifest_StartURLJoinsTheRequestingBrowsersSession(t *testing.T) {
 	}
 }
 
+// Browsers identify an installed app by the manifest's id, or by start_url when
+// there is none. start_url differs per browser session, so the id must not.
+func TestWeb_Manifest_AppIdentityIsTheSameForEverySession(t *testing.T) {
+	const token = "test-token-abc123"
+	guarded := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, Past: hubcore.NewPastIndex("")}).Handler()
+	open := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: hubcore.NewPastIndex("")}).Handler()
+	first := openSignInLink(t, guarded, "/auth/"+token)
+	second := openSignInLink(t, guarded, "/auth/"+token)
+	if first.Value == second.Value {
+		t.Fatal("two sign-ins shared one session")
+	}
+	for name, tc := range map[string]struct {
+		hub     http.Handler
+		headers http.Header
+	}{
+		"first session":  {guarded, http.Header{"Cookie": {first.String()}}},
+		"second session": {guarded, http.Header{"Cookie": {second.String()}}},
+		"bearer client":  {guarded, http.Header{"Authorization": {"Bearer " + token}}},
+		"guard disabled": {open, http.Header{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
+			req.Header = tc.headers
+			rec := httptest.NewRecorder()
+			tc.hub.ServeHTTP(rec, req)
+			var m struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+				t.Fatalf("manifest is not valid JSON: %v", err)
+			}
+			if m.ID != "/" {
+				t.Fatal("the installed app's identity is not the hub's root")
+			}
+		})
+	}
+}
+
 // A bearer client already holds the hub token, and the native app builds its
 // direct sign-in link from this manifest. It gets back what it presented.
 func TestWeb_Manifest_BearerClientGetsAWorkingLink(t *testing.T) {

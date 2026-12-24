@@ -35,7 +35,8 @@ flowchart LR
   sign-in link while signed in keeps its session.
   `/manifest.webmanifest` gives an installed app a `start_url` link holding the
   installing browser's own secret, so the app shares that browser's session
-  even with a cookie jar of its own. Installed apps whose saved link holds the
+  even with a cookie jar of its own. The manifest's fixed `id` keeps it the
+  same installed app when that link changes. Installed apps whose saved link holds the
   hub token still sign in with it and get their own session. The
   browser supplies the cookie on protected HTTP requests and the WebSocket
   upgrade. Host pickers route work through that same controller.

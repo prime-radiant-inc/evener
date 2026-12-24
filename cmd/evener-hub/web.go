@@ -414,7 +414,8 @@ func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 // as start_url. The manifest file on disk is the template; we only rewrite
 // start_url so a standalone (home-screen) launch self-authenticates into its
 // own cookie jar instead of hitting the auth wall. When the requester has no
-// link (the guard is disabled, say) start_url stays "/".
+// link (the guard is disabled, say) start_url stays "/". The template's id
+// names the installed app, so it stays one app while start_url varies.
 func (s *WebServer) handleManifest(w http.ResponseWriter, r *http.Request) {
 	manifestFS := s.manifestFS
 	if manifestFS == nil {
