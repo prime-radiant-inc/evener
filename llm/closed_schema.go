@@ -140,10 +140,14 @@ func WithinJSONDepth(raw []byte, maxDepth int) bool {
 // json_object share this predicate with singlecall so both agree on which
 // schemas require prompt-only instructions instead of json_object mode.
 func SchemaAllowsObjectRoot(schema map[string]any) bool {
-	return schemaNodeAllowsObjectRoot(schema, schema, nil)
+	return schemaNodeAllowsObjectRoot(schema, schema, map[string]bool{})
 }
 
-func schemaNodeAllowsObjectRoot(root, cur map[string]any, visited map[string]struct{}) bool {
+// schemaNodeAllowsObjectRoot walks cur with refResults holding each local
+// $ref's answer for this walk, so a def reached by many paths is evaluated
+// once. A ref is recorded as true before its target is walked, so a cycle back
+// to it adds no constraint.
+func schemaNodeAllowsObjectRoot(root, cur map[string]any, refResults map[string]bool) bool {
 	if cur == nil {
 		return true
 	}
@@ -172,7 +176,7 @@ func schemaNodeAllowsObjectRoot(root, cur map[string]any, visited map[string]str
 		if rawUnion, exists := cur[unionKey]; exists {
 			if branches, ok := decodeSchemaBranches(rawUnion); ok && len(branches) > 0 {
 				if !slices.ContainsFunc(branches, func(b map[string]any) bool {
-					return schemaNodeAllowsObjectRoot(root, b, visited)
+					return schemaNodeAllowsObjectRoot(root, b, refResults)
 				}) {
 					return false
 				}
@@ -182,24 +186,24 @@ func schemaNodeAllowsObjectRoot(root, cur map[string]any, visited map[string]str
 	if rawAllOf, exists := cur["allOf"]; exists {
 		if branches, ok := decodeSchemaBranches(rawAllOf); ok {
 			for _, b := range branches {
-				if !schemaNodeAllowsObjectRoot(root, b, visited) {
+				if !schemaNodeAllowsObjectRoot(root, b, refResults) {
 					return false
 				}
 			}
 		}
 	}
 	if ref, ok := cur["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
-		if visited == nil {
-			visited = map[string]struct{}{}
-		}
-		if _, seen := visited[ref]; !seen {
-			visited[ref] = struct{}{}
-			defer delete(visited, ref)
+		allowed, seen := refResults[ref]
+		if !seen {
+			refResults[ref] = true
+			allowed = true
 			if target := resolveLocalSchemaJSONPointer(root, ref); target != nil {
-				if !schemaNodeAllowsObjectRoot(root, target, visited) {
-					return false
-				}
+				allowed = schemaNodeAllowsObjectRoot(root, target, refResults)
 			}
+			refResults[ref] = allowed
+		}
+		if !allowed {
+			return false
 		}
 	}
 	return true
