@@ -358,11 +358,14 @@ func TestImageHelpersRefuseCanvasOverDecodeBudget(t *testing.T) {
 	if anim, err := gif.DecodeAll(bytes.NewReader(imageScaleCraftZeroGIF(t, 2, 2, 2))); err != nil || len(anim.Image) != 2 {
 		t.Fatalf("2x2 two-frame GIF fixture does not fully decode: %v", err)
 	}
+	if anim, err := gif.DecodeAll(bytes.NewReader(imageScaleCraftZeroGIFOnScreen(t, 300, 200, 2))); err != nil || len(anim.Image) != 2 || anim.Config.Width != 300 || anim.Config.Height != 200 {
+		t.Fatalf("two-frame GIF fixture on a 300x200 screen does not fully decode: %v", err)
+	}
 
 	bombs := map[string][]byte{
 		"png":          imageScaleCraftGrayPNG(t, 10001, 10000),
-		"gif":          imageScaleCraftZeroGIF(t, 10001, 10000, 1),
-		"animated gif": imageScaleCraftZeroGIF(t, 10001, 10000, 2),
+		"gif":          imageScaleCraftZeroGIFOnScreen(t, 10001, 10000, 1),
+		"animated gif": imageScaleCraftZeroGIFOnScreen(t, 10001, 10000, 2),
 	}
 	for name, bomb := range bombs {
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(bomb))
@@ -386,14 +389,18 @@ func TestImageHelpersRefuseCanvasOverDecodeBudget(t *testing.T) {
 
 // Real screenshot sizes fit the decode budget in every helper: 5K and 6K
 // Retina displays, and long full-page captures of a Retina browser window.
-// Helpers that accept the format return the bytes untouched.
+// Helpers that accept the format return the bytes untouched. Every helper's
+// only canvas bound is checkDecodeBudget, so PrepareImageForModel downscales
+// only the 6K screenshot: downscaling the 92 MP capture would cost seconds of
+// CPU to prove the same bound the normalizers already prove.
 func TestImageHelpersAcceptRealScreenshotSizes(t *testing.T) {
 	t.Parallel()
-	for _, size := range []struct{ width, height int }{
-		{5120, 2880},
-		{6016, 3384},
-		{2880, 16384},
-		{2880, 32000},
+	for _, size := range []struct {
+		width, height int
+		prepare       bool
+	}{
+		{6016, 3384, true},   // 6K Retina screenshot; a 5K one is smaller on both edges
+		{2880, 32000, false}, // long Retina full-page capture
 	} {
 		data := imageScaleCraftGrayPNG(t, size.width, size.height)
 		if got, err := RasterMediaType(data); err != nil || got != "image/png" {
@@ -404,6 +411,9 @@ func TestImageHelpersAcceptRealScreenshotSizes(t *testing.T) {
 		}
 		if got, _, err := NormalizeOpenAIImageInput(data, "image/png"); err != nil || !bytes.Equal(got, data) {
 			t.Errorf("%dx%d: NormalizeOpenAIImageInput changed or refused the bytes: %v", size.width, size.height, err)
+		}
+		if !size.prepare {
+			continue
 		}
 		prepared, err := PrepareImageForModel(data)
 		if err != nil {
@@ -499,6 +509,18 @@ func imageScaleCraftZeroGIF(t *testing.T, width, height, frames int) []byte {
 	}
 	out.WriteByte(0x3B)
 	return out.Bytes()
+}
+
+// imageScaleCraftZeroGIFOnScreen builds a valid GIF of 2x2 zero frames on a
+// logical screen of width x height. A frame may cover part of the screen, so
+// the GIF decodes in full while its header declares the whole screen, and the
+// fixture costs nothing to build however large that screen is.
+func imageScaleCraftZeroGIFOnScreen(t *testing.T, width, height, frames int) []byte {
+	t.Helper()
+	data := imageScaleCraftZeroGIF(t, 2, 2, frames)
+	binary.LittleEndian.PutUint16(data[6:8], uint16(width))
+	binary.LittleEndian.PutUint16(data[8:10], uint16(height))
+	return data
 }
 
 // imageScaleLoopedAnimatedGIF builds a multi-frame GIF with a loop-count

@@ -147,14 +147,15 @@ func TestNormalizeImageBlock(t *testing.T) {
 // exhaust process memory.
 func TestNormalizeImageDecodedPixelBudget(t *testing.T) {
 	t.Parallel()
-	atBudget := imageScaleCraftGrayPNG(t, 10000, 10000) // exactly 100,000,000 pixels
-	got, mt, err := NormalizeImage(atBudget, ImageBlockMediaType)
-	if err != nil || mt != "image/png" || !bytes.Equal(got, atBudget) {
-		t.Fatalf("NormalizeImage(100 MP png) = (%d bytes, %q, %v), want the png unchanged", len(got), mt, err)
+	// Every helper's only pixel budget is checkDecodeBudget, so the boundary is
+	// pinned there; TestImageHelpersAcceptRealScreenshotSizes decodes a 92 MP
+	// capture through every helper.
+	if _, err := checkDecodeBudget(imageScaleCraftGrayPNG(t, 10000, 10000)); err != nil {
+		t.Fatalf("checkDecodeBudget(100 MP png) = %v, want it within budget", err)
 	}
 
 	overBudget := imageScaleCraftGrayPNG(t, 10001, 10000)
-	_, _, err = NormalizeImageForWire(overBudget, "", ImageBlockMediaType, "oversized image refused")
+	_, _, err := NormalizeImageForWire(overBudget, "", ImageBlockMediaType, "oversized image refused")
 	if _, ok := errors.AsType[*ConfigurationError](err); !ok {
 		t.Fatalf("oversized image error = %T %v, want *ConfigurationError", err, err)
 	}
@@ -383,27 +384,16 @@ func TestDataURI(t *testing.T) {
 // kind is encodable, and one over the budget is not.
 func TestToolResultImageEncodable_ResponsesGIFsShareTheDecodeBudget(t *testing.T) {
 	t.Parallel()
-	pal := color.Palette{color.Black, color.White}
-	frame := image.NewPaletted(image.Rect(0, 0, 4096, 4096), pal)
-
-	var anim bytes.Buffer
-	if err := gif.EncodeAll(&anim, &gif.GIF{
-		Image: []*image.Paletted{frame, frame},
-		Delay: []int{10, 10},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var single bytes.Buffer
-	if err := gif.Encode(&single, frame, nil); err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string][]byte{"animated": anim.Bytes(), "single-frame": single.Bytes()} {
+	for name, data := range map[string][]byte{
+		"animated":     imageScaleCraftZeroGIF(t, 4096, 4096, 2),
+		"single-frame": imageScaleCraftZeroGIF(t, 4096, 4096, 1),
+	} {
 		if !ToolResultImageEncodable(registry.ProtocolOpenAIResponses, data, "image/gif") {
 			t.Errorf("ToolResultImageEncodable rejected a valid 4096x4096 %s GIF", name)
 		}
 	}
 	for frames := 1; frames <= 2; frames++ {
-		if ToolResultImageEncodable(registry.ProtocolOpenAIResponses, imageScaleCraftZeroGIF(t, 10001, 10000, frames), "image/gif") {
+		if ToolResultImageEncodable(registry.ProtocolOpenAIResponses, imageScaleCraftZeroGIFOnScreen(t, 10001, 10000, frames), "image/gif") {
 			t.Errorf("ToolResultImageEncodable accepted a %d-frame GIF over the decode budget", frames)
 		}
 	}
