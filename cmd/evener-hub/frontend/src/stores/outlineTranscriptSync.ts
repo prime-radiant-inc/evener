@@ -275,6 +275,7 @@ function overlaysEqual(
   left: Record<string, OverlayItem> | undefined,
   right: Record<string, OverlayItem> | undefined,
 ): boolean {
+  if (left === right) return true;
   const a = left ?? {};
   const b = right ?? {};
   const keys = Object.keys(a);
@@ -1596,7 +1597,7 @@ export function captureOutlineOverlay(
     session.header !== undefined &&
     overlayHeaders.get(previous) === session.header;
   const header = headerForSession(session, model, Date.now(), sameNotices ? session.header : undefined);
-  const changed = !sameNotices && !overlaysEqual(session.header?.overlay, header.overlay);
+  const changed = !overlaysEqual(session.header?.overlay, header.overlay);
   session.header = header;
   if (model.overlay !== undefined) overlayHeaders.set(model.overlay, header);
   if (!changed) return;

@@ -100,12 +100,16 @@ export function settleSessionActivityForTests(
   return ownedStore(client, ref, scope)?.settleForTests(resource) ?? Promise.resolve();
 }
 
+function fullActivity(snapshot: SessionActivitySnapshot | null) {
+  return snapshot;
+}
+
 export function useSessionActivity(
   ref: string | null,
   scope: SessionActivityScope = "session",
   collection?: SessionActivityCollection | readonly SessionActivityCollection[],
 ) {
-  return useSessionActivitySelector(ref, scope, (snapshot) => snapshot, collection);
+  return useSessionActivitySelector(ref, scope, fullActivity, collection);
 }
 
 /** Selection changes what wakes the view, never its lease or collection demand.
@@ -133,11 +137,11 @@ export function useSessionActivitySelector<T>(
     },
     [client, ref, scope],
   );
-  const snapshot = useSyncExternalStore(
-    subscribe,
+  const getSnapshot = useCallback(
     () => select(client && ref ? sessionActivitySnapshot(client, ref, scope) : null),
-    () => select(null),
+    [client, ref, scope, select],
   );
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => select(null));
   useEffect(() => {
     if (!client || !ref || !collection) return;
     const store = ownedStore(client, ref, scope);

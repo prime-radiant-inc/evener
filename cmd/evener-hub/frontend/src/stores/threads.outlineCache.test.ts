@@ -324,10 +324,10 @@ function connectOutlineClient(configure?: (fake: FakeClient) => void): FakeClien
   });
 }
 
-function connectSingleTurnOutlineClient(): FakeClient {
+function connectSingleTurnOutlineClient(response?: Partial<ThreadReadResponse>): FakeClient {
   return connectOutlineClient((client) => {
     client.on("thread/read", () =>
-      responseFixture({ turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])] }),
+      responseFixture({ response, turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])] }),
     );
   });
 }
@@ -4197,14 +4197,7 @@ describe("outline live history", () => {
 
   it("streams in the background without revisiting notices before the reader opens", async () => {
     const olderCursor = "cursor-1";
-    const fake = connectOutlineClient((client) => {
-      client.on("thread/read", () =>
-        responseFixture({
-          response: { olderCursor },
-          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
-        }),
-      );
-    });
+    const fake = connectSingleTurnOutlineClient({ olderCursor });
     const lease = acquireBackgroundThread(REF);
     const notice = itemFixture({ id: "notice:1", turnId: "turn_0", type: "systemMessage" });
     const stream = itemFixture({ id: "stream:1", turnId: "turn_0", text: "0", status: "inProgress" });
