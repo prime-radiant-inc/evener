@@ -45,6 +45,7 @@ By default, settings live in `${XDG_CONFIG_HOME:-$HOME/.config}/evener` and data
 | Sign-in records | `auth/` and `mcp-oauth/` in the state directory | treat as secrets; you may need to sign in again after a restore |
 | External harness lists | `acp-harnesses.toml`, `acp-harnesses-managed.toml` in the state directory | |
 | Hub token | `auth-token` in the state directory | a copy grants access |
+| Signed-in browsers | `browser-sessions.json` in the state directory | holds no secrets; without it, browsers sign in again and apps installed from them must be added again |
 | Sessions and project state | `projects/` in the state directory | copy whole project folders |
 | Memory | the state directory | needed if restored sessions should remember |
 | Search index | `index.db` in the state directory | it doesn't replace transcripts |

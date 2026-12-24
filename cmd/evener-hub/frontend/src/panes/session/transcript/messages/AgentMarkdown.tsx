@@ -37,6 +37,7 @@ export function AgentMarkdown({
   const scratchDir = thread?.scratchDir;
   const root = useRef<HTMLDivElement>(null);
   const [portals, setPortals] = useState<ReactNode[]>([]);
+  const hasPortals = portals.length > 0;
   // A filename click that arrived before cwd did. Following its raw href
   // would leave the conversation's ownership and reach the hub's own route
   // (issue #5451), so the click is held until the authoritative context
@@ -68,7 +69,7 @@ export function AgentMarkdown({
 
   // One lifetime restores entities before files, including hydration with
   // unchanged text. source/live/breaks invalidate the sanitized Markdown DOM itself.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: source/live/breaks invalidate the child Markdown DOM
+  // biome-ignore lint/correctness/useExhaustiveDependencies: source/live/breaks invalidate the child DOM; portals are the output of this pass
   useLayoutEffect(() => {
     // Released after the commit rather than during render: a settled instance
     // keeps no analysis, and a stream that settles in place drops the cache it
@@ -146,7 +147,11 @@ export function AgentMarkdown({
     }
     const restoreFiles = context ? enhanceFileReferences(element, context, analysis) : () => {};
     const entityResult = enhanceEntityText(element, analysis, sourcePaneId);
-    setPortals([...entityLinksResult.portals, ...affordances, ...entityResult.portals]);
+    // Clear old mounts when the last link disappears, but don't schedule a
+    // second commit for plain text that still has no actions.
+    if (hasPortals || entityLinksResult.portals.length || affordances.length || entityResult.portals.length) {
+      setPortals([...entityLinksResult.portals, ...affordances, ...entityResult.portals]);
+    }
     return () => {
       removeClickHold();
       entityResult.cleanup();

@@ -35,18 +35,39 @@ func (cm *Manager) RecordInputTokensFor(profile *provider.Profile, tokens int, h
 }
 
 func (cm *Manager) recordInputTokensLocked(tokens int, historyLen int, anchor string) {
+	if cm.cycleInputTokens == 0 && tokens > 0 {
+		cm.cycleInputTokens = tokens
+	}
 	cm.lastInputTokens = tokens
 	cm.historyLenAtMeasure = historyLen
 	cm.measuredAnchor = anchor
 	cm.measuredTarget = measurementTarget(cm.profile)
 }
 
-// ClearInputMeasurement drops the saved count together with its prefix identity
-// and producing target. A session calls it in the same lock hold that publishes
-// rewritten history, so a count measured against the pre-rewrite prefix cannot
-// outlive the publication. The compaction layers call it before and after a
-// pass, so between-layer pressure readings fall back to char/4 estimates that
-// reflect their in-place history changes.
+// EarlyCompactBaseline returns the first request size for this cycle. Without
+// usage, discount the same system prompt estimate included in the total.
+func (cm *Manager) EarlyCompactBaseline(profile *provider.Profile, sysPromptChars int) (int, bool) {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	if cm.profile != profile {
+		return 0, false
+	}
+	if cm.cycleInputTokens == 0 {
+		return sysPromptChars / 4, true
+	}
+	return cm.cycleInputTokens, true
+}
+
+// ResetAfterCompaction starts a new cycle when the session publishes a fold.
+func (cm *Manager) ResetAfterCompaction() {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	cm.clearMeasurementLocked()
+	cm.cycleInputTokens = 0
+}
+
+// ClearInputMeasurement invalidates the measured prefix between compaction
+// layers. Keep the cycle baseline: a staged pass may not publish a fold.
 func (cm *Manager) ClearInputMeasurement() {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()

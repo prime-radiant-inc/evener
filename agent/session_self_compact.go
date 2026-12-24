@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -319,10 +320,9 @@ func taskResultsCompletedWithRemaining(results []tool.ExecResult) bool {
 
 // maybeSteerCompact evaluates compaction steering with one history snapshot and
 // one context estimate. When allowWarn is set, crossing WarnThreshold emits the
-// low-headroom warning nudge; otherwise, when allowEarly is set and foldable
-// history crosses 25% of the window (or 12.5% at a task_list completion seam),
-// it queues the one-time early compact_context
-// disclosure. Both latches reset on any compaction.
+// low-headroom warning nudge. Below that threshold, allowEarly lets foldable
+// history trigger a one-time disclosure based on growth since the first
+// request of this cycle. Both latches reset on compaction.
 func (s *Session) maybeSteerCompact(sysPromptChars int, opts compactSteerOptions) bool {
 	if s.contextMgr == nil {
 		return false
@@ -367,7 +367,11 @@ func (s *Session) maybeSteerCompact(sysPromptChars int, opts compactSteerOptions
 	if s.contextMgr.HasExplicitCompactConfig(prof) {
 		return false
 	}
-	threshold := earlyCompactThresholdTokens(metrics.Window, opts.taskSeam)
+	baseline, ok := s.contextMgr.EarlyCompactBaseline(prof, sysPromptChars)
+	if !ok {
+		return false
+	}
+	threshold := earlyCompactThresholdTokens(metrics.Window, baseline, opts.taskSeam)
 	if threshold <= 0 || metrics.Used < threshold {
 		return false
 	}
@@ -389,28 +393,22 @@ func (s *Session) maybeNudgeSelfCompact(sysPromptChars int) bool {
 	return s.maybeSteerCompact(sysPromptChars, compactSteerOptions{allowWarn: true})
 }
 
+// Only new work consumes the early disclosure budget. The system prompt and
+// retained history already occupied part of the window at the first request.
 const (
-	// earlyCompactDisclosureFraction scales the early gentle compact_context
-	// disclosure to 25% of the model's context window so long-horizon runs learn
-	// about compact_context before context balloons, without paying any Turn-1
-	// bytes. It no longer caps large windows at 64k, so a 1M-token window is not
-	// nudged at ~6% utilization.
-	earlyCompactDisclosureFraction = 0.25
-	// earlyCompactTaskSeamFraction lowers the threshold at natural task_list
-	// completion seams (when more actionable tasks remain) to 12.5% of the
-	// window so sessions only see the notice once history is substantive.
-	earlyCompactTaskSeamFraction = 0.125
+	earlyCompactDisclosureFraction = 0.50
+	earlyCompactTaskSeamFraction   = 0.125
 )
 
-func earlyCompactThresholdTokens(window int, taskSeam bool) int {
-	if window <= 0 {
+func earlyCompactThresholdTokens(window, baseline int, taskSeam bool) int {
+	if window <= baseline {
 		return 0
 	}
 	frac := earlyCompactDisclosureFraction
 	if taskSeam {
 		frac = earlyCompactTaskSeamFraction
 	}
-	return int(float64(window) * frac)
+	return baseline + int(math.Ceil(float64(window-baseline)*frac))
 }
 
 func earlyCompactDisclosure(usedTokens int, loadedNames []string) string {

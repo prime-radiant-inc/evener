@@ -364,7 +364,8 @@ launching any daemon:
 ## Security boundary and explicit scope limits
 
 - **Hub state root visibility:** every sandboxed mode masks the
-  credential-bearing paths (`auth-token`, `auth/`, `run/`) under Evener's
+  credential-bearing paths (`auth-token`, `browser-sessions.json`, `auth/`,
+  `run/`) under Evener's
   resolved state root (`$XDG_STATE_HOME/evener`, or
   `~/.local/state/evener`), which is the default `<hub_state_root>`. A
   standalone session does not cover a `hub_state_root` elsewhere; a

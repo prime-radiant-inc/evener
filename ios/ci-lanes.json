@@ -1,0 +1,89 @@
+{
+  "every_lane": [
+    ".github/actions/ios-swift-project/",
+    ".github/workflows/ios-swift.yml",
+    "ios/ci-lanes.json",
+    "ios/scripts/ci-lanes.py"
+  ],
+  "no_lane": [
+    "ios/.gitignore",
+    "ios/AGENTS.md",
+    "ios/README.md",
+    "ios/TestFlight.txt",
+    "ios/scripts/build-app.sh",
+    "ios/scripts/capture-pairing-screens.sh",
+    "ios/scripts/capture-screen.sh",
+    "ios/scripts/lib/",
+    "ios/scripts/render-app-icon.swift",
+    "ios/scripts/test-views.sh",
+    "ios/scripts/ui-test.sh",
+    "ios/scripts/vendor-mermaid.sh"
+  ],
+  "app_sources": [
+    "ios/App/",
+    "ios/Config/",
+    "ios/Package.resolved",
+    "ios/Packages/EvenerKit/Package.resolved",
+    "ios/Packages/EvenerKit/Package.swift",
+    "ios/Packages/EvenerKit/Sources/",
+    "ios/Packages/EvenerUI/Package.swift",
+    "ios/Packages/EvenerUI/Sources/",
+    "ios/ShareExtension/",
+    "ios/project.yml"
+  ],
+  "lanes": {
+    "distribution": [
+      ".github/workflows/ios-testflight.yml",
+      "ios/Gemfile",
+      "ios/Gemfile.lock",
+      "ios/design/",
+      "ios/fastlane/",
+      "ios/project.yml",
+      "ios/scripts/build-design-boards.py",
+      "ios/scripts/configure-ios-distribution.rb",
+      "ios/scripts/test-ios-distribution.rb"
+    ],
+    "kit": [
+      "agent/events/payloads.go",
+      "agent/testdata/memorycontextwire/",
+      "agent/testdata/notificationwire/",
+      "agent/testdata/subagentwire/",
+      "agent/testdata/summaryfailurewire/",
+      "agent/testdata/systemeventwire/",
+      "agent/testdata/toolwire/",
+      "appwire-client/typescript/fixtures/",
+      "appwire/testdata/",
+      "cmd/evener-hub/testdata/navigation/",
+      "docs/examples/integrations/",
+      "internal/apptranscript/apptranscript.go",
+      "ios/Packages/EvenerKit/",
+      "ios/scripts/test-kit.sh",
+      "testdata/attention/",
+      "testdata/hubendpoint/"
+    ],
+    "pairing": [
+      "agent/events/payloads.go",
+      "go.mod",
+      "go.sum",
+      "go.work",
+      "go.work.sum",
+      "internal/apptranscript/apptranscript.go",
+      "ios/Packages/EvenerKit/",
+      "ios/scripts/test-kit.sh",
+      "ios/scripts/test-live.sh",
+      "scripts/lib/e2e-lib.sh"
+    ],
+    "archive": [
+      "app_sources",
+      "ios/scripts/archive-release.sh",
+      "ios/scripts/check-distribution-bundles.sh"
+    ],
+    "simulator": [
+      "app_sources",
+      "ios/Packages/EvenerUI/Tests/",
+      "ios/ShareTests/",
+      "ios/UITests/",
+      "ios/scripts/test-ci-simulator.sh"
+    ]
+  }
+}

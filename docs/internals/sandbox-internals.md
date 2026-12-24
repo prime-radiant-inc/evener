@@ -400,11 +400,11 @@ file tool nor a spawned process can read them:
 
 **Evener's state-root credentials are masked wherever the root lives.** The
 state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) holds the hub's
-`auth-token`, provider OAuth records under `auth/`, secrets in `run/`, and MCP
-OAuth credentials under `mcp-oauth/`. Every sandboxed mode masks those four
-paths in both layers, and any credential path reached through a symlink is
+`auth-token` and `browser-sessions.json`, provider OAuth records under `auth/`,
+secrets in `run/`, and MCP OAuth credentials under `mcp-oauth/`. Every sandboxed
+mode masks those five paths in both layers, and any credential path reached through a symlink is
 masked at its real location too. A hub-spawned session also masks `auth-token`,
-`auth/`, `run/`, and `mcp-oauth/` under its hub-selected `hub_state_root`: the
+`browser-sessions.json`, `auth/`, `run/`, and `mcp-oauth/` under its hub-selected `hub_state_root`: the
 hub stamps `EVENER_HUB_STATE_ROOT` and its pre-overlay MCP OAuth store root
 `EVENER_MCP_OAUTH_STORE_ROOT` into the child environment so both stay masked
 even when a launch layer overrides `XDG_STATE_HOME` or places `hub_state_root`
@@ -636,15 +636,13 @@ persistent writable-root exceptions above still apply to the overlay strategy.
 ## The environment floor
 
 Shell and exec commands and hooks always lose inherited credential-named
-variables, and so do stdio MCP servers in a sandboxed session: a name that contains `SECRET`,
-`PASSWORD`, `CREDENTIAL`, `TOKEN`, `APIKEY` or `API_KEY` anywhere, or that has a
-`KEY`, `PRIVATE`, `PAT`, `PASS` or `PASSWD` segment, numbered or plural
-(segments split at every character that is not a letter or digit, so `PATH`,
-`KEYCHAIN_PATH` and `SSH_ASKPASS` stay). The `TOKENIZ` stem (`TOKENIZER`,
-`TOKENIZE`, `TOKENIZATION`) is not a credential marker, so
-`TOKENIZERS_PARALLELISM` stays too, and git's `GIT_CONFIG_KEY_<n>` names are
-exempt from the segment rule so the `GIT_CONFIG_COUNT` triple stays whole. On top of that scrub, a sandboxed session raises an
-additional floor on every spawned process:
+variables, and so do stdio MCP servers in a sandboxed session: a name that contains
+`API_KEY`, `SECRET`, `TOKEN`, `PASSWORD` or `CREDENTIAL`, in any case. The
+`TOKENIZ` stem (`TOKENIZER`, `TOKENIZE`, `TOKENIZATION`) does not count as `TOKEN`,
+so `TOKENIZERS_PARALLELISM` stays. Other names stay too, including ones such as
+`DB_PASS` or `AZURE_STORAGE_KEY` that a project's own commands may need. On top of
+that scrub, a sandboxed session raises an additional floor on every spawned
+process:
 
 - Drops `SSH_AUTH_SOCK` (a live ssh-agent socket is sign-anything even with `~/.ssh`
   masked), `GNUPGHOME`, and `DOCKER_HOST`.

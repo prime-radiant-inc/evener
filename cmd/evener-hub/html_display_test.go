@@ -37,7 +37,9 @@ func TestHTMLDisplayRequiresRecordedOwnerSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	web.cfg.AuthToken = "viewer-test-token"
+	cfg := web.cfg
+	cfg.AuthToken = "viewer-test-token"
+	web = NewWebServer(cfg)
 	handler := web.Handler()
 	read := func(session string, authenticated bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/html-displays/"+session+"/"+d.DisplayID, nil)

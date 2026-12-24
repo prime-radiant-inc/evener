@@ -3,6 +3,7 @@ package evener_test
 import (
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -115,8 +116,7 @@ func TestIOSBoardRunsOnlyNightly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var nightly struct {
-		On   map[string][]map[string]string `yaml:"on"`
-		Jobs map[string]githubActionsJob    `yaml:"jobs"`
+		On map[string][]map[string]string `yaml:"on"`
 	}
 	if err := yaml.Unmarshal(data, &nightly); err != nil {
 		t.Fatal(err)
@@ -125,25 +125,26 @@ func TestIOSBoardRunsOnlyNightly(t *testing.T) {
 	if !reflect.DeepEqual(nightly.On, want) {
 		t.Errorf("Board triggers = %v, want %v", nightly.On, want)
 	}
-	checkSelectors := func(jobs map[string]githubActionsJob, want ...string) {
+	// Reads the file rather than its steps: a selector can sit in a matrix.
+	checkSelectors := func(path string, want ...string) {
 		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var got []string
-		for _, job := range jobs {
-			for _, step := range job.Steps {
-				for arg := range strings.FieldsSeq(step.Run) {
-					if strings.HasPrefix(arg, "-only-testing") || strings.HasPrefix(arg, "-skip-testing") {
-						got = append(got, arg)
-					}
-				}
+		for arg := range strings.FieldsSeq(string(data)) {
+			if strings.HasPrefix(arg, "-only-testing") || strings.HasPrefix(arg, "-skip-testing") {
+				got = append(got, arg)
 			}
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("simulator selectors = %v, want %v", got, want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: simulator selectors = %v, want %v", path, got, want)
 		}
 	}
-	checkSelectors(nightly.Jobs, "-only-testing:EvenerUITests/BoardTests")
-	swift := readWorkflow(t, ".github/workflows/ios-swift.yml")
-	checkSelectors(swift.Jobs, "-only-testing:EvenerShareTests",
-		"-only-testing:EvenerViewTests",
-		"-only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine")
+	checkSelectors(".github/workflows/ios-board-nightly.yml", "-only-testing:EvenerUITests/BoardTests")
+	checkSelectors(iosSwiftWorkflowPath, "-only-testing:EvenerShareTests",
+		"-only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine",
+		"-only-testing:EvenerViewTests")
 }

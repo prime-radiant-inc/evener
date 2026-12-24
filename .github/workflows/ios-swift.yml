@@ -1,18 +1,34 @@
 name: Swift iPhone client
 
 on:
+  # The paths some lane reads, as ios/ci-lanes.json lists them, plus all of
+  # ios/. A path missing here leaves a change to it unchecked.
   pull_request:
     branches: [main]
     paths: &swift_paths
       - "ios/**"
+      - ".github/actions/ios-swift-project/**"
+      - ".github/workflows/ios-swift.yml"
+      - ".github/workflows/ios-testflight.yml"
+      - "agent/events/payloads.go"
+      - "agent/testdata/memorycontextwire/**"
+      - "agent/testdata/notificationwire/**"
+      - "agent/testdata/subagentwire/**"
+      - "agent/testdata/summaryfailurewire/**"
+      - "agent/testdata/systemeventwire/**"
+      - "agent/testdata/toolwire/**"
+      - "appwire-client/typescript/fixtures/**"
+      - "appwire/testdata/**"
+      - "cmd/evener-hub/testdata/navigation/**"
+      - "docs/examples/integrations/**"
       - "go.mod"
       - "go.sum"
       - "go.work"
       - "go.work.sum"
+      - "internal/apptranscript/apptranscript.go"
       - "scripts/lib/e2e-lib.sh"
-      - ".github/actions/ios-swift-project/**"
-      - ".github/workflows/ios-swift.yml"
-      - ".github/workflows/ios-testflight.yml"
+      - "testdata/attention/**"
+      - "testdata/hubendpoint/**"
   push:
     branches: [main]
     paths: *swift_paths
@@ -20,43 +36,77 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
+env:
+  # The verdict, as ci.yml's aggregates read it: each lane succeeded, or was
+  # skipped because the changes job named it.
+  REQUIRE_LANES: >-
+    (.changes.outputs.skip // "") as $s
+    | (if .changes.result == "success" and $s != "" then $s | fromjson else [] end) as $skipped
+    | del(.changes) | to_entries
+    | all(.value.result == "success" or (.value.result == "skipped" and (.key as $job | $skipped | any(. == $job))))
+
 jobs:
-  merge-scope:
-    if: github.event_name == 'merge_group'
+  # Names the lanes to skip: on a pull request, each lane the change cannot
+  # affect; in a merge group, all of them or none. A push and a dispatch have
+  # no base to compare with and run every lane, and so does a run whose changes
+  # job fails. main does not require this workflow, so the merge queue does not
+  # wait for it: a lane skipped wrongly on a pull request shows on main.
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
-      changed: ${{ steps.diff.outputs.changed }}
+      skip: ${{ steps.lanes.outputs.skip }}
+      kit-reads: ${{ steps.lanes.outputs.kit-reads }}
     steps:
+      # On a pull request this is the merge commit, and its first parent is
+      # the base it merges onto.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          sparse-checkout: .github/workflows/ios-swift.yml
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: |
+            /ios/ci-lanes.json
+            /ios/scripts/ci-lanes.py
           sparse-checkout-cone-mode: false
-      - id: diff
+      - id: lanes
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          # Queue candidates can span several PRs. Compare the two trees directly.
-          git fetch --depth=1 --filter=blob:none --no-tags origin "$QUEUE_BASE"
-          changes="$(git diff --name-only "$QUEUE_BASE" HEAD -- ios .github/actions/ios-swift-project \
-            .github/workflows/ios-swift.yml .github/workflows/ios-testflight.yml \
-            go.mod go.sum go.work go.work.sum scripts/lib/e2e-lib.sh)"
-          if [[ -n "$changes" ]]; then echo changed=true; else echo changed=false; fi >> "$GITHUB_OUTPUT"
-  kit-and-archive:
-    needs: merge-scope
-    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.merge-scope.outputs.changed == 'true') }}
+          base='HEAD^1' skip=each
+          if [ -n "$QUEUE_BASE" ]; then
+            # A queue candidate can span several pull requests, so its base is
+            # not its parent. The two trees are compared directly.
+            base="$QUEUE_BASE" skip=all
+            git fetch --depth=1 --filter=blob:none --no-tags origin "$base"
+          fi
+          git diff --name-only --no-renames -z "$base" HEAD > "$RUNNER_TEMP/changed"
+          ios/scripts/ci-lanes.py --skip "$skip" < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+
+  distribution:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'distribution') }}
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &checkout_ios
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Select the distribution toolchain
+          sparse-checkout: |
+            .github
+            ios
+      - &toolchain
+        name: Select the distribution toolchain
         run: sudo xcode-select --switch /Applications/Xcode_27.2.app
-      - uses: ./.github/actions/ios-swift-project
       - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1
         with:
           ruby-version: "3.3.6"
@@ -68,32 +118,26 @@ jobs:
         run: bundle exec ruby scripts/test-ios-distribution.rb
       - name: Check the design boards match their sources
         run: ios/scripts/build-design-boards.py --check
+
+  kit:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'kit') }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      # Only what ios/ci-lanes.json says the kit reads is checked out, so a
+      # test that reads anything else fails here instead of going unrun when
+      # that file changes. A failed changes job leaves this empty, which
+      # checks out everything.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ needs.changes.outputs.kit-reads }}
+          sparse-checkout-cone-mode: false
+      - *toolchain
       - name: Check client behavior
         run: ios/scripts/test-kit.sh
-      - name: Set up the Go toolchain for the disposable hub
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: false
-      - name: Pair the Swift client and read the Board from the Go hub
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          if ! command -v timeout >/dev/null; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install coreutils
-            coreutils_prefix="$(brew --prefix coreutils)"
-            export PATH="$coreutils_prefix/libexec/gnubin:$PATH"
-          fi
-          ios/scripts/test-live.sh --filter 'AppModelLiveTests/(onlyTheApprovedReceiverCanCollectTheHubCredentialAfterThePairingScreenCloses|theAppModelConnectsAndLoadsTheHubsEmptyBoard)'
-      - name: Archive the iPhone application and share extension
-        run: |
-          set -euo pipefail
-          xcodebuild -quiet -project ios/Evener.xcodeproj -scheme Evener -configuration Release \
-            -destination generic/platform=iOS -onlyUsePackageVersionsFromResolvedFile \
-            CODE_SIGNING_ALLOWED=NO archive -archivePath "$RUNNER_TEMP/Evener.xcarchive"
-          app="$RUNNER_TEMP/Evener.xcarchive/Products/Applications/Evener.app"
-          ios/scripts/check-distribution-bundles.sh "$app"
-      - name: Save failed iPhone kit and archive diagnostics
+      - name: Save failed iPhone kit diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -101,43 +145,94 @@ jobs:
           path: ios/build/logs/test-kit-*.log
           if-no-files-found: ignore
           retention-days: 7
-  simulator-tests:
-    needs: merge-scope
-    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.merge-scope.outputs.changed == 'true') }}
+
+  # Builds the hub, so it runs for whatever a change holds outside ios/ that no
+  # list names. A change to the hub alone does not start this workflow.
+  pairing:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'pairing') }}
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Select the distribution toolchain
-        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+      - *toolchain
+      - name: Set up the Go toolchain for the disposable hub
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Pair the Swift client and read the Board from the Go hub
+        run: ios/scripts/test-live.sh --filter 'AppModelLiveTests/(onlyTheApprovedReceiverCanCollectTheHubCredentialAfterThePairingScreenCloses|theAppModelConnectsAndLoadsTheHubsEmptyBoard)'
+      - name: Save failed iPhone pairing diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-iphone-pairing-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ios/build/logs/test-kit-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  archive:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'archive') }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - *checkout_ios
+      - *toolchain
+      - uses: ./.github/actions/ios-swift-project
+      - name: Archive the iPhone application and share extension
+        run: ios/scripts/archive-release.sh
+      - name: Save failed iPhone archive diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-iphone-archive-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ios/build/logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  simulator:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'simulator') }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: session
+            tests: -only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine
+          - part: share-and-views
+            tests: -only-testing:EvenerShareTests -only-testing:EvenerViewTests
+    steps:
+      - *checkout_ios
+      - *toolchain
       - uses: ./.github/actions/ios-swift-project
       - name: Verify incoming files, the views' logic, and sending from a session in the simulator
-        run: |
-          ios/scripts/test-ci-simulator.sh SwiftSmoke -only-testing:EvenerShareTests \
-            -only-testing:EvenerViewTests \
-            -only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine
+        run: ios/scripts/test-ci-simulator.sh ${{ matrix.part }} ${{ matrix.tests }}
       - name: Save failed iPhone simulator diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: swift-iphone-simulator-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ios/build/logs/SwiftSmoke.xcresult
+          name: swift-iphone-simulator-${{ matrix.part }}-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ios/build/logs/
           if-no-files-found: ignore
           retention-days: 7
+
   qualification:
-    needs: [merge-scope, kit-and-archive, simulator-tests]
-    # always(): a skipped job reports as passing, so a failed or cancelled half
-    # must still reach the check below.
-    if: ${{ always() && (github.event_name != 'merge_group' || needs.merge-scope.outputs.changed == 'true') }}
+    needs: [changes, distribution, kit, pairing, archive, simulator]
+    # always(): a skipped job reports as passing, so a failed or cancelled
+    # lane must still reach the check below.
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require both halves
+      - name: Require every lane the change can affect
         env:
-          KIT_AND_ARCHIVE: ${{ needs.kit-and-archive.result }}
-          SIMULATOR_TESTS: ${{ needs.simulator-tests.result }}
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          echo "kit-and-archive: $KIT_AND_ARCHIVE, simulator-tests: $SIMULATOR_TESTS"
-          [[ "$KIT_AND_ARCHIVE" == success && "$SIMULATOR_TESTS" == success ]]
+          echo "$RESULTS"
+          test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
