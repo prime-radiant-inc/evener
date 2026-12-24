@@ -251,7 +251,7 @@ public final class ThreadStore {
                 let inputs = QueuedMessageInputs(state.model.pendingMutations, local: [])
                 let queue = frame.queue
                 needsQueueInput = queue.ids.indices.contains { index in
-                    let count = (queue.imageCounts[safe: index] ?? 0) + (queue.fileCounts[safe: index] ?? 0)
+                    let count = queue.imageCount(at: index) + queue.fileCount(at: index)
                     return count > 0 && inputs.input(entry: queue.ids[index], mutation: queue.clientMutationIds[safe: index]).isEmpty
                 }
             }

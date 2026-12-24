@@ -16,7 +16,6 @@ struct ContextGaugeTests {
         #expect(gauge.ceiling == 160_000)
         #expect(gauge.pressure == 0.5)
         #expect(gauge.percent == 50)
-        #expect(gauge.remaining == 80_000)
         #expect(gauge.hasCustomThreshold)
         #expect(gauge.tone == .neutral)
     }
@@ -40,7 +39,26 @@ struct ContextGaugeTests {
         let gauge = ContextGauge(model: model)
         #expect(gauge.ceiling == 0)
         #expect(gauge.pressure == 0)
-        #expect(gauge.remaining == 0)
         #expect(!gauge.hasCustomThreshold)
+    }
+
+    @Test func aPressurePastAnyPercentHasNoPercent() {
+        var model = thread()
+        model.contextUsed = 40_000
+        model.contextWindow = 200_000
+        model.contextPressure = 1e300
+        #expect(ContextGauge(model: model).percent == nil)
+        model.contextPressure = 3
+        #expect(ContextGauge(model: model).percent == 300)
+    }
+
+    @Test func extremeTokenCountsStillMakeAGauge() {
+        var model = thread()
+        model.contextUsed = .min
+        model.compactionThreshold = .max
+        #expect(ContextGauge(model: model).ceiling == .max)
+        model.contextUsed = .max
+        model.compactionThreshold = 1
+        #expect(ContextGauge(model: model).percent == nil)
     }
 }

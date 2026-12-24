@@ -205,7 +205,7 @@ struct FullDetailsRow: View {
     /// follows the words on their line opens with a dot too; a run on lines
     /// of its own starts with its first fact.
     private func facts(afterWords: Bool) -> some View {
-        let words = details.facts.map(Self.words)
+        let words = details.facts.compactMap(Self.words)
         var run = words.first ?? Text(verbatim: "")
         for fact in words.dropFirst() {
             run = Text("\(run) · \(fact)", comment: "Two facts on an opened tool call's details row, set off by a dot.")
@@ -219,7 +219,8 @@ struct FullDetailsRow: View {
             .monospacedDigit()
     }
 
-    private static func words(_ fact: InlineToolDetails.Fact) -> Text {
+    /// A fact's words, or none for a length of time no clock reads.
+    private static func words(_ fact: InlineToolDetails.Fact) -> Text? {
         switch fact {
         case .moreLines(let hidden):
             Text("^[\(hidden) more line](inflect: true)", comment: "On an opened tool call: how many lines its preview leaves out.")
@@ -237,7 +238,7 @@ struct FullDetailsRow: View {
             Text("exit \(code)", comment: "On an opened shell call: the command's recorded exit status. The variable is the status number.")
                 .foregroundStyle(Theme.inkTertiary)
         case .duration(let duration):
-            Text(verbatim: elapsed(duration)).foregroundStyle(Theme.inkTertiary)
+            elapsed(duration).map { Text(verbatim: $0).foregroundStyle(Theme.inkTertiary) }
         case .error:
             Text("error", comment: "On an opened tool call: the call failed.").foregroundStyle(Signal.failed.ink)
         }

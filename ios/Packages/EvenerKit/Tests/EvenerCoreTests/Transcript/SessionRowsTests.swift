@@ -403,6 +403,30 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.moreQueued == 2)
     }
 
+    @Test func aLongQueueShowsThreeAndCountsTheRest() {
+        let ids = (0..<500).map { "q\($0)" }
+        let rows = PendingRows(queue: QueueState(depth: 500, ids: ids), statusType: "active", pending: [])
+        #expect(rows.shown.map(\.id) == ["queue:q0", "queue:q1", "queue:q2"])
+        #expect(rows.moreQueued == 497)
+    }
+
+    @Test func aDepthPastTheListedEntriesIsCountedWithoutARowEach() {
+        let rows = PendingRows(
+            queue: QueueState(depth: .max, ids: ["a"]), statusType: "active",
+            pending: [PendingInput(id: "m", text: "x", attachmentCount: 0, delivery: .queued)])
+        #expect(rows.shown.map(\.id) == ["queue:a", "queue:index-1", "queue:index-2"])
+        // Every entry the depth counts, clamped to the wire bound, and the
+        // local queued message, less the ones shown.
+        #expect(rows.moreQueued == maxWireCount + 1 - shownQueuedLimit)
+    }
+
+    @Test func anAttachmentCountPastTheWireBoundIsMissing() {
+        let rows = PendingRows(
+            queue: QueueState(depth: 2, ids: ["a", "b"], imageCounts: [.max, .min], fileCounts: [1, 2]), statusType: "active",
+            pending: [])
+        #expect(rows.shown.map(\.attachmentCount) == [1, 2])
+    }
+
     /// Every message that waits is drawn by the dock or by the transcript,
     /// never both and never neither.
     @Test(arguments: [true, false]) func aWaitingMessageIsInOnePlace(dockShowsWaiting: Bool) {

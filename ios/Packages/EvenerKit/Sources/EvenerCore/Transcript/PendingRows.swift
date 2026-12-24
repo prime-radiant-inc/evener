@@ -63,6 +63,20 @@ extension InputItem {
     }
 }
 
+extension QueueState {
+    /// An entry's image count, or none past the wire bound, so a sum or
+    /// difference of a few such counts never overflows.
+    func imageCount(at index: Int) -> Int { wireCount(imageCounts[safe: index]) }
+
+    /// An entry's file count, or none past the wire bound.
+    func fileCount(at index: Int) -> Int { wireCount(fileCounts[safe: index]) }
+
+    private func wireCount(_ value: Int?) -> Int {
+        guard let value, (0...maxWireCount).contains(value) else { return 0 }
+        return value
+    }
+}
+
 extension PendingMutation {
     /// A daemon-projected promotion with files keeps its pending row after the
     /// queue entry leaves the queue, so the phone can still open its files.
@@ -150,16 +164,24 @@ public struct PendingRows: Hashable, Sendable {
         let inputs = pending + projectedPromotions
         let content = QueuedMessageInputs(projected, local: pending)
         let promoted = Set(inputs.compactMap(\.promotedEntryId))
-        let depth = queue?.depth ?? 0
+        let depth = min(max(queue?.depth ?? 0, 0), maxWireCount)
         let held = (statusType == "idle" || statusType == "systemError") && depth > 0
-        for index in 0..<max(depth, 0) {
+        // An entry past the queue's id, mutation and text lists has nothing of
+        // its own to match or show. Rows are built for at most
+        // `shownQueuedLimit` such entries, and the rest of the depth is only
+        // counted.
+        let listed = queue.map { queue in
+            [queue.ids, queue.clientMutationIds, queue.texts, queue.preview].map(\.count).max() ?? 0
+        } ?? 0
+        let built = min(depth, listed + shownQueuedLimit)
+        for index in 0..<built {
             let entryId = queue?.ids[safe: index] ?? ""
             let mutationId = queue?.clientMutationIds[safe: index]?.nonEmpty
             if let mutationId { queuedInputs.insert(mutationId) }
             if promoted.contains(entryId) { continue }
             let items = content.attachments(entry: entryId, mutation: mutationId)
             let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
-            let attachments = (queue?.imageCounts[safe: index] ?? 0) + (queue?.fileCounts[safe: index] ?? 0)
+            let attachments = queue.map { $0.imageCount(at: index) + $0.fileCount(at: index) } ?? 0
             rows.append(
                 PendingRow(
                     id: "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)",
@@ -191,6 +213,7 @@ public struct PendingRows: Hashable, Sendable {
             }
             shown.append(row)
         }
+        queued += depth - built
         self.shown = shown
         self.moreQueued = max(0, queued - shownQueuedLimit)
     }

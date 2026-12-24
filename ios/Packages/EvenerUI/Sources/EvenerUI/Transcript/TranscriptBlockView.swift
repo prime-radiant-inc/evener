@@ -230,14 +230,15 @@ struct TranscriptBlockView: View, Equatable {
     @ViewBuilder
     private func turnFacts(_ duration: Int?, usage: EvenerUsage?, cost: String?, separated: Bool) -> some View {
         let separator = Text(verbatim: "·").accessibilityHidden(true)
-        if let duration { Text(verbatim: elapsed(Double(duration) / 1000)) }
+        let took = duration.flatMap { elapsed(Double($0) / 1000) }
+        if let took { Text(verbatim: took) }
         if let usage {
-            if separated, duration != nil { separator }
+            if separated, took != nil { separator }
             Text("↑\(usage.inputTokens.formatted()) ↓\(usage.outputTokens.formatted())")
                 .accessibilityLabel(Text("\(usage.inputTokens) input tokens, \(usage.outputTokens) output tokens"))
         }
         if let cost {
-            if separated, duration != nil || usage != nil { separator }
+            if separated, took != nil || usage != nil { separator }
             Text(verbatim: cost)
         }
     }

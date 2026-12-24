@@ -166,18 +166,23 @@ private struct ContextIndicator: View {
     }
 
     private var accessibility: Text {
+        guard let percent = gauge.percent else {
+            return Text(
+                "Context: \(gauge.used) of \(gauge.ceiling) tokens used",
+                comment: "VoiceOver label of the composer's context indicator when its percent is unknown. Interpolates tokens used and the ceiling.")
+        }
         if gauge.hasCustomThreshold {
             return Text(
-                "Context: \(gauge.used) of \(gauge.ceiling) tokens used before compaction, \(gauge.percent) percent",
+                "Context: \(gauge.used) of \(gauge.ceiling) tokens used before compaction, \(percent) percent",
                 comment: "VoiceOver label of the composer's context indicator. Interpolates tokens used, the compaction threshold, and the percent used.")
         }
         if model.contextAssumed {
             return Text(
-                "Context: \(gauge.used) of about \(gauge.ceiling) tokens used, \(gauge.percent) percent",
+                "Context: \(gauge.used) of about \(gauge.ceiling) tokens used, \(percent) percent",
                 comment: "VoiceOver label of the composer's context indicator when the context window is assumed. Interpolates tokens used, the assumed ceiling, and the percent used.")
         }
         return Text(
-            "Context: \(gauge.used) of \(gauge.ceiling) tokens used, \(gauge.percent) percent",
+            "Context: \(gauge.used) of \(gauge.ceiling) tokens used, \(percent) percent",
             comment: "VoiceOver label of the composer's context indicator. Interpolates tokens used, the ceiling, and the percent used.")
     }
 }

@@ -800,7 +800,7 @@ public final class ComposerStore {
         let text = restorable?.text ?? queue?.texts[safe: entry.index] ?? queue?.preview[safe: entry.index] ?? ""
         var attachments = QueuedMessageInputs(thread.pendingMutations, local: pendingInputs)
             .attachments(entry: entry.id, mutation: queue?.clientMutationIds[safe: entry.index])
-        for (type, count) in [("image", queue?.imageCounts[safe: entry.index]), ("file", queue?.fileCounts[safe: entry.index])] {
+        for (type, count) in [("image", queue?.imageCount(at: entry.index)), ("file", queue?.fileCount(at: entry.index))] {
             let known = attachments.filter { $0.type == type }.count
             let missing = min(count ?? 0, AttachmentLimits.maxAttachments) - known
             if missing > 0 { attachments.append(contentsOf: repeatElement(InputItem(type: type), count: missing)) }

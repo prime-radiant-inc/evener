@@ -333,26 +333,26 @@ enum NavigationCodec {
             let metadata = try paged(NavigationSectionMetadata.self, WireKeys.sectionMetadata)
             try check(
                 metadata.generationId, metadata.revision,
-                metadata.offset == offset && metadata.limit == limit && metadata.remaining >= 0)
+                metadata.offset == offset && metadata.limit == limit && wireCount(metadata.remaining))
             return .section(metadata)
         case .pinCatalog:
             let metadata = try paged(NavigationPinSectionCatalogMetadata.self, WireKeys.pinCatalogMetadata)
             try check(
                 metadata.generationId, metadata.revision,
-                metadata.offset == offset && metadata.limit == limit && metadata.remaining >= 0)
+                metadata.offset == offset && metadata.limit == limit && wireCount(metadata.remaining))
             return .pinCatalog(metadata)
         case .catalog:
             let metadata = try paged(NavigationProjectCatalogMetadata.self, WireKeys.catalogMetadata)
             try check(
                 metadata.generationId, metadata.revision,
-                metadata.offset == offset && metadata.limit == limit && metadata.remaining >= 0)
+                metadata.offset == offset && metadata.limit == limit && wireCount(metadata.remaining))
             return .catalog(metadata)
         case .projectPage(let projectKey, let tier, _, _, _, _):
             let metadata = try paged(NavigationProjectPageMetadata.self, WireKeys.projectPageMetadata)
             try check(
                 metadata.generationId, metadata.revision,
                 metadata.key == projectKey && metadata.tier == tier.rawValue && metadata.offset == offset
-                    && metadata.limit == limit && metadata.remaining >= 0)
+                    && metadata.limit == limit && wireCount(metadata.remaining))
             return .projectPage(metadata)
         case .location:
             // A location's metadata is lenient about keys, as a manifest's.
@@ -377,7 +377,7 @@ enum NavigationCodec {
         ]
         return manifest.sources.count <= 64
             && manifest.sources.allSatisfy { identity($0.id) && bounded($0.label, 512) && identity($0.kind) }
-            && counts.allSatisfy { $0 >= 0 }
+            && counts.allSatisfy(wireCount)
     }
 
     // MARK: Value records
@@ -395,35 +395,36 @@ enum NavigationCodec {
             && (row.failure.map(failureValid) ?? true)
             && bounded(row.lastMessage, 200) && bounded(row.modelName, 512)
             && [row.updatedAt, row.createdAt, row.turnEndedAt, row.seenThrough].allSatisfy(timestampValid)
-            && row.moreSubagents >= 0 && row.omittedDescendants >= 0
-            && (row.subagents.map { $0.running >= 0 && $0.failed >= 0 && $0.done >= 0 } ?? true)
-            && row.runningJobCount >= 0 && bounded(row.runningJobCommand, 512)
+            && wireCount(row.moreSubagents) && wireCount(row.omittedDescendants)
+            && (row.subagents.map { [$0.running, $0.failed, $0.done].allSatisfy(wireCount) } ?? true)
+            && wireCount(row.runningJobCount) && bounded(row.runningJobCommand, 512)
             && SessionActivityRules.intentWithinBound(row.runningJobIntent)
-            && row.watchCount >= 0 && row.armedWatchCount >= 0 && row.armedWatchCount <= row.watchCount
+            && wireCount(row.watchCount) && wireCount(row.armedWatchCount) && row.armedWatchCount <= row.watchCount
             && (row.tasks.map(tasksValid) ?? true)
     }
 
     private static func questionValid(_ question: NavigationQuestion) -> Bool {
-        !question.text.isEmpty && bounded(question.text, 200) && question.count >= 1 && question.options.count <= 5
+        !question.text.isEmpty && bounded(question.text, 200) && wireCount(question.count) && question.count >= 1
+            && question.options.count <= 5
             && question.options.allSatisfy { !$0.isEmpty && bounded($0, 80) }
     }
 
     private static func failureValid(_ failure: NavigationFailure) -> Bool {
         (!failure.title.isEmpty || !failure.causeKind.isEmpty) && bounded(failure.title, 80)
             && identity(failure.causeKind, allowEmpty: true) && identity(failure.provider, allowEmpty: true)
-            && failure.status >= 0 && timestampValid(failure.resumesAt)
+            && wireCount(failure.status) && timestampValid(failure.resumesAt)
     }
 
     private static func tasksValid(_ tasks: NavigationTaskProgress) -> Bool {
-        tasks.total >= 0 && tasks.done >= 0 && tasks.cancelled >= 0 && tasks.currentId >= 0
+        [tasks.total, tasks.done, tasks.cancelled, tasks.currentId].allSatisfy(wireCount)
             && bounded(tasks.current, 512) && tasks.done + tasks.cancelled <= tasks.total
     }
 
     static func projectValid(_ row: NavigationProjectSummary) -> Bool {
-        identity(row.key) && bounded(row.name, 512) && row.sessionCount >= 0 && row.workingDir.utf8.count <= 4096
+        identity(row.key) && bounded(row.name, 512) && wireCount(row.sessionCount) && row.workingDir.utf8.count <= 4096
             && bounded(row.rollupState, 512)
             && [row.rollupLive, row.rollupAttn, row.moreCurrent, row.moreRecent, row.moreArchived, row.worktrees]
-                .allSatisfy { $0 >= 0 }
+                .allSatisfy(wireCount)
             && row.sources.count <= maxProjectSources && row.sources.allSatisfy { identity($0) }
             && row.members.count <= maxProjectMembers
             && row.members.allSatisfy { member in
@@ -433,10 +434,16 @@ enum NavigationCodec {
     }
 
     private static func pinSectionValid(_ row: NavigationPinSectionDescriptor) -> Bool {
-        identity(row.id) && bounded(row.name, 512) && row.count >= 0
+        identity(row.id) && bounded(row.name, 512) && wireCount(row.count)
     }
 
     // MARK: Primitives
+
+    /// The hub's count bound: a non-negative JavaScript safe integer. Sums
+    /// of a few such counts cannot overflow.
+    private static func wireCount(_ value: Int) -> Bool {
+        (0...maxWireCount).contains(value)
+    }
 
     private static func timestampValid(_ value: String?) -> Bool {
         value.map(HubTimestamp.isValid) ?? true

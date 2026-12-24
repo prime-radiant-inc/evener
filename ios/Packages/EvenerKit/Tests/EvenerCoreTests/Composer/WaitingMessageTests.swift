@@ -222,6 +222,19 @@ struct WaitingMessageTests {
         #expect(runtime.store.recovery(promoted.clientMutationId) != nil)
     }
 
+    @Test func aPromotionReadsAnAttachmentCountPastTheWireBoundAsUnknown() throws {
+        let image = InputItem(type: "image", mediaType: "image/png", data: Data([1, 2, 3]), name: "diagram.png")
+        source.thread?.queue?.clientMutationIds = ["m1", "m2"]
+        source.thread?.queue?.imageCounts = [0, .min]
+        source.thread?.queue?.fileCounts = [0, .max]
+        source.thread?.pendingMutations = [
+            PendingMutation(clientMutationId: "m2", method: "turn/queue", input: [image], queueEntryIds: ["entry-2"])
+        ]
+        let (composer, runtime) = try makeComposer()
+        let promoted = try composer.steerNow(rows[1])
+        #expect(runtime.store.outbox(promoted.clientMutationId)?.displayInput?.filter { $0.type != "text" } == [image])
+    }
+
     @Test func steerNowPromotesTheMessageWhereItSitsNow() throws {
         let (composer, runtime) = try makeComposer()
         let row = rows[1]

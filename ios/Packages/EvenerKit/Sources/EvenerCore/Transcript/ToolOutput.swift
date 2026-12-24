@@ -252,23 +252,27 @@ public func readFileLineNumber(_ line: String) -> Int? {
     return Int(line.prefix { $0 == " " || $0.isNumber }.trimmingCharacters(in: .whitespaces))
 }
 
-private func numberedOrRawLineCount(_ output: String) -> Int {
-    guard let first = readFileLineNumber(output) else { return lineCount(output) }
+/// How many lines past its first a read returned: the span of its numbered
+/// lines, or its raw line count less one.
+private func numberedOrRawLineSpan(_ output: String) -> Int {
+    guard let first = readFileLineNumber(output) else { return lineCount(output) - 1 }
     var last = first
     for line in output.components(separatedBy: "\n") {
         if let number = readFileLineNumber(line), number > last { last = number }
     }
-    return last - first + 1
+    return last - first
 }
 
 /// A read's line range, from its requested bounds or the output it returned.
+/// None when the bounds cannot be added up.
 func readLineRange(_ args: [String: JSONValue], output: String) -> LineRange? {
     let offsetArg = args["offset"]?.wholeNumberValue ?? 0
     let offset = offsetArg > 0 ? offsetArg : 1
     let limitArg = args["limit"]?.wholeNumberValue ?? 0
-    let count = limitArg > 0 ? limitArg : numberedOrRawLineCount(output)
-    if count > 0 { return LineRange(first: offset, last: offset + count - 1) }
-    return output.isEmpty ? nil : LineRange(first: offset, last: offset)
+    let span = limitArg > 0 ? limitArg - 1 : numberedOrRawLineSpan(output)
+    guard span >= 0 else { return nil }
+    let (last, overflow) = offset.addingReportingOverflow(span)
+    return overflow ? nil : LineRange(first: offset, last: last)
 }
 
 /// How many entries a search result lists (grep, glob), once there is a

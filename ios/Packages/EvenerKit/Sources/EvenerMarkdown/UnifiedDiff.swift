@@ -174,9 +174,14 @@ public struct UnifiedDiff: Sendable, Equatable {
         return Hunk(nextOld: old.start, nextNew: new.start, oldRemaining: old.count, newRemaining: new.count)
     }
 
+    /// A hunk start past any real file's length. Text has fewer lines than
+    /// this leaves room for, so numbering one per line from a start at or
+    /// under it never overflows.
+    private static let maxStartLine = Int(Int32.max)
+
     private static func parseRange(_ field: Substring) -> (start: Int, count: Int)? {
         let parts = field.split(separator: ",", omittingEmptySubsequences: false)
-        guard let start = Int(parts[0]), start >= 0 else { return nil }
+        guard let start = Int(parts[0]), (0...maxStartLine).contains(start) else { return nil }
         if parts.count == 1 { return (start, 1) }
         guard parts.count == 2, let count = Int(parts[1]), count >= 0 else { return nil }
         // A zero-length side ("-0,0") names the line before the hunk.

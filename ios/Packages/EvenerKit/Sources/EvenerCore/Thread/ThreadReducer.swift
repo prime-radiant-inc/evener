@@ -121,11 +121,14 @@ extension ThreadSyncState {
         case .taskUpdated(let params):
             update { model in
                 // An omitted remaining count with a cancelled count is derived;
-                // with neither, it stays absent (zero).
+                // with neither, or from counts no Int can subtract, it stays
+                // absent (zero).
+                let (open, overflow) = params.total.subtractingReportingOverflow(params.done)
+                let (left, underflow) = open.subtractingReportingOverflow(params.cancelled)
                 let remaining =
                     params.remaining != 0
                     ? params.remaining
-                    : params.cancelled != 0 ? max(0, params.total - params.done - params.cancelled) : 0
+                    : params.cancelled != 0 && !overflow && !underflow ? max(0, left) : 0
                 model.tasks = TaskAggregate(
                     total: params.total,
                     done: params.done,
