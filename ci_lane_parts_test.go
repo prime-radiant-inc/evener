@@ -392,6 +392,15 @@ func TestCIStaticBuildLanesRunEachCheckOnce(t *testing.T) {
 	if !maps.Equal(ran, want) {
 		t.Errorf("the cells run %v, want %v", ran, want)
 	}
+	// make build writes the frontend the hub embeds, so a hub vetted after it
+	// is not the one the vet cells look for in the cache.
+	builds := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool { return strings.Contains(step.Run, "make build ") })
+	vets := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool {
+		return strings.Contains(step.Run, "make vet") && strings.Contains(step.If, "github.event_name == 'push'")
+	})
+	if vets < 0 || builds < 0 || vets > builds {
+		t.Errorf("the cell saving the cache vets in step %d and builds the frontend in step %d; want the vets first", vets, builds)
+	}
 }
 
 // The fuzz cells run every command of `make fuzz` once. Two of its commands take

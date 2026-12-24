@@ -308,6 +308,13 @@ jobs:
         with:
           go-cache-kind: static-build
 
+      # As in lint-golangci: the saver fills what the vets restore. The hub
+      # embeds the frontend, and the vets see it unbuilt, so this comes before
+      # the build.
+      - name: Fill the cache the vets restore
+        if: ${{ github.event_name == 'push' && matrix.part == 'build' }}
+        run: make vet && GOOS=windows make vet
+
       - name: Build runtime pair and all Go workspace packages
         if: matrix.part == 'build'
         run: make build && make build-go
@@ -323,11 +330,6 @@ jobs:
       - name: Vet (GOOS=windows — Unix-only sources must carry a build tag)
         if: matrix.part == 'vet-windows'
         run: GOOS=windows make vet
-
-      # As in lint-golangci: the saver fills what the vets restore.
-      - name: Fill the cache the vets restore
-        if: ${{ github.event_name == 'push' && matrix.part == 'build' }}
-        run: make vet && GOOS=windows make vet
 
       # Building and vetting every GO_MODULES module downloads the modules
       # nearly every kind needs, so this lane saves the shared module cache.
@@ -843,7 +845,12 @@ jobs:
           go test -race -exec true $(go list ./... | grep -vx primeradiant.com/evener/cmd/evener-hub)
           CGO_ENABLED=0 go build -o /dev/null internal/codeworker/testdata/containmentprobe/main.go
 
-      # The hub parts all build the same test binary.
+      # The hub parts all build the same test binary, and one hub test builds
+      # cmd/evener's.
+      - name: Build what the other race-root-hub parts build
+        if: ${{ github.event_name == 'push' && matrix.part == 'hub-1' }}
+        run: go test -exec true ./cmd/evener
+
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() && contains(fromJSON('["hub-1", "repo"]'), matrix.part) }}
         with:

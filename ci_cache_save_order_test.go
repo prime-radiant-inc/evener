@@ -273,11 +273,12 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 			t.Errorf("Go cache kind %s, restored by %v, is saved by %v; want one saver", kind, k.parts, k.savers)
 		}
 	}
-	// The hub's race parts and the web parts each build one binary between them.
+	// The web parts build one binary between them.
 	for kind, want := range map[string]struct {
 		parts int
 		fills []string
 	}{
+		"race-root-hub":  {4, []string{"go test -exec true ./cmd/evener"}},
 		"race-root-rest": {5, []string{"go test -race -exec true", "CGO_ENABLED=0 go build"}},
 		"race-agent":     {4, []string{"go test -race -exec true ./..."}},
 		"tests-root":     {7, []string{"go test -exec true ./...", "CGO_ENABLED=0 go build"}},
