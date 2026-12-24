@@ -299,7 +299,7 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	// is unaffected. They are already canonical, except that .git itself may be a
 	// symlink, and then it is the link that keeps its place.
 	var pinned strings.Builder
-	for i, p := range rp.Git.PinnedPaths() {
+	for i, p := range rp.Git.pinnedPaths() {
 		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PINNED_%d", i), p) {
 			pinned.WriteString(" (literal (param " + quoteParam(k) + "))")
 		}

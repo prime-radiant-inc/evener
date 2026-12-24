@@ -527,12 +527,12 @@ linked worktree's pointer file, and so does the linked worktree's git directory
 under `<main>/.git/worktrees/<id>/`: a sandboxed command or file tool cannot
 rename or remove them, nor their parent directories. When `.git` is a symlink,
 both backends hold the git directory it resolves to and Seatbelt also holds the
-link itself; bubblewrap cannot mount on one. What is inside
-stays writable as described above, and other project directories, nested
-repositories and other linked worktrees move and delete normally. Seatbelt denies the
-unlink on exactly those paths. Bubblewrap makes each one a mountpoint covered by
-the writable root's own bind, and gives a writable path no mount of its own when
-another writable root covers it, so git can still rename files within `.git` and
+link itself; bubblewrap cannot mount on one. What is inside stays writable as
+described above, and other project directories, nested repositories and other
+linked worktrees move and delete normally. Seatbelt denies the unlink on exactly
+those paths. Bubblewrap makes each one a mountpoint covered by the writable
+root's own bind, and gives a writable path no mount of its own when another
+writable root covers it, so git can still rename files within `.git` and
 between `.git` and the worktree.
 
 Denying a surface that does not exist yet is what stops it being *planted*, and on

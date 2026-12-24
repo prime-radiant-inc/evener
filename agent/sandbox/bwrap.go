@@ -43,7 +43,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	bindWritable := func(root string) {
 		add("--bind", root, root)
 		pinned := false
-		for _, p := range slices.Backward(rp.Git.PinnedPaths()) {
+		for _, p := range slices.Backward(rp.Git.pinnedPaths()) {
 			if p != root && identifier.PathUnder(p, root) && pathExists(p) && !isSymlink(p) {
 				add("--ro-bind", p, p)
 				pinned = true

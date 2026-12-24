@@ -314,12 +314,12 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 	return l
 }
 
-// PinnedPaths returns the workspace's .git entry, the resolved git directory it
+// pinnedPaths returns the workspace's .git entry, the resolved git directory it
 // leads to, and the parent directories of both, deepest first within each chain.
 // The backends keep them in place; what they contain stays as writable as the
 // rest of the policy makes it. A submodule's git directory belongs to its
 // superproject and is not listed.
-func (l GitLayout) PinnedPaths() []string {
+func (l GitLayout) pinnedPaths() []string {
 	if l.Kind == NonGit {
 		return nil
 	}
