@@ -48,7 +48,8 @@ import (
 // path/validate, projects/recent, harnesses/list, harness/diagnostic,
 // spawn/slashCatalog, git/head), and model/list — stays on AdminCall.
 var remoteHostAdminMutationMethods = map[string]struct{}{
-	appwire.MethodEvenerHarnessAction: {},
+	appwire.MethodEvenerHarnessAction:  {},
+	appwire.MethodEvenerHarnessSetMode: {},
 
 	// Provider instances: create/edit/remove/setDefault all write the host's
 	// instance config.

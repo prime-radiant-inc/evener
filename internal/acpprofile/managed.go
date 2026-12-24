@@ -357,3 +357,121 @@ func setEnabled(root, id string, enable bool) error {
 	}
 	return fsatomic.Write(filepath.Join(root, managedFile), data, 0600)
 }
+
+// ErrUnknownProfile is returned by SetMCPMode when no built-in or manual
+// profile matches the requested id.
+var ErrUnknownProfile = errors.New("unknown ACP profile")
+
+// ErrFullModeUnsupported is returned by SetMCPMode when the named harness does
+// not have a full-tools mode adapter.
+var ErrFullModeUnsupported = errors.New("harness does not support full-tools mode")
+
+// SetMCPMode updates [mcp.<id>] mode in acp-harnesses.toml under root while
+// preserving all existing [[harness]] entries, sibling [mcp.*] tables, and
+// other keys (tools, children) inside [mcp.<id>].
+func SetMCPMode(root, id, mode string) error {
+	if !filepath.IsAbs(root) {
+		return errors.New("ACP profile registry requires an absolute host state directory")
+	}
+	if !ValidID(id) {
+		return fmt.Errorf("invalid ACP profile id %q", id)
+	}
+	if mode != MCPModeTraditional && mode != MCPModeFull {
+		return fmt.Errorf("invalid ACP MCP mode %q", mode)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	manualPath := filepath.Join(root, "acp-harnesses.toml")
+	lock, err := os.OpenFile(manualPath+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if err := lockRegistry(lock); err != nil {
+		return err
+	}
+	entry, found, err := Inspect(root, id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w %q", ErrUnknownProfile, id)
+	}
+	if !entry.FullModeSupported {
+		return fmt.Errorf("ACP profile %q: %w", id, ErrFullModeUnsupported)
+	}
+
+	doc := map[string]any{}
+	fileExists := true
+	if _, err := toml.DecodeFile(manualPath, &doc); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return registryFileError(manualPath, err)
+		}
+		fileExists = false
+	}
+	var mcpTable map[string]any
+	if existing, ok := doc["mcp"]; ok {
+		typed, ok := existing.(map[string]any)
+		if !ok {
+			return registryFileError(manualPath, errors.New("mcp section is not a table"))
+		}
+		mcpTable = typed
+	} else {
+		mcpTable = map[string]any{}
+	}
+	var block map[string]any
+	hadBlock := false
+	if existing, ok := mcpTable[id]; ok {
+		typed, ok := existing.(map[string]any)
+		if !ok {
+			return registryFileError(manualPath, fmt.Errorf("[mcp.%s] is not a table", id))
+		}
+		for key := range typed {
+			if key != "tools" && key != "mode" && key != "children" {
+				return registryFileError(manualPath, fmt.Errorf("unknown [mcp.%s] key %q", id, key))
+			}
+		}
+		block = typed
+		hadBlock = true
+	}
+	if block == nil {
+		block = map[string]any{}
+	}
+	existingMode, hasModeKey := block["mode"]
+	if mode == MCPModeFull {
+		if hadBlock && existingMode == MCPModeFull {
+			return nil
+		}
+		block["mode"] = MCPModeFull
+		mcpTable[id] = block
+		doc["mcp"] = mcpTable
+	} else {
+		if !hadBlock || !hasModeKey {
+			return nil
+		}
+		delete(block, "mode")
+		if len(block) == 0 {
+			delete(mcpTable, id)
+		} else {
+			mcpTable[id] = block
+		}
+		if len(mcpTable) == 0 {
+			delete(doc, "mcp")
+		} else {
+			doc["mcp"] = mcpTable
+		}
+	}
+	if !fileExists && len(doc) == 0 {
+		return nil
+	}
+	var data []byte
+	if len(doc) > 0 {
+		encoded, err := toml.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		data = encoded
+	}
+	return fsatomic.Write(manualPath, data, 0600)
+}

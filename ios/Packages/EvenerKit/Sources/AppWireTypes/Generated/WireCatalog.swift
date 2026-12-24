@@ -41,6 +41,7 @@ public enum WireProtocol {
         "evener/harness/diagnostic",
         "evener/harness/list",
         "evener/harness/options",
+        "evener/harness/setMode",
         "evener/harnesses/list",
         "evener/instance/create",
         "evener/instance/edit",
@@ -497,6 +498,11 @@ extension WireMethod where Params == NoParams, Result == HarnessInventoryRespons
 extension WireMethod where Params == HarnessActionParams, Result == HarnessActionResponse {
     /// Starts an external harness operation on this host.
     public static var evenerHarnessAction: WireMethod<HarnessActionParams, HarnessActionResponse> { WireMethod<HarnessActionParams, HarnessActionResponse>("evener/harness/action") }
+}
+
+extension WireMethod where Params == HarnessSetModeParams, Result == HarnessSetModeResponse {
+    /// Sets an external harness's MCP mode (traditional or full) in the host registry overlay.
+    public static var evenerHarnessSetMode: WireMethod<HarnessSetModeParams, HarnessSetModeResponse> { WireMethod<HarnessSetModeParams, HarnessSetModeResponse>("evener/harness/setMode") }
 }
 
 extension WireMethod where Params == HarnessDiagnosticParams, Result == HarnessDiagnosticResponse {

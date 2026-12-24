@@ -15,8 +15,9 @@ import (
 // forwarded subset is pinned by cmd/evener-hub/host_request_methods.txt and
 // integration tests on both sides of the proxy.
 var hostRequestMethods = map[string]struct{}{
-	MethodEvenerHarnessList:   {},
-	MethodEvenerHarnessAction: {},
+	MethodEvenerHarnessList:    {},
+	MethodEvenerHarnessAction:  {},
+	MethodEvenerHarnessSetMode: {},
 	// evener/harness/diagnostic is read by the Settings harness pane. It
 	// carries harness stderr and the peer's error: scrubbed of the secrets
 	// Evener handed the harness, but untrusted text that may hold secrets the

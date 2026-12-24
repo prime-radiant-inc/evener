@@ -279,6 +279,7 @@ no router (reserved).
 | `evener/harnesses/list` | hub | [HarnessListParams](#harnesslistparams) | [HarnessListResponse](#harnesslistresponse) | Lists available harness descriptors. |
 | `evener/harness/list` | hub | [EmptyParams](#emptyparams) | [HarnessInventoryResponse](#harnessinventoryresponse) | Lists external harnesses and operations on this host. |
 | `evener/harness/action` | hub | [HarnessActionParams](#harnessactionparams) | [HarnessActionResponse](#harnessactionresponse) | Starts an external harness operation on this host. |
+| `evener/harness/setMode` | hub | [HarnessSetModeParams](#harnesssetmodeparams) | [HarnessSetModeResponse](#harnesssetmoderesponse) | Sets an external harness's MCP mode (traditional or full) in the host registry overlay. |
 | `evener/harness/diagnostic` | hub | [HarnessDiagnosticParams](#harnessdiagnosticparams) | [HarnessDiagnosticResponse](#harnessdiagnosticresponse) | Reads one external harness's latest recorded launch failure on this host: the full diagnostic and its plain-text rendering, or an empty response when none is recorded. |
 | `evener/harness/options` | hub | [HarnessOptionsParams](#harnessoptionsparams) | [HarnessOptionsResponse](#harnessoptionsresponse) | Lists the config option selectors one external harness advertises for new sessions. |
 | `evener/upgrade` | hub | [UpgradeParams](#upgradeparams) | [UpgradeResponse](#upgraderesponse) | Performs or reports an Evener binary upgrade. |
@@ -1795,6 +1796,9 @@ Underlying Go kind: `string` (no struct fields).
 | `leftover` | bool | yes |  |
 | `shadowed` | [][appwire.HarnessCandidate](#harnesscandidate) | yes |  |
 | `lastFailure` | \*[appwire.HarnessDiagnostic](#harnessdiagnostic) | yes |  |
+| `mcpMode` | string | yes |  |
+| `fullModeSupported` | bool | yes |  |
+| `fullModeError` | string | yes |  |
 
 
 ### `HarnessEnvName`
@@ -1906,6 +1910,22 @@ Underlying Go kind: `struct` (no struct fields).
 | `launchBlocked` | bool | yes |  |
 | `shadowed` | [][appwire.HarnessCandidate](#harnesscandidate) | yes |  |
 | `registryError` | string | yes |  |
+
+
+### `HarnessSetModeParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `mode` | string |  |  |
+
+
+### `HarnessSetModeResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `mcpMode` | string |  |  |
 
 
 ### `HistoryChanges`

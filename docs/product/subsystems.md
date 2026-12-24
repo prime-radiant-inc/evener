@@ -498,7 +498,7 @@ The guide covers manual profile precedence, detached session
 ownership, permission requests on connected hubs, vendor session recovery,
 leftover pre-upgrade managed files and their confirm-guarded Remove action,
 independent MCP tool and child grants, `mode = "traditional"` versus
-`mode = "full"` (replacing Antigravity, Claude Code, and Pi `>= 1.10.0` built-in
+`mode = "full"` (switchable in Settings via `evener/harness/setMode`, with an inline Pi `< 1.10.0` notice on the Pi row, replacing Antigravity, Claude Code, and Pi `>= 1.10.0` built-in
 prompts and tools with Evener's headless tools-only host, plugins/hooks,
 interactive `ask_user`, rich native tool cards, two-phase turn-seam
 `compact_context`, and full-mode child delegation), and [diagnosing a harness that will not

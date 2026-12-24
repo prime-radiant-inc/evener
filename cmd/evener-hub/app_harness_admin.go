@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"os/user"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -32,9 +33,15 @@ type harnessAdmin struct {
 	inspections map[string]*harnessInspection
 	operations  map[string]appwire.HarnessOperation
 	checks      map[string]harnessCheck
+	piVersion   map[string]piVersionCacheEntry
 }
 type harnessCheck struct {
 	opID, profile, result, agentVersion string
+}
+type piVersionCacheEntry struct {
+	path    string
+	info    os.FileInfo
+	errText string
 }
 
 func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
@@ -49,6 +56,8 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r.ConfiguredCommand = e.ConfiguredCommand
 	r.Agent, r.AgentPath, r.AgentSource = e.Agent, e.AgentPath, e.AgentSource
 	r.Leftover = e.Leftover
+	r.MCPMode = e.MCPMode
+	r.FullModeSupported = e.FullModeSupported
 	r.Shadowed = diagwire.Candidates(e.Shadowed)
 	r.Missing = diagwire.Missing(e.Missing)
 	if recipe, ok := acpinstall.Describe(e.ID); ok && !e.Manual {
@@ -60,7 +69,7 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	return r
 }
 
-func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.HarnessInventoryResponse, error) {
+func (h *harnessAdmin) list(ctx context.Context, _ appwire.EmptyParams) (appwire.HarnessInventoryResponse, error) {
 	var result appwire.HarnessInventoryResponse
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
@@ -116,8 +125,112 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 		if hasOp && op.ID == check.opID && r.Connection == "" {
 			r.Operation = nil
 		}
+		r.FullModeError = h.piFullModeError(ctx, root, entry)
 		result.Entries = append(result.Entries, r)
 	}
+	return result, nil
+}
+
+// piFullModeError reports a Pi CLI version-floor violation for a Pi row
+// configured in full-tools mode, caching parsed/non-empty probes against the
+// resolved binary identity so inventory polling does not spawn `pi --version`
+// on every tick while canceled or failed probes are never cached.
+func (h *harnessAdmin) piFullModeError(ctx context.Context, root string, entry acpprofile.InventoryEntry) string {
+	if entry.MCPMode != acpprofile.MCPModeFull || (entry.ID != "pi" && entry.Agent != "pi") || entry.LaunchBlocked || entry.Missing != nil {
+		return ""
+	}
+	var (
+		piBin string
+		env   []string
+	)
+	if profile, err := acpprofile.Lookup(root, entry.ID); err == nil {
+		env = profile.Environment(os.Environ())
+		if resolved, err := acpprofile.ResolvePiExecutable(env, profile, ""); err == nil {
+			piBin = resolved
+		}
+	} else if entry.AgentPath != "" {
+		env = acpprofile.Profile{ID: entry.ID, Agent: "pi"}.Environment(os.Environ())
+		piBin = entry.AgentPath
+	}
+	if piBin == "" {
+		return ""
+	}
+	cachePath := piBin
+	if resolved, err := filepath.EvalSymlinks(piBin); err == nil {
+		cachePath = resolved
+	}
+	fi, err := os.Stat(cachePath)
+	if err != nil {
+		return ""
+	}
+	h.mu.Lock()
+	if cached, ok := h.piVersion[entry.ID]; ok &&
+		cached.path == cachePath &&
+		cached.info != nil &&
+		os.SameFile(cached.info, fi) &&
+		cached.info.ModTime().Equal(fi.ModTime()) &&
+		cached.info.Size() == fi.Size() {
+		h.mu.Unlock()
+		return cached.errText
+	}
+	h.mu.Unlock()
+
+	raw := acpprofile.ProbeExecutableVersion(ctx, piBin, env)
+	if ctx.Err() != nil || raw == "" {
+		return ""
+	}
+	errText := ""
+	if supported, parsed := acpprofile.PiVersionSupportsFullMode(raw); parsed && !supported {
+		errText = (&acpprofile.PiVersionUnsupportedError{
+			Detected: raw,
+			Minimum:  acpprofile.PiFullModeMinVersion,
+		}).Error()
+	}
+	h.mu.Lock()
+	if h.piVersion == nil {
+		h.piVersion = make(map[string]piVersionCacheEntry)
+	}
+	h.piVersion[entry.ID] = piVersionCacheEntry{
+		path:    cachePath,
+		info:    fi,
+		errText: errText,
+	}
+	h.mu.Unlock()
+	return errText
+}
+
+func (h *harnessAdmin) setMode(_ context.Context, p appwire.HarnessSetModeParams) (appwire.HarnessSetModeResponse, error) {
+	var result appwire.HarnessSetModeResponse
+	if !acpprofile.ValidID(p.ID) {
+		return result, appwire.InvalidParams("Not a harness id.")
+	}
+	if p.Mode != acpprofile.MCPModeTraditional && p.Mode != acpprofile.MCPModeFull {
+		return result, appwire.InvalidParams("Mode must be \"traditional\" or \"full\".")
+	}
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return result, appwire.Unavailable("Cannot locate the host state directory.")
+	}
+	h.mu.Lock()
+	if op, ok := h.operations[p.ID]; ok && operationActive(op) {
+		h.mu.Unlock()
+		return result, appwire.HostBusyOperation(op.ID, "A harness action is running.")
+	}
+	h.mu.Unlock()
+	if err := acpprofile.SetMCPMode(root, p.ID, p.Mode); err != nil {
+		if errors.Is(err, acpprofile.ErrUnknownProfile) {
+			return result, appwire.InvalidParams("Unknown harness id.")
+		}
+		if errors.Is(err, acpprofile.ErrFullModeUnsupported) {
+			return result, appwire.InvalidParams("This harness does not support full-tools mode.")
+		}
+		return result, appwire.Unavailable(errACPRegistryUnavailable.Error())
+	}
+	h.mu.Lock()
+	delete(h.piVersion, p.ID)
+	h.mu.Unlock()
+	result.ID = p.ID
+	result.MCPMode = p.Mode
 	return result, nil
 }
 

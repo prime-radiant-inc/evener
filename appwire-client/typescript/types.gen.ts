@@ -1694,6 +1694,9 @@ export interface HarnessEntry {
   leftover?: boolean;
   shadowed?: HarnessCandidate[];
   lastFailure?: HarnessDiagnostic;
+  mcpMode?: string;
+  fullModeSupported?: boolean;
+  fullModeError?: string;
 }
 
 export interface HarnessEnvName {
@@ -1778,6 +1781,16 @@ export interface HarnessResolution {
    * from the summary.
    */
   registryError?: string;
+}
+
+export interface HarnessSetModeParams {
+  id: string;
+  mode: string;
+}
+
+export interface HarnessSetModeResponse {
+  id: string;
+  mcpMode: string;
 }
 
 export interface HistoryChanges {
@@ -7334,6 +7347,7 @@ export const METHOD_NAMES = [
   "evener/harnesses/list",
   "evener/harness/list",
   "evener/harness/action",
+  "evener/harness/setMode",
   "evener/harness/diagnostic",
   "evener/harness/options",
   "evener/upgrade",
@@ -7456,6 +7470,7 @@ export const HOST_REQUEST_METHODS = [
   "evener/harness/diagnostic",
   "evener/harness/list",
   "evener/harness/options",
+  "evener/harness/setMode",
   "evener/harnesses/list",
   "evener/instance/create",
   "evener/instance/edit",
@@ -8060,6 +8075,7 @@ export interface MethodTypes {
   "evener/harnesses/list": { params: HarnessListParams; result: HarnessListResponse };
   "evener/harness/list": { params: EmptyParams; result: HarnessInventoryResponse };
   "evener/harness/action": { params: HarnessActionParams; result: HarnessActionResponse };
+  "evener/harness/setMode": { params: HarnessSetModeParams; result: HarnessSetModeResponse };
   "evener/harness/diagnostic": { params: HarnessDiagnosticParams; result: HarnessDiagnosticResponse };
   "evener/harness/options": { params: HarnessOptionsParams; result: HarnessOptionsResponse };
   "evener/upgrade": { params: UpgradeParams; result: UpgradeResponse };

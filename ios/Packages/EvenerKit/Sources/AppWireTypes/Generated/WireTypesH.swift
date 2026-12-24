@@ -637,6 +637,9 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
     public var leftover: Bool
     public var shadowed: [HarnessCandidate]
     public var lastFailure: HarnessDiagnostic?
+    public var mcpMode: String
+    public var fullModeSupported: Bool
+    public var fullModeError: String
 
     public init(
         id: String = "",
@@ -665,7 +668,10 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         missing: HarnessMissing? = nil,
         leftover: Bool = false,
         shadowed: [HarnessCandidate] = [],
-        lastFailure: HarnessDiagnostic? = nil
+        lastFailure: HarnessDiagnostic? = nil,
+        mcpMode: String = "",
+        fullModeSupported: Bool = false,
+        fullModeError: String = ""
     ) {
         self.id = id
         self.label = label
@@ -694,6 +700,9 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.leftover = leftover
         self.shadowed = shadowed
         self.lastFailure = lastFailure
+        self.mcpMode = mcpMode
+        self.fullModeSupported = fullModeSupported
+        self.fullModeError = fullModeError
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -724,6 +733,9 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         case leftover
         case shadowed
         case lastFailure
+        case mcpMode
+        case fullModeSupported
+        case fullModeError
     }
 
     public init(from decoder: any Decoder) throws {
@@ -759,6 +771,9 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.leftover = try container.decodeIfPresent(Bool.self, forKey: .leftover) ?? false
         self.shadowed = try container.decodeIfPresent([HarnessCandidate].self, forKey: .shadowed) ?? []
         self.lastFailure = try container.decodeIfPresent(HarnessDiagnostic.self, forKey: .lastFailure)
+        self.mcpMode = try container.decodeIfPresent(String.self, forKey: .mcpMode) ?? ""
+        self.fullModeSupported = try container.decodeIfPresent(Bool.self, forKey: .fullModeSupported) ?? false
+        self.fullModeError = try container.decodeIfPresent(String.self, forKey: .fullModeError) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -824,6 +839,15 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
             try container.encode(self.shadowed, forKey: .shadowed)
         }
         try container.encodeIfPresent(self.lastFailure, forKey: .lastFailure)
+        if !self.mcpMode.isEmpty {
+            try container.encode(self.mcpMode, forKey: .mcpMode)
+        }
+        if self.fullModeSupported {
+            try container.encode(self.fullModeSupported, forKey: .fullModeSupported)
+        }
+        if !self.fullModeError.isEmpty {
+            try container.encode(self.fullModeError, forKey: .fullModeError)
+        }
     }
 }
 
@@ -1454,6 +1478,74 @@ public struct HarnessResolution: Codable, Hashable, Sendable {
         if !self.registryError.isEmpty {
             try container.encode(self.registryError, forKey: .registryError)
         }
+    }
+}
+
+public struct HarnessSetModeParams: Codable, Hashable, Sendable {
+    public var id: String
+    public var mode: String
+
+    public init(
+        id: String = "",
+        mode: String = ""
+    ) {
+        self.id = id
+        self.mode = mode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case mode
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessSetModeParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.mode, forKey: .mode)
+    }
+}
+
+public struct HarnessSetModeResponse: Codable, Hashable, Sendable {
+    public var id: String
+    public var mcpMode: String
+
+    public init(
+        id: String = "",
+        mcpMode: String = ""
+    ) {
+        self.id = id
+        self.mcpMode = mcpMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case mcpMode
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessSetModeResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.mcpMode = try container.decodeIfPresent(String.self, forKey: .mcpMode) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.mcpMode, forKey: .mcpMode)
     }
 }
 
