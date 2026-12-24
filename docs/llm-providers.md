@@ -53,6 +53,8 @@ A gateway at a different address doesn't receive your OpenAI or Anthropic key au
 evener models inspect work/your-model
 ```
 
+Evener follows a redirect from your gateway, including one from http to https. It never follows a redirect from https to plain http. If a request fails that way, correct the base URL.
+
 For local models, see [Using Evener with Ollama](ollama.md).
 
 <a id="credential-resolution-order"></a>

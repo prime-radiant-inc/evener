@@ -280,6 +280,16 @@ func credentialMaterial(res registry.Resolved, httpReq *http.Request) llm.APILog
 	return llm.NewAPILogCredentialMaterial(names, nil, values...)
 }
 
+// redirectHost is the host and port a redirect is compared by, without the
+// scheme's default port and regardless of case.
+func redirectHost(u *url.URL) string {
+	defaultPort := ":80"
+	if u.Scheme == "https" {
+		defaultPort = ":443"
+	}
+	return strings.ToLower(strings.TrimSuffix(u.Host, defaultPort))
+}
+
 func (c *Call) httpClient() *http.Client {
 	var client *http.Client
 	if c.Client != nil {
@@ -304,9 +314,24 @@ func (c *Call) httpClient() *http.Client {
 		} else if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
-		if len(via) > 0 && via[0].URL != nil && req.URL != nil && via[0].URL.Host != req.URL.Host {
+		if len(via) == 0 || via[0].URL == nil || req.URL == nil {
+			return nil
+		}
+		// Once a request is on https it never continues in plaintext. Sending
+		// it again gets the same redirect, so the error is not retryable.
+		if last := via[len(via)-1].URL; last != nil && last.Scheme == "https" && req.URL.Scheme != "https" {
+			return &llm.ConfigurationError{Message: "refusing a redirect from https to " + req.URL.Scheme}
+		}
+		if redirectHost(via[0].URL) != redirectHost(req.URL) {
 			for _, name := range credentialHeaders {
 				req.Header.Del(name)
+			}
+			// net/http keeps a bearer Authorization across ports and into
+			// subdomains. Plain-http gateways rely on that, for example to
+			// upgrade to https on another port; an https request keeps its
+			// credential only on the host it was sent to.
+			if via[0].URL.Scheme == "https" {
+				req.Header.Del(authHeaderName(c.Res))
 			}
 		}
 		return nil
