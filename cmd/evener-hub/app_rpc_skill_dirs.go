@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"primeradiant.com/evener/agent/skill"
@@ -37,7 +36,7 @@ func skillDirsResponse(configRoot string) (appwire.SkillDirsResponse, error) {
 	}
 	home := userdirs.LocalHomeFromLookup(lookup)
 	var response appwire.SkillDirsResponse
-	if filepath.IsAbs(home) {
+	if home != "" {
 		response.HomeSkillsDir = skill.HomeSkillsDir(home)
 	}
 	root := userdirs.ConfigRoot(values[envvars.XDGConfigHome.Name], func() (string, error) {

@@ -88,18 +88,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	home, err := os.UserHomeDir()
+	home, err := userdirs.HomeDir()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "evener migrate: resolve home directory: %v\n", err)
 		return 1
 	}
+	homeDir := func() (string, error) { return home, nil }
 
-	configBase := os.Getenv(envvars.XDGConfigHome.Name)
-	if configBase == "" {
-		configBase = filepath.Join(home, ".config")
-	}
+	configBase := userdirs.ConfigHome(os.Getenv(envvars.XDGConfigHome.Name), homeDir)
 
-	stateBase, err := userdirs.StateHome(os.Getenv(envvars.XDGStateHome.Name), func() (string, error) { return home, nil })
+	stateBase, err := userdirs.StateHome(os.Getenv(envvars.XDGStateHome.Name), homeDir)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "evener migrate: resolve state home: %v\n", err)
 		return 1

@@ -245,3 +245,31 @@ func TestHomeDirPrefersHOME(t *testing.T) {
 		t.Fatalf("HomeDir() = %q, %v, want %q", got, err, home)
 	}
 }
+
+// Every home the home resolvers return is absolute: a relative HOME names no
+// directory, so they report none rather than a path the working directory
+// would anchor.
+func TestHomeResolversReportNoHomeForARelativeHOME(t *testing.T) {
+	t.Setenv("HOME", "relative-home")
+	if got, err := HomeDir(); err == nil || got != "" {
+		t.Fatalf("HomeDir() = %q, %v, want no home", got, err)
+	}
+	lookup := func(name string) (string, bool) {
+		if name == "HOME" {
+			return "relative-home", true
+		}
+		return "", false
+	}
+	if got := LocalHomeFromLookup(lookup); got != "" {
+		t.Fatalf("LocalHomeFromLookup() = %q, want no home", got)
+	}
+}
+
+// An empty HOME is the same as an unset one: the account home answers.
+func TestHomeDirTreatsAnEmptyHOMEAsUnset(t *testing.T) {
+	home := accountHome(t)
+	t.Setenv("HOME", "")
+	if got, err := HomeDir(); err != nil || got != home {
+		t.Fatalf("HomeDir() = %q, %v, want the account home %q", got, err, home)
+	}
+}

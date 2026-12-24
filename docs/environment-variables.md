@@ -103,7 +103,7 @@ Keys are secrets.
 
 | Variable | Use |
 | --- | --- |
-| `HOME` | Fallback for user directories. When `HOME` is unset, Evener uses the home directory your account database records. A relative `HOME` is ignored. |
+| `HOME` | Fallback for user directories. When `HOME` is unset or empty, Evener uses the home directory your account database records. A relative `HOME` names no home directory, so Evener has no default config or state base. |
 | `XDG_CONFIG_HOME` | Config base, default `$HOME/.config`. Evener appends `/evener`. A relative value is ignored. With no config base at all, Evener reads and writes no user config, and never uses the working directory instead. |
 | `XDG_STATE_HOME` | State base, default `$HOME/.local/state`. Evener appends `/evener`. A relative value is ignored. With no state base at all, Evener reports an error. |
 | `XDG_CACHE_HOME` | Cache base. |

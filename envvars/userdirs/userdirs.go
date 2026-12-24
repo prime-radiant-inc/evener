@@ -12,21 +12,27 @@ import (
 	"primeradiant.com/evener/envvars"
 )
 
-// ConfigRoot resolves the Evener config root from an XDG config base and a
-// caller-supplied home-directory lookup. The result is absolute or empty: a
-// relative XDG base is ignored, as the XDG Base Directory spec requires, and
-// a failed, empty, or relative home produces an empty path, so no caller ever
-// resolves user config against the process working directory.
-func ConfigRoot(xdgConfigHome string, userHomeDir func() (string, error)) string {
-	base := xdgConfigHome
-	if !filepath.IsAbs(base) {
-		home, err := userHomeDir()
-		if err != nil || !filepath.IsAbs(home) {
-			return ""
-		}
-		base = filepath.Join(home, ".config")
+// ConfigHome resolves the XDG config home (the parent of the "evener" config
+// root) from an XDG config base and a caller-supplied home-directory lookup.
+// The result is absolute or empty: a relative XDG base is ignored, as the XDG
+// Base Directory spec requires, and a failed, empty, or relative home
+// produces an empty path, so no caller ever resolves user config against the
+// process working directory.
+func ConfigHome(xdgConfigHome string, userHomeDir func() (string, error)) string {
+	if filepath.IsAbs(xdgConfigHome) {
+		return xdgConfigHome
 	}
-	return filepath.Join(base, "evener")
+	home, err := userHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
+	}
+	return filepath.Join(home, ".config")
+}
+
+// ConfigRoot resolves the Evener config root, ConfigHome's "evener"
+// subdirectory. It is absolute or empty.
+func ConfigRoot(xdgConfigHome string, userHomeDir func() (string, error)) string {
+	return Subdir(ConfigHome(xdgConfigHome, userHomeDir), "evener")
 }
 
 // errNoHome reports that neither the environment nor the account database
@@ -44,16 +50,19 @@ func HomeDir() (string, error) {
 
 // LocalHomeFromLookup is the home directory a process started on this host
 // under lookup's environment uses: the environment's home variable
-// (HomeFromLookup) when it is set, else the home the account database records
-// for the current user, so a daemon started without HOME still finds the
-// user's own config and state. A home variable that is set but relative is
-// returned as is; ConfigRoot and StateHome reject it. Empty means none.
+// (HomeFromLookup) when it is set and not empty, else the home the account
+// database records for the current user, so a daemon started without HOME
+// still finds the user's own config and state. The result is absolute or
+// empty: a relative home variable names no directory, so it yields none.
 func LocalHomeFromLookup(lookup func(string) (string, bool)) string {
 	if home := HomeFromLookup(runtime.GOOS, lookup); home != "" {
+		if !filepath.IsAbs(home) {
+			return ""
+		}
 		return home
 	}
 	account, err := user.Current()
-	if err != nil {
+	if err != nil || !filepath.IsAbs(account.HomeDir) {
 		return ""
 	}
 	return account.HomeDir
