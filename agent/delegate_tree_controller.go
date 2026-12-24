@@ -1598,20 +1598,17 @@ func (c *delegateTreeController) sessionSubtreeStatuses(now time.Time, sessionID
 	statuses := make([]DelegateStatusInfo, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]
-		if c.live[id] != nil || aggregate.CurrentRunOpen {
-			delete(c.settledStatuses, id)
-			statuses = append(statuses, delegateStatusInfoFromSnapshot(now, c.rootSessionID, c.captureDelegateSnapshotLocked(id)))
+		if kept, ok := c.settledStatuses[id]; ok && kept.aggregate == aggregate && c.live[id] == nil {
+			statuses = append(statuses, kept.status)
 			continue
 		}
-		settled, ok := c.settledStatuses[id]
-		if !ok || settled.aggregate != aggregate {
-			settled = settledDelegateStatus{
-				aggregate: aggregate,
-				status:    delegateStatusInfoFromSnapshot(now, c.rootSessionID, c.captureDelegateSnapshotLocked(id)),
-			}
-			c.settledStatuses[id] = settled
+		status := delegateStatusInfoFromSnapshot(now, c.rootSessionID, c.captureDelegateSnapshotLocked(id))
+		if c.live[id] == nil && !aggregate.CurrentRunOpen {
+			c.settledStatuses[id] = settledDelegateStatus{aggregate: aggregate, status: status}
+		} else {
+			delete(c.settledStatuses, id)
 		}
-		statuses = append(statuses, settled.status)
+		statuses = append(statuses, status)
 	}
 	return statuses
 }

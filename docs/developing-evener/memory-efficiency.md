@@ -87,6 +87,20 @@ Do not read a file or journal to answer a small question:
   ([agent/superseded_entries.go](../../agent/superseded_entries.go)) strips
   each entry as soon as the scan passes the compaction that replaced it. A new
   restore step that reads an older entry's message must extend what it keeps.
+- Checkpoint a fold whose answer is a small part of a large file. A resume reads
+  every delegate transcript for the attention it owes, and
+  [agent/attention_checkpoint.go](../../agent/attention_checkpoint.go) keeps the
+  few lines that decide it beside the transcript. A checkpoint is derived data:
+  verify that it still describes its source, and read the source when in doubt.
+
+### Return the heap when the work ends
+
+The collector runs on allocation, so a process that finishes a burst and then
+waits keeps the burst's heap. Hubs and session daemons collect once after a quiet
+interval and return what they no longer use
+([cmd/evener/quiet_memory.go](../../cmd/evener/quiet_memory.go)). That returns
+free memory only. A cache nobody reads still needs its own exit, and long-lived
+objects allocated among short-lived ones leave gaps that nothing returns.
 
 ## Go-specific traps
 
