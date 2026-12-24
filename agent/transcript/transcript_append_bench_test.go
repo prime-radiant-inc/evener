@@ -1,7 +1,6 @@
 package transcript
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,8 +22,8 @@ type discardFS struct {
 	afero.Fs
 }
 
-func (fs *discardFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
-	file, err := fs.Fs.OpenFile(name, flag, perm)
+func (fs *discardFS) Create(name string) (afero.File, error) {
+	file, err := fs.Fs.Create(name)
 	if err != nil {
 		return nil, err
 	}

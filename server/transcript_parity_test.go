@@ -835,9 +835,6 @@ func TestTranscriptParityOfALegacyPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
 	w, err := transcript.NewWriterNoSync(path, header)
 	if err != nil {
 		t.Fatal(err)
