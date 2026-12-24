@@ -833,9 +833,11 @@ same way, genuine replies and stored turns keep every byte, and the escapes do
 not change the prompt size caps. The compaction summarizer, its partner-message
 condenser, the session-log fork summarizer and the note elicitor render each
 entry as a heading over a fenced body, so a tool result, a model reply or a tool name cannot start
-an entry of its own and read as the person's message. An input an agent wrote,
-such as a delegate's assignment or a parent's steer, reads under the
-agent-message heading the checkpoint uses, never as the person's entry. Tool
+an entry of its own and read as the person's message. An input an agent recorded,
+such as a delegate's assignment, reads under the agent-message heading the
+checkpoint uses, and so does a parent's steer carried among the partner
+messages the summarizer condenses. A parent steering turn rendered directly
+reads as a system or context entry. Neither ever reads as the person's entry. Tool
 results reach them with harness frames escaped as model prose is.
 
 ## Summary failure diagnostics
