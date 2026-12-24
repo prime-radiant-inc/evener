@@ -152,7 +152,7 @@ type threadHistory struct {
 	// first hooked entry's offset (reads cover everything before it), then
 	// advanced by each projection.
 	published int64
-	ends      []pendingRoundEnd
+	following []followingPublication
 	epoch     uint64
 	failed    *transcriptindex.EntryError
 	// overflowed reports a queue dropped since the goroutine last captured a
@@ -349,35 +349,54 @@ func (h *threadHistory) overlayEvent(ev events.SessionEvent) []appoverlay.Change
 	return h.overlay.Event(ev)
 }
 
-type pendingRoundEnd struct {
+// followingPublication is a frame that takes something off a client's screen
+// which the history published through that length puts back as recorded.
+type followingPublication struct {
 	through int64
 	publish func()
 }
 
-// An end removes the client's preview. Let history replace it first, without
-// waiting for the index while holding the server's projection commit.
-func (h *threadHistory) deferRoundEnd(through int64, publish func()) bool {
+// publishAfter holds publish until history is published through that length:
+// a round's end removes the client's preview, so history has to replace it
+// first. It never waits for the index, since callers can hold the server's
+// projection commit. It reports false when there is nothing to wait for.
+func (h *threadHistory) publishAfter(through int64, publish func()) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.publishAfterLocked(through, publish)
+}
+
+// publishAfterRecorded is publishAfter through every entry recorded so far.
+func (h *threadHistory) publishAfterRecorded(publish func()) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.publishAfterLocked(h.recordedLength, publish)
+}
+
+func (h *threadHistory) publishAfterLocked(through int64, publish func()) bool {
 	if through <= h.published || h.closed || h.failed != nil {
 		return false
 	}
-	h.ends = append(h.ends, pendingRoundEnd{through, publish})
+	at := len(h.following)
+	for at > 0 && h.following[at-1].through > through {
+		at--
+	}
+	h.following = slices.Insert(h.following, at, followingPublication{through, publish})
 	return true
 }
 
-// The projection owns serial. Ends arrive in recorded-length order, including
-// ones that arrive while the publisher has released mu to commit an end.
+// The projection owns serial. following is ordered by length, and one can be
+// added while the publisher has released mu to commit another.
 func (h *threadHistory) advancePublishedLocked(length int64) {
-	for len(h.ends) > 0 && h.ends[0].through <= length {
-		end := h.ends[0]
-		h.ends[0] = pendingRoundEnd{}
-		h.ends = h.ends[1:]
-		if len(h.ends) == 0 {
-			h.ends = nil
+	for len(h.following) > 0 && h.following[0].through <= length {
+		next := h.following[0]
+		h.following[0] = followingPublication{}
+		h.following = h.following[1:]
+		if len(h.following) == 0 {
+			h.following = nil
 		}
 		h.mu.Unlock()
-		end.publish()
+		next.publish()
 		h.mu.Lock()
 	}
 	h.published = length
@@ -689,7 +708,7 @@ func (h *threadHistory) recover() bool {
 		return false
 	}
 	h.epoch++
-	h.ends = nil // The resync replaces the entire overlay.
+	h.following = nil // The resync has clients read the thread again.
 	epoch, ordinal := h.epoch, h.ordinal
 	h.mu.Unlock()
 	h.resync(epoch)
@@ -714,7 +733,7 @@ func (h *threadHistory) recover() bool {
 		return false
 	}
 	h.failed = entryErr
-	h.ends = nil
+	h.following = nil
 	h.dropQueueLocked()
 	h.overflowed = false
 	h.epoch++

@@ -344,6 +344,7 @@ export function notificationPreservesConversation(method: string, before: Thread
 // has no case for, is transcript-shaped.
 const THREAD_SCALAR_ONLY_METHODS: ReadonlySet<string> = new Set([
   "thread/queueChanged",
+  "thread/pending-mutations/changed",
   "thread/conversation-provenance/changed",
   "thread/status/changed",
   "thread/model/changed",
@@ -426,6 +427,11 @@ function applyNotificationToThread<M extends ThreadModel>(
         ...(n.params.provenance === null ? {} : { conversationProvenance: n.params.provenance }),
         lastFrameAt: now,
       };
+    }
+
+    case "thread/pending-mutations/changed": {
+      if (!notificationTargetsThread(n, model)) return model;
+      return { ...model, pendingMutations: n.params.pendingMutations, lastFrameAt: now };
     }
 
     case "thread/status/changed": {

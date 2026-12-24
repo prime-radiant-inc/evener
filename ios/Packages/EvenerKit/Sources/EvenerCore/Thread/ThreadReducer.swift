@@ -64,6 +64,12 @@ extension ThreadSyncState {
                 $0.lastFrameAt = now
             }
 
+        case .pendingMutationsChanged(let params):
+            update {
+                $0.pendingMutations = params.pendingMutations
+                $0.lastFrameAt = now
+            }
+
         case .statusChanged(let params):
             applyStatusChanged(params, now: now)
 

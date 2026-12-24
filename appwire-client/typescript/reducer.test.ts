@@ -31,7 +31,7 @@ import {
   hydrateThread,
   mergeOlderItemPage,
 } from "./transcriptHistory";
-import type { AnyNotification, EvenerDelegateInfo, ThreadReadResponse, Turn } from "./types.gen";
+import type { AnyNotification, EvenerDelegateInfo, PendingMutation, ThreadReadResponse, Turn } from "./types.gen";
 import { NOTIFICATION_NAMES } from "./types.gen";
 import { RAW_WARNING_FRAME_MAX_CHARS } from "./warningFold";
 import { WarningCodeContextBudget } from "./warnings";
@@ -4836,6 +4836,7 @@ test("notes/urls pushes for a different thread are ignored (same object returned
 // refetches when a transcript-shaped frame leaves `turns` untouched.
 const SCALAR_ONLY_NOTIFICATIONS = [
   "thread/queueChanged",
+  "thread/pending-mutations/changed",
   "thread/conversation-provenance/changed",
   "thread/status/changed",
   "thread/model/changed",
@@ -4924,6 +4925,36 @@ test("conversation provenance updates liveness without changing transcript autho
       2000,
     ),
   ).toBe(model);
+});
+
+test("a pending-mutations frame leaves the open thread with the set a read returns", () => {
+  const steer: PendingMutation = {
+    clientMutationId: "steer",
+    method: "turn/steer",
+    input: [{ type: "text", text: "also this" }],
+    executionState: "accepted",
+    projectionState: "pending",
+  };
+  const target = { threadId: "thr_t", ref: "ref_t" };
+  const open = testHydrate({});
+  const told = applyNotification(
+    open,
+    { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations: [steer] } },
+    2000,
+  );
+  expect(told.pendingMutations).toEqual(testHydrate({ evener: { pendingMutations: [steer] } }).pendingMutations);
+  expect(told.turns).toBe(open.turns);
+  expect(told.lastFrameAt).toBe(2000);
+
+  const taken = applyNotification(
+    told,
+    { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations: [] } },
+    3000,
+  );
+  expect(taken.pendingMutations).toEqual(open.pendingMutations);
+
+  const other = { threadId: "thr_other", ref: "ref_other", pendingMutations: [steer] };
+  expect(applyNotification(open, { method: "thread/pending-mutations/changed", params: other }, 2000)).toBe(open);
 });
 
 test("a method with no reducer case is transcript-shaped", () => {

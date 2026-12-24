@@ -1030,6 +1030,11 @@ extension WireNotification where Params == ConversationProvenanceChangedParams {
     public static var threadConversationProvenanceChanged: WireNotification<ConversationProvenanceChangedParams> { WireNotification<ConversationProvenanceChangedParams>("thread/conversation-provenance/changed") }
 }
 
+extension WireNotification where Params == PendingMutationsChangedParams {
+    /// The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it.
+    public static var threadPendingMutationsChanged: WireNotification<PendingMutationsChangedParams> { WireNotification<PendingMutationsChangedParams>("thread/pending-mutations/changed") }
+}
+
 extension WireNotification where Params == ThreadNameChangedParams {
     /// The session title changed (generated or user-renamed).
     public static var evenerThreadNameChanged: WireNotification<ThreadNameChangedParams> { WireNotification<ThreadNameChangedParams>("evener/thread/name/changed") }

@@ -213,6 +213,17 @@ struct ThreadReducerTests {
         #expect(kept.model.conversationProvenance == provenance)
     }
 
+    @Test func pendingMutationsReplaceTheWholeSet() {
+        let steer = PendingMutation(clientMutationId: "steer", method: "turn/steer")
+        let told = plain().applying(
+            .pendingMutationsChanged(
+                PendingMutationsChangedParams(threadId: K.threadId, ref: K.ref, pendingMutations: [steer])))
+        #expect(told.model.pendingMutations == [steer])
+        let taken = told.applying(
+            .pendingMutationsChanged(PendingMutationsChangedParams(threadId: K.threadId, ref: K.ref)))
+        #expect(taken.model.pendingMutations.isEmpty)
+    }
+
     // MARK: Escalations
 
     @Test func escalationRequestedAppendsAndReplacesInPlaceAndResolvedRemovesById() {

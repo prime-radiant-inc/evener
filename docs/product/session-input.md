@@ -78,6 +78,16 @@ human-note edits use the same steering rail, with daemon-sourced task steering
 rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
+Every client shows the same waiting inputs, whether it was open when they
+changed or opens later. The daemon keeps the accepted inputs no turn has
+recorded, a steer a Stop parked among them, in the thread's
+`pendingMutations`. A read returns that set, and
+`thread/pending-mutations/changed` gives subscribers the whole new set each
+time it moves, with the same content a read carries. An input a turn took
+leaves the set only after `history/updated` has shown it in the transcript, so
+it is never missing from both. An ordinary send or steer costs two such frames:
+one when the daemon accepts it and one when a turn takes it.
+
 ## Inline images
 
 An accepted inline image rides the turn as an image content part, and its bytes

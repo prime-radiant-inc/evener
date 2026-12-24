@@ -363,7 +363,10 @@ const (
 	NotifyThreadStatusChanged           = "thread/status/changed"
 	NotifyThreadQueueChanged            = "thread/queueChanged"
 	NotifyConversationProvenanceChanged = "thread/conversation-provenance/changed"
-	NotifyThreadNameChanged             = "evener/thread/name/changed"
+	// NotifyPendingMutationsChanged pushes the thread's accepted inputs that no
+	// turn has recorded yet. See PendingMutationsChangedParams.
+	NotifyPendingMutationsChanged = "thread/pending-mutations/changed"
+	NotifyThreadNameChanged       = "evener/thread/name/changed"
 	// NotifyThreadModelChanged pushes a mid-session model/provider switch so
 	// clients converge without re-reading the thread. See ThreadModelChangedParams.
 	NotifyThreadModelChanged = "thread/model/changed"
