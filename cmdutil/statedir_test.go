@@ -126,13 +126,6 @@ func TestStateRootFromLookup(t *testing.T) {
 	}
 }
 
-// TestDefaultProjectStateDir_LinkedWorktreeSameAsMain proves the fix for the
-// bug described in
-// docs/superpowers/specs/2026-07-02-native-worktree-tools-design.md §1
-// ("Runtime state keying at launch"): for an origin-less repo, RuntimeDir
-// used to key off the raw workDir, so launching from a linked worktree
-// computed a different project state dir than launching from the main repo
-// root. DefaultProjectStateDir must key both the same.
 // An environment with no HOME resolves the state root a process on this host
 // would: under the account database's home, as the child daemon does.
 func TestLocalStateRootFromLookupUsesTheAccountHomeWithoutHOME(t *testing.T) {
@@ -157,6 +150,13 @@ func TestLocalStateRootFromLookupUsesTheAccountHomeWithoutHOME(t *testing.T) {
 	}
 }
 
+// TestDefaultProjectStateDir_LinkedWorktreeSameAsMain proves the fix for the
+// bug described in
+// docs/superpowers/specs/2026-07-02-native-worktree-tools-design.md §1
+// ("Runtime state keying at launch"): for an origin-less repo, RuntimeDir
+// used to key off the raw workDir, so launching from a linked worktree
+// computed a different project state dir than launching from the main repo
+// root. DefaultProjectStateDir must key both the same.
 func TestDefaultProjectStateDir_LinkedWorktreeSameAsMain(t *testing.T) {
 	main, wt := gittest.NewLinkedWorktree(t)
 
