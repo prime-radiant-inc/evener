@@ -1,6 +1,7 @@
 package credentials
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -267,6 +268,21 @@ func TestStore_SetRestoresMemoryWhenTheSaveFails(t *testing.T) {
 	}
 	if v, ok := s.Get("personal"); ok {
 		t.Errorf("a failed Set of a name that had no entry left %q behind", v)
+	}
+}
+
+// A store with no file (LoadStore("") when no config root resolves) has
+// nowhere to persist, so every write refuses and memory never leads the file.
+func TestStore_WithoutAFileRefusesWrites(t *testing.T) {
+	s := mustLoad(t, "")
+	if err := s.Set("work", "sk-123"); !errors.Is(err, ErrNoFile) {
+		t.Fatalf("Set on a store with no file = %v, want ErrNoFile", err)
+	}
+	if v, ok := s.Get("work"); ok {
+		t.Errorf("a refused Set left %q in memory", v)
+	}
+	if err := s.Clear("work"); !errors.Is(err, ErrNoFile) {
+		t.Errorf("Clear on a store with no file = %v, want ErrNoFile", err)
 	}
 }
 

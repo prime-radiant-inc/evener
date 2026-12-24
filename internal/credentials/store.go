@@ -44,6 +44,11 @@ type Store struct {
 	data fileShape
 }
 
+// ErrNoFile is every write's refusal on a store with no file: LoadStore("")
+// when no config root resolves. There is nowhere to persist the change, and a
+// write kept only in memory would be a credential no launch can resolve.
+var ErrNoFile = errors.New("credentials: no credentials file: no config root resolves")
+
 // LoadStore reads path. Missing returns an empty Store. Non-missing files
 // must have mode 0600 (group/world bits unset).
 func LoadStore(path string) (*Store, error) {
@@ -181,7 +186,7 @@ func restoreEntry(providers map[string]providerSection, name string, prev provid
 // choosing, the same class #1040 fixed for the target itself.
 func (s *Store) save() error {
 	if s.path == "" {
-		return nil
+		return ErrNoFile
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return fmt.Errorf("credentials: mkdir: %w", err)

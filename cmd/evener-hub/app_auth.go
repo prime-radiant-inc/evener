@@ -286,7 +286,7 @@ func (c *hubAuthController) refuseAuthRecordsWithoutStateDir(stateErr error) {
 //
 // It never returns a nil store with no reason: LoadStore's error travels back
 // with it, because there is no path-less store that is better than none (its
-// writes would silently no-op and lose credentials) and a caller that dropped
+// writes refuse with credentials.ErrNoFile) and a caller that dropped
 // the error would dereference nil on the next credential read or write. Callers
 // keep the pair - the controller carries it as credsErr, and app_rpc.go hands
 // it to the push through credentialStore - so an unreadable credentials.toml is
@@ -364,7 +364,7 @@ func newHubAuthControllerWithStore(stateRoot string, store *credentials.Store) *
 	// A nil store should never happen in production (main.go always supplies
 	// one). Fall back to the on-disk default store — the same path
 	// newHubAuthController uses — rather than a path-less store whose writes
-	// would silently no-op and lose credentials. hubCredentialStore is that one
+	// all refuse. hubCredentialStore is that one
 	// resolution, and app_rpc.go reads its result off this controller
 	// (credentialStore) so every credential surface gets the same store.
 	// Its error is kept rather than dropped: a store that cannot be loaded

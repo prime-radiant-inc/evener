@@ -2,7 +2,10 @@
 
 package credentials
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // FuzzPackageUnion replays every deterministic package scenario under fuzz coverage.
 
@@ -25,11 +28,11 @@ func FuzzPackageUnion(f *testing.F) {
 }
 
 func fuzzStoreFailurePaths(t *testing.T) {
-	// A path-less store keeps its entries in memory and persists nothing: the
-	// name is folded to lower case and the value trimmed on the way in.
-	s := &Store{data: fileShape{Schema: 1}}
-	if err := s.Set("OPENAI", " value "); err != nil {
-		t.Fatal(err)
+	// A path-less store refuses writes; Get still folds the name to lower
+	// case and never reads the environment.
+	s := &Store{data: fileShape{Schema: 1, Providers: map[string]providerSection{"openai": {APIKey: "value"}}}}
+	if err := s.Set("OPENAI", " other "); !errors.Is(err, ErrNoFile) {
+		t.Fatalf("Set on a path-less store = %v, want ErrNoFile", err)
 	}
 	t.Setenv("OPENAI_API_KEY", " env ")
 	if v, ok := s.Get("openai"); v != "value" || !ok {
