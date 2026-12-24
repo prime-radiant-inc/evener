@@ -163,6 +163,25 @@ func TestBuildBwrapArgvProtectsGitConfig(t *testing.T) {
 	}
 }
 
+// The workspace's git dir is a mountpoint covered by the writable worktree bind:
+// it cannot be renamed, and its contents stay writable.
+func TestBuildBwrapArgvPinsGitDirBeneathWorktree(t *testing.T) {
+	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
+	args := buildBwrapArgv(rp, "", cwd)
+
+	gitDir := filepath.Join(cwd, ".git")
+	pin := seqIndex(args, "--ro-bind", gitDir, gitDir)
+	if pin < 0 {
+		t.Fatalf("git dir %q must be a mountpoint: %v", gitDir, args)
+	}
+	if !hasSeq(args[pin:], "--bind", cwd, cwd) {
+		t.Errorf("worktree %q must be bound writable over the pinned git dir: %v", cwd, args)
+	}
+	if hasSeq(args, "--ro-bind", cwd, cwd) {
+		t.Errorf("write root %q is a mountpoint already and needs no pin: %v", cwd, args)
+	}
+}
+
 func TestBuildBwrapArgvNetwork(t *testing.T) {
 	off, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
 	if !slices.Contains(buildBwrapArgv(off, "", cwd), "--unshare-net") {

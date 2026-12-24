@@ -35,6 +35,24 @@ var (
 func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	var a []string
 	add := func(xs ...string) { a = append(a, xs...) }
+	// bindWritable binds root writable and keeps the workspace's git dir in place
+	// inside it: each pinned path below root is made a mountpoint, which the
+	// kernel refuses to rename or remove, as root is already. Binding root again
+	// on top covers those mounts, so the contents stay writable and a rename in
+	// or out of .git crosses no mount boundary.
+	bindWritable := func(root string) {
+		add("--bind", root, root)
+		pinned := false
+		for _, p := range slices.Backward(rp.Git.PinnedPaths()) {
+			if p != root && identifier.PathUnder(p, root) && pathExists(p) {
+				add("--ro-bind", p, p)
+				pinned = true
+			}
+		}
+		if pinned {
+			add("--bind", root, root)
+		}
+	}
 
 	// Hardening base. --unshare-user is requested explicitly rather than relying
 	// on bwrap's auto-enable (skipped when the caller is uid 0). --unshare-pid +
@@ -78,7 +96,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// directory (cleaned at session end) reachable at its host path.
 	add("--tmpfs", "/tmp")
 	if sessionTmp != "" {
-		add("--bind", sessionTmp, sessionTmp)
+		bindWritable(sessionTmp)
 	}
 
 	// A read-granted root that falls under /tmp was just shadowed by the /tmp
@@ -132,7 +150,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	if sessionTmp != "" {
 		for r := range reboundRO {
 			if identifier.PathUnder(sessionTmp, r) {
-				add("--bind", sessionTmp, sessionTmp)
+				bindWritable(sessionTmp)
 				break
 			}
 		}
@@ -147,7 +165,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// parent, so skipping the leaf costs nothing.
 	for _, w := range sp.WriteRoots {
 		if pathExists(w) {
-			add("--bind", w, w)
+			bindWritable(w)
 		}
 	}
 

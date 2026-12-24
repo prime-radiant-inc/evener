@@ -522,6 +522,15 @@ But every git **config and hook** surface is read-only:
   `<main>/.git/worktrees/<id>/`; the main repo's `.git/config` is read-granted
   (git must read common config even from a linked worktree) but never writable.
 
+The workspace's own `.git` also keeps its place, whether it is a directory, a
+symlink or a linked worktree's pointer file: a sandboxed command or file tool
+cannot rename or remove it, nor a directory it is reached through. What is inside
+stays writable as described above, and other project directories, nested
+repositories and linked worktrees move and delete normally. Seatbelt denies the
+unlink on exactly those paths. Bubblewrap makes each one a mountpoint covered by
+the writable root's own bind, so git can still rename between `.git` and the
+worktree.
+
 Denying a surface that does not exist yet is what stops it being *planted*, and on
 bubblewrap that denial is a mount, which materializes the name on the real
 filesystem and leaves it there after the session. So Evener pre-creates an absent

@@ -42,7 +42,13 @@ func runWrapped(t *testing.T, facts HostFacts, mode Mode, netOn bool, cwd, sessi
 	if err != nil {
 		t.Fatalf("Resolve(%v): %v", mode, err)
 	}
-	w, err := NewWrapper(rp, facts.BwrapPath, sessionTmp)
+	return runWrappedPolicy(t, rp, cwd, sessionTmp, script)
+}
+
+// runWrappedPolicy is runWrapped for a policy the caller already resolved.
+func runWrappedPolicy(t *testing.T, rp ResolvedPolicy, cwd, sessionTmp, script string) (string, error) {
+	t.Helper()
+	w, err := NewWrapper(rp, rp.HostBwrapPath(), sessionTmp)
 	if err != nil {
 		t.Fatalf("NewWrapper: %v", err)
 	}
@@ -568,6 +574,32 @@ func TestBwrapShellReadsEvenerContentThroughTheCredentialMask(t *testing.T) {
 					t.Fatalf("sandboxed command failed: %v\n%s", err, out)
 				}
 				assertEvenerContentOutput(t, string(out))
+			})
+		}
+	}
+}
+
+// TestBwrapWorkspaceGitDirStays: a confined command cannot rename the
+// workspace's .git or a directory holding it, and everything else still moves.
+// Both a workspace the namespace sees at its host path and one re-bound inside
+// the private /tmp are covered.
+func TestBwrapWorkspaceGitDirStays(t *testing.T) {
+	facts := requireRealBwrap(t)
+	facts.Home = t.TempDir()
+	for _, parent := range []string{"/var/tmp", "/tmp"} {
+		base, err := os.MkdirTemp(parent, "sbxgitdir-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+		for _, mode := range []Mode{ModeWorkspaceWrite, ModeRestricted} {
+			t.Run(strings.ReplaceAll(parent[1:], "/", "-")+"/"+mode.String(), func(t *testing.T) {
+				checkWorkspaceGitDirStays(t, base, mode, facts,
+					func(t *testing.T, rp ResolvedPolicy, cwd, script string) (string, bool) {
+						t.Helper()
+						out, err := runWrappedPolicy(t, rp, cwd, t.TempDir(), script)
+						return out, err == nil
+					})
 			})
 		}
 	}
