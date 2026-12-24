@@ -260,7 +260,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				} else {
 					effectiveLaunch.sandboxNet = "on"
 				}
-				effectiveLaunch.disableMemory = resumedMeta.Config.DisableMemory
+				effectiveLaunch.disableMemory = effectiveLaunch.disableMemory || resumedMeta.Config.DisableMemory
 				effectiveLaunch.pluginDirs = slices.Clone(resumedMeta.Config.PluginDirs)
 				effectiveLaunch.manager = resumedMeta.Config.Manager || resumedMeta.Manager
 				effectiveLaunch.nonInteractive = resumedMeta.Config.NonInteractive
@@ -733,6 +733,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	w.fullHost = fullHost
 	w.fullRevoked = fullRevoked
 	if fullHost != nil {
+		fullHost.attachEvents(w.emit)
 		fullHost.session.SetBootGeneration(w.store.BootGeneration())
 		if resume != "" {
 			fullHost.session.RestoreExternalPendingAskFromTranscript(w.store.TranscriptPath())

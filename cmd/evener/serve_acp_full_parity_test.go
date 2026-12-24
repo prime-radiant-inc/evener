@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -28,6 +29,7 @@ import (
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/reviewmcp"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/server"
 )
 
@@ -293,6 +295,37 @@ func TestServeACPFullParityAskUserPluginsAndToolState(t *testing.T) {
 	defer fullHost.Close()
 	fullHost.session.SetBootGeneration(store.BootGeneration())
 	w.fullHost = fullHost
+
+	// Verify deferred root attachEvents delivers buffered construction-time
+	// diagnostics (EventPluginLoaded) once the server is installed.
+	var bridgedMu sync.Mutex
+	var sawPluginLoaded bool
+	fullHost.attachEvents(func(ev events.SessionEvent) {
+		if ev.Kind == events.EventPluginLoaded {
+			bridgedMu.Lock()
+			sawPluginLoaded = true
+			bridgedMu.Unlock()
+		}
+		w.emit(ev)
+	})
+	testwait.Until(t, "deferred EventPluginLoaded delivered after attachEvents", func() bool {
+		bridgedMu.Lock()
+		defer bridgedMu.Unlock()
+		return sawPluginLoaded
+	})
+	// Closing a fresh unattached root host must never deadlock either.
+	unattached, err := openACPFullHost(acpFullHostOptions{
+		ctx:       t.Context(),
+		profile:   acpprofile.Profile{ID: "claude", Agent: "claude"},
+		cwd:       workDir,
+		stateDir:  stateDir,
+		sessionID: identifier.MustNewSessionID(),
+		tasks:     taskpkg.NewTaskStore(stateDir, identifier.MustNewSessionID()),
+	})
+	if err != nil {
+		t.Fatalf("openACPFullHost(unattached): %v", err)
+	}
+	unattached.Close()
 
 	srv.SetPendingAskSnapshotFunc(fullHost.session.PendingAskSnapshot)
 	srv.RefreshThreadEnvelope()

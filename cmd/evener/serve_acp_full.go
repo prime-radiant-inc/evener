@@ -271,6 +271,8 @@ type acpFullHost struct {
 	notifyMu      sync.Mutex
 	notifyStarted bool
 	notifyClosed  bool
+	eventsMu      sync.Mutex
+	eventsStarted bool
 	wakeCh        chan struct{}
 	stopNotify    chan struct{}
 	notifyDone    chan struct{}
@@ -458,14 +460,36 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		notifyDone: make(chan struct{}),
 		eventsDone: make(chan struct{}),
 	}
-	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
-		if opts.emit != nil && shouldBridgeFullHostEvent(ev.Kind) {
-			opts.emit(ev)
+	// Delegated child hosts attach immediately because the parent root's server
+	// is already live. Root hosts defer attachEvents until after w.srv.Store(srv)
+	// so startup diagnostics (EventPluginLoaded, MCP/hook warnings) buffered in
+	// the session's event channel are delivered instead of dropped.
+	if opts.isChild {
+		host.attachEvents(opts.emit)
+	}
+	return host, nil
+}
+
+// attachEvents connects the ToolsOnly session's lossless event stream to emit.
+// Idempotent; safe to call once the owning server is installed.
+func (h *acpFullHost) attachEvents(emit func(events.SessionEvent)) {
+	if h == nil {
+		return
+	}
+	h.eventsMu.Lock()
+	if h.eventsStarted {
+		h.eventsMu.Unlock()
+		return
+	}
+	h.eventsStarted = true
+	h.eventsMu.Unlock()
+	h.session.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		if emit != nil && shouldBridgeFullHostEvent(ev.Kind) {
+			emit(ev)
 		}
 	}, func() {
-		close(host.eventsDone)
+		close(h.eventsDone)
 	})
-	return host, nil
 }
 
 // startNotifications attaches the notification drain loop once the ACP harness
@@ -558,6 +582,17 @@ func (h *acpFullHost) Close() {
 			<-h.notifyDone
 		}
 		h.session.Close()
+		h.eventsMu.Lock()
+		attached := h.eventsStarted
+		if !attached {
+			h.eventsStarted = true
+		}
+		h.eventsMu.Unlock()
+		if !attached {
+			h.session.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {
+				close(h.eventsDone)
+			})
+		}
 		<-h.eventsDone
 	})
 }
