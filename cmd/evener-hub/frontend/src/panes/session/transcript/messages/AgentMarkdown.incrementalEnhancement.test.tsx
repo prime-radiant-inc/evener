@@ -2,6 +2,7 @@ import type { ThreadModel } from "@evener/appwire-client";
 import * as appwire from "@evener/appwire-client";
 import * as docContent from "@evener/appwire-client/docContent";
 import { act, cleanup, render } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -75,6 +76,36 @@ function expectDecorated(container: HTMLElement) {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+test.each([false, true])("plain text commits once per frame (live: %s)", (live) => {
+  let commits = 0;
+  const frame = (source: string) => (
+    <Profiler id="message" onRender={() => commits++}>
+      {view(source, live)}
+    </Profiler>
+  );
+  const { container, rerender } = render(frame("A"));
+  expect(commits).toBe(1);
+  for (const source of ["AB", "ABC", "ABCD"]) {
+    commits = 0;
+    rerender(frame(source));
+    expect(container.textContent?.trim()).toBe(source);
+    expect(commits).toBe(1);
+  }
+});
+
+test("a live edit replaces file actions and releases the last one when the link disappears", () => {
+  const { container, getByRole, rerender } = render(view("A", true));
+  for (const path of ["docs/a.md", "docs/b.md"]) {
+    rerender(view(`[A](${path})`, true));
+    expect(getByRole("link").getAttribute("href")).toContain(encodeURIComponent(path));
+    expect(container.querySelector("[data-file-action]")?.contains(getByRole("button"))).toBe(true);
+  }
+  const slot = container.querySelector("[data-file-action]");
+  rerender(view("AB", true));
+  expect(slot?.childElementCount).toBe(0);
+  expect(container.textContent?.trim()).toBe("AB");
 });
 
 test("every streamed frame's decoration equals one full pass over that frame's text", () => {
