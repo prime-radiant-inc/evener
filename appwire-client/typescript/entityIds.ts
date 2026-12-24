@@ -39,18 +39,6 @@ function isUUIDv7Payload(payload: string): boolean {
   return version === 7 && variant === 2;
 }
 
-function matchAt(text: string, start: number, kind: EntityKind, length: number): EntityIdMatch | undefined {
-  const end = start + length;
-  if (end > text.length) return undefined;
-  const before = text.charAt(start - 1);
-  const after = text.charAt(end);
-  if (before !== "" && /[0-9A-Za-z_]/.test(before)) return undefined;
-  if (after !== "" && /[0-9A-Za-z_]/.test(after)) return undefined;
-  const id = text.slice(start, end);
-  if (!isValidId(kind, id)) return undefined;
-  return { kind, id, start, end };
-}
-
 function isValidId(kind: EntityKind, id: string): boolean {
   if (kind === "delegate") return id.startsWith("dlg_") && isUUIDv7Payload(id.slice(4));
   if (kind === "watch") return id.startsWith("watch_") && isUUIDv7Payload(id.slice(6));
@@ -67,22 +55,11 @@ function isValidId(kind: EntityKind, id: string): boolean {
 
 export function findEntityIds(text: string): EntityIdMatch[] {
   const out: EntityIdMatch[] = [];
-  // Cheap prefix prefilter: no decode unless the prefix is present.
-  const patterns: Array<[EntityKind, string, number]> = [
-    ["job", "job_", 5 + UUID_WIDTH + JOB_SUFFIX],
-    ["delegate", "dlg_", 4 + UUID_WIDTH],
-    ["watch", "watch_", 6 + UUID_WIDTH],
-  ];
-  for (let i = 0; i < text.length; i++) {
-    for (const [kind, prefix, length] of patterns) {
-      if (!text.startsWith(prefix, i)) continue;
-      const match = matchAt(text, i, kind, length);
-      if (match) {
-        out.push(match);
-        i = match.end - 1;
-      }
-      break;
-    }
+  // Only whole ASCII words can be IDs. Leave payload and length checks to the shared validator.
+  for (const match of text.matchAll(/\b(?:job|dlg|watch)_\w+\b/g)) {
+    const id = match[0];
+    const kind = entityKindOf(id);
+    if (kind) out.push({ kind, id, start: match.index, end: match.index + id.length });
   }
   return out;
 }
