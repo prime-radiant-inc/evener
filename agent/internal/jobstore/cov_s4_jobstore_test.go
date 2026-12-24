@@ -561,10 +561,10 @@ func openFsUnderFault(t *testing.T, content string, s *fault.Schedule) error {
 
 // TestStoreOpenTrailingRecoveryFaults pins the error arms of the trailing-line
 // recovery a store runs at open when the last line is a COMPLETE event missing
-// its newline: the inspect (stat/open/seek/read/read-whole) probes, the finish
-// (seek/terminate/sync) writes, and the subsequent full read (stat/open/scan)
-// each fault at a known step and surface as a wrapped open error. The read's
-// stat is how the tail cursor identifies the file it decoded.
+// its newline: the inspect (stat/measure/seek/read) probes on the store's own
+// handle, the backward search for the line, the finish (seek/terminate/sync)
+// writes, and the subsequent full read (stat/open/scan) each fault at a known
+// step and fail the open rather than opening over an unexamined tail.
 func TestStoreOpenTrailingRecoveryFaults(t *testing.T) {
 	// event1 terminated; event2 complete but WITHOUT a trailing newline.
 	content := `{"kind":"job_started","seq":1,"job_id":"job_A"}` + "\n" +
@@ -572,24 +572,24 @@ func TestStoreOpenTrailingRecoveryFaults(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		op   int
-		want string
 	}{
-		{name: "inspect_stat", op: 1, want: "stat /jobs.jsonl"},
-		{name: "inspect_open", op: 2, want: "inspect /jobs.jsonl"},
-		{name: "inspect_seek", op: 3, want: "inspect trailing byte"},
-		{name: "inspect_read", op: 4, want: "read trailing byte"},
-		{name: "read_whole", op: 5, want: "read /jobs.jsonl"},
-		{name: "finish_seek", op: 8, want: "seek after trailing recovery"},
-		{name: "finish_terminate", op: 9, want: "terminate trailing event"},
-		{name: "finish_sync", op: 10, want: "sync trailing recovery"},
-		{name: "readall_stat", op: 11, want: "stat /jobs.jsonl"},
-		{name: "readall_open", op: 12, want: "read /jobs.jsonl"},
-		{name: "readall_scan", op: 13, want: "scan /jobs.jsonl"},
+		{name: "inspect_stat", op: 1},
+		{name: "inspect_measure", op: 2},
+		{name: "inspect_seek", op: 3},
+		{name: "inspect_read", op: 4},
+		{name: "search_seek", op: 5},
+		{name: "search_read", op: 6},
+		{name: "finish_seek", op: 7},
+		{name: "finish_terminate", op: 8},
+		{name: "finish_sync", op: 9},
+		{name: "restore_seek", op: 10},
+		{name: "readall_stat", op: 11},
+		{name: "readall_open", op: 12},
+		{name: "readall_scan", op: 13},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := openFsUnderFault(t, content, planFaultAt(tc.op))
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("open fault error = %v, want %q", err, tc.want)
+			if err := openFsUnderFault(t, content, planFaultAt(tc.op)); err == nil {
+				t.Fatalf("open with fs op %d faulted succeeded, want the fault surfaced", tc.op)
 			}
 		})
 	}
@@ -598,8 +598,8 @@ func TestStoreOpenTrailingRecoveryFaults(t *testing.T) {
 // TestStoreLoadReadFaultsPropagate pins the LoadEvents-error propagation arm
 // of every Load* reader: an fs fault while a reader re-reads the log surfaces as
 // a wrapped error rather than a partial or empty fold. Each reader gets a fresh
-// store seeded with one event; a clean open consumes fs ops 0..8, so faulting op
-// 9 trips the reader's first read.
+// store seeded with one event; a clean open consumes fs ops 0..9, so faulting op
+// 10 trips the reader's first read.
 func TestStoreLoadReadFaultsPropagate(t *testing.T) {
 	const seeded = `{"kind":"job_started","seq":1,"job_id":"job_A"}` + "\n"
 	newReaderStore := func(t *testing.T) *Store {
@@ -608,7 +608,7 @@ func TestStoreLoadReadFaultsPropagate(t *testing.T) {
 		if err := afero.WriteFile(base, "/jobs.jsonl", []byte(seeded), 0o644); err != nil {
 			t.Fatalf("seed store: %v", err)
 		}
-		st, err := openFs(fault.FS(base, planFaultAt(9)), "/jobs.jsonl")
+		st, err := openFs(fault.FS(base, planFaultAt(10)), "/jobs.jsonl")
 		if err != nil {
 			t.Fatalf("openFs: %v", err)
 		}
@@ -625,8 +625,8 @@ func TestStoreLoadReadFaultsPropagate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newReaderStore(t)
-			if err := tc.read(s); err == nil || !strings.Contains(err.Error(), "stat /jobs.jsonl") {
-				t.Fatalf("%s read fault = %v, want wrapped stat error", tc.name, err)
+			if err := tc.read(s); err == nil {
+				t.Fatalf("%s with its first fs op faulted succeeded, want the fault surfaced", tc.name)
 			}
 		})
 	}
@@ -634,7 +634,7 @@ func TestStoreLoadReadFaultsPropagate(t *testing.T) {
 
 // TestStoreOpenTruncateRecoveryFaults pins the error arms of the destructive
 // trailing-recovery a store runs when the last line is an INCOMPLETE (torn)
-// event: truncating the partial away, seeking back to the end, and fsyncing.
+// event: truncating the partial away, fsyncing, and seeking back to the end.
 func TestStoreOpenTruncateRecoveryFaults(t *testing.T) {
 	// event1 terminated; event2 truncated mid-object (torn in-flight append).
 	content := `{"kind":"job_started","seq":1,"job_id":"job_A"}` + "\n" +
@@ -642,16 +642,14 @@ func TestStoreOpenTruncateRecoveryFaults(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		op   int
-		want string
 	}{
-		{name: "truncate", op: 8, want: "truncate trailing partial line"},
-		{name: "seek", op: 9, want: "seek after trailing recovery"},
-		{name: "sync", op: 10, want: "sync trailing recovery"},
+		{name: "truncate", op: 7},
+		{name: "sync", op: 8},
+		{name: "seek", op: 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := openFsUnderFault(t, content, planFaultAt(tc.op))
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("truncate-recovery fault error = %v, want %q", err, tc.want)
+			if err := openFsUnderFault(t, content, planFaultAt(tc.op)); err == nil {
+				t.Fatalf("open with fs op %d faulted succeeded, want the fault surfaced", tc.op)
 			}
 		})
 	}

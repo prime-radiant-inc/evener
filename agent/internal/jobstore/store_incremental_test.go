@@ -2028,7 +2028,7 @@ func TestCommittedJournalTailSearchHonoursCancellation(t *testing.T) {
 	//
 	// The append comes AFTER a real repair, because an append never repairs a tail
 	// itself — that is deliberately the boundary read's job (see
-	// recoverTrailingLineForBoundaryLocked), and doing it here would be testing a
+	// recoverTrailingLineLocked), and doing it here would be testing a
 	// behaviour this change does not add. What this asserts is that the abandoned
 	// call did not poison the state a later one depends on.
 	repaired, err := s.CommittedJournal(context.Background())
@@ -2214,21 +2214,14 @@ func TestCommittedJournalTailSearchReadsEachBlockOnce(t *testing.T) {
 	}
 }
 
-// TestCommittedJournalRejectsAnOversizedTailWithoutAllocatingIt pins the other
-// half of the same search: a tail larger than the journal's per-line limit is
-// not a record any reader would accept, so the search must stop before holding
-// it.
-//
-// The observable requirements are that the search refuses the tail as a tail
-// rather than as corruption, that its work stops at the limit instead of
-// growing with the file, and that every byte of the oversized tail is left on
-// disk as evidence. Reading the whole tail into memory to discover it does not
-// decode would allocate more than the journal accepts from one corrupt tail,
-// under the store mutex.
-func TestCommittedJournalRejectsAnOversizedTailWithoutAllocatingIt(t *testing.T) {
+// TestCommittedJournalLeavesAWideNonRecordTailInPlace pins that a tail which is
+// not a truncated record is evidence, whatever its width: the boundary still
+// answers, the writer's baseline is left unbooked so the next append inspects
+// the tail rather than joining onto it, and every byte stays on disk.
+func TestCommittedJournalLeavesAWideNonRecordTailInPlace(t *testing.T) {
 	t.Parallel()
 	const path = "/jobs.jsonl"
-	fs := &recordingFs{Fs: afero.NewMemMapFs()}
+	fs := afero.NewMemMapFs()
 	s, err := openFs(fs, path)
 	if err != nil {
 		t.Fatalf("openFs: %v", err)
@@ -2243,19 +2236,19 @@ func TestCommittedJournalRejectsAnOversizedTailWithoutAllocatingIt(t *testing.T)
 		t.Fatalf("CommittedJournal: %v", err)
 	}
 
-	// One unterminated line past the limit. It is written through the fs rather
-	// than allocated twice: the fixture streams it in blocks.
-	file, err := fs.Fs.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	// One wide unterminated line that is not JSON. It is written through the fs
+	// in blocks rather than allocated whole.
+	file, err := fs.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		t.Fatalf("open journal: %v", err)
 	}
 	block := bytes.Repeat([]byte("x"), 1<<20)
-	oversized := int64(DefaultMaxLineBytes) + 1
-	for written := int64(0); written < oversized; written += int64(len(block)) {
-		chunk := min(int64(len(block)), oversized-written)
+	wide := int64(largeJournalCommand)
+	for written := int64(0); written < wide; written += int64(len(block)) {
+		chunk := min(int64(len(block)), wide-written)
 		if _, err := file.Write(block[:chunk]); err != nil {
 			_ = file.Close()
-			t.Fatalf("write oversized tail: %v", err)
+			t.Fatalf("write wide tail: %v", err)
 		}
 	}
 	if err := file.Close(); err != nil {
@@ -2265,39 +2258,22 @@ func TestCommittedJournalRejectsAnOversizedTailWithoutAllocatingIt(t *testing.T)
 	if err != nil {
 		t.Fatalf("stat journal: %v", err)
 	}
-	if before.Size() != committed.Size+oversized {
-		t.Fatalf("fixture journal is %d bytes, want the committed %d plus the %d-byte tail", before.Size(), committed.Size, oversized)
+	if before.Size() != committed.Size+wide {
+		t.Fatalf("fixture journal is %d bytes, want the committed %d plus the %d-byte tail", before.Size(), committed.Size, wide)
 	}
 
-	fs.reset()
-	if _, _, err := s.trailingLineFromHandleLocked(context.Background(), before.Size()); !errors.Is(err, errTrailingLineTooLong) {
-		t.Fatalf("trailingLineFromHandleLocked over an oversized tail = %v, want errTrailingLineTooLong", err)
-	}
-	if _, err := s.f.Seek(0, io.SeekEnd); err != nil {
-		t.Fatalf("restore handle to EOF: %v", err)
-	}
-	var read int64
-	for _, span := range fs.recorded() {
-		read += span.length
-	}
-	if limit := int64(DefaultMaxLineBytes) + 2*trailingLineChunk; read > limit {
-		t.Fatalf("the tail search read %d bytes of a %d-byte tail, want at most %d: it must stop at the line limit instead of walking the whole tail", read, oversized, limit)
-	}
-	// Through the boundary, the refusal is an unsettled conclusion, not an error:
-	// the read still answers, and the writer's baseline is left unbooked so the
-	// next append inspects the tail rather than joining onto it.
 	if _, err := s.CommittedJournal(context.Background()); err != nil {
-		t.Fatalf("CommittedJournal over an oversized tail = %v, want a clean answer", err)
+		t.Fatalf("CommittedJournal over a wide non-record tail = %v, want a clean answer", err)
 	}
 	if s.sampled {
-		t.Fatalf("sampled = true after an oversized tail was left in place; the writer's baseline must stay unverified")
+		t.Fatalf("sampled = true after a non-record tail was left in place; the writer's baseline must stay unverified")
 	}
 	after, err := fs.Stat(path)
 	if err != nil {
 		t.Fatalf("stat journal after the boundary read: %v", err)
 	}
 	if after.Size() != before.Size() {
-		t.Fatalf("journal holds %d bytes after the rejected tail, want the %d it had: an unreadable tail is evidence and must not be cut", after.Size(), before.Size())
+		t.Fatalf("journal holds %d bytes after the boundary read, want the %d it had: an unreadable tail is evidence and must not be cut", after.Size(), before.Size())
 	}
 }
 

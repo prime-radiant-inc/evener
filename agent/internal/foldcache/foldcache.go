@@ -184,7 +184,7 @@ type entry[T any] struct {
 // What it checks, and what it tolerates. Every mutation of the journals it
 // folds is an append or an in-place truncate on the writer's own handle:
 // jobstore repairs a torn trailing line and rolls a failed append back
-// (agent/internal/jobstore/store.go, recoverTrailingJSONLineLocked and
+// (agent/internal/jobstore/store.go, recoverTrailingLineLocked and
 // rollbackAppendLocked), and delegatestore does the same for a torn version
 // header, an unterminated trailing batch, and a failed append
 // (agent/internal/delegatestore/store.go, repair and rollbackLocked).

@@ -5,6 +5,7 @@ package jobstore
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -909,29 +910,17 @@ func jcpStoreErrorPaths(t *testing.T, root string, r *jcpReader) {
 		{"partial truncate", []byte(`{"kind":`), &jcpHookFile{truncateErr: jcpInjectedErr}},
 		{"partial seek", []byte(`{"kind":`), &jcpHookFile{seekErr: jcpInjectedErr}},
 		{"partial sync", []byte(`{"kind":`), &jcpHookFile{syncErr: jcpInjectedErr}},
+		{"trailing inspect read", []byte(`{"kind":`), &jcpHookFile{readErr: jcpInjectedErr}},
 	} {
 		base := afero.NewMemMapFs()
+		if err := afero.WriteFile(base, "/recovery.jsonl", test.line, 0o644); err != nil {
+			t.Fatalf("seed %s: %v", test.label, err)
+		}
 		raw := jcpOpenAferoFile(t, base, "/recovery.jsonl")
 		test.file.File = raw
 		s := &Store{path: "/recovery.jsonl", fs: base, f: test.file}
-		jcpRequireError(t, test.label, s.recoverTrailingJSONLineLocked(test.line, 0))
-		_ = raw.Close()
-	}
-
-	for _, operation := range []struct {
-		label string
-		wrap  func(afero.File) afero.File
-	}{
-		{"trailing inspect seek", func(f afero.File) afero.File { return &jcpHookFile{File: f, seekErr: jcpInjectedErr} }},
-		{"trailing inspect read", func(f afero.File) afero.File { return &jcpHookFile{File: f, readErr: jcpInjectedErr} }},
-	} {
-		base := afero.NewMemMapFs()
-		if err := afero.WriteFile(base, "/partial.jsonl", []byte(`{"kind":`), 0o644); err != nil {
-			t.Fatalf("seed %s: %v", operation.label, err)
-		}
-		raw := jcpOpenAferoFile(t, base, "/partial.jsonl")
-		s := &Store{path: "/partial.jsonl", fs: &jcpHookFS{Fs: base, wrap: operation.wrap}, f: raw}
-		jcpRequireError(t, operation.label, s.recoverTrailingPartialLineLocked())
+		_, err := s.recoverTrailingLineLocked(context.Background())
+		jcpRequireError(t, test.label, err)
 		_ = raw.Close()
 	}
 
