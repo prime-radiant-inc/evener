@@ -316,15 +316,15 @@ func TestIOSBuildTreesAreSavedFromScratch(t *testing.T) {
 	}
 	sha, older := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	entries := strings.Join([]string{
-		"1 ios-deriveddata-kit-macos27-1-xcode-27C1-" + older,
-		"2 ios-deriveddata-kit-macos27-2-xcode-27C1-" + sha,
-		"3 ios-deriveddata-archive-macos27-1-xcode-27C1-" + older,
+		"1 ios-deriveddata-kit-1-xcode-27C1-" + older,
+		"2 ios-deriveddata-kit-2-xcode-27C1-" + sha,
+		"3 ios-deriveddata-archive-1-xcode-27C1-" + older,
 		"4 go-tests-root-ubuntu24-amd64-go1.27.4-" + older,
 	}, "\n")
 	vars := map[string]string{
 		"GITHUB_REF":                   "refs/heads/main",
 		"IOS_BUILD_TREE_DELETE_PREFIX": "ios-deriveddata-kit-",
-		"IOS_BUILD_TREE_KEY":           "ios-deriveddata-kit-macos27-2-xcode-27C1-" + sha,
+		"IOS_BUILD_TREE_KEY":           "ios-deriveddata-kit-2-xcode-27C1-" + sha,
 		"GH_STUB_ENTRIES":              entries,
 	}
 	if _, calls := runCacheDeleteScript(t, deletes, vars); !slices.Equal(deletedIDs(calls), []string{"1"}) {

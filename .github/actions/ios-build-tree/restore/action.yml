@@ -43,8 +43,9 @@ runs:
         SOURCES: ${{ inputs.sources }}
       run: |
         set -euo pipefail
+        image="${ImageVersion:-$(sw_vers -buildVersion)}"
         xcode="$(xcodebuild -version | awk '/^Build version/ { print $3 }')"
-        prefix="ios-deriveddata-$KIND-$ImageOS-$ImageVersion-xcode-$xcode-"
+        prefix="ios-deriveddata-$KIND-$image-xcode-$xcode-"
         {
           echo "IOS_BUILD_TREE=$TREE"
           echo "IOS_BUILD_TREE_SOURCES=$SOURCES"

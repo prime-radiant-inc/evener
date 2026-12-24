@@ -616,7 +616,7 @@ func TestCachePruneCoversTheDerivedDataKind(t *testing.T) {
 		"gomod-ubuntu24-amd64-go1.27.4-" + sha,
 		"golangci-lint-tagged-ubuntu24-go1.27.4-" + configHash + "-" + sha,
 		"ios-deriveddata-macos26-xcode-26.6-" + podHash + "-" + packageHash + "-" + sha,
-		"ios-deriveddata-simulator-macos27-20261216.0451.1-xcode-27C5188-" + sha,
+		"ios-deriveddata-simulator-20261216.0451.1-xcode-27C5188-" + sha,
 	} {
 		if !filter.MatchString(key) {
 			t.Errorf("cache-prune filter %q does not match saved key %q", match[1], key)
