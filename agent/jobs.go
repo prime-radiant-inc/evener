@@ -1205,7 +1205,7 @@ func (jm *jobManager) listWithError(filter listFilter) ([]*jobstore.JobRecord, i
 // them; copying after the choice keeps a short list cheap in a long history.
 func (jm *jobManager) selectListedJobs(filter listFilter, choose func([]*jobstore.JobRecord) []*jobstore.JobRecord) ([]*jobstore.JobRecord, error) {
 	live := jm.liveJobRecords()
-	return jm.store.SelectJobs(func(stored map[string]*jobstore.JobRecord) []*jobstore.JobRecord {
+	selected, err := jm.store.SelectJobs(func(stored map[string]*jobstore.JobRecord) []*jobstore.JobRecord {
 		var jobs []*jobstore.JobRecord
 		for jobID, rec := range stored {
 			if _, running := live[jobID]; !running && keepListedJobRow(rec, filter, jm.sessionID) {
@@ -1225,6 +1225,24 @@ func (jm *jobManager) selectListedJobs(filter listFilter, choose func([]*jobstor
 		})
 		return choose(jobs)
 	})
+	if err != nil {
+		return nil, err
+	}
+	// A running row outside the snapshot may be a job that started since it was
+	// taken. The snapshot cannot be taken inside the selection: jm.mu is held
+	// around store calls, never the reverse.
+	startedSince := func(rec *jobstore.JobRecord) bool {
+		return rec.Status == jobstore.StatusRunning && live[rec.JobID] == nil
+	}
+	if slices.ContainsFunc(selected, startedSince) {
+		now := jm.liveJobRecords()
+		for i, rec := range selected {
+			if started := now[rec.JobID]; started != nil && startedSince(rec) {
+				selected[i] = started
+			}
+		}
+	}
+	return selected, nil
 }
 
 // keepListedJobRow is the pure per-record filter decision lifted out of

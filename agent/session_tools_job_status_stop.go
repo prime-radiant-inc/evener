@@ -516,12 +516,14 @@ func classifyStopOutcome(previous jobstore.Status, rec *jobstore.JobRecord) stri
 }
 
 func findJobRecord(jm *jobManager, jobID string) (*jobstore.JobRecord, error) {
-	if rec := jm.liveJobRecords()[jobID]; rec != nil {
-		return rec, nil
-	}
 	rec, err := jm.store.LoadJob(jobID)
 	if err != nil {
 		return nil, err
+	}
+	// Read after the store: a live job's start is already durable, so a job the
+	// store knows cannot be missed for having started in between.
+	if live := jm.liveJobRecords()[jobID]; live != nil {
+		return live, nil
 	}
 	if rec == nil {
 		return nil, errJobNotFound(jobID)
