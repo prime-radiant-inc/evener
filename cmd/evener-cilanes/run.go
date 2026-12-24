@@ -62,7 +62,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 func classify(repo, base string, outputs, report io.Writer) error {
 	// --no-renames lists a moved file under both names, so the package it
 	// left counts as changed too.
-	changed, err := gitPaths(repo, "diff", "--name-only", "-z", "--no-renames", base+"...HEAD")
+	changed, err := GitPaths(repo, "diff", "--name-only", "-z", "--no-renames", base+"...HEAD")
 	if err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ func planChange(repo string, changed []string) (plan, error) {
 	if why, ok := runsEverything(changed); ok {
 		return allLanes(why), nil
 	}
-	tracked, err := gitPaths(repo, "ls-files", "-z")
+	tracked, err := GitPaths(repo, "ls-files", "-z")
 	if err != nil {
 		return plan{}, err
 	}
@@ -93,7 +93,8 @@ func planChange(repo string, changed []string) (plan, error) {
 	return planLanes(ws, changed), nil
 }
 
-func gitPaths(repo string, args ...string) ([]string, error) {
+// GitPaths runs a git command that lists NUL-separated paths.
+func GitPaths(repo string, args ...string) ([]string, error) {
 	out, err := git(repo, args...)
 	if err != nil {
 		return nil, err

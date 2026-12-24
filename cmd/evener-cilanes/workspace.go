@@ -19,13 +19,8 @@ import (
 // workspace is the Go side of the repository: the go.work modules and, for
 // each package, the packages and paths it depends on.
 type workspace struct {
-	// moduleDirs are the go.work module directories, "." for the root,
-	// longest first so the first prefix match is the innermost module.
-	moduleDirs []string
-	// foreignModuleDirs hold a go.mod that go.work does not use: fixtures,
-	// or tools outside the workspace.
-	foreignModuleDirs map[string]bool
-	packages          map[string]*goPackage
+	Modules
+	packages map[string]*goPackage
 	// wholeTreeTesters are packages whose tests read the whole repository:
 	// they list its tracked files, or walk from its root. No name says which
 	// files they read, so every change reaches them.
@@ -35,26 +30,37 @@ type workspace struct {
 	goReadByTypeScript map[string]bool
 }
 
-// goFileLiteral matches a quoted string naming a Go file, optionally as a
-// Vite ?raw import.
-var goFileLiteral = regexp.MustCompile("[\"'`]([^\"'`\\s]+\\.go)(?:\\?raw)?[\"'`]")
+// Modules are the directories a repository's go.mod files make modules of.
+type Modules struct {
+	// Used are the go.work module directories, "." for the root, longest
+	// first so the first prefix match is the innermost module.
+	Used []string
+	// Foreign hold a go.mod that go.work does not use: fixtures, or tools
+	// outside the workspace.
+	Foreign map[string]bool
+}
 
-var typeScriptSourceExts = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"}
+// GoFileLiteral matches a quoted string naming a Go file, optionally as a
+// Vite ?raw import.
+var GoFileLiteral = regexp.MustCompile("[\"'`]([^\"'`\\s]+\\.go)(?:\\?raw)?[\"'`]")
+
+// TypeScriptSourceExts are the file extensions of TypeScript-tree source.
+var TypeScriptSourceExts = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"}
 
 // readGoNamedByTypeScript records the Go files a TypeScript tree's source
 // names, resolved from the naming file's directory, from its tree (where
 // the tree's tests run), and from the repository root.
 func (ws *workspace) readGoNamedByTypeScript(root string, tracked []string) error {
 	for _, file := range tracked {
-		tree := typeScriptTreeOf(file)
-		if tree == "" || !slices.Contains(typeScriptSourceExts, path.Ext(file)) {
+		tree := TypeScriptTreeOf(file)
+		if tree == "" || !slices.Contains(TypeScriptSourceExts, path.Ext(file)) {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
 		if err != nil {
 			return err
 		}
-		for _, m := range goFileLiteral.FindAllSubmatch(data, -1) {
+		for _, m := range GoFileLiteral.FindAllSubmatch(data, -1) {
 			for _, base := range []string{path.Dir(file), tree, "."} {
 				if named := path.Join(base, string(m[1])); !strings.HasPrefix(named, "../") {
 					ws.goReadByTypeScript[named] = true
@@ -92,7 +98,7 @@ func (d *dependencies) add(p string) {
 	if d.paths == nil {
 		d.paths = map[string]bool{}
 	}
-	if !d.paths[p] && typeScriptTreeOf(p) != "" {
+	if !d.paths[p] && TypeScriptTreeOf(p) != "" {
 		d.typeScriptNames = append(d.typeScriptNames, p)
 	}
 	d.paths[p] = true
@@ -121,7 +127,7 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		return nil, err
 	}
 	ws := &workspace{
-		foreignModuleDirs:  map[string]bool{},
+		Foreign:            map[string]bool{},
 		packages:           map[string]*goPackage{},
 		wholeTreeTesters:   map[string]bool{},
 		goReadByTypeScript: map[string]bool{},
@@ -137,13 +143,13 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 			return nil, err
 		}
 		modulePaths[dir] = modfile.ModulePath(data)
-		ws.moduleDirs = append(ws.moduleDirs, dir)
+		ws.Used = append(ws.Used, dir)
 	}
-	slices.SortFunc(ws.moduleDirs, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(ws.Used, func(a, b string) int { return len(b) - len(a) })
 	for _, file := range tracked {
 		if path.Base(file) == "go.mod" {
-			if dir := path.Dir(file); !slices.Contains(ws.moduleDirs, dir) {
-				ws.foreignModuleDirs[dir] = true
+			if dir := path.Dir(file); !slices.Contains(ws.Used, dir) {
+				ws.Foreign[dir] = true
 			}
 		}
 	}
@@ -151,7 +157,7 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 	var files []parsedFile
 	fset := token.NewFileSet()
 	for _, file := range tracked {
-		if _, ok := ws.packageSource(file); !ok {
+		if _, ok := ws.PackageSource(file); !ok {
 			continue
 		}
 		parsed, err := parseGoFile(fset, root, file)
@@ -166,7 +172,7 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 
 	importDirs := map[string]string{}
 	for dir := range ws.packages {
-		moduleDir := ws.moduleOf(dir)
+		moduleDir := ws.ModuleOf(dir)
 		importPath := modulePaths[moduleDir]
 		if dir != moduleDir {
 			importPath += "/" + strings.TrimPrefix(dir, moduleDir+"/")
@@ -191,7 +197,7 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 				deps.add(dir)
 				continue
 			}
-			for _, candidate := range pathCandidates(name, file.dir, ws.moduleOf(file.dir)) {
+			for _, candidate := range pathCandidates(name, file.dir, ws.ModuleOf(file.dir)) {
 				if tree, ok := strings.CutSuffix(candidate, "/..."); ok {
 					deps.trees = append(deps.trees, tree)
 					continue
@@ -209,34 +215,34 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 	return ws, nil
 }
 
-// moduleOf is the innermost workspace module holding dir, or "" when no
+// ModuleOf is the innermost workspace module holding dir, or "" when no
 // workspace module does.
-func (ws *workspace) moduleOf(dir string) string {
-	for _, m := range ws.moduleDirs {
-		if atOrUnder(dir, m) {
+func (ms Modules) ModuleOf(dir string) string {
+	for _, m := range ms.Used {
+		if AtOrUnder(dir, m) {
 			return m
 		}
 	}
 	return ""
 }
 
-// packageSource reports the package directory of a Go file that is a
+// PackageSource reports the package directory of a Go file that is a
 // workspace package's own source, as the go command sees it: inside a
 // workspace module, with no go.mod of another module, testdata directory,
 // or directory the go command ignores (a leading "_" or ".") between the
 // module and the file. Other Go files are data or fixtures.
-func (ws *workspace) packageSource(file string) (string, bool) {
+func (ms Modules) PackageSource(file string) (string, bool) {
 	if !strings.HasSuffix(file, ".go") {
 		return "", false
 	}
 	dir := path.Dir(file)
-	moduleDir := ws.moduleOf(dir)
+	moduleDir := ms.ModuleOf(dir)
 	if moduleDir == "" {
 		return "", false
 	}
 	for d := dir; d != moduleDir; d = path.Dir(d) {
 		base := path.Base(d)
-		if ws.foreignModuleDirs[d] || base == "testdata" || strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
+		if ms.Foreign[d] || base == "testdata" || strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
 			return "", false
 		}
 	}
@@ -267,7 +273,7 @@ func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
 				switch sel.Sel.Name {
 				case "Join":
-					parsed.names = append(parsed.names, joinedLiteralRuns(n.Args, joined)...)
+					parsed.names = append(parsed.names, JoinedLiteralRuns(n.Args, joined)...)
 				case "Walk", "WalkDir":
 					parsed.walks = true
 				}
@@ -293,9 +299,9 @@ func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 	return parsed, nil
 }
 
-// joinedLiteralRuns joins each run of consecutive string literal arguments
+// JoinedLiteralRuns joins each run of consecutive string literal arguments
 // with "/", marking the literals it consumed.
-func joinedLiteralRuns(args []ast.Expr, joined map[*ast.BasicLit]bool) []string {
+func JoinedLiteralRuns(args []ast.Expr, joined map[*ast.BasicLit]bool) []string {
 	var runs []string
 	var run []string
 	flush := func() {
@@ -455,7 +461,7 @@ func (ws *workspace) affected(buildSeeds, testSeeds map[string]string) map[strin
 
 // coversTree reports whether a /... name covers the package in dir.
 func (d dependencies) coversTree(dir string) bool {
-	return slices.ContainsFunc(d.trees, func(tree string) bool { return atOrUnder(dir, tree) })
+	return slices.ContainsFunc(d.trees, func(tree string) bool { return AtOrUnder(dir, tree) })
 }
 
 // readersOf are the packages whose build, and those whose tests alone, name
@@ -464,7 +470,7 @@ func (d dependencies) coversTree(dir string) bool {
 // walks whose reach a name cannot show.
 func (ws *workspace) readersOf(file string) (build, test []string) {
 	reads := func(d dependencies) bool {
-		return slices.ContainsFunc(d.typeScriptNames, func(name string) bool { return atOrUnder(file, name) })
+		return slices.ContainsFunc(d.typeScriptNames, func(name string) bool { return AtOrUnder(file, name) })
 	}
 	for _, pkg := range ws.packages {
 		switch {
@@ -477,7 +483,7 @@ func (ws *workspace) readersOf(file string) (build, test []string) {
 	return build, test
 }
 
-// atOrUnder reports whether p is dir or inside it.
-func atOrUnder(p, dir string) bool {
+// AtOrUnder reports whether p is dir or inside it.
+func AtOrUnder(p, dir string) bool {
 	return dir == "." || p == dir || strings.HasPrefix(p, dir+"/")
 }

@@ -33,11 +33,13 @@ const (
 	devBinaryPackage = "cmd/evener-dev/bin"
 )
 
-func inModule(moduleDir string) func(string, string) bool {
+// InModule matches the packages of one workspace module.
+func InModule(moduleDir string) func(string, string) bool {
 	return func(_, m string) bool { return m == moduleDir }
 }
 
-func outsideModules(moduleDirs ...string) func(string, string) bool {
+// OutsideModules matches the packages of every module but these.
+func OutsideModules(moduleDirs ...string) func(string, string) bool {
 	return func(_, m string) bool { return !slices.Contains(moduleDirs, m) }
 }
 
@@ -64,11 +66,11 @@ var catalog = []lane{
 	{job: "fuzz-checks", goSource: true},
 	{job: "race-root-parts", cell: "hub", runsPackage: isPackage(hubPackage)},
 	{job: "race-root-parts", cell: "rest", runsPackage: func(dir, m string) bool { return m == "." && dir != hubPackage }},
-	{job: "race-module-shards", cell: "agent-1", runsPackage: inModule("agent")},
-	{job: "race-module-shards", cell: "agent-2", runsPackage: inModule("agent")},
-	{job: "race-module-shards", cell: "nonagent", runsPackage: outsideModules(".", "agent")},
-	{job: "tests-parts", cell: "root", runsPackage: inModule(".")},
-	{job: "tests-parts", cell: "nonroot", runsPackage: outsideModules(".")},
+	{job: "race-module-shards", cell: "agent-1", runsPackage: InModule("agent")},
+	{job: "race-module-shards", cell: "agent-2", runsPackage: InModule("agent")},
+	{job: "race-module-shards", cell: "nonagent", runsPackage: OutsideModules(".", "agent")},
+	{job: "tests-parts", cell: "root", runsPackage: InModule(".")},
+	{job: "tests-parts", cell: "nonroot", runsPackage: OutsideModules(".")},
 	{job: "hub-integration", runsPackage: isPackage(hubPackage)},
 	{job: "fuzz", runsPackage: func(string, string) bool { return true }},
 }

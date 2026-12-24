@@ -47,7 +47,7 @@ func runsEverything(changed []string) (string, bool) {
 	if len(changed) == 0 {
 		return "(no changed paths)", true
 	}
-	if i := slices.IndexFunc(changed, steersEveryLane); i >= 0 {
+	if i := slices.IndexFunc(changed, SteersEveryLane); i >= 0 {
 		return changed[i], true
 	}
 	return "", false
@@ -73,8 +73,8 @@ func planLanes(ws *workspace, changed []string) plan {
 	p := plan{why: map[string]string{}}
 	buildSeeds, testSeeds := map[string]string{}, map[string]string{}
 	for _, file := range changed {
-		tree := typeScriptTreeOf(file)
-		pkgDir, isPackageSource := ws.packageSource(file)
+		tree := TypeScriptTreeOf(file)
+		pkgDir, isPackageSource := ws.PackageSource(file)
 		if (strings.HasSuffix(file, ".go") && !isPackageSource) || (tree == "" && !isPackageSource) {
 			p.markWhere(everyLane, file)
 			continue
@@ -111,7 +111,7 @@ func planLanes(ws *workspace, changed []string) plan {
 			continue
 		}
 		for _, dir := range dirs {
-			if l.runsPackage(dir, ws.moduleOf(dir)) {
+			if l.runsPackage(dir, ws.ModuleOf(dir)) {
 				setIfAbsent(p.why, l.id(), reached[dir])
 				break
 			}
@@ -120,16 +120,19 @@ func planLanes(ws *workspace, changed []string) plan {
 	return p
 }
 
-func steersEveryLane(file string) bool {
+// SteersEveryLane reports whether a change to file runs every lane, whatever
+// the workspace holds.
+func SteersEveryLane(file string) bool {
 	if slices.Contains(everyLaneBaseNames, path.Base(file)) {
 		return true
 	}
-	return slices.ContainsFunc(everyLanePaths, func(p string) bool { return atOrUnder(file, p) })
+	return slices.ContainsFunc(everyLanePaths, func(p string) bool { return AtOrUnder(file, p) })
 }
 
-func typeScriptTreeOf(file string) string {
+// TypeScriptTreeOf is the TypeScript tree holding file, or "".
+func TypeScriptTreeOf(file string) string {
 	for _, tree := range typeScriptTrees {
-		if atOrUnder(file, tree) {
+		if AtOrUnder(file, tree) {
 			return tree
 		}
 	}
