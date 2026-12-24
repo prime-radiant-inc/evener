@@ -51,7 +51,7 @@ func TestACPStartUsesOwningHost(t *testing.T) {
 	}
 	req := spawnRequestForPlan(cfg, params, plan)
 	args := buildSpawnArgs(req)
-	if !slices.Equal(args, []string{"--addr", "127.0.0.1:0", "--dir", plan.workingDir, "--acp-harness", "fixture"}) {
+	if !slices.Equal(args, []string{"--addr", rendezvous.UnixListenAddr, "--dir", plan.workingDir, "--acp-harness", "fixture"}) {
 		t.Fatal(args)
 	}
 }
@@ -70,7 +70,7 @@ func TestACPStartCarriesConfigOptions(t *testing.T) {
 	}
 	req := spawnRequestForPlan(cfg, params, plan)
 	args := buildSpawnArgs(req)
-	want := []string{"--addr", "127.0.0.1:0", "--dir", plan.workingDir, "--acp-harness", "fixture",
+	want := []string{"--addr", rendezvous.UnixListenAddr, "--dir", plan.workingDir, "--acp-harness", "fixture",
 		"--acp-config-option", "model=opus", "--acp-config-option", "effort=high"}
 	if !slices.Equal(args, want) {
 		t.Fatal(args)

@@ -5,8 +5,16 @@ How the hub authenticates, stores state, restarts, updates, deploys to hosts and
 ## Daemon tokens and the dial lock
 
 Each daemon the hub spawns mints its own bearer token, records it only in its
-owner-only rendezvous file, and is forced to loopback; the hub dials each daemon
-with the token from that file. Direct `evener serve` also defaults to loopback.
+owner-only rendezvous file, and serves AppWire on a Unix socket in the
+owner-only run directory (`evener serve --addr unix`). When the run directory's
+path is too long for a socket address (104 bytes on macOS), the socket goes in
+a fresh owner-only directory under `/tmp` that the daemon removes on exit. The
+hub dials each daemon with the token from its rendezvous file, and before it
+writes a request to a daemon socket it checks that the kernel reports the
+listening process as the hub's own user; a socket that is gone or served by
+another account counts as a stopped daemon. A daemon whose rendezvous endpoint
+is TCP, such as one started by hand with `evener serve --addr`, is dialed over
+TCP as before. Direct `evener serve` defaults to loopback TCP.
 When `EVENER_HUB_TOKEN` is unset it mints a per-daemon token the same way; a
 non-loopback `--addr` requires an explicit token and refuses to start without
 one. The hub serves a strict content security policy. When you expose it
