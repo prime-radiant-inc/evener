@@ -50,6 +50,7 @@ scan_dir() {
 # the index, so the branch and the real index stay as they are. Diff paths are
 # relative to the repo root, as scan_dir's are. Only the repository's own git
 # configuration applies, because a user's can change the log gitleaks parses.
+# --verbose names the commit and file of a finding; --redact still hides it.
 scan_changed() {
   local base index tree snapshot
   cd "${root}"
@@ -63,7 +64,7 @@ scan_changed() {
   snapshot="$(git -c user.name=evener -c user.email=evener@localhost \
     commit-tree -p "${base}" -m "working tree" "${tree}")"
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    gitleaks git --redact --config "${cfg}" --log-opts="HEAD ${snapshot} ^${base}" .
+    gitleaks git --redact --verbose --config "${cfg}" --log-opts="HEAD ${snapshot} ^${base}" .
 }
 
 case "${mode}" in
