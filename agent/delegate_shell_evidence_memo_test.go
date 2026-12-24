@@ -108,6 +108,31 @@ func TestDelegateShellEvidenceFollowsJournalChanges(t *testing.T) {
 	}
 }
 
+// Nothing else repairs the journal of a delegate that is closed for good, and
+// retirement refuses a tree whose journals do not read to their end.
+func TestBootstrapWatchRepairRepairsATornIdleJournal(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerIdle(t, c, "dlg_a", "")
+	path := seedSettledShellJournal(t, c, "dlg_a")
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(slices.Clone(whole), `{"kind":"job_st`...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := repairStableWatchStoreForBootstrap(c.stableWatchBootstrapSnapshot(), path); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(repaired) != string(whole) {
+		t.Fatalf("journal after repair ends %q, want the torn record gone", repaired[len(whole)-1:])
+	}
+}
+
 // Every resume runs the watch repair over every journal in the tree, and nearly
 // all of them hold no watch delivery to repair.
 func TestBootstrapWatchRepairDecodesAnIdleJournalOnce(t *testing.T) {

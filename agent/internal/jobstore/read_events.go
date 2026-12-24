@@ -126,10 +126,10 @@ func ReadEvents(path string) ([]Event, error) {
 // ReadEventsWhere is ReadEvents for a caller that answers from a few of the
 // journal's events: it validates every line and returns, in file order, only
 // the events keep accepts, so the rest of a long journal is never held at once.
-// keep must not retain the event it is shown.
-func ReadEventsWhere(path string, keep func(*Event) bool) ([]Event, error) {
-	events, _, _, err := scanEventsFromWithDiagnostics(context.Background(), path, 0, ScanLimits{}, keep)
-	return events, err
+// The diagnostics say whether the journal ended at a torn line. keep must not retain the event it is shown.
+func ReadEventsWhere(path string, keep func(*Event) bool) ([]Event, ReadDiagnostics, error) {
+	events, _, diagnostics, err := scanEventsFromWithDiagnostics(context.Background(), path, 0, ScanLimits{}, keep)
+	return events, diagnostics, err
 }
 
 // ScanEvents is ReadEvents' context-aware, budget-enforcing counterpart: it

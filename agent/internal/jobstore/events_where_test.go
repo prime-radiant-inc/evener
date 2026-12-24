@@ -37,7 +37,7 @@ func TestFilteredReadsReturnTheMatchingEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromPath, err := ReadEventsWhere(path, keep)
+	fromPath, _, err := ReadEventsWhere(path, keep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestFilteredReadsReturnTheMatchingEvents(t *testing.T) {
 	if _, err := s.LoadEventsWhere(keep); err == nil {
 		t.Error("the store's filtered read accepted a damaged journal")
 	}
-	if _, err := ReadEventsWhere(path, keep); err == nil {
+	if _, _, err := ReadEventsWhere(path, keep); err == nil {
 		t.Error("the path's filtered read accepted a damaged journal")
 	}
 }

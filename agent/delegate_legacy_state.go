@@ -18,7 +18,7 @@ import (
 // unreadable journal itself).
 func legacyDelegateStateWarning(stateDir, rootSessionID string) (events.WarningData, bool) {
 	path := filepath.Join(jobsDir(stateDir, rootSessionID), "jobs.jsonl")
-	jobEvents, err := jobstore.ReadEventsWhere(path, func(event *jobstore.Event) bool {
+	jobEvents, _, err := jobstore.ReadEventsWhere(path, func(event *jobstore.Event) bool {
 		return event.Watch != nil || event.WatchSend != nil || isLegacyDelegateLifecycle(event)
 	})
 	if err != nil {
