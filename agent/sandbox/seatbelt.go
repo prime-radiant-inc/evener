@@ -294,6 +294,19 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 		}
 		pi++
 	}
+	// The workspace's .git and the directories holding it cannot be renamed or
+	// removed. The rule names only the paths themselves, so what is inside them
+	// is unaffected. They are already canonical, except that .git itself may be a
+	// symlink, and then it is the link that keeps its place.
+	var pinned strings.Builder
+	for i, p := range rp.Git.pinnedPaths() {
+		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PINNED_%d", i), p) {
+			pinned.WriteString(" (literal (param " + quoteParam(k) + "))")
+		}
+	}
+	if pinned.Len() > 0 {
+		rules = append(rules, "(deny file-write-unlink"+pinned.String()+")")
+	}
 	// Seed the common git dir's worktrees root even when the checkout had no
 	// linked worktrees at Resolve time: the first worktree created during the
 	// session must have its config surfaces denied from session start — the

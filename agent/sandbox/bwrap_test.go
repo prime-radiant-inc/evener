@@ -163,6 +163,85 @@ func TestBuildBwrapArgvProtectsGitConfig(t *testing.T) {
 	}
 }
 
+// The workspace's git dir is a mountpoint covered by the writable worktree bind:
+// it cannot be renamed, and its contents stay writable.
+func TestBuildBwrapArgvPinsGitDirBeneathWorktree(t *testing.T) {
+	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
+	args := buildBwrapArgv(rp, "", cwd)
+
+	gitDir := filepath.Join(cwd, ".git")
+	pin := seqIndex(args, "--ro-bind", gitDir, gitDir)
+	if pin < 0 {
+		t.Fatalf("git dir %q must be a mountpoint: %v", gitDir, args)
+	}
+	if !hasSeq(args[pin:], "--bind", cwd, cwd) {
+		t.Errorf("worktree %q must be bound writable over the pinned git dir: %v", cwd, args)
+	}
+	// A workspace under /tmp is re-bound read-only before its writable bind.
+	if hasSeq(args[seqIndex(args, "--bind", cwd, cwd):], "--ro-bind", cwd, cwd) {
+		t.Errorf("write root %q is a mountpoint already and needs no pin: %v", cwd, args)
+	}
+}
+
+// Git replaces .git/index and packed-refs by renaming a new file over them, which
+// the kernel refuses when the old one is a mountpoint. A writable root the
+// worktree bind already covers therefore gets no bind of its own, and one that
+// leads outside the worktree through a symlink keeps it.
+func TestBuildBwrapArgvBindsOnlyUncoveredWriteRoots(t *testing.T) {
+	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
+	gitDir := filepath.Join(cwd, ".git")
+	index := filepath.Join(gitDir, "index")
+	if err := os.WriteFile(index, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(gitDir, "logs")
+	if err := os.Symlink(t.TempDir(), logs); err != nil {
+		t.Fatal(err)
+	}
+	args := buildBwrapArgv(rp, "", cwd)
+
+	for _, p := range []string{index, logs} {
+		if !slices.Contains(rp.Spawned.WriteRoots, p) {
+			t.Fatalf("fixture: %q must be a write root: %v", p, rp.Spawned.WriteRoots)
+		}
+	}
+	if hasSeq(args, "--bind", index, index) {
+		t.Errorf("%q is covered by the worktree bind and must not be a mountpoint: %v", index, args)
+	}
+	if !hasSeq(args, "--bind", logs, logs) {
+		t.Errorf("%q leads outside the worktree and needs its own bind: %v", logs, args)
+	}
+}
+
+// A linked worktree's git dir lies beneath the shared common dir, so the
+// directory between them is a mountpoint covered by the common dir's bind. The
+// files git replaces in the common dir are not mountpoints.
+func TestBuildBwrapArgvPinsLinkedWorktreeGitDir(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeWorkspaceWrite)
+	packedRefs := filepath.Join(rp.Git.CommonDir, "packed-refs")
+	if err := os.WriteFile(packedRefs, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rp.Spawned.WriteRoots, packedRefs) {
+		t.Fatalf("fixture: %q must be a write root: %v", packedRefs, rp.Spawned.WriteRoots)
+	}
+	args := buildBwrapArgv(rp, "", cwd)
+
+	for _, p := range []string{rp.Git.GitDir, filepath.Dir(rp.Git.GitDir)} {
+		pin := seqIndex(args, "--ro-bind", p, p)
+		if pin < 0 {
+			t.Fatalf("%q must be a mountpoint: %v", p, args)
+		}
+		if !hasSeq(args[pin:], "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
+			t.Errorf("common dir %q must be bound writable over %q: %v", rp.Git.CommonDir, p, args)
+		}
+	}
+	if hasSeq(args, "--bind", packedRefs, packedRefs) {
+		t.Errorf("%q is covered by the common dir bind and must not be a mountpoint: %v", packedRefs, args)
+	}
+}
+
 func TestBuildBwrapArgvNetwork(t *testing.T) {
 	off, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
 	if !slices.Contains(buildBwrapArgv(off, "", cwd), "--unshare-net") {

@@ -314,6 +314,28 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 	return l
 }
 
+// pinnedPaths returns the workspace's .git entry, the resolved git directory it
+// leads to, and the parent directories of both, deepest first within each chain.
+// The backends keep them in place; what they contain stays as writable as the
+// rest of the policy makes it. A submodule's git directory belongs to its
+// superproject and is not listed.
+func (l GitLayout) pinnedPaths() []string {
+	if l.Kind == NonGit {
+		return nil
+	}
+	starts := []string{filepath.Join(l.WorktreeRoot, ".git")}
+	if l.Kind != Submodule {
+		starts = append(starts, l.GitDir)
+	}
+	var out []string
+	for _, start := range starts {
+		for p := start; p != filepath.Dir(p); p = filepath.Dir(p) {
+			out = appendUnique(out, p)
+		}
+	}
+	return out
+}
+
 // gitDirProtectedSurfaces returns the config + hook surfaces of a single git dir
 // that stay write-denied: its own config, config.worktree, and hooks, PLUS each
 // per-worktree worktrees/<id>/config.worktree (and config), which can independently

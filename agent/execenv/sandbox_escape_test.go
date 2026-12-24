@@ -204,6 +204,24 @@ func TestEscape_GitConfigHookWriteDenied(t *testing.T) {
 					t.Errorf("write_file(%s): want protected denial, got %v", rel, err)
 				}
 			}
+			gitDir := filepath.Join(worktree, ".git")
+			before, err := os.Lstat(gitDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, op := range map[string]func() error{
+				"rename":      func() error { return env.RenamePath(".git", "aside") },
+				"rename node": func() error { return env.RenameNode(".git", "aside") },
+				"remove":      func() error { return env.RemovePath(".git") },
+				"remove tree": func() error { return env.RmNode(".git", true, true) },
+			} {
+				if err := op(); err == nil {
+					t.Errorf("%s of .git succeeded", name)
+				}
+			}
+			if after, err := os.Lstat(gitDir); err != nil || !os.SameFile(before, after) {
+				t.Errorf(".git did not keep its place: %v", err)
+			}
 			// apply_patch planting a hook is covered in apply_patch_sandbox_test.go.
 		})
 	}

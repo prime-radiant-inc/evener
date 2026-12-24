@@ -280,6 +280,16 @@ func (cm *Manager) WarnThresholdFor(prof *provider.Profile) float64 {
 	return cm.thresholdsFor(prof).warn
 }
 
+// HasExplicitCompactConfig reports whether the session or model row explicitly
+// configures when compaction should happen. When true, the caller suppresses
+// the early compact_context disclosure: the configured warn and checkpoint
+// thresholds are already the operator's chosen prompts, and a second, earlier
+// disclosure would override that choice. A model row that merely inherits a
+// parent profile does not count (CompactionThreshold returns zero for those).
+func (cm *Manager) HasExplicitCompactConfig(prof *provider.Profile) bool {
+	return cm.explicitCompactAt > 0 || prof.CompactionThreshold() > 0
+}
+
 // CheckpointThresholdFor returns the active Layer 1 checkpoint threshold fraction for prof.
 func (cm *Manager) CheckpointThresholdFor(prof *provider.Profile) float64 {
 	return cm.thresholdsFor(prof).checkpoint

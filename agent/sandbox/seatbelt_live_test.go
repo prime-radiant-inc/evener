@@ -1346,3 +1346,19 @@ func TestSeatbeltLiveChildEnvFdReachesConfinedChild(t *testing.T) {
 		t.Errorf("the confined child did not receive the configured secret over the private fd:\n%s", env)
 	}
 }
+
+// TestSeatbeltLiveWorkspaceGitDirStays: a confined command cannot rename the
+// workspace's .git or a directory holding it, and everything else still moves.
+func TestSeatbeltLiveWorkspaceGitDirStays(t *testing.T) {
+	requireLiveSeatbelt(t)
+	for _, mode := range []Mode{ModeWorkspaceWrite, ModeRestricted} {
+		t.Run(mode.String(), func(t *testing.T) {
+			checkWorkspaceGitDirStays(t, t.TempDir(), mode, RealProber{}.Probe(),
+				func(t *testing.T, rp ResolvedPolicy, cwd, script string) (string, bool) {
+					t.Helper()
+					out, exit := runUnderSeatbelt(t, rp, cwd, "/bin/sh", "-c", script)
+					return out, exit == 0
+				})
+		})
+	}
+}
