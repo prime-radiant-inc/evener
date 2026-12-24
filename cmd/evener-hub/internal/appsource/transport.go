@@ -12,11 +12,7 @@ import (
 type appwireDialFunc func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error)
 
 func defaultAppwireDial(ctx context.Context, endpoint string, client *http.Client, header http.Header) (appwire.Transport, error) {
-	transport, err := daemonprocess.DialAppWire(ctx, endpoint, client, header)
-	if err != nil {
-		return nil, err
-	}
-	return transport, nil
+	return daemonprocess.DialAppWire(ctx, endpoint, client, header)
 }
 
 // hubLog captures stderr once because runClientKeepalive outlives the test

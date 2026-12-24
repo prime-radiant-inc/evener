@@ -22,8 +22,9 @@ const unixAppWireURL = "ws://localhost/rpc"
 // endpoint. A Unix socket endpoint carries the request, and the Authorization
 // header in it, only after the kernel reports that the process listening on
 // the socket runs as this user. A TCP endpoint, which `evener serve` publishes
-// for any other --addr, is dialed as given: TCP offers no peer identity, so the
-// request goes to whatever listens there.
+// for any other --addr, is dialed as given through client: TCP offers no peer
+// identity, so the request goes to whatever listens there. ctx bounds the dial
+// of either kind.
 func DialAppWire(ctx context.Context, endpoint string, client *http.Client, header http.Header) (*appwire.WSTransport, error) {
 	return dialAppWireAs(ctx, endpoint, client, header, os.Getuid())
 }
@@ -41,9 +42,6 @@ func dialAppWireAs(ctx context.Context, endpoint string, client *http.Client, he
 			return dialOwnedSocket(ctx, path, uid)
 		},
 	}}
-	if client != nil {
-		socketClient.Timeout = client.Timeout
-	}
 	return appwire.DialWebSocketWithHeaders(ctx, unixAppWireURL, socketClient, header)
 }
 
@@ -69,4 +67,19 @@ func dialOwnedSocket(ctx context.Context, path string, uid int) (net.Conn, error
 		return nil, fmt.Errorf("daemon socket %s: %w: %w", path, syscall.ECONNREFUSED, err)
 	}
 	return conn, nil
+}
+
+// socketPeerUID reports the uid the kernel recorded for the process on the
+// other end of conn.
+func socketPeerUID(conn *net.UnixConn) (int, error) {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var uid int
+	var uidErr error
+	if err := raw.Control(func(fd uintptr) { uid, uidErr = peerUID(int(fd)) }); err != nil {
+		return 0, err
+	}
+	return uid, uidErr
 }

@@ -136,7 +136,7 @@ func TestServeUnixListenerMovesWhenTheRunDirectoryCannotHoldASocket(t *testing.T
 	runDir := shortRunDir(t)
 	// A populated directory at the socket's name refuses the bind on every
 	// filesystem, as one without Unix socket support does.
-	if err := os.MkdirAll(filepath.Join(serveSocketPath(runDir), "occupied"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(runDir, serveSocketName(), "occupied"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := listenServe(t.Context(), listenForTest, rendezvous.UnixListenAddr, runDir)

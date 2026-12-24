@@ -23,9 +23,9 @@ upgraded from a version that spawned TCP daemons: its session stays with it, and
 moves to a Unix socket when the daemon next restarts. Remote hosts are reached
 through their own hub, which dials its daemons by these same rules.
 
-When `EVENER_HUB_TOKEN` is unset, a direct `evener serve` mints a per-daemon token the same way; a
-non-loopback `--addr` requires an explicit token and refuses to start without
-one. The hub serves a strict content security policy. When you expose it
+When `EVENER_HUB_TOKEN` is unset, a direct `evener serve` mints a per-daemon
+token the same way; a non-loopback `--addr` requires an explicit token and
+refuses to start without one. The hub serves a strict content security policy. When you expose it
 further, put it behind an SSH tunnel, VPN or private-network firewall, or an
 authenticated reverse proxy — the token is a bearer capability, not a per-user
 login system.
