@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -128,7 +129,7 @@ func TestBootstrapWatchRepairRepairsATornIdleJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(repaired) != string(whole) {
+	if !bytes.Equal(repaired, whole) {
 		t.Fatalf("journal after repair ends %q, want the torn record gone", repaired[len(whole)-1:])
 	}
 }

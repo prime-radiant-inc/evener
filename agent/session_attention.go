@@ -246,22 +246,22 @@ func extendDelegateAttention(prior delegateAttentionFold, entries []transcript.E
 
 // apply folds the transcript's next turn. A fold that returned an error is
 // partly applied and must be discarded.
-func (fold *delegateAttentionFold) apply(turn schema.Turn) error {
-	if err := foldDelegateDeliveryCommits(fold, turn); err != nil {
+func (f *delegateAttentionFold) apply(turn schema.Turn) error {
+	if err := foldDelegateDeliveryCommits(f, turn); err != nil {
 		return err
 	}
 	if turn.AttentionID != "" {
 		if turn.Kind != schema.TurnSteering || turn.AttentionResolution != nil {
 			return fmt.Errorf("attention %q is not a steering turn", turn.AttentionID)
 		}
-		if previous, exists := fold.content[turn.AttentionID]; exists {
+		if previous, exists := f.content[turn.AttentionID]; exists {
 			if !reflect.DeepEqual(previous, turn.Message) {
 				return fmt.Errorf("attention %q has conflicting content", turn.AttentionID)
 			}
 		} else {
-			fold.content[turn.AttentionID] = turn.Message
-			fold.turns[turn.AttentionID] = turn
-			fold.order = append(fold.order, turn.AttentionID)
+			f.content[turn.AttentionID] = turn.Message
+			f.turns[turn.AttentionID] = turn
+			f.order = append(f.order, turn.AttentionID)
 		}
 	}
 	resolution := turn.AttentionResolution
@@ -281,20 +281,20 @@ func (fold *delegateAttentionFold) apply(turn schema.Turn) error {
 	if disposition == delegateAttentionDiscarded && resolution.ResumeGeneration != 0 {
 		return fmt.Errorf("discarded attention %q has resume generation %d", resolution.AttentionID, resolution.ResumeGeneration)
 	}
-	if _, exists := fold.content[resolution.AttentionID]; !exists {
+	if _, exists := f.content[resolution.AttentionID]; !exists {
 		return fmt.Errorf("attention %q resolved before it was appended", resolution.AttentionID)
 	}
-	if previous, exists := fold.resolutions[resolution.AttentionID]; exists {
-		if previous != disposition || fold.resumeGenerations[resolution.AttentionID] != resolution.ResumeGeneration {
+	if previous, exists := f.resolutions[resolution.AttentionID]; exists {
+		if previous != disposition || f.resumeGenerations[resolution.AttentionID] != resolution.ResumeGeneration {
 			return fmt.Errorf("attention %q has conflicting resolutions", resolution.AttentionID)
 		}
 		return nil
 	}
-	if previousID, conflict := delegateAttentionResumeClaimConflict(*fold, resolution.AttentionID, resolution.ResumeGeneration); conflict {
+	if previousID, conflict := delegateAttentionResumeClaimConflict(*f, resolution.AttentionID, resolution.ResumeGeneration); conflict {
 		return fmt.Errorf("resume generation %d claims attention %q and %q", resolution.ResumeGeneration, previousID, resolution.AttentionID)
 	}
-	fold.resolutions[resolution.AttentionID] = disposition
-	fold.resumeGenerations[resolution.AttentionID] = resolution.ResumeGeneration
+	f.resolutions[resolution.AttentionID] = disposition
+	f.resumeGenerations[resolution.AttentionID] = resolution.ResumeGeneration
 	return nil
 }
 
