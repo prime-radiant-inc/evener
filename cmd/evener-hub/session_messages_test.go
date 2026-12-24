@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -145,7 +146,7 @@ func (a *forwardingAdapter) Complete(_ context.Context, r llm.Request) (llm.Resp
 func TestSessionMessageLoopStopsAtTheLineageLimit(t *testing.T) {
 	t.Parallel()
 	for _, size := range []int{2, 3} {
-		t.Run(fmt.Sprint(size), func(t *testing.T) {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
