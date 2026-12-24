@@ -30,7 +30,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
 1. **Stage and gather:** call `phase("stage-name")`. Reuse existing `[workspace]` variables or warm helpers directly instead of re-reading files. Otherwise batch independent reads and probes with `Promise.all`.
 2. **Edit surgically and gate:** read exact target lines with `tools.read_file` first, then edit existing source files surgically with `tools.apply_patch` (when available) or `tools.edit_file`. Reserve `tools.write_file` for **new files or short scripts** — do not rewrite an entire existing multi-hundred-line file inside a JS template literal. Branch on `r.exit_code` (`if (r.exit_code !== 0) return { ok: false, step, exit_code: r.exit_code, tail: lines(r.stdout).slice(-25) }`).
 3. **Persist working state and track plans:** bind parsed data and raw inputs to named top-level variables (or `store(key, val)` / `checkpoint(key, fn)`). For multi-step tasks, track your checklist with `tools.task_list` so pending checks stay visible.
-4. **Verify in a separate pass before finishing:** do not bundle final code edits, happy-path tests, and sign-off into one cell and stop immediately. After main tests pass, run a dedicated verification check covering default/empty inputs, boundary cases, diff/size caps, and latency/accuracy targets before calling `communicate`.
+4. **Verify independently in a separate pass, then stop:** do not bundle final edits, happy-path tests, and sign-off in one cell. After the main suite passes, run one focused pass that checks the contract rather than your own helper: call changed public functions directly with default or minimal inputs, cover boundary cases, reconcile key outputs against primary inputs and authoritative specs when external definitions govern the result, and check required diff/size/latency/accuracy targets. Fix gaps, rerun the suite, and stop once every stated requirement passes.
 
 ## Choose the structure from what you see
 
@@ -40,7 +40,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
 | Prior result includes `[workspace] varName:...` with data you need | **Cross-Turn Reuse Cell:** compute on `varName` directly in JS without re-reading the file or re-running the probe. |
 | CPU-heavy loops (>100K iterations), crypto/search, binary files, or native libs (`gcc`, `python3`, `sqlite3`, `z3`) | **Native Compute Cell:** write a focused C or Python script with `tools.write_file`, compile/run it with `tools.shell`, and inspect output in the same cell (QuickJS is un-JITted). |
 | Truncated tool output (`r.artifactRef`) or >30 KB unstructured log/corpus needing semantic classification | **RLM Map-Reduce Cell:** inspect `r.artifactRef` with `artifacts.search(ref, pat, { limit, contextLines })` or `artifacts.lines(ref, { startLine, count })`. Parse structured logs (`JSON`, `CSV`, `key=value`) directly in JS first and return that reduction; escalate to `llm.map(..., { model: "fast", schema, concurrency: 6, on_error: "collect" })` in a follow-up cell ONLY for unstructured prose/code that remains >30 KB after JS filtering. |
-| 2+ independent packages/subtasks needing separate tool loops or concurrent edits | **Parallel Subagent Fan-Out Cell:** fan out in `Promise.allSettled([...])`: use `agent_type: "subagent"` with the shell-less write-free `tools` list `["read_file", "grep", "glob", "run_code"]` and `delegation_allowance: 0` for read-only analytical audits; include `shell` only when a confirmed enforcing read-only OS sandbox is active, and otherwise pass the merged `git diff <base>..HEAD` in the audit prompt (the `explorer` role is a low-effort scout that does not analyze; see `writing-code-workflows` for the audit recipe); use `agent_type: "subagent"` with mandatory `isolation: "worktree"` for every concurrent writer in a git repo. |
+| 2+ independent packages/subtasks needing separate tool loops or concurrent edits | **Parallel Subagent Fan-Out Cell:** fan out in `Promise.allSettled([...])`: use `agent_type: "subagent"` with the shell-less write-free `tools` list `["read_file", "grep", "glob", "web_fetch", "run_code"]` and `delegation_allowance: 0` for read-only analytical audits; include `shell` only when a confirmed enforcing read-only OS sandbox is active, and otherwise pass the merged `git diff <base>..HEAD` in the audit prompt; never pass your own rationale, retention rules, or expected formulas as acceptance criteria, and use this audit only after merging multi-shard work (the `explorer` role is a low-effort scout that does not analyze; see `writing-code-workflows` for the audit recipe); use `agent_type: "subagent"` with mandatory `isolation: "worktree"` for every concurrent writer in a git repo. |
 
 ## Core tool and runtime contracts (exact keys and return shapes)
 
@@ -56,7 +56,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
   - `tools.grep({ pattern, path?, glob_filter?, output_mode?, context_lines?, intent })` -> `{ matches: [{ path, line?, text?, count? }], truncated, artifactRef? }`
   - `tools.glob({ pattern, path?, include_ignored?, intent })` -> `{ paths: string[], truncated, artifactRef? }`
   - `tools.list_dir({ path?, depth?, intent })` -> `{ entries, truncated }`
-  - `tools.web_fetch({ url, question, intent })` -> fetched markdown answer.
+  - `tools.web_fetch({ url, question, intent })` -> `{ answer?, raw_file, markdown_file?, content_type, size_bytes, content_chars?, truncated?, fallback?, fallback_reason? }`. `answer` is a bounded summary; when exact formulas, constants, or full document text matter, read or grep `markdown_file`/`raw_file` through `fs`. Rendered HTML can omit image-only equations; if a formula looks missing, inspect `raw_file` or fetch a PDF. PDFs return `{ fallback: "raw", fallback_reason: "binary_content", raw_file, ... }` without a model summary.
   - Discovery for MCP and other tools: `await tools.search(query)`, `await tools.describe(name)`, `await tools.list()`.
 - `artifacts.*` (camelCase option keys; refs accept `artifact:<id>`, `job:<job_id>`, `call:<tool_call_id>`, or `"last"`):
   - `artifacts.stat(ref)` -> `{ ref, bytes, lines }`
@@ -121,7 +121,7 @@ return { batches: batches.length, partial: found.truncated || failedBatches > 0,
 // Parallel task decomposition: read-only analytical subagent audits + mandatory worktree-isolated subagent writers
 phase("decompose");
 const settled = await Promise.allSettled([
-  agents.run({ agent_type: "subagent", tools: ["read_file", "grep", "glob", "run_code"], delegation_allowance: 0, prompt: "Audit pkg A for leaks", schema: auditSchema, intent: "Audit pkg A" }),
+  agents.run({ agent_type: "subagent", tools: ["read_file", "grep", "glob", "web_fetch", "run_code"], delegation_allowance: 0, prompt: "Audit pkg A for leaks", schema: auditSchema, intent: "Audit pkg A" }),
   agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Fix and test pkg B", intent: "Fix pkg B" }),
   agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Fix and test pkg C", intent: "Fix pkg C" }),
 ]);

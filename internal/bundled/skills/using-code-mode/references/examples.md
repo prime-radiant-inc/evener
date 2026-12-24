@@ -92,7 +92,7 @@ const verifySchema = {
 const verifier = await agents.run({
   agent_type: "subagent",
   delegation_allowance: 0,
-  tools: ["read_file", "grep", "glob", "run_code"],
+  tools: ["read_file", "grep", "glob", "web_fetch", "run_code"],
   schema: verifySchema,
   prompt: `Verify these audit findings against the code:\n${JSON.stringify(results)}\nConfirm or refute each finding with exact file/line evidence.`,
   intent: "Verify audit findings",

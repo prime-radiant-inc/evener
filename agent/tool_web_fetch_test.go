@@ -98,6 +98,8 @@ func TestExtFromContentType(t *testing.T) {
 		{"text/plain", ".txt"},
 		{"text/xml", ".xml"},
 		{"application/xml", ".xml"},
+		{"application/pdf", ".pdf"},
+		{"application/pdf; charset=binary", ".pdf"},
 		{"application/octet-stream", ".bin"},
 		{"", ".bin"},
 	}
@@ -867,8 +869,19 @@ func TestWebFetch_ModelContentTruncationNeverSplitsRune(t *testing.T) {
 	}
 	t.Cleanup(sess.Close)
 
-	if _, err := sess.webFetch(context.Background(), page.URL, "q"); err != nil {
+	result, err := sess.webFetch(context.Background(), page.URL, "q")
+	if err != nil {
 		t.Fatalf("webFetch: %v", err)
+	}
+	m, ok := result.(map[string]any)
+	if !ok {
+		t.Fatalf("webFetch result type = %T, want map[string]any", result)
+	}
+	if m["truncated"] != true {
+		t.Fatalf("truncated = %#v, want true", m["truncated"])
+	}
+	if got, want := m["content_chars"], len([]rune(body)); got != want {
+		t.Fatalf("content_chars = %#v, want %d", got, want)
 	}
 	if len(captured) == 0 {
 		t.Fatal("cheap model was never called")
@@ -877,6 +890,53 @@ func TestWebFetch_ModelContentTruncationNeverSplitsRune(t *testing.T) {
 		if !utf8.ValidString(msg.Text()) {
 			t.Fatalf("cheap-model request contains invalid UTF-8: the content cap split a rune")
 		}
+	}
+}
+
+func TestWebFetch_PDFReturnsRawFileWithoutSummary(t *testing.T) {
+	pdfBody := []byte("%PDF-1.4\n% binary fixture\n")
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write(pdfBody)
+	}))
+	t.Cleanup(page.Close)
+
+	var calls int
+	adapter := &agenttest.ModelTrackingAdapter{Provider: "openai"}
+	adapter.Respond = func(req llm.Request) (llm.Response, error) {
+		calls++
+		return agenttest.FinalResponse("must not summarize binary"), nil
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(client, NewOpenAIProfile("test-model"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+
+	result, err := sess.webFetch(context.Background(), page.URL, "Read the equations")
+	if err != nil {
+		t.Fatalf("webFetch: %v", err)
+	}
+	m, ok := result.(map[string]any)
+	if !ok {
+		t.Fatalf("webFetch result type = %T, want map[string]any", result)
+	}
+	if calls != 0 {
+		t.Fatalf("cheap model called %d times for PDF, want 0", calls)
+	}
+	if m["fallback"] != "raw" || m["fallback_reason"] != "binary_content" {
+		t.Fatalf("PDF fallback = %#v/%#v, want raw/binary_content", m["fallback"], m["fallback_reason"])
+	}
+	rawPath, _ := m["raw_file"].(string)
+	if !strings.HasSuffix(rawPath, "raw.pdf") {
+		t.Fatalf("raw_file = %q, want a raw.pdf path", rawPath)
+	}
+	gotRaw, err := os.ReadFile(rawPath)
+	if err != nil || !slices.Equal(gotRaw, pdfBody) {
+		t.Fatalf("raw.pdf = %q (err=%v), want original bytes", gotRaw, err)
 	}
 }
 

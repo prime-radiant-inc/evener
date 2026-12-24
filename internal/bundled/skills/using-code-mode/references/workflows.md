@@ -112,7 +112,7 @@ const audit = await checkpoint(`release:audit:${head}`, async () => {
     const res = await agents.run({
       agent_type: "subagent",
       delegation_allowance: 0,
-      tools: ["read_file", "grep", "glob", "run_code"],
+      tools: ["read_file", "grep", "glob", "web_fetch", "run_code"],
       prompt: `Audit exported API changes in this merged diff and return breaking changes.\nFiles: ${batch.files.join(", ")}\n${batch.text}`,
       intent: "Audit exported API compatibility",
       phase: "audit",
@@ -184,7 +184,7 @@ for (let wave = 1; wave <= MAX_WAVES; wave++) {
   const res = await agents.run({
     agent_type: "subagent",
     delegation_allowance: 0,
-    tools: ["read_file", "grep", "glob", "run_code"],
+    tools: ["read_file", "grep", "glob", "web_fetch", "run_code"],
     phase: `hunt-wave-${wave}`,
     prompt: `Find bugs in ${scopedFiles.join(", ")}. Skip already-seen IDs: ${[...seenIds].join(", ")}.`,
     schema: findingsSchema,
@@ -282,7 +282,7 @@ for (let round = 1; round <= 2; round++) {
   const review = await agents.run({
     agent_type: "subagent",
     delegation_allowance: 0,
-    tools: ["read_file", "grep", "glob", "run_code"],
+    tools: ["read_file", "grep", "glob", "web_fetch", "run_code"],
     phase: `review-${round}`,
     schema: reviewSchema,
     prompt: `Review the pkg/client changes for correctness and edge cases.\nDiff:\n${change}\nImplementer report: ${JSON.stringify(impl.data)}`,

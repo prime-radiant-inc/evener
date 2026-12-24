@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"golang.org/x/net/html"
@@ -364,6 +365,20 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		return nil, fmt.Errorf("writing raw file: %w", err)
 	}
 
+	// PDFs are binary: retain the raw file and return a pointer instead of
+	// feeding raw bytes to the text summarizer.
+	if rawExt == ".pdf" {
+		return map[string]any{
+			"fallback":          "raw",
+			"fallback_reason":   "binary_content",
+			"raw_file":          rawPath,
+			"url":               rawURL,
+			"content_type":      contentType,
+			"size_bytes":        sizeBytes,
+			"content_untrusted": true,
+		}, nil
+	}
+
 	// Convert to markdown if HTML; otherwise use raw content for the cheap model.
 	var readableContent string
 	mdPath := ""
@@ -385,7 +400,9 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 
 	// Truncate content for the fast model, retaining the complete converted
 	// content for the bounded raw fallback below.
+	contentChars := utf8.RuneCountInString(readableContent)
 	modelContent := runetrim.Cut(readableContent, webFetchMaxContent)
+	truncated := modelContent != readableContent
 
 	// ToolsOnly sessions carry no Evener auxiliary LLM provider; return the
 	// bounded converted content directly to the external harness's own model.
@@ -434,11 +451,13 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 	}
 
 	result := map[string]any{
-		"answer":       cheapResp.Text(),
-		"raw_file":     rawPath,
-		"url":          rawURL,
-		"content_type": contentType,
-		"size_bytes":   sizeBytes,
+		"answer":        cheapResp.Text(),
+		"raw_file":      rawPath,
+		"url":           rawURL,
+		"content_type":  contentType,
+		"size_bytes":    sizeBytes,
+		"content_chars": contentChars,
+		"truncated":     truncated,
 	}
 	if mdPath != "" {
 		result["markdown_file"] = mdPath
@@ -473,6 +492,8 @@ func webFetchRawFallbackResult(f webFetchFallback) map[string]any {
 		"content_source":    "raw",
 		"content_truncated": truncated,
 		"content_limit":     webFetchRawFallbackMaxContent,
+		"content_chars":     utf8.RuneCountInString(f.content),
+		"truncated":         truncated,
 		"content_untrusted": true,
 		"raw_file":          f.rawPath,
 		"url":               f.rawURL,
@@ -513,6 +534,8 @@ func extFromContentType(ct string) string {
 		return ".txt"
 	case strings.Contains(ct, "text/xml"), strings.Contains(ct, "application/xml"):
 		return ".xml"
+	case strings.Contains(ct, "application/pdf"):
+		return ".pdf"
 	default:
 		return ".bin"
 	}
