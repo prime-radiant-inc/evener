@@ -5,24 +5,17 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/internal/transport"
 	"primeradiant.com/evener/llm/registry"
 )
-
-// gzipped compresses body for a Content-Encoding: gzip response.
-func gzipped(body []byte) []byte {
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	_, _ = zw.Write(body)
-	_ = zw.Close()
-	return buf.Bytes()
-}
 
 // skipProductionSizeUnderRace skips a test that buffers bodies near the
 // production bounds: race instrumentation multiplies that memory several times
@@ -86,21 +79,62 @@ func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 	}
 }
 
-// An error body is classified by its status whether it is large or inflates
-// past its bound, so the retry path sees a rate limit as a rate limit.
+// countingReader serves an endless body of spaces and counts the bytes read
+// from it.
+type countingReader struct{ n int64 }
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = ' '
+	}
+	r.n += int64(len(p))
+	return len(p), nil
+}
+
+// A non-2xx body is read only up to its own bound: an endless one stops there
+// with the bytes read so far, and one of a few MiB, which a 2xx reply could
+// carry, is already cut short.
+func TestErrorBodyReadStopsAtItsBound(t *testing.T) {
+	t.Parallel()
+	endless := &countingReader{}
+	got, err := readResponseBody(&http.Response{StatusCode: http.StatusTooManyRequests, Body: io.NopCloser(endless)})
+	if !errors.Is(err, transport.ErrResponseTooLarge) {
+		t.Fatalf("endless error body: error = %v, want ErrResponseTooLarge", err)
+	}
+	if len(got) != maxErrorBodyBytes || endless.n > maxErrorBodyBytes+1 {
+		t.Fatalf("endless error body: kept %d bytes after reading %d, want %d kept and at most %d read", len(got), endless.n, maxErrorBodyBytes, maxErrorBodyBytes+1)
+	}
+
+	fewMiB := bytes.Repeat([]byte(" "), 8<<20)
+	if _, err := readResponseBody(&http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(bytes.NewReader(fewMiB))}); !errors.Is(err, transport.ErrResponseTooLarge) {
+		t.Fatalf("8 MiB error body: error = %v, want ErrResponseTooLarge", err)
+	}
+}
+
+// An error body is classified by its status whether it is large or a small
+// compressed body that inflates without end, so the retry path promptly sees a
+// rate limit as a rate limit.
 func TestBufferedErrorBodiesAreBounded(t *testing.T) {
 	t.Parallel()
 	largeError := []byte(`{"error":{"message":"slow down","type":"rate_limit_error","detail":"` + strings.Repeat("x", 256<<10) + `"}}`)
-	oversizedError := gzipped(bytes.Repeat([]byte(" "), maxErrorBodyBytes+1))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/large-rate-limit":
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write(largeError)
-		case "/oversized-rate-limit":
+		case "/inflating-rate-limit":
 			w.Header().Set("Content-Encoding", "gzip")
 			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write(oversizedError)
+			zw := gzip.NewWriter(w)
+			chunk := bytes.Repeat([]byte(" "), 1<<20)
+			for r.Context().Err() == nil {
+				if _, err := zw.Write(chunk); err != nil {
+					return
+				}
+				if err := zw.Flush(); err != nil {
+					return
+				}
+			}
 		}
 	}))
 	defer srv.Close()
@@ -109,11 +143,15 @@ func TestBufferedErrorBodiesAreBounded(t *testing.T) {
 		return &Call{Operation: "responses.create", Method: http.MethodPost, URL: srv.URL + path, Body: map[string]any{}, Req: llm.Request{Model: "m"}, Res: res, Client: srv.Client()}
 	}
 
-	for _, path := range []string{"/large-rate-limit", "/oversized-rate-limit"} {
-		if _, err := Stream(context.Background(), call(path), nil); llm.Kind(err) != llm.KindRateLimit {
-			t.Fatalf("%s: error = %v (kind %v), want a rate limit", path, err, llm.Kind(err))
+	// An unbounded read of the inflating body runs until this deadline and
+	// then fails as a timeout, never as a rate limit.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, path := range []string{"/large-rate-limit", "/inflating-rate-limit"} {
+		if _, err := Stream(ctx, call(path), nil); llm.Kind(err) != llm.KindRateLimit {
+			t.Fatalf("%s: stream error = %v (kind %v), want a rate limit", path, err, llm.Kind(err))
 		}
-		if err := Do(context.Background(), call(path), nil); llm.Kind(err) != llm.KindRateLimit {
+		if err := Do(ctx, call(path), nil); llm.Kind(err) != llm.KindRateLimit {
 			t.Fatalf("%s: error = %v (kind %v), want a rate limit", path, err, llm.Kind(err))
 		}
 	}
