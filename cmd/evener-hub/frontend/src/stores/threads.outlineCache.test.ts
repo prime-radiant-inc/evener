@@ -5429,7 +5429,13 @@ describe("outline watches", () => {
     await settleOutlineWritesForTests();
     expect(watched()).toBeUndefined();
 
-    await threadsStore.getState().watchThread(REF, { includeTurns: true });
+    // This case exercises a cache hit before the online read deadline.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await threadsStore.getState().watchThread(REF, { includeTurns: true });
+    } finally {
+      vi.useRealTimers();
+    }
     await settleOutlineWritesForTests();
     expect(readParams).toHaveLength(2);
     expect(readParams[1]).toMatchObject({
