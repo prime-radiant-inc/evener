@@ -21,6 +21,14 @@ inputs:
 runs:
   using: composite
   steps:
+    # Hosted runners differ in CPU model, and so in how long the same work
+    # takes. Every Go lane restores its caches here, so its log names the CPU.
+    - name: Name the runner's CPU
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        lscpu | sed -n 's/^Model name: */cpu model: /p'
+
     # The keys end in the commit, so every save on main is a new entry and
     # every run restores the newest entry by prefix. The Go version is in the
     # prefix because a toolchain bump makes every older entry dead weight.
