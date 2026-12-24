@@ -32,6 +32,8 @@ secret-scan:
 lint-naming: build-dev
 	$(call run_quiet_lint,./evener-dev tomlcheck)
 
+LINT_EVENERFUZZ_PASS ?= all
+
 ## The compile floor for the //go:build evenerfuzz sources: host go vet, a
 ## GOOS=windows go vet that holds the build-tag discipline the untagged
 ## sources get from static-build's cross-vet, each as one invocation over
@@ -52,10 +54,13 @@ lint-naming: build-dev
 ##   Linux, the GOOS=windows vet everywhere.
 ## requires: golangci-lint. Reads .golangci.yml's casing rules, carve-outs,
 ##   and exclusions via --enable-only tagliatelle.
+##   LINT_EVENERFUZZ_PASS picks the passes: all (default), windows (the
+##   GOOS=windows vet) or unix (the rest); CI runs the two on separate runners.
 ## fails-when: host, GOOS=linux, or GOOS=windows go vet -tags evenerfuzz
 ##   fails, or host or GOOS=linux tagliatelle reports a casing violation.
 lint-evenerfuzz:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; if [ "$$host_goos" != windows ]; then GOOS=windows go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi)
+	$(if $(filter all unix windows,$(LINT_EVENERFUZZ_PASS)),,$(error LINT_EVENERFUZZ_PASS must be all, unix, or windows (got $(LINT_EVENERFUZZ_PASS))))
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; $(if $(filter all windows,$(LINT_EVENERFUZZ_PASS)),if [ "$$host_goos" != windows ]; then GOOS=windows go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; )$(if $(filter all unix,$(LINT_EVENERFUZZ_PASS)),go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi))
 
 # lint-eval is the same compile floor for the //go:build eval sources: the
 # live-provider eval suites (context-compaction quality, forced notes). This tag
@@ -122,7 +127,13 @@ lint-internal: build-dev
 # main unlinted, first failing the gate for whoever next runs it on a Mac
 # (agent/execenv/process_boundary_darwin.go arrived with five findings this
 # way, #2847). The separately scoped AppWire/voice pass runs on the host.
+#
+# A part (LINT_GOLANGCI_PART) is one runner's share of a sweep's packages:
+# loading and analysing the agent package takes as long as the other 200
+# together. golangci-lint-scoped.sh owns the parts and checks that they hold
+# every package once.
 LINT_GOLANGCI_PASS ?= all
+LINT_GOLANGCI_PART ?= all
 
 ## golangci-lint across every workspace module in one invocation per build
 ## regime, plus the second AppWire/voice camelCase pass over explicitly
@@ -140,12 +151,15 @@ LINT_GOLANGCI_PASS ?= all
 ##   fuzz module's ordinary Go is covered too.
 ##   LINT_GOLANGCI_PASS picks the passes: all (default), host (the host sweep
 ##   and the AppWire/voice pass) or darwin (the GOOS=darwin sweep, which a
-##   darwin host has no use for); CI runs host and darwin on separate runners.
+##   darwin host has no use for). LINT_GOLANGCI_PART picks the packages: all
+##   (default), agent (the agent package), hub (the hub's packages) or rest.
+##   CI runs each part of each pass on its own runner.
 ## fails-when: golangci-lint fails for the host GOOS or, off darwin, under
 ##   GOOS=darwin.
 lint-golangci:
 	$(if $(filter all host darwin,$(LINT_GOLANGCI_PASS)),,$(error LINT_GOLANGCI_PASS must be all, host, or darwin (got $(LINT_GOLANGCI_PASS))))
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; $(if $(filter all host,$(LINT_GOLANGCI_PASS)),scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml $(APPWIRE_LINT_PATTERNS); )$(if $(filter all darwin,$(LINT_GOLANGCI_PASS)),if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); fi))
+	$(if $(filter all agent hub rest,$(LINT_GOLANGCI_PART)),,$(error LINT_GOLANGCI_PART must be all, agent, hub, or rest (got $(LINT_GOLANGCI_PART))))
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; $(if $(filter all,$(LINT_GOLANGCI_PART)),$(if $(filter all host,$(LINT_GOLANGCI_PASS)),scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml $(APPWIRE_LINT_PATTERNS); )$(if $(filter all darwin,$(LINT_GOLANGCI_PASS)),if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); fi),$(if $(filter all host,$(LINT_GOLANGCI_PASS)),scripts/gate/golangci-lint-scoped.sh part $(LINT_GOLANGCI_PART) "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)"; )$(if $(filter all darwin,$(LINT_GOLANGCI_PASS)),if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/gate/golangci-lint-scoped.sh part $(LINT_GOLANGCI_PART) "$(WORKSPACE_LINT_PATTERNS)" ""; fi)))
 
 ## Remove the current worktree's golangci-lint cache without touching sibling
 ## worktrees or the user's global golangci-lint cache.

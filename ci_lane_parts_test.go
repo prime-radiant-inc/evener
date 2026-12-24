@@ -436,8 +436,10 @@ func TestCIFuzzLanesRunTheWholeReplayOnce(t *testing.T) {
 	}
 }
 
-// The lint cells run every golangci-lint and vet invocation of the unsplit
-// targets once.
+// The tagged lint cells run every golangci-lint and vet invocation of the
+// unsplit targets once. The golangci cells run each part of each sweep once,
+// over the package patterns the unsplit target names;
+// TestLintPartsHoldEveryPackageOnce holds the parts to the whole.
 func TestCILintLanesRunTheWholeLintOnce(t *testing.T) {
 	makePath, err := exec.LookPath("make")
 	if err != nil {
@@ -447,25 +449,37 @@ func TestCILintLanesRunTheWholeLintOnce(t *testing.T) {
 	invocations := func(recipe string) []string {
 		return regexp.MustCompile(`(?:GOOS=\w+ )?(?:go vet|scripts/(?:lib/golangci-lint-serial|gate/golangci-lint-scoped)\.sh) [^;)]*`).FindAllString(recipe, -1)
 	}
-	for _, lane := range []struct {
-		job, target string
-		whole       []string
-	}{
-		{"lint-golangci", "lint-golangci", []string{"lint-golangci"}},
-		{"lint-tagged", `"lint-$TAG"`, []string{"lint-evenerfuzz", "lint-eval"}},
-	} {
-		var got, want []string
-		for _, target := range lane.whole {
-			want = append(want, invocations(makeTargetsDryRun(t, makePath, target))...)
+	cellInvocations := func(job, target string) (runs []string) {
+		for _, cell := range laneCells(t, job, target) {
+			runs = append(runs, invocations(makeRecipe(t, cell))...)
 		}
-		for _, cell := range laneCells(t, lane.job, lane.target) {
-			got = append(got, invocations(makeRecipe(t, cell))...)
-		}
-		slices.Sort(got)
-		slices.Sort(want)
-		if len(want) == 0 || !slices.Equal(got, want) {
-			t.Errorf("%s: the cells run\n%q\nwant what the whole lint runs\n%q", lane.job, got, want)
-		}
+		slices.Sort(runs)
+		return runs
+	}
+
+	var tagged []string
+	for _, target := range []string{"lint-evenerfuzz", "lint-eval"} {
+		tagged = append(tagged, invocations(makeTargetsDryRun(t, makePath, target))...)
+	}
+	slices.Sort(tagged)
+	if got := cellInvocations("lint-tagged", "lint-evenerfuzz"); len(tagged) == 0 || !slices.Equal(got, tagged) {
+		t.Errorf("the lint-tagged cells run\n%q\nwant what the whole lint runs\n%q", got, tagged)
+	}
+
+	const sweep, wire = "scripts/lib/golangci-lint-serial.sh ", "--config .golangci-appwire.yml "
+	whole := invocations(makeTargetsDryRun(t, makePath, "lint-golangci"))
+	if len(whole) != 3 || !strings.HasPrefix(whole[0], sweep) || !strings.HasPrefix(whole[1], sweep+wire) || !strings.HasPrefix(whole[2], "GOOS=darwin "+sweep) {
+		t.Fatalf("the whole golangci lint runs %q, want the host, AppWire and darwin sweeps", whole)
+	}
+	host, appwire, darwin := whole[0][len(sweep):], whole[1][len(sweep+wire):], whole[2][len("GOOS=darwin "+sweep):]
+	var parts []string
+	for _, part := range []string{"agent", "hub", "rest"} {
+		run := "scripts/gate/golangci-lint-scoped.sh part " + part
+		parts = append(parts, fmt.Sprintf("%s %q %q", run, host, appwire), fmt.Sprintf(`GOOS=darwin %s %q ""`, run, darwin))
+	}
+	slices.Sort(parts)
+	if got := cellInvocations("lint-golangci", "lint-golangci"); !slices.Equal(got, parts) {
+		t.Errorf("the lint-golangci cells run\n%q\nwant every part of both sweeps\n%q", got, parts)
 	}
 }
 

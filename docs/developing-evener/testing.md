@@ -604,22 +604,26 @@ required aggregate job passes only when every part does:
 | `web` | `web-unit` (`make test-web WEB_PART=`) | `checks` (typecheck, lint and the script tests) and `k/4`, vitest's own shards |
 | | `web-browser` (`make test-web-browser`) | |
 | `tests` | `tests-parts` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root TEST_ROOT_PART=`) | `hub-1/2`, `hub-2/2`, `cli`, `repo`, `index`, `internal`, `rest` |
-| | `tests-parts` (`TEST_SCOPE=nonroot`, every other module) | |
+| | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=`) | `agent-1`, `agent-2`, `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
 | `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/4` to `hub-4/4`, `cli`, `repo`, `index`, `internal`, `rest` |
 | `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/3` to `3/3`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
 The native gate runs as `make test-native-checks` and two shards of `make
-test-native-unit`, `lint-golangci` as its host and darwin passes, and
-`lint-tagged` as one job per build tag. `web` and `tests` also need `timing-budget`, which adds up the
+test-native-unit`. `static-build` runs as the build, the vet and the
+`GOOS=windows` vet, `lint-golangci` as three package sets for each of its host
+and darwin passes ([CI module concurrency](linting.md#ci-module-concurrency)),
+`lint-tagged` as one job per build tag and one for the `evenerfuzz` tag's
+Windows vet, and `fuzz` as the agent module and every other one (`make fuzz
+FUZZ_PART=`). `web` and `tests` also need `timing-budget`, which adds up the
 timing rows of every part and checks them (see [The Test Timing
 Ratchet](#the-test-timing-ratchet)). `WEB=0` keeps frontend tests from being
 duplicated.
 
 The parts of a lane run each of its tests once. `ci_lane_parts_test.go` runs
 every cell's own CI step against a stand-in for the test runner and checks that
-the selections add up to the whole; the runners' tests, and the
+the selections add up to the whole; the runners' tests and
 each vitest suite's shard check (`scripts/vitest-shards.test.mjs` in the
 frontend, `scripts/check-vitest-shards.mjs` in `mobile-native`), check that a
 selection runs what it names. A lane with one more part needs the matrix cell, the part count

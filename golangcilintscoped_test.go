@@ -113,6 +113,57 @@ func TestTaggedLintSelectsPackagesWithTaggedStructTags(t *testing.T) {
 	}
 }
 
+// The parts together lint exactly the workspace's packages, each once, with the
+// configs the whole sweep gives them, and a package tree the parts no longer
+// fit fails the lint instead of leaving packages out.
+func TestLintPartsHoldEveryPackageOnce(t *testing.T) {
+	t.Parallel()
+	repo := newScopedLintRepo(t)
+	for name, body := range map[string]string{
+		"agent/agent.go":                     "package agent\n",
+		"agent/events/events.go":             "package events\n",
+		"cmd/evener-hub/main.go":             "package main\n\nfunc main() {}\n",
+		"cmd/evener-hub/internal/core/c.go":  "package core\n",
+		"cmd/evener-hubless/main.go":         "package main\n\nfunc main() {}\n",
+		"cmd/evener-hub/onlytests/x_test.go": "package onlytests\n",
+	} {
+		writeTestFile(t, filepath.Join(repo, name), []byte(body), 0o644)
+	}
+	const whole, appwire = "./... ./sub/...", "./wire ./agent ./cmd/evener-hub"
+	const wireConfig = "--config .golangci-appwire.yml "
+	for part, want := range map[string][]string{
+		"agent": {"./agent", wireConfig + "./agent"},
+		"hub":   {"./cmd/evener-hub ./cmd/evener-hub/internal/core ./cmd/evener-hub/onlytests", wireConfig + "./cmd/evener-hub"},
+		"rest":  {"./. ./agent/events ./cmd/evener-hubless ./gone ./plain ./wire ./sub/deep", wireConfig + "./wire"},
+	} {
+		runs, out, err := runScopedLint(t, repo, "part", part, whole, appwire)
+		if err != nil || !slices.Equal(runs, want) {
+			t.Errorf("%s: runs = %q, err = %v; want %q\n%s", part, runs, err, want, out)
+		}
+		runs, out, err = runScopedLint(t, repo, "part", part, whole, "")
+		if err != nil || !slices.Equal(runs, want[:1]) {
+			t.Errorf("%s without AppWire packages: runs = %q, err = %v; want %q\n%s", part, runs, err, want[:1], out)
+		}
+	}
+
+	for name, args := range map[string][]string{
+		"a part's packages outside the sweep":     {"part", "rest", "./wire/... ./sub/...", ""},
+		"AppWire packages outside the sweep":      {"part", "rest", "./...", "./sub/deep"},
+		"a part that does not exist":              {"part", "other", whole, appwire},
+		"a package pattern that matches no files": {"part", "agent", "./missing/...", ""},
+	} {
+		if runs, out, err := runScopedLint(t, repo, args...); err == nil {
+			t.Errorf("%s: runs = %q, want a failure\n%s", name, runs, out)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(repo, "cmd", "evener-hub")); err != nil {
+		t.Fatal(err)
+	}
+	if runs, out, err := runScopedLint(t, repo, "part", "rest", whole, appwire); err == nil {
+		t.Errorf("the hub part has no packages: runs = %q, want a failure\n%s", runs, out)
+	}
+}
+
 func TestChangedLintSelectsChangedPackages(t *testing.T) {
 	t.Parallel()
 	repo := newScopedLintRepo(t)
