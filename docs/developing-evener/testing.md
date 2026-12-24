@@ -1220,7 +1220,19 @@ so a run elsewhere can leave whatever it likes. When there is none, the next run
 on main begins one that reaches back three hours.
 
 **The records.** The last line of a `gate-shadow-record` log, and of its summary,
-is `gate-shadow ` and the record as JSON. To see one verdict, check out the commit a
+is `gate-shadow ` and the record as JSON. This adds up those of a period, by the
+event that started the run:
+
+~~~sh
+GITHUB_REPOSITORY=OWNER/NAME go run ./cmd/evener-gate/bin tally --since 24h
+~~~
+
+It counts the runs, those `unrecorded` and how many of them were `cancelled`,
+those `refused` by reason, and then checks: `checks` judged, and how many were
+`reused`, `waited`, `disputed`, `missed` and `unresolved`. `contradicted` counts
+the reused checks that a pull request's run had failed on the same files, and
+`unknown` those that one had failed on files nobody can tell any more, because
+the request's merge ref has moved. To see one verdict, check out the commit a
 run tested and run
 `GITHUB_REPOSITORY=OWNER/NAME GITHUB_RUN_ID=ID go run ./cmd/evener-gate/bin judge --verdict FILE`.
 

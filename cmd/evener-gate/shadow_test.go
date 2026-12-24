@@ -760,9 +760,70 @@ func TestAnIndexIsReadWholeOrNotAtAll(t *testing.T) {
 	}
 }
 
+// The counts come from the logs of the record jobs alone, so whoever can read
+// a log can check them.
+func TestTheTallyCountsWhatBecameOfTheShadowGate(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	record := func(run *observed, judged bool) {
+		jobs := s.session(run)
+		if judged {
+			jobs.judge()
+		}
+		_, report := jobs.record()
+		id := run.Run.ID*1000 + 900
+		for i, name := range []string{judgeJob, recordJob} {
+			run.Jobs = append(run.Jobs, apiJob{ID: id + int64(i), RunID: run.Run.ID, RunAttempt: 1, Name: name, Status: "completed", Conclusion: "success"})
+		}
+		var log strings.Builder
+		for line := range strings.Lines(report) {
+			log.WriteString("2026-10-20T12:00:00.0000000Z " + line)
+		}
+		s.overrides[fmt.Sprintf("actions/jobs/%d/logs", id+1)] = []byte(log.String())
+	}
+	record(s.prove("HEAD", 1), true)
+	record(s.prove("HEAD", 1, startedBy("merge_group"), failedJob(lane)), true)
+	record(s.prove("HEAD", 1, startedBy("merge_group")), true)
+	record(s.prove("HEAD", 1, startedBy("merge_group")), false)
+	s.prove("HEAD", 1, startedBy("merge_group"), func(o *observed) {
+		o.Run.Conclusion = "cancelled"
+		o.Jobs = append(o.Jobs, apiJob{ID: 1, RunID: o.Run.ID, RunAttempt: 1, Name: judgeJob, Status: "completed", Conclusion: "cancelled"})
+	})
+	// These had no shadow gate, or have not ended.
+	s.prove("HEAD", 1, startedBy("merge_group"))
+	s.prove("HEAD", 1, startedBy("merge_group"), begun(lane))
+	s.answers()
+
+	var stdout, stderr strings.Builder
+	if code := Run([]string{"tally", "--since", "30h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d\n%s", code, stderr.String())
+	}
+	var got map[string]tally
+	if err := json.Unmarshal([]byte(stdout.String()), &got); err != nil {
+		t.Fatal(err)
+	}
+	all := len(catalog)
+	push, group := got["push"], got["merge_group"]
+	if push.Runs != 1 || push.Refused[noIndex] != 1 || push.Checks != 0 || push.Unrecorded != 0 {
+		t.Errorf("push: %+v", push)
+	}
+	if group.Runs != 4 || group.Unrecorded != 1 || group.Cancelled != 1 || group.Refused["no-verdict"] != 1 || group.Checks != 2*all {
+		t.Errorf("merge groups: %+v", group)
+	}
+	if want := 2*len(reusable()) - 1; group.Reused != want || group.SecondsSaved != int64(60*want) || group.Seconds != int64(60*2*all) {
+		t.Errorf("merge groups: %+v, want %d reused", group, want)
+	}
+	if group.Missed != 1 || group.Disputed != 1 || group.Waited != 0 || group.Unresolved != 0 || group.MostRequests == 0 {
+		t.Errorf("merge groups: %+v", group)
+	}
+	if len(got) != 2 {
+		t.Errorf("counted %q", slices.Sorted(maps.Keys(got)))
+	}
+}
+
 func TestRunRequiresACommandAndWhatItNeeds(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {"--verdict", "x"}, {"guess", "--verdict", "x"}, {"judge"}, {"judge", "--verdict", "x", "more"},
+		nil, {"--verdict", "x"}, {"guess", "--verdict", "x"}, {"judge"}, {"judge", "--verdict", "x", "more"}, {"tally"}, {"tally", "--since", "-1h"},
 	} {
 		var stdout, stderr strings.Builder
 		if code := Run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 {

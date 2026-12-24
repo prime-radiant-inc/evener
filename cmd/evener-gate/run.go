@@ -7,7 +7,7 @@
 // It decides nothing. CI runs every check, and beside them two jobs of
 // .github/workflows/ci.yml run this command: judge says which checks it would
 // have reused and which it would have run, and record sets each decision beside
-// the check's real result.
+// the check's real result. tally adds those records up.
 //
 // docs/developing-evener/testing.md ("The Shadow Gate") describes the rules.
 package gate
@@ -27,18 +27,20 @@ import (
 	"time"
 )
 
-// Run runs the command args name, judge or record, in a job of the workflow run
-// GitHub's environment variables describe.
+// Run runs the command args name: judge and record in a job of the workflow
+// run GitHub's environment variables describe, tally anywhere.
 func Run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("evener-gate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "usage: evener-gate judge|record [--repo DIR] --verdict FILE [--index FILE]")
+		_, _ = fmt.Fprintln(stderr, "       evener-gate tally --since DURATION")
 		flags.PrintDefaults()
 	}
 	repo := flags.String("repo", ".", "repository root; HEAD is the commit the run checked out")
 	verdictFile := flags.String("verdict", "", "the verdict, which judge writes and record reads")
 	indexFile := flags.String("index", "", "where record writes the next index, in a run on main")
+	since := flags.Duration("since", 0, "how far back tally counts")
 	usage := func() int {
 		flags.Usage()
 		return 2
@@ -51,12 +53,16 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	hub := github{repository: os.Getenv("GITHUB_REPOSITORY"), requests: &atomic.Int64{}}
-	command := args[0]
-	if (command != "judge" && command != "record") || *verdictFile == "" || flags.NArg() != 0 {
+	var err error
+	switch command := args[0]; {
+	case command == "tally" && *since > 0 && flags.NArg() == 0:
+		err = tallyCommand(hub, now.Add(-*since), now, stdout)
+	case (command == "judge" || command == "record") && *verdictFile != "" && flags.NArg() == 0:
+		job := shadowJob{github: hub, repo: *repo, verdict: *verdictFile, index: *indexFile, now: now}
+		err = job.run(command, stdout)
+	default:
 		return usage()
 	}
-	job := shadowJob{github: hub, repo: *repo, verdict: *verdictFile, index: *indexFile, now: now}
-	err := job.run(command, stdout)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "evener-gate: %v\n", err)
 		return 1
