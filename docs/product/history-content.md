@@ -382,6 +382,11 @@ tool output. The first reader of the display turns gets all the fragments
 received so far in one projection, even before a pane claims the session.
 The browser reuses that projection for repeated reads of the same snapshot.
 
+The cache keeps notices, not streaming text or tool output. When a delta
+changes only a volatile entry in the overlay the cache just observed, it can
+reuse the saved notice set. A notice change or a different starting overlay
+requires a fresh projection. The cache still records current header metadata.
+
 The first delta starts a 60 ms window for notifying the view. Later deltas
 share that deadline; any other thread store change notifies the view
 immediately. A render or a command during the window reads the latest state.

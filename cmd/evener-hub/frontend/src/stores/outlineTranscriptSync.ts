@@ -910,8 +910,17 @@ function wireTurnScalarOf(turn: Turn): CachedTurnScalars {
   };
 }
 
-function displayHeader(model: ThreadModel, ref: string, now: number): NonNullable<CachedSessionMeta["cachedHeader"]> {
-  const overlay = filterOverlayNotices(model.overlay, true);
+function displayHeader(
+  model: ThreadModel,
+  ref: string,
+  now: number,
+  sameNotices?: CachedSessionHeader,
+): CachedSessionHeader {
+  let overlay = sameNotices?.overlay;
+  if (sameNotices === undefined) {
+    const notices = filterOverlayNotices(model.overlay, true);
+    if (Object.keys(notices).length > 0) overlay = notices;
+  }
   return {
     ref,
     threadId: model.threadId,
@@ -920,7 +929,7 @@ function displayHeader(model: ThreadModel, ref: string, now: number): NonNullabl
     model: model.model,
     ...(model.imageSessionId === undefined ? {} : { imageSessionId: model.imageSessionId }),
     ...(model.olderCursor === undefined ? {} : { olderCursor: model.olderCursor }),
-    ...(Object.keys(overlay).length === 0 ? {} : { overlay }),
+    ...(overlay === undefined ? {} : { overlay }),
     savedAt: now,
   };
 }
@@ -929,8 +938,9 @@ function headerForSession(
   session: OutlineSession,
   model: ThreadModel,
   now: number,
+  sameNotices?: CachedSessionHeader,
 ): NonNullable<CachedSessionMeta["cachedHeader"]> {
-  const base = displayHeader(model, session.ref, now);
+  const base = displayHeader(model, session.ref, now, sameNotices);
   if (session.outlineComplete) {
     const { olderCursor: _dropped, ...rest } = base;
     return rest;
@@ -1566,16 +1576,29 @@ export function captureOutlineHistory(
   return changed ? withDisplay(model, history, model.overlay ?? {}) : model;
 }
 
-/**
- * Records the display header (scalars and durable notices) an overlay frame
- * produced. A streamed reply paints from RAM and never reaches the cache.
- */
-export function captureOutlineOverlay(ref: string, model: ThreadModel): void {
+// A delta replaces just its target. Reuse notices only when this holder's
+// input produced the session's current header. A cache restore or another
+// holder's capture supersedes that header. Weak keys keep live bodies out of it.
+const overlayHeaders = new WeakMap<Record<string, OverlayItem>, CachedSessionHeader>();
+
+export function captureOutlineOverlay(
+  ref: string,
+  model: ThreadModel,
+  previous?: ThreadModel["overlay"],
+  deltaKey?: string,
+): void {
   const session = sessions.get(ref);
   if (session === undefined || !session.cacheWritten) return;
-  const header = headerForSession(session, model, Date.now());
-  const changed = !overlaysEqual(session.header?.overlay, header.overlay);
+  const kind = deltaKey === undefined ? undefined : model.overlay?.[deltaKey]?.kind;
+  const sameNotices =
+    (kind === "stream" || kind === "preview" || kind === "tool") &&
+    previous !== undefined &&
+    session.header !== undefined &&
+    overlayHeaders.get(previous) === session.header;
+  const header = headerForSession(session, model, Date.now(), sameNotices ? session.header : undefined);
+  const changed = !sameNotices && !overlaysEqual(session.header?.overlay, header.overlay);
   session.header = header;
+  if (model.overlay !== undefined) overlayHeaders.set(model.overlay, header);
   if (!changed) return;
   session.pending.headerDirty = true;
   scheduleLiveWrite(session);

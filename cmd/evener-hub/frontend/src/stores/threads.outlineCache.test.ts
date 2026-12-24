@@ -4195,6 +4195,102 @@ describe("outline live history", () => {
     },
   );
 
+  it("streams in the background without revisiting notices before the reader opens", async () => {
+    const olderCursor = "cursor-1";
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          response: { olderCursor },
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+        }),
+      );
+    });
+    const lease = acquireBackgroundThread(REF);
+    const notice = itemFixture({ id: "notice:1", turnId: "turn_0", type: "systemMessage" });
+    const stream = itemFixture({ id: "stream:1", turnId: "turn_0", text: "0", status: "inProgress" });
+    try {
+      await lease.ready;
+      await settleOutlineWritesForTests();
+      let noticeReads = 0;
+      emitOverlayUpsert(fake, {
+        key: notice.id,
+        get kind() {
+          noticeReads++;
+          return "notice" as const;
+        },
+        turnId: notice.turnId,
+        item: notice,
+      });
+      emitOverlayUpsert(fake, { key: stream.id, kind: "stream", turnId: stream.turnId, item: stream });
+      expect(noticeReads).toBeGreaterThan(0);
+      noticeReads = 0;
+      const name = "session-2";
+      fake.emitNotification({ method: "evener/thread/name/changed", params: { ref: REF, threadId: THREAD_ID, name } });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 1000);
+      const fragments = Array.from({ length: 20 }, (_, i) => `:${i}`);
+      for (const fragment of fragments) emitOverlayDelta(fake, stream.id, fragment);
+      expect(noticeReads).toBe(0);
+
+      const { result, unmount } = renderHook(() => useTranscript(REF));
+      try {
+        const items = result.current.model?.turns.flatMap((turn) => turn.items);
+        expect(items?.find((item) => item.overlayKey === stream.id)?.pendingText?.join("")).toBe(
+          stream.text + fragments.join(""),
+        );
+        expect(items?.find((item) => item.overlayKey === notice.id)?.id).toBe(notice.id);
+      } finally {
+        unmount();
+      }
+      await flushLiveWrite(liveSession());
+      expect(port.outlines.at(-1)?.meta.cachedHeader).toMatchObject({ name, olderCursor, savedAt: Date.now() });
+    } finally {
+      vi.useRealTimers();
+      await lease.release();
+    }
+    const reopened = await openCachedOutline(undefined, REF);
+    expect(Object.keys(reopened?.model?.overlay ?? {})).toEqual([notice.id]);
+  });
+
+  it("reconciles the live notices after a cache restore, another holder's write or an overlay replacement", async () => {
+    const fake = connectSingleTurnOutlineClient();
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const stream = itemFixture({ id: "stream:1", turnId: "turn_0" });
+    const notice = itemFixture({ id: "notice:1", turnId: "turn_0", type: "systemMessage", text: "1" });
+    emitOverlayUpsert(fake, { key: stream.id, kind: "stream", turnId: stream.turnId, item: stream });
+    emitOverlayUpsert(fake, { key: notice.id, kind: "notice", turnId: notice.turnId, item: notice });
+    await flushLiveWrite(liveSession());
+    emitOverlayDelta(fake, notice.id, "2");
+    await flushLiveWrite(liveSession());
+    expect(port.outlines.at(-1)?.meta.cachedHeader?.overlay?.[notice.id]?.item.text).toBe("12");
+
+    emitOverlayDelta(fake, notice.id, "3");
+    const cached = await openCachedOutline(undefined, REF);
+    expect(cached?.model?.overlay?.[notice.id]?.item.text).toBe("12");
+    emitOverlayDelta(fake, stream.id, "4");
+    await flushLiveWrite(liveSession());
+    expect(port.outlines.at(-1)?.meta.cachedHeader?.overlay?.[notice.id]?.item.text).toBe("123");
+
+    const model = threadsStore.getState().threads.get(REF)!;
+    captureOutlineOverlay(REF, {
+      ...model,
+      overlay: { [notice.id]: { key: notice.id, kind: "notice", turnId: notice.turnId, item: notice } },
+    });
+    await flushLiveWrite(liveSession());
+    expect(port.outlines.at(-1)?.meta.cachedHeader?.overlay?.[notice.id]?.item.text).toBe(notice.text);
+    emitOverlayDelta(fake, stream.id, "5");
+    await flushLiveWrite(liveSession());
+    expect(port.outlines.at(-1)?.meta.cachedHeader?.overlay?.[notice.id]?.item.text).toBe("123");
+
+    putThreadModel(REF, withDisplay(model, model.history!, { [stream.id]: model.overlay![stream.id]! }));
+    emitOverlayDelta(fake, stream.id, "6");
+    await flushLiveWrite(liveSession());
+    closeOutlineSession(REF);
+    const reopened = await openCachedOutline(undefined, REF);
+    expect(reopened?.model?.overlay).toEqual({});
+  });
+
   it("keeps streamed overlay deltas out of durable storage and off the fence read", async () => {
     const fake = connectSingleTurnOutlineClient();
     await threadsStore.getState().ensureThread(REF);
