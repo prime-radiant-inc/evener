@@ -26,7 +26,7 @@ const (
 	verifyCommitOnMain      = "scripts/ops/verify-commit-on-main.sh"
 )
 
-var appleCredentialSecret = regexp.MustCompile(`secrets\.((?:APPLE_|APP_STORE_CONNECT_|(?:MACOS_)?DEVELOPER_ID_|IOS_)[A-Z0-9_]*)|secrets: inherit|toJSON\(secrets\)`)
+var appleCredentialSecret = regexp.MustCompile(`secrets\.(?:APPLE_|APP_STORE_CONNECT_|(?:MACOS_)?DEVELOPER_ID_|IOS_)[A-Z0-9_]*|secrets: inherit|toJSON\(secrets\)`)
 
 func TestAppleCredentialJobsRunInTheReleaseEnvironment(t *testing.T) {
 	paths, err := filepath.Glob(".github/workflows/*.yml")
@@ -53,7 +53,6 @@ func TestAppleCredentialJobsRunInTheReleaseEnvironment(t *testing.T) {
 		if secret := appleCredentialSecret.FindString(string(env)); secret != "" {
 			t.Errorf("%s passes %s to every job through workflow-level env", path, secret)
 		}
-		workflow := readWorkflow(t, path)
 		for name, node := range raw.Jobs {
 			text, err := yaml.Marshal(&node)
 			if err != nil {
@@ -63,7 +62,10 @@ func TestAppleCredentialJobsRunInTheReleaseEnvironment(t *testing.T) {
 			if secret == "" {
 				continue
 			}
-			job := workflow.Jobs[name]
+			var job githubActionsJob
+			if err := node.Decode(&job); err != nil {
+				t.Fatalf("parse %s job %q: %v", path, name, err)
+			}
 			found[filepath.Base(path)+"/"+name] = true
 			if job.Environment != appleReleaseEnvironment {
 				t.Errorf("%s job %q reads %s but its environment is %#v, want %q", path, name, secret, job.Environment, appleReleaseEnvironment)
@@ -81,41 +83,37 @@ func TestAppleCredentialJobsRunInTheReleaseEnvironment(t *testing.T) {
 }
 
 func TestVerifyCommitOnMain(t *testing.T) {
-	origin, onMain := commitOnMainFixture(t)
+	origin, onMain, offMain := commitOnMainFixture(t)
+	script, err := filepath.Abs(verifyCommitOnMain)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name     string
 		checkout string
-		commit   string
+		args     []string
 		wantErr  bool
 	}{
-		{name: "tag at main's head", checkout: "head", commit: onMain[len(onMain)-1]},
-		{name: "tag on an older main commit", checkout: "older", commit: onMain[1]},
-		{name: "commit beyond the shallow checkout of main", checkout: "head", commit: onMain[0]},
-		{name: "tag off main", checkout: "off-main", commit: "off-main", wantErr: true},
-		{name: "unknown commit", checkout: "head", commit: strings.Repeat("e", 40), wantErr: true},
-		{name: "no commit", checkout: "head", commit: "", wantErr: true},
+		{name: "tag at main's head", checkout: "head", args: []string{onMain[2]}},
+		{name: "tag on an older main commit", checkout: "older", args: []string{onMain[1]}},
+		{name: "commit beyond the shallow checkout of main", checkout: "head", args: []string{onMain[0]}},
+		{name: "tag off main", checkout: "off-main", args: []string{offMain}, wantErr: true},
+		{name: "unknown commit", checkout: "head", args: []string{strings.Repeat("e", 40)}, wantErr: true},
+		{name: "no commit", checkout: "head", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout := filepath.Join(t.TempDir(), "checkout")
 			gittest.Run(t, t.TempDir(), "clone", "--quiet", "--depth", "1", "--branch", tc.checkout, "file://"+origin, checkout)
-			commit := tc.commit
-			if commit == "off-main" {
-				commit = gittest.Run(t, checkout, "rev-parse", "HEAD")
-			}
-			args := []string{}
-			if commit != "" {
-				args = append(args, commit)
-			}
-			cmd := exec.Command(filepath.Join(repoRoot(t), verifyCommitOnMain), args...)
+			cmd := exec.Command(script, tc.args...)
 			cmd.Dir = checkout
 			cmd.Env = gittest.Env()
 			out, err := cmd.CombinedOutput()
 			if tc.wantErr && err == nil {
-				t.Fatalf("accepted %q:\n%s", commit, out)
+				t.Fatalf("accepted %q:\n%s", tc.args, out)
 			}
 			if !tc.wantErr && err != nil {
-				t.Fatalf("rejected %q: %v\n%s", commit, err, out)
+				t.Fatalf("rejected %q: %v\n%s", tc.args, err, out)
 			}
 		})
 	}
@@ -124,15 +122,14 @@ func TestVerifyCommitOnMain(t *testing.T) {
 // commitOnMainFixture builds a bare origin whose main has three commits, a tag
 // "head" at main's head, a tag "older" on main's second commit, and a tag
 // "off-main" on a commit branched from main's first commit. It returns the
-// origin and main's commits, oldest first.
-func commitOnMainFixture(t *testing.T) (string, []string) {
+// origin, main's commits oldest first, and the off-main commit.
+func commitOnMainFixture(t *testing.T) (origin string, onMain []string, offMain string) {
 	t.Helper()
 	root := t.TempDir()
-	origin := filepath.Join(root, "origin.git")
+	origin = filepath.Join(root, "origin.git")
 	seed := filepath.Join(root, "seed")
 	gittest.Run(t, root, "init", "--quiet", "--bare", "--initial-branch=main", origin)
 	gittest.Run(t, root, "init", "--quiet", "--initial-branch=main", seed)
-	var onMain []string
 	for _, message := range []string{"first", "second", "third"} {
 		gittest.Run(t, seed, "commit", "--quiet", "--allow-empty", "-m", message)
 		onMain = append(onMain, gittest.Run(t, seed, "rev-parse", "HEAD"))
@@ -143,14 +140,5 @@ func commitOnMainFixture(t *testing.T) (string, []string) {
 	gittest.Run(t, seed, "commit", "--quiet", "--allow-empty", "-m", "off main")
 	gittest.Run(t, seed, "tag", "off-main")
 	gittest.Run(t, seed, "push", "--quiet", "--tags", origin, "main")
-	return origin, onMain
-}
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	root, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return root
+	return origin, onMain, gittest.Run(t, seed, "rev-parse", "HEAD")
 }
