@@ -1308,6 +1308,11 @@ failure limits scale by the run's own medians (see [Scaling by the Run's
 Speed](#scaling-by-the-runs-speed)) — but a package or test genuinely over
 its budget gets faster, never re-blessed.
 
+In CI the check is a job of its own, `timing-budget`, over the rows the parts
+left. Re-running a run's failed jobs therefore judges the same rows again; to
+measure a package again, re-run the job of the part that tests it, which runs
+the check again after it.
+
 ### What Is Budgeted
 
 The gate oversubscribes its runner on purpose: `make test` runs the
@@ -1359,6 +1364,10 @@ uniformly slow runner does not fail the gate while one package far above its
 peers still does. Each measure has its own median: the CPU median scales the
 CPU limit, and the wall median scales the wall backstop, the wall rule for
 rows without CPU, and the named per-test ceilings, which are wall times.
+CI judges the root module's rows, the other modules' and the frontend's apart,
+each with its own medians. The parts of a lane run on different runners, so a
+part whose runner alone is slow is scaled only as far as it moves its module's
+median.
 Warnings stay on the raw ratio. Across five runs of one commit on three CPU
 models, a package's CPU after scaling varied by at most 1.14x run to run
 (`internal/plugins`, which drives real git, 1.27x), its wall time by up to

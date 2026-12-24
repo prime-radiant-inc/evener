@@ -503,7 +503,9 @@ func runTimingBudgetStep(t *testing.T, dir, webResult string) (string, error) {
 // A package split over runners is held to its whole budget: each part's rows
 // are within it, and only their sum shows the breach. The same holds for the
 // frontend suite's reports, and a part that ran without leaving its rows
-// fails the check instead of leaving its tests out of the sum.
+// fails the check instead of leaving its tests out of the sum. A slow runner
+// scales the limits of the module it tested, whatever the other module's
+// runners measured, and one part far slower than its peers still fails.
 func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 	data, err := os.ReadFile("testing-budget.json")
 	if err != nil {
@@ -516,10 +518,22 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 	if err := json.Unmarshal(data, &budget); err != nil {
 		t.Fatal(err)
 	}
-	const hub = "primeradiant.com/evener/cmd/evener-hub"
-	hubPart := func(share float64) string {
-		return fmt.Sprintf("SUM\t%s\t%f\nCPU\t%s\t%f\n", hub, 1.0, hub, share*budget.Packages[hub])
+	row := func(pkg string, share float64) string {
+		pkg = "primeradiant.com/evener" + pkg
+		return fmt.Sprintf("SUM\t%s\t%f\nCPU\t%s\t%f\n", pkg, 1.0, pkg, share*budget.Packages[pkg])
 	}
+	hubPart := func(share float64) string { return row("/cmd/evener-hub", share) }
+	agentPart := func(share float64) string { return row("/agent", share) }
+	restPart := func(share float64) string {
+		return row("/agent/execenv", share) + row("/llm", 1.2*share) + row("/llm/registry", share)
+	}
+	const (
+		hub1, hub2     = "gate-timing-root-hub-1.tsv", "gate-timing-root-hub-2.tsv"
+		rootRest       = "gate-timing-root-rest.tsv"
+		agent1, agent2 = "gate-timing-agent-1.tsv", "gate-timing-agent-2.tsv"
+		nonrootRest    = "gate-timing-nonroot-rest.tsv"
+	)
+	rootPackages := row("", 0.8) + row("/cmd/evener", 0.8) + row("/internal/transcriptindex", 0.8) + row("/server", 0.8) + row("/internal/plugins", 0.8)
 	webPart := func(share float64) string {
 		return fmt.Sprintf(`{"testResults":[{"name":"a.test.ts","assertionResults":[{"fullName":"a","status":"passed","duration":%f}]}]}`,
 			share*budget.WallPackages["web"]*1000)
@@ -530,11 +544,14 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 		webResult string
 		wantOK    bool
 	}{
-		{"parts within the budget together", map[string]string{"1.tsv": hubPart(0.5), "2.tsv": hubPart(0.5)}, "skipped", true},
-		{"parts over the budget only together", map[string]string{"1.tsv": hubPart(0.9), "2.tsv": hubPart(0.9)}, "skipped", false},
-		{"reports within the budget together", map[string]string{"1.tsv": hubPart(0.5), "1.json": webPart(0.5), "2.json": webPart(0.5)}, "success", true},
-		{"reports over the budget only together", map[string]string{"1.tsv": hubPart(0.5), "1.json": webPart(0.9), "2.json": webPart(0.9)}, "success", false},
-		{"no reports from a suite that ran", map[string]string{"1.tsv": hubPart(0.5)}, "success", false},
+		{"parts within the budget together", map[string]string{hub1: hubPart(0.5), hub2: hubPart(0.5)}, "skipped", true},
+		{"parts over the budget only together", map[string]string{hub1: hubPart(0.9), hub2: hubPart(0.9)}, "skipped", false},
+		{"a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(0.6), nonrootRest: restPart(1.35)}, "skipped", true},
+		{"one slow part on a slow runner's run", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(1.8), nonrootRest: restPart(1.35)}, "skipped", false},
+		{"one slow part", map[string]string{rootRest: rootPackages, agent1: agentPart(0.3), agent2: agentPart(1.3), nonrootRest: restPart(0.9)}, "skipped", false},
+		{"reports within the budget together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.5), "2.json": webPart(0.5)}, "success", true},
+		{"reports over the budget only together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.9), "2.json": webPart(0.9)}, "success", false},
+		{"no reports from a suite that ran", map[string]string{hub1: hubPart(0.5)}, "success", false},
 		{"no rows at all", nil, "skipped", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
