@@ -701,7 +701,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if agentName == "" {
 		agentName = defaultAgentName
 	}
-	if cfg.NonInteractive && !s.isSubagentSession() {
+	if cfg.NonInteractive && !s.isSubagentSession() && !s.cfg.ToolsOnlyResume {
 		// Root sessions only. Subagent tasks are populated in spawnAgent
 		// where parentTasks from the coordinator's task_list parameter are
 		// available. Populating here with nil parentTasks would leave the

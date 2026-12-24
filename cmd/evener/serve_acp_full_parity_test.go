@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -406,5 +407,109 @@ func TestServeACPFullParityAskUserPluginsAndToolState(t *testing.T) {
 	}
 	if threadAfter.Thread.Evener.AskPending || threadAfter.Thread.Evener.PendingQuestion != nil {
 		t.Fatalf("expected AskPending=false after clear, got %+v", threadAfter.Thread.Evener)
+	}
+}
+
+type stubManagerHubClient struct {
+	lastReq appwire.SessionOperationRequest
+}
+
+func (c *stubManagerHubClient) State(context.Context) (appwire.ManagerView, error) {
+	return appwire.ManagerView{}, nil
+}
+
+func (c *stubManagerHubClient) Invoke(_ context.Context, req appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	c.lastReq = req
+	return appwire.SessionOperationResponse{
+		Queue: &appwire.TurnQueueResponse{
+			Receipt: appwire.MutationReceipt{ClientMutationID: "m1"},
+		},
+	}, nil
+}
+
+func (c *stubManagerHubClient) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	ch := make(chan appwire.SessionWatchUpdate)
+	close(ch)
+	return ch, nil
+}
+
+func TestServeACPFullManagerDelegateSendRouting(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	stateDir := t.TempDir()
+	sessionID := identifier.MustNewSessionID()
+	tasks := taskpkg.NewTaskStore(stateDir, sessionID)
+
+	fullHost, err := openACPFullHost(acpFullHostOptions{
+		ctx:       t.Context(),
+		profile:   acpprofile.Profile{ID: "claude", Agent: "claude"},
+		cwd:       workDir,
+		stateDir:  stateDir,
+		sessionID: sessionID,
+		tasks:     tasks,
+		launch: acpFullLaunchConfig{
+			manager: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("openACPFullHost(manager): %v", err)
+	}
+	defer fullHost.Close()
+
+	hubClient := &stubManagerHubClient{}
+	fullHost.session.SetHubClient(hubClient)
+
+	// Test both manager-only (delegationEver=false) and manager+delegation (delegationEver=true).
+	for _, delegationEver := range []bool{false, true} {
+		hubClient.lastReq = appwire.SessionOperationRequest{}
+		svc := &acpMCPService{
+			grant:      "mgr-grant",
+			policy:     acpMCPPolicy{fullEver: true, delegationEver: delegationEver},
+			promptLive: func() bool { return true },
+			activeTurn: func() string { return "turn-mgr-parent" },
+			stateDir:   stateDir,
+			sessionID:  sessionID,
+			tasks:      tasks,
+		}
+		svc.bindFullHost(fullHost.session)
+		svc.markCommitted()
+
+		// Verify /tools advertises delegate_send exactly once even when delegationEver is true.
+		toolsRec := httptest.NewRecorder()
+		toolsReq := httptest.NewRequest(http.MethodGet, "/tools", nil)
+		toolsReq.Header.Set(reviewmcp.GrantHeader, "mgr-grant")
+		svc.answerTools(toolsRec, toolsReq)
+		var listed []reviewmcp.Tool
+		if err := json.Unmarshal(toolsRec.Body.Bytes(), &listed); err != nil {
+			t.Fatalf("unmarshal /tools: %v", err)
+		}
+		count := 0
+		for _, td := range listed {
+			if td.Name == "delegate_send" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("delegationEver=%v: delegate_send advertised %d times, want 1", delegationEver, count)
+		}
+
+		// Call delegate_send with Manager args through answerCall.
+		body, err := json.Marshal(reviewmcp.CallRequest{
+			Tool:      "delegate_send",
+			Arguments: json.RawMessage(`{"to":"local:target-session","input_mode":"queue","client_mutation_id":"cm-mgr-1","expected_instance_id":"inst-1","content":"MANAGER_MSG_88"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/call", bytes.NewReader(body))
+		req.Header.Set(reviewmcp.GrantHeader, "mgr-grant")
+		svc.answerCall(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("delegationEver=%v: HTTP status = %d, want 200", delegationEver, rec.Code)
+		}
+		if hubClient.lastReq.Queue == nil || hubClient.lastReq.Queue.Ref != "local:target-session" || len(hubClient.lastReq.Queue.Input) == 0 || hubClient.lastReq.Queue.Input[0].Text != "MANAGER_MSG_88" {
+			t.Fatalf("delegationEver=%v: hub client did not receive manager delegate_send: %+v (body=%s)", delegationEver, hubClient.lastReq.Queue, rec.Body.String())
+		}
 	}
 }

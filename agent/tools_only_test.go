@@ -725,3 +725,70 @@ func TestToolsOnlyAskUserRootOnlyAndPendingSnapshot(t *testing.T) {
 		t.Fatalf("interrupted turn must not restore pending ask, got q:%+v st:%+v", q, st)
 	}
 }
+
+func TestToolsOnlyCodeModeOnlySurfaceAndNonInteractiveAgentPlan(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	stateDir := t.TempDir()
+	prof := provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"})
+
+	// code_mode_only advertises run_code (and direct surface tools) while omitting read_file.
+	codeSess, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:         true,
+		StateDir:          stateDir,
+		CodeMode:          true,
+		ToolMode:          ToolModeCodeModeOnly,
+		CodeWorkerCommand: []string{"/bin/true"},
+		testOnly:          testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(code_mode_only): %v", err)
+	}
+	defer codeSess.Close()
+	var codeNames []string
+	for _, def := range codeSess.ExternalToolDefinitions() {
+		codeNames = append(codeNames, def.Name)
+	}
+	if !slices.Contains(codeNames, "run_code") {
+		t.Fatalf("code_mode_only ExternalToolDefinitions missing run_code: %v", codeNames)
+	}
+	if slices.Contains(codeNames, "read_file") {
+		t.Fatalf("code_mode_only ExternalToolDefinitions must omit read_file: %v", codeNames)
+	}
+
+	// Non-interactive ToolsOnly root with an agent defining default tasks buffers
+	// the task plan in externalStartupContext instead of waking the idle session.
+	pluginDir := makePluginDir(t, "plan-plugin")
+	agentsDir := filepath.Join(pluginDir, "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agentMD := "---\nname: planner\ndescription: Planner agent\ntasks:\n  - description: Inspect repo\n    prompt: PLAN_STEP_SENTINEL_77\n---\nPlanner instructions.\n"
+	if err := os.WriteFile(filepath.Join(agentsDir, "planner.md"), []byte(agentMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	planSess, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:      true,
+		NonInteractive: true,
+		StateDir:       stateDir,
+		PluginDirs:     []string{pluginDir},
+		AgentName:      "plan-plugin:planner",
+		testOnly:       testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(non-interactive planner): %v", err)
+	}
+	defer planSess.Close()
+	var autonomous int
+	planSess.DrainExternalNotifications(func(_ ExternalNotification) error {
+		autonomous++
+		return nil
+	})
+	if autonomous != 0 {
+		t.Fatalf("expected non-interactive agent task plan not to wake idle session, got %d autonomous notifications", autonomous)
+	}
+	contexts, _ := planSess.TakeExternalStartupContext()
+	if len(contexts) == 0 || !strings.Contains(strings.Join(contexts, "\n"), "PLAN_STEP_SENTINEL_77") {
+		t.Fatalf("expected TakeExternalStartupContext to carry agent task plan, got %q", contexts)
+	}
+}

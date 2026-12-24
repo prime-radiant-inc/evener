@@ -117,16 +117,22 @@ func (s *Session) ExternalToolDefinitions() []llm.ToolDefinition {
 	}
 	names := s.reg.Names()
 	slices.Sort(names)
+	s.mu.Lock()
+	codeModeOnly := s.isCodeModeOnlySurfaceLocked()
 	defs := make([]llm.ToolDefinition, 0, len(names))
 	for _, name := range names {
 		rt := s.reg.Get(name)
 		if rt == nil || rt.Exec == nil {
 			continue
 		}
+		if codeModeOnly && !s.isCodeModeOnlyDirectToolLocked(name) {
+			continue
+		}
 		def := rt.Definition
 		def.Parameters = tool.CloneSchemaMap(def.Parameters)
 		defs = append(defs, def)
 	}
+	s.mu.Unlock()
 	return defs
 }
 

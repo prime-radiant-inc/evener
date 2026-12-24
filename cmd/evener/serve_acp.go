@@ -354,7 +354,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 			tools := fullHostMCPTools(fullHost.session)
 			if delegationEver {
-				tools = append(tools, acpMCPDelegationTools()...)
+				tools = appendACPMCPDelegationTools(tools)
 			}
 			var prepErr error
 			launchSpec, prepErr = fullHost.adapter.prepareLaunch(ctx, cmd, profile, sessionDir, id, fullHost.session.SystemPrompt(), tools)
