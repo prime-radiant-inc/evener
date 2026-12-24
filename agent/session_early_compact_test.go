@@ -53,7 +53,7 @@ func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
 
 	// Unfoldable short history never triggers even above the 250k threshold.
 	seedFoldableTurns(t, s, 2)
-	recordUsedTokens(t, s, 70_000)
+	recordUsedTokens(t, s, 250_000)
 	if s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("fired on unfoldable short history")
 	}
