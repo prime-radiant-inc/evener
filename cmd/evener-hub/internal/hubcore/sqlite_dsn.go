@@ -14,9 +14,10 @@ import (
 // lock retry budget in HubIdentityStore.connect.
 const sqliteBusyTimeoutMS = 5000
 
-// SQLite gives new WAL and shared-memory files the database's mode, so
-// creating the database owner-only before the first connection keeps every
-// file of it owner-only from the first byte written.
+// SQLite gives new WAL and shared-memory files the database's mode, so making
+// the database owner-only before the first connection keeps every file of it
+// owner-only from the first byte written. An existing database is tightened
+// too: a configured index can live outside the private state root.
 func prepareSQLiteIndex(path string) error {
 	return prepareSQLiteIndexFS(afero.NewOsFs(), path)
 }
@@ -29,7 +30,10 @@ func prepareSQLiteIndexFS(fs afero.Fs, path string) error {
 	if err != nil {
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return fs.Chmod(path, 0o600)
 }
 
 // openSQLiteDB opens the database at path with dsn after preparing it
