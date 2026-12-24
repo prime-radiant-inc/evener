@@ -164,20 +164,14 @@ func jobstorePackageMetadataEdges(t *testing.T) {
 func jobstorePackageStoreEdges(t *testing.T) {
 	t.Helper()
 	const path = "/jobs.jsonl"
-	for _, setup := range []func(afero.Fs){nil, func(fs afero.Fs) { _ = afero.WriteFile(fs, path, []byte("\n"), 0o644) }} {
-		base := afero.NewMemMapFs()
-		if setup != nil {
-			setup(base)
-		}
-		s := &Store{fs: base, path: path, disableSync: true}
-		_, _ = s.LoadEvents()
-	}
-	for _, fs := range []afero.Fs{
-		&jcpHookFS{Fs: afero.NewMemMapFs(), openErr: jcpInjectedErr},
-		&jcpHookFS{Fs: afero.NewMemMapFs(), statErr: jcpInjectedErr},
-	} {
-		s := &Store{fs: fs, path: path, disableSync: true}
-		_, _ = s.LoadEvents()
+	_, _ = (&Store{fs: afero.NewMemMapFs(), path: path, disableSync: true}).LoadEvents()
+	terminated := afero.NewMemMapFs()
+	_ = afero.WriteFile(terminated, path, []byte("\n"), 0o644)
+	_, _ = jobstorePackageEdgeStore(t, terminated, terminated, path).LoadEvents()
+	for _, fault := range []jcpHookFS{{openErr: jcpInjectedErr}, {statErr: jcpInjectedErr}} {
+		inner := afero.NewMemMapFs()
+		fault.Fs = inner
+		_, _ = jobstorePackageEdgeStore(t, &fault, inner, path).LoadEvents()
 	}
 	base := afero.NewMemMapFs()
 	_ = afero.WriteFile(base, path, []byte("{}\n"), 0o644)
@@ -185,7 +179,7 @@ func jobstorePackageStoreEdges(t *testing.T) {
 		calls := 0
 		fs := &jcpHookFS{Fs: base, wrap: func(f afero.File) afero.File {
 			calls++
-			if calls != 2 {
+			if calls != 1 {
 				return f
 			}
 			if fault == "close" {
@@ -193,29 +187,34 @@ func jobstorePackageStoreEdges(t *testing.T) {
 			}
 			return &jcpHookFile{File: f, readErr: jcpInjectedErr}
 		}}
-		s := &Store{fs: fs, path: path, disableSync: true}
-		_, _ = s.LoadEvents()
+		_, _ = jobstorePackageEdgeStore(t, fs, base, path).LoadEvents()
 	}
 	for _, wrap := range []func(afero.File) afero.File{
 		func(f afero.File) afero.File { return &jcpHookFile{File: f, closeErr: jcpInjectedErr} },
 		func(f afero.File) afero.File { return &jcpHookFile{File: f, seekErr: jcpInjectedErr} },
 	} {
-		fs := &jcpHookFS{Fs: base, wrap: wrap}
-		s := &Store{fs: fs, path: path, disableSync: true}
-		_, _ = s.LoadEvents()
+		_, _ = jobstorePackageEdgeStore(t, &jcpHookFS{Fs: base, wrap: wrap}, base, path).LoadEvents()
 	}
 	_ = afero.WriteFile(base, path, []byte("{}"), 0o644)
 	calls := 0
 	fs := &jcpHookFS{Fs: base, wrap: func(f afero.File) afero.File {
 		calls++
-		if calls == 2 {
+		if calls == 1 {
 			return &jcpHookFile{File: f, readErr: jcpInjectedErr}
 		}
 		return f
 	}}
-	s := &Store{fs: fs, path: path, disableSync: true}
-	_, _ = s.LoadEvents()
+	_, _ = jobstorePackageEdgeStore(t, fs, base, path).LoadEvents()
 	_ = os.ErrNotExist
+}
+
+// jobstorePackageEdgeStore builds a store that reads through fs and appends
+// through a handle on handleFS, the handle Open leaves every store with.
+func jobstorePackageEdgeStore(t *testing.T, fs, handleFS afero.Fs, path string) *Store {
+	t.Helper()
+	f := jcpOpenAferoFile(t, handleFS, path)
+	t.Cleanup(func() { _ = f.Close() })
+	return &Store{fs: fs, path: path, f: f, disableSync: true}
 }
 
 func jobstorePackageMatcherEdges(t *testing.T) {
