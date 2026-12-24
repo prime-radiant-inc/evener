@@ -1420,9 +1420,8 @@ const trailingLineChunk = 64 * 1024
 // It walks backward one fixed-size block at a time, reading each block exactly
 // once, and stops as soon as a newline is in the block or the block reaches the
 // file's start. Only then is the final line itself read, in one pass — so the
-// search never re-reads and reallocates the bytes it has already walked, which
-// is what made the previous growing-window version quadratic in the tail's
-// length.
+// search never re-reads and reallocates the bytes it has already walked, and
+// its cost stays linear in the tail's length.
 //
 // A ctx that is done stops the walk before the next read: this runs under the
 // store mutex, and an abandoned activity refresh must not keep the writer
@@ -1484,14 +1483,14 @@ func (s *Store) trailingLineFromHandleLocked(ctx context.Context, size int64) (i
 // writer's baseline: joining a new record onto a fragment nobody examined is
 // how one malformed line reaches the journal and the next reopen fails on it.
 //
-// Every read and every repair here is performed on the handle the store
-// appends through. Reading the path for
-// evidence and then truncating the handle is how a second replacement's bytes
-// get used to justify a cut on the first one: a replacement holding a single
-// torn record supplies offset zero, and offset zero erases every committed
-// record from the journal that was moved aside. Keeping evidence and repair on
-// one file makes that impossible, and the name is rechecked against the handle
-// before the cut so a file the name no longer reaches is never edited.
+// Every read and every repair here is performed on the handle the store appends
+// through. Reading the path for evidence and then truncating the handle is how a
+// second replacement's bytes get used to justify a cut on the first one: a
+// replacement holding a single torn record supplies offset zero, and offset zero
+// erases every committed record from the journal that was moved aside. Keeping
+// evidence and repair on one file makes that impossible, and the name is
+// rechecked against the handle before the cut so a file the name no longer
+// reaches is never edited.
 //
 // A tail that is not a truncated record is left exactly where it is: cutting
 // it would destroy evidence of real corruption and terminating it would turn
@@ -1576,7 +1575,6 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 		// non-empty line that fails to decode, and every later load of the journal
 		// fails on it — including the load that follows the next append. Removing
 		// it is what leaves the bytes every reader already skips.
-		s.invalidateCursorLocked()
 		return true, s.truncateAndSyncLocked(offset, "blank trailing line")
 	}
 	var e Event
@@ -1587,12 +1585,12 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	} else if !isIncompleteTrailingJSON(line, decodeErr) {
 		return false, nil
 	}
-	// Repairing the tail changes the file under the cursor: re-read from zero.
-	s.invalidateCursorLocked()
 	return true, s.truncateAndSyncLocked(offset, "trailing partial line")
 }
 
 func (s *Store) truncateAndSyncLocked(offset int64, what string) error {
+	// Cutting the tail changes the file under the cursor: re-read from zero.
+	s.invalidateCursorLocked()
 	if err := s.f.Truncate(offset); err != nil {
 		return fmt.Errorf("jobstore: truncate %s: %w", what, err)
 	}
