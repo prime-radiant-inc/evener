@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/llm"
 )
 
@@ -49,9 +51,27 @@ func shellToolCall(id string) llm.ToolCallData {
 	return llm.ToolCallData{ID: id, Name: "exec_command", Arguments: raw, Type: "function"}
 }
 
+// steppingClock moves one step on every read, so an interval measured with two
+// reads is never empty however little work it holds, and one missing either
+// read is. Its waits are the real clock's.
+type steppingClock struct {
+	clock.Clock
+	mu      sync.Mutex
+	elapsed time.Duration
+}
+
+func (c *steppingClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.elapsed += time.Millisecond
+	return time.Unix(1000, 0).Add(c.elapsed)
+}
+
 func TestRoundTimings_Emitted(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
+	clk := &steppingClock{Clock: clock.Real()}
+	started := clk.Now()
 
 	c := llm.NewClient()
 	comm := agenttest.CommunicateCall("c1", "result")
@@ -68,7 +88,7 @@ func TestRoundTimings_Emitted(t *testing.T) {
 	})
 	c.Register(f)
 
-	sess, err := agent.NewSession(c, agent.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfig{})
+	sess, err := agent.NewSession(c, agent.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfigWithClock(agent.SessionConfig{}, clk))
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
@@ -105,6 +125,7 @@ func TestRoundTimings_Emitted(t *testing.T) {
 		t.Fatalf("expected 2 round timings events, got %d", len(timings))
 	}
 
+	var rounds time.Duration
 	for i, rt := range timings {
 		if rt.Round != i {
 			t.Errorf("timing[%d].Round = %d, want %d", i, rt.Round, i)
@@ -112,6 +133,7 @@ func TestRoundTimings_Emitted(t *testing.T) {
 		if rt.TotalRound <= 0 {
 			t.Errorf("timing[%d].TotalRound = %v, expected > 0", i, rt.TotalRound)
 		}
+		rounds += rt.TotalRound
 		if rt.SystemPrompt < 0 {
 			t.Errorf("timing[%d].SystemPrompt = %v, expected >= 0", i, rt.SystemPrompt)
 		}
@@ -142,6 +164,11 @@ func TestRoundTimings_Emitted(t *testing.T) {
 		if rt.ToolExec <= 0 {
 			t.Errorf("timing[%d].ToolExec = %v, expected > 0", i, rt.ToolExec)
 		}
+	}
+	// Both ends of a phase come from the session's clock, so the rounds cannot
+	// outlast it.
+	if moved := clk.Now().Sub(started); rounds > moved {
+		t.Errorf("rounds took %v while the session's clock moved %v", rounds, moved)
 	}
 }
 

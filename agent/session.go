@@ -4339,6 +4339,12 @@ func (s *Session) sclock() clock.Clock {
 	return s.clock
 }
 
+// since reports how far the session's clock has moved past start, an earlier
+// sclock reading: both ends of an interval come from one clock.
+func (s *Session) since(start time.Time) time.Duration {
+	return s.sclock().Now().Sub(start)
+}
+
 // assistantHistoryMessage makes malformed tool arguments replayable in semantic
 // history without changing the provider response used for tool validation: the
 // raw bytes are kept in RawArguments so the durable record still shows what
