@@ -258,6 +258,9 @@ func TestExpand_AtFileConfinement(t *testing.T) {
 		if strings.Contains(got, "TOP-SECRET") {
 			t.Fatalf("got %q, want symlink target content to remain unread", got)
 		}
+		if data, err := readFileUnder(workDir, "note.txt"); err == nil {
+			t.Errorf("readFileUnder read %q, want an error", data)
+		}
 		if !strings.Contains(got, "refusing") {
 			t.Errorf("got %q, want a refusal marker for the escaping symlink", got)
 		}
@@ -293,6 +296,87 @@ func TestExpand_AtFileConfinement(t *testing.T) {
 			t.Errorf("got %q, want an inline error marker naming the broken symlink", got)
 		}
 	})
+
+	t.Run("unresolved target is named as written", func(t *testing.T) {
+		workDir := t.TempDir()
+		outsideDir := t.TempDir()
+		if err := os.Symlink(filepath.Join(outsideDir, "missing.txt"), filepath.Join(workDir, "note.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(workDir, "sub")); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"note.txt", "sub/missing.txt"} {
+			got, err := Expand(context.Background(), "@"+name, "", execenv.NewLocalExecutionEnvironment(workDir))
+			if err != nil {
+				t.Fatalf("Expand: %v", err)
+			}
+			if !strings.Contains(got, name) || strings.Contains(got, outsideDir) {
+				t.Errorf("got %q, want a marker naming only %q", got, name)
+			}
+		}
+	})
+}
+
+// TestExpand_AtFileThroughSymlinkedWorkingDirectory proves the working
+// directory's spelling does not change what @file expands to: every reference
+// gives the same result through a symlink as through the physical path.
+func TestExpand_AtFileThroughSymlinkedWorkingDirectory(t *testing.T) {
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	linked := filepath.Join(t.TempDir(), "workdir")
+	for path, content := range map[string]string{
+		filepath.Join(physical, "notes.txt"): "NOTES BODY",
+		outside:                              "OUTSIDE BODY",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		linked:                                physical,
+		filepath.Join(physical, "absolute"):   filepath.Join(physical, "notes.txt"),
+		filepath.Join(physical, "via-linked"): filepath.Join(linked, "notes.txt"),
+		filepath.Join(physical, "broken"):     "missing-target.txt",
+		filepath.Join(physical, "loop"):       "loop",
+		filepath.Join(physical, "outside"):    outside,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		inlined bool
+	}{
+		{"notes.txt", true},
+		{"absolute", true},
+		{"via-linked", true},
+		{"missing.txt", false},
+		{"broken", false},
+		{"loop", false},
+		{"outside", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := Expand(context.Background(), "@"+tc.name, "", execenv.NewLocalExecutionEnvironment(physical))
+			if err != nil {
+				t.Fatalf("Expand: %v", err)
+			}
+			if (want == "NOTES BODY") != tc.inlined || strings.Contains(want, "OUTSIDE BODY") {
+				t.Fatalf("physical working directory gave %q, want inlined = %v", want, tc.inlined)
+			}
+			got, err := Expand(context.Background(), "@"+tc.name, "", execenv.NewLocalExecutionEnvironment(linked))
+			if err != nil {
+				t.Fatalf("Expand: %v", err)
+			}
+			if got != want {
+				t.Errorf("symlinked working directory gave %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 // TestExpand_AtFileBinaryDegradesGracefully proves a binary file inlined via

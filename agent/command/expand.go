@@ -15,14 +15,18 @@ package command
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/runetrim"
-	"primeradiant.com/evener/identifier"
 )
 
 // maxInlineBytes bounds how much text a single !`cmd` or @file substitution
@@ -180,7 +184,9 @@ func runInlineCommand(ctx context.Context, cmd string, env execenv.ExecutionEnvi
 // hook or permission visibility — so path must be local and its resolved
 // target must remain beneath the resolved working directory. Non-local paths
 // (absolute, or "../"-escaping) and symlinks escaping the directory are
-// refused rather than read. A binary file (containing a NUL byte) degrades to
+// refused rather than read. The working directory and the target are each
+// resolved once, and only the resolved target is opened; if either does not
+// resolve, nothing is opened. A binary file (containing a NUL byte) degrades to
 // a marker instead of inlining bytes that would corrupt the prompt. Any other
 // read failure (missing file, permission error, directory, ...) also degrades
 // to an inline marker instead of failing the whole expansion.
@@ -188,18 +194,58 @@ func readInlineFile(path string, env execenv.ExecutionEnvironment) string {
 	if !filepath.IsLocal(path) {
 		return fmt.Sprintf("[refusing @%s: escapes working directory]", path)
 	}
-	full := filepath.Join(env.WorkingDirectory(), path)
-	if !identifier.PathUnder(identifier.ResolveClean(full), identifier.ResolveClean(env.WorkingDirectory())) {
+	dir, err := filepath.EvalSymlinks(env.WorkingDirectory())
+	if err != nil {
+		return readErrorMarker(path, err)
+	}
+	target, err := filepath.EvalSymlinks(filepath.Join(dir, path))
+	if err != nil {
+		return readErrorMarker(path, err)
+	}
+	rel, err := filepath.Rel(dir, target)
+	if err != nil || !filepath.IsLocal(rel) {
 		return fmt.Sprintf("[refusing @%s: escapes working directory]", path)
 	}
-	data, err := execenv.ReadFileCapped(full)
+	data, err := readFileUnder(dir, rel)
 	if err != nil {
-		return fmt.Sprintf("[error reading %s: %v]", path, err)
+		return readErrorMarker(path, err)
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
 		return fmt.Sprintf("[binary file %s: %d bytes, not inlined]", path, len(data))
 	}
 	return boundText(string(data))
+}
+
+// readErrorMarker reports that path could not be read. It gives the reason
+// and names the file only as the template wrote it, not as it resolved.
+func readErrorMarker(path string, err error) string {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pathErr.Err
+	}
+	return fmt.Sprintf("[error reading %s: %v]", path, err)
+}
+
+// readFileUnder reads the file at rel beneath dir with ReadFileCapped's limits.
+// It opens through an os.Root, so the file is beneath dir when it is opened;
+// that needs read permission on dir and on each directory down to the file.
+func readFileUnder(dir, rel string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return execenv.ReadFileCappedFS(rootFS{root: root}, rel)
+}
+
+// rootFS opens files through an os.Root. ReadFileCappedFS calls only OpenFile,
+// so the embedded Fs stays nil.
+type rootFS struct {
+	afero.Fs
+	root *os.Root
+}
+
+func (r rootFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	return r.root.OpenFile(name, flag, perm)
 }
 
 // boundText truncates s to maxInlineBytes, appending a marker noting the
