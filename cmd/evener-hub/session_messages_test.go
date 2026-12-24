@@ -32,18 +32,36 @@ type messageHub struct {
 
 func newMessageHub(t *testing.T, others ...hubcore.LiveEntry) *messageHub {
 	t.Helper()
+	h := &messageHub{}
+	receiver := startMessageDaemon(t, &peersCallingAdapter{}, func(_ *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+		h.delivered = append(h.delivered, m)
+		return appwire.SessionMessageWoken, nil
+	})
+	h.receiver = receiver.entry.WorkspaceRef
+	h.owner = newMessageOperations(t, []messageDaemon{receiver}, append([]hubcore.LiveEntry{peerEntry(1, "caller")}, others...)...)
+	return h
+}
+
+// messageDaemon is one real session behind its daemon.
+type messageDaemon struct {
+	session *agent.Session
+	entry   rendezvous.Entry
+}
+
+func startMessageDaemon(t *testing.T, adapter llm.ProviderAdapter, accept func(*agent.Session, agent.PeerMessage) (appwire.SessionMessageDelivery, error)) messageDaemon {
+	t.Helper()
 	client := llm.NewClient()
-	client.Register(&peersCallingAdapter{})
+	client.Register(adapter)
 	stateDir, workDir := t.TempDir(), t.TempDir()
-	session, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{StateDir: stateDir, Sandbox: "off"})
+	session, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{StateDir: stateDir, Sandbox: "off", PeerMessaging: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(session.Close)
-	h := &messageHub{receiver: "local:" + session.ID()}
+	ref := "local:" + session.ID()
 	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token"})
 	t.Cleanup(daemon.Close)
-	identity, err := daemonserver.PrepareAppIdentityForRef("local", session.ID(), h.receiver, session.TranscriptPath())
+	identity, err := daemonserver.PrepareAppIdentityForRef("local", session.ID(), ref, session.TranscriptPath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,40 +71,114 @@ func newMessageHub(t *testing.T, others ...hubcore.LiveEntry) *messageHub {
 	daemon.SetSessionTools(func() *agent.Session { return session })
 	daemon.WireTranscriptHistory(session)
 	daemon.SetSessionMessageFunc(func(m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
-		h.delivered = append(h.delivered, m)
-		return appwire.SessionMessageWoken, nil
+		return accept(session, m)
 	})
 	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(upstream.Close)
+	return messageDaemon{session: session, entry: rendezvous.Entry{PID: 1, Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: session.ID(), SessionID: session.ID(), WorkspaceRef: ref, InstanceID: session.ID(), HubToken: "test-token", WorkingDir: workDir, StateDir: stateDir}}
+}
 
-	entry := rendezvous.Entry{PID: 1, Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: session.ID(), SessionID: session.ID(), WorkspaceRef: h.receiver, InstanceID: session.ID(), HubToken: "test-token", WorkingDir: workDir, StateDir: stateDir}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: session.ID()}}
-	}, upstream.Client())
+// newMessageOperations is a hub bound to daemons, whose roster also lists
+// others.
+func newMessageOperations(t *testing.T, daemons []messageDaemon, others ...hubcore.LiveEntry) *sessionOperations {
+	t.Helper()
+	var entries []appsource.LocalDaemonEntry
+	var roster []hubcore.LiveEntry
+	for i, d := range daemons {
+		d.entry.PID = 1000 + i // the roster keys its sessions by process
+		entries = append(entries, appsource.LocalDaemonEntry{Entry: d.entry, SessionID: d.entry.SessionID})
+		roster = append(roster, hubcore.LiveEntry{Entry: d.entry, SessionID: d.entry.SessionID, Status: "idle"})
+	}
+	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry { return entries }, http.DefaultClient)
 	sources := appsource.NewRegistry()
 	sources.Add(source)
-	roster := append([]hubcore.LiveEntry{{Entry: entry, SessionID: session.ID(), Status: "idle"}, peerEntry(1, "caller")}, others...)
-	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test", PeerMessaging: true, Roster: hubcore.NewRosterWithEntries(roster...)})
-	h.owner = &sessionOperations{cfg: cfg, sources: sources, hubID: "hub-test", resolve: NewWebServer(cfg).resolveTopLevelSessionRef}
-	h.owner.install()
+	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test", PeerMessaging: true, Roster: hubcore.NewRosterWithEntries(append(roster, others...)...)})
+	owner := &sessionOperations{cfg: cfg, sources: sources, hubID: "hub-test", resolve: NewWebServer(cfg).resolveTopLevelSessionRef}
+	owner.install()
 	// A running hub retains a relay to every daemon, which keeps its binding live.
-	ref, err := appwire.ParseRef(h.receiver)
-	if err != nil {
-		t.Fatal(err)
+	for _, d := range daemons {
+		ref, err := appwire.ParseRef(d.entry.WorkspaceRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := source.AcquireRelaySession(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(lease.Close)
+		read, err := lease.Read(t.Context(), appwire.ThreadReadParams{Ref: d.entry.WorkspaceRef, Subscribe: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !read.Handoff.Commit() {
+			t.Fatal("initial relay snapshot was not committed")
+		}
 	}
-	lease, err := source.AcquireRelaySession(ref)
-	if err != nil {
-		t.Fatal(err)
+	return owner
+}
+
+// forwardingAdapter answers every turn by messaging the same session, then ends
+// the turn.
+type forwardingAdapter struct{ to string }
+
+func (*forwardingAdapter) Name() string { return "openai" }
+func (*forwardingAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+func (a *forwardingAdapter) Complete(_ context.Context, r llm.Request) (llm.Response, error) {
+	if len(r.Tools) == 0 {
+		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "Loop"}}}}, nil
 	}
-	t.Cleanup(lease.Close)
-	read, err := lease.Read(t.Context(), appwire.ThreadReadParams{Ref: h.receiver, Subscribe: true})
-	if err != nil {
-		t.Fatal(err)
+	for _, part := range r.Messages[len(r.Messages)-1].Content {
+		if part.ToolResult != nil {
+			return activityRelayTool("communicate", map[string]any{"content": "done", "next": "send_and_end_turn"}), nil
+		}
 	}
-	if !read.Handoff.Commit() {
-		t.Fatal("initial relay snapshot was not committed")
+	return activityRelayTool("delegate_send", map[string]any{"to": a.to, "content": "your turn"}), nil
+}
+
+// Sessions that always answer each other stop without their users, however many
+// of them the exchange passes through.
+func TestSessionMessageLoopStopsAtTheLineageLimit(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{2, 3} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			defer cancel()
+			delivered := 0
+			var woken []*agent.Session
+			adapters := make([]*forwardingAdapter, size)
+			daemons := make([]messageDaemon, size)
+			for i := range daemons {
+				adapters[i] = &forwardingAdapter{}
+				daemons[i] = startMessageDaemon(t, adapters[i], func(s *agent.Session, m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+					delivered++
+					woken = append(woken, s)
+					return s.AcceptPeerMessage(m)
+				})
+			}
+			for i := range adapters {
+				adapters[i].to = daemons[(i+1)%size].entry.WorkspaceRef
+			}
+			newMessageOperations(t, daemons)
+
+			if _, err := daemons[0].session.ProcessInput(ctx, "start", nil); err != nil {
+				t.Fatal(err)
+			}
+			for len(woken) > 0 && delivered <= maxLineageSessionMessages {
+				next := woken[0]
+				woken = woken[1:]
+				if _, _, err := next.ProcessPendingUserInput(ctx, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if delivered != maxLineageSessionMessages {
+				t.Fatalf("delivered %d messages, want %d", delivered, maxLineageSessionMessages)
+			}
+		})
 	}
-	return h
 }
 
 func (h *messageHub) send(t *testing.T, request appwire.SessionMessageRequest) (*appwire.SessionMessageResponse, error) {

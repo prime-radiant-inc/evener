@@ -48,8 +48,12 @@ func registerDelegateTool(reg *tool.Registry, s *Session) error {
 		return err
 	}
 	reg.Remove("delegate_send")
+	definition := tool.DefDelegateSendNamed(s.resultToolName())
+	if s.peerMessagingEnabled() {
+		definition = tool.WithPeerRecipient(definition)
+	}
 	return reg.Register(tool.RegisteredTool{
-		Definition: tool.DefDelegateSendNamed(s.resultToolName()),
+		Definition: definition,
 		Limit:      schema.ToolOutputLimit{MaxChars: delegateReportWholeMaxChars, Strategy: schema.TruncTail},
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = env
@@ -76,6 +80,13 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 		return nil, errors.New(`invalid_request: delegate_send reaches only your own delegates; to message your parent, call communicate with next="send_and_continue"`)
 	}
 	message := strings.TrimSpace(stringArg(args, "content"))
+	// Inline agents.send inside run_code supplies its send spec through
+	// context and can unwrap StructuredResult with exact StructuredResultSource
+	// fidelity.
+	sendSpec, _ := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec)
+	if sendSpec == nil && s.addressesPeer(target) {
+		return s.sendToPeer(ctx, args)
+	}
 	wait := 0
 	if n, ok := shellIntArg(args, "max_wait_ms"); ok {
 		if n < 0 {
@@ -86,10 +97,6 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	if wait > 0 {
 		wait = int(clampJobBlockTimeout(wait).Milliseconds())
 	}
-	// Inline agents.send inside run_code supplies its send spec through
-	// context and can unwrap StructuredResult with exact StructuredResultSource
-	// fidelity.
-	sendSpec, _ := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec)
 	outcome := (delegateRuntime{owner: s}).send(ctx, target, message, wait)
 	if sendSpec != nil {
 		copied := outcome.result
