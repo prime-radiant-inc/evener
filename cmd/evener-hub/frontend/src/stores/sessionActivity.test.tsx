@@ -1,10 +1,17 @@
 import type { SessionActivitySummary } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
+import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, test } from "vitest";
 import { connectionStore } from "./connection";
-import { acquireSessionActivity, sessionActivitySnapshot, useSessionActivity } from "./sessionActivity";
+import {
+  acquireSessionActivity,
+  sessionActivitySnapshot,
+  settleSessionActivityForTests,
+  useSessionActivity,
+  useSubagentCounts,
+} from "./sessionActivity";
 import { activityClient, activityRef, activitySummary, activityThread } from "./sessionActivityTestUtils";
 
 afterEach(() => {
@@ -71,6 +78,41 @@ test("summary-only hooks share qualified runtime and lose status trust on discon
   second.unmount();
   await waitFor(() => expect(client.calls.filter(({ method }) => method === "thread/unsubscribe")).toHaveLength(1));
   expect(sessionActivitySnapshot(client, activityRef, "session")).toBeNull();
+});
+
+test("subagent counts ignore row and equal summary publications but follow totals and lost evidence", async () => {
+  const client = activityClient();
+  let completed = 0;
+  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+    ...activitySummary(ref, scope),
+    delegates: { known: true, active: 0, total: completed, completed, failed: 0 },
+  }));
+  connectionStore.getState().connect(client);
+  let renders = 0;
+  const counts = renderHook(() => {
+    renders++;
+    return useSubagentCounts(activityRef);
+  });
+  await waitFor(() => expect(counts.result.current?.total).toBe(0));
+  const settled = renders;
+  const tab = renderHook(() => useSessionActivity(activityRef, "subtree", "delegates"));
+  await waitFor(() => expect(tab.result.current.snapshot?.delegates.rows).toHaveLength(1));
+  const refresh = () =>
+    act(async () => {
+      client.emitNotification(activityChangedNotification({ ref: activityRef, threadId: "owner" }, ["summary"]));
+      await settleSessionActivityForTests(client, activityRef, "subtree", "summary");
+    });
+  await refresh();
+  expect(client.calls.filter(({ method }) => method === "evener/thread/activity/read")).toHaveLength(2);
+  expect.soft(renders - settled).toBe(0);
+  completed = 1;
+  await refresh();
+  expect(counts.result.current).toMatchObject({ active: 0, total: 1, completed: 1 });
+  const failure = new Error();
+  client.on("evener/thread/activity/read", () => Promise.reject(failure));
+  await refresh();
+  expect(tab.result.current.snapshot?.summaryState.error).toBe(failure);
+  expect(counts.result.current).toBeNull();
 });
 
 test("only the visible collection is observed, and tab changes keep the shared owner", async () => {
