@@ -160,7 +160,15 @@ func (p wireProvider) instance(baseURL string, headers map[string]string) regist
 func (p wireProvider) wireClient(t *testing.T, baseURL string, httpClient *http.Client, headers map[string]string) *llm.Client {
 	t.Helper()
 	useWireHTTPClient(t, p.protocol, httpClient)
-	r := llm.LoadFixtureRegistry(t, map[string]registry.Provider{p.name: p.instance(baseURL, headers)})
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{p.name: p.instance(baseURL, headers)}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
 	return llm.NewClient(llm.WithRegistry(r))
 }
 

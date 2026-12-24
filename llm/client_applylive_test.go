@@ -25,16 +25,24 @@ func (p listingProtocol) ListModels(context.Context, registry.Resolved) ([]regis
 // protocol, standing in for the snapshot a bare client resolves against.
 func applyLiveRegistry(t *testing.T, protocolID string) *registry.Registry {
 	t.Helper()
-	r := LoadFixtureRegistry(t, map[string]registry.Provider{
-		"listing": {
-			Base: "openai", Protocol: protocolID, APIKey: "k",
-			Transport: registry.Transport{BaseURL: "https://listing.test"},
-			Models: map[string]registry.Model{
-				"catalog-model":     {Caps: registry.Caps{Tools: new(true)}},
-				"disabled-live-row": {Disabled: new(true)},
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"listing": {
+				Base: "openai", Protocol: protocolID, APIKey: "k",
+				Transport: registry.Transport{BaseURL: "https://listing.test"},
+				Models: map[string]registry.Model{
+					"catalog-model":     {Caps: registry.Caps{Tools: new(true)}},
+					"disabled-live-row": {Disabled: new(true)},
+				},
 			},
-		},
-	})
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
 	return r
 }
 

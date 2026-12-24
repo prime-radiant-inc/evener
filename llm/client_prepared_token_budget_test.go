@@ -120,21 +120,29 @@ func emittedPriceRouteWithTransportBody(t *testing.T, maxInput int, protocol str
 	case registry.ProtocolAnthropic, registry.ProtocolGoogle:
 		base = protocol
 	}
-	r := LoadFixtureRegistry(t, map[string]registry.Provider{
-		"emitted-price": {
-			Base:      base,
-			Protocol:  protocol,
-			Surface:   registry.SurfaceGeneric,
-			APIKey:    "unused",
-			Transport: registry.Transport{BaseURL: srv.URL, Body: body, CountTokensEndpoint: registry.EndpointUnsupported},
-			Caps: registry.Caps{
-				ContextWindow:   new(1_000_000),
-				MaxInputTokens:  new(maxInput),
-				MaxOutputTokens: new(4_096),
-				StrictTools:     new(strict),
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"emitted-price": {
+				Base:      base,
+				Protocol:  protocol,
+				Surface:   registry.SurfaceGeneric,
+				APIKey:    "unused",
+				Transport: registry.Transport{BaseURL: srv.URL, Body: body, CountTokensEndpoint: registry.EndpointUnsupported},
+				Caps: registry.Caps{
+					ContextWindow:   new(1_000_000),
+					MaxInputTokens:  new(maxInput),
+					MaxOutputTokens: new(4_096),
+					StrictTools:     new(strict),
+				},
 			},
-		},
-	})
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
 	c := NewClient(WithRegistry(r))
 	res, err := c.Resolve("emitted-price/model")
 	if err != nil {
