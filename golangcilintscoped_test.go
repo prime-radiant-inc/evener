@@ -1,6 +1,7 @@
 package evener_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,5 +183,61 @@ func TestGolangciLintRunsShareOneLockDirectory(t *testing.T) {
 	}
 	if starting == "" || waiting == "" || starting == waiting {
 		t.Errorf("a waiting run cannot be told from a starting one: %q and %q", waiting, starting)
+	}
+}
+
+// TestGitleaksChangedScanCoversEverythingUnpushed gives gitleaks a stand-in
+// that prints the log gitleaks would parse, so what is under test is which
+// lines real git hands over.
+func TestGitleaksChangedScanCoversEverythingUnpushed(t *testing.T) {
+	t.Parallel()
+	repo := newScopedLintRepo(t)
+	self, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyRepositoryFile(t, self, repo, "scripts/ops/gitleaks-scan.sh", 0o755)
+	writeTestFile(t, filepath.Join(repo, "bin", "gitleaks"), []byte(`#!/bin/sh
+for arg; do case $arg in --log-opts=*) git log -p -U0 ${arg#--log-opts=} ;; esac; done
+exit 3
+`), 0o755)
+	write := func(name, body string) {
+		t.Helper()
+		writeTestFile(t, filepath.Join(repo, name), []byte(body), 0o644)
+	}
+
+	write("notes.txt", "committed then removed\n")
+	gittest.Run(t, repo, "add", ".")
+	gittest.Run(t, repo, "commit", "-qm", "add")
+	write("notes.txt", "clean\n")
+	gittest.Run(t, repo, "commit", "-qam", "remove")
+	write("root.go", "package root // uncommitted\n")
+	write("new.txt", "untracked\n")
+	write("cache/ignored.txt", "ignored\n")
+	before := gittest.Run(t, repo, "status", "--porcelain") + gittest.Run(t, repo, "rev-parse", "HEAD")
+
+	out, err := lintScript(repo, "scripts/ops/gitleaks-scan.sh", "changed").CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 3 {
+		t.Errorf("err = %v, want gitleaks' own exit status", err)
+	}
+	for line, want := range map[string]bool{
+		"+committed then removed":      true,
+		"+package root // uncommitted": true,
+		"+untracked":                   true,
+		"+++ b/new.txt":                true,
+		"+ignored":                     false,
+		"+package plain":               false,
+	} {
+		if got := strings.Contains(string(out), "\n"+line+"\n"); got != want {
+			t.Errorf("scanned %q = %v, want %v\n%s", line, got, want, out)
+		}
+	}
+	if after := gittest.Run(t, repo, "status", "--porcelain") + gittest.Run(t, repo, "rev-parse", "HEAD"); after != before {
+		t.Errorf("the scan changed the checkout:\n%s\nwas\n%s", after, before)
+	}
+
+	gittest.Run(t, repo, "update-ref", "-d", "refs/remotes/origin/main")
+	if out, err := lintScript(repo, "scripts/ops/gitleaks-scan.sh", "changed").CombinedOutput(); err == nil {
+		t.Errorf("an unknown merge base must fail the scan\n%s", out)
 	}
 }

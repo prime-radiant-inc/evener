@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 #
-# gitleaks-scan.sh — repo-wide or corpus-scoped secret scan with gitleaks.
+# gitleaks-scan.sh — repo-wide, unpushed or corpus-scoped secret scan with gitleaks.
 #
 # Usage:
 #   scripts/gitleaks-scan.sh repo      # whole working tree (make secret-scan)
+#   scripts/gitleaks-scan.sh changed   # only what a push could publish (make lint-changed)
 #   scripts/gitleaks-scan.sh corpus    # only the fuzz seed corpora (make fuzz-corpus-scan)
 #
-# Both use the committed .gitleaks.toml ruleset — the same engine the harvester's
+# All use the committed .gitleaks.toml ruleset — the same engine the harvester's
 # write-time barrier shells out to, so the writer and the repo gate cannot drift.
 #
 # If gitleaks is not installed the scan is SKIPPED with a warning and a zero exit
@@ -42,9 +43,35 @@ scan_dir() {
   (cd "${root}" && gitleaks detect --no-git --redact --config "${cfg}" --source "$1")
 }
 
+# scan_changed scans every line added since the merge base with origin/main: by
+# each commit, so a secret that a later commit removes is still found, and by
+# the working tree, untracked files included. The working tree is given to
+# gitleaks as a commit on the merge base that no ref names, built in a copy of
+# the index, so the branch and the real index stay as they are. Diff paths are
+# relative to the repo root, as scan_dir's are. Only the repository's own git
+# configuration applies, because a user's can change the log gitleaks parses.
+scan_changed() {
+  local base index tree snapshot
+  cd "${root}"
+  base="$(git merge-base origin/main HEAD)"
+  index="$(mktemp "${TMPDIR:-/tmp}/evener-gitleaks-index.XXXXXX")"
+  # shellcheck disable=SC2064 # expand now: index is local
+  trap "rm -f '${index}'" EXIT
+  cp "$(git rev-parse --git-path index)" "${index}"
+  GIT_INDEX_FILE="${index}" git add -A
+  tree="$(GIT_INDEX_FILE="${index}" git write-tree)"
+  snapshot="$(git -c user.name=evener -c user.email=evener@localhost \
+    commit-tree -p "${base}" -m "working tree" "${tree}")"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    gitleaks git --redact --config "${cfg}" --log-opts="HEAD ${snapshot} ^${base}" .
+}
+
 case "${mode}" in
   repo)
     scan_dir "."
+    ;;
+  changed)
+    scan_changed
     ;;
   corpus)
     status=0
@@ -55,7 +82,7 @@ case "${mode}" in
     exit "${status}"
     ;;
   *)
-    echo "usage: $0 {repo|corpus}" >&2
+    echo "usage: $0 {repo|changed|corpus}" >&2
     exit 2
     ;;
 esac

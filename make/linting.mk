@@ -393,20 +393,24 @@ LINT_TARGETS := lint-naming lint-gofmt lint-evenerfuzz lint-eval lint-internal l
 lint: $(LINT_TARGETS)
 
 ## The local lint before a push: golangci-lint's usual rules on only the Go
-## packages that differ from the merge base with origin/main, plus the checks
-## that are quick over the whole tree. CI runs the full `make lint` set.
+## packages that differ from the merge base with origin/main, a secret scan of
+## everything new since then, and the checks that are quick over the whole
+## tree. CI runs the full `make lint` set.
 ## proves: Packages with a changed, uncommitted or untracked .go file pass both
 ##   golangci-lint configs for the host OS, as do all packages if
-##   .golangci*.yml or .tool-versions changed; and lint-gofmt, lint-naming,
-##   lint-internal, lint-package-imports, lint-js-toolchain-pins and
-##   lint-repo-audit pass.
+##   .golangci*.yml or .tool-versions changed; no secret matches the gitleaks
+##   ruleset in any line added since the merge base, whether in a commit
+##   (even if a later one removes it), uncommitted or untracked; and
+##   lint-gofmt, lint-naming, lint-internal, lint-package-imports,
+##   lint-js-toolchain-pins and lint-repo-audit pass.
 ## trigger: Local, before pushing. Fetch origin first if origin/main is old.
-## requires: golangci-lint, node and origin/main. Leaves to CI: unchanged packages
-##   that a change breaks, files for another OS, lint-evenerfuzz, lint-eval,
+## requires: golangci-lint, node, origin/main, and gitleaks, whose local
+##   absence only warns. Leaves to CI: unchanged packages that a change
+##   breaks, files for another OS, lint-evenerfuzz, lint-eval,
 ##   lint-generated, lint-fuzz-registry, lint-prompt-eval,
-##   lint-go-module-consumer and secret-scan.
+##   lint-go-module-consumer and secret-scan's whole-tree scan.
 ## fails-when: Any of those checks fails, or git or go cannot tell which
 ##   packages changed.
 # lint-changed runs part of what LINT_TARGETS runs, for local use; keep it out of LINT_TARGETS, which already covers every package.
 lint-changed: lint-gofmt lint-naming lint-internal lint-package-imports lint-js-toolchain-pins lint-repo-audit
-	$(call run_quiet_lint,export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; scripts/gate/golangci-lint-scoped.sh changed "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)")
+	$(call run_quiet_lint,set -e; scripts/ops/gitleaks-scan.sh changed; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; scripts/gate/golangci-lint-scoped.sh changed "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)",preserve-gitleaks-warning)

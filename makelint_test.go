@@ -478,6 +478,7 @@ func TestLintSweepsAreMergedPerBuildRegime(t *testing.T) {
 		"lint-changed": {
 			golangciRuns: []string{
 				`scripts/gate/golangci-lint-scoped.sh changed "` + sweep[1:] + `" "./server/... ./agent ./cmd/evener-hub `,
+				"scripts/ops/gitleaks-scan.sh changed;",
 				// run_quiet_lint leaves the caller's stderr open for the lock notice.
 				`9>&2 >"$log"`,
 			},

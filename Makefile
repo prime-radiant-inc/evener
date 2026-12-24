@@ -42,7 +42,7 @@ define run_quiet_lint
 	( $(1) ) 9>&2 >"$$log" 2>&1; status=$$?; \
 	if [ "$$status" -eq 0 ]; then \
 		if [ "$(2)" = preserve-gitleaks-warning ]; then \
-			grep -F 'warning: gitleaks not installed; skipping repo secret scan' "$$log" >&2 || :; \
+			grep -F 'warning: gitleaks not installed; skipping' "$$log" >&2 || :; \
 		fi; \
 		if [ "$(2)" = preserve-notes ]; then \
 			grep '^NOTE ' "$$log" >&2 || :; \
