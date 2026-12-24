@@ -133,6 +133,9 @@ func (s *Store) Clear(name string) error {
 	defer s.mu.Unlock()
 	name = strings.ToLower(name)
 	prev, had := s.data.Providers[name]
+	if !had {
+		return nil
+	}
 	delete(s.data.Providers, name)
 	if err := s.save(); err != nil {
 		restoreEntry(s.data.Providers, name, prev, had)

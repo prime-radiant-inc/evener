@@ -281,8 +281,8 @@ func TestStore_WithoutAFileRefusesWrites(t *testing.T) {
 	if v, ok := s.Get("work"); ok {
 		t.Errorf("a refused Set left %q in memory", v)
 	}
-	if err := s.Clear("work"); !errors.Is(err, ErrNoFile) {
-		t.Errorf("Clear on a store with no file = %v, want ErrNoFile", err)
+	if err := s.Clear("work"); err != nil {
+		t.Errorf("Clear of an absent entry on a store with no file = %v, want nil: nothing changes", err)
 	}
 }
 

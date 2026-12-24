@@ -3,6 +3,7 @@ package cmdutil
 import (
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"testing"
 
@@ -132,6 +133,30 @@ func TestStateRootFromLookup(t *testing.T) {
 // used to key off the raw workDir, so launching from a linked worktree
 // computed a different project state dir than launching from the main repo
 // root. DefaultProjectStateDir must key both the same.
+// An environment with no HOME resolves the state root a process on this host
+// would: under the account database's home, as the child daemon does.
+func TestLocalStateRootFromLookupUsesTheAccountHomeWithoutHOME(t *testing.T) {
+	account, err := user.Current()
+	if err != nil || !filepath.IsAbs(account.HomeDir) {
+		t.Skipf("no absolute account home for the current user: %v", err)
+	}
+	noHome := func(string) (string, bool) { return "", false }
+	got, err := LocalStateRootFromLookup(noHome)
+	if want := filepath.Join(account.HomeDir, ".local", "state", "evener"); err != nil || got != want {
+		t.Fatalf("LocalStateRootFromLookup(no HOME) = %q, %v, want %q", got, err, want)
+	}
+	xdg := t.TempDir()
+	withXDG := func(name string) (string, bool) {
+		if name == envvars.XDGStateHome.Name {
+			return xdg, true
+		}
+		return "", false
+	}
+	if got, err := LocalStateRootFromLookup(withXDG); err != nil || got != filepath.Join(xdg, "evener") {
+		t.Fatalf("LocalStateRootFromLookup(XDG_STATE_HOME) = %q, %v, want it under %q", got, err, xdg)
+	}
+}
+
 func TestDefaultProjectStateDir_LinkedWorktreeSameAsMain(t *testing.T) {
 	main, wt := gittest.NewLinkedWorktree(t)
 
