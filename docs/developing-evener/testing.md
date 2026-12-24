@@ -623,11 +623,10 @@ duplicated.
 
 The parts of a lane run each of its tests once. `ci_lane_parts_test.go` runs
 every cell's own CI step against a stand-in for the test runner and checks that
-the selections add up to the whole; the runners' tests and
-each vitest suite's shard check (`scripts/vitest-shards.test.mjs` in the
-frontend, `scripts/check-vitest-shards.mjs` in `mobile-native`), check that a
-selection runs what it names. A lane with one more part needs the matrix cell, the part count
-its step passes, and the cell's entry in `cmd/evener-cilanes/lanes.go`.
+the selections add up to the whole; the runners' tests, and the frontend's
+`scripts/vitest-shards.test.mjs` for vitest's own shards, check that a selection
+runs what it names. A lane with one more part needs the matrix cell, the part
+count its step passes, and the cell's entry in `cmd/evener-cilanes/lanes.go`.
 
 Every CI job carries a `timeout-minutes` of about three times its slowest green
 run, never under twenty minutes, so a hang ends in tens of minutes rather than
@@ -1193,8 +1192,8 @@ What is cached, and where it is saved:
   `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
   module the entry lacks downloads it on each run.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
-  `golangci-lint-tagged-…`, a few megabytes each, saved by the two lint lanes on
-  main. With both it and the Go build cache warm, the whole golangci sweep takes
+  `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary
+  beside the analysis results, saved by the two lint lanes on main. With both it and the Go build cache warm, the whole golangci sweep takes
   seconds; with only the build cache, about four minutes.
 - **Nothing else.** setup-go's and setup-node's built-in caches stay off: they
   save from whichever ref first misses their key, pull requests and merge-queue
@@ -1240,8 +1239,8 @@ The rules that keep the budget:
   main push it deletes each `go-*`, `gomod-*`, `golangci-lint-*` and
   `ios-deriveddata-*` entry on main that a newer entry of the same kind
   supersedes. It collects what a lane's own delete skipped: an exact-hit
-  re-run, a failed save, the golangci-lint analysis caches (a few MB, left to
-  the prune rather than given their own delete steps), and the iOS entry when
+  re-run, a failed save, the golangci-lint caches (tens of megabytes, left
+  to the prune rather than given their own delete steps), and the iOS entry when
   its own workflow's delete did not run. A key's Go version and linter-config
   components belong to the generation too: a toolchain or config bump makes
   every older entry dead weight, so the job strips those components as well

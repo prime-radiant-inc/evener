@@ -111,8 +111,7 @@ build-dev:
 	printf 'build evener-dev: exit %s (%ss)\n' "$$status" "$$(($$(date +%s) - $$start))"; exit $$status
 
 ## Build evener-dev's `dev` subcommands alone, for the gates.
-# It links no agent code, so an agent change neither rebuilds it nor brings the
-# lanes that need only it (cmd/evener-cilanes) into a CI run.
+# It links no agent code, so an agent change leaves its build cached.
 build-dev-gate:
 	@echo 'go build -o evener-dev-gate ./cmd/evener-dev/gatebin/'; start="$$(date +%s)"; \
 	status=0; go build -o evener-dev-gate ./cmd/evener-dev/gatebin/ || status=$$?; \

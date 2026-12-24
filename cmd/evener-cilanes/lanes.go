@@ -67,7 +67,7 @@ func otherRootPackage(dir, moduleDir string) bool {
 }
 
 // catalog lists the skippable lanes in ci.yml's job order, with what each
-// one runs. web-unit runs the frontend gate through the dev binary, and
+// one runs. web-unit runs the frontend gate through the gate binary, and
 // web-browser runs the Playwright E2E smoke suite against the built hub and
 // evener-dev web-e2e-server; static-build's make build compiles the frontend
 // into the hub. The per-cell lanes mirror make test's TEST_SCOPE and
