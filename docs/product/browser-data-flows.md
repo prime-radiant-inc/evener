@@ -184,6 +184,11 @@ client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
 after missing any of it gets `evener/thread/resync` as its first frame. The
 other subscribers missed nothing and get none.
 
+A read can also overtake changes of the queue that were sent before it. A
+`thread/queueChanged` with a lower revision than the queue held for the same
+thread does not replace it, so a waiting message stays on screen. A Clear starts
+a new thread with a new queue.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
