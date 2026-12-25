@@ -637,14 +637,17 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 				chat.opening = c
 			}
 		}
+		// The session started before opened in its place. The form keeps what was
+		// typed, and the person opens it again.
+		away := why == "the new-session form went away"
 		if taken {
 			r.tookBy[x.Marker] = c
-		} else {
+		} else if !away || tries == 1 {
 			down.why = why
 			r.turnedDown(down)
 		}
 		r.W.K.Trace.Note(x.Client, "sent", fmt.Sprintf("%s taken=%v %s", x.Marker, taken, why))
-		if chat != nil && why == "the model is not offered" && tries > 1 {
+		if chat != nil && (away || why == "the model is not offered") && tries > 1 {
 			chat.starting = c
 			r.W.After(2*time.Second, func() {
 				chat.starting = nil

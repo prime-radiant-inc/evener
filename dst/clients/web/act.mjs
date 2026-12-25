@@ -231,6 +231,9 @@ const SETTLING = 30_000;
 async function start(page, { text, images = [], host, cwd, model }) {
   const { document: doc, realm } = page;
   const card = () => find(doc, "[data-testid=spawn-prompt-card]");
+  // The form of a session that is still starting closes when the answer comes, whatever was typed into it since.
+  const starting = () => card() !== null && propsAbove(card(), (p) => p.draft?.fields !== undefined && p.draft?.busyRef !== undefined)?.draft.busyRef.current === true;
+  if (starting() && (text === undefined || !(await realm.until(() => !starting(), SETTLING)))) return refused("abandoned");
   if (card() === null) {
     if (!(await page.click(button(doc, /^new session$/i)))) return refused("no New session control");
     if (!(await realm.until(() => card() !== null, PATIENCE))) return refused("the new-session form did not appear");
