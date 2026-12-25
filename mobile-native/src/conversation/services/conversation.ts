@@ -108,7 +108,7 @@ export interface ConversationServiceOptions<ReadLease = unknown> {
 	// the same raw response back so the runtime can settle its dispatch gate
 	// from exactly the snapshot that produces the conversation projection. A
 	// host that has no runtime passes neither and nothing changes.
-	readonly onReadStart?: (threadRef: string, expectedThreadId?: string) => ReadLease | undefined;
+	readonly onReadStart?: (threadRef: string) => ReadLease | undefined;
 	readonly onReadComplete?: (lease: ReadLease | undefined, response: ThreadReadResponse) => void | Promise<unknown>;
 }
 
@@ -607,8 +607,9 @@ export function createConversationService<ReadLease = unknown>(
 	// Hand the same raw authoritative read back to the host's fence. A fence
 	// failure is non-fatal to the conversation read: the read itself succeeded,
 	// and a fence that cannot settle leaves the runtime's durable dispatch gate
-	// blocked (the fail-safe direction) until a later read reconciles it. It must
-	// never turn a good projection into a conversation error.
+	// blocked (the fail-safe direction) until a later read reconciles it. The
+	// host that owns the gate asks for that read. The failure must never turn a
+	// good projection into a conversation error.
 	async function reconcileRead(lease: ReadLease | undefined, response: ThreadReadResponse): Promise<void> {
 		if (options.onReadComplete === undefined) return;
 		try {
@@ -627,9 +628,8 @@ export function createConversationService<ReadLease = unknown>(
 			// lives exclusively in thread/turns/list. beginOpen clears BOTH ref
 			// and capabilities before the await so the service is fail-closed
 			// during the read; the pair is installed together only on success.
-			const expectedThreadId = threadId ?? undefined;
 			const epoch = beginOpen(threadRef);
-			const readLease = options.onReadStart?.(threadRef, expectedThreadId);
+			const readLease = options.onReadStart?.(threadRef);
 			const response: ThreadReadResponse = await subscribedRead(threadRef).read({ includeTurns: true });
 			// Compute ALL response-derived projection work BEFORE committing the
 			// pair — a throw here leaves ref+capabilities null/fail-closed. Only
@@ -668,9 +668,8 @@ export function createConversationService<ReadLease = unknown>(
 		async readProjection(threadRef, heldSnapshot) {
 			const pagingInstance =
 				ref === threadRef ? instanceId : pendingProjection?.ref === threadRef ? pendingProjection.instanceId : null;
-			const expectedThreadId = threadId ?? undefined;
 			const epoch = beginOpen(threadRef);
-			const readLease = options.onReadStart?.(threadRef, expectedThreadId);
+			const readLease = options.onReadStart?.(threadRef);
 			const readOnce = (snapshot?: SnapshotIdentity) =>
 				subscribedRead(threadRef).read({
 					includeTurns: true,
