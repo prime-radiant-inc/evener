@@ -277,13 +277,12 @@ func TestUpdateAutoUpgrade_AggregatesFailuresButKeepsGoing(t *testing.T) {
 // upgrade attempt (inside UpdateAutoUpgrade, gated on the same lock) cannot
 // possibly proceed until the test releases it — that part has no race
 // window. Sweep A is simulated with a direct, lock-holding upgradeLocked
-// call standing in for "some other sweep already got there first". The one
-// timing-sensitive detail is that B's unlocked "which plugins exist" read
-// should happen before sweep A's write for the interleaving to be
-// interesting; a short sleep biases the scheduler toward that (a plain file
-// read vs. a git clone). Confirmed by temporarily reintroducing the old
-// stale-snapshot comparison in UpdateAutoUpgrade: this test fails against
-// that code and passes against the fix.
+// call standing in for "some other sweep already got there first". The test
+// waits until B is backing off from the held lock, so B has read what it will
+// read before the lock and the upgrade lands while B is waiting. Confirmed
+// by temporarily reintroducing the old stale-snapshot comparison in
+// UpdateAutoUpgrade: this test fails against that code and passes against
+// the fix.
 func TestUpdateAutoUpgrade_ConcurrentSweepDoesNotDuplicateReport(t *testing.T) {
 	skipWithoutGit(t)
 	mktRepo, pluginRepo := makeGitBackedMarketplace(t, "widget")
@@ -311,6 +310,7 @@ func TestUpdateAutoUpgrade_ConcurrentSweepDoesNotDuplicateReport(t *testing.T) {
 		t.Fatalf("acquireLock: %v", err)
 	}
 
+	waiting := signalFirstLockWait(t)
 	var wg sync.WaitGroup
 	var bUpdated []UpgradedPlugin
 	var bErr error
@@ -318,11 +318,9 @@ func TestUpdateAutoUpgrade_ConcurrentSweepDoesNotDuplicateReport(t *testing.T) {
 		bUpdated, bErr = m2.UpdateAutoUpgrade(context.Background())
 	})
 
-	// Bias the scheduler toward sweep B completing its cheap, unlocked "list
-	// installed plugins" read before we perform the real upgrade below. This
-	// cannot make the test flaky in the other direction: B's per-plugin work
-	// is gated on the lock we hold regardless of when this fires.
-	time.Sleep(20 * time.Millisecond)
+	// B is backing off from the lock we hold, so the upgrade below lands
+	// while B is waiting.
+	awaitLockWait(t, waiting)
 
 	// Simulate sweep A completing the real upgrade while B is blocked.
 	entry, changed, skipped, err := m1.upgradeLocked(context.Background(), "widget", "acme", false)

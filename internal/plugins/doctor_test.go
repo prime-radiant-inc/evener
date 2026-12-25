@@ -162,13 +162,14 @@ func TestDoctor_OrphanCacheDir_ReadsTheRegistryAMaterializeLeftBehind(t *testing
 		err      error
 	}
 	reports := make(chan report, 1)
+	waiting := signalFirstLockWait(t)
 	go func() {
 		findings, doctorErr := m.Doctor()
 		reports <- report{findings, doctorErr}
 	}()
 
 	// The walk must wait until the writer has recorded its registry entry.
-	time.Sleep(200 * time.Millisecond)
+	awaitLockWait(t, waiting)
 	saveErr := SaveRegistry(m.registryPath(), Registry{Plugins: map[string][]InstallEntry{
 		"widget@acme": {{InstallPath: dir, Version: "1.0.0", Enabled: true, Source: Source{Kind: SourceGitHub, Repo: "acme/widget"}}},
 	}})

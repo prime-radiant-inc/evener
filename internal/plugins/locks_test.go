@@ -312,10 +312,7 @@ func TestAcquireLock_ObservesContextCancellation(t *testing.T) {
 	defer release()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
+	cancelOnFirstLockWait(t, cancel)
 	start := time.Now()
 	_, err = acquireLock(ctx, lp, 30*time.Second)
 	if err == nil {
