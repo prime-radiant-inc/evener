@@ -81,6 +81,7 @@ import {
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
   type ThreadSubscriptionLease,
+  UnansweredForks,
   WireError,
   wireRejectionPayload,
   wireThreadSubscriptions,
@@ -8298,6 +8299,10 @@ function requireClient(): AppwireClientLike {
   return client;
 }
 
+// Fork requests whose answer never came, for the life of this page. Pressing
+// the same fork again asks for the session the hub may already have made.
+const unansweredForks = new UnansweredForks();
+
 // One request on the wired client, with a wire Conflict reported as ConflictError.
 async function requestMappingConflict<M extends MethodName>(
   method: M,
@@ -9489,7 +9494,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async forkFromTurn(ref, opts) {
-    return requestMappingConflict("thread/fork", { ...opts, ref });
+    const client = requireClient();
+    try {
+      return await unansweredForks.send(client, { ...opts, ref }, createSecureUUID);
+    } catch (err) {
+      throw mapConflict(err);
+    }
   },
 
   async listModels(host, refresh) {
