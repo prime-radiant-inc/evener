@@ -254,7 +254,7 @@ func TestCompactionRequestIsAnsweredWithinItsBound(t *testing.T) {
 
 	for _, early := range []string{"answered", "left"} {
 		ctx, leave := context.WithCancel(patient)
-		defer leave()
+		t.Cleanup(leave)
 		first = request(ctx)
 		awaitValue(t, summarizer.entered, "the summarizer call")
 		fakeClock.Advance(compactionAnswerBound - time.Second)
