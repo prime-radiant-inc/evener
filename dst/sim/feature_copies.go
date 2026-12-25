@@ -240,6 +240,11 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		old := *source
 		old.Slot, old.Of, old.Gone, old.Born = 1000+len(r.Chats), source.Slot, "cleared", asked
 		r.Chats[old.Slot] = &old
+		for _, c := range r.chats() { // copies were made of what it was
+			if c.From == source {
+				c.From = &old
+			}
+		}
 		source.Ref = r.refOf(source)
 		source.ID, source.File, source.From, source.Cut = m.Thread.ID, r.recordOf(m.Thread.ID), nil, false
 	}

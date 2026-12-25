@@ -182,6 +182,10 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 			}
 			for _, x := range p.Rows {
 				if x.Status == "running" || x.Status == "inProgress" || x.Status == "in_progress" {
+					if c.Cut { // docs/product/lifecycles.md: an entry without a turn leaves that open
+						w.known("tool of an older version", fmt.Sprintf("%s: row %q in chat %d is %s for ever", id, x.Text, c.Slot, x.Status))
+						continue
+					}
 					w.fault("stuck", fmt.Sprintf("%s: row %q (%s) in chat %d is %s for ever", id, x.Text, x.Kind, c.Slot, x.Status))
 				}
 			}
