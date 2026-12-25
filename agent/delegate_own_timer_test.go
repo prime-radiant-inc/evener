@@ -147,7 +147,9 @@ func (f *ownTimerFixture) rest(t *testing.T, watch string) delegateResult {
 	return result
 }
 
-// awaitRest waits until the delegate has settled and its idle release is armed.
+// awaitRest waits until the delegate has settled, its idle release is armed and
+// no turn counts as in flight: a release refuses until then, and its next try
+// is a whole window away on a clock only the test moves.
 func (f *ownTimerFixture) awaitRest(t *testing.T, d delegateResult) {
 	t.Helper()
 	waitForStableSupervisionRun(t, f.root, d.ChildSessionID)
@@ -156,6 +158,10 @@ func (f *ownTimerFixture) awaitRest(t *testing.T, d delegateResult) {
 		tree.mu.Lock()
 		defer tree.mu.Unlock()
 		return tree.idleReleaseTimers[d.DelegateID].timer != nil
+	})
+	testwait.Until(t, "the last turn to leave the runtime", func() bool {
+		runtime := tree.residentDelegateRuntime(d.DelegateID)
+		return runtime == nil || runtime.inputsInFlight.Load() == 0
 	})
 }
 
@@ -574,7 +580,7 @@ func TestDelegateOwnTimer_FatalRunEndsIt(t *testing.T) {
 			if !f.root.driveSubagentNotificationTurn(sub) {
 				t.Fatal("the notification turn did not start")
 			}
-			testwait.Until(t, "the notification turn to end", func() bool { return !driving(sub) })
+			f.awaitRest(t, d)
 			return d
 		}},
 	} {
