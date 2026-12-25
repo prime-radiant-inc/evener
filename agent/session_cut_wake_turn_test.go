@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -684,6 +685,41 @@ func TestAWaitingGoalTurnEndsWithItsGoal(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The wake of a turn that waits is refused while the session is being retired.
+// The session wakes itself again when it stays.
+func TestAWaitingTurnIsWokenWhenTheSessionStaysResident(t *testing.T) {
+	r := newDiskRun(t)
+	w := serveWakesOf(r.Session)
+	r.adapter.script(r.answerOnAFullDisk)
+	r.answers(1)
+	wakes["a finished job"](t, r.Session)
+	_ = w.run(t)
+	r.requireStopped(t)
+	r.heal()
+	controller, err := NewRetirementController(time.Hour, r.clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.AttachRoot(r.Session); err != nil {
+		t.Fatal(err)
+	}
+	settleRetirement(controller)
+	w.notices.Store(0)
+	if claim, _, err := controller.TryManualClaim(context.Background()); claim != nil || err != nil {
+		t.Fatalf("setup: a session with a waiting turn was retired: claim %v, err %v", claim, err)
+	}
+	if w.notices.Load() == 0 {
+		t.Fatal("nothing wakes the session for the turn that waits")
+	}
+	if err := w.run(t); err != nil {
+		t.Fatal(err)
+	}
+	requireNothingOwed(t, r.Session)
+	if completed := completedTurns(transcriptTurnsOf(t, r.Session)); len(completed) != 1 {
+		t.Errorf("completed turns = %v, want one", completed)
 	}
 }
 

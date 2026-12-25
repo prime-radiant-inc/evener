@@ -2091,6 +2091,9 @@ func (s *Session) wakeRunnableInputAfterResidency() {
 	// probe. The fence-clear wake is the same re-probe the Stop path uses: it
 	// fires only when a start is claimable right now.
 	s.wakeRunnableClientMutationStartAfterFence()
+	if s.turnToGoOn() != nil {
+		s.notify() // it runs ahead of every accepted message
+	}
 	if !s.hasPendingUserInputToRun() {
 		return
 	}
