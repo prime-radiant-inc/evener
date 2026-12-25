@@ -65,6 +65,7 @@ and should not be presented as reproduced production incidents.
 | [H12](#h12-dormant-host-notices) | Low | An unused disconnected host becomes a recovery notice | S03, S06, S07 |
 | [H13](#h13-wind-down-for-an-incompatible-session-daemon) | Medium | A fenced session's active work can only be moved by an immediate kill | S08 |
 | [H14](#h14-the-rest-of-an-item-on-another-hub-after-a-clear) | Low | An assistant cannot load the rest of a long item from a cleared conversation on another host | S07, S10 |
+| [H15](#h15-empty-list-until-a-host-attaches-again) | Low | After a hub restart another machine's sessions are missing from the list for some seconds | S02, S06, S07 |
 | [T01](#t01-tool-call-parking) | High | Repeated failure parks an operation even after the dependency heals | S14 |
 | [T02](#t02-mcp-initial-discovery-recovery) | High (resolved) | An initially unavailable MCP server contributes no tools until the session redials it at a round boundary | S18, S19 |
 | [T04](#t04-read-only-directory-symlinks) | Medium (deferred) | A derived read-only delegate cannot browse an allowed target through a symlink | S12, S14 |
@@ -1230,6 +1231,29 @@ learned to answer such a request must still be handled.
 
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.
+
+### H15 Empty list until a host attaches again
+
+**Current behavior.** A hub that has just started does not know the sessions of
+another machine until that host is attached again, which the hub does by itself.
+Until then the web list has nothing where those sessions were, and the host
+itself reads only as offline. The gap lasts a few seconds on a quick line and
+longer on a slow one, because every step of the attach crosses it. No work is
+lost: the sessions run on their own host and come back with it. A person who
+looks at the list in that time cannot tell a host that is being attached from
+one that has no sessions, or from sessions that are gone.
+
+**Evidence.** The first navigation snapshot of a new hub generation is built
+from the attached sources ([navigation service](../../cmd/evener-hub/navigation_service.go)),
+and the manifest names the unattached host with `online: false`. The
+hub [dials the hosts that were attached when it stopped](../../cmd/evener-hub/app_host_reconnect.go),
+and an invalidation then brings their rows.
+
+**Discuss.** Whether the list says that a host is being attached and that its
+sessions follow, in the place where they stood.
+
+**When discussed.** Record what the list shows between the start of the hub and
+the first answer of the host, and how that differs from a host that stays away.
 
 ## Agent capabilities and terminal workflow
 
