@@ -54,7 +54,12 @@ export const V6_HISTORY_BASELINE = {
 	snapshot: { incarnation: "inc-1", length: 0 },
 } as const;
 
-export function makeConversation(over: Partial<MobileConversation> = {}, versioned = false): MobileConversation {
+// A fixture gives its rows either as model turns or as display rows, never both:
+// the rows of a fixture that gives turns are projected from them.
+type ConversationFixture = Omit<Partial<MobileConversation>, "items" | "turns"> &
+	({ turns?: MobileConversation["turns"]; items?: never } | { items?: MobileConversation["items"]; turns?: never });
+
+export function makeConversation(over: ConversationFixture = {}, versioned = false): MobileConversation {
 	// Hydrated through the package from a minimal wire Thread, so the fixture
 	// tracks hydrateThread's defaults instead of restating every model field.
 	const thread: Thread = {
@@ -727,14 +732,18 @@ export const VALID_ASK_ARGS =
 export function makeReadProjectionResult(
 	thread: Thread,
 	capabilities: ThreadCapabilities = ALL_TRUE_CAPS,
-	versioned = false,
+	// A read taken at `length` recorded entries of `epoch`. The store discards a
+	// read shorter than what it holds, and a newer epoch replaces held history.
+	versioned: boolean | { epoch?: number; length?: number } = false,
 ): {
 	conversation: MobileConversation;
 	olderCursor: string | null;
 } {
+	const { epoch, length } = { epoch: 1, length: 0, ...(typeof versioned === "object" ? versioned : {}) };
+	const identity = { bootGeneration: "1", epoch, snapshot: { incarnation: "inc-1", length } };
 	return {
 		conversation: projectConversation(
-			hydrateThread(versioned ? { thread, ...V6_HISTORY_BASELINE } : { thread }, thread.evener.ref, 0),
+			hydrateThread(versioned ? { thread, ...identity } : { thread }, thread.evener.ref, 0),
 		),
 		olderCursor: null,
 	};

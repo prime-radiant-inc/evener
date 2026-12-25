@@ -116,6 +116,19 @@ func (d *stallDriver) releaseKickSend(t *testing.T) {
 	}
 }
 
+// wake ends the drain's wait with a recheck tick. Only a drain parked in its
+// wait takes one, so this also proves the drain had not returned.
+func (d *stallDriver) wake(t *testing.T) {
+	t.Helper()
+	select {
+	case d.recheck <- time.Time{}:
+	case <-d.done:
+		t.Fatal("drain returned instead of waiting for the next recheck")
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("drain did not take the recheck tick")
+	}
+}
+
 // TestDrainStallWatchdogFiresOnGenuineStall verifies the defense-in-depth
 // backstop: a subtree that stays outstanding with no live/deliverable component
 // (h8mq-style durable-only pending, self-heal disabled) is cut once it has been
@@ -149,7 +162,7 @@ func TestDrainStallWatchdogFiresOnGenuineStall(t *testing.T) {
 			d.assertParked(t, "iteration 1 must park, not fire before the timeout")
 
 			clk.Advance(DrainStallTimeout + time.Second)
-			d.recheck <- time.Time{}
+			d.wake(t)
 			d.releaseKick(t)
 
 			select {
@@ -432,7 +445,7 @@ func assertDrainNotCut(t *testing.T, sess *Session, clk *agenttest.FakeClock) {
 	// Advance far past the timeout and run another iteration: live work still
 	// resets the stall clock, so the drain must NOT fire.
 	clk.Advance(DrainStallTimeout * 10)
-	d.recheck <- time.Time{}
+	d.wake(t)
 	d.releaseKick(t)
 	d.assertParked(t, "live work must never be cut even past the timeout")
 
@@ -478,13 +491,7 @@ func TestDrainStallGiveUpRechecksTheWakeEdge(t *testing.T) {
 	d.assertParked(t, "iteration 1 must park, not fire before the timeout")
 
 	clk.Advance(DrainStallTimeout + time.Second)
-	select {
-	case d.recheck <- time.Time{}:
-	case <-d.done:
-		t.Fatal("drain returned before consuming the recheck tick")
-	case <-time.After(stallHandshakeTimeout):
-		t.Fatal("drain did not consume the recheck tick")
-	}
+	d.wake(t)
 	// Release the pass whose stall check will read the expired clock, raising a
 	// wake AFTER the pass consumed its top-of-loop edge (the kick blocks after
 	// takeDrainWake) and BEFORE its stall check runs.
@@ -549,27 +556,17 @@ func TestDrainStallGiveUpOnAThrottledPassKicksBeforeReturning(t *testing.T) {
 	seedOwnedDurablePending(t, sess.jobManager, "shell-wedge", jobstore.JobShell)
 
 	d := newStallDriver(t.Context(), sess)
-	sendRecheck := func() {
-		t.Helper()
-		select {
-		case d.recheck <- time.Time{}:
-		case <-d.done:
-			t.Fatal("drain returned before consuming the recheck tick")
-		case <-time.After(stallHandshakeTimeout):
-			t.Fatal("drain did not consume the recheck tick")
-		}
-	}
 	// Pass 0 and the full-rate prefix kick on every pass.
 	d.releaseKick(t)
 	for range drainIdleBackoffFullRatePasses {
-		sendRecheck()
+		d.wake(t)
 		d.releaseKick(t)
 	}
 	d.assertParked(t, "the full-rate prefix must keep waiting before the timeout")
 
 	// The next pass is the first throttled one and reads the expired clock.
 	clk.Advance(DrainStallTimeout + time.Second)
-	sendRecheck()
+	d.wake(t)
 	select {
 	case <-d.top:
 	case <-d.done:

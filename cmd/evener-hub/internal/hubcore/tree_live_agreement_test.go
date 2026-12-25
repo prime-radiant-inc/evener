@@ -44,7 +44,7 @@ func liveAndProjectRowsFor(tree Tree, sessionID string) (live TreeNode, liveFoun
 	return live, liveFound, project, projectFound
 }
 
-func fuzzScenarioBuildTree_LiveAndProjectRowsAgreeOnState(t *testing.T) {
+func TestBuildTree_LiveAndProjectRowsAgreeOnState(t *testing.T) {
 	now := time.Date(2026, 7, 25, 20, 0, 0, 0, time.UTC)
 	// One entry per state the two paths could disagree about, including the
 	// attention states an out-of-sync copy would most visibly get wrong.
@@ -93,7 +93,7 @@ func fuzzScenarioBuildTree_LiveAndProjectRowsAgreeOnState(t *testing.T) {
 	}
 }
 
-func fuzzScenarioBuildTree_LiveAndProjectRowsAgreeOnAPendingAsk(t *testing.T) {
+func TestBuildTree_LiveAndProjectRowsAgreeOnAPendingAsk(t *testing.T) {
 	now := time.Date(2026, 7, 25, 20, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{
 		ID:        "01ASKING",
@@ -125,11 +125,11 @@ func fuzzScenarioBuildTree_LiveAndProjectRowsAgreeOnAPendingAsk(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_EveryRowCarriesApprovalPending: an escalation-promoted
+// TestBuildTree_EveryRowCarriesApprovalPending: an escalation-promoted
 // session reports the approval on its NeedsYou, Live and project rows alike,
 // and keeps its real state on all of them: promotion changes membership, not
 // state.
-func fuzzScenarioBuildTree_EveryRowCarriesApprovalPending(t *testing.T) {
+func TestBuildTree_EveryRowCarriesApprovalPending(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{ID: "01APPROVAL", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
 	live := []LiveEntry{{PID: 1, SessionID: "01APPROVAL", Status: appwire.ThreadStatusActive, PendingEscalation: true}}
@@ -149,11 +149,11 @@ func fuzzScenarioBuildTree_EveryRowCarriesApprovalPending(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_EveryRowCarriesTheFirstApproval: a session blocked on
+// TestBuildTree_EveryRowCarriesTheFirstApproval: a session blocked on
 // two escalations names the oldest one, the first card in raise order, on its
 // NeedsYou, Live and project rows alike: the tool that asked and the full path
 // it was denied.
-func fuzzScenarioBuildTree_EveryRowCarriesTheFirstApproval(t *testing.T) {
+func TestBuildTree_EveryRowCarriesTheFirstApproval(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{ID: "01APPROVAL", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
 	live := []LiveEntry{{PID: 1, SessionID: "01APPROVAL", Status: appwire.ThreadStatusActive, PendingEscalation: true, PendingEscalations: []appwire.SandboxEscalationRequested{
@@ -172,12 +172,12 @@ func fuzzScenarioBuildTree_EveryRowCarriesTheFirstApproval(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_NoApprovalDetailWithoutTheFlag: a row's approval
+// TestBuildTree_NoApprovalDetailWithoutTheFlag: a row's approval
 // detail describes the approval the row says is pending, so an entry that
 // carries a card while its approval flag is clear names no tool and no target
 // on any row. The awaiting session keeps a NeedsYou row without the flag; the
 // meta-less one is built as a live-only leaf.
-func fuzzScenarioBuildTree_NoApprovalDetailWithoutTheFlag(t *testing.T) {
+func TestBuildTree_NoApprovalDetailWithoutTheFlag(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	cards := []appwire.SandboxEscalationRequested{{EscalationID: "esc_1", Tool: "write_file", Kind: "file_tool", DeniedPath: "/home/me/sites/docs/index.md"}}
 	metas := []schema.SessionMeta{{ID: "01AWAITING", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
@@ -198,7 +198,7 @@ func fuzzScenarioBuildTree_NoApprovalDetailWithoutTheFlag(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_EveryRowCarriesEveryLiveFact: every live-derived row
+// TestBuildTree_EveryRowCarriesEveryLiveFact: every live-derived row
 // field - Ref, State, the ask and approval flags with their detail, the
 // question, the failure, dormancy, jobs, watches, tasks, the subagent tally,
 // the turn end, the last message and the model - resolves through one helper
@@ -207,7 +207,7 @@ func fuzzScenarioBuildTree_NoApprovalDetailWithoutTheFlag(t *testing.T) {
 // that the builders cannot drift apart as a new live fact lands; before #2506
 // each builder copied the facts by hand, so a miss showed up only when an
 // agreement scenario happened to cover that field.
-func fuzzScenarioBuildTree_EveryRowCarriesEveryLiveFact(t *testing.T) {
+func TestBuildTree_EveryRowCarriesEveryLiveFact(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	cards := []appwire.SandboxEscalationRequested{{EscalationID: "esc_1", Tool: "write_file", Kind: "file_tool", DeniedPath: "/home/me/sites/docs/index.md"}}
 	question := &appwire.PendingQuestion{Question: "Keep the implied options?", Options: []string{"Drop them", "Keep them"}, Count: 2}
@@ -307,7 +307,7 @@ func fuzzScenarioBuildTree_EveryRowCarriesEveryLiveFact(t *testing.T) {
 // A send_and_await_answer raise reaches the NeedsYou, Live and project rows
 // alike, without inventing a question: the row says awaitingAnswer, and the
 // shared classification puts it in the tier the way a pending ask does.
-func fuzzScenarioBuildTree_EveryRowCarriesAwaitingAnswer(t *testing.T) {
+func TestBuildTree_EveryRowCarriesAwaitingAnswer(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{
 		ID: "01AWAITING", CreatedAt: now, UpdatedAt: now,
@@ -340,7 +340,7 @@ func fuzzScenarioBuildTree_EveryRowCarriesAwaitingAnswer(t *testing.T) {
 
 // A session that still runs carries the flag without entering the tier: the
 // flag alone does not make an active turn blocked on a person.
-func fuzzScenarioBuildTree_ActiveAwaitingAnswerStaysWorking(t *testing.T) {
+func TestBuildTree_ActiveAwaitingAnswerStaysWorking(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{{
 		ID: "01ACTIVE", CreatedAt: now, UpdatedAt: now,

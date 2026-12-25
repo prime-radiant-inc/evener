@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func fuzzScenarioFavoriteStoreSetAndDelete(t *testing.T) {
+func TestFavoriteStoreSetAndDelete(t *testing.T) {
 	dir := t.TempDir()
 	fav := closeOnCleanup(t, NewFavoriteStore(filepath.Join(dir, "index.db")))
 	now := time.Unix(1_700_000_000, 0)

@@ -1,4 +1,4 @@
-import { Octagon } from "lucide-react";
+import Octagon from "lucide-react/icons/octagon";
 import styles from "../../../styles/actionSymbol.module.css";
 import { ICON_STROKE } from "../../../widgets/internal/iconStroke";
 

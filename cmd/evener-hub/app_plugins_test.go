@@ -16,7 +16,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -650,9 +649,6 @@ func TestPlugins_Marketplace_RemoveAndRefreshRefusalsAreWireErrors(t *testing.T)
 // list in Data.Applied so the caller can reconcile instead of retrying a
 // removal whose registry entry is already gone.
 func TestPlugins_Marketplace_RemoveCloneRemovalFailureReturnsALitterWireError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on a Unix directory permission to force a real removal failure")
-	}
 	testperm.RequireUnwritableDirEnforced(t)
 	ctl := newTestPluginsController(t)
 	ctx := context.Background()
@@ -726,9 +722,6 @@ func TestPlugins_Marketplace_RemoveCloneRemovalFailureReturnsALitterWireError(t 
 // that one read with a real permission-denied without touching
 // RemoveMarketplace's own successful unregister and failed clone cleanup.
 func TestPlugins_Marketplace_RemoveCloneRemovalFailureSurvivesAReconcileListFailure(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on a Unix file permission to force a real read failure")
-	}
 	testperm.RequireUnwritableDirEnforced(t)
 	testperm.RequireUnreadablePathEnforced(t)
 	ctl := newTestPluginsController(t)
@@ -806,9 +799,6 @@ func TestPlugins_Marketplace_RemoveCloneRemovalFailureSurvivesAReconcileListFail
 // naming the marketplace and carrying the read failure's own text, while the
 // wire result stays the typed applied-with-litter outcome.
 func TestPlugins_Marketplace_RemoveCloneRemovalFailureLogsTheReconcileListFailure(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on a Unix file permission to force a real read failure")
-	}
 	testperm.RequireUnwritableDirEnforced(t)
 	testperm.RequireUnreadablePathEnforced(t)
 	ctl := newTestPluginsController(t)
@@ -928,9 +918,6 @@ func TestPlugins_Marketplace_RemoveCloneRemovalFailureLogsTheReconcileListFailur
 // would report the removal failed, and a retry would land on ErrMarketplaceNotFound
 // - so it keeps a typed post-apply WireError with the snapshot marked unavailable.
 func TestPlugins_Marketplace_RemoveSuccessListReadFailureStaysApplied(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on a Unix file permission to force a real read failure")
-	}
 	testperm.RequireUnreadablePathEnforced(t)
 	ctl := newTestPluginsController(t)
 	ctx := context.Background()

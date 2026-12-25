@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -181,26 +183,109 @@ func TestWorktreeAdopt_RoundTripMakesItManaged(t *testing.T) {
 	}
 }
 
-// TestWorktreeAdopt_RefusesOutsideTheManagedRoot covers brief step 1(c): a
-// registered worktree that lives outside the managed root is refused. Spec §4
-// by-path step 4 keeps those switchable and exitable but never evener's to
-// remove or prune, and adoption is the only thing that would change that.
-func TestWorktreeAdopt_RefusesOutsideTheManagedRoot(t *testing.T) {
+// TestWorktreeAdopt_Refusals drives every state adopt must refuse. Each refusal
+// names its own reason and leaves the worktree's provenance as it found it: no
+// sidecar appears, and one that already exists is not rewritten.
+func TestWorktreeAdopt_Refusals(t *testing.T) {
 	t.Parallel()
-	r := newWorktreeRepo(t)
-	sibling := r.addSiblingWorktree(t, "sibling", "sibling-branch")
+	for _, tc := range []struct {
+		name string
+		lane string
+		// arrange places the worktree and returns its path.
+		arrange func(t *testing.T, r *wtRepo) string
+		// want is the refusal's sentinel. The invalid-name row has none: its
+		// directory and branch agree, so no later guard could refuse it.
+		want error
+	}{
+		{
+			// A registered worktree outside the managed root stays switchable and
+			// exitable but never evener's to remove or prune (spec §4 by-path step
+			// 4), and adoption is the only thing that would change that.
+			name: "outside the managed root",
+			lane: "sibling",
+			arrange: func(t *testing.T, r *wtRepo) string {
+				return r.addSiblingWorktree(t, "sibling", "sibling-branch")
+			},
+			want: errWorktreeOutsideManagedRoot,
+		},
+		{
+			// git accepts feat+x as a branch; evener's name rule does not.
+			name: "name evener would not create",
+			lane: "feat+x",
+			arrange: func(t *testing.T, r *wtRepo) string {
+				return r.addUnmanagedWorktreeFixture(t, "feat+x", "feat+x")
+			},
+		},
+		{
+			name: "detached HEAD",
+			lane: "stray-lane",
+			arrange: func(t *testing.T, r *wtRepo) string {
+				path := r.addUnmanagedWorktreeFixture(t, "stray-lane", "stray-lane")
+				wtGit(t, path, "checkout", "--detach")
+				return path
+			},
+			want: errWorktreeDetachedHead,
+		},
+		{
+			// A managed worktree's directory name IS its branch name: remove and
+			// prune both delete refs/heads/<name>, so adopting a mismatch would aim
+			// them at the wrong branch.
+			name: "branch differs from the directory name",
+			lane: "stray-lane",
+			arrange: func(t *testing.T, r *wtRepo) string {
+				return r.addUnmanagedWorktreeFixture(t, "stray-lane", "some-other-branch")
+			},
+			want: errWorktreeBranchNameMismatch,
+		},
+		{
+			// A lock held by someone else is that owner's occupancy (spec §5 lock
+			// state machine), refused rather than raced.
+			name: "locked by another session",
+			lane: "stray-lane",
+			arrange: func(t *testing.T, r *wtRepo) string {
+				path := r.addUnmanagedWorktreeFixture(t, "stray-lane", "stray-lane")
+				wtGit(t, r.mainRoot, "worktree", "lock", "--reason", "evener:some-other-session", path)
+				return path
+			},
+			want: errWorktreeLockedByAnotherOwner,
+		},
+		{
+			// A second adopt must not relabel an existing lane's creator.
+			name: "already managed",
+			lane: "lane",
+			arrange: func(t *testing.T, r *wtRepo) string {
+				res, err := r.create(t, map[string]any{"name": "lane"})
+				if err != nil {
+					t.Fatalf("create: %v", err)
+				}
+				if _, err := r.exitOp(t); err != nil {
+					t.Fatalf("exit: %v", err)
+				}
+				path, _ := res["path"].(string)
+				return path
+			},
+			want: errWorktreeAlreadyManaged,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			path := tc.arrange(t, r)
+			metaDir := r.metaDir(t, r.canonicalMain(t))
+			before, beforeErr := worktree.ReadSidecar(metaDir, tc.lane)
 
-	_, err := r.adoptOp(t, map[string]any{"path": sibling})
-	if err == nil {
-		t.Fatal("adopt accepted a worktree outside the managed root")
-	}
-	if !strings.Contains(err.Error(), "outside the managed worktree root") {
-		t.Fatalf("adopt outside managed root: err = %v, want the outside-the-managed-root refusal", err)
-	}
-
-	metaDir := r.metaDir(t, r.canonicalMain(t))
-	if _, scErr := worktree.ReadSidecar(metaDir, "sibling"); scErr == nil {
-		t.Error("refused adopt still wrote a sidecar")
+			_, err := r.adoptOp(t, map[string]any{"path": path})
+			if err == nil {
+				t.Fatal("adopt accepted the worktree")
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("adopt err = %v, want %v", err, tc.want)
+			}
+			after, afterErr := worktree.ReadSidecar(metaDir, tc.lane)
+			if (beforeErr == nil) != (afterErr == nil) || !reflect.DeepEqual(before, after) {
+				t.Errorf("refused adopt changed the sidecar: before (%+v, %v), after (%+v, %v)", before, beforeErr, after, afterErr)
+			}
+		})
 	}
 }
 
@@ -249,71 +334,5 @@ func TestWorktreeAdopt_NothingAutoAdopts(t *testing.T) {
 	}
 	if _, scErr := worktree.ReadSidecar(metaDir, "stray-lane"); scErr == nil {
 		t.Error("remove/prune auto-adopted the unmanaged worktree")
-	}
-}
-
-// TestWorktreeAdopt_RefusesForeignLockedWorktree pins adopt onto the record's
-// existing lock rule set (spec §5 lock state machine): a worktree locked by
-// someone else is another owner's occupancy, and claiming its provenance is
-// refused rather than raced.
-func TestWorktreeAdopt_RefusesForeignLockedWorktree(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	strayPath := r.addUnmanagedWorktreeFixture(t, "stray-lane", "stray-lane")
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", "evener:some-other-session", strayPath)
-
-	_, err := r.adoptOp(t, map[string]any{"path": strayPath})
-	if err == nil {
-		t.Fatal("adopt accepted a foreign-locked worktree")
-	}
-	if !strings.Contains(err.Error(), "locked") {
-		t.Fatalf("adopt of foreign-locked worktree: err = %v, want the lock refusal", err)
-	}
-	if _, scErr := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), "stray-lane"); scErr == nil {
-		t.Error("refused adopt still wrote a sidecar")
-	}
-}
-
-// TestWorktreeAdopt_RefusesBranchNameMismatch pins the invariant every managed
-// operation relies on: a managed worktree's directory name IS its branch name
-// (remove step 9 and prune's collector both delete `refs/heads/<name>`).
-// Adopting a directory whose branch differs would arm those paths against the
-// wrong branch, so it is refused instead.
-func TestWorktreeAdopt_RefusesBranchNameMismatch(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	strayPath := r.addUnmanagedWorktreeFixture(t, "stray-lane", "some-other-branch")
-
-	_, err := r.adoptOp(t, map[string]any{"path": strayPath})
-	if err == nil {
-		t.Fatal("adopt accepted a worktree whose branch differs from its directory name")
-	}
-	if !strings.Contains(err.Error(), "some-other-branch") {
-		t.Fatalf("adopt with mismatched branch: err = %v, want the branch/name mismatch refusal", err)
-	}
-	if _, scErr := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), "stray-lane"); scErr == nil {
-		t.Error("refused adopt still wrote a sidecar")
-	}
-}
-
-// TestWorktreeAdopt_RefusesAlreadyManagedWorktree keeps adopt from rewriting
-// provenance evener already holds: a second adopt must not relabel an existing
-// lane's creator.
-func TestWorktreeAdopt_RefusesAlreadyManagedWorktree(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	res, err := r.create(t, map[string]any{"name": "lane"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if _, err := r.exitOp(t); err != nil {
-		t.Fatalf("exit: %v", err)
-	}
-	path, _ := res["path"].(string)
-
-	if _, err := r.adoptOp(t, map[string]any{"path": path}); err == nil {
-		t.Fatal("adopt accepted an already-managed worktree")
-	} else if !strings.Contains(err.Error(), "already managed") {
-		t.Fatalf("adopt of managed worktree: err = %v, want the already-managed refusal", err)
 	}
 }

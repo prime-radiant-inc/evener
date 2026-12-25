@@ -266,6 +266,23 @@ func TestCovstmtUnionModePrintsOneLine(t *testing.T) {
 	}
 }
 
+// TestCovstmtPackagesSplitsTheUnionByPackage: the coverage report groups these
+// lines into its areas, so they must be the --union count split by import path:
+// a block hit in either profile counts once and is covered.
+func TestCovstmtPackagesSplitsTheUnionByPackage(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.cov"), filepath.Join(dir, "b.cov")
+	writeCovFixture(t, a, "mode: set\nm/a/x.go:1.1,2.2 3 0\nm/a/y.go:1.1,2.2 4 1\nm/a/b/x.go:1.1,2.2 5 0\n")
+	writeCovFixture(t, b, "mode: set\nm/a/x.go:1.1,2.2 3 1\nm/a/b/x.go:1.1,2.2 5 0\n")
+	var out, errOut strings.Builder
+	if code := covstmtRun([]string{"--packages", a, b}, &out, &errOut); code != 0 {
+		t.Fatalf("covstmtRun --packages exits %d, want 0 (stderr: %q)", code, errOut.String())
+	}
+	if got, want := out.String(), "m/a 7 7\nm/a/b 0 5\n"; got != want {
+		t.Fatalf("covstmtRun --packages output = %q, want %q", got, want)
+	}
+}
+
 // TestCovstmtUnionMissingProfileFails: a missing member must fail the whole
 // union (exit 1, no stdout) rather than count a partial set.
 func TestCovstmtUnionMissingProfileFails(t *testing.T) {
