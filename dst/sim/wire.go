@@ -64,12 +64,15 @@ type heeded struct {
 // heededAt returns when the client heard that a Stop was carried out, or a time
 // that never comes.
 func (r *Runner) heededAt(e End) int64 {
+	at, nearest := int64(math.MaxInt64), int64(math.MaxInt64)
 	for _, h := range r.W.heeded {
-		if _, id, _ := strings.Cut(h.thread, ":"); id == e.Session && h.asked >= e.At-1e6 {
-			return h.at
+		// The press is noted once the client has taken it, just after it asked;
+		// a client without a connection asks later.
+		if _, id, _ := strings.Cut(h.thread, ":"); id == e.Session && h.asked >= e.At-1e6 && max(h.asked-e.At, e.At-h.asked) < nearest {
+			at, nearest = h.at, max(h.asked-e.At, e.At-h.asked)
 		}
 	}
-	return math.MaxInt64
+	return at
 }
 
 // told notes when any client first heard that a conversation became busy.
