@@ -14,6 +14,7 @@ type Registry struct {
 	onAdd             func(Source)
 	onSessionToolsAdd func(Source)
 	onRemove          func(Source)
+	onSessionResumed  func(appwire.Thread)
 }
 
 func NewRegistry() *Registry {
@@ -61,6 +62,26 @@ func (r *Registry) SetOnRemove(fn func(Source)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onRemove = fn
+}
+
+// SetOnSessionResumed registers the callback AnnounceSessionResumed runs. Like
+// the hooks above it is called outside the registry's lock.
+func (r *Registry) SetOnSessionResumed(fn func(appwire.Thread)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onSessionResumed = fn
+}
+
+// AnnounceSessionResumed reports that a daemon now serves thread, whose
+// session had none. Whoever resumed it, every client that opened the session
+// while it was stopped has yet to learn this.
+func (r *Registry) AnnounceSessionResumed(thread appwire.Thread) {
+	r.mu.RLock()
+	onSessionResumed := r.onSessionResumed
+	r.mu.RUnlock()
+	if onSessionResumed != nil {
+		onSessionResumed(thread)
+	}
 }
 
 func (r *Registry) Add(source Source) {
