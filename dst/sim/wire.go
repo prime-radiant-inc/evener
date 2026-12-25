@@ -25,6 +25,7 @@ type Refusal struct {
 	Message string  `json:"message"`
 	Thread  string  `json:"thread,omitempty"`
 	Answer  bool    `json:"answer,omitempty"` // it carried the answer to a question
+	Marker  string  `json:"marker,omitempty"` // the message it carried
 	Asked   int64   `json:"asked"`
 	At      int64   `json:"at"`
 	Quiet   float64 `json:"quiet"` // seconds since something was last broken or repaired
@@ -32,9 +33,9 @@ type Refusal struct {
 
 // ask is a request that waits for its answer.
 type ask struct {
-	method, thread string
-	answer         bool
-	at             int64
+	method, thread, marker string
+	answer                 bool
+	at                     int64
 }
 
 // asked remembers what a client asked for on a connection.
@@ -45,11 +46,20 @@ func (c *Client) asked(s *socket, data string) {
 		Params struct {
 			Ref      string `json:"ref"`
 			Revision *int64 `json:"expectedAskRevision"`
+			Input    []struct {
+				Text string `json:"text"`
+			} `json:"input"`
 		} `json:"params"`
 	}
 	if json.Unmarshal([]byte(data), &m) == nil && m.ID != "" && m.Method != "" {
 		c.w.Asked[m.Method]++
-		s.asks[m.ID.String()] = ask{m.Method, m.Params.Ref, m.Params.Revision != nil, c.w.Now().Microseconds()}
+		a := ask{method: m.Method, thread: m.Params.Ref, answer: m.Params.Revision != nil, at: c.w.Now().Microseconds()}
+		if len(m.Params.Input) > 0 {
+			if all := markersIn(m.Params.Input[0].Text); len(all) > 0 {
+				a.marker = all[0]
+			}
+		}
+		s.asks[m.ID.String()] = a
 	}
 }
 
@@ -106,7 +116,7 @@ func (c *Client) answered(s *socket, data []byte) {
 		return
 	}
 	e := m.Error
-	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Asked: from.at, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
+	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Marker: from.marker, Asked: from.at, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
 		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Message: template(e.Message), At: c.w.Now().Microseconds(), Quiet: c.w.quiet()})
 }
 
@@ -181,7 +191,7 @@ func (r *Runner) checkWire() {
 			continue
 		}
 		what := fmt.Sprintf("the hub refused %s of %s for good: %s (%s)", x.Method, x.Client, x.Message, x.Info)
-		if x.Method == "turn/start" && x.Info == "conflict" && (r.together(x) || r.apart(x)) {
+		if x.Method == "turn/start" && x.Info == "conflict" && (r.together(x) || r.apart(x) || r.woke(x)) {
 			w.known("another turn began", what)
 			continue
 		}
@@ -200,11 +210,56 @@ func (x Refusal) queueMoved() bool {
 // somebody else's message or for a report of background work, so that the
 // person could not know. An answer has its turn to itself.
 func (r *Runner) together(x Refusal) bool {
-	return !x.Answer && (slices.ContainsFunc(r.W.began[x.Thread], func(at int64) bool {
+	return !x.Answer && (r.foreign(x) || slices.ContainsFunc(r.W.began[x.Thread], func(at int64) bool {
 		return at > x.Asked-1e6 && at < x.At+3e6
 	}) || slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		return s.Taken && s.Client != x.Client && s.At <= x.At && s.At > x.At-3e6
 	}))
+}
+
+// foreign reports whether the turn that ran when x was turned down belonged to
+// a message that was written in another client. A page does not let such
+// messages decide how it sends its own.
+func (r *Runner) foreign(x Refusal) bool {
+	writer := func(marker string) *Submission {
+		i := slices.IndexFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && s.Taken })
+		if i < 0 {
+			return nil
+		}
+		return r.Sent[i]
+	}
+	own := writer(x.Marker)
+	if own == nil {
+		return false
+	}
+	c := r.Chats[own.Chat]
+	if c == nil || c.File == "" {
+		return false
+	}
+	rec, err := ReadRecord(c.File)
+	if err != nil {
+		return false
+	}
+	last := ""
+	for _, e := range rec.Entries {
+		if m := markersIn(e.Text); e.Kind == "USER_INPUT" && len(m) > 0 && e.At.Before(Epoch.Add(time.Duration(x.At)*time.Microsecond)) {
+			last = m[0]
+		}
+	}
+	running := writer(last)
+	return running != nil && running.Client != own.Client
+}
+
+// woke reports whether x started the daemon that turned it down, because an
+// older message that the session had accepted runs first.
+func (r *Runner) woke(x Refusal) bool {
+	return slices.ContainsFunc(r.chats(), func(c *Chat) bool {
+		if c.ID == "" || !strings.HasSuffix(x.Thread, ":"+c.ID) || c.Daemon == nil {
+			return false
+		}
+		at := (c.Daemon.Start - Epoch.UnixNano()) / 1000
+		return at > x.Asked && at < x.At
+	})
 }
 
 // complaint matches a log line that tells of a failure.

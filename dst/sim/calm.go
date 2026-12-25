@@ -65,8 +65,8 @@ func (r *Runner) checkRefusals(kept map[string]string) {
 			continue
 		}
 		excused := slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
-			return x.Client == s.Client && x.Asked >= s.At && x.Asked < s.At+5e6 &&
-				(x.queueMoved() || x.Method == "turn/start" && x.Info == "conflict" && r.together(x))
+			return (x.Marker == s.Marker || x.Client == s.Client && x.Asked >= s.At && x.Asked < s.At+5e6) &&
+				(x.queueMoved() || x.Method == "turn/start" && x.Info == "conflict" && (r.together(x) || r.woke(x)))
 		})
 		if !excused && r.calm(time.Duration(s.At)*time.Microsecond, 10*time.Second, 5*time.Second) {
 			r.W.fault("refused", fmt.Sprintf("message %s of %s for chat %d was given back to the person: %s", s.Marker, s.Client, s.Chat, how))
