@@ -3,13 +3,21 @@ import {
   projectSessionActivity,
   type SessionActivitySummary,
   type SessionDelegatesResponse,
+  type ThreadReadResponse,
+  WireError,
 } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { acquireSessionActivity } from "./sessionActivity";
-import { activityClient, activityContext, activityDelegate, activitySummary } from "./sessionActivityTestUtils";
+import {
+  activityClient,
+  activityContext,
+  activityDelegate,
+  activitySummary,
+  activityThread,
+} from "./sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "./threads";
 
 afterEach(() => {
@@ -63,6 +71,51 @@ describe("activity and transcript subscription ownership", () => {
         expect(client.calls.find((call) => call.method === "thread/unsubscribe")?.params).toEqual({ ref });
       });
     }
+  }
+});
+
+it("reads activity after a reconnect whose outline read the session's daemon refuses", async () => {
+  const client = activityClient();
+  const ref = "remote:workspace";
+  const handshake = client.initializeResult;
+  if (!handshake) throw new Error("The scripted client has no handshake");
+  const refusal = deferred<ThreadReadResponse>();
+  const views: string[] = [];
+  // The held snapshot spares the transcript a cache lookup, so its read is the
+  // one that subscribes and the activity reads join it.
+  client.on("thread/read", ({ itemsView }) => {
+    if (itemsView) views.push(itemsView);
+    return itemsView === "outline"
+      ? refusal.promise
+      : { ...activityThread(ref), snapshot: { incarnation: "held", length: 1 } };
+  });
+  connectionStore.getState().connect(client);
+  await threadsStore.getState().ensureThread(ref);
+  const activity = acquireSessionActivity(client, ref);
+  const stops = (["delegates", "jobs"] as const).map((resource) => activity.store.observe(resource));
+  try {
+    await waitFor(() => expect(activity.store.getSnapshot().jobs.context).not.toBeNull());
+    client.emitStateChange("reconnecting");
+    const before = client.calls.length;
+    client.emitReady({ ...handshake, features: { ...handshake.features, historyOutlineV1: true } });
+    await waitFor(() => expect(views).toContain("outline"));
+    refusal.reject(new WireError("refused", -32602, { evenerErrorInfo: "outlineUnsupported" }));
+    await waitFor(() => expect(views.at(-1)).toBe("full"));
+    await waitFor(() => {
+      const sent = client.calls.slice(before).map((call) => call.method);
+      expect(sent).toContain("evener/thread/activity/read");
+      expect(sent).toContain("evener/thread/delegates/list");
+      expect(sent).toContain("evener/thread/jobs/list");
+      const { summary, summaryState, delegates, jobs } = activity.store.getSnapshot();
+      expect(summary).not.toBeNull();
+      for (const state of [summaryState, delegates, jobs])
+        expect(state).toMatchObject({ error: null, permanent: false });
+    });
+    expect(views.filter((view) => view === "outline")).toHaveLength(1);
+  } finally {
+    for (const stop of stops) stop();
+    activity.release();
+    threadsStore.getState().releaseThread(ref);
   }
 });
 

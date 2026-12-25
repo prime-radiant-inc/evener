@@ -121,22 +121,6 @@ func scriptedWorktreeReplay(t *testing.T, program []byte) {
 	h.requireListMatches(t)
 }
 
-func scriptedCreate(t *testing.T, h *scriptedWorktreeSession, name string) string {
-	t.Helper()
-	out, err := h.exec(map[string]any{"operation": "create", "name": name})
-	if err != nil {
-		t.Fatalf("create %q: %v", name, err)
-	}
-	path, ok := out["path"].(string)
-	if !ok || path == "" {
-		t.Fatalf("create %q path = %#v", name, out["path"])
-	}
-	if out["branch"] != name {
-		t.Fatalf("create %q branch = %#v", name, out["branch"])
-	}
-	return path
-}
-
 func scriptedFreshName(h *scriptedWorktreeSession, prefix string) string {
 	for i := 0; ; i++ {
 		name := fmt.Sprintf("%s-%d", prefix, i)
