@@ -916,11 +916,13 @@ func (s *relaySession) recoverCanonicalFeed() {
 	// ref the daemon refuses neither re-reads nor re-announces the others.
 	// A refused ref stays owed only while a live lease demands it: the last
 	// read's target is planned without any demand. Only a replaced connection
-	// makes every planned ref owed again. It is asked at once, and starts the
-	// backoff anew.
+	// makes every planned ref owed again. It is asked at once.
 	var owed []appwire.ThreadReadParams
 	var epoch uint64
-	attempt := 0
+	// attempt counts the failures in a row on the connection of attemptEpoch,
+	// and at zero the dials that failed. A connection that answers therefore
+	// starts the backoff anew, whether it follows another one or failed dials.
+	attempt, attemptEpoch := 0, uint64(0)
 	for {
 		s.mu.Lock()
 		if s.closed || len(s.listeners) == 0 {
@@ -929,11 +931,6 @@ func (s *relaySession) recoverCanonicalFeed() {
 			return
 		}
 		if live := s.liveEpochLocked(); live == 0 || live != epoch {
-			// An epoch of zero has no connection behind it: those are failed
-			// dials, whose backoff goes on.
-			if epoch != 0 {
-				attempt = 0
-			}
 			owed, _ = s.planRecoveryLocked()
 			epoch = live
 		} else {
@@ -954,6 +951,9 @@ func (s *relaySession) recoverCanonicalFeed() {
 
 		var backoff bool
 		owed, epoch, backoff = s.resumeOwedRefs(owed, epoch)
+		if epoch != attemptEpoch {
+			attempt, attemptEpoch = 0, epoch
+		}
 		if !backoff {
 			continue
 		}
