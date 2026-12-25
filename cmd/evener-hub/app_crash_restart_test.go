@@ -149,6 +149,33 @@ func TestACrashedSessionRestartsForItsAcceptedMessages(t *testing.T) {
 	}
 }
 
+// A client that opened the crashed session reads saved history, and learns from
+// the hub alone that a daemon runs its messages.
+func TestTheRestartOfACrashedSessionReachesOpenClients(t *testing.T) {
+	s := newCrashedSession(t, false, time.Minute)
+	hub, web := newHubRPCTestServerWithWeb(t, s.cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	if _, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: s.ref, Subscribe: true}); err != nil {
+		t.Fatalf("open the crashed session: %v", err)
+	}
+	web.crashRestarts.restart(t.Context(), s.gone(true))
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case notification, open := <-client.Notifications():
+			if !open {
+				t.Fatal("the hub ended the connection of the client that had the session open")
+			}
+			if notification.Method == appwire.NotifyEvenerThreadResync {
+				return
+			}
+		case <-deadline:
+			t.Fatal("the client that had the session open was not told of its new daemon")
+		}
+	}
+}
+
 // A session that dies again before it finished a message waits like one that did
 // not start at all.
 func TestASessionThatCrashesAgainWaitsForItsNextRestart(t *testing.T) {

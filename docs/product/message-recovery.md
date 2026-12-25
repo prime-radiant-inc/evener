@@ -320,6 +320,9 @@ messages behind it, until the session starts.
   person presses. That a daemon started does not: one that is gone again before
   it takes the message counts as one more failure. A Resume that a person presses
   does not wait for the pause, and neither does a scheduled start.
+- Every client that has the session open hears that a daemon serves it again, and
+  reads it anew. It does not matter who started the daemon, or whether the
+  client that did lost its connection before the daemon was ready.
 - A session that waits for a person, because it was force-stopped or its daemon
   must be restarted, keeps its fence. The hub reports its messages as blocked.
 
