@@ -31,6 +31,7 @@ type Submission struct {
 	Why    string `json:"why,omitempty"` // why the client refused it
 	// Withdrawn is set when the user took the message back or replaced it.
 	Withdrawn string `json:"withdrawn,omitempty"`
+	leaving   bool   // it was asked back, whether or not anybody heard how that ended
 	starting  bool   // the first message of a new session
 	moved     bool   // the client opened another conversation while the person pressed Send
 	again     bool   // it came back to the box and was sent anew
@@ -537,18 +538,20 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 // browser share their unsent text, so a person leaves alone what they already
 // sent from another tab.
 func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
-	left := func() string {
+	box := func() string {
 		v := c.Look()
-		text := ""
 		switch {
 		case v == nil:
 		case starting && v.Starting != nil:
-			text = v.Starting.Draft.Text
+			return v.Starting.Draft.Text
 		case !starting && v.Open != nil:
-			text = v.Open.Draft.Text
+			return v.Open.Draft.Text
 		}
-		m := markersIn(text)
-		if len(m) == 0 || m[0] == next || !starting && r.offered(r.chatOf(v.Open.Ref), m[0]) {
+		return ""
+	}
+	left := func() string {
+		m := markersIn(box())
+		if len(m) == 0 || m[0] == next || !starting && r.offered(r.chatOf(c.Look().Open.Ref), m[0]) {
 			return ""
 		}
 		if by := r.tookBy[m[0]]; by != nil && by != c && by.Profile != "" && by.Profile == c.Profile {
@@ -560,11 +563,21 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	if held == "" {
 		return ""
 	}
-	// The client put this text back into the box and said that the message may
-	// still be queued. Who sees it in the conversation does not send it again.
-	if r.unsure[held] && c.shows(held) {
-		r.act(c, map[string]any{"do": "draft", "text": ""})
-		return left()
+	// The client put a text back into the box and said that the message may
+	// still be queued. Who then sees it in the conversation takes it out of the
+	// box again, and keeps what else is there.
+	doubtful := func(m string) bool { return r.unsure[m] }
+	if slices.ContainsFunc(markersIn(box()), doubtful) {
+		there := func(m string) bool { return r.unsure[m] && c.shows(m) }
+		r.W.Run(time.Second, func() bool { return slices.ContainsFunc(markersIn(box()), there) })
+		parts := strings.Split(box(), "\n\n")
+		kept := slices.DeleteFunc(slices.Clone(parts), func(part string) bool { return slices.ContainsFunc(markersIn(part), there) })
+		if len(kept) < len(parts) {
+			r.act(c, map[string]any{"do": "draft", "text": strings.Join(kept, "\n\n")})
+			if held = left(); held == "" {
+				return ""
+			}
+		}
 	}
 	do := "send"
 	if starting {
@@ -716,6 +729,9 @@ func (r *Runner) pending(c *Client, s Step) {
 	if s.Do == "edit" {
 		action, how = map[string]any{"do": "edit-pending", "key": row.Key}, "edited"
 		attach(action, s.Text)
+	}
+	for _, x := range r.Sent {
+		x.leaving = x.leaving || x.Marker == was
 	}
 	done := func(taken bool, _ string) {
 		delete(r.editing, c)

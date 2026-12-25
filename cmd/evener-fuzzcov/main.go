@@ -11,7 +11,7 @@
 //	make fuzz-gap-check
 //
 // The per-target coverage reporter that used to live here was deleted with
-// the coverage-floor consolidation; `make coverage-floor` owns the "how much
+// the coverage consolidation; `make coverage` owns the "how much
 // is exercised" number now.
 package fuzzcov
 

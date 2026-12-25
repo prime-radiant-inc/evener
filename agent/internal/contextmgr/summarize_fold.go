@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -106,13 +107,17 @@ func (cm *Manager) summarizeFold(ctx context.Context, history []schema.Turn, pre
 		// two share a batch.
 		var lines []string
 		for _, entry := range summarized {
-			parts := splitMessage(entry.Text, maxHistoryChars/6, 400)
+			text := entry.Text
+			if entry.AgentAuthored {
+				text = sysmsg.EscapeModelAuthoredFrames(text)
+			}
+			parts := splitMessage(text, maxHistoryChars/6, 400)
 			for i, part := range parts {
-				label := "User: "
+				label := inputEntryLabel(entry.AgentAuthored)
 				if len(parts) > 1 {
-					label = fmt.Sprintf("User (part %d of %d of one message): ", i+1, len(parts))
+					label = fmt.Sprintf("%s (part %d of %d of one message)", label, i+1, len(parts))
 				}
-				lines = append(lines, label+part+"\n")
+				lines = append(lines, helperEntry(label, part))
 			}
 		}
 		condensed, err := cm.condensePartnerMessages(ctx, sumProfile, lines, maxHistoryChars/2)
@@ -133,9 +138,7 @@ historyLoop:
 			// MaybeCompact and ForceCompact paths the checkpoint layer has
 			// already folded these turns, so their user messages arrive inside
 			// the checkpoint (a previous compaction) instead of here.
-			b.WriteString("User: ")
-			b.WriteString(truncate(escapeHelperText(t, t.Message.Text()), 5000))
-			b.WriteString("\n")
+			b.WriteString(helperEntry(inputEntryLabel(isAgentAuthoredByRecord(t)), truncate(escapeHelperText(t, t.Message.Text()), 5000)))
 		case schema.TurnCheckpoint, schema.TurnSummary:
 			// A previous compaction is the only record of the conversation it
 			// folded. It gets up to a checkpoint's size, so a deterministic
@@ -145,22 +148,18 @@ historyLoop:
 			// both summary prompts put the permissions and holds it quotes.
 			// Left-out partner messages written first take their share of
 			// the budget from it.
-			b.WriteString("Previous compaction: ")
-			b.WriteString(truncate(escapeHelperText(t, t.Message.Text()), min(maxCheckpointChars, max(maxHistoryChars-b.Len(), 0))))
-			b.WriteString("\n")
+			b.WriteString(helperEntry("Previous compaction", truncate(escapeHelperText(t, t.Message.Text()), min(maxCheckpointChars, max(maxHistoryChars-b.Len(), 0)))))
 		case schema.TurnAssistant:
 			// Extract communicate calls so the summarizer sees how the agent
 			// talked to the user, while still distinguishing questions from
 			// non-await replies.
 			text := t.Message.Text()
 			if text != "" {
+				label := "Assistant"
 				if t.AcceptedReply {
-					b.WriteString("Agent Message: ")
-				} else {
-					b.WriteString("Assistant: ")
+					label = "Agent Reply"
 				}
-				b.WriteString(truncate(escapeHelperText(t, text), 500))
-				b.WriteString("\n")
+				b.WriteString(helperEntry(label, truncate(escapeHelperText(t, text), 500)))
 			}
 			truncated := false
 			for _, p := range t.Message.Content {
@@ -170,13 +169,11 @@ historyLoop:
 						if msg == "" {
 							continue
 						}
-						var entry string
-						switch {
-						case endTurn:
-							entry = fmt.Sprintf("Agent Message: %s\n", msg)
-						default:
-							entry = fmt.Sprintf("Agent Status: %s\n", msg)
+						label := "Agent Status"
+						if endTurn {
+							label = "Agent Reply"
 						}
+						entry := helperEntry(label, escapeHelperText(t, msg))
 						if b.Len()+len(entry) > maxHistoryChars {
 							b.WriteString("\n[... truncated ...]\n")
 							truncated = true
@@ -215,13 +212,11 @@ historyLoop:
 			}
 		case schema.TurnSteering:
 			// Labeled for the summary prompt's quoting rule.
+			label := "System"
 			if isPartnerSteering(t) {
-				b.WriteString("User: ")
-			} else {
-				b.WriteString("System: ")
+				label = "User"
 			}
-			b.WriteString(escapeHelperText(t, t.Message.Text()))
-			b.WriteString("\n")
+			b.WriteString(helperEntry(label, escapeHelperText(t, t.Message.Text())))
 		}
 		// The cap is checked after each turn, so the history can run past it
 		// by the last turn written. Every turn kind but steering has its own
@@ -272,7 +267,7 @@ historyLoop:
 				}
 				if !t.AcceptedReply {
 					if text := t.Message.Text(); text != "" {
-						if !addExcerpt(fmt.Sprintf("Assistant: %s\n", truncate(escapeHelperText(t, text), 500))) {
+						if !addExcerpt(helperEntry("Assistant", truncate(escapeHelperText(t, text), 500))) {
 							break collect
 						}
 					}
@@ -366,11 +361,14 @@ func safeCutoff(history []schema.Turn, cutoff int) int {
 }
 
 func formatToolCallEntry(t schema.Turn, tc *llm.ToolCallData) string {
-	return fmt.Sprintf("Tool Call: %s(%s)\n", tc.Name, truncate(escapeHelperText(t, string(tc.Arguments)), 500))
+	return helperEntry("Tool Call: "+tc.Name, truncate(escapeHelperText(t, string(tc.Arguments)), 500))
 }
 
+// formatToolResultEntry renders a tool result for the summarizer. Its content
+// is outside text a tool returned, so the frames model prose must not open are
+// escaped in it like model prose.
 func formatToolResultEntry(tr *llm.ToolResultData, instructions string) string {
-	return fmt.Sprintf("Tool(%s): %s\n", tr.Name, formatToolResult(fmt.Sprint(tr.Content), instructions))
+	return helperEntry("Tool("+tr.Name+")", sysmsg.EscapeModelAuthoredFrames(formatToolResult(fmt.Sprint(tr.Content), instructions)))
 }
 
 // formatToolResult formats a tool result content string for summarization using

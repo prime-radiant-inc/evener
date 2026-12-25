@@ -2,7 +2,7 @@ package hubcore
 
 import "testing"
 
-func fuzzScenarioInputsVersionBump(t *testing.T) {
+func TestInputsVersionBump(t *testing.T) {
 	iv := &InputsVersion{}
 	if iv.Load() != 0 {
 		t.Fatal("fresh version should be 0")

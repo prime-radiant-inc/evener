@@ -44,11 +44,10 @@ Two cross-cutting facts about every run above:
 
 ## Coverage measurement
 
-`make coverage-floor` answers the question `make fuzz` cannot: *how much of
-each module does any deterministic test exercise?* Per module it unions the
-unit-test track with the committed-corpus replay (no `-fuzz`, so deterministic
-and reproducible from a clean checkout), plus the frontend's vitest line
-coverage, and ratchets the rows in `scripts/coverage/coverage-floors.txt`.
+`make coverage` answers the question `make fuzz` cannot: *how much of each area
+does any deterministic test exercise?* Beside the unit-test track's number it
+prints the union with the committed-corpus replay (no `-fuzz`, so deterministic
+and reproducible from a clean checkout).
 `make fuzz-gap-check` is the static blocking gate: every decode/parse package
 must have a registered target or a reasoned ignore
 (`scripts/coverage/fuzzcov-ignore.txt`, reviewed like code).

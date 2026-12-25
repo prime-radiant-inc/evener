@@ -63,7 +63,7 @@ func (r *Runner) refused(c *Client, what, why string) {
 func (r *Runner) checkRefusals(kept map[string]string) {
 	for _, s := range r.Sent {
 		how := kept[s.Marker]
-		if !s.Taken || s.Withdrawn != "" || !(strings.HasPrefix(how, "in the draft") || strings.HasPrefix(how, "failed")) {
+		if !s.Taken || s.Withdrawn != "" || s.leaving || !(strings.HasPrefix(how, "in the draft") || strings.HasPrefix(how, "failed")) {
 			continue
 		}
 		excused := slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {

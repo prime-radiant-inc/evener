@@ -1,0 +1,13 @@
+diff --git a/cmd/evener-hub/frontend/src/stores/threads.ts b/cmd/evener-hub/frontend/src/stores/threads.ts
+index ee8f08960a..17a6814818 100644
+--- a/cmd/evener-hub/frontend/src/stores/threads.ts
++++ b/cmd/evener-hub/frontend/src/stores/threads.ts
+@@ -5683,7 +5683,7 @@ async function dispatchMutationDirectly(client: AppwireClientLike, intent: Mutat
+       directSendAdmissions.publish({ clientMutationId, createdAt: Date.now() });
+       return;
+     } catch (err) {
+-      if (err instanceof WireError || attempt >= MUTATION_FALLBACK_SEND_ATTEMPTS) throw mapConflict(err);
++      if (err instanceof WireError || attempt >= MUTATION_FALLBACK_SEND_ATTEMPTS - 1) throw mapConflict(err);
+       // A failed client that has closed for good can never become ready again,
+       // but a manual retry (ConnectionBanner) may already have wired a
+       // replacement - which can itself still be connecting. Retry against it

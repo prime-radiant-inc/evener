@@ -53,7 +53,11 @@ directory of its own for each simulator that runs at the same time).
 
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
 again. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
-many the simulator notices.
+many the simulator notices. `dst/recall` holds forty of them, each as the patch that
+takes the fix out of the present code. The patch is all a case has: what the fix was
+for, and how to provoke it, stays out, because the simulator must find it by itself. A
+change to the code around such a fix changes the patch with it; one that no longer
+applies is reported as not built.
 
 `dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
 them, and CI does so on pull requests; every one must end without a problem. When a

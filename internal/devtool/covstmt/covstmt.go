@@ -1,6 +1,6 @@
 // Package covstmt counts statements in a Go coverage profile. It is the one
 // definition of that count in the repo: coverage-floor.sh and the other shell
-// coverage runners invoke it through the `evener dev covstmt` subcommand, so
+// coverage runners invoke it through the `evener-dev dev covstmt` subcommand, so
 // the numbers the scripts report and the numbers these tests pin can never
 // drift apart. (It replaced the deleted Python stmt_counts helper, whose
 // semantics — including the last-wins NumStmt tie-break — it preserves.)
@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -41,7 +42,7 @@ var blockLine = regexp.MustCompile(`^(.+?):(\d+)\.(\d+),(\d+)\.(\d+) (\d+) (\d+)
 // Block is one coverage block after position dedup: the file and position span
 // it covers, its statement count, and whether ANY occurrence of its position was
 // hit. It is the per-block view of the same parse StmtCounts folds into two
-// totals; the gaps report (coverage-gaps.sh, via `evener dev covstmt --gaps`)
+// totals; the gaps report (coverage-gaps.sh, via `evener-dev dev covstmt --gaps`)
 // ranks these rather than inventing a second parser.
 type Block struct {
 	File      string
@@ -192,16 +193,31 @@ func StmtCountsReader(r io.Reader) (covered, total int, err error) {
 // order, so a duplicate position's statement count is the LAST profile's, the
 // tie-break the counting contract pins.
 func StmtCountsUnion(paths []string) (covered, total int, err error) {
+	seen, err := unionProfiles(paths)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, e := range seen {
+		total += e.stmtCount
+		if e.covered {
+			covered += e.stmtCount
+		}
+	}
+	return covered, total, nil
+}
+
+// unionProfiles merges the profiles at paths into one set of blocks.
+func unionProfiles(paths []string) (map[blockPos]blockEntry, error) {
 	seen := make(map[blockPos]blockEntry)
 	for _, path := range paths {
 		f, err := os.Open(path)
 		if err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 		merged, err := parseProfile(f)
 		_ = f.Close()
 		if err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 		for k, e := range merged {
 			if prev, ok := seen[k]; ok {
@@ -213,13 +229,31 @@ func StmtCountsUnion(paths []string) (covered, total int, err error) {
 			}
 		}
 	}
-	for _, e := range seen {
-		total += e.stmtCount
-		if e.covered {
-			covered += e.stmtCount
-		}
+	return seen, nil
+}
+
+// Count is a covered and total statement count.
+type Count struct {
+	Covered, Total int
+}
+
+// PackageCounts counts several profiles as one, as StmtCountsUnion does, and
+// splits the result by the import path each block's file is in.
+func PackageCounts(paths []string) (map[string]Count, error) {
+	seen, err := unionProfiles(paths)
+	if err != nil {
+		return nil, err
 	}
-	return covered, total, nil
+	counts := make(map[string]Count)
+	for k, e := range seen {
+		c := counts[path.Dir(k.file)]
+		c.Total += e.stmtCount
+		if e.covered {
+			c.Covered += e.stmtCount
+		}
+		counts[path.Dir(k.file)] = c
+	}
+	return counts, nil
 }
 
 // Blocks opens the coverage profile at path and returns its deduped blocks in

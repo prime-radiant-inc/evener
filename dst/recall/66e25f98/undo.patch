@@ -1,0 +1,12 @@
+diff --git a/internal/apptranscript/apptranscript.go b/internal/apptranscript/apptranscript.go
+index 874d02b14e..ff26650972 100644
+--- a/internal/apptranscript/apptranscript.go
++++ b/internal/apptranscript/apptranscript.go
+@@ -852,7 +852,6 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
+ 			Description:          "Model switch",
+ 			Text:                 text,
+ 			Status:               appwire.TurnStatusCompleted,
+-			EventKind:            appwire.ThreadItemEventKindModelSwitch,
+ 		}}
+ 	case schema.TurnEnvironment, schema.TurnNotesContext:
+ 		text := strings.TrimSpace(turn.Message.Text())

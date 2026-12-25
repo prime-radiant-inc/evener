@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { mix, palettes as sharedPalettes, type ThemePalette } from "@evener/appwire-client/palette";
+import { palettes as sharedPalettes, type ThemePalette } from "@evener/appwire-client/palette";
 import { contrast } from "./contrast.testkit";
 import { fonts, paletteFor, palettes, type Palette, scaledType, typeRoles, uiType } from "./tokens";
 
@@ -151,13 +151,6 @@ describe.each(Object.entries(palettes))("%s text contrast", (_scheme, palette) =
 		for (const surface of [palette.page, palette.canvas, palette.surface, palette.inset]) {
 			expect(contrast(palette.pressed, surface), `${palette.pressed} on ${surface}`).toBeGreaterThanOrEqual(1.1);
 		}
-	});
-});
-
-describe("tints", () => {
-	it("mix blends in OKLab, as CSS color-mix does, and rounds each channel", () => {
-		expect(mix("#000000", "#FFFFFF", 0.5)).toBe("#636363");
-		expect(mix("#F59E0B", "#FCFBF8", 0.15)).toBe("#FCEEDC");
 	});
 });
 

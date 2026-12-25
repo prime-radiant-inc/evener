@@ -1,6 +1,6 @@
 import type { ScheduleJobView, ScheduleRun } from "@evener/appwire-client";
 import { friendlyErrorMessage, parseTimestampMs } from "@evener/appwire-client";
-import { Trash2 } from "lucide-react";
+import Trash2 from "lucide-react/icons/trash";
 import { useEffect, useRef, useState } from "react";
 import {
   Badge,

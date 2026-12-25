@@ -1,0 +1,13 @@
+diff --git a/agent/session_client_mutation.go b/agent/session_client_mutation.go
+index bf74ff6595..16630b41dc 100644
+--- a/agent/session_client_mutation.go
++++ b/agent/session_client_mutation.go
+@@ -839,7 +839,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
+ 		//
+ 		// The start this process was launched for is admitted behind anything
+ 		// (see resumedForMutation).
+-		blockedByActive := snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) &&
++		blockedByActive := snapshot.ActiveTurnID != "" &&
+ 			(snapshot.ActiveTurnID != answerableTurnID || pendingStartOutsideActive(snapshot, snapshot.ActiveTurnID))
+ 		blockedSecondReply := snapshot.ActiveTurnID == "" && answerPromptPending &&
+ 			pendingStartOutsideActive(snapshot, "")

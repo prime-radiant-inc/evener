@@ -35,16 +35,13 @@ export interface MutationOutboxStorageFactory {
   // Rewrites one already-marked record into the pre-unresolvedAttempts
   // legacy shape: the bare attempted boolean with no count, exactly as the
   // pre-field adapter wrote it. The legacy contracts below pin that both
-  // adapters read that shape as ONE unresolved attempt, not zero. Only a
-  // host whose persistence can hold the pre-field shape supplies this.
-  stripAttemptCount?(storage: MutationOutboxStorage, clientMutationId: string): Promise<void> | void;
+  // adapters read that shape as ONE unresolved attempt, not zero.
+  stripAttemptCount(storage: MutationOutboxStorage, clientMutationId: string): Promise<void> | void;
   // Rewrites one record into the pre-capture legacy shape: the
   // stopEpochAtEnqueue field absent (browser) or zeroed (native, whose
   // migration column reads DEFAULT 0), exactly as a build from before the
   // field existed persisted it - untouched by every later schema version.
-  // Only a host whose persistence can hold the pre-field shape supplies
-  // this.
-  stripCaptureAtEnqueue?(storage: MutationOutboxStorage, clientMutationId: string): Promise<void> | void;
+  stripCaptureAtEnqueue(storage: MutationOutboxStorage, clientMutationId: string): Promise<void> | void;
 }
 
 const CONFORMANCE_TARGET = "local:conformance-1";
@@ -321,7 +318,6 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
     // historical Stop predating the row does not fence-cancel its first
     // refusal.
     test("a pre-capture row's first refusal after a historical Stop stays transient", async () => {
-      if (!factory.stripCaptureAtEnqueue) return;
       await storage.enqueueInterruptAndCancel(conformanceInterruptIntent(CONFORMANCE_TARGET));
       const record = await storage.enqueueIntent(conformanceTextIntent("born after the stop"));
       await factory.stripCaptureAtEnqueue(storage, record.clientMutationId);
@@ -337,7 +333,6 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
     // interrupt refuses transiently instead of fence-canceling its own
     // Stop - the round-5 interrupt rule, held for the legacy shape too.
     test("a pre-capture pending interrupt's refused attempt redelivers", async () => {
-      if (!factory.stripCaptureAtEnqueue) return;
       const interrupt = await storage.enqueueInterruptAndCancel(conformanceInterruptIntent(CONFORMANCE_TARGET));
       await factory.stripCaptureAtEnqueue(storage, interrupt.clientMutationId);
       await expect(storage.markAttempted(interrupt.clientMutationId)).resolves.toBe(true);
@@ -398,7 +393,6 @@ export function describeMutationOutboxStorage(factory: MutationOutboxStorageFact
     // refused retry must not erase that legacy evidence: the count reads
     // the boolean as one unresolved attempt, not zero.
     test("a refused retry preserves a legacy record's pre-count attempt evidence", async () => {
-      if (!factory.stripAttemptCount) return;
       const record = await storage.enqueueIntent(conformanceTextIntent("legacy pre-count evidence"));
       await expect(storage.markAttempted(record.clientMutationId)).resolves.toBe(true);
       await factory.stripAttemptCount(storage, record.clientMutationId);

@@ -7,7 +7,7 @@
 // language (see button gallery's DotIcon) instead of relying on a
 // typographic character's cross-font rendering.
 //
-import { X } from "lucide-react";
+import X from "lucide-react/icons/x";
 import { ICON_STROKE } from "../internal/iconStroke";
 
 // One definition at every size. The glyph comes from the icon family, whose

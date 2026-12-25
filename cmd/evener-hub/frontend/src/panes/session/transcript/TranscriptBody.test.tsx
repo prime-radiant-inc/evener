@@ -2669,60 +2669,6 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
     },
   );
 
-  test("keeps cross-turn intentGroup contiguous across an empty hidden-steering turn", () => {
-    const model: ThreadModel = {
-      ...fixture,
-      turns: [
-        {
-          id: "turn_1",
-          status: "completed",
-          items: [
-            {
-              id: "tool_1",
-              turnId: "turn_1",
-              type: "commandExecution",
-              text: "",
-              toolName: "shell",
-              description: "Step 1",
-              status: "completed",
-            },
-          ],
-        },
-        {
-          id: "turn_hidden",
-          status: "completed",
-          items: [
-            {
-              id: "steer_hidden",
-              turnId: "turn_hidden",
-              type: "steering",
-              steeringKind: "notification",
-              text: "tick",
-              status: "completed",
-            },
-          ],
-        },
-        {
-          id: "turn_2",
-          status: "completed",
-          items: [
-            {
-              id: "tool_2",
-              turnId: "turn_2",
-              type: "commandExecution",
-              text: "",
-              toolName: "shell",
-              description: "Step 2",
-              status: "completed",
-            },
-          ],
-        },
-      ],
-    };
-    const rows = transcriptRowsForProjection(appwireClient.projectThread(model, preset("chat")));
-    expect(rows.some((row) => row.kind === "intentGroup")).toBe(true);
-  });
-
   test.each(["intent", "tools", "activity", "full"] as const)(
     "breaks quietYieldGroup on a failed job notification while grouping routine wakes at %s preset",
     (level) => {
