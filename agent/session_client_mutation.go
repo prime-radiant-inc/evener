@@ -170,9 +170,9 @@ type clientMutationRecord struct {
 	// the payload names each file by content hash only, so the journal stays
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
-	// reservationReleased is process-local: it marks an in-flight record whose
-	// process died, which holds none of its StableQueueEntryIDs until a retry
-	// takes it over.
+	// reservationReleased is process-local: it marks an in-flight record that
+	// nobody carries out. Until a retry takes it over, it holds none of its
+	// StableQueueEntryIDs and does not keep the daemon from retiring.
 	reservationReleased bool
 }
 
@@ -2311,6 +2311,7 @@ func (s *clientMutationStore) reservePrepared(
 			}
 		}
 	}
+	record.reservationReleased = false
 	record.AttemptGeneration++
 	next.Journal[request.ClientMutationID] = record
 	next = cloneClientMutationSnapshot(next)
