@@ -224,7 +224,24 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 // that of a client that was never used. A phone shows no list beside an open
 // conversation.
 func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
-	said := map[string]bool{}
+	said, waited := map[string]bool{}, false
+	// The hub asks another machine for its titles only now and then, and the
+	// clients were looked at one after the other.
+	again := func(x *Client) string {
+		if !waited {
+			waited = true
+			r.W.Run(30*time.Second, nil)
+		}
+		f := slices.IndexFunc(r.W.Clients, func(c *Client) bool { return c.ID == freshOf(x) })
+		if f < 0 {
+			return ""
+		}
+		v, w := x.Look(), r.W.Clients[f].Look()
+		if v == nil || w == nil || len(v.Sessions) == 0 || len(w.Sessions) == 0 {
+			return ""
+		}
+		return diff(listLines(w.Sessions), listLines(v.Sessions))
+	}
 	for _, c := range r.chats() {
 		views := all[c.Slot]
 		for _, x := range r.W.Clients {
@@ -233,7 +250,11 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 				continue
 			}
 			want := listLines(f.Sessions)
-			if d := diff(want, listLines(v.Sessions)); d != "" && !said[x.ID+d] {
+			d := diff(want, listLines(v.Sessions))
+			if d != "" && slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.Host != "" }) {
+				d = again(x)
+			}
+			if d != "" && !said[x.ID+d] {
 				said[x.ID+d] = true
 				r.W.fault("disagree", fmt.Sprintf("session list of a fresh client and of %s: %s", x.ID, d))
 			}
