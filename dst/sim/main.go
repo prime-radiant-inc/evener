@@ -267,7 +267,7 @@ func Main(evener func()) {
 	if err != nil {
 		fatal(err)
 	}
-	fmt.Printf("%d runs, %d with problems, %d without an answer\n", total, bad, mute)
+	fmt.Printf("%d runs, %d with problems, %d in which the model never answered a message\n", total, bad, mute)
 	if sum != nil {
 		sum.t.Print(os.Stdout)
 	}
