@@ -296,9 +296,14 @@ for the background queue.
    and any saved prefix that only exists in memory. A pane already showing a
    larger opening page keeps it in its own window. On remount, a live pane
    can show the current tail immediately; a detached pane restores its anchor.
-   Each pane can page into the prefix at the oldest cached row. If a write fails, readers keep their
-   pages. New page requests skip disk until the cache recovers from the
-   committed cut.
+   Each pane can page into the prefix at the oldest cached row. If a write fails or
+   storage evicts the copy, readers keep the rows they show. Until the cache
+   recovers, requests for the older rows go to the hub by position, as they do
+   after Clear. Sessions without `PageBefore`, such as those of another host,
+   get a full window from the repair read instead and page on from its cursor.
+   A repair read follows at once and then at growing intervals,
+   from 5 seconds up to 5 minutes, until a write lands. Live updates start no
+   write of their own in the meantime.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache
    and deletion fences reject late writes. A failed Clear leaves local paging
    available. See [cache recovery](history-content.md#browser-transcript-cache).
