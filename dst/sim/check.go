@@ -476,7 +476,11 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		if c := r.client(s.Client); s.starting && s.Taken && saved[s.Marker] == 0 && kept[s.Marker] == "" && c.Host.Kind != "ios" && c.Running() {
 			if taken, why := r.act(c, map[string]any{"do": "form"}); taken || why == "pending" {
 				w.Run(time.Second, nil)
-				keep(c.ID, c.Look())
+				if v := c.Look(); v != nil && v.Starting != nil {
+					for _, m := range markersIn(v.Starting.Draft.Text) {
+						kept[m] = "in the new-session form of " + c.ID
+					}
+				}
 			}
 		}
 	}
