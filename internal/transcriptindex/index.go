@@ -1824,6 +1824,9 @@ func (x *Index) openFiles(create bool) error {
 	// leave buffered strings behind write-through records.
 	x.items.onWriteThrough = x.stopBufferingStrings
 	x.turns.onWriteThrough = x.stopBufferingStrings
+	x.items.blank = func(record []byte) bool { return decodeItem(record).Entry == 0 }
+	x.turns.blank = func(record []byte) bool { return decodeTurn(record).ID.Len == 0 }
+	x.updates.blank = func(record []byte) bool { return decodeUpdate(record).Kind == 0 }
 	if create {
 		if x.updates.file, err = open(updatesFile); err != nil {
 			return err
