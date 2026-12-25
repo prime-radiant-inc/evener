@@ -117,7 +117,8 @@ func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 }
 
 // A pull request that cannot be merged onto the queue's end takes no place from
-// one that can, and the branch of a merged pull request goes away.
+// one that can, a run under way on an old end is cancelled unless its files are
+// still to be tested, and the branch of a merged pull request goes away.
 func TestAheadTestsTheFirstTwoPullRequestsThatMerge(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
@@ -135,7 +136,19 @@ case "$*" in
 "pr view "*) echo head ;;
 */merges*base=ahead/2*) exit 1 ;;
 */merges*) echo tree ;;
-*event=workflow_dispatch*) echo '{"workflow_runs": []}' ;;
+*event=workflow_dispatch*branch=*) echo '{"workflow_runs": []}' ;;
+*event=workflow_dispatch*) echo '{"workflow_runs": [
+	{"id": 51, "head_branch": "ahead/3", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
+	{"id": 52, "head_branch": "ahead/4", "status": "queued", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
+	{"id": 53, "head_branch": "ahead/5", "status": "in_progress", "head_sha": "current", "head_commit": {"tree_id": "other"}},
+	{"id": 54, "head_branch": "ahead/6", "status": "completed", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
+	{"id": 55, "head_branch": "someone/ahead/7", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
+	{"id": 56, "head_branch": "ahead/8", "status": "in_progress", "head_sha": "unknown", "head_commit": {"tree_id": "other"}},
+	{"id": 57, "head_branch": "ahead/3", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "tree"}}]}' ;;
+*commits/moved*parents\[0\]*) echo old ;;
+*commits/current*parents\[0\]*) echo end ;;
+*commits/*) exit 1 ;;
+*/cancel*) echo "cancel $4" >>"$CALLS"; exit 1 ;;
 *heads/ahead/\ *) printf 'refs/heads/ahead/%s\n' 3 9 ;;
 */dispatches*) echo "test $4" >>"$CALLS" ;;
 *DELETE*) echo "delete $4" >>"$CALLS" ;;
@@ -150,7 +163,7 @@ esac
 		t.Fatalf("the step failed: %v\n%s", err, out)
 	}
 	got, _ := os.ReadFile(calls)
-	if want := "test ref=ahead/3\ntest ref=ahead/4\ndelete repos/o/r/git/refs/heads/ahead/9\n"; string(got) != want {
+	if want := "test ref=ahead/3\ntest ref=ahead/4\ncancel repos/o/r/actions/runs/51/cancel\ncancel repos/o/r/actions/runs/52/cancel\ndelete repos/o/r/git/refs/heads/ahead/9\n"; string(got) != want {
 		t.Errorf("calls:\n%swant:\n%s", got, want)
 	}
 }
