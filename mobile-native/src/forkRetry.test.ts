@@ -1,7 +1,8 @@
-import type { Thread, ThreadForkParams } from "@evener/appwire-client";
+import type { Thread, ThreadForkParams, ThreadItem } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { expect, it } from "vitest";
+import { startAside } from "./composerCommand";
 import { createConversationService } from "./conversation/services/conversation";
 import { DraftLibrary } from "./draftLibrary";
 import { DraftRepository } from "./draftRepository";
@@ -68,6 +69,7 @@ function phone() {
 	const drafts = new DraftLibrary(() => new DraftRepository(openSqliteSyncDouble().port));
 	const sent: ThreadForkParams[] = [];
 	let answer: () => void = () => {};
+	let turns: NonNullable<Thread["turns"]> = [];
 	/** A connection of its own, as a reconnect or a restarted app makes. */
 	async function connect({ announces = true, ref = "local:parent" } = {}) {
 		const client = new FakeClient();
@@ -77,14 +79,14 @@ function phone() {
 			...initialize,
 			features: { ...initialize.features, ...(announces ? { threadForkIdempotency: true } : {}) },
 		});
-		client.on("thread/read", () => ({ thread: thread(ref) }));
+		client.on("thread/read", () => ({ thread: { ...thread(ref), turns } }));
 		client.on("thread/fork", (params) => {
 			sent.push(params);
 			answer();
 			return { thread: thread("local:child"), originalInput: "original" };
 		});
 		const service = createConversationService(client);
-		await service.open(ref);
+		const conversation = await service.open(ref);
 		const actions = new ForkActions(
 			journal,
 			service,
@@ -93,7 +95,7 @@ function phone() {
 			() => true,
 			() => "instance",
 		);
-		return { service, actions };
+		return { service, actions, conversation };
 	}
 	return {
 		journal,
@@ -101,6 +103,10 @@ function phone() {
 		connect,
 		answerWith(next: () => void) {
 			answer = next;
+		},
+		/** What the hub's next reads of the session return. */
+		holds(next: typeof turns) {
+			turns = next;
 		},
 	};
 }
@@ -192,12 +198,40 @@ it("asks for an unanswered aside again under the same id on the next connection"
 	const app = phone();
 	app.answerWith(lost);
 	const ref = "local:aside-parent";
-	await expect((await app.connect({ ref })).service.forkAside()).rejects.toThrow();
+	await expect((await app.connect({ ref })).service.forkAside(null)).rejects.toThrow();
 	app.answerWith(() => {});
 	const { service } = await app.connect({ ref });
-	await service.forkAside();
-	await service.forkAside();
+	await service.forkAside(null);
+	await service.forkAside(null);
 	expect(app.sent[0]?.clientMutationId).toBeTruthy();
 	expect(app.sent[1]).toEqual(app.sent[0]);
 	expect(app.sent[2]?.clientMutationId).not.toBe(app.sent[0]?.clientMutationId);
+});
+
+it("asks for an aside anew once a message reached the session, however far the agent got", async () => {
+	const app = phone();
+	app.answerWith(lost);
+	const ref = "local:busy-aside-parent";
+	const turn = (id: string, entries: number[], message = false) => ({
+		id,
+		itemsView: "full",
+		status: "inProgress",
+		items: entries.map((entry, index): ThreadItem => {
+			const type = message && index === 0 ? "userMessage" : "agentMessage";
+			return { id: `${id}:${entry}`, turnId: id, type, position: { entry, item: 0 }, text: `entry ${entry}` };
+		}),
+	});
+	const ask = async () => {
+		const { service, conversation } = await app.connect({ ref });
+		await expect(startAside(service, conversation)).rejects.toThrow();
+		expect(app.sent.at(-1)).toEqual({ ref, aside: true, clientMutationId: expect.any(String) });
+		return app.sent.at(-1)?.clientMutationId;
+	};
+	app.holds([turn("t1", [1, 2], true)]);
+	const first = await ask();
+	// The next connection reads only the latest items, without the message.
+	app.holds([turn("t1", [80, 81])]);
+	expect(await ask()).toBe(first);
+	app.holds([turn("t1", [80, 81]), turn("t2", [82], true)]);
+	expect(await ask()).not.toBe(first);
 });

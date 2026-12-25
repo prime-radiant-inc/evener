@@ -1332,7 +1332,7 @@ function ConversationScreenView({
 			case "aside":
 				if (!service) return null;
 				try {
-					const aside = await startAside(service);
+					const aside = await startAside(service, store.getState().conversation);
 					if (screenInFront(navigation, route.key)) openAside(aside.ref, aside.title);
 					return null;
 				} catch {

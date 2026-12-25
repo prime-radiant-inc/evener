@@ -9848,7 +9848,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   async forkFromTurn(ref, opts) {
     const client = requireClient();
     try {
-      return await unansweredForks.send(client, { ...opts, ref }, createSecureUUID);
+      return await unansweredForks.send(client, { ...opts, ref }, trackedThreadModel(ref), createSecureUUID);
     } catch (err) {
       throw mapConflict(err);
     }

@@ -131,7 +131,9 @@ half-written one and makes it again under the same id. A deleted fork answers
 feature; an older one receives the request without it. The browser and the iPhone
 app keep an unanswered fork's key in memory and the Expo app keeps a message
 fork's in its saved fork request; each reuses it while the request is unchanged
-and drops it on an answer, `notAccepted` or `targetDeleted`. On a hub without the
+and drops it on an answer, `notAccepted` or `targetDeleted`. An aside copies the
+parent as it stands, so its key also goes once another message has reached the
+parent; agent output and a reread of the parent keep it. On a hub without the
 feature a repeated fork makes another session, and the Expo app asks first.
 
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),
