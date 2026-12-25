@@ -92,6 +92,9 @@ you. Clients normalize `closed` to `ended` and `systemError` to `errored`.
 `idle` and `systemError` are resting; `systemError` is a failed rest, which is
 why resting is a declared fact rather than a class comparison.
 
+A thread is `active` with no running turn while its session compacts at a
+client's request. See [requested compaction](#requested-compaction).
+
 ### Turn
 
 States: `inProgress`, `completed`, `failed`, `interrupted`. The three latter
@@ -270,6 +273,34 @@ and attempt evidence remain available to settle a late receipt or refusal.
 The [record types](../../appwire-client/typescript/state/mutation/records.ts)
 separate local outbox state, accepted copies and recovery kind from the daemon's
 mutation admission and transcript projection.
+
+### Requested compaction
+
+A compaction a client asks for (`thread/compact/start`) is work of the session,
+not of the request. Once the daemon has begun it, it goes on when the client,
+the hub or the line between them goes away, and it keeps the daemon from
+retiring. It ends when it is done, when it fails, or with Stop, Clear or the
+close of the session; one that is stopped leaves the history as it was.
+
+A session has at most one, and every later request joins the one that runs. A
+request is answered with the outcome when the compaction ends within 25 seconds
+of that request's arrival. After that it is answered as accepted, which says
+only that the compaction goes on: the answer comes before a client gives up on
+its request, which it does after 30 seconds. A request whose client leaves is
+dropped alone. A failure is published once as a session warning when any request
+was answered as accepted or left before it; requests still waiting are answered
+with it all the same. When every request was answered with the failure, there is
+no warning. A compaction that Stop, Clear or the close ended publishes none.
+
+While it runs, the thread is `active` for every client, which offers Stop.
+Messages and Clear are taken all the same: a message starts its turn at once,
+and the entries it adds stay behind the summary. Automatic compaction in such a
+turn keeps its own rules: of two that finish, the later one folds again on what
+the first left. A pending question refuses a new request (see
+[session questions](session-questions.md#compaction-and-recovery)).
+
+The [session](../../agent/session_compaction_request.go) owns the work, and the
+[server](../../server/server.go) publishes the status.
 
 ### MCP OAuth
 
