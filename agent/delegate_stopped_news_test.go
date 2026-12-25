@@ -690,13 +690,17 @@ func TestNewsForTwoDelegatesResumedAtOnce(t *testing.T) {
 
 	c := root.delegateController
 	var refused atomic.Bool
+	// sourceTaken releases the controller's lock, which its caller took.
+	sourceTaken := func() bool {
+		defer c.mu.Unlock()
+		return c.reclaiming[source.delegateID] != 0
+	}
 	// handingOver reports whether the source is taken. The clock is also read
 	// under the controller's lock, where this must not wait for it.
 	handingOver := func() bool {
 		for range 1000 {
 			if c.mu.TryLock() {
-				defer c.mu.Unlock()
-				return c.reclaiming[source.delegateID] != 0
+				return sourceTaken()
 			}
 			runtime.Gosched()
 		}
