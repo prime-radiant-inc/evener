@@ -83,20 +83,27 @@ that knows the field.
 
 Native sessions and ACP roots share one durable input journal for `turn/start`,
 `turn/queue`, `turn/steer`, `turn/drainAsSteer`, `turn/promoteQueuedAsSteer` and
-`turn/cancelQueued`. The queue head opens the next turn; pending steering rides in
-that same prompt after the queued text, and when no queue head exists the
-steering batch becomes its own carrier turn. Multiple steering rows stay
+`turn/cancelQueued`. A steer goes to the turn that runs. Steering no turn took,
+such as a queue drained after the turn's last model call, runs in a turn of its
+own when it was accepted before everything else that waits; otherwise it rides
+in the prompt of the message accepted before it, after that message's text.
+Either way that turn takes all the steering there is. Multiple steering rows stay
 separate transcript turns but reach the model as one prompt. ACP steering
 arrives at the turn boundary instead of interrupting the current step, so both
 clients describe the timing as sending when the turn ends.
 
-Messages run in the order the daemon accepted them, whether they arrived as
-`turn/start` or `turn/queue`. Each acceptance reserves the next turn number, so
-the order also holds after a restart. A start accepted while another turn runs,
-ends or is being recovered waits for that turn, runs after the messages queued
-before it and ahead of those queued after it, and no goal continuation or
-notification turn goes in between. A Stop's hold is the one exception: the start
-that releases it runs first, and the parked messages follow in their own order.
+What people send runs in the order the daemon accepted it, whether it arrived as
+`turn/start`, `turn/queue` or steering. Each acceptance reserves the next turn
+number, so the order also holds after a restart. A start accepted while another
+turn runs, ends or is being recovered waits for that turn, runs after the
+messages queued before it and ahead of those queued after it, and no goal
+continuation or notification turn goes in between. A Stop's hold is the one
+exception: the start that releases it runs first, and the parked messages and
+steers follow in their own order. Another session's message, a human-note edit
+and the daemon's own steering have no place in this order: they ride in
+whichever turn runs next and get their own only when nothing else waits. The
+same goes for steering when the journal, written by an older version, does not
+say whether it or the waiting message came first.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a
 queued message or a steer: a client may still show a turn whose daemon has just
@@ -240,7 +247,7 @@ that the probe and the wakes leave accepted messages alone until the session's
 from a quarter of a second to five seconds until the transcript takes an entry.
 The message then runs once, ahead of those accepted after it, without a client
 or a restart. A steer the disk refused is parked instead and waits for the next
-wake.
+wake; the messages accepted after it do not wait for it.
 
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection

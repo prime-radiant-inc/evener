@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -241,19 +242,19 @@ func (s *Session) hasPendingUserInputToRun() bool {
 	// The in-flight sample comes from s.mu, and store.read holds stateMu, so
 	// both samples are taken before the store read rather than inside it: the
 	// store's serializer must never wait on s.mu.
-	inFlight := s.steeringInFlightSample()
-	steeringRunnable := s.hasPendingUserSteering() && !s.steeringParkedNow()
+	steering := s.sampleSteering()
+	steeringRunnable := s.hasPendingUserSteering() && !steering.parked
 	askPending := s.HasPendingAsk()
 	runnable := false
 	store.read(func(snapshot *clientMutationSnapshot) {
-		if queueHeadClaimable(snapshot) {
+		if queueHeadClaimable(snapshot, steering) {
 			runnable = true
 			return
 		}
-		if !steeringRunnable || !steeringCarrierRailOpen(snapshot) {
+		if !steeringRunnable {
 			return
 		}
-		_, turnID := claimableSteeringCarrier(snapshot, inFlight, askPending)
+		_, turnID := claimableSteeringCarrier(snapshot, steering, askPending)
 		runnable = turnID != ""
 	})
 	return runnable
@@ -414,9 +415,10 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 // Applied receipt is the id that actually runs.
 //
 // It returns a zero carrier when nothing is claimable: an interrupt fence is
-// ending a turn, another mutation already holds the active-turn slot, or (a
-// benign race with whatever cleared hasPendingUserSteering's answer between the
-// caller's check and this call) no user steering is left pending. The caller
+// ending a turn, another mutation already holds the active-turn slot or goes
+// first, or (a benign race with whatever cleared hasPendingUserSteering's
+// answer between the caller's check and this call) no user steering is left
+// pending. The caller
 // treats every such case the same way -- stand down -- because the steering
 // that prompted the wake, if still queued, stays queued for whichever turn runs
 // next; nothing is lost by waiting.
@@ -441,7 +443,7 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 	// it, plus the in-flight set taken under s.mu just before -- the serializer
 	// never waits on s.mu, and the set changes only on the input goroutine
 	// that is calling here.
-	inFlight := s.steeringInFlightSample()
+	steering := s.sampleSteering()
 	if s.cfg.testOnly.steeringCarrierClaiming != nil {
 		s.cfg.testOnly.steeringCarrierClaiming()
 	}
@@ -453,10 +455,7 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 	askPending := s.HasPendingAsk()
 	var carrier queuedInput
 	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-		if !steeringCarrierRailOpen(snapshot) {
-			return nil
-		}
-		if id, turnID := claimableSteeringCarrier(snapshot, inFlight, askPending); turnID != "" {
+		if id, turnID := claimableSteeringCarrier(snapshot, steering, askPending); turnID != "" {
 			// The refusal is part of the claim decision, on the generation this
 			// claim commits against. Returning it from the mutation is what
 			// keeps the refusal from committing anything -- a nil return would
@@ -507,30 +506,55 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 // is refused -- mirroring popQueueHead's QueueHeld gate (issue #174). The steer
 // stays in PendingExecutions/SteeringOrder; nothing moves, so its causal
 // provenance is never at risk (issue #146, Option C).
+//
+// A start accepted into a free slot names it before it runs, which closes
+// nothing: the order of acceptance says whether the steer or the start goes
+// first.
 func steeringCarrierRailOpen(snapshot *clientMutationSnapshot) bool {
-	return snapshot.InterruptFence == nil && snapshot.ActiveTurnID == "" && !snapshot.SteeringHeld
+	if snapshot.InterruptFence != nil || snapshot.SteeringHeld {
+		return false
+	}
+	if snapshot.ActiveTurnID == "" {
+		return true
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodStart && pending.TurnID == snapshot.ActiveTurnID {
+			return pending.ExecutionState == "accepted"
+		}
+	}
+	return false
 }
 
 // claimableSteeringCarrier names the first eligible pending steer and the
-// reserved turn it already owns, or "" when no steer is ready to carry one. The
-// claim above walks the order once through this; nothing else decides carrier
-// eligibility, so a caller cannot ask a different question of the same order.
+// reserved turn it already owns, or "" when no steer is ready to carry one: the
+// rail is closed, or a waiting start goes first and carries the steering in its
+// own turn. The claim above walks the order once through this; nothing else
+// decides carrier eligibility, so a caller cannot ask a different question of
+// the same order.
 //
-// inFlight is the session's steeringInFlight sample: a steer a turn popped and
-// is appending, or one whose append landed and whose incorporation write the
-// store refused, is accepted in the store and absent from the queue. A carrier
-// claimed for it would drain nothing of its own, so it is not eligible.
+// steering.inFlight holds the steers a turn popped and is appending, and those
+// whose append landed and whose incorporation write the store refused: accepted
+// in the store and absent from the queue. A carrier claimed for one would drain
+// nothing of its own, so it is not eligible.
 //
 // A carrier enters as user input, which a pending ask_user question accepts.
 // While askPending, another session's message is therefore not eligible: it
 // waits for the turn that carries the user's answer.
-func claimableSteeringCarrier(snapshot *clientMutationSnapshot, inFlight map[string]string, askPending bool) (clientMutationID, turnID string) {
+func claimableSteeringCarrier(snapshot *clientMutationSnapshot, steering steeringSample, askPending bool) (clientMutationID, turnID string) {
+	if !steeringCarrierRailOpen(snapshot) {
+		return "", ""
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if isClaimableStartPending(pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
+			return "", ""
+		}
+	}
 	for _, id := range snapshot.SteeringOrder {
 		pending, exists := snapshot.PendingExecutions[id]
 		if !exists || pending.ExecutionState != "accepted" || pending.TurnID == "" {
 			continue
 		}
-		if _, ok := inFlight[id]; ok {
+		if _, ok := steering.inFlight[id]; ok {
 			continue
 		}
 		if askPending && pending.Method == clientMutationMethodSessionMessage {
@@ -1324,15 +1348,36 @@ func reserveClientMutationTurnID(snapshot *clientMutationSnapshot, record *clien
 	record.StableTurnID = appwire.ClientMutationTurnID(snapshot.NextTurnSequence)
 }
 
-// moveQueueBehindStart gives every queued message a new place behind the start
-// just accepted. A Stop parked those messages, and the start that lets them go
-// runs ahead of them.
-func moveQueueBehindStart(snapshot *clientMutationSnapshot) {
-	for _, entry := range snapshot.InputQueue {
-		record := snapshot.Journal[entry.ClientMutationID]
-		reserveClientMutationTurnID(snapshot, &record)
-		snapshot.Journal[entry.ClientMutationID] = record
+// releaseHoldsBehindStart lets go of what a Stop parked. The start that ends
+// the wait, just accepted, runs ahead of all of it, so the parked messages and
+// steers get new places behind it, in the order they had.
+func releaseHoldsBehindStart(snapshot *clientMutationSnapshot) {
+	var parked []string
+	if snapshot.SteeringHeld {
+		parked = append(parked, snapshot.SteeringOrder...)
 	}
+	if snapshot.QueueHeld {
+		parked = append(parked, clientMutationQueueClientMutationIDs(snapshot.InputQueue)...)
+	}
+	place := func(id string) uint64 {
+		sequence, _ := clientMutationStartSequence(snapshot.Journal[id].StableTurnID)
+		return sequence
+	}
+	slices.SortStableFunc(parked, func(a, b string) int { return cmp.Compare(place(a), place(b)) })
+	for _, id := range parked {
+		record, ok := snapshot.Journal[id]
+		if !ok {
+			continue
+		}
+		reserveClientMutationTurnID(snapshot, &record)
+		snapshot.Journal[id] = record
+		if pending, ok := snapshot.PendingExecutions[id]; ok {
+			pending.TurnID = record.StableTurnID
+			snapshot.PendingExecutions[id] = pending
+		}
+	}
+	snapshot.QueueHeld = false
+	snapshot.SteeringHeld = false
 }
 
 // acceptedClientMutationProjection reports the projection state a mutation

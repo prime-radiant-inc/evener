@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
@@ -169,4 +170,303 @@ func TestAcceptedMessagesRunInTheOrderTheyWereAccepted(t *testing.T) {
 		runServeProbes(t, sess)
 		assertRanInOrder(t, sess, "start", "parked", "after")
 	})
+}
+
+func steerMutation(t *testing.T, sess *Session, text string) {
+	t.Helper()
+	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		ClientMutationID: "cm-" + text,
+		Input:            []appwire.InputItem{{Type: "text", Text: text}},
+	}); err != nil {
+		t.Fatalf("turn/steer %q: %v", text, err)
+	}
+}
+
+// messagesByTurn is what reached the model from outside, in the order the
+// transcript recorded it and grouped by the turn that took it.
+func messagesByTurn(t *testing.T, sess *Session) [][]schema.Turn {
+	t.Helper()
+	var turns [][]schema.Turn
+	for _, entry := range transcriptTurnsOf(t, sess) {
+		if entry.Kind != schema.TurnUserInput && (entry.Kind != schema.TurnSteering || entry.ClientMutationID == "") {
+			continue
+		}
+		if last := len(turns) - 1; last >= 0 && turns[last][0].TurnID == entry.TurnID {
+			turns[last] = append(turns[last], entry)
+		} else {
+			turns = append(turns, []schema.Turn{entry})
+		}
+	}
+	return turns
+}
+
+// assertTurnsSaid checks what each turn took: each want is one turn's messages
+// in their order.
+func assertTurnsSaid(t *testing.T, sess *Session, want ...[]string) {
+	t.Helper()
+	var said [][]string
+	for _, turn := range messagesByTurn(t, sess) {
+		var texts []string
+		for _, entry := range turn {
+			texts = append(texts, entry.Message.Text())
+		}
+		said = append(said, texts)
+	}
+	if !slices.EqualFunc(said, want, slices.Equal[[]string]) {
+		t.Fatalf("turns took the messages %q, want %q", said, want)
+	}
+	if snapshot := sess.clientMutations.snapshot(); snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
+		t.Fatalf("accepted input is left over: active=%q queue=%d pending=%d", snapshot.ActiveTurnID, len(snapshot.InputQueue), len(snapshot.PendingExecutions))
+	}
+}
+
+// Steering no turn took runs before what was sent after it, in a turn of its
+// own, and rides in the turn of what was sent before it.
+func TestLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a queue drained as steering ahead of a message queued after it", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			queueOneMutation(t, sess, "cm-waiting", "waiting")
+			if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+				ClientMutationID:      "cm-drain",
+				ExpectedQueueRevision: sess.clientMutations.snapshot().QueueRevision,
+			}); err != nil {
+				t.Errorf("drain the queue: %v", err)
+			}
+			queueOneMutation(t, sess, "cm-after", "after")
+			return agenttest.FinalResponse("done")
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"running"}, []string{"waiting"}, []string{"after"})
+	})
+
+	t.Run("a steer between two queued messages", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			queueOneMutation(t, sess, "cm-before", "before")
+			steerMutation(t, sess, "steer")
+			queueOneMutation(t, sess, "cm-after", "after")
+			return agenttest.FinalResponse("done")
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"running"}, []string{"before", "steer"}, []string{"after"})
+	})
+
+	t.Run("a steer ahead of a start", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		steerMutation(t, sess, "steer")
+		startMutation(t, sess, "start")
+		if state := sess.WireState(); appwire.IsRestingThreadStatus(state) {
+			t.Fatalf("a session with a start to run reads %q", state)
+		}
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"steer"}, []string{"start"})
+	})
+
+	t.Run("a steer behind a start", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		startMutation(t, sess, "start")
+		steerMutation(t, sess, "steer")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"start", "steer"})
+	})
+
+	t.Run("after a crash", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		steerMutation(t, crashed, "steer")
+		queueOneMutation(t, crashed, "cm-after", "after")
+		image := t.TempDir()
+		copyCrashImage(t, dir, image)
+		crashed.Close()
+		meta, err := schema.LoadSessionMeta(image, crashed.ID())
+		if err != nil {
+			t.Fatalf("load the session: %v", err)
+		}
+		client := llm.NewClient()
+		client.Register(newFakeAdapter("openai", answers(nil)...))
+		restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(image), meta,
+			RestoreSessionConfig{StateDir: image, testOnly: sharingHostProbe(testConfig{})})
+		if err != nil {
+			t.Fatalf("restore the session: %v", err)
+		}
+		t.Cleanup(restored.Close)
+
+		runServeProbes(t, restored)
+		assertTurnsSaid(t, restored, []string{"steer"}, []string{"after"})
+	})
+
+	// A Stop parked everything, so the message that lets it go runs ahead of it.
+	t.Run("a start that releases parked steering", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		steerMutation(t, sess, "steer")
+		queueOneMutation(t, sess, "cm-parked", "parked")
+		if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {}); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		startMutation(t, sess, "start")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"start", "steer"}, []string{"parked"})
+	})
+
+	// A store an older daemon wrote does not always say when a message was
+	// accepted. The queued message then goes first, as it did for that daemon.
+	for side, forget := range map[string]func(*clientMutationSnapshot){
+		"queued message": func(snapshot *clientMutationSnapshot) {
+			record := snapshot.Journal["cm-queued"]
+			record.StableTurnID = ""
+			snapshot.Journal["cm-queued"] = record
+		},
+		"steer": func(snapshot *clientMutationSnapshot) {
+			record, pending := snapshot.Journal["cm-steer"], snapshot.PendingExecutions["cm-steer"]
+			record.StableTurnID, pending.TurnID = "turn_legacy", "turn_legacy"
+			snapshot.Journal["cm-steer"], snapshot.PendingExecutions["cm-steer"] = record, pending
+		},
+	} {
+		t.Run("no place saved for the "+side, func(t *testing.T) {
+			t.Parallel()
+			sess := newOrderTestSession(t, t.TempDir(), nil)
+			steerMutation(t, sess, "steer")
+			queueOneMutation(t, sess, "cm-queued", "queued")
+			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+				forget(snapshot)
+				return nil
+			}); err != nil {
+				t.Fatalf("write the older store: %v", err)
+			}
+
+			runServeProbes(t, sess)
+			assertTurnsSaid(t, sess, []string{"queued", "steer"})
+		})
+	}
+
+	// Another session's message is not the person's: it opens a turn only when
+	// nothing the person sent waits for one.
+	t.Run("another session's message behind a message queued after it", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		acceptPeerMessageForTest(t, sess, peerMessageForTest("cm-peer", "peer"))
+		queueOneMutation(t, sess, "cm-queued", "queued")
+
+		runServeProbes(t, sess)
+		turns := messagesByTurn(t, sess)
+		if len(turns) != 1 || len(turns[0]) != 2 || turns[0][0].Message.Text() != "queued" || turns[0][1].SteeringSource != events.SteeringSourcePeer {
+			t.Fatalf("the messages took %d turns, want one: the person's, with the other session's behind it", len(turns))
+		}
+	})
+
+	// A steer the transcript holds and the store could not mark waits for no
+	// turn, so nothing waits for it.
+	t.Run("a recorded steer the store did not mark", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		steerMutation(t, sess, "steer")
+		queueOneMutation(t, sess, "cm-queued", "queued")
+		recordSteerWithFailedIncorporation(t, sess, "cm-steer")
+
+		queued, err := sess.popQueueHeadRefusingPoison()
+		if err != nil || queued.ClientMutationID != "cm-queued" {
+			t.Fatalf("the message behind the recorded steer: claimed %q, %v", queued.ClientMutationID, err)
+		}
+	})
+
+	// A steer the disk alone refused waits for the next wake; the message behind
+	// it does not.
+	t.Run("a steer the disk refused", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		refusal := refuseSteerAppends(sess, "cm-steer")
+		refusal.refuse.Store(true)
+		steerMutation(t, sess, "steer")
+		queueOneMutation(t, sess, "cm-queued", "queued")
+		if _, _, err := sess.ProcessPendingUserInput(tripwireCtx(t), nil); err == nil {
+			t.Fatal("the refused steer's turn reported no failure")
+		}
+		if turnID, ran, err := sess.ProcessPendingUserInput(tripwireCtx(t), nil); err != nil || !ran {
+			t.Fatalf("the message behind the refused steer: turn %q, ran=%v, %v", turnID, ran, err)
+		}
+		refusal.refuse.Store(false)
+		sess.wakeForPendingSteering()
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"queued"}, []string{"steer"})
+	})
+}
+
+func TestHeadlessLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
+	t.Parallel()
+	actor := schema.SessionActor{Kind: "human"}
+	steer := func(t *testing.T, store *HeadlessClientMutationStore) {
+		t.Helper()
+		if _, err := store.AcceptTurnSteer(appwire.TurnSteerParams{
+			ClientMutationID: "steer", ExpectedInstanceID: headlessSessionID, Input: headlessTextInput("steer"),
+		}, actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue := func(t *testing.T, store *HeadlessClientMutationStore) {
+		t.Helper()
+		if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+			ClientMutationID: "queue", ExpectedInstanceID: headlessSessionID, Input: headlessTextInput("queue"),
+		}, actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(t *testing.T, store *HeadlessClientMutationStore) {
+		t.Helper()
+		acceptHeadlessStart(t, store, "start", "start", false)
+	}
+	type send = func(*testing.T, *HeadlessClientMutationStore)
+	for name, tc := range map[string]struct {
+		sent []send
+		want []HeadlessInputKind
+	}{
+		"a steer before a queued message": {sent: []send{steer, queue}, want: []HeadlessInputKind{HeadlessInputSteering, HeadlessInputQueue}},
+		"a steer after a queued message":  {sent: []send{queue, steer}, want: []HeadlessInputKind{HeadlessInputQueue}},
+		"a steer before a start":          {sent: []send{steer, start}, want: []HeadlessInputKind{HeadlessInputSteering, HeadlessInputStart}},
+		"a steer after a start":           {sent: []send{start, steer}, want: []HeadlessInputKind{HeadlessInputStart}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+			for _, message := range tc.sent {
+				message(t, store)
+			}
+			var ran []HeadlessInputKind
+			for {
+				claim, ok, err := store.ClaimNextTurn(false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !ok {
+					break
+				}
+				ran = append(ran, claim.Kind)
+				if err := store.IncorporateClaim(claim); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.CompleteTurn(claim, "terminal"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Equal(ran, tc.want) {
+				t.Fatalf("claims ran as %v, want %v", ran, tc.want)
+			}
+		})
+	}
 }

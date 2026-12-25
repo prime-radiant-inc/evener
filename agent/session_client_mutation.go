@@ -862,14 +862,10 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			// The user is speaking again, so the wait a Stop started is over. Their
 			// new turn runs first and the drain loop takes the parked messages after
 			// it, which is the ordinary queue behaviour they were promised (wms7).
-			if snapshot.QueueHeld {
-				moveQueueBehindStart(snapshot)
-			}
-			snapshot.QueueHeld = false
 			// A user-initiated run releases the parked steer too: the opening turn
 			// will drain the steering queue at its boundary, so the steer the Stop
 			// parked is delivered into it (issue #174).
-			snapshot.SteeringHeld = false
+			releaseHoldsBehindStart(snapshot)
 		}
 		record.ExecutionState = "accepted"
 		snapshot.BudgetReservations[record.ClientMutationID] = clientMutationBudgetReservation{
@@ -1046,9 +1042,10 @@ func isClaimableStartPending(pending appwire.PendingMutation) bool {
 // (which must name that same head) call this, so the two can never disagree.
 //
 // It names none while the queue head may run: that message was accepted before
-// every waiting start (queueHeadClaimable), so it runs first.
-func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot) []string {
-	if queueHeadClaimable(snapshot) {
+// every waiting start (queueHeadClaimable), so it runs first. Nor does it while
+// leftover steering accepted before the oldest start waits for its carrier.
+func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot, steering steeringSample) []string {
+	if queueHeadClaimable(snapshot, steering) {
 		return nil
 	}
 	startIDs := make([]string, 0, len(snapshot.PendingExecutions))
@@ -1113,6 +1110,9 @@ func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapsh
 		// their own, so the mutation id decides rather than the map.
 		return strings.Compare(a, b)
 	})
+	if len(startIDs) > 0 && steeringWaitsAheadOfStart(snapshot, steering, snapshot.PendingExecutions[startIDs[0]]) {
+		return nil
+	}
 	return startIDs
 }
 
@@ -1140,6 +1140,7 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 	// clientMutations.mu; the refusal is read inside using only the writer's
 	// own lock, so the serializer never waits on s.mu.
 	writer := s.attachedTranscript()
+	steering := s.sampleSteering()
 	var claimed queuedInput
 	claimedQueue := false
 	err = s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
@@ -1172,7 +1173,7 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 			// claimableClientMutationStartIDs, shared with the runnable predicate
 			// so the turn this call claims is exactly the turn that predicate
 			// names.
-			startIDs := s.claimableClientMutationStartIDs(snapshot)
+			startIDs := s.claimableClientMutationStartIDs(snapshot, steering)
 			if len(startIDs) > 0 {
 				// Exactly one start is claimed per call, and the helper already
 				// selected the oldest, so this takes the head explicitly rather
@@ -2116,8 +2117,9 @@ func (s *Session) runnableClientMutationStartTurnID() (string, bool) {
 	// The generation is read in place: this runs once per serve-loop iteration
 	// beside the queued-input probe, and the journal only grows.
 	turnID, runnable := "", false
+	steering := s.sampleSteering()
 	s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
-		turnID, runnable = s.runnableClientMutationStartTurnIn(snapshot)
+		turnID, runnable = s.runnableClientMutationStartTurnIn(snapshot, steering)
 	})
 	return turnID, runnable
 }
@@ -2141,12 +2143,12 @@ func (snapshot *clientMutationSnapshot) queueHeadTurnID() (string, bool) {
 // whole decision over one generation. It touches no lock and nothing outside
 // the snapshot it is handed, which is what lets the caller read a generation in
 // place.
-func (s *Session) runnableClientMutationStartTurnIn(snapshot *clientMutationSnapshot) (string, bool) {
+func (s *Session) runnableClientMutationStartTurnIn(snapshot *clientMutationSnapshot, steering steeringSample) (string, bool) {
 	if _, pending, ok := activeIncorporatedQueueMutation(snapshot); ok {
 		return pending.TurnID, true
 	}
 	if snapshot.InterruptFence == nil {
-		if startIDs := s.claimableClientMutationStartIDs(snapshot); len(startIDs) > 0 {
+		if startIDs := s.claimableClientMutationStartIDs(snapshot, steering); len(startIDs) > 0 {
 			// The start branch is settled BEFORE the queue-head branch, as the claim
 			// path settles it, so the turn named here is the one the claim takes. A
 			// queue head that goes before every start leaves this list empty.

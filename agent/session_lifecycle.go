@@ -447,9 +447,9 @@ const (
 // The steering carrier is queued input for this purpose, awaiting or not: it
 // is the user speaking too, and a queued message would have carried the
 // steering itself (acceptUserInput drains it before the first model call), so
-// the carrier is only ever claimed when nothing is queued. Ending the input
-// instead would report the session idle while the user's drained text is
-// still undispatched (issue #1308).
+// the carrier is only ever claimed when no queued message goes first. Ending
+// the input instead would report the session idle while the user's drained text
+// is still undispatched (issue #1308).
 //
 // Otherwise, priority: a queued user message (or the carrier), then a pending
 // notification, then the goal gate's deferred
@@ -953,8 +953,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// has no turn of its own, and the input is not over until it has
 		// run. Claim its carrier here, as the queued entry, so it runs
 		// inline rather than after this call has reported the session
-		// idle and a wake reopens it (issue #1308). Only when nothing is
-		// queued: a queued message drains the steering itself. The claim
+		// idle and a wake reopens it (issue #1308). Only when no queued
+		// message goes first (queueHeadClaimable): that message's turn
+		// drains the steering itself. The claim
 		// refuses a held rail (a Stop parked the steer) and an occupied
 		// slot, the same gate the wake's claim uses, and it is not made
 		// while steering is parked (steeringParkedNow): a steer this
@@ -965,7 +966,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// and takes goIdle ahead of the autonomous rungs.
 		//
 		// Nor is it claimed while an accepted start is next: that start opens
-		// its own turn, and pending steering rides in it.
+		// its own turn, and the steering accepted after it rides in it.
 		startWaiting := !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.hasRunnableClientMutationStart()
 		if !startWaiting && !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
 			carrier, carrierRefusal := s.claimSteeringCarrierInput()
