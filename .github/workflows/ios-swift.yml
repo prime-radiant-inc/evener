@@ -68,6 +68,7 @@ jobs:
     outputs:
       skip: ${{ steps.passed.outputs.skip || steps.lanes.outputs.skip }}
       key: ${{ steps.passed.outputs.key }}
+      passed-run: ${{ steps.passed.outputs.run }}
       kit-reads: ${{ steps.lanes.outputs.kit-reads }}
     steps:
       # On a pull request this is the merge commit, and its first parent is
@@ -114,6 +115,7 @@ jobs:
             and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty')"
           [ -n "$run" ] || exit 0
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .event)" =~ ^(pull_request|merge_group)$ ]] || exit 0
+          echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "skip=$(jq -c '. + ["kit", "archive", "simulator"] | unique' <<<"$SKIP")" >> "$GITHUB_OUTPUT"
           echo "kit, archive and simulator passed on these files in run $run." >> "$GITHUB_STEP_SUMMARY"
 
@@ -150,6 +152,7 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'kit') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    env: { SAVED_BUILD: kit, SAVES: "${{ needs.changes.outputs.key != '' }}" }
     steps:
       # Only what ios/ci-lanes.json says the kit reads is checked out, so a
       # test that reads anything else fails here instead of going unrun when
@@ -163,6 +166,22 @@ jobs:
       - *toolchain
       - name: Check client behavior
         run: ios/scripts/test-kit.sh
+      - &pack_build
+        name: Pack this build for the runs after it
+        id: pack
+        if: env.SAVES == 'true'
+        continue-on-error: true
+        run: ios/scripts/saved-build.sh pack "$SAVED_BUILD" >> "$GITHUB_OUTPUT"
+      - &upload_build
+        name: Save this build
+        if: steps.pack.outputs.name
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: ios/build/saved-build.tar
+          if-no-files-found: error
+          retention-days: 7
       - name: Save failed iPhone kit diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -179,6 +198,8 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'pairing') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions: { contents: read, actions: read }
+    env: { SAVED_BUILD: kit, PASSED_RUN: "${{ needs.changes.outputs.passed-run }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -189,6 +210,17 @@ jobs:
         with:
           go-version-file: go.work
           cache: false
+      # Whatever goes wrong here costs time and nothing else: the build after
+      # it then compiles everything. A push to main always does, and so does a
+      # dispatch, which is how to check a saved build under suspicion.
+      - &restore_build
+        name: Start from a saved build
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ios/scripts/saved-build.sh restore "$SAVED_BUILD"
       - name: Check the Swift client against the Go hub
         run: ios/scripts/test-live.sh
       - name: Save failed iPhone pairing diagnostics
@@ -215,35 +247,11 @@ jobs:
       - *checkout_ios
       - *toolchain
       - uses: ./.github/actions/ios-swift-project
-      # Whatever goes wrong here costs time and nothing else: the build after
-      # it then compiles everything. A push to main always does, and so does a
-      # dispatch, which is how to check a saved build under suspicion.
-      - &restore_build
-        name: Start from what main last built
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        continue-on-error: true
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ios/scripts/saved-build.sh restore "$SAVED_BUILD"
+      - *restore_build
       - name: Archive the iPhone application and share extension
         run: ios/scripts/archive-release.sh
-      - &pack_build
-        name: Pack this build for the runs after it
-        id: pack
-        if: env.SAVES == 'true'
-        continue-on-error: true
-        run: ios/scripts/saved-build.sh pack "$SAVED_BUILD" >> "$GITHUB_OUTPUT"
-      - &upload_build
-        name: Save this build
-        if: steps.pack.outputs.name
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.pack.outputs.name }}
-          path: ios/build/saved-build.tar
-          if-no-files-found: error
-          retention-days: 7
+      - *pack_build
+      - *upload_build
       - name: Save failed iPhone archive diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

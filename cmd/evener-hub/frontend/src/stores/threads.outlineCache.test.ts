@@ -1939,6 +1939,87 @@ describe("cached outline open", () => {
     }
   });
 
+  it("keeps a joined reader's row when another tab saved it first and the tail trims past it", async () => {
+    resetThreadsStoreForTests();
+    const indexedDB = new IDBFactory();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
+    const rows = Array.from({ length: 90 }, (_, entry) => outlineRow(entry));
+    const later = [outlineRow(90), outlineRow(91)];
+    const opened = 45;
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () =>
+        responseFixture({
+          snapshot: { incarnation: INCARNATION, length: opened },
+          turns: turnsFromRows(rows.slice(0, opened)),
+        }),
+      ),
+    );
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const { result, unmount } = renderHook(() => useTranscript(REF));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    const otherTab = new IndexedDBTranscriptCachePort({ indexedDB });
+    try {
+      await act(() => result.current.loadOlder());
+      const session = liveSession();
+      const saved = await otherTab.putOutline({
+        hubScope: HUB,
+        cacheKey: session.cacheKey,
+        mode: "delta",
+        fence: session.fence,
+        sourceAuthority: { ...session.storedAuthority, snapshotLength: rows.length },
+        baseSnapshotLength: opened,
+        meta: metaFor(session.cacheKey, rows.length),
+        items: rows.slice(opened).map((row) => ({
+          transcriptKey: row.id,
+          position: row.position as NonNullable<ThreadItem["position"]>,
+          version: 1,
+          item: wireItemToModel(row),
+        })),
+        turns: [],
+      });
+      expect(saved).toBe("applied");
+      const readDelta = (length: number, items: ThreadItem[]) =>
+        act(async () => {
+          client.on("thread/read", (params) =>
+            responseFixture({
+              snapshot: { incarnation: INCARNATION, length },
+              response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items, turns: [] } },
+            }),
+          );
+          await threadsStore.getState().refreshThread(REF);
+          await settleOutlineWritesForTests();
+        });
+      await readDelta(opened + 1, rows.slice(opened, opened + 1));
+      expect(session.cacheSnapshotLength).toBe(opened);
+      expect(shown()?.at(-1)).toBe(rows[opened]?.id);
+      await act(async () => {
+        emitHistory(client, { length: rows.length, items: rows.slice(opened + 1) });
+        expect(await flushLiveWrite(session)).toBe("applied");
+      });
+      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.id).toBe(rows[50]?.id);
+      expect(shown()).toEqual(rows.map((row) => row.id));
+      // The tail still owns a temporary row that is present when it trims.
+      const preview = itemFixture({
+        id: "preview",
+        turnId: "turn",
+        position: { entry: 90, item: 0xffffffff },
+        ephemeralFlush: true,
+      });
+      await readDelta(91, [...later.slice(0, 1), preview]);
+      expect(shown()?.at(-1)).toBe(preview.id);
+      await act(async () => {
+        emitHistory(client, { length: 92, items: later.slice(1) });
+        expect(await flushLiveWrite(session)).toBe("applied");
+      });
+      expect(shown()).toEqual([...rows, ...later].map((row) => row.id));
+    } finally {
+      otherTab.close();
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
   it("retires a temporary communicate preview from pinned and paged readers and Find", async () => {
     resetThreadsStoreForTests();
     setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));

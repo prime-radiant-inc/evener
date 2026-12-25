@@ -48,8 +48,9 @@ name.
 
 The `pairing` lane builds the hub from all of the repository's Go source, so it
 runs whenever a change that starts the workflow also holds a path outside
-`ios/` that no list names. A change to hub code alone does not start the
-workflow. If it breaks pairing, that shows on the next change that runs the
+`ios/` that no list names. If an earlier pass spares the `kit` lane, `pairing`
+runs the tests which that pass compiled. A change to hub code alone does not start
+the workflow. If it breaks pairing, that shows on the next change that runs the
 lane.
 
 A push to main builds every lane from scratch and saves what the archive and

@@ -207,15 +207,30 @@ struct WaitingMessageTests {
         #expect(composer.pendingInputs.isEmpty && composer.refused.isEmpty)
     }
 
-    @Test func aMessageOnItsWayAgainAfterTheHistoryWasReadCannotBeTakenBack() async throws {
+    @Test func aMessageThatIsOutCannotBeTakenBackOnceTheHistoryWasRead() async throws {
         let (composer, runtime) = try makeComposer()
-        let record = try waiting(.unsent, runtime)
+        let record = try waiting(.unanswered, runtime)
         let row = try ownRow(record.clientMutationId, runtime)
+        #expect(row.state == .uncertain)
         source.historyUnreadable = false
+        #expect(composer.actions(for: row).isEmpty)
         await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(row) }
         await #expect(throws: WaitingMessageError.unavailable) { try await composer.remove(row) }
         #expect(composer.draft.isEmpty)
         #expect(composer.pendingInputs.map(\.id) == [record.clientMutationId])
+    }
+
+    @Test func anUnsentMessageCanOnlyBeRemovedOnceTheHistoryWasRead() async throws {
+        let (composer, runtime) = try makeComposer()
+        let record = try waiting(.unsent, runtime)
+        let row = try ownRow(record.clientMutationId, runtime)
+        source.historyUnreadable = false
+        #expect(composer.actions(for: row) == [.remove])
+        await #expect(throws: WaitingMessageError.unavailable) { try await composer.edit(row) }
+        #expect(composer.pendingInputs.map(\.id) == [record.clientMutationId])
+        try await composer.remove(row)
+        #expect(composer.draft.isEmpty)
+        #expect(composer.pendingInputs.isEmpty)
     }
 
     // MARK: Steer now
