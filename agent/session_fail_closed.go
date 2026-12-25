@@ -24,14 +24,14 @@ import (
 // notice, as it always was, and only COMMUNICATE is announced as history
 // before it is recorded.
 //
-// The session itself ends the stop (resumeStoppedSession): it retries its
-// transcript with backoff for as long as it is open, and admits input again
-// once the file takes entries and holds the completion the stopped turn owes,
-// so every later entry still follows that completion. Accepted input waits in
-// the client-mutation store meanwhile and is woken then. A stopped session
-// runs nothing, so it never reports itself busy. Only a transcript that was
-// never created is not retried: there is no file to repair, and a restart
-// creates it.
+// The session itself ends the stop (resumeStoppedSession): it retries its files
+// with backoff for as long as it is open, and admits input again once the
+// client-mutation store holds that the stopped turn is over, so no restart runs
+// it again, and the transcript takes entries and holds the completion that turn
+// owes, so every later entry still follows it. Accepted input waits in the
+// client-mutation store meanwhile and is woken then. A stopped session runs
+// nothing, so it never reports itself busy. Only a transcript that was never
+// created is not retried: there is no file to repair, and a restart creates it.
 //
 // It applies to served sessions only (those a daemon consumes events from),
 // decided at the moment of failure: an unserved session keeps
@@ -65,6 +65,9 @@ type failClosedStop struct {
 	refusal error
 	// announced is set once the stop's diagnostic is emitted.
 	announced atomic.Bool
+	// turnCompleted is whether the turn that owed its completion to the stop
+	// had completed. attentionMu guards it.
+	turnCompleted bool
 }
 
 // failClosed stops a served session for cause: the running execution is
@@ -119,14 +122,14 @@ func (s *Session) resumeStoppedSession() (retry bool) {
 	if s.inputsInFlight.Load() > 0 {
 		return true
 	}
+	if s.clientMutations != nil && s.clientMutations.saveUnsaved() != nil {
+		return true
+	}
 	completed, err := s.repairStoppedTranscript()
 	if err != nil {
 		return true
 	}
-	// Every wake sent during the stop was spent on a refusal.
-	s.wakeRunnableClientMutationStartAfterFence()
-	s.wakeForPendingQueuedInput()
-	s.wakeForPendingSteering()
+	s.wakeWaitingInput()
 	if s.peekNotifications() > 0 || s.pendingRootDelegateAttention() {
 		s.notify()
 	}
@@ -134,6 +137,14 @@ func (s *Session) resumeStoppedSession() (retry bool) {
 		s.settleGoalAfterStop()
 	}
 	return false
+}
+
+// wakeWaitingInput wakes every kind of accepted input once the disk takes
+// writes again: every wake sent before was spent on a refusal.
+func (s *Session) wakeWaitingInput() {
+	s.wakeRunnableClientMutationStartAfterFence()
+	s.wakeForPendingQueuedInput()
+	s.wakeForPendingSteering()
 }
 
 // repairStoppedTranscript makes the transcript take entries again, records the
@@ -148,8 +159,9 @@ func (s *Session) repairStoppedTranscript() (completed bool, err error) {
 			return false, err
 		}
 	}
+	stop := s.failedClosed.stop.Load()
 	if owed := s.failedClosed.owedCompletion; owed != nil {
-		completed = owed.Completion.Status == schema.TurnCompleted
+		stop.turnCompleted = owed.Completion.Status == schema.TurnCompleted
 	}
 	if err := s.recordOwedCompletionLocked(); err != nil {
 		return false, err
@@ -158,7 +170,7 @@ func (s *Session) repairStoppedTranscript() (completed bool, err error) {
 		return false, err
 	}
 	s.failedClosed.stop.Store(nil)
-	return completed, nil
+	return stop.turnCompleted, nil
 }
 
 // recordOwedCompletionLocked records the completion the stopped turn owes, if

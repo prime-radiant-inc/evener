@@ -143,6 +143,14 @@ hook had not yet decided on: those turns are reclaimed. A turn an accepted Stop
 names ends `interrupted`, wherever between the Stop and the recorded end the
 daemon died.
 
+A turn that ended in a running daemon is over too, answered or not, whatever
+the disk refuses to record about its end. Its message is settled in the
+[mutation store](../../agent/session_client_mutation.go) at once, so nothing
+runs it again when the disk takes writes, and the store saves that settlement
+with its next write, a retry of its own, or at close. A stopped session admits
+input only after the store holds it. A daemon that dies before any of them
+settles the message on restore, from the recorded answer or completion.
+
 ### Job
 
 States: `running`, `completed`, `command_exited_nonzero`, `command_killed`,
