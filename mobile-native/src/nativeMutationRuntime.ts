@@ -16,10 +16,12 @@ import {
 	canEditQueuedMessage,
 	canRemoveQueuedMessage,
 	neverLeftClient,
+	unansweredStopsHoldingUnsent,
 	validConsumedClientMutationIds,
 	MutationDispatcher,
 	MutationOutbox,
 	type MutationAttachmentRef,
+	type MutationDiscoveryReason,
 	type MutationIntent,
 	type MutationOutboxRecord,
 	type MutationOutboxOptions,
@@ -45,6 +47,9 @@ import {
 } from "./mutationOutboxStorage";
 import { drafts } from "./nativeDrafts";
 import { isSqliteStorageFailure, type SqliteSync } from "./sqliteSync";
+
+// How often a message that waits behind a parked Stop reads its session again.
+const PARKED_STOP_READ_MS = 30_000;
 
 export interface NativeMutationRuntimeOptions {
 	createMutationId?: () => string;
@@ -118,6 +123,17 @@ export interface NativeMutationReadLease {
 // keeps targetRef raw because the daemon knows only the conversation ref.
 export function nativeMutationTargetKey(hubId: string, targetRef: string): string {
 	return JSON.stringify([hubId, targetRef]);
+}
+
+// The read that settles a target's records: the window the session's own read
+// uses, without its subscription.
+function readToSettle(client: AppwireClientLike, ref: string): Promise<ThreadReadResponse> {
+	return client.request("thread/read", {
+		ref,
+		includeTurns: true,
+		itemsView: "fragment",
+		itemLimit: READ_ITEM_LIMIT,
+	});
 }
 
 function nativeRandomSource(): SecureRandomSource {
@@ -209,9 +225,20 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	readonly #unsettledConsumed = new Set<string>();
 	readonly #targets = new Map<
 		string,
-		{ client: AppwireClientLike; token: symbol; readToken?: symbol; unsubscribe: () => void }
+		{
+			hubId: string;
+			targetRef: string;
+			client: AppwireClientLike;
+			token: symbol;
+			readToken?: symbol;
+			parkedStopReadAt?: number;
+			unsubscribe: () => void;
+		}
 	>();
 	readonly #blockedTargets = new Set<string>();
+	// The targets whose last read, on a connection that is still up, established
+	// that no daemon runs their session.
+	readonly #withoutDaemon = new Set<string>();
 	// A cached screen identity is sufficient for local actions, even without a
 	// client. Never infer the current session from the queued row being claimed.
 	readonly #targetIdentities = new Map<string, NativeMutationTargetIdentity & { owner?: symbol }>();
@@ -272,8 +299,9 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		});
 		const outboxOptions: MutationOutboxOptions = {
 			getClient: (targetRef) => this.#getClient(targetRef),
-			onDiscover: (targetRefs) => {
+			onDiscover: (targetRefs, reason) => {
 				void this.#dispatcher.dispatchTargets(targetRefs).catch(() => undefined);
+				for (const targetRef of targetRefs) void this.#readPastParkedStop(targetRef, reason).catch(() => undefined);
 			},
 		};
 		if (options.setInterval && options.clearInterval) {
@@ -577,13 +605,14 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (state !== "ready") {
 				target.readToken = undefined;
 				this.#blockedTargets.add(key);
+				this.#withoutDaemon.delete(key);
 				return;
 			}
 			// A ready transition only permits a new authoritative read. It cannot
 			// release a target by itself after a reconnect.
 			void this.connectionReady();
 		});
-		this.#targets.set(key, { client, token, unsubscribe });
+		this.#targets.set(key, { hubId, targetRef, client, token, unsubscribe });
 		this.#blockedTargets.add(key);
 		return () => {
 			unsubscribe();
@@ -611,6 +640,12 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		const target = this.#targets.get(nativeMutationTargetKey(hubId, targetRef));
 		if (target === undefined) return false;
 		return target.client.state !== "ready" && target.client.state !== "reconnecting";
+	}
+
+	/** Whether the target's last read established that no daemon runs its
+	 * session. */
+	runsNoDaemon(hubId: string, targetRef: string): boolean {
+		return this.#withoutDaemon.has(nativeMutationTargetKey(hubId, targetRef));
 	}
 
 	beginAuthoritativeRead(
@@ -650,6 +685,8 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			instanceId: response.thread.evener.instanceId ?? response.thread.id,
 			owner: lease.registrationToken,
 		});
+		if (servedWithoutDaemon(response)) this.#withoutDaemon.add(lease.targetKey);
+		else this.#withoutDaemon.delete(lease.targetKey);
 		const authoritativeIds = collectAuthoritativeMutationIds(response);
 		if (!this.#isCurrentRead(lease)) return "stale";
 		await this.#dispatcher.reconcileIdentities(authoritativeIds);
@@ -662,6 +699,8 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		const notLoaded = status === "notLoaded";
 		const mutationStateAuthoritative = response.thread.evener.mutationStateAuthoritative === true;
 		if (mutationStateAuthoritative && !restartRequired && !notLoaded && !resumeRequired) {
+			await this.#dispatcher.settleUnansweredStops(response, true, () => this.storage.listOutbox(lease.targetKey));
+			if (!this.#isCurrentRead(lease)) return "stale";
 			await this.#dispatcher.restoreProvenAbsent(lease.targetKey, authoritativeIds);
 			if (!this.#isCurrentRead(lease)) return "stale";
 			// An accepted record is already applied; it is kept only until a read
@@ -677,7 +716,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (pruned.length > 0) this.#notifyStorageChange([lease.targetKey]);
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
-			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
+			await this.#dispatcher.settleUnansweredStops(response, false, () => this.storage.listOutbox(lease.targetKey));
 			// No daemon is there to list what still waits, but what a replaced
 			// session accepted ended with that session.
 			if (servedWithoutDaemon(response))
@@ -689,7 +728,8 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (servedWithoutDaemon(response) && !resumeRequired) {
 				// No later read can tell what became of a request here: only a
 				// request starts a daemon. The original goes out again under its own
-				// id, so the session's journal answers it or runs it once.
+				// id, so the session's journal answers it or runs it once. A Stop
+				// waits for the daemon that another request or client starts.
 				if (await this.storage.reopenUnanswered(lease.targetKey)) this.#notifyStorageChange([lease.targetKey]);
 			} else {
 				const records = await this.storage.listOutbox(lease.targetKey);
@@ -710,6 +750,30 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		this.#blockedTargets.delete(lease.targetKey);
 		void this.#dispatcher.dispatchTargets([lease.targetKey]).catch(() => undefined);
 		return "reconciled";
+	}
+
+	/** Reads the session of an open target whose message waits behind a parked
+	 * Stop: the read settles that Stop or sends it again. The target is open, so
+	 * neither its screen nor the flush reads for the message. */
+	async #readPastParkedStop(targetKey: string, reason: MutationDiscoveryReason): Promise<void> {
+		const target = this.#targets.get(targetKey);
+		if (!target) return;
+		const last = target.parkedStopReadAt;
+		if (reason !== "enqueue" && last !== undefined && this.#now() - last < PARKED_STOP_READ_MS) return;
+		const stops = unansweredStopsHoldingUnsent(await this.storage.listOutbox(targetKey));
+		if (!stops.some((stop) => stop.state === "blockedUnknown") || this.#blockedTargets.has(targetKey)) return;
+		const lease = this.beginAuthoritativeRead(target.hubId, target.targetRef, target.client);
+		if (!lease) return;
+		target.parkedStopReadAt = lease.startedAt;
+		let response: ThreadReadResponse;
+		try {
+			response = await readToSettle(target.client, target.targetRef);
+		} catch {
+			// The failed read proved nothing, so the target is open as before.
+			if (this.#isCurrentRead(lease)) this.#blockedTargets.delete(targetKey);
+			return;
+		}
+		await this.reconcileAuthoritativeRead(lease, response);
 	}
 
 	/** Releases a registered target that is waiting for an authoritative read,
@@ -755,12 +819,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		if (!lease) return "blocked";
 		let response: ThreadReadResponse;
 		try {
-			response = await client.request("thread/read", {
-				ref: targetRef,
-				includeTurns: true,
-				itemsView: "fragment",
-				itemLimit: READ_ITEM_LIMIT,
-			});
+			response = await readToSettle(client, targetRef);
 		} catch (error) {
 			if (!sessionIsGone(error) || !this.#isCurrentRead(lease)) return "retry";
 			try {
@@ -869,12 +928,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 				if (!afterLease) return "resumed";
 				let after: ThreadReadResponse;
 				try {
-					after = await client.request("thread/read", {
-						ref: resolvedRef,
-						includeTurns: true,
-						itemsView: "fragment",
-						itemLimit: READ_ITEM_LIMIT,
-					});
+					after = await readToSettle(client, resolvedRef);
 				} catch {
 					return "resumed";
 				}
@@ -932,7 +986,9 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			// them. The interrupt itself passes no barrier - it IS the click
 			// the epoch records.
 			await this.start();
-			const record = await this.#outbox.enqueueInterruptAndCancel(intent);
+			const record = await this.#outbox.enqueueInterruptAndCancel(intent, (committed) =>
+				this.#dispatcher.noteStoppedTurn(committed.clientMutationId, request.runningTurnId),
+			);
 			this.#notifyStorageChange([record.targetRef]);
 			return { clientMutationId: record.clientMutationId };
 		}

@@ -139,7 +139,7 @@ func (r *crashRestarter) start(ctx context.Context, ref, sessionID string) error
 	if died {
 		return errDaemonDiedAgain
 	}
-	if err := resumeForWaitingMessage(r.cfg, ref, "", func() error {
+	if err := resumeForWaitingMessage(ctx, r.cfg, ref, "", func() error {
 		_, err := hubThreadAutoResume(ctx, r.cfg, r.sources, appwire.ThreadResumeParams{Ref: ref})
 		return err
 	}); err != nil {

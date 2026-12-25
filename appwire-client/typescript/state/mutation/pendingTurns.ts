@@ -211,7 +211,7 @@ export interface PendingTurnsStore<A extends MutationAttachmentRef = MutationAtt
   // storage-failure direct send. That send leaves nothing for
   // `recordSubmittedHere` to discover, yet the daemon's pending projection
   // still names its clientMutationId; without this the entry reads as another
-  // client's (no ghost, `ownPendingSend` false). Written at the send's success
+  // client's (no ghost, `ownPendingSend` "none"). Written at the send's success
   // boundary, never pruned, and a no-op when the id is already known.
   recordDirectSend(clientMutationId: string, createdAt: number): void;
   // Replaces each of `targets`' outbox, optimistic and recovery records with

@@ -155,12 +155,16 @@ for it, unless a person stopped the session.
 
 Drain, promote and cancel reserve the waiting messages they name before they
 take them, and nothing else runs or takes a message while it is reserved. If the
-daemon dies between the two steps, the reservation ends with it: after the
-restart the messages run in their order without a retry, and the interrupted
-request is not completed on its own. A later retry under the same id acts on the
-ones of those messages that still wait. A message that another request has
-reserved in the meantime stays with that request: a drain goes on without it, and
-a promote or cancel of it is refused as not accepted.
+daemon dies between the two steps, the reservation ends with it:
+
+- A cancel is completed when the session's files are next read, so a removed
+  message neither runs nor shows. A later retry gets the recorded answer.
+- A drain or promote is not completed on its own: the messages run in their
+  order without a retry, and the open request does not keep an idle daemon from
+  retiring. A later retry under the same id acts on the ones of those messages
+  that still wait, and a drain also carries its typed text. A message that
+  another request has reserved in the meantime stays with that request: a drain
+  goes on without it, and a promote of it is refused as not accepted.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;

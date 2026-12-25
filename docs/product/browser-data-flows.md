@@ -371,9 +371,14 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
-  When a read's serving facts establish that no daemon runs the session, an
-  interrupt with no answer [settles](message-recovery.md#a-stop-whose-session-has-no-daemon),
-  and a message or note save with no answer goes out
+  An interrupt with no answer goes out again on a live read only while the turn it
+  was pressed against [can still run](message-recovery.md#a-stop-with-no-answer);
+  the page keeps that turn in memory, never in IndexedDB. It settles when a
+  message waits behind it and a read's serving facts establish that
+  [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
+  With nothing behind it, it stays and asks for no reads by itself while no daemon
+  runs the session.
+  From the same read, a message or note save with no answer goes out
   [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
   A Clear with no answer from a stopped session moves to a recovery row that
   [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).

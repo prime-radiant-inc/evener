@@ -7,6 +7,7 @@ import {
   needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
+  runsWithoutDaemon,
   servedWithoutDaemon,
   TURN_CONTINUATION_TEXT,
 } from "@evener/appwire-client";
@@ -97,6 +98,7 @@ import {
   canEditQueuedMessage,
   canRemoveQueuedMessage,
   DIRECT_FALLBACK_METHODS,
+  isUnansweredStop,
   type MutationDiscoveryReason,
   MutationDispatcher,
   neverLeftClient,
@@ -108,6 +110,7 @@ import {
   recordedInputLineage,
   settledSourceIds,
   transcriptMutationIds,
+  unansweredStopsHoldingUnsent,
   validConsumedClientMutationIds,
 } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
@@ -2439,7 +2442,18 @@ async function refreshUncertainMutationAuthority(
   targetRef: string,
 ): Promise<void> {
   const records = await runtime.storage.listOutbox(targetRef);
-  if (!records.some((record) => record.state === "blockedUnknown")) return;
+  // A Stop that holds nothing asks for no read while no daemon runs its
+  // session: the hub tells a subscriber when one serves it again, and that read
+  // delivers it.
+  const model = threadsStore.getState().threads.get(targetRef);
+  const stopsRest =
+    model !== undefined &&
+    runsWithoutDaemon(model.status, model.servingFacts) &&
+    unansweredStopsHoldingUnsent(records).length === 0;
+  if (
+    !records.some((record) => record.state === "blockedUnknown" && !(stopsRest && record.method === "turn/interrupt"))
+  )
+    return;
   if (!isCurrentMutationRuntime(runtime) || currentDispatchClient() !== client || dispatchReadyEpoch !== epoch) return;
   if (pendingMutationReconciliations.has(targetRef) || pendingThreadHydrations.has(targetRef)) return;
   await handleReady(client, epoch, targetRef);
@@ -5866,6 +5880,7 @@ async function enqueueMutation(
   optimisticDisplay: unknown,
   attachments?: readonly MutationAttachment[],
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
+  onCommitted?: (record: MutationOutboxRecord) => void,
 ): Promise<void> {
   await enqueueCommittedMutation(
     {
@@ -5877,7 +5892,7 @@ async function enqueueMutation(
       attachments: [...(attachments ?? [])],
       optimisticDisplay,
     },
-    undefined,
+    onCommitted,
     durableWrite,
   );
   notifyMutationPersistence([ref]);
@@ -6787,7 +6802,8 @@ async function publishAndReconcileThreadHydration(
         // reopening that saved snapshot cannot release an already accepted send.
         // Where the hub establishes that no daemon runs the session, no later
         // read can tell either: only a request starts one, so the originals go
-        // out again. A session that waits to be resumed keeps them.
+        // out again. A Stop does not: there is no turn to end, and it must not
+        // start a daemon. A session that waits to be resumed keeps them all.
         const live =
           mutationStateAuthoritative &&
           published.status.type !== "restartRequired" &&
@@ -6799,11 +6815,18 @@ async function publishAndReconcileThreadHydration(
           performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
         if (live) {
           daemonlessResends.delete(ref);
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, true, () =>
+            runtime.storage.listOutbox(ref),
+          );
         } else {
-          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, false, () =>
+            runtime.storage.listOutbox(ref),
+          );
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
-            if (record.state === "submitting" && (!resends || record.method === "thread/clear"))
+            if (record.state !== "submitting") continue;
+            if (isUnansweredStop(record)) await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown");
+            else if (!resends || record.method === "thread/clear")
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
           }
           // Only a message behind a parked Clear can start a stopped session,
@@ -6832,10 +6855,14 @@ async function publishAndReconcileThreadHydration(
           // excludes, so it stays blockedUnknown for a later target-wide
           // reconciliation. An unscoped caller keeps that whole-target reopen.
           let reopenExcludedIds = authoritativeIds;
-          if (reopenOnlyClientMutationId !== undefined) {
+          if (resends || reopenOnlyClientMutationId !== undefined) {
             reopenExcludedIds = new Set(authoritativeIds);
             for (const record of await runtime.storage.listOutbox(ref)) {
-              if (record.state === "blockedUnknown" && record.clientMutationId !== reopenOnlyClientMutationId)
+              if (record.state !== "blockedUnknown") continue;
+              if (
+                (resends && record.method === "turn/interrupt") ||
+                (reopenOnlyClientMutationId !== undefined && record.clientMutationId !== reopenOnlyClientMutationId)
+              )
                 reopenExcludedIds.add(record.clientMutationId);
             }
             if (!current()) return;
@@ -9368,6 +9395,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async interrupt(ref) {
+    const runningTurnId = trackedThreadModel(ref)?.runningTurnId;
     cancelPendingUserIntents(ref);
     // Same mid-swap reach as forceStop's cancel above: a Stop pressed on the
     // old ref while a resume is moving its rows to the resumed ref must cancel
@@ -9378,7 +9406,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // the session started for itself, a boundary between two turns of one
     // drain, a cold client -- and stale in the race where a turn rolls over
     // between the click and the request. Neither refusal is what the button
-    // means. "Stop" means stop what you are doing.
+    // means. "Stop" means stop what you are doing. The page keeps the turn for
+    // itself: a Stop that got no answer must not go again to a later one.
     await enqueueMutation(
       ref,
       "turn/interrupt",
@@ -9389,6 +9418,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // ref's non-attempted rows turn "canceled" in the same transaction that
       // enqueues the interrupt, so both are durable or neither is.
       "interruptAndCancel",
+      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record.clientMutationId, runningTurnId),
     );
   },
 

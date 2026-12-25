@@ -203,7 +203,7 @@ export function queueEntryAt(
 // in a session that shut down before running them, and accepted queued
 // messages. They still come first, so a message behind them queues; but they
 // are not on their way, so none of them is the send that resumes the session.
-export type PendingSend = boolean | "held";
+export type PendingSend = "none" | "held" | "sending";
 
 export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | undefined): PendingSend {
   const unshownQueue = (entry: PendingTurnEntry) => entry.method === "queue" && entry.source === "optimistic";
@@ -212,8 +212,8 @@ export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | und
       entry.state !== "canceled" &&
       (entry.source === "outbox" || (entry.fromThisClient && (entry.method === "send" || unshownQueue(entry)))),
   );
-  if (ahead.length === 0) return false;
-  return ahead.every((entry) => entry.state === "held" || unshownQueue(entry)) ? "held" : true;
+  if (ahead.length === 0) return "none";
+  return ahead.every((entry) => entry.state === "held" || unshownQueue(entry)) ? "held" : "sending";
 }
 
 // Whether THIS client has any composer input still unresolved, for Retry's
