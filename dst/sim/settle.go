@@ -359,7 +359,7 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 // first messages that wait and counts the others, which open from there.
 func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	if c.Host.Kind == "web" {
-		if taken, why := r.act(c, map[string]any{"do": "latest"}); !taken {
+		if taken, why := r.actToEnd(c, map[string]any{"do": "latest"}, 10); !taken {
 			r.W.fault("stuck", fmt.Sprintf("%s cannot go to the end of chat %d: %s", c.ID, chat.Slot, why))
 		}
 	}

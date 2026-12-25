@@ -1,0 +1,114 @@
+{
+	"name": "message-from-another-tab-off-screen-while-the-page-reads",
+	"seed": 3170120,
+	"lag": 800,
+	"slow": 57,
+	"think": 20000,
+	"clients": [
+		{
+			"id": "web-1",
+			"kind": "web"
+		},
+		{
+			"id": "web-2",
+			"kind": "web",
+			"profile": "p-web-1"
+		}
+	],
+	"steps": [
+		{
+			"at": 0,
+			"do": "found",
+			"chat": 1,
+			"text": "m2 [many 3 10] [say] | m3 [x3 run 10] [say] | m4 [run 20] [say]",
+			"mode": "jobs pin star",
+			"n": 1
+		},
+		{
+			"at": 44,
+			"do": "open",
+			"on": "web-1",
+			"chat": 1
+		},
+		{
+			"at": 178,
+			"do": "send",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m1 [limit 2] [say]"
+		},
+		{
+			"at": 678,
+			"do": "script",
+			"chat": 1,
+			"text": "title title 445\ntitle title 856\ntitle title 229\nstop"
+		},
+		{
+			"at": 4036,
+			"do": "script",
+			"chat": 1,
+			"text": "queue m5 [wait 144]\nqueue m6 [run 79] [wait 746]"
+		},
+		{
+			"at": 4996,
+			"do": "open",
+			"on": "web-2",
+			"chat": 1
+		},
+		{
+			"at": 5103,
+			"do": "send",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m7 [fail 442]"
+		},
+		{
+			"at": 12119,
+			"do": "script",
+			"chat": 1,
+			"text": "start m27 [job 3233] [say 6 62]\nqueue m28 [fail 422]\nstop\nsteer m29 [write] [run 1474] [ask] [say 2 4]"
+		},
+		{
+			"at": 12194,
+			"do": "script",
+			"chat": 1,
+			"text": "steer m34 [say 6 14]\nsteer m35 [job 2837] [say 4 37]\nqueue m36 [wait 2963]\nqueue m37 [limit 1] [say]\nsteer m38 [many 3 131] [say]"
+		},
+		{
+			"at": 12209,
+			"do": "send",
+			"on": "web-1",
+			"chat": 1,
+			"text": "m39 [job 3834] [job 2999] [say]",
+			"mode": "queue"
+		},
+		{
+			"at": 12380,
+			"do": "send",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m40 [ask] [say]"
+		},
+		{
+			"at": 12380,
+			"do": "answer",
+			"on": "web-2",
+			"chat": 1,
+			"when": {
+				"on": "daemon",
+				"op": 7,
+				"from": "said",
+				"after": true,
+				"for": 1180,
+				"locks": 80,
+				"limit": 5000
+			}
+		}
+	],
+	"uses": [
+		"past",
+		"script",
+		"eyes"
+	],
+	"wake": true
+}

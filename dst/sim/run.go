@@ -672,6 +672,16 @@ func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool,
 	return taken, why
 }
 
+// actToEnd performs an action and waits for its end, for so many seconds at most.
+func (r *Runner) actToEnd(c *Client, action map[string]any, seconds int) (taken bool, why string) {
+	ended := false
+	taken, why = r.actThen(c, action, func(t bool, w string) { taken, why, ended = t, w, true })
+	for ; why == "pending" && !ended && seconds > 0 && !r.W.stopped(); seconds-- {
+		r.W.Run(time.Second, nil)
+	}
+	return taken, why
+}
+
 // startLeft reports whether a start of this client has made no session, so that
 // its form may still hold the message although it is not in front.
 func (r *Runner) startLeft(c *Client) bool {
