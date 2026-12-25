@@ -194,6 +194,8 @@ journal holds and the transcript does not.
   whichever client sent it, once per mutation ID. The recorded message replaces
   the row after a resume. Queue rows offer no Edit, Remove or Steer now until
   then, because changing the queue takes the daemon.
+- The iPhone shows such a queue in the transcript as going with the next turn,
+  and offers no action on it.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: nothing else would carry it.
@@ -307,6 +309,14 @@ working agent, or resume). A message written against an instance that has
 since restarted, or that the session cannot take, never leaves the phone; it
 waits with the refused messages, saying why, for the person to edit or
 discard. A Stop holds provisional rows exactly as it holds other unsent ones.
+
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
+
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
 
 When the settle read finds that the session was deleted, or that its history
 failed for good, no later read can send or settle what the phone still has for

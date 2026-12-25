@@ -2351,15 +2351,17 @@ func stampPastHumanNote(entry hubcore.PastEntry, thread appwire.Thread) appwire.
 // instead of losing it. A running daemon is the only authority over its own
 // queue: the journal is read first and the roster asked second, so a daemon
 // that started in between leaves the stamp off rather than have its input
-// reported from the file it is changing. A journal that cannot be read reports
-// nothing; the read still serves the history.
+// reported from the file it is changing. That answer, and the one for a journal
+// that cannot be read, says that it does not know what waits; the read still
+// serves the history.
 func stampUnfinishedInput(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
 	sessionID := entry.Row().ID
 	queue, pending, err := agent.ReadPersistedClientMutationProjection(ctx, entry.StateDir, sessionID)
-	if err != nil || (queue.Depth == 0 && len(pending) == 0) {
+	if err == nil && queue.Depth == 0 && len(pending) == 0 {
 		return thread
 	}
-	if cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: localAppRef(sessionID)}) {
+	if err != nil || (cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: localAppRef(sessionID)})) {
+		thread.Evener.WaitingInputUnknown = true
 		return thread
 	}
 	thread.Evener.Queue = queue

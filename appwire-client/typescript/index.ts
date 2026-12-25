@@ -1101,6 +1101,7 @@ export {
   readWindowBounds,
   refuseOlderCursor,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";
