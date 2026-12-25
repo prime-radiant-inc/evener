@@ -341,10 +341,15 @@ async function chooseDirectory(page, cwd) {
   if (!(await page.click(find(doc, "[data-testid=spawn-cwd-trigger]") ?? find(doc, "[data-label='Working directory']")))) return "no directory control";
   const path = () => find(doc, "input[aria-label=Path]");
   if (!(await realm.until(() => path() !== null, PATIENCE))) return "the directory picker did not appear";
-  await page.type(path(), cwd);
-  await page.click(button(doc, "Go"));
   const use = () => button(doc, "Use this folder");
-  if (!(await realm.until(() => use() !== null && enabled(use()), PATIENCE))) return "the directory was refused";
+  const usable = () => use() !== null && enabled(use());
+  // The picker begins anew, at another folder, when the form learns that the machine does not have the one it held.
+  for (let tries = 0; path()?.value !== cwd || !usable(); tries++) {
+    if (tries === 3 || path() === null) return "the directory was refused";
+    await page.type(path(), cwd);
+    await page.click(button(doc, "Go"));
+    if (!(await realm.until(usable, PATIENCE))) return "the directory was refused";
+  }
   await page.click(use());
   return null;
 }
