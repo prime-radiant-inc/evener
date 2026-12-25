@@ -397,10 +397,10 @@ func classifyScheduleTurnError(err error) error {
 	switch {
 	case isScheduleTargetMissingError(err):
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
-	case isSessionRecoveryAdmissionError(err) || isResumeRequiredWireError(err):
-		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	case hasData && (data.RetryDisposition == appwire.RetryDispositionAutomatic || data.EvenerErrorInfo == appwire.ErrorConnectionBackpressure):
 		return err
+	case isSessionRecoveryAdmissionError(err) || isResumeRequiredWireError(err):
+		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	case hasData && (data.EvenerErrorInfo == appwire.ErrorTargetBusy || data.EvenerErrorInfo == appwire.ErrorAskFenceMismatch):
 		return fmt.Errorf("%w: %w", schedule.ErrTargetBusy, err)
 	case isDaemonRestartRequiredError(err):
