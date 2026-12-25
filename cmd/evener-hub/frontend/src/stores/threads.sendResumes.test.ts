@@ -206,6 +206,9 @@ test("a queued message on a Send-resumes ref parks and drives the resume", async
   await resumeRequested;
   expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
   expect((await storage.listOutbox(ref)).map((record) => record.method)).toEqual(["turn/queue"]);
+  // The session's first read still refreshes the projection, which would start
+  // the storage runtime again after the reset.
+  await flushPendingTurnsProjectionForTests();
 });
 
 // The parked rows keep their FIFO order when the resume drains them: the ref's
