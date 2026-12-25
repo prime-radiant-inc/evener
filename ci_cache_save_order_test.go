@@ -47,6 +47,7 @@ func TestNoLaneSavesItsGoCacheAfterTheTimingBudget(t *testing.T) {
 var goCacheWorkflows = []string{".github/workflows/ci.yml", ".github/workflows/docs.yml"}
 
 type cacheWorkflowStep struct {
+	ID   string            `yaml:"id"`
 	Name string            `yaml:"name"`
 	Uses string            `yaml:"uses"`
 	If   string            `yaml:"if"`
@@ -441,6 +442,31 @@ func TestCacheSavesRunAfterAFailedStep(t *testing.T) {
 		if !strings.Contains(step.If, "!cancelled()") {
 			t.Errorf("go-cache-save step %q: if %q lacks !cancelled()", step.Name, step.If)
 		}
+	}
+}
+
+// go-cache-save deletes a kind's entry before it saves the next one, so a job
+// that finds no build cache looks once more, for the same entry. cache-hit is
+// empty when there was no entry or its download failed, and "false" after a
+// prefix hit, which must not cost the wait.
+func TestMissingBuildCacheIsLookedForOnceMore(t *testing.T) {
+	steps := readActionSteps(t, ".github/actions/go-cache-restore/action.yml")
+	first := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.ID == "restore" })
+	again := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.ID == "restore-again" })
+	record := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.Env["HIT"] != "" })
+	if first < 0 || again <= first || record <= again || !strings.HasPrefix(steps[again-1].Run, "sleep ") {
+		t.Fatalf("want restore, wait, second restore, hit record; the restores are steps %d and %d, the record %d", first, again, record)
+	}
+	if steps[again].Uses != steps[first].Uses || !maps.Equal(steps[again].With, steps[first].With) {
+		t.Errorf("the second restore looks for %v, want %v", steps[again].With, steps[first].With)
+	}
+	for _, step := range steps[again-1 : again+1] {
+		if step.If != "steps.restore.outputs.cache-hit == ''" {
+			t.Errorf("%q runs if %q, want only without a hit", step.Name, step.If)
+		}
+	}
+	if got, want := steps[record].Env["HIT"], "${{ steps.restore.outputs.cache-hit || steps.restore-again.outputs.cache-hit }}"; got != want {
+		t.Errorf("the recorded hit is %q, want %q", got, want)
 	}
 }
 
