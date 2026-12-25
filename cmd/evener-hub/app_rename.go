@@ -65,7 +65,7 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	if ref.SourceID != appwire.LocalSourceID || threadNameIsLive(cfg, ref.ThreadID) || cfg.Past == nil {
 		return renameLiveThread(ctx, cfg, sources, ref, params, epoch)
 	}
-	entry, ok := cfg.Past.Find(ref.ThreadID)
+	entry, ok := cfg.Past.FindConversation(ref.ThreadID)
 	if !ok {
 		return renameLiveThread(ctx, cfg, sources, ref, params, epoch)
 	}
@@ -131,7 +131,7 @@ func refreshThreadNameMeta(cfg hubcore.WebConfig, ref appwire.Ref, name string) 
 	if ref.SourceID != appwire.LocalSourceID || cfg.Past == nil {
 		return mutation
 	}
-	entry, ok := cfg.Past.Find(ref.ThreadID)
+	entry, ok := cfg.Past.FindConversation(ref.ThreadID)
 	if !ok {
 		return mutation
 	}

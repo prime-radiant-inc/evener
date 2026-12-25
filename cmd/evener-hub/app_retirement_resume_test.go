@@ -309,9 +309,13 @@ func (f *retirementResumeFixture) buildReplacement(_ context.Context, _ hubcore.
 	})
 	// Emulate the serve loop's drain (cmd/evener/serve.go's
 	// SubmitClientMutationStart): an accepted start only reserves the durable
-	// intent — without this wake the runner never claims or executes it.
+	// intent — without this wake the runner never claims or executes it. The
+	// loop runs one input at a time.
+	var loop sync.Mutex
 	sess.SetClientMutationStartWakeFunc(func() {
 		f.wakeWG.Go(func() {
+			loop.Lock()
+			defer loop.Unlock()
 			_, _, _ = sess.ProcessClientMutationStart(context.Background(), nil)
 		})
 	})
@@ -630,7 +634,7 @@ func TestRetirementResumeSameIDReplaysOneStableTurn(t *testing.T) {
 	}
 }
 
-func TestRetirementResumeConcurrentDistinctIDsConflict(t *testing.T) {
+func TestRetirementResumeConcurrentDistinctIDsBothRun(t *testing.T) {
 	f := newRetirementResumeFixture(t, retirementResumeOptions{providerGate: true})
 	first := f.dial(t)
 	second := f.dial(t)
@@ -642,65 +646,44 @@ func TestRetirementResumeConcurrentDistinctIDsConflict(t *testing.T) {
 	doneSecond := f.startAsync(ctx, second, "mutation-b", "second concurrent text")
 
 	f.confirmExit(t)
-	// The winner's provider call is held open, so the loser provably meets an
-	// active turn instead of squeezing in after it finishes.
+	// The provider call of the message that comes first is held open, so the
+	// other one provably meets its turn.
 	select {
 	case <-f.providerEntered:
 	case <-ctx.Done():
 		t.Fatalf("no provider call started after confirmed exit: %v", ctx.Err())
 	}
-	results := []retirementStartResult{<-doneFirst, <-doneSecond}
-
-	var winner *retirementStartResult
-	conflicts := 0
-	for i := range results {
-		result := &results[i]
-		if result.err == nil && result.resp.Receipt.Disposition == appwire.MutationDispositionApplied && result.resp.Turn.ID != "" {
-			if winner != nil {
-				t.Fatal("both concurrent mutations were applied")
-			}
-			winner = result
-			continue
+	turns := map[string]string{}
+	for id, result := range map[string]retirementStartResult{"mutation-a": <-doneFirst, "mutation-b": <-doneSecond} {
+		if result.err != nil || result.resp.Receipt.Disposition != appwire.MutationDispositionApplied || result.resp.Turn.ID == "" {
+			t.Fatalf("concurrent start %s: resp=%+v err=%v, want one applied stable turn", id, result.resp, result.err)
 		}
-		var wire appwire.WireError
-		if errors.As(result.err, &wire) && wire.Code == appwire.CodeConflict {
-			conflicts++
-			continue
-		}
-		t.Fatalf("concurrent loser: resp=%+v err=%v, want a CodeConflict", result.resp, result.err)
+		turns[id] = result.resp.Turn.ID
 	}
-	if winner == nil || conflicts != 1 {
-		t.Fatalf("concurrent distinct ids: winner=%v conflicts=%d, want exactly one of each", winner != nil, conflicts)
+	if turns["mutation-a"] == turns["mutation-b"] {
+		t.Fatalf("both concurrent mutations were promised the turn %q", turns["mutation-a"])
 	}
-
 	journal := f.journal(t)
 	if len(journal) != 2 {
-		t.Fatalf("journal records = %d, want the winner's applied start and the loser's durable rejection: %+v", len(journal), journal)
+		t.Fatalf("journal records = %d, want one for each message: %+v", len(journal), journal)
 	}
-	record, ok := journal[winner.resp.Receipt.ClientMutationID]
-	if !ok || record.StableTurnID == "" || record.StableTurnID != winner.resp.Turn.ID ||
-		record.ExecutionState == "rejected" || len(record.Payload) == 0 {
-		t.Fatalf("winner journal record = %+v (present=%v), want stable turn %q with its payload; journal = %+v", record, ok, winner.resp.Turn.ID, journal)
-	}
-	// The conflicted mutation is journaled too — as durable notAccepted proof
-	// (operationState=rejected, payload and stable turn dropped) — never as a
-	// second executed turn.
-	loserID := "mutation-a"
-	if winner.resp.Receipt.ClientMutationID == "mutation-a" {
-		loserID = "mutation-b"
-	}
-	loser, loserOK := journal[loserID]
-	if !loserOK || loser.ExecutionState != "rejected" || loser.StableTurnID != "" || len(loser.Payload) != 0 {
-		t.Fatalf("loser journal record = %+v (present=%v), want a payload-free rejection with no stable turn; journal = %+v", loser, loserOK, journal)
+	for id, turn := range turns {
+		if record := journal[id]; record.StableTurnID != turn || record.ExecutionState == "rejected" || len(record.Payload) == 0 {
+			t.Fatalf("journal record of %s = %+v, want stable turn %q with its payload", id, record, turn)
+		}
 	}
 
 	close(f.providerGate)
 	f.awaitTurnEnd(ctx, t)
+	f.awaitTurnEnd(ctx, t)
+	if got := f.providerCalls.Load(); got != 2 {
+		t.Fatalf("provider calls = %d, want one for each message", got)
+	}
 	if got := f.launches.Load(); got != 1 {
 		t.Fatalf("replacement launches = %d, want 1", got)
 	}
-	if got := f.accepted.Load(); got != 1 {
-		t.Fatalf("applied mutations on the replacement = %d, want 1", got)
+	if got := f.accepted.Load(); got != 2 {
+		t.Fatalf("applied mutations on the replacement = %d, want 2", got)
 	}
 }
 
@@ -738,9 +721,8 @@ func TestRetirementResumeSequentialDistinctIDsAccepted(t *testing.T) {
 	// The turn-ended event can precede the journal's terminal transition, which
 	// is what clears the session's active-turn fence
 	// (agent/session_client_mutation.go: OperationState=terminal alongside
-	// ActiveTurnID=""). The second distinct start must wait for that reflection
-	// — the plan's "settlement event and journal reflection" — or a loaded host
-	// can hand it a "turn is already active" conflict.
+	// ActiveTurnID=""). The second distinct start waits for that reflection, so
+	// that it meets a session at rest.
 	for {
 		if rec, ok := f.journal(t)["sequential-first"]; ok && rec.OperationState == "terminal" {
 			break

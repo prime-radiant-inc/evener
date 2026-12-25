@@ -326,8 +326,8 @@ public final class MutationRuntime {
             guard isCurrent() else { return }
             settleFailed(targetRef)
             // No later read of a deleted session, or of a history the hub
-            // reports failed for good, can bind a provisional message or
-            // confirm an accepted one; both wait with the refused ones.
+            // reports failed for good, can open the target or confirm an
+            // accepted message; everything waits with the refused ones.
             recoverTerminalReadFailure(error, for: targetRef)
             return
         }
@@ -422,7 +422,7 @@ public final class MutationRuntime {
     private func recoverTerminalReadFailure(_ error: any Error, for targetRef: String) {
         guard let refusal = error as? WireCallError, let kind = terminalReadRecovery(refusal) else { return }
         let reason = kind == .orphaned ? nil : refusal.message
-        try? store.refuseProvisional(targetRef, kind: kind, reason: reason)
+        try? store.refuseUnsettled(targetRef, kind: kind, reason: reason)
         try? store.refuseAccepted(targetRef, kind: kind, reason: reason)
     }
 

@@ -380,8 +380,8 @@ private struct WaitingRow: View {
             }
         case .notSent(.instanceChanged):
             Text(
-                "Not sent · the session restarted since this iPhone last read it",
-                comment: "Under a message written against a session that has since restarted; it never left the phone.")
+                "Not sent · the session restarted or its context was cleared",
+                comment: "Under a message whose conversation a restart or a Clear has since replaced; it never left the phone.")
         case .notSent(.notAccepted(let reason)):
             Text(ComposerWords.blocked(reason))
         case .notSent(.unsupported(let input)):

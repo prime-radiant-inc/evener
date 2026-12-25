@@ -456,6 +456,41 @@ func TestAuthTestCredentialsSuppressesDuplicateSameInstance(t *testing.T) {
 	}
 }
 
+// A caller that joined a probe keeps its verdict when the caller that started
+// the probe leaves.
+func TestAuthTestCredentialsJoinerOutlivesTheStarter(t *testing.T) {
+	client := &credentialProbeFakeClient{started: make(chan struct{}), release: make(chan struct{})}
+	c := newCredentialProbeController(t, client, map[string]registry.Provider{"custom": {
+		Base:      "openai-compatible",
+		APIKey:    "configured",
+		Transport: registry.Transport{BaseURL: "http://provider.test/v1"},
+	}}, nil)
+	test := func(ctx context.Context) <-chan string {
+		status := make(chan string, 1)
+		go func() {
+			resp, _ := c.TestCredentials(ctx, appwire.AuthTestParams{Provider: "custom"})
+			status <- resp.Status
+		}()
+		return status
+	}
+	starting, leave := context.WithCancel(t.Context())
+	starter := test(starting)
+	<-client.started
+	joined := make(chan struct{})
+	c.credentialTestJoined = func() { close(joined) }
+	joiner := test(t.Context())
+	<-joined
+	leave()
+	if err := client.requestContext().Err(); err != nil {
+		t.Fatalf("the shared probe ended with its starter: %v", err)
+	}
+	close(client.release)
+	if got := <-joiner; got != appwire.AuthTestStatusSuccess {
+		t.Fatalf("joined caller's status = %q, want success", got)
+	}
+	<-starter
+}
+
 // TestAuthTestCredentialsSupersededByStoredWrite covers a probe whose stored
 // key is replaced by another client at the same instance and destination while
 // the probe is pending. The redacted row and its configuration revision stay
