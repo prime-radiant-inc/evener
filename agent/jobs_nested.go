@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -626,19 +625,11 @@ func recordedEnd(rec *jobstore.JobRecord, now time.Time) jobstore.Event {
 	}
 }
 
-// unreadJobOwnersError names the job owners whose journals could not be read.
-// The work that needed them went on without what they record.
-type unreadJobOwnersError struct{ error }
-
-func (e unreadJobOwnersError) warning() events.WarningData {
-	return warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", e.error)
-}
-
 // endsRecordedByOwners returns the end of each copied job whose owner's journal
 // records one. The owners' session directories lie beside dir, the one the
 // copies are in. It only reads the journals: an owner at work has its own open.
-// One that cannot be read does not keep back the ends the others record: its
-// error is an unreadJobOwnersError.
+// One that cannot be read does not keep back the ends the others record: they
+// are returned along with the error.
 func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now time.Time) (map[string]jobstore.Event, error) {
 	owned := make(map[string]map[string]bool)
 	for jobID, rec := range copies {
@@ -662,10 +653,7 @@ func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now
 			}
 		}
 	}
-	if len(unread) != 0 {
-		return ends, unreadJobOwnersError{errors.Join(unread...)}
-	}
-	return ends, nil
+	return ends, errors.Join(unread...)
 }
 
 func (jm *jobManager) recoverForwardedPendingNotifications() error {

@@ -1564,14 +1564,12 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 	}
 	// The owner forwards an end once, when it has one. A copy that missed it
 	// takes it from the owner's journal, whether or not the owner opens again.
-	// Where that cannot be read, the copy stays as it is for the next restore.
+	// The delegate tree has read the journals of its own delegates by now. One
+	// that cannot be read belongs to a delegate the tree no longer knows: its
+	// copies stay as they are for the next restore.
 	ends, err := endsRecordedByOwners(jm.dir, copies, jm.now())
-	if unread, ok := errors.AsType[unreadJobOwnersError](err); ok {
-		if jm.emit != nil {
-			jm.emit(events.EventWarning, unread.warning(), nil)
-		}
-	} else if err != nil {
-		return err
+	if err != nil && jm.emit != nil {
+		jm.emit(events.EventWarning, warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
 	}
 	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
 		if err := jm.forwardEvent(ends[jobID]); err != nil {

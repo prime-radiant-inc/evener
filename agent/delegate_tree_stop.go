@@ -1136,11 +1136,9 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 		}
 		plans.warnings = nil
 		for _, plan := range plans.shellRepairs {
-			warnings, err := c.repairShells(plan)
-			if err != nil {
+			if err := executeDelegateShellRepair(plan, c.now()); err != nil {
 				return err
 			}
-			root.publishDrainWarnings(pubCtx, warningsOnly, warnings)
 		}
 		for _, plan := range plans.attention {
 			if err := c.executeDelegateAttentionCleanup(plan); err != nil {
