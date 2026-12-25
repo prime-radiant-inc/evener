@@ -1,0 +1,46 @@
+{
+	"seed": 2002001,
+	"clients": [
+		{
+			"id": "web-2",
+			"kind": "web"
+		},
+		{
+			"id": "expo-3",
+			"kind": "expo"
+		}
+	],
+	"steps": [
+		{
+			"at": 0,
+			"do": "version",
+			"on": "daemon",
+			"text": "outline"
+		},
+		{
+			"at": 139,
+			"do": "start",
+			"on": "expo-3",
+			"chat": 1,
+			"text": "m1 [say 6 249]"
+		},
+		{
+			"at": 4308,
+			"do": "send",
+			"on": "expo-3",
+			"chat": 1,
+			"text": "m2 [crew 1001 1 1 1560] [wait 1878]"
+		},
+		{
+			"at": 4907,
+			"do": "open",
+			"on": "web-2",
+			"chat": 1
+		}
+	],
+	"uses": [
+		"background",
+		"mixed",
+		"tree"
+	]
+}

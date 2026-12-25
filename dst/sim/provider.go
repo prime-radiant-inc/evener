@@ -116,7 +116,7 @@ func (m chatMessage) text() string {
 var Marker = regexp.MustCompile(`\b[md][0-9]+(?: \[|\b)`)
 
 var (
-	message = regexp.MustCompile(`\b([md][0-9]+)((?: ?\[[a-z][^\]]*\])+)`)
+	message = regexp.MustCompile(`\b([mdg][0-9]+)((?: ?\[[a-z][^\]]*\])+)`)
 	bracket = regexp.MustCompile(`\[([a-z][^\]]*)\]`)
 	report  = regexp.MustCompile(`(?s)<delegate-notification .*?</delegate-notification>`) // quotes the brief of a helper
 )
@@ -221,7 +221,9 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 				if found[1][0] == 'd' && c.Marker != "" && c.Marker[0] == 'm' {
 					continue // a notice about a delegate quotes its brief
 				}
-				c.Users = append(c.Users, found[1])
+				if found[1][0] != 'g' { // the program itself repeats a goal, g7, turn after turn
+					c.Users = append(c.Users, found[1])
+				}
 				c.Marker, c.Round, script = found[1], 0, parseScript(found[2])
 				asker = true
 			}

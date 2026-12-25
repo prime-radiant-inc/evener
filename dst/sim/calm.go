@@ -28,7 +28,7 @@ const lasting = time.Duration(1<<63 - 1)
 // calm reports whether nothing was broken or repaired from before until after
 // the time at.
 func (r *Runner) calm(at, before, after time.Duration) bool {
-	return !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.to > at-before && t.from < at+after })
+	return !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.to > at-before && t.from <= at+after })
 }
 
 // hadBadDisk reports whether the disk failed a program between two times.

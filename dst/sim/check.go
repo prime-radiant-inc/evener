@@ -32,8 +32,8 @@ import (
 //	rewritten   a saved record changed after it was written
 
 var (
-	answerMark = regexp.MustCompile(`<([md][0-9]+)\.([0-9]+)#([0-9]+)>`)
-	callID     = regexp.MustCompile(`^call_([md][0-9]+)_([0-9]+)_([0-9]+)_([0-9]+)`)
+	answerMark = regexp.MustCompile(`<([mdg][0-9]+)\.([0-9]+)#([0-9]+)>`)
+	callID     = regexp.MustCompile(`^call_([mdg][0-9]+)_([0-9]+)_([0-9]+)_([0-9]+)`)
 )
 
 // marks lists the model answers that an assistant entry came from: the marks
@@ -54,7 +54,9 @@ func (e Entry) marks() []string {
 func markersIn(text string) []string {
 	var out []string
 	for _, m := range message.FindAllStringSubmatch(report.ReplaceAllString(text, ""), -1) {
-		out = append(out, m[1])
+		if m[1][0] != 'g' { // a goal, of which the program reminds itself
+			out = append(out, m[1])
+		}
 	}
 	return out
 }
