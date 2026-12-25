@@ -479,6 +479,10 @@ advertises `pageBefore`, the request also names the oldest of them as `before`,
 which moves the cursor past them. Any other hub pages down through them, and
 each row merges into the copy already held.
 
+In the Expo app a pull that fails outlives its screen. The reopened conversation
+loads pages until it has asked from the row the pull stood at, or from an older
+one, also when the hub has replaced the cursor since, and then stops.
+
 When a page or a read comes from the saved index as a fallback, the live cursor
 is kept for the live view's return. In the Expo app a saved view pages by
 position on a hub that advertises `pageBefore`. On any other hub, as for a
