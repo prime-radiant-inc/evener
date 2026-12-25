@@ -652,7 +652,7 @@ func TestTaskAndGoalCarrierEventsDoNotRepullEnvelopeStores(t *testing.T) {
 	feedBridge(srv, events.SessionEvent{Kind: events.EventSessionStart, SessionID: "th_1", Data: events.SessionStartData{
 		TaskStoreOwnerSessionID: "th_1", TaskPublicationEpoch: 1, TaskPublicationRevision: 1,
 	}})
-	taskCalls, metaCalls := source.taskCalls, source.metaCalls
+	taskCalls, metaCalls := source.taskCalls.Load(), source.metaCalls.Load()
 	feedBridge(srv,
 		events.SessionEvent{Kind: events.EventTaskUpdated, SessionID: "th_1", Data: events.TaskUpdatedData{
 			Total: 2, Done: 1, TaskStoreOwnerSessionID: "th_1",
@@ -662,8 +662,8 @@ func TestTaskAndGoalCarrierEventsDoNotRepullEnvelopeStores(t *testing.T) {
 			Goal: &events.GoalStateData{Objective: "carrier goal", Status: "active", Iterations: 2},
 		}},
 	)
-	if source.taskCalls != taskCalls || source.metaCalls != metaCalls {
-		t.Fatalf("carrier events re-pulled stores: task calls %d→%d, meta calls %d→%d", taskCalls, source.taskCalls, metaCalls, source.metaCalls)
+	if source.taskCalls.Load() != taskCalls || source.metaCalls.Load() != metaCalls {
+		t.Fatalf("carrier events re-pulled stores: task calls %d→%d, meta calls %d→%d", taskCalls, source.taskCalls.Load(), metaCalls, source.metaCalls.Load())
 	}
 }
 
@@ -1391,8 +1391,7 @@ func TestStaleQueueSampleCannotRestoreRetiredPendingMutation(t *testing.T) {
 	sess := newMutationReplaySessionWithAdapter(t, adapter)
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", sess.ID())
-	baseSource := sessionQueueEnvelopeSource{sess: sess}
-	src := &pausingSessionQueueEnvelopeSource{sessionQueueEnvelopeSource: baseSource}
+	src := &pausingSessionQueueEnvelopeSource{sess: sess}
 	srv.SetThreadEnvelopeSource(src)
 	srv.RefreshThreadEnvelope()
 

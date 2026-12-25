@@ -13,8 +13,9 @@ used by Evener's root, agent, auth, and LLM modules:
 - `shellquote` renders POSIX shell words.
 - `fsatomic` publishes a file atomically and durably (temp file, fsync,
   rename, directory fsync), has a `WriteWithoutSync` variant for derived data a
-  crash may lose (caches, indexes), and owns the one predicate for "this
-  filesystem cannot sync" and the one directory sync.
+  crash may lose (caches, indexes), creates directories whose names survive a
+  crash (`MkdirAll`), and owns the one predicate for "this filesystem cannot
+  sync" and the one directory sync.
 - `componentlog` builds the component-tagged `*slog.Logger` daemons use for
   stderr diagnostics (`[component] message key=value ...`, one line per record).
 - `tailbuf` keeps the last N bytes written to it (a bounded, concurrency-safe

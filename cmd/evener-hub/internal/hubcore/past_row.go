@@ -201,7 +201,11 @@ func SetSessionMetaLoaderForTest(fn func(stateDir, id string) (schema.SessionMet
 // the state directory the index recorded. The read runs on the caller's
 // goroutine and never takes the index lock: a detail read may block on disk
 // without stalling Rows, Rebuild, or a fold. An unreadable meta is returned as
-// an error for the caller to surface, never as an empty meta.
+// an error for the caller to surface, never as an empty meta. A derived entry
+// answers with the metadata it was built from, because the file cannot.
 func (e PastEntry) MetaFor() (schema.SessionMeta, error) {
+	if e.derived != nil {
+		return *e.derived, nil
+	}
 	return loadSessionMetaForIndex(e.StateDir, e.row.ID)
 }
