@@ -5,7 +5,7 @@
 import type { AnyNotification } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MobileConversation } from "../../projectedRows";
 import type { ConversationReadProjection } from "../services/conversation";
 import { createConversationStore, olderPageKey } from "./conversation";
@@ -908,6 +908,72 @@ describe("ConversationStore", () => {
 				expect(store.getState().conversation?.history?.readLength).toBe(12);
 			},
 		);
+
+		// A second hub on the way can deliver updates ahead of an answer that is
+		// older than they are.
+		describe("updates that overtake an older answer", () => {
+			const row = (entry: number) => ({
+				id: `row-${entry}`,
+				transcriptKey: `row-${entry}`,
+				type: "agentMessage" as const,
+				text: `text ${entry}`,
+				status: "completed" as const,
+				turnId: "t-1",
+				position: { entry, item: 0 },
+				version: entry,
+			});
+			const update = (length: number, epoch = 1) =>
+				historyUpdated({ epoch, snapshot: { incarnation: "inc-1", length }, items: [row(length)] });
+			const readAt = (length: number, epoch = 1): MobileConversation => {
+				const conversation = makeConversation(
+					{ items: [{ kind: "user", id: "row-10", text: "read", position: { entry: 10, item: 0 } }] },
+					true,
+				);
+				return { ...conversation, history: conversation.history && { ...conversation.history, length, epoch } };
+			};
+			const shown = (store: ReturnType<typeof createConversationStore>) =>
+				store.getState().conversation?.items.map((each) => each.id);
+			function heldRead(service: FakeConversationService) {
+				let release!: (projection: ConversationReadProjection) => void;
+				service.readProjectionBlock = new Promise((resolve) => {
+					release = resolve;
+				});
+				return (conversation: MobileConversation) =>
+					release({ conversation: { ...conversation, ref: "ref-1" }, olderCursor: null });
+			}
+
+			it("shows them after the first read of a session", async () => {
+				const service = new FakeConversationService();
+				const answer = heldRead(service);
+				const store = createConversationStore();
+				const opening = store.getState().openProjected(service, "ref-1");
+				service.notificationHandler?.(update(11));
+				service.notificationHandler?.(update(12));
+				answer(readAt(11));
+				await opening;
+				expect(shown(store)).toEqual(["row-10", "row-12"]);
+				service.notificationHandler?.(update(13));
+				expect(shown(store)).toEqual(["row-10", "row-12", "row-13"]);
+				expect(store.getState().latestReadState).toBe("ready");
+			});
+
+			it("shows them after the read that replaces an invalidated history", async () => {
+				const service = new FakeConversationService();
+				service.openConv = readAt(10);
+				const store = createConversationStore();
+				await store.getState().openProjected(service, "ref-1");
+				const answer = heldRead(service);
+				// The first update of the new epoch asks for the read.
+				service.notificationHandler?.(update(11, 2));
+				await vi.waitFor(() => expect(service.readProjectionCalls).toHaveLength(2));
+				// An update during the read asks for one more, which is not answered here.
+				heldRead(service);
+				service.notificationHandler?.(update(12, 2));
+				answer(readAt(11, 2));
+				await vi.waitFor(() => expect(store.getState().conversation?.history).toMatchObject({ epoch: 2, length: 12 }));
+				expect(shown(store)).toEqual(["row-10", "row-12"]);
+			});
+		});
 
 		it("still discards a reconnect read whose snapshot predates entry history or an obsolete epoch", async () => {
 			// Case 1: read length 9 predates entry length 10 even though a live frame advanced length to 13.

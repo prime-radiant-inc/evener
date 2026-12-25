@@ -42,6 +42,7 @@ import {
 	oldestConnectedPosition,
 	olderPageBefore,
 	refuseOlderCursor,
+	notificationsPastRead,
 	notificationTargetsThread,
 	notificationTouchesTranscript,
 	sessionControls,
@@ -755,20 +756,17 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// respect to the error owner and must not clear or overwrite error.
 	let errorOwnerRev = 0;
 	// The reread's snapshot is authoritative over every thread-level write that
-	// preceded its response. AppWire orders a thread/read response at the
-	// snapshot cut and delivers frames in producer order on the one socket
-	// (docs/superpowers/plans/2026-07-28-appwire-retry-safe-mutations-and-atomic-
-	// rejoin.md:19, 372-373), so a frame this store applied while the read was
-	// in flight is already folded into the snapshot that arrives, and a frame
-	// that arrives after the response lands on top of it through the normal
-	// path. The service's readProjection and rehydrate now also await the native
-	// host's read fence behind the response, but that fence resolves within
-	// microtasks (the native mutation adapter is synchronous), so a socket frame
-	// (a macrotask) still cannot interleave before the commit; there is no window
-	// to buffer for. If that fence ever crossed a macrotask boundary, frames
-	// arriving in the window would need buffering. The web's
-	// applyHydrationResponseCut drops its buffer at the same point for the same
-	// reason.
+	// preceded its response. A source orders a thread/read response at the
+	// snapshot cut and sends frames in producer order, so a frame this store
+	// applied while the read was in flight is already folded into the snapshot
+	// that arrives, and a frame that arrives after the response lands on top of
+	// it through the normal path. A hub that forwards the read to another hub
+	// can deliver later frames ahead of the response: notificationsPastRead
+	// tells those, and both read paths fold them onto the snapshot. The
+	// service's readProjection and rehydrate now also await the native host's
+	// read fence behind the response; a frame arriving meanwhile is later than
+	// the snapshot and falls under the same rule. The web's
+	// applyHydrationResponseCut applies the same rule at the same point.
 
 	// The package reducer over the conversation. The display rows are projected
 	// from the model it returns (applyNotification below), so the rows a frame
@@ -1634,13 +1632,16 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				let active = true;
 				let unsubscribe: (() => void) | null = null;
 				let liveHandler: ((notification: AnyNotification) => void) | null = null;
+				const framesBeforeRead: AnyNotification[] = [];
 				try {
-					// Subscribe before the read so no frame after its response is missed;
-					// a frame before the response is already in the snapshot (the
-					// response-cut note by applyThreadNotification), so no handler yet.
+					// Subscribe before the read so no frame after its response is missed.
+					// A frame before the response waits: only the snapshot tells whether
+					// it holds that frame (the response-cut note by
+					// applyThreadNotification).
 					unsubscribe = service.subscribeNotifications((notification) => {
 						if (!active || gen !== conversationGen) return;
-						liveHandler?.(notification);
+						if (liveHandler) liveHandler(notification);
+						else framesBeforeRead.push(notification);
 					});
 					const { conversation, olderCursor, hasEarlierItems, hasLaterItems } =
 						replacement ?? (await service.readProjection(ref));
@@ -1662,6 +1663,8 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						if (gen !== conversationGen) return;
 						routeLiveFrame(n, ref);
 					};
+					const targeted = framesBeforeRead.filter((n) => notificationTargetsThread(n, conversation));
+					for (const frame of notificationsPastRead(conversation, targeted)) liveHandler(frame);
 					// A Clear's answer is the daemon's, without the title the hub gives
 					// a read, and it opens no dispatch gate. Installing it also drops
 					// any read already on its way, so the replacement is read here.
@@ -1855,10 +1858,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				boundService = service;
 				boundProjected = true;
 				// Frames arriving from here until this read's publish fold into
-				// the held model. Both stale-snapshot replacement and a merge
-				// whose live watermark advanced past the read's cut replay this
-				// log onto the admitted read so catch-up rows land without
-				// losing newer live updates.
+				// the held model. A stale-snapshot replacement replays this log
+				// onto the admitted read, and any other read replays what is
+				// later than its cut, so catch-up rows land without losing newer
+				// live updates.
 				const framesDuringRead: AnyNotification[] = [];
 				rehydrateFrameLog = framesDuringRead;
 				try {
@@ -2053,18 +2056,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						mergedTurns = stripFieldsOmittedByRead(mergedTurns, conversation.turns);
 					}
 					let merged = withSyncedHistoryTurns({ ...appliedModel, turns: mergedTurns }, mergedTurns);
-					if (liveAdvancedPastRead) {
-						const readSnapshotLength = conversation.history?.length ?? 0;
-						for (const frame of framesDuringRead) {
-							if (
-								frame.method === "history/updated" &&
-								frame.params.snapshot.incarnation === heldHistory?.incarnation &&
-								frame.params.snapshot.length <= readSnapshotLength
-							) {
-								continue;
-							}
-							merged = foldNotification(merged, frame);
-						}
+					const laterFrames =
+						replaceHeldHistory && sameInstance ? [] : notificationsPastRead(conversation, framesDuringRead);
+					if (laterFrames.length > 0) {
+						for (const frame of laterFrames) merged = foldNotification(merged, frame);
 						mergedTurns = [...merged.turns];
 					}
 					// The wire-truth cursor is applyReadModel's own: it already keeps

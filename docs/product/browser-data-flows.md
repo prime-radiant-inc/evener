@@ -201,6 +201,10 @@ client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
 after missing any of it gets `evener/thread/resync` as its first frame. The
 other subscribers missed nothing and get none.
 
+A later read of such a session can be answered behind updates that are newer
+than the answer. The page [keeps those updates](history-content.md#outline-history-reads),
+on screen and in its saved outline.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
