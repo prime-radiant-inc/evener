@@ -1,4 +1,11 @@
-import { ClientNotReadyError, StoreMessageError, sessionActionError, WireError } from "@evener/appwire-client";
+import {
+  ClientNotReadyError,
+  canReadSharedNotes,
+  StoreMessageError,
+  sessionActionError,
+  type ThreadModel,
+  WireError,
+} from "@evener/appwire-client";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { connectionStore } from "./connection";
@@ -54,6 +61,8 @@ const drafts = createStore<{ records: Map<string, HumanNoteDraft> }>(() => ({ re
 // under; absence is not an acknowledgement and is never treated as one.
 const SETTLED_ELSEWHERE_STATUS =
   "Note is still unsaved: the blocked save it was waiting on is no longer pending in this tab";
+const CLEARED_WHILE_WAITING_STATUS = "Not saved. This conversation was cleared.";
+const NOTE_CHANGED_WHILE_WAITING_STATUS = "Not saved. The note was changed elsewhere.";
 // The state and status text a retained row maps to on the draft's submitted
 // record: a row in the recovery store is a refusal (its reason when the daemon
 // gave one), a blocked row is still waiting on session recovery, a superseded
@@ -283,6 +292,13 @@ export function unmountHumanNote(ref: string, owner: symbol): void {
   focusOwners.delete(owner);
   put(ref, { ...draft, focusOwners });
 }
+function sessionModel(ref: string): ThreadModel | undefined {
+  const { threads, watchedThreads } = threadsStore.getState();
+  return threads.get(ref) ?? watchedThreads.get(ref);
+}
+function instanceOf(model: ThreadModel | undefined): string | undefined {
+  return model?.instanceId ?? model?.threadId;
+}
 function connected(): boolean {
   return connectionStore.getState().client?.state === "ready";
 }
@@ -343,6 +359,12 @@ export function blurHumanNote(ref: string, owner: symbol): void {
       return;
     }
     let current = due;
+    // What the save was decided against. A wait has no limit, so the session it
+    // ends on can be another conversation or hold a newer note. A model restored
+    // from the cache carries no note of the session's.
+    const dueModel = sessionModel(ref);
+    const dueInstance = instanceOf(dueModel);
+    const dueNote = dueModel && canReadSharedNotes(dueModel) ? dueModel.humanNote : due.sessionNote;
     // Whoever reaches the save first retires the debounce timer: a teardown
     // flush must not leave the live handle to fire again inside the window and
     // enqueue the same note a second time.
@@ -455,10 +477,24 @@ export function blurHumanNote(ref: string, owner: symbol): void {
       // instance. Capturing at blur time would refuse a hydration or rotation
       // the client has already observed (threads.ts's client pre-check reads
       // this same store), while a genuine race still reaches the daemon fence.
-      const live = threadsStore.getState();
-      const model = live.threads.get(ref) ?? live.watchedThreads.get(ref);
-      const expectedInstanceId = model?.instanceId ?? model?.threadId ?? "";
-      await live.setHumanNote(ref, current.text, expectedInstanceId, (record) => {
+      const model = sessionModel(ref);
+      const expectedInstanceId = instanceOf(model) ?? "";
+      if (model && dueInstance !== undefined && expectedInstanceId !== dueInstance) {
+        put(ref, { ...current, error: CLEARED_WHILE_WAITING_STATUS });
+        return;
+      }
+      // The words of this draft, or of its own earlier save, are no one else's
+      // change.
+      if (
+        model &&
+        ![dueNote, current.text, due.submitted?.text].some(
+          (known) => known !== undefined && sameWords(known, model.humanNote),
+        )
+      ) {
+        put(ref, { ...current, error: NOTE_CHANGED_WHILE_WAITING_STATUS });
+        return;
+      }
+      await threadsStore.getState().setHumanNote(ref, current.text, expectedInstanceId, (record) => {
         const latest = get(ref);
         if (latest)
           put(ref, {
