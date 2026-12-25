@@ -84,6 +84,8 @@ type cutTurn struct {
 	// steered is whether a message that steers began the turn: its rounds are
 	// those of a person's input, whatever wake it goes on with.
 	steered bool
+	// goal is the goal whose continuation the turn is.
+	goal goalIdentity
 	// news is the delegate attention the turn was woken for, by ID. Only its
 	// answer consumes it.
 	news []string
@@ -270,6 +272,21 @@ func (s *Session) endWait(turnID string) {
 	if cut := s.turnToGoOn(); cut != nil && cut.name == turnID && cut.waits.CompareAndSwap(true, false) {
 		s.releaseRunningTurnID(turnID)
 	}
+}
+
+// dropOutdatedGoalTurn closes the waiting continuation of a goal that is not
+// pursued any more or has been replaced since. What is pursued now is the goal
+// engine's to start.
+func (s *Session) dropOutdatedGoalTurn() {
+	cut := s.turnToGoOn()
+	if cut == nil || !cut.kind.isContinuation() {
+		return
+	}
+	if current, active := s.getOrCreateGoalStore().EvaluationSnapshot(); active && cut.goal.matches(current) {
+		return
+	}
+	s.endWait(cut.name)
+	s.closeAbandonedExecutions(func(err error) { s.emit(events.WarningData{Message: err.Error()}) })
 }
 
 // endTurnCutByDisk ends a turn that only the disk cut short, err being what it

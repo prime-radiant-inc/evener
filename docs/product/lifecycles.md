@@ -186,7 +186,8 @@ crash the model is asked again. Tool rounds it had recorded, before a crash or a
 stop, count against its round limit, and its message is not charged again. A
 steer sent meanwhile joins the turn before the next model call; starts and queued
 messages run behind it in the order they were accepted. A turn that a steer began
-stays that person's input, whatever wake it goes on with.
+stays that person's input, whatever wake it goes on with. The turn of a goal that
+was cleared or replaced meanwhile closes `interrupted` instead.
 
 A turn that a notice or a steer began goes on after a restart too, because its
 news counts as delivered from its first model request on, and nothing would ask

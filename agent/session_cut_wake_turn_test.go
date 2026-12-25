@@ -500,3 +500,57 @@ func TestAPlainReplyAnswersASteerWhoseTurnWaited(t *testing.T) {
 		})
 	}
 }
+
+// The continuation of a goal that was cleared or replaced while the disk kept it
+// waiting is over: the model hears nothing of that goal any more.
+func TestAWaitingGoalTurnEndsWithItsGoal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*Session) error
+		kicked bool
+	}{
+		"cleared":  {change: (*Session).ClearGoal},
+		"replaced": {change: func(s *Session) error { _, err := s.SetGoal(context.Background(), "another task"); return err }, kicked: true},
+	} {
+		for when, healed := range map[string]bool{"while the disk is full": false, "once the disk is back": true} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				r := newDiskRun(t)
+				w := serveWakesOf(r.Session)
+				var kicks atomic.Int32
+				r.SetKickFunc(func(string) { kicks.Add(1) })
+				r.adapter.script(func(ctx context.Context) (llm.Response, error) {
+					if _, err := r.SetGoal(ctx, "finish the task"); err != nil {
+						t.Error(err)
+					}
+					return agenttest.CommunicateResponse(true, "started"), nil
+				}, r.answerOnAFullDisk)
+				r.answers(3)
+				_, _ = r.ProcessInput(context.Background(), "work", nil)
+				r.requireStopped(t)
+				if healed {
+					r.heal()
+				}
+				if err := tc.change(r.Session); err != nil {
+					t.Fatal(err)
+				}
+				if !healed {
+					r.heal()
+				}
+				if err := w.run(t); err != nil {
+					t.Fatal(err)
+				}
+				if r.asked != 0 {
+					t.Errorf("%d model calls for a goal that is gone", r.asked)
+				}
+				if got := kicks.Load() > 0; got != tc.kicked {
+					t.Errorf("the goal engine started a turn = %t, want %t", got, tc.kicked)
+				}
+				requireNothingOwed(t, r.Session)
+				turns := transcriptTurnsOf(t, r.Session)
+				goalTurn := slices.IndexFunc(turns, func(turn schema.Turn) bool { return turn.GoalContinuation != nil })
+				if got := completionsOf(turns, turns[goalTurn].TurnID); !slices.Equal(got, []schema.TurnCompletionStatus{schema.TurnInterrupted}) {
+					t.Errorf("completions of the goal's turn = %v, want one interrupted", got)
+				}
+			})
+		}
+	}
+}

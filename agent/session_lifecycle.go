@@ -580,6 +580,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// session in the per-session API log. callModelWithFallback layers its
 	// per-attempt metadata on top before provider dispatch.
 	ctx = llm.WithAPILogContext(ctx, s.id)
+	s.dropOutdatedGoalTurn()
 	served := s.servedByDaemon()
 	// Reset so SESSION_END can fire at the end of this input's processing.
 	s.mu.Lock()
@@ -1543,7 +1544,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	var waited *cutTurn
 	wake := kind
 	defer func() {
-		turn := &cutTurn{name: runningTurnID, kind: wake, steered: waited != nil && waited.steered, news: rootAttentionIDs}
+		turn := &cutTurn{name: runningTurnID, kind: wake, steered: waited != nil && waited.steered, news: rootAttentionIDs, goal: s.continuedGoal()}
 		if queuedIdentity.SteeringCarrier && s.executionRecorded(queuedIdentity.StableTurnID) {
 			// The steer is in the turn now, and no claim runs it again: a wake does.
 			turn = &cutTurn{name: queuedIdentity.StableTurnID, kind: EntryNotification, steered: true}
@@ -3004,6 +3005,13 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 	return true
 }
 
+// continuedGoal is the goal that the running turn continues.
+func (s *Session) continuedGoal() goalIdentity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.contGoalIdentity
+}
+
 // goOnWithTurn opens a turn again that waited (turnToGoOn). Nothing new begins
 // it: its news, prompt or steer is recorded already. News that came since joins at
 // a later round, and is owed a wake of its own when there is none.
@@ -3017,6 +3025,7 @@ func (s *Session) goOnWithTurn(cut *cutTurn) {
 	}
 	s.emit(events.TurnStartedData{TurnID: cut.name})
 	s.mu.Lock()
+	s.contGoalIdentity = cut.goal
 	s.keepRefusedNotificationWakeLocked(EntryNotification)
 	s.mu.Unlock()
 	s.captureTurnBaseline()
