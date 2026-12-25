@@ -505,8 +505,7 @@ for the background queue.
   with `X-Content-Type-Options: nosniff`, and a client-declared transcript
   media type is never replayed.
   A picture whose load fails is asked for again by the
-  [shared retry](../../appwire-client/typescript/imageRetry.ts), which the
-  Android app uses too: a few times, further apart each time, while the
+  [shared retry](../../appwire-client/typescript/imageRetry.ts): a few times, further apart each time, while the
   connection is up, and once more from the start whenever it comes back. Its
   place stays in the message, and says the picture is unavailable once the
   retries are used up. The iPhone app keeps asking while the picture is on

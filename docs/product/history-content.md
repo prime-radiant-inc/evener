@@ -191,13 +191,7 @@ changes to the older pages the iPhone holds. They stay on screen while the phone
 reads them again and merges what changed in place, and the reread stays owed
 until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
 cut before the missed frames names those changes, and a full read for message
-reconciliation does not stand in for it. The Android app always reads fragments.
-After such a read it asks for the rows it holds as unfinished above the window
-by their positions, 64 to a request, and updates them in place in the
-background. That works after an absence of any length. Where the hub or the
-session's daemon cannot name rows by position, the app pages up to them, with at
-most ten requests after one read, and the next read goes on where the pages
-ended. A request that fails shows nothing and is made again after the next read.
+reconciliation does not stand in for it.
 A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
@@ -577,7 +571,7 @@ retired together.
 A client holds an unbroken run of rows down from the live end and one cursor
 for what is older. A latest-window read that merges into held rows returns a
 cursor of its own, for the rows below its window. One rule decides which of
-the two continues, on the web and in the Expo app
+the two continues
 ([`olderFrontier.ts`](../../appwire-client/typescript/olderFrontier.ts)):
 
 - The held cursor, or the held end of history, continues while held rows reach
@@ -607,17 +601,8 @@ window stay on screen, also in the browser cache. When the thread advertises
 the cursor past them. Any other hub pages down through them, and each row merges
 into the copy already held.
 
-In the Expo app a pull that fails outlives its screen. The reopened conversation
-loads pages until it has asked from the row the pull stood at, or from an older
-one, also when the hub has replaced the cursor since, and then stops. The error
-a failed page leaves goes once a page loads.
-
 When a page or a read comes from the saved index as a fallback, the live cursor
-is kept for the live view's return. In the Expo app a saved view pages by
-position on a hub that advertises `pageBefore`. On any other hub, as for a
-session on another machine, it pages by the saved index's own cursor, and a
-page without one ends it. A refused saved cursor re-reads like a live one, and
-the scroll goes on in whichever view that read brings.
+is kept for the live view's return.
 
 ## Browser transcript cache
 

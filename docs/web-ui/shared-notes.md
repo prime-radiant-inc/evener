@@ -13,9 +13,8 @@ note is saved, the server removes terminal control characters, turns `\r\n` and
 start and end, keeps at most one blank line in a row, and limits the note to
 1000 characters, without leaving a space or line break at the end. The web
 Notes panel and the phone's Notes & links sheet show the saved lines as
-written. The web's collapsed notes summary keeps the lines but clamps to three,
-and the phone's notes bar joins the lines into one line. Link labels are
-single-line, so their line breaks become spaces.
+written. The web's collapsed notes summary keeps the lines but clamps to three.
+Link labels are single-line, so their line breaks become spaces.
 
 The model sees both notes in its shared-notes context and in `notes_read`
 output as `Human:` and `Agent:` fields. Continuation lines of a multi-line note
@@ -68,7 +67,7 @@ A waiting save belongs to the conversation and the note it fell due against. If 
 
 The panel's error gives the hub's own reason when it refused the save. A failure in the browser itself is reported without its technical text.
 
-While a session cannot take notes, its panel is read-only: it continues to show saved notes, and a draft that differs from your saved note stays readable in its place, with the error if its save failed. The collapsed summary, the phone's notes bar and its Session sheet row follow the same rule. A draft with every word removed leaves the saved note in view. When the session takes notes again, the editor returns with the same draft. Links live in the Overview sidebar's Links tab.
+While a session cannot take notes, its panel is read-only: it continues to show saved notes, and a draft that differs from your saved note stays readable in its place, with the error if its save failed. The collapsed summary follows the same rule. A draft with every word removed leaves the saved note in view. When the session takes notes again, the editor returns with the same draft. Links live in the Overview sidebar's Links tab.
 
 ## Transcript updates
 

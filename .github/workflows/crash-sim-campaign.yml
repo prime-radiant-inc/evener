@@ -88,10 +88,8 @@ jobs:
 
       - uses: ./.github/actions/setup-toolchain
 
-      - name: Install the clients' packages
-        run: |
-          npm ci --prefix cmd/evener-hub/frontend
-          npm ci --prefix mobile-native
+      - name: Install the web client's packages
+        run: npm ci --prefix cmd/evener-hub/frontend
 
       - name: Build the simulator
         run: make crash-sim-build

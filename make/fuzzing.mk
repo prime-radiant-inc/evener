@@ -289,7 +289,7 @@ crash-sim-build:
 ##   and clients under the same crashes and lost connections.
 ## trigger: CI crash-simulator workflow; local work on recovery paths.
 ## requires: Linux, root or CAP_SYS_ADMIN, Node 22+, the npm packages of
-##   cmd/evener-hub/frontend and mobile-native, and the iPhone client that
+##   cmd/evener-hub/frontend, and the iPhone client that
 ##   dst/clients/ios/build.sh builds; no network or provider.
 ## fails-when: What a plan guards against comes back, or a plan cannot be
 ##   carried out.

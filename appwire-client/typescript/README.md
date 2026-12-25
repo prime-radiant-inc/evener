@@ -658,9 +658,8 @@ Besides the root, `package.json` `exports` publishes these subpaths:
   convention and a generated client identity use; both take their
   `SecureRandomSource` (`randomUUID?`/`getRandomValues?`, both optional) as a
   required parameter with no default - `globalThis.crypto` is named nowhere
-  in the package, so a host with no global Web Crypto (React Native without a
-  polyfill) passes its own source (the web's lazily-read, guarded `crypto`;
-  `expo-crypto` for native) rather than the package assuming one exists.
+  in the package, so a host with no global Web Crypto passes its own source (the web's
+  lazily-read, guarded `crypto`) rather than the package assuming one exists.
   `createSecureUUID` documents its own fallback for a source with neither
   method: a non-cryptographic id, not UUID-shaped, rather than a throw. The
   layer also carries `MutationOutbox`, the discovery half of an outbox: a class
@@ -701,11 +700,8 @@ subpath when it is a layer a consumer adopts as a whole or not at all - a data
 layer that needs a host port (`docContent`), or a state layer the apps build a
 store on (`state/navigation`). Later state layers go under `state/<name>/` with
 an `index.ts` barrel, one `exports` entry, one qualification-manifest entry of
-hand-written type uses and smoke calls, and one alias in each resolver (`tsconfig` `paths` in both apps, the Vite and vitest
-configs, and Metro's `resolveRequest`, which probes `<subpath>/index.<ext>` for
-a directory subpath). The runner derives each specifier's surface from its
-entry, and `mobile-native/src/metroResolver.test.ts` reads the same `exports`
-map, so a published subpath Metro cannot resolve fails there.
+hand-written type uses and smoke calls, and one alias in each resolver (the frontend's `tsconfig` `paths` and its Vite and
+vitest configs). The runner derives each specifier's surface from its entry.
 
 Build and qualify from this directory with `npm run qualification`. The runner
 packs the package and its installed runtime dependencies, installs those tarballs

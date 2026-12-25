@@ -131,9 +131,8 @@ next. It is no answer, whether it was sent before the question or after it: a
 reply that meets it, waiting or running, is accepted and runs behind it,
 although the clients stop showing the question once the message runs. The words
 of a refused reply wait with the refused messages. The composer takes them
-without the `[answers]` line, so sent from there they are an ordinary message;
-[while its question is open on Android](session-questions.md) they are the whole
-reply again. The turn limit of a session and a Stop that is being carried out
+without the `[answers]` line, so sent from there they are an ordinary message.
+The turn limit of a session and a Stop that is being carried out
 refuse every start.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a
