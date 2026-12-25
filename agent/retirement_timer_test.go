@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // retirementAckClock is a FakeClock whose timer arming is fully observable and
@@ -154,12 +155,19 @@ func startRetirementRun(t *testing.T, ctrl *RetirementController, consume func(c
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	// Run evaluates once as it starts. A root attached before that evaluation
+	// arms the timer in it and again for the attach, so wait until it has
+	// cleared the mark below.
+	ctrl.mu.Lock()
+	ctrl.eligibleSince = ctrl.clock.Now()
+	ctrl.mu.Unlock()
 	go func() {
 		h.done <- ctrl.Run(ctx, func(runCtx context.Context, claim *RetirementClaim) error {
 			h.calls <- claim
 			return consume(runCtx, claim)
 		}, nil)
 	}()
+	testwait.Until(t, "Run's first evaluation", func() bool { return ctrl.Snapshot().EligibleSince.IsZero() })
 	return h
 }
 
