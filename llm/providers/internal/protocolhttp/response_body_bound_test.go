@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,24 +33,39 @@ func boundTestCall(srv *httptest.Server, path string) *Call {
 	return &Call{Operation: "responses.create", Method: http.MethodPost, URL: srv.URL + path, Body: map[string]any{}, Req: llm.Request{Model: "m"}, Res: testRes(srv.URL, registry.AuthBearer), Client: srv.Client()}
 }
 
+// gzipMember compresses data once. A gzip body may be many members in a row, so a
+// server can send a large body by repeating one small member.
+func gzipMember(t *testing.T, data string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 // A buffered 2xx body is bounded after decompression. A large real body, a
 // completion carrying a generated image, decodes whole; a longer one is a
 // retryable stream error, like any other reply cut off mid-body.
 func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 	t.Parallel()
 	skipProductionSizeUnderRace(t)
-	image := strings.Repeat("iVBORw0KGgo", 32<<20/11)
+	const imageParts = 32
+	imagePart := strings.Repeat("iVBORw0KGgo", 1<<20/11)
+	imageLen := imageParts * len(imagePart)
+	large := slices.Concat(gzipMember(t, `{"id":"r1","image":"`), bytes.Repeat(gzipMember(t, imagePart), imageParts), gzipMember(t, `"}`))
+	oversized := bytes.Repeat(gzipMember(t, strings.Repeat("x", 1<<20)), maxResponseBodyBytes>>20+1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
 		switch r.URL.Path {
 		case "/large":
-			_, _ = w.Write([]byte(`{"id":"r1","image":"` + image + `"}`))
+			_, _ = w.Write(large)
 		case "/oversized":
-			chunk := bytes.Repeat([]byte("x"), 1<<20)
-			for range maxResponseBodyBytes/len(chunk) + 1 {
-				if _, err := w.Write(chunk); err != nil {
-					return
-				}
-			}
+			_, _ = w.Write(oversized)
 		}
 	}))
 	defer srv.Close()
@@ -60,8 +76,8 @@ func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 		gotImage = len(s)
 		return &llm.Response{}, nil
 	})
-	if err != nil || gotImage != len(image) {
-		t.Fatalf("large body: image = %d bytes, err = %v; want %d bytes decoded", gotImage, err, len(image))
+	if err != nil || gotImage != imageLen {
+		t.Fatalf("large body: image = %d bytes, err = %v; want %d bytes decoded", gotImage, err, imageLen)
 	}
 
 	err = Do(context.Background(), boundTestCall(srv, "/oversized"), func(*Result) (*llm.Response, error) {
@@ -113,18 +129,23 @@ func TestErrorBodyReadStopsAtTheBound(t *testing.T) {
 func TestErrorBodiesEchoingALargeRequestClassifyByCode(t *testing.T) {
 	t.Parallel()
 	skipProductionSizeUnderRace(t)
-	echo := `"input":"` + strings.Repeat("x", 8<<20) + `"`
+	echoed := bytes.Repeat(gzipMember(t, strings.Repeat("x", 1<<20)), 8)
 	cases := map[string]struct {
-		status int
-		body   string
-		want   llm.ErrorKind
+		status        int
+		before, after string
+		want          llm.ErrorKind
 	}{
-		"/context-length": {http.StatusBadRequest, `{` + echo + `,"error":{"code":"context_length_exceeded"}}`, llm.KindContextLength},
-		"/usage-limit":    {http.StatusTooManyRequests, `{"error":{"type":"usage_limit_reached","resets_in_seconds":3600},` + echo + `}`, llm.KindQuotaExceeded},
+		"/context-length": {http.StatusBadRequest, `{"input":"`, `","error":{"code":"context_length_exceeded"}}`, llm.KindContextLength},
+		"/usage-limit":    {http.StatusTooManyRequests, `{"error":{"type":"usage_limit_reached","resets_in_seconds":3600},"input":"`, `"}`, llm.KindQuotaExceeded},
+	}
+	bodies := map[string][]byte{}
+	for path, tc := range cases {
+		bodies[path] = slices.Concat(gzipMember(t, tc.before), echoed, gzipMember(t, tc.after))
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
 		w.WriteHeader(cases[r.URL.Path].status)
-		_, _ = io.WriteString(w, cases[r.URL.Path].body)
+		_, _ = w.Write(bodies[r.URL.Path])
 	}))
 	defer srv.Close()
 	for path, tc := range cases {
@@ -145,6 +166,7 @@ func TestBufferedErrorBodiesAreBounded(t *testing.T) {
 	t.Parallel()
 	skipProductionSizeUnderRace(t)
 	largeError := []byte(`{"error":{"message":"slow down","type":"rate_limit_error","detail":"` + strings.Repeat("x", 256<<10) + `"}}`)
+	spaces := gzipMember(t, strings.Repeat(" ", 1<<20))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/large-rate-limit":
@@ -153,13 +175,8 @@ func TestBufferedErrorBodiesAreBounded(t *testing.T) {
 		case "/inflating-rate-limit":
 			w.Header().Set("Content-Encoding", "gzip")
 			w.WriteHeader(http.StatusTooManyRequests)
-			zw := gzip.NewWriter(w)
-			chunk := bytes.Repeat([]byte(" "), 1<<20)
 			for r.Context().Err() == nil {
-				if _, err := zw.Write(chunk); err != nil {
-					return
-				}
-				if err := zw.Flush(); err != nil {
+				if _, err := w.Write(spaces); err != nil {
 					return
 				}
 			}

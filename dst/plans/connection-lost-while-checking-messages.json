@@ -1,0 +1,137 @@
+{
+	"seed": 2006009,
+	"yield": 100,
+	"clients": [
+		{
+			"id": "expo-1",
+			"kind": "expo"
+		},
+		{
+			"id": "web-2",
+			"kind": "web"
+		}
+	],
+	"steps": [
+		{
+			"at": 68,
+			"do": "start",
+			"on": "expo-1",
+			"chat": 1,
+			"host": "far",
+			"text": "m1 [load compact_context] [fold 0] [say]"
+		},
+		{
+			"at": 2128,
+			"do": "open",
+			"on": "web-2",
+			"chat": 1
+		},
+		{
+			"at": 2148,
+			"do": "leave",
+			"on": "expo-1"
+		},
+		{
+			"at": 2485,
+			"do": "send",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m2 [load compact_context] [fold 1] [wait 2393]",
+			"mode": "queue"
+		},
+		{
+			"at": 2498,
+			"do": "open",
+			"on": "web-2",
+			"chat": 1
+		},
+		{
+			"at": 2522,
+			"do": "open",
+			"on": "expo-1",
+			"chat": 1
+		},
+		{
+			"at": 2528,
+			"do": "send",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m3 [ask] [say]"
+		},
+		{
+			"at": 2528,
+			"do": "answer",
+			"on": "web-2",
+			"chat": 1,
+			"n": 1,
+			"when": {
+				"on": "daemon",
+				"op": 14,
+				"for": 166,
+				"limit": 8000
+			}
+		},
+		{
+			"at": 2543,
+			"do": "send",
+			"on": "expo-1",
+			"chat": 1,
+			"text": "m4 [say]",
+			"mode": "steer"
+		},
+		{
+			"at": 2884,
+			"do": "send",
+			"on": "expo-1",
+			"chat": 1,
+			"text": "m5 [wait 2467]",
+			"mode": "steer"
+		},
+		{
+			"at": 3482,
+			"do": "kill",
+			"on": "hub",
+			"for": 2201
+		},
+		{
+			"at": 3942,
+			"do": "send",
+			"on": "expo-1",
+			"chat": 1,
+			"text": "m6 [run 1044] [say 2 134]"
+		},
+		{
+			"at": 4482,
+			"do": "send",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m7 [job 1612] [load compact_context] [fold 2] [say]"
+		},
+		{
+			"at": 7458,
+			"do": "send",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m8 [wait 913]"
+		},
+		{
+			"at": 7740,
+			"do": "edit",
+			"on": "expo-1",
+			"chat": 1,
+			"text": "m9 [say 5 32]"
+		},
+		{
+			"at": 7870,
+			"do": "send",
+			"on": "expo-1",
+			"chat": 1,
+			"text": "m10 [crew 1001 4 6 2184] [wait 1769]"
+		}
+	],
+	"uses": [
+		"compact",
+		"machine",
+		"tree"
+	]
+}

@@ -40,11 +40,13 @@ func delegateTranscriptPathFromRef(stateDir, ref string) (string, string, error)
 }
 
 // readPendingDelegateAttention lists the attention a receiver's transcript still
-// owes, and none for a transcript that does not exist. An unchanged transcript
-// is served from delegateAttentionFoldCache.
+// owes. It is none for a transcript that does not exist, and for one without a
+// complete header line: the header is the first record written, so nothing was
+// ever recorded in it. An unchanged transcript is served from
+// delegateAttentionFoldCache.
 func readPendingDelegateAttention(path, expectedSessionID string) ([]string, error) {
 	fold, err := readExistingDelegateAttentionFold(path, expectedSessionID)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, transcript.ErrMissingHeader) {
 		return nil, nil
 	}
 	if err != nil {
@@ -137,7 +139,7 @@ func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAtte
 		}
 	}
 	if !headerRead {
-		return delegateAttentionFold{}, 0, errors.New("delegate attention transcript has no header")
+		return delegateAttentionFold{}, 0, fmt.Errorf("delegate attention transcript: %w", transcript.ErrMissingHeader)
 	}
 	return fold, consumed, nil
 }

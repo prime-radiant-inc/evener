@@ -403,8 +403,9 @@ text only. They pass a leading slash through: `/goal inspect the project` is a
 prompt for the harness. Use the session menu for Evener actions. If a draft
 already contains an attachment, it stays visible until you remove it; then you
 can send the text. Active input offers Queue and Steer: a queued message opens
-the next turn after the harness finishes its current one, and steering rides
-that boundary in the same prompt. A fresh start, queue, steer, drain or promote
+the next turn after the harness finishes its current one, and a steer goes in at
+the same boundary: in the prompt of the message queued before it, or in one of
+its own ahead of the messages queued after it. A fresh start, queue, steer, drain or promote
 releases any Stop holds; Stop parks both the queue and pending steering until
 then. Native goals, jobs, and actions outside the harness's observed surface
 are outside this contract, and an opted-in root gains the MCP tools and
@@ -432,6 +433,6 @@ now** in the retained native client. You can also leave the message parked and
 compose a new one. A fresh turn carries the parked steering with its own text,
 then the parked queue opens the following turn.
 
-If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place, with the [saved diagnostic](#diagnose-a-harness-that-will-not-start) beside it, and stays read-only; nothing in that thread can reach the failed generation. On an opted-in root, saved notes, links and tasks stay visible, and a human can still edit the notes or remove a saved link. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.
+If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place, with the [saved diagnostic](#diagnose-a-harness-that-will-not-start) beside it, and stays read-only; nothing in that thread can reach the failed generation. Only a thread that runs an external harness shows this explanation: a native session's failed turn is explained by its own transcript. A harness turn that ends as failed while its harness goes on serving shows none either. On an opted-in root, saved notes, links and tasks stay visible, and a human can still edit the notes or remove a saved link. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.
 
 Evener's rename and fork actions refuse a saved ACP thread so its history stays read-only. If its owner journal is missing or unreadable, the refusal says the history is read-only because of that journal and carries the journal diagnostic for the operator; the saved history remains readable, and starting a new thread is the recovery when the owner cannot restore the session.

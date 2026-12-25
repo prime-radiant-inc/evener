@@ -319,6 +319,7 @@ export class IDBTransaction extends EventTarget {
     this._state = "active";
     this._requests = [];
     this._undo = [];
+    this._adds = false;
     this._handles = new Map();
     this._started = false;
     this._queued = false;
@@ -400,7 +401,7 @@ export class IDBTransaction extends EventTarget {
     else this._enqueue();
   }
   _commit() {
-    const fault = this.mode === "readonly" ? null : this.db._database.profile.takeCommitFault();
+    const fault = this.mode === "readonly" ? null : this.db._database.profile.takeCommitFault(this._adds);
     if (fault !== null) {
       this._abort(fault === "quota" ? fail("QuotaExceededError", "The quota has been exceeded.") : fail("UnknownError", "Internal error committing transaction."));
       return;
@@ -543,6 +544,7 @@ export class IDBObjectStore extends Source {
     } else if (explicit !== undefined) key = toKey(explicit);
     else if (!store.autoIncrement) throw fail("DataError", "The object store uses out-of-line keys and no key was provided.");
     return this._tx._request(this, () => {
+      this._tx._adds = true;
       const undo = this._tx._undo;
       if (store.autoIncrement) {
         const before = store.nextKey;
@@ -840,8 +842,11 @@ export class IDBFactory {
   _open(database, request, wanted, done) {
     const realm = this._realm;
     if (this._durable.fault === "open") {
-      this._refuse(request, fail("UnknownError", "Internal error opening backing store for indexedDB.open."), done);
-      return;
+      if (this._durable.after === 0) {
+        this._refuse(request, fail("UnknownError", "Internal error opening backing store for indexedDB.open."), done);
+        return;
+      }
+      this._durable.after -= 1;
     }
     const version = wanted ?? Math.max(database.version, 1);
     if (database.version > version) {
@@ -930,14 +935,20 @@ export class DurableIndexedDB {
     this.databases = new Map();
     this.random = random;
     this.fault = null;
+    this.after = 0;
     this.slowMs = 0;
   }
   latency() {
     return this.slowMs === 0 ? 0 : Math.floor(this.random.float() * (this.slowMs + 1));
   }
-  takeCommitFault() {
+  // A browser that has no room left still takes a transaction that only removes something.
+  takeCommitFault(adds) {
+    if (this.fault === null || this.fault === "open" || (this.fault === "quota" && !adds)) return null;
+    if (this.after > 0) {
+      this.after -= 1;
+      return null;
+    }
     if (this.fault === "quota") return "quota";
-    if (this.fault !== "abort-next-tx") return null;
     this.fault = null;
     return "abort";
   }

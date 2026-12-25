@@ -627,10 +627,10 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
 		var gotIntents []string
-		sess.cfg.spawn.parentDelegateID = "dlg_parent"
-		sess.cfg.spawn.parentJobIntent = func(_, intent string) {
-			gotIntents = append(gotIntents, intent)
-		}
+		sess.parentReports.Store(&parentReportBinding{
+			activity: func(string) {},
+			intent:   func(intent string) { gotIntents = append(gotIntents, intent) },
+		})
 		collect := drainEvents(sess)
 
 		argsExplicit, _ := json.Marshal(map[string]any{"file_path": sample, "intent": "Inspecting sample file"})

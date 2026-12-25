@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { openBundle } from "../lib/dist.mjs";
 import { serve, World } from "../lib/host.mjs";
 import * as events from "../lib/events.mjs";
 import { installBrowser } from "../lib/realm.mjs";
@@ -15,8 +16,7 @@ import { view } from "./view.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export function createWebWorld(dist = process.env.DST_WEB_DIST ?? path.join(here, "dist")) {
-  const meta = JSON.parse(fs.readFileSync(path.join(dist, "app.json"), "utf8"));
-  const code = fs.readFileSync(path.join(dist, "app.js"), "utf8");
+  const { meta, code } = openBundle(here, dist);
   const ports = new Set(meta.ports);
   const isPort = (classes) => classes.split(" ").some((c) => ports.has(c));
   // The page's global names are parameters, so one compiled function gives every page load its own module state.

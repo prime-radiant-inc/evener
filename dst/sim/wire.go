@@ -3,11 +3,15 @@
 package sim
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,10 +27,13 @@ type Refusal struct {
 	Cause   string  `json:"cause,omitempty"`
 	Outcome string  `json:"outcome,omitempty"`
 	Retry   string  `json:"retry,omitempty"`
+	Reason  string  `json:"reason,omitempty"` // what the daemon was doing instead
 	Message string  `json:"message"`
 	Thread  string  `json:"thread,omitempty"`
+	Marker  string  `json:"marker,omitempty"` // of the message that it carried
 	Answer  bool    `json:"answer,omitempty"` // it carried the answer to a question
 	Asked   int64   `json:"asked"`
+	First   int64   `json:"first"` // when somebody first asked for the same thing
 	At      int64   `json:"at"`
 	Quiet   float64 `json:"quiet"` // seconds since something was last broken or repaired
 }
@@ -36,6 +43,7 @@ type ask struct {
 	client, method, thread, params string
 	answer                         bool
 	at                             int64
+	first                          int64 // when the same thing was asked for the first time
 	set                            *Decision
 }
 
@@ -127,16 +135,33 @@ func (c *Client) asked(s *socket, data string) {
 		Method string      `json:"method"`
 		Params struct {
 			Ref      string `json:"ref"`
-			Revision *int64 `json:"expectedAskRevision"`
+			Mutation string `json:"clientMutationId"`
+			Input    []struct {
+				Text string `json:"text"`
+			} `json:"input"`
 		} `json:"-"`
 		Raw json.RawMessage `json:"params"`
 	}
 	if json.Unmarshal([]byte(data), &m) == nil && m.ID != "" && m.Method != "" {
 		_ = json.Unmarshal(m.Raw, &m.Params)
-		a := ask{c.ID, m.Method, m.Params.Ref, string(m.Raw), m.Params.Revision != nil, c.w.Now().Microseconds(), c.w.decision(m.Method, c.ID, m.Raw)}
+		if f := c.w.OnAsk[m.Method]; f != nil {
+			f(c, []byte(data))
+		}
+		now := c.w.Now().Microseconds()
+		first, again := c.w.first[m.Params.Mutation]
+		if !again {
+			first = now
+		}
+		if m.Params.Mutation != "" {
+			c.w.first[m.Params.Mutation] = first
+		}
+		a := ask{c.ID, m.Method, m.Params.Ref, string(m.Raw), len(m.Params.Input) > 0 && strings.HasPrefix(m.Params.Input[0].Text, "[answers]"), now, first, c.w.decision(m.Method, c.ID, m.Raw)}
 		s.asks[m.ID.String()] = a
 		if slices.Contains(reshaping, m.Method) {
 			c.w.unsure = append(c.w.unsure, a)
+		}
+		if m.Method == "turn/cancelQueued" {
+			c.w.backs = append(c.w.backs, &back{ask: a})
 		}
 		c.w.Asked[m.Method]++
 	}
@@ -152,12 +177,15 @@ type heeded struct {
 // heededAt returns when the client heard that a Stop was carried out, or a time
 // that never comes.
 func (r *Runner) heededAt(e End) int64 {
+	at, nearest := int64(math.MaxInt64), int64(math.MaxInt64)
 	for _, h := range r.W.heeded {
-		if _, id, _ := strings.Cut(h.thread, ":"); id == e.Session && h.asked >= e.At-1e6 {
-			return h.at
+		// The press is noted once the client has taken it, just after it asked;
+		// a client without a connection asks later.
+		if _, id, _ := strings.Cut(h.thread, ":"); id == e.Session && h.asked >= e.At-1e6 && max(h.asked-e.At, e.At-h.asked) < nearest {
+			at, nearest = h.at, max(h.asked-e.At, e.At-h.asked)
 		}
 	}
-	return math.MaxInt64
+	return at
 }
 
 // told notes when any client first heard that a conversation became busy.
@@ -198,10 +226,14 @@ type Shown struct {
 func (w *World) recorded(c *Client, data []byte) {
 	var thread struct {
 		Params struct {
-			ID string `json:"threadId"`
+			ID  string `json:"threadId"`
+			Ref string `json:"ref"`
 		} `json:"params"`
 	}
 	_ = json.Unmarshal(data, &thread)
+	if strings.Contains(string(data), `"ask_user"`) || w.put[thread.Params.Ref] != nil {
+		w.questioned(data)
+	}
 	for _, m := range said.FindAll(data, -1) {
 		if _, ok := w.Recorded[string(m)]; !ok {
 			w.Recorded[string(m)] = Shown{c.ID, thread.Params.ID, w.Now()}
@@ -221,10 +253,16 @@ func (c *Client) answered(s *socket, data []byte) {
 				Cause   string `json:"cause"`
 				Outcome string `json:"mutationOutcome"`
 				Retry   string `json:"retryDisposition"`
+				Reason  string `json:"lifecycleReason"`
 			} `json:"data"`
 		} `json:"error"`
 	}
 	head := data[:min(len(data), 60)]
+	for method, f := range c.w.OnTell {
+		if strings.Contains(string(head), `"`+method+`"`) {
+			f(c, data)
+		}
+	}
 	switch {
 	case strings.Contains(string(head), `"thread/status/changed"`):
 		c.w.told(data)
@@ -241,12 +279,35 @@ func (c *Client) answered(s *socket, data []byte) {
 		_ = json.Unmarshal(data, &x)
 		c.w.Requests[x.Params.ID] = x.Params
 	}
-	if !strings.Contains(string(head), `"id":`) || json.Unmarshal(data, &m) != nil || m.ID == "" {
+	if bytes.Contains(data, []byte(`"eventKind":"warning"`)) {
+		c.w.warned(data)
+	}
+	if n := c.w.repeats; n != nil {
+		if m := notice.FindSubmatch(data[:min(len(data), 200)]); m != nil {
+			n[c.ID+" "+string(m[1])]++
+		}
+	}
+	c.w.entries(c.ID, data)
+	tail := data[max(len(data)-40, 0):] // where an older hub writes the number
+	if !bytes.Contains(head, []byte(`"id":`)) && !bytes.Contains(tail, []byte(`"id":`)) || json.Unmarshal(data, &m) != nil || m.ID == "" {
 		return
 	}
 	from := s.asks[m.ID.String()]
 	delete(s.asks, m.ID.String())
+	c.w.took(from)
 	if m.Error == nil {
+		if bytes.Contains(data, []byte(`"pendingEscalations":[{`)) { // a client that comes later hears of the request this way
+			var x struct {
+				Result json.RawMessage `json:"result"`
+			}
+			_ = json.Unmarshal(data, &x)
+			for _, q := range requests(x.Result) {
+				if _, ok := c.w.Requests[q.ID]; !ok {
+					c.w.Requests[q.ID] = q
+				}
+			}
+		}
+		c.joined = true
 		if from.method == "turn/interrupt" {
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
 		}
@@ -262,15 +323,197 @@ func (c *Client) answered(s *socket, data []byte) {
 		}
 		return
 	}
+	c.failed[from.method] = c.w.Now()
 	e := m.Error
 	if e.Data.Outcome != "unknown" && e.Data.Info != "mutationOutcomeUnknown" {
 		if from.set != nil {
 			from.set.No = true
 		}
 		c.w.unsure = slices.DeleteFunc(c.w.unsure, func(x ask) bool { return x == from })
+		for _, b := range c.w.backs {
+			b.stays = b.stays || b.ask == from
+		}
 	}
-	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Asked: from.at, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
-		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Message: template(e.Message), At: c.w.Now().Microseconds(), Quiet: c.w.quiet()})
+	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Asked: from.at, First: from.first, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
+		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Reason: e.Data.Reason, Message: template(e.Message), Marker: strings.Join(markersIn(from.params), " "), At: c.w.Now().Microseconds(), Quiet: c.w.quiet()})
+}
+
+// back is the request to take a waiting message out of the queue.
+type back struct {
+	ask
+	stays bool // the hub said that it does not come back
+}
+
+// telling is one entry of a conversation, as some client was told it.
+type telling struct {
+	by     string
+	fields map[string]any
+}
+
+// entries compares what clients are told about the entries of conversations.
+// Whoever is told of an entry when it is saved, and whoever reads it later
+// from the same recording, hears the same of the same version of it. A notice
+// says what kind of thing happened: a client decides from that whether and how
+// to show it.
+func (w *World) entries(by string, data []byte) {
+	const notice = "systemMessage"
+	if !bytes.Contains(data, []byte(`"transcriptKey"`)) && !bytes.Contains(data, []byte(`"`+notice+`"`)) {
+		return
+	}
+	var m map[string]any
+	if json.Unmarshal(data, &m) != nil {
+		return
+	}
+	recording := ""
+	var walk func(v any, f func(o map[string]any))
+	walk = func(v any, f func(o map[string]any)) {
+		switch v := v.(type) {
+		case map[string]any:
+			f(v)
+			for _, k := range slices.Sorted(maps.Keys(v)) {
+				walk(v[k], f)
+			}
+		case []any:
+			for _, x := range v {
+				walk(x, f)
+			}
+		}
+	}
+	walk(m, func(o map[string]any) { recording = cmp.Or(recording, text(o["incarnation"])) })
+	walk(m, func(o map[string]any) {
+		if id := text(o["id"]); o["type"] == notice && text(o["eventKind"]) == "" && !strings.HasPrefix(id, "item_goal_continuation_") && !w.unnamed[id] {
+			w.unnamed[id] = true
+			w.fault("disagree", fmt.Sprintf("nothing says what kind of notice %q (%.100q) is", text(o["description"]), text(o["text"])))
+		}
+		key, version := text(o["transcriptKey"]), o["version"]
+		if recording == "" || key == "" || version == nil {
+			return
+		}
+		key = fmt.Sprint(recording, " ", key, " ", version)
+		was, again := w.said[key]
+		if !again {
+			w.said[key] = telling{by, o}
+			return
+		}
+		short := was.fields["bodyOmitted"] == true || o["bodyOmitted"] == true
+		mixed := (was.fields["outlineMeta"] == nil) != (o["outlineMeta"] == nil)
+		all := maps.Clone(was.fields)
+		maps.Copy(all, o)
+		for _, k := range slices.Sorted(maps.Keys(all)) {
+			switch k {
+			case "bodyOmitted", "bodyBytes", "fetchCursor", "outlineMeta": // how much of the entry this message carries
+				continue
+			case "output", "text", "argumentsJson", "raw":
+				if short {
+					continue
+				}
+			case "exitCode": // an outline says it of commands of which the record itself does not
+				if mixed && (was.fields[k] == nil || o[k] == nil) {
+					continue
+				}
+			}
+			if a, b := was.fields[k], o[k]; !reflect.DeepEqual(a, b) {
+				w.fault("disagree", fmt.Sprintf("%s was told that %s of a %s is %.80q, and %s that it is %.80q", was.by, k, text(o["type"]), fmt.Sprint(a), by, fmt.Sprint(b)))
+				return
+			}
+		}
+	})
+}
+
+func text(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// patience is how long people wait for an answer before they think that
+// something hangs.
+const patience = 15 * time.Second
+
+// late is a request that had no answer for longer than that.
+type late struct {
+	ask
+	until time.Duration
+}
+
+// took notes a request that was answered late.
+func (w *World) took(x ask) {
+	if w.Now()-time.Duration(x.at)*time.Microsecond > patience {
+		w.late = append(w.late, late{x, w.Now()})
+	}
+}
+
+// checkPatience reports the requests that waited, or still wait, for longer
+// than people do, counted from when all was well again. Whoever answers for
+// somebody else must notice that nothing will come from there.
+func (r *Runner) checkPatience() {
+	w := r.W
+	for _, c := range w.Clients {
+		for _, s := range c.conns {
+			for _, x := range s.asks {
+				w.took(x)
+			}
+		}
+	}
+	slices.SortFunc(w.late, func(a, b late) int {
+		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.client, b.client), cmp.Compare(a.method, b.method))
+	})
+	for _, x := range w.late {
+		from := time.Duration(x.at) * time.Microsecond
+		for _, t := range w.troubles {
+			if t.from < x.until {
+				from = max(from, min(t.to, x.until))
+			}
+		}
+		if wait := x.until - from; wait > patience {
+			w.fault("stuck", fmt.Sprintf("%s waited %v for the answer to %s", x.client, wait.Round(time.Second), x.method))
+		}
+	}
+}
+
+// warned notes what sessions warn the people of who look at them.
+func (w *World) warned(data []byte) {
+	var walk func(x any)
+	walk = func(x any) {
+		switch x := x.(type) {
+		case []any:
+			for _, y := range x {
+				walk(y)
+			}
+		case map[string]any:
+			if text, _ := x["text"].(string); x["eventKind"] == "warning" && w.Warned[template(text)] == 0 {
+				w.Warned[template(text)] = w.Now()
+			}
+			for _, k := range slices.Sorted(maps.Keys(x)) {
+				walk(x[k])
+			}
+		}
+	}
+	var frame any
+	if json.Unmarshal(data, &frame) == nil {
+		walk(frame)
+	}
+}
+
+// notice finds the method of a message that asks for no answer.
+var notice = regexp.MustCompile(`"method":"([\w./\-]+)"`)
+
+// letDown reports whether a request whose method begins so failed within
+// the given time, or has waited so long that the client gave it up.
+func (c *Client) letDown(method string, within time.Duration) bool {
+	now := c.w.Now()
+	for m, at := range c.failed {
+		if strings.HasPrefix(m, method) && now-at < within {
+			return true
+		}
+	}
+	for _, s := range c.conns {
+		for _, a := range s.asks {
+			if strings.HasPrefix(a.method, method) && now.Microseconds()-a.at > 25e6 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // quiet returns the seconds since something was last broken or repaired.
@@ -295,29 +538,45 @@ func template(line string) string {
 // logged returns what the hub and the daemons wrote to their logs, as
 // templates.
 func (w *World) logged() []string {
-	var files []string
-	for _, root := range w.roots() {
-		some, _ := filepath.Glob(filepath.Join(root, "home/.local/state/evener/run/logs/*.log"))
-		files = append(append(files, some...), filepath.Join(root, "log/hub.log"))
-	}
 	var out []string
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue
+	w.logLines(func(line string) {
+		if t := template(line); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
 		}
-		for line := range strings.SplitSeq(string(b), "\n") {
-			if t := template(line); t != "" && !slices.Contains(out, t) {
-				out = append(out, t)
-			}
-		}
-	}
+	})
 	slices.Sort(out)
 	return out
 }
 
+// logLines calls f for every line in the logs of hubs and daemons.
+func (w *World) logLines(f func(line string)) {
+	for _, root := range w.roots() {
+		files, _ := filepath.Glob(filepath.Join(root, "home/.local/state/evener/run/logs/*.log"))
+		for _, name := range append(files, filepath.Join(root, "log/hub.log")) {
+			b, _ := os.ReadFile(name)
+			for line := range strings.SplitSeq(string(b), "\n") {
+				f(line)
+			}
+		}
+	}
+}
+
 // wordy lists the requests that carry something a person wrote.
 var wordy = []string{"thread/start", "turn/start", "turn/queue", "turn/steer"}
+
+// onlyClients reports whether nothing but clients and their connections had to
+// do with a request that somebody made for the first time at from, and whose
+// last answer came at to. The hub sees a new daemon through its first seconds;
+// what becomes of it later says nothing about them.
+func (r *Runner) onlyClients(from, to int64) bool {
+	return !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
+		before, after := from-10e6, to
+		if t.daemon {
+			before, after = from-60e6, from+10e6
+		}
+		return t.client == nil && t.to.Microseconds() > before && t.from.Microseconds() < after
+	})
+}
 
 // checkWire looks at the requests with a person's words in them that the hub
 // turned down for good. Such words come back to the composer or stay behind as
@@ -329,6 +588,18 @@ func (r *Runner) checkWire() {
 		if x.queueMoved() {
 			w.known("the queue moved", fmt.Sprintf("the hub refused %s of %s: %s", x.Method, x.Client, x.Message))
 		}
+		// Once a daemon is certain to end, the hub can wait for that and start
+		// another. Before, it may still change its mind.
+		if (x.Method == "turn/start" || x.Method == "turn/queue") && (x.Reason == "retiring" || strings.HasSuffix(x.Message, "while retiring")) && x.Quiet > 10 {
+			w.fault("refused", fmt.Sprintf("the hub refused %s of %s because the program of the conversation was about to end", x.Method, x.Client))
+			continue
+		}
+		// Who asked can go away and come back: the hub does what it took on all
+		// the same, and knows how that ended.
+		if slices.Contains(wordy, x.Method) && x.Retry != "automatic" && (x.Outcome == "unknown" || x.Info == "mutationOutcomeUnknown") && r.onlyClients(x.First, x.At) {
+			w.fault("uncertain", fmt.Sprintf("the hub does not know what became of %s of %s, though nothing but connections of clients broke: %s", x.Method, x.Client, x.Message))
+			continue
+		}
 		if !slices.Contains(wordy, x.Method) || x.Retry == "automatic" || x.Info == "mutationOutcomeUnknown" || r.W.hadBadDisk(at-time.Minute, at) {
 			continue
 		}
@@ -339,13 +610,25 @@ func (r *Runner) checkWire() {
 		if strings.HasPrefix(x.Message, "remote hub unavailable") && !r.calm(at, 3*time.Minute, 0) {
 			continue
 		}
-		// A session that did not come up in time leaves the text in the form.
-		if x.Method == "thread/start" && x.Info == "actionUnavailable" && !r.calm(at, time.Minute, 0) {
+		what := fmt.Sprintf("the hub refused %s of %s for good: %s (%s)", x.Method, x.Client, x.Message, x.Info)
+		if x.Method == "turn/start" && x.Info == "conflict" && (r.together(x) || r.apart(x) || r.woke(x) || r.client(x.Client) == nil && r.running(x)) { // a script does not look first
+			w.known("another turn began", what)
 			continue
 		}
-		what := fmt.Sprintf("the hub refused %s of %s for good: %s (%s)", x.Method, x.Client, x.Message, x.Info)
-		if x.Method == "turn/start" && x.Info == "conflict" && (r.together(x) || r.apart(x)) {
-			w.known("another turn began", what)
+		// A session that did not come up in time, or whose daemon died at once,
+		// leaves the text in the form.
+		if x.Method == "thread/start" && (x.Info == "actionUnavailable" || x.Info == "sessionUnavailable") && !r.calm(at, time.Minute, 0) {
+			w.known("no session came up", what)
+			continue
+		}
+		// Only what is sent or queued brings a daemon back. A program is told so
+		// and still has its words; a person sees a message that failed.
+		if x.Method == "turn/steer" && x.Info == "sessionUnavailable" && r.client(x.Client) == nil && !r.calm(at, time.Minute, 0) {
+			w.known("nothing to steer", what)
+			continue
+		}
+		if x.Info == "actionUnavailable" && strings.HasPrefix(x.Message, "cannot verify daemon ownership") && x.Quiet < 10 {
+			w.known("nobody answers", what) // the hub does not know whether the daemon still lives
 			continue
 		}
 		if x.Info == "conflict" && r.clearedAt(x) {
@@ -372,32 +655,107 @@ func (x Refusal) queueMoved() bool {
 	return x.Method == "turn/drainAsSteer" && x.Info == "conflict"
 }
 
-// together reports whether a turn began at the moment when x was sent, for
+// unknowable reports whether the hub told a client that the outcome of a
+// message with one of these markers is unknown.
+func (r *Runner) unknowable(client string, markers []string) bool {
+	return slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
+		return x.Client == client && x.Info == "mutationOutcomeUnknown" &&
+			slices.ContainsFunc(strings.Fields(x.Marker), func(m string) bool { return slices.Contains(markers, m) })
+	})
+}
+
+// running reports whether the model was at work for the conversation when a
+// request was refused, or the turn went on afterwards.
+func (r *Runner) running(x Refusal) bool {
+	session := x.Thread[strings.LastIndex(x.Thread, ":")+1:]
+	var last *Call
+	for _, c := range r.W.Provider.Calls {
+		if !c.Side && c.Session == session && c.At <= x.At {
+			last = c
+		}
+	}
+	return last != nil && (!last.last || last.Ended == 0 || last.Ended > x.Asked-1e6) && !slices.ContainsFunc(r.Ends, func(e End) bool {
+		return e.Session == session && e.At > last.At && e.At < x.Asked
+	})
+}
+
+// together reports whether a turn began after the person had sent x, for
 // somebody else's message or for a report of background work, so that the
-// person could not know. An answer has its turn to itself.
+// person could not know. The turn that asked does not stand in the way of the
+// answer.
 func (r *Runner) together(x Refusal) bool {
-	return !x.Answer && (slices.ContainsFunc(r.W.began[x.Thread], func(at int64) bool {
-		return at > x.Asked-1e6 && at < x.At+3e6
+	if x.Answer {
+		return r.overtaken(x)
+	}
+	since := x.First // a client can keep a message for a while before it sends it
+	for _, s := range r.Sent {
+		if s.Marker == x.Marker && s.Client == x.Client {
+			since = min(since, s.At)
+		}
+	}
+	near := func(at int64) bool { return at > since-1e6 && at < x.At+3e6 }
+	return slices.ContainsFunc(r.W.began[x.Thread], near) || slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool {
+		return !c.Side && strings.HasSuffix(x.Thread, ":"+c.Session) && near(c.At) // no client may have heard of a short turn
 	}) || slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-		return s.Taken && s.Client != x.Client && s.At <= x.At && s.At > x.At-3e6
-	}))
+		return s.Taken && s.Client != x.Client && s.At <= x.At && s.At > min(since, x.At-3e6)
+	})
+}
+
+// overtaken reports whether the model was asked for something else after it had
+// put the question that x answers.
+func (r *Runner) overtaken(x Refusal) bool {
+	calls, last := r.W.Provider.Calls, -1
+	var put int64
+	for call, q := range r.W.posed {
+		if q.thread != x.Thread || q.at > x.At || q.at < put {
+			continue
+		}
+		i := slices.IndexFunc(calls, func(p *Call) bool { return p.puts(call) })
+		if i >= 0 && (q.at > put || i > last) {
+			put, last = q.at, i
+		}
+	}
+	return last >= 0 && slices.ContainsFunc(calls[last+1:], func(p *Call) bool {
+		return p.Session == calls[last].Session && !p.Side && p.At < x.At+3e6
+	})
+}
+
+// woke reports whether x started the daemon that turned it down, because an
+// older message that the session had accepted runs first.
+func (r *Runner) woke(x Refusal) bool {
+	return slices.ContainsFunc(r.chats(), func(c *Chat) bool {
+		if c.ID == "" || !strings.HasSuffix(x.Thread, ":"+c.ID) || c.Daemon == nil {
+			return false
+		}
+		at := (c.Daemon.Start - Epoch.UnixNano()) / 1000
+		return at > x.Asked && at < x.At
+	})
 }
 
 // complaint matches a log line that tells of a failure.
 var complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure|s)?|cannot|can't|could not|corrupt(ed)?|invalid|malformed|unreadable|panic|lost|skipp(ed|ing))\b`)
 
 // expected holds complaints that say nothing about saved work.
-var expected = regexp.MustCompile(`keepalive ping failed|error: context canceled|committed mutation failed: context canceled|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|failed to get reader: .*connection reset by peer|HTTP # \((not_found|invalid_request)\)`)
+var expected = regexp.MustCompile(`keepalive ping failed|error: context canceled|^context canceled$|committed mutation failed: context canceled|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|Summary failed .*kind\\?":\\?"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
 
 // checkLogs reports failures that the hub or a daemon noticed by itself while
-// its disk was sound.
+// its disk was sound: what it wrote to its log and what it warned people of.
 func (r *Runner) checkLogs() {
 	if r.W.hadBadDisk(0, r.W.Now()) {
 		return
 	}
+	bad := func(text string) bool {
+		return complaint.MatchString(text) && !expected.MatchString(text) &&
+			!slices.ContainsFunc(r.excuses, func(e *regexp.Regexp) bool { return e.MatchString(text) })
+	}
 	for _, line := range r.W.logged() {
-		if complaint.MatchString(line) && !expected.MatchString(line) {
+		if bad(line) {
 			r.W.fault("complaint", line)
+		}
+	}
+	for _, text := range slices.Sorted(maps.Keys(r.W.Warned)) {
+		if bad(text) {
+			r.W.fault("complaint", "a session warned its people: "+text)
 		}
 	}
 }

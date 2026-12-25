@@ -296,7 +296,8 @@ export async function pictures(s, reopen) {
   for (const [i, answer] of answers.entries()) {
     s.hub.http = () => answer;
     await start(s, `c${i}`);
-    await s.pass(1000);
+    // A client asks again for a picture that failed, and says that it is broken only once it has given up.
+    await s.pass(20000);
     const [found] = await shown(`c${i}`);
     if (i < 2) assert.equal(found, `broken:${name}`);
     else assert.ok(/^[0-9a-f]{16}$/.test(found) && found !== name);

@@ -3,6 +3,7 @@ package contextmgr
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -1239,4 +1240,45 @@ func shellResultWithExitCode(callID, output string, exitCode int) llm.Message {
 	msg := llm.ToolResultNamed(callID, "shell", output, exitCode != 0)
 	msg.Content[0].ToolResult.ToolState = json.RawMessage(fmt.Sprintf(`{"status":"completed","mode":"foreground","exit_code":%d}`, exitCode))
 	return msg
+}
+
+// A checkpoint's conversation holds only what the person and the agent said:
+// the assistant's turns read as the agent's, text is trimmed, and entries from
+// any other role or with no text are dropped.
+func TestCleanCheckpointConversationKeepsOnlyUserAndAgentText(t *testing.T) {
+	t.Parallel()
+	got := cleanCheckpointConversation([]checkpointConversationEntry{
+		{Role: "assistant", Text: "  AGENT_SENTINEL  "},
+		{Role: "system", Text: "SYSTEM_SENTINEL"},
+		{Role: " User ", Text: "USER_SENTINEL"},
+		{Role: "agent", Text: "  \n "},
+	})
+	want := []checkpointConversationEntry{
+		{Role: "agent", Text: "AGENT_SENTINEL"},
+		{Role: "user", Text: "USER_SENTINEL"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cleaned conversation = %#v, want %#v", got, want)
+	}
+}
+
+// A checkpoint keeps the three most recent shell results, newest last, and
+// sheds the older ones.
+func TestFormatCheckpointKeepsTheThreeNewestShellResults(t *testing.T) {
+	t.Parallel()
+	text := formatCheckpoint(checkpointData{
+		lastShellResults: []string{"SHELL_RESULT_1", "SHELL_RESULT_2", "SHELL_RESULT_3", "SHELL_RESULT_4"},
+	}, nil, 100_000)
+
+	if strings.Contains(text, "SHELL_RESULT_1") {
+		t.Fatalf("checkpoint kept the oldest shell result:\n%s", text)
+	}
+	last := -1
+	for _, want := range []string{"SHELL_RESULT_2", "SHELL_RESULT_3", "SHELL_RESULT_4"} {
+		at := strings.Index(text, want)
+		if at <= last {
+			t.Fatalf("checkpoint lacks %s after the previous result:\n%s", want, text)
+		}
+		last = at
+	}
 }

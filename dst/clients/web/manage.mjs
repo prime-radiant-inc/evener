@@ -80,7 +80,8 @@ async function writeGoal(page, objective) {
   const field = group() === null ? null : find(group(), "textarea");
   if (field === null) return refused("the goal cannot be changed");
   await page.click(field);
-  const buttons = () => findAll(group(), "button");
+  // The conversation may end while somebody writes its goal.
+  const buttons = () => (group() === null ? [] : findAll(group(), "button"));
   const cancel = buttons().find((el) => labelOf(el) === "Cancel") ?? null;
   if (cancel === null) return refused("the goal cannot be edited");
   let control = buttons().find((el) => labelOf(el) === "Clear") ?? null;

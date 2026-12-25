@@ -16,6 +16,8 @@ export function view(realm) {
   Object.assign(out, organized(doc));
   const pages = pagesShown(realm.window);
   if (pages.length > 0) out.pages = pages;
+  const activity = pages.find((name) => name.startsWith("overview "));
+  if (activity !== undefined) out.listed = { [activity]: findAll(doc, "[data-activity-anchor]").map((el) => el.getAttribute("data-activity-anchor")) };
   const toasts = toastsOf(doc).map((el) => el.textContent);
   if (toasts.length > 0) out.toasts = toasts;
   const panes = openPanes(doc);
@@ -53,7 +55,8 @@ function sessions(doc) {
       title: session?.title ?? title.firstChild?.textContent ?? "",
       status: session?.state ?? "",
       needsYou: session?.ask_pending === true || session?.approval_pending === true || session?.awaiting_answer === true || session?.needs_you === true,
-      ...(title.hasAttribute("data-unread") ? { unread: true } : {}),
+      // Without a turn end from the hub, unread is what this browser alone knows.
+      ...(title.hasAttribute("data-unread") && session?.turn_ended_at !== undefined ? { unread: true } : {}),
     });
   }
   return out;

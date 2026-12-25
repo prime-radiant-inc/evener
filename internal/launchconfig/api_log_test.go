@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// checkToArgs_APILog: api_log is a tri-state — nil emits nothing (evener's own
+// TestToArgs_APILog: api_log is a tri-state — nil emits nothing (evener's own
 // default, off), true emits on, and false emits off explicitly so a higher
 // layer can override a global default back to off.
-func checkToArgs_APILog(t *testing.T) {
+func TestToArgs_APILog(t *testing.T) {
 	cases := []struct {
 		name  string
 		layer Layer
@@ -28,9 +28,9 @@ func checkToArgs_APILog(t *testing.T) {
 	}
 }
 
-// checkMerge_APILog: higher layers replace lower ones in both directions, and
+// TestMerge_APILog: higher layers replace lower ones in both directions, and
 // an unset layer leaves a lower setting intact.
-func checkMerge_APILog(t *testing.T) {
+func TestMerge_APILog(t *testing.T) {
 	globalOn := true
 	launchOff := false
 	launchOn := true
@@ -67,9 +67,9 @@ func checkMerge_APILog(t *testing.T) {
 	}
 }
 
-// checkWire_APILogRoundTrips: all three states (unset, true, false) survive
+// TestWire_APILogRoundTrips: all three states (unset, true, false) survive
 // FromWire∘ToWire — an explicit false must not collapse into unset.
-func checkWire_APILogRoundTrips(t *testing.T) {
+func TestWire_APILogRoundTrips(t *testing.T) {
 	for _, value := range []*bool{nil, new(false), new(true)} {
 		in := Layer{APILog: value}
 		got := FromWire(ToWire(in))
@@ -79,9 +79,9 @@ func checkWire_APILogRoundTrips(t *testing.T) {
 	}
 }
 
-// checkApplyRuntimeDefaults_APILog pins the builtin default: an unset api_log
+// TestApplyRuntimeDefaults_APILog pins the builtin default: an unset api_log
 // resolves to false (logging is opt-in).
-func checkApplyRuntimeDefaults_APILog(t *testing.T) {
+func TestApplyRuntimeDefaults_APILog(t *testing.T) {
 	resolved := ApplyRuntimeDefaults(Resolved{}, func(string) string { return "" }, LaunchOptionSchema())
 	if resolved.Effective.APILog == nil || *resolved.Effective.APILog {
 		t.Fatalf("builtin api_log = %v, want false", resolved.Effective.APILog)

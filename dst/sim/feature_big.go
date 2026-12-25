@@ -72,6 +72,9 @@ func attachments(planned string) (text string, pictures [][]byte) {
 	if pad > 0 {
 		text += "\n" + filler(pad)
 	}
+	if len(message.FindAllString(text, 1)) == 0 {
+		text += " [say]" // without any work the message would not be recognised again
+	}
 	return text, pictures
 }
 

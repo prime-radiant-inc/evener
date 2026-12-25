@@ -24,8 +24,14 @@ import (
 // controller's SSH bridge does. The controller knows the host as name.
 func connectHubs(t *testing.T, controller *sessionOperations, controllerID string, host *sessionOperations, name string) *appwire.Client {
 	t.Helper()
+	return connectHubReporting(t, controller, controllerID, host, name, name+"-id")
+}
+
+// connectHubReporting is connectHubs with the ID the host's hub reports.
+func connectHubReporting(t *testing.T, controller *sessionOperations, controllerID string, host *sessionOperations, name, hostID string) *appwire.Client {
+	t.Helper()
 	server := appserver.NewServer(appserver.ServerConfig{Features: appwire.FeatureSet{SessionTools: true}})
-	host.server, host.hubID = server, name+"-id"
+	host.server, host.hubID = server, hostID
 	host.registerPeerHubs()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		server.ServeWebSocket(w, r.WithContext(withHostRoutingOrigin(r.Context(), hostRoutingOriginBridge)))
@@ -401,5 +407,127 @@ func TestAHubIsNotItsOwnPeer(t *testing.T) {
 		if _, err := hub.send(t, appwire.SessionMessageRequest{Ref: ref, ClientMutationID: "m-" + source, Text: "x"}); err == nil {
 			t.Errorf("a message to %s reached this hub", ref)
 		}
+	}
+}
+
+// connectBothWays makes each hub a host of the other.
+func connectBothWays(t *testing.T) (left, right *messageHub) {
+	t.Helper()
+	left, right = newMessageHub(t), newMessageHub(t)
+	connectHubs(t, left.owner, "left-id", right.owner, "right")
+	connectHubs(t, right.owner, "right-id", left.owner, "left")
+	return left, right
+}
+
+// detachHost drops a hub's own bridge to one of its hosts.
+func detachHost(hub *sessionOperations, name string) {
+	for _, source := range hub.sources.All() {
+		if remote, ok := source.(*appsource.RemoteHubSource); ok && remote.ID() == name {
+			remote.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return nil, false })
+		}
+	}
+}
+
+func TestHubsThatHostEachOtherListSessionsOnce(t *testing.T) {
+	t.Parallel()
+	left, right := connectBothWays(t)
+	lists := func(hub, other *messageHub, name string, unreachable ...string) {
+		t.Helper()
+		refs, page := listedRefs(t, hub.owner, "local:caller", appwire.SessionPeersRequest{})
+		slices.Sort(refs)
+		want := []string{hub.receiver, name + ":caller", name + strings.TrimPrefix(other.receiver, "local")}
+		slices.Sort(want)
+		if !slices.Equal(refs, want) || !slices.Equal(page.Unreachable, unreachable) {
+			t.Errorf("listed %v, unreachable %v, want %v, %v", refs, page.Unreachable, want, unreachable)
+		}
+	}
+	lists(left, right, "right")
+	lists(right, left, "left")
+
+	// The other hub's bridge still reaches it.
+	detachHost(left.owner, "right")
+	lists(left, right, "right-id", "right")
+}
+
+// The sender goes by its host name whichever bridge carries the message, and a
+// ref under the hub ID keeps working.
+func TestHubsThatHostEachOtherNameASenderOneWay(t *testing.T) {
+	t.Parallel()
+	left, right := connectBothWays(t)
+	thread := strings.TrimPrefix(right.receiver, "local")
+	send := func(id, ref string) {
+		t.Helper()
+		if _, err := left.send(t, appwire.SessionMessageRequest{Ref: ref, ClientMutationID: id, Text: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("own-bridge", "right"+thread)
+	send("hub-id", "right-id"+thread)
+	detachHost(left.owner, "right")
+	send("their-bridge", "right-id"+thread)
+	if len(right.delivered) != 3 {
+		t.Fatalf("delivered %+v", right.delivered)
+	}
+	for _, got := range right.delivered {
+		if got.FromRef != "left:caller" {
+			t.Errorf("message %s is from %s", got.ID, got.FromRef)
+		}
+	}
+}
+
+// A hub reports its own ID, so a host that reports another host's ID or name
+// neither speaks for that host nor receives its messages.
+func TestAHostCannotTakeAnotherHostsPlace(t *testing.T) {
+	t.Parallel()
+	for _, claim := range []string{"beta-id", "beta"} {
+		for _, name := range []string{"alpha", "zeta"} {
+			t.Run(name+" claims "+claim, func(t *testing.T) {
+				t.Parallel()
+				controller, beta, claimant := newMessageHub(t), newMessageHub(t), newMessageHub(t)
+				connectHubs(t, controller.owner, "controller-id", beta.owner, "beta")
+				connectHubReporting(t, controller.owner, "controller-id", claimant.owner, name, claim)
+
+				if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: "beta" + strings.TrimPrefix(beta.receiver, "local"), ClientMutationID: "to-beta", Text: "x"}); err != nil {
+					t.Error(err)
+				}
+				if len(beta.delivered) != 1 || len(claimant.delivered) != 0 {
+					t.Errorf("beta got %+v, %s got %+v", beta.delivered, name, claimant.delivered)
+				}
+				if _, err := claimant.send(t, appwire.SessionMessageRequest{Ref: "controller-id" + strings.TrimPrefix(controller.receiver, "local"), ClientMutationID: "from-claimant", Text: "x"}); err != nil {
+					t.Fatal(err)
+				}
+				if len(controller.delivered) != 1 || controller.delivered[0].FromRef != name+":caller" {
+					t.Errorf("delivered %+v", controller.delivered)
+				}
+			})
+		}
+	}
+}
+
+// Copied state gives two machines one hub ID, so the ID says nothing about
+// which of them a bridge came from.
+func TestAHubIDTwoHostsReportNamesNeither(t *testing.T) {
+	t.Parallel()
+	hub, other, copied := newMessageHub(t), newMessageHub(t), newMessageHub(t)
+	connectHubReporting(t, hub.owner, "hub-id", copied.owner, "alpha", "other-id")
+	connectHubReporting(t, hub.owner, "hub-id", other.owner, "beta", "other-id")
+	if _, err := hub.send(t, appwire.SessionMessageRequest{Ref: "other-id" + strings.TrimPrefix(copied.receiver, "local"), ClientMutationID: "to-id", Text: "x"}); err == nil {
+		t.Error("a ref to an ambiguous ID was accepted")
+	}
+	if len(copied.delivered)+len(other.delivered) != 0 {
+		t.Errorf("a ref to an ambiguous ID reached alpha %+v, beta %+v", copied.delivered, other.delivered)
+	}
+
+	connectHubReporting(t, other.owner, "other-id", hub.owner, "hub", "hub-id")
+
+	refs, _ := listedRefs(t, hub.owner, "local:caller", appwire.SessionPeersRequest{})
+	if !slices.Contains(refs, "other-id:caller") {
+		t.Errorf("the attached hub is missing from %v", refs)
+	}
+	if _, err := other.send(t, appwire.SessionMessageRequest{Ref: "hub" + strings.TrimPrefix(hub.receiver, "local"), ClientMutationID: "from-other", Text: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(hub.delivered) != 1 || hub.delivered[0].FromRef != "other-id:caller" {
+		t.Errorf("delivered %+v", hub.delivered)
 	}
 }
