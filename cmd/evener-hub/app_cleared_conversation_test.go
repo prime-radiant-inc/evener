@@ -268,6 +268,66 @@ func TestAConversationClearedThreeTimesIsOneConversation(t *testing.T) {
 	}
 }
 
+// A replaced replacement is open under its own ref as that session's history.
+// Deleting it there takes nothing from the conversation, which stays one row and
+// ends whole when it is deleted itself.
+func TestSessionDeleteOfAReplacedReplacementLeavesTheConversation(t *testing.T) {
+	cfg, sources, stateDir, sessions := threeTimesClearedFixture(t)
+	cfg.Roster = hubcore.NewRosterWithEntries()
+	web := NewWebServer(cfg)
+	replaced, newest := sessions[1], sessions[len(sessions)-1]
+	left := []string{sessions[0], sessions[2], newest}
+	conversation := appwire.ThreadReadParams{Ref: localAppRef(coldPreClearThreadID), IncludeTurns: true, ItemLimit: 40}
+	before := itemTexts(dispatchColdThreadRead(t, cfg, sources, conversation).Thread.Turns)
+
+	response := mustDeleteSession(t, web, replaced)
+	if !slices.Equal(response.Deleted, []string{replaced}) || len(response.Skipped) != 0 {
+		t.Fatalf("delete = %+v, want session %s alone", response, replaced)
+	}
+	if _, err := os.Stat(schema.SessionTranscriptPath(stateDir, replaced)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("messages of the deleted session remain: %v", err)
+	}
+	for _, id := range left {
+		if _, ok := cfg.Past.Find(id); !ok {
+			t.Errorf("session %s went with the deleted one", id)
+		}
+	}
+	thread := dispatchColdThreadRead(t, cfg, sources, conversation).Thread
+	if after := itemTexts(thread.Turns); thread.ID != newest || !slices.Equal(after, before) {
+		t.Errorf("the conversation reads session %s with %q, want %s with %q", thread.ID, after, newest, before)
+	}
+	list := dispatchColdRPC[appwire.ThreadListResponse](t, cfg, sources, appwire.MethodThreadList, appwire.ThreadListParams{})
+	if len(list.Data) != 1 || list.Data[0].ID != newest || list.Data[0].Evener.Ref != localAppRef(coldPreClearThreadID) {
+		t.Errorf("thread list = %+v, want session %s alone under the conversation's ref", list.Data, newest)
+	}
+	found, err := hubSearch(t.Context(), cfg, appwire.SearchParams{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := searchIDs(found.Past); !slices.Equal(got, []string{newest}) {
+		t.Errorf("search found %q, want the current session %q", got, newest)
+	}
+
+	response = mustDeleteSession(t, web, coldPreClearThreadID)
+	if !slices.Equal(slices.Sorted(slices.Values(response.Deleted)), slices.Sorted(slices.Values(left))) || len(response.Skipped) != 0 {
+		t.Errorf("delete = %+v, want the sessions left in the conversation %q", response, left)
+	}
+	if remain := cfg.Past.All(); len(remain) != 0 {
+		t.Errorf("index still holds %d sessions of the deleted conversation", len(remain))
+	}
+}
+
+// The ID of the session that answers now names the conversation as well as its
+// ref does.
+func TestSessionDeleteByTheCurrentSessionRemovesTheConversation(t *testing.T) {
+	cfg, _, _, sessions := threeTimesClearedFixture(t)
+	cfg.Roster = hubcore.NewRosterWithEntries()
+	response := mustDeleteSession(t, NewWebServer(cfg), sessions[len(sessions)-1])
+	if !slices.Equal(slices.Sorted(slices.Values(response.Deleted)), slices.Sorted(slices.Values(sessions))) || len(response.Skipped) != 0 {
+		t.Errorf("delete = %+v, want every session of the conversation %q", response, sessions)
+	}
+}
+
 // A result opens the conversation its ref names. A session that was cleared has
 // no conversation of its own to open, and two results never carry one ref.
 func TestSearchFindsAClearedConversationOnlyThroughItsCurrentSession(t *testing.T) {
