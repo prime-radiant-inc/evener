@@ -1463,7 +1463,11 @@ func TestMemoryDelegateRestore(t *testing.T) {
 			if _, err := child.sess.currentEnv().WriteFile("workspace.txt", "bad"); err == nil {
 				t.Fatal("memory widened workspace policy")
 			}
-			if res := memoryExec(t, child.sess, "memory_read", map[string]any{"scope": "project", "file_path": "../personal/MEMORY.md"}); !res.IsError {
+			outside := filepath.Join(host, "projects", project.ID, "outside.md")
+			if err := os.WriteFile(outside, []byte("opaque-outside-61"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if res := memoryExec(t, child.sess, "memory_read", map[string]any{"scope": "project", "file_path": "../outside.md"}); !res.IsError {
 				t.Fatal("child memory escape permitted")
 			}
 			if mode == "worktree-binding" {
@@ -2766,6 +2770,10 @@ func TestMemoryPathAuthority(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outside, "data"), []byte("opaque-outside-35"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	parent := filepath.Join(filepath.Dir(env.WorkingDirectory()), "data")
+	if err := os.WriteFile(parent, []byte("opaque-parent-41"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(filepath.Join(outside, "data"), filepath.Join(env.WorkingDirectory(), "leaf")); err != nil {
 		t.Fatal(err)
 	}
@@ -2818,6 +2826,9 @@ func TestMemoryPathAuthority(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(outside, "data"))
 	if err != nil || string(got) != "opaque-outside-35" {
 		t.Fatalf("outside changed=%q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(parent); err != nil || string(got) != "opaque-parent-41" {
+		t.Fatalf("parent directory's file changed=%q err=%v", got, err)
 	}
 	// A pre-existing symlink in the scope root's relative tail must fail setup.
 	for _, tc := range []struct{ relative, scope string }{

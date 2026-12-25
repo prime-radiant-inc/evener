@@ -30,18 +30,30 @@ func communicateCallArgs(id string, args map[string]any) llm.ToolCallData {
 	return agenttest.CommunicateCallArgs(id, args)
 }
 
-// TestCommunicate_ToolChoiceNotForced_OnEveryRequest checks the whole request
-// sequence, not just the first: no round may force a tool call, including the
-// rounds that follow a communicate. See TestProcessInput_ToolChoiceIsNeverForced
-// for why forcing is unsafe.
+// TestCommunicate_ToolChoiceNotForced_OnEveryRequest pins the decision that
+// evener asks for a tool call rather than forcing one, on the first request and
+// on the rounds that follow a communicate. Forcing is unsafe against the
+// arbitrary gateways and models evener targets: a model that cannot honor a
+// forcing tool_choice has no legal way to stop, and glm-5.2-vision demonstrably
+// runs away under it (measured 3/3 non-terminating responses, 83-373 tool calls,
+// no finish_reason, against 3/3 clean single-call responses under "auto").
+//
+// The result-tool contract is enforced in software instead, by
+// decideNoToolCalls' bare-text steering and the delegate communicate nudge; see
+// TestBareText_RedirectsToCommunicate.
 func TestCommunicate_ToolChoiceNotForced_OnEveryRequest(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	c := llm.NewClient()
 
-	comm := communicateCall("c1", "done")
+	status := communicateCallArgs("c1", map[string]any{
+		"content": "Starting the work.",
+		"next":    tool.CommunicateNextSendAndContinue,
+	})
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(comm)
+		return agenttest.ToolCallResponse(status)
+	}, func(req llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(communicateCall("c2", "done"))
 	})
 	c.Register(f)
 
@@ -55,8 +67,8 @@ func TestCommunicate_ToolChoiceNotForced_OnEveryRequest(t *testing.T) {
 	sess.Close()
 
 	reqs := f.Requests()
-	if len(reqs) == 0 {
-		t.Fatalf("expected at least 1 request")
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want the first and the one after the communicate", len(reqs))
 	}
 	for i, req := range reqs {
 		if req.ToolChoice == nil {
