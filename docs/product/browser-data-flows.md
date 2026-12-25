@@ -158,6 +158,10 @@ Last release sends
 shares an [upstream connection](../internals/evener-hub-web-routing.md#session-snapshot-and-live-delivery)
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
+Requests that need a relay another request is starting wait for it. When that
+request is withdrawn, its client leaves, or a deletion refuses it before it
+subscribes, they start the relay themselves; only a refusal by the source reaches
+all of them.
 
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)

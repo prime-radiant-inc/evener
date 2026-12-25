@@ -185,7 +185,8 @@ No request IDs, session refs or message content enter the summary.
 - `subscribe` starts a [source subscription](../../cmd/evener-hub/app_relay_start.go).
   `relay_ready` waits for an existing relay to finish starting. For example,
   `targets=1 subscribe=1 relay_ready=15` can mean one subscription holds up
-  fifteen other reads of the same session.
+  fifteen other reads of the same session. The start belongs to the request that
+  makes it. When that request goes away, one of the waiting ones starts anew.
 - `fallback` includes looking up saved history and capturing a subscription.
   `saved` projects the saved history into a response.
 - `reply` includes queue admission and subscription finalization.
