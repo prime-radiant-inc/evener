@@ -700,8 +700,15 @@ public final class MutationRuntime {
             return Self.pendingInput(record, delivery).map { (record, $0) }
         }
         let accepted = store.accepted(for: ref).compactMap { record -> (MutationRecord, PendingInput)? in
-            if case .queue = record.payload { return Self.pendingInput(record, .queued).map { (record, $0) } }
-            return Self.pendingInput(record, .sending).map { (record, $0) }
+            let delivery: PendingInput.Delivery
+            switch record.payload {
+            case .queue: delivery = .queued
+            // A start brings its own turn, so it is on its way until that
+            // turn records it.
+            case .start: delivery = .sending
+            default: delivery = .accepted
+            }
+            return Self.pendingInput(record, delivery).map { (record, $0) }
         }
         // Oldest first across both stores, as the reference's pending
         // projection orders by creation time.

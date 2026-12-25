@@ -1257,6 +1257,19 @@ type PendingMutation struct {
 	ProjectionState  MutationProjectionState `json:"projectionState"`
 }
 
+// PendingMutationsChangedParams is the params shape for
+// thread/pending-mutations/changed. PendingMutations is the complete set, the
+// value a thread/read answers in EvenerThread.PendingMutations but for the Data
+// of its image items, which only a read carries. It replaces what a client held,
+// except that a client keeps the image bytes it has for the same item of the
+// same ClientMutationID. It is never omitted: an empty set says nothing waits. A
+// daemon that sends no such frame reports the set only through reads.
+type PendingMutationsChangedParams struct {
+	ThreadID         string            `json:"threadId"`
+	Ref              string            `json:"ref"`
+	PendingMutations []PendingMutation `json:"pendingMutations"`
+}
+
 type TurnSteerResponse struct {
 	Receipt MutationReceipt `json:"receipt"`
 }

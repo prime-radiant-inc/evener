@@ -500,8 +500,11 @@ instant can still overwrite one another.
 Queued messages show the names and sizes the hub supplies for staged files.
 Each waiting message has its own card above the composer, and a row under the
 last one steers the running turn with all queued messages.
-It shows there and not in the transcript. A message on its way to the hub, or
-one the dock has no room to show, is in the transcript.
+It shows there and not in the transcript. A message on its way, or one the dock
+has no room to show, is in the transcript.
+A steer the session accepted while no turn runs, or one a Stop parked, is in the
+transcript too and says that it delivers with the next turn. Messages the
+session has accepted show on every phone, whichever client sent them.
 This leaves any text you are composing in place.
 Available photo previews stay with a message through **Steer now**.
 **Edit** restores the full text and its skill and command selections to the

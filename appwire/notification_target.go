@@ -27,6 +27,11 @@ func (p ThreadQueueChangedParams) WithNotificationTarget(threadID, ref string) N
 	return p
 }
 
+func (p PendingMutationsChangedParams) WithNotificationTarget(threadID, ref string) NotificationTargeted {
+	p.ThreadID, p.Ref = threadID, ref
+	return p
+}
+
 func (p ThreadNameChangedParams) WithNotificationTarget(threadID, ref string) NotificationTargeted {
 	p.ThreadID, p.Ref = threadID, ref
 	return p
