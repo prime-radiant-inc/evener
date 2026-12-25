@@ -128,9 +128,10 @@ func resolveRelayStartTarget(source appsource.Source, params appwire.ThreadReadP
 
 // claimRelayHandle installs the placeholder handle for the target's relay key,
 // or, when a relay for the key already exists, waits for it and registers this
-// subscriber on it (registered reports that case). A handle that ended without
-// an error ended with the request that started it, so one that waited begins
-// anew; only a failure of the source answers everybody.
+// subscriber on it (registered reports that case). The placeholder belongs to
+// the request that installed it. When that request leaves, its cancellation is
+// no answer for the requests that waited: the first of them starts the relay
+// itself.
 func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget) (claim relayClaim, registered bool, err error) {
 	relayKey, threadID, subscribeParams := target.relayKey, target.threadID, target.subscribeParams
 
@@ -170,6 +171,7 @@ func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget
 				r.mu.Lock()
 				if r.relayed[relayKey] == relayHandle && !relayHandle.established {
 					delete(r.relayed, relayKey)
+					r.finishHandleLocked(relayHandle, nil)
 					cancel = relayHandle.cancel
 				}
 				r.mu.Unlock()
@@ -239,54 +241,59 @@ func waitForRelayReady(ctx context.Context, ready <-chan struct{}) error {
 }
 
 // publishRelay subscribes the source, registers the subscriber and publishes
-// the handle as established, returning the source's notification stream.
+// the handle as established, returning the source's notification stream. The
+// requests that wait for the handle share a refusal of the relay itself. A
+// failure that is this request's alone sends them to start the relay.
 func (r *hubRelay) publishRelay(ctx context.Context, target relayStartTarget, claim relayClaim) (<-chan appwire.Notification, error) {
 	source, relayKey, threadID, subscribeParams := target.source, target.relayKey, target.threadID, target.subscribeParams
 	relayCtx, relayHandle, cancelRelay, stopInitialCancellation := claim.relayCtx, claim.relayHandle, claim.cancelRelay, claim.stopInitialCancellation
 
-	// withdrawLocked ends the handle for this request alone. It releases r.mu.
-	// The handle leaves the registry before ready closes, so that one who
-	// waited cannot find it there again. An error that something else ended the
-	// handle with stays.
-	withdrawLocked := func(err error) error {
+	fail := func(err, shared error) error {
+		r.mu.Lock()
 		if r.relayed[relayKey] == relayHandle {
 			delete(r.relayed, relayKey)
 		}
-		r.finishHandleLocked(relayHandle, relayHandle.err)
-		err = cmp.Or(relayHandle.err, err, ctx.Err(), context.Canceled)
+		r.finishHandleLocked(relayHandle, shared)
 		r.mu.Unlock()
 		cancelRelay()
 		return err
 	}
-	r.mu.Lock()
-	if r.relayed[relayKey] != relayHandle || relayCtx.Err() != nil {
-		return nil, withdrawLocked(nil)
+	// endedLocked reports what ended the relay before it was established: this
+	// request left, somebody stopped the relay, or the server shuts down.
+	endedLocked := func() error {
+		if r.relayed[relayKey] == relayHandle && relayCtx.Err() == nil && ctx.Err() == nil {
+			return nil
+		}
+		return cmp.Or(relayHandle.err, ctx.Err(), context.Canceled)
 	}
+
+	r.mu.Lock()
+	err := endedLocked()
 	r.mu.Unlock()
-	var notifications <-chan appwire.Notification
+	if err != nil {
+		return nil, fail(err, nil)
+	}
 	if err := deletionFenceError(r.cfg, subscribeParams.Ref, threadID, ""); err != nil {
-		r.mu.Lock()
-		return nil, withdrawLocked(err)
+		return nil, fail(err, nil)
 	}
 	appserver.MarkSlowRead(ctx, "subscribe", appwire.Ref{})
-	notifications, err := source.SubscribeThread(relayCtx, subscribeParams)
+	notifications, subscribeErr := source.SubscribeThread(relayCtx, subscribeParams)
 	appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	if fenceErr := deletionFenceError(r.cfg, subscribeParams.Ref, threadID, ""); fenceErr != nil {
-		err = fenceErr
+		subscribeErr = fenceErr
 	}
 	r.mu.Lock()
-	if r.relayed[relayKey] != relayHandle || relayCtx.Err() != nil || ctx.Err() != nil {
-		return nil, withdrawLocked(nil)
-	}
-	if err != nil {
-		delete(r.relayed, relayKey)
-		r.finishHandleLocked(relayHandle, err)
+	if err := endedLocked(); err != nil {
 		r.mu.Unlock()
-		cancelRelay()
-		return nil, err
+		return nil, fail(err, nil)
 	}
-	if err = r.registerSubscription(ctx, relayKey, subscribeParams.ReplaceSubscription); err != nil {
-		return nil, withdrawLocked(err)
+	if subscribeErr != nil {
+		r.mu.Unlock()
+		return nil, fail(subscribeErr, subscribeErr)
+	}
+	if err := r.registerSubscription(ctx, relayKey, subscribeParams.ReplaceSubscription); err != nil {
+		r.mu.Unlock()
+		return nil, fail(err, nil)
 	}
 	relayHandle.established = true
 	stopInitialCancellation()

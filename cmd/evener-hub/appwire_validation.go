@@ -104,7 +104,7 @@ func prepareInputMode(ctx context.Context, source appsource.Source, ref, threadI
 	if prepared == nil {
 		resp, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID, IncludeTurns: false})
 		if err != nil {
-			return err
+			return uncheckedError{err}
 		}
 		prepared = &resp.Thread
 	}

@@ -5279,6 +5279,28 @@ function directSendEligible(method: string, durableWrite: "enqueue" | "interrupt
   return durableWrite === "enqueue" && DIRECT_FALLBACK_METHODS.has(method);
 }
 
+// The messages a person writes in a composer. Drain is left out: it acts on the
+// daemon's queue as this client last saw it, like the other queue actions.
+const MESSAGE_METHODS: ReadonlySet<string> = new Set([
+  COMPOSER_METHODS.send,
+  COMPOSER_METHODS.queue,
+  COMPOSER_METHODS.steer,
+]);
+
+// Whether a write made without a ready connection may wait in the outbox for
+// one. The client must still be on its way to ready: a closed one never gets
+// there by itself. A failed turn's Retry (preserveComposer) is no message of
+// the person's, and it judges a turn this client cannot see now, so it is
+// refused like the controls.
+function waitsForConnection(client: AppwireClientLike, intent: MutationIntent): boolean {
+  return (
+    (client.state === "connecting" || client.state === "reconnecting") &&
+    client.terminalReason === null &&
+    MESSAGE_METHODS.has(intent.method) &&
+    intent.preserveComposer !== true
+  );
+}
+
 // The direct-dispatch admission for a composer send with no durable row behind
 // it, shared by the two callers that may take that path: the storage-failure
 // fallback in enqueueMutationIntent and its no-IndexedDB branch. It re-earns the
@@ -5437,8 +5459,9 @@ async function enqueueMutationIntent(
   )
     throw new Error(fenceRefusal);
   const client = requireClient();
-  if (client.state !== "ready") throw new Error(`threads store: cannot enqueue mutation while ${client.state}`);
   const runtime = getMutationRuntime();
+  if (client.state !== "ready" && (runtime === null || !waitsForConnection(client, intent)))
+    throw new Error(`threads store: cannot enqueue mutation while ${client.state}`);
   if (runtime === null) {
     // No IndexedDB at all: no durable row can be written, so the click-time
     // capture, the reconcile bookkeeping and the dispatcher do not exist either.
@@ -8524,7 +8547,9 @@ function waitForReadyOrRewire(client: AppwireClientLike, timeoutMs: number): Pro
 // enqueueMutationIntent gate) deliberately do NOT call this - they keep
 // AppwireClient's synchronous rejection, so a caller retrying a mutation
 // whose first attempt may already be executing server-side can never have
-// both attempts land. The one mutation that does wait here is
+// both attempts land. A composer message pressed while the client is away
+// does not wait here either: its first attempt waits in the outbox (see
+// waitsForConnection). The one mutation that does wait here is
 // enqueueMutationIntent's storage-failure fallback send
 // (dispatchMutationDirectly): it reuses ONE clientMutationId across its
 // attempts, so the daemon dedups a replay and the double-land reason above

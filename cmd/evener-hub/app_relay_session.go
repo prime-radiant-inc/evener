@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -302,7 +303,9 @@ func (r *hubRelay) acquireRelaySession(
 					err = nil
 				}
 				r.mu.Unlock()
-				if err != nil {
+				// A relay that was closed, as when its last reader left, is no
+				// answer for this request: it opens the next one.
+				if err != nil && !errors.Is(err, context.Canceled) {
 					return nil, nil, nil, nil, err
 				}
 				continue

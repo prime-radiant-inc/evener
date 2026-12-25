@@ -1215,7 +1215,7 @@ func (c *delegateTreeController) publishStopDriverDone(stop *delegateStopState, 
 	defer c.mu.Unlock()
 	driver.err = err
 	release()
-	close(driver.done)
+	defer close(driver.done)
 	if err == nil || driver.ctx.Err() != nil || !c.stopDriverOwedLocked(stop, driver) {
 		return false
 	}

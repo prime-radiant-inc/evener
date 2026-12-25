@@ -176,7 +176,7 @@ func (s *Session) recordStopDebts(stop *failClosedStop) (err error) {
 	defer s.attentionMu.Unlock()
 	writer := s.attachedTranscript()
 	if writer.Poisoned() {
-		if writer, _, err = s.reopenAttentionTranscriptDurably(writer, s.TranscriptPath(), s.id); err != nil {
+		if _, _, err = s.reopenAttentionTranscriptDurably(writer, s.TranscriptPath(), s.id); err != nil {
 			return err
 		}
 	}

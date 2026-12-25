@@ -148,11 +148,18 @@ func (r *hubRelay) startTurn(ctx context.Context, source appsource.Source, param
 				return appwire.TurnStartResponse{}, restartErr
 			}
 		}
-		return appwire.TurnStartResponse{}, err
+		if params.RequireIdle {
+			// A schedule judges a failed run by the failure itself.
+			return appwire.TurnStartResponse{}, err
+		}
+		return appwire.TurnStartResponse{}, uncheckedError{err}
 	}
 	// The relay's read also supplies the input capability verdict, including
 	// after a resume, without taking a second daemon snapshot.
 	if err := prepareInputMode(ctx, source, params.Ref, params.ThreadID, params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, &prepared.Thread); err != nil {
+		if !params.RequireIdle {
+			err = refusedBeforeSend(params.ClientMutationID, err)
+		}
 		return appwire.TurnStartResponse{}, err
 	}
 	return withDeletionTargetOwnership(ctx, r.cfg, params.Ref, params.ThreadID, params.ClientMutationID, func() (appwire.TurnStartResponse, error) {

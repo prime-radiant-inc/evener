@@ -28,10 +28,6 @@ func TestRunMainBootResumeRestoresTheSessionThePreviousHubLost(t *testing.T) {
 	_, cfg, deps := newTraceMainTestDeps(t)
 	cfg.ResumeKilledSessionsOnBoot = true
 	deps.loadConfig = func(string, bool) (Config, error) { return cfg, nil }
-	// The resume's credential gate checks the persisted profile's key
-	// presence; nothing dials the provider — the stub daemon below never
-	// leaves the machine.
-	t.Setenv("OPENAI_API_KEY", "hermetic-boot-resume-key")
 
 	// A past session the resume can discover: a project dir under the state
 	// glob, its session meta, and an empty transcript.
@@ -64,6 +60,43 @@ func TestRunMainBootResumeRestoresTheSessionThePreviousHubLost(t *testing.T) {
 	if err := store.Replace([]hubcore.LiveSessionRow{{SessionID: session, PID: 999999}}); err != nil {
 		t.Fatalf("seed the live-set: %v", err)
 	}
+
+	requireStartupSpawns(t, cfg, deps, session)
+}
+
+// A daemon that dies while no hub runs leaves its rendezvous file behind. The
+// next hub starts the session when it still has accepted messages to run, also
+// when the daemon was old enough for the first refresh to clear its file away.
+func TestRunMainRestartsASessionThatCrashedWhileTheHubWasAway(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{"daemon started today", time.Minute},
+		{"daemon started days ago", 72 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cfg, deps := newTraceMainTestDeps(t)
+			f := newUnfinishedInputFixture(t)
+			cfg.StateGlob = filepath.Join(f.root, "projects", "*")
+			deps.loadConfig = func(string, bool) (Config, error) { return cfg, nil }
+			left := stubDaemonEntry(f.meta.ID, f.meta.EnvInfo.WorkingDir, exitedPID(t))
+			left.StartedAt = time.Now().Add(-tc.age)
+			writeRendezvous(t, cfg.RunDir, left)
+
+			requireStartupSpawns(t, cfg, deps, f.meta.ID)
+		})
+	}
+}
+
+// requireStartupSpawns starts the hub over a stub evener and fails unless the
+// startup itself launches a daemon for session.
+func requireStartupSpawns(t *testing.T, cfg Config, deps mainDeps, session string) {
+	t.Helper()
+	// The resume's credential gate checks the persisted profile's key
+	// presence; nothing dials the provider — the stub daemon below never
+	// leaves the machine.
+	t.Setenv("OPENAI_API_KEY", "hermetic-boot-resume-key")
 
 	// A stub evener: launch-check answers the wire contract, and serve
 	// registers a rendezvous file so the resume completes, records its
@@ -107,6 +140,6 @@ func TestRunMainBootResumeRestoresTheSessionThePreviousHubLost(t *testing.T) {
 		t.Fatalf("startup spawned no daemon; stderr=%s", stderr.String())
 	}
 	if !strings.Contains(string(args), session) {
-		t.Fatalf("startup's spawn args = %q, want the lost session resumed; stderr=%s", args, stderr.String())
+		t.Fatalf("startup's spawn args = %q, want session %s resumed; stderr=%s", args, session, stderr.String())
 	}
 }
