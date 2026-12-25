@@ -76,6 +76,11 @@ After Edit on Android the text stays in the composer below the question, and
 Send answers with it. The browser hides its composer while a question waits and
 keeps the text in the draft.
 
+A taken-back answer in the Android composer is the whole reply. Send replaces
+every choice in the dock with that text, however the person changed it. Text
+typed there otherwise answers only the question in front, beside the choices for
+the others.
+
 An answer that the hub refuses for good offers its question again in the same
 way on the web, Android and iPhone. The refusal is final when the daemon
 recorded it, or when the refused attempt is the only one the answer ever had.

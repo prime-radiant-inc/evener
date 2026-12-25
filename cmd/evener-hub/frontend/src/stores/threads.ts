@@ -142,6 +142,7 @@ import {
 import { acknowledgeHumanNote, resetHumanNoteDrafts } from "./humanNoteDrafts";
 import { KeyedWaiters } from "./keyedWaiters";
 import {
+  effectiveWireId,
   type MutationAttachment,
   type MutationCommit,
   type MutationIntent,
