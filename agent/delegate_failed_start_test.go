@@ -174,6 +174,79 @@ func TestDelegateFailedStart_RetrySettlementDiscardsWhatStartKept(t *testing.T) 
 	})
 }
 
+// A stop that settles the start takes back what the start kept as well, before
+// the stop completes and the delegate can start again.
+func TestDelegateFailedStart_StopDiscardsWhatStartKept(t *testing.T) {
+	t.Parallel()
+	stop := func(t *testing.T, c *delegateTreeController, delegateID string) {
+		t.Helper()
+		result, _, _, err := c.StopSubtreeAndDrive(context.Background(), rootDelegateActor(c.rootSessionID), delegateID)
+		if err != nil {
+			t.Fatalf("StopSubtreeAndDrive: %v", err)
+		}
+		// The driver's own error may be the stopped report's, which a parent
+		// without a transcript cannot take.
+		if driver := stopDriverEnd(t, c); !channelClosed(result.done) {
+			t.Fatalf("the stop did not complete: %v", driver.err)
+		}
+		aggregate := delegateAggregateSnapshot(t, c, delegateID)
+		if aggregate.CurrentRunOpen || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeStopped {
+			t.Fatalf("aggregate = %#v, want a stopped generation", aggregate)
+		}
+	}
+	t.Run("child", func(t *testing.T) {
+		t.Parallel()
+		root, _, _ := newDelegateResourceBootstrapSession(t)
+		root.clock = agenttest.NewFakeClock()
+		runtime, started, isolation, prepared := prepareCommittedUnadoptedDelegate(t, root, "never starts")
+		heal := refuseDelegateFinishes(root)
+		runtime.failCommittedStart(started, isolation, prepared, true, syscall.ENOSPC, "construction_failed")
+		heal()
+		c := root.delegateController
+		stop(t, c, started.lease.delegateID)
+		if root.subagents.get(prepared.sub.id) != nil || prepared.sub.sess.State() != SessionClosed {
+			t.Fatalf("child state = %q, want it closed and dropped", prepared.sub.sess.State())
+		}
+		c.mu.Lock()
+		runtimeKept := c.live[started.lease.delegateID].runtime
+		c.mu.Unlock()
+		if runtimeKept != nil {
+			t.Fatal("the stopped delegate still names the child that never ran")
+		}
+		assertStartAdmitted(t, c, started.lease.delegateID, "after its stop completed")
+	})
+	t.Run("lane", func(t *testing.T) {
+		t.Parallel()
+		root := newWorktreeRepo(t).s
+		root.clock = agenttest.NewFakeClock()
+		runtime, reservation, project := reserveWorktreeIsolatedDelegate(t, root, "never starts")
+		isolation, err := runtime.prepareIsolation(context.Background(), reservation, project, nil)
+		if err != nil {
+			t.Fatalf("prepareIsolation: %v", err)
+		}
+		c := root.delegateController
+		started, err := c.CommitStart(reservation)
+		if err != nil {
+			t.Fatalf("CommitStart: %v", err)
+		}
+		refuseDelegateFinishes(root)
+		runtime.failCommittedStart(started, isolation, nil, false, syscall.ENOSPC, "construction_failed")
+		laneAtCompletion := false
+		c.mu.Lock()
+		c.appendFault = func(events []delegatestore.Event) error {
+			if slices.ContainsFunc(events, func(e delegatestore.Event) bool { return e.Kind == delegatestore.EventDelegateSubtreeStopCompleted }) {
+				laneAtCompletion = laneWorktreePresent(isolation.worktreePath)
+			}
+			return nil
+		}
+		c.mu.Unlock()
+		stop(t, c, started.lease.delegateID)
+		if laneAtCompletion || laneWorktreePresent(isolation.worktreePath) {
+			t.Fatalf("lane when the stop completed = %t, now = %t; want it removed before", laneAtCompletion, laneWorktreePresent(isolation.worktreePath))
+		}
+	})
+}
+
 // A process lost while the journal still refuses the failure leaves the restore
 // to settle the start, and the owner hears of it once.
 func TestDelegateFailedStart_RestartSettlesOnce(t *testing.T) {
