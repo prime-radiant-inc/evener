@@ -745,7 +745,9 @@ func (r *Runner) pending(c *Client, s Step) {
 		}
 		delete(r.unsure, was)
 		r.withdraw(was, how)
-		if s.Do == "edit" {
+		// The text went back to the box of its own conversation, where a
+		// person who has opened another one meanwhile finds it later.
+		if now := c.Look(); s.Do == "edit" && now != nil && now.Open != nil && now.Open.Ref == v.Open.Ref {
 			r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
 		}
 	}
