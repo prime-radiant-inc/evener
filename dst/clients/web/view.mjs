@@ -241,7 +241,8 @@ function waiting(list, ref) {
   const edited = memo?.[0] ?? new Set();
   return all.filter((m) => !(m.recovery ? edited.has(m.recovery.clientMutationId) : m.recoveryKind !== undefined && edited.has(m.id)));
 }
-const idsOf = (m) => [m.id, m.displayId, m.outbox?.clientMutationId, m.optimistic?.clientMutationId, m.recovery?.clientMutationId, m.queueEntryId, ...m.queueEntryIds, m.queueIndex === undefined ? undefined : `queue_${m.queueIndex}`].filter((id) => id !== undefined);
+// A row is named by its place in the queue only while the hub has given it no name: the name of one is the place of another.
+const idsOf = (m) => [m.id, m.displayId, m.outbox?.clientMutationId, m.optimistic?.clientMutationId, m.recovery?.clientMutationId, m.queueEntryId, ...m.queueEntryIds, m.queueIndex === undefined || m.queueEntryId !== undefined || m.queueEntryIds.length > 0 ? undefined : `queue_${m.queueIndex}`].filter((id) => id !== undefined);
 // The row in the list of the waiting message with this key, if it is drawn.
 export function pendingRow(root, key) {
   const stack = find(root, "[data-testid=pending-row-stack]");
