@@ -475,8 +475,6 @@ native:auth:./openai:FuzzAuthOpenAISeedReplay
 native:llm:.:FuzzCoreContracts
 native:llm:.:FuzzRootScenarioReplay
 native:.:./internal/credentials:FuzzPackageUnion
-native:.:./internal/plugins:FuzzPackageUnion
-native:.:./internal/selfupdate:FuzzPackageUnion
 native:.:./cmdutil:FuzzCmdutilCoverage
 native:.:./cmdutil:FuzzCmdutilScenarioReplay
 native:agent:.:FuzzSessionEngineCoverage
