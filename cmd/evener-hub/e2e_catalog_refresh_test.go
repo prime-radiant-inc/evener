@@ -34,7 +34,7 @@ func TestE2E_HubRefreshesTheCatalogUnlessOffline(t *testing.T) {
 		return strings.HasPrefix(entry, envvars.EVENEROffline.Name+"=")
 	})
 	startHubStackWithOptions(t, "", "", bin, hubStackOptions{
-		ChildEnv: online,
+		ChildEnv: append(online, "HOME="+t.TempDir()),
 		Outside:  outside,
 	})
 	testwait.Until(t, "the hub to ask for the model catalog", func() bool {
