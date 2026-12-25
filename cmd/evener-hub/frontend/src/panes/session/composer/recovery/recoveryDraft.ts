@@ -4,7 +4,6 @@ import {
   checkAttachmentCaps,
   mergeComposerCompositions,
   recoverMutationComposition,
-  refusedReplyText,
 } from "@evener/appwire-client";
 import { webAttachmentByteSize } from "../../../../stores/attachmentHydration";
 import type { MutationAttachment, MutationRecoveryRecord } from "../../../../stores/mutationOutbox";
@@ -41,11 +40,8 @@ const unavailableImageReferences = new WeakSet<RecoveredComposerDraft>();
 // optional command-list shape.
 export function recoveryComposerDraft(record: MutationRecoveryRecord): RecoveredComposerDraft {
   const recovered = recoverMutationComposition(record);
-  // Mentions and adopted anchors hold offsets into the text; a form's reply has none.
-  const formReply =
-    record.recoveryKind !== "editing" && !recovered.mentions?.length && !recovered.adoptedImageRanges?.length;
   const draft: RecoveredComposerDraft = {
-    text: formReply ? refusedReplyText(recovered.text) : recovered.text,
+    text: recovered.text,
     attachments: recovered.attachments.map((attachment, index) => ({
       ...attachment,
       name: attachment.name ?? "image",

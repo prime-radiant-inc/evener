@@ -58,23 +58,16 @@ var _ = Register(&Feature{
 // rows nobody has unfolded.
 type unfolded struct{ n, boot, chat int }
 
-// pagesOf are the pages people look at, those of a conversation first.
-var pagesOf = map[string][2][]string{
-	"web": {
-		{"overview about", "overview links", "overview agents", "overview agents", "overview jobs", "overview jobs", "overview watches", "overview tasks", "session notes"},
-		{"schedules", "settings hub", "settings hosts", "settings credentials", "settings credentials", "settings agents", "settings external-harnesses", "settings agents-md",
-			"settings launch-evener", "settings plugins-manager", "settings skills", "settings mcp"},
-	},
-	"expo": {
-		{"overview agents", "overview agents", "overview jobs", "overview jobs", "overview tasks", "overview files", "overview notes and links", "overview session info"},
-		{"sessions", "settings hub", "settings hosts", "settings providers", "settings plugins", "settings launch defaults", "settings hub settings"},
-	},
+// pages are those of a browser that people look at, those of a conversation first.
+var pages = [2][]string{
+	{"overview about", "overview links", "overview agents", "overview agents", "overview jobs", "overview jobs", "overview watches", "overview tasks", "session notes"},
+	{"schedules", "settings hub", "settings hosts", "settings credentials", "settings credentials", "settings agents", "settings external-harnesses", "settings agents-md",
+		"settings launch-evener", "settings plugins-manager", "settings skills", "settings mcp"},
 }
 
 func (g *generator) visit(c int) (Step, bool) {
 	r, p := g.r, g.p.Clients[c]
-	pages, ok := pagesOf[p.Kind]
-	if !ok {
+	if p.Kind != "web" { // the iPhone host has none to open
 		return Step{}, false
 	}
 	of := 0
@@ -85,7 +78,7 @@ func (g *generator) visit(c int) (Step, bool) {
 	if of == 0 && r.one(50) {
 		s.N = r.in(1, 3)
 	}
-	if of == 1 || p.Kind != "web" { // it covers the conversation
+	if of == 1 { // it covers the conversation
 		g.open[c] = 0
 	}
 	return s, true
@@ -119,7 +112,7 @@ func (r *Runner) checkPages() {
 				continue
 			}
 			old := r.versions.lacked("meters")
-			d := diff(shared(want, old), r.impersonal(c, chat, shared(own, old)))
+			d := diff(shared(want, old), shared(own, old))
 			// What came after the visit stands folded, and so does what ended
 			// since a person looked there. All of both pages has to agree.
 			if d != "" && (more.n > 0 || folds(c) != folds(fresh)) {
@@ -130,7 +123,7 @@ func (r *Runner) checkPages() {
 				if want, own = r.standing(fresh, region), r.standing(c, region); want == nil || own == nil {
 					continue
 				}
-				d = diff(shared(want, old), r.impersonal(c, chat, shared(own, old)))
+				d = diff(shared(want, old), shared(own, old))
 			}
 			if d != "" {
 				w.K.Trace.Note(fresh.ID, "screen", fmt.Sprintf("%s: %.4000s", region, strings.Join(want, " / ")))

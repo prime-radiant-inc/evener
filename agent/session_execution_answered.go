@@ -52,44 +52,35 @@ func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], unsettled map[
 		if turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnCompletion {
 			ended[turn.TurnID] = turn.Kind == schema.TurnCompletion
 		}
-		if round := rounds[turn.TurnID].with(turn, started[turn.TurnID]); round != nil {
-			rounds[turn.TurnID] = round
+		round := rounds[turn.TurnID]
+		switch {
+		case turn.Kind == schema.TurnAssistant:
+			next := &recordedRound{started: started[turn.TurnID], assistant: turn, unresolved: assistantToolCalls(turn.Message)}
+			if round != nil {
+				next.spent = round.spent
+			}
+			if len(next.unresolved) > 0 {
+				next.spent++
+			}
+			rounds[turn.TurnID] = next
+		case round == nil:
+		case turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnFailure:
+			round.over = true
+		case turn.Kind == schema.TurnCommunicate && turn.Communicate != nil:
+			round.messages = append(round.messages, turn)
+		case turn.Kind == schema.TurnToolResults:
+			for _, part := range turn.Message.Content {
+				if part.ToolResult == nil {
+					continue
+				}
+				round.unresolved = slices.DeleteFunc(round.unresolved, func(call llm.ToolCallData) bool { return call.ID == part.ToolResult.ToolCallID })
+				if state, ok := schema.DecodeCommunicateToolState(part.ToolResult.ToolState); ok && state.BoundaryPending {
+					round.draft = true
+				}
+			}
 		}
 	}
 	return rounds, ended
-}
-
-// with is the last round of an execution once turn, its next entry, is read: r,
-// or a new one that a reply opens; nil before the first. started is when the
-// execution, or its latest run, began.
-func (r *recordedRound) with(turn schema.Turn, started time.Time) *recordedRound {
-	switch {
-	case turn.Kind == schema.TurnAssistant:
-		next := &recordedRound{started: started, assistant: turn, unresolved: assistantToolCalls(turn.Message)}
-		if r != nil {
-			next.spent = r.spent
-		}
-		if len(next.unresolved) > 0 {
-			next.spent++
-		}
-		return next
-	case r == nil:
-	case turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnFailure:
-		r.over = true
-	case turn.Kind == schema.TurnCommunicate && turn.Communicate != nil:
-		r.messages = append(r.messages, turn)
-	case turn.Kind == schema.TurnToolResults:
-		for _, part := range turn.Message.Content {
-			if part.ToolResult == nil {
-				continue
-			}
-			r.unresolved = slices.DeleteFunc(r.unresolved, func(call llm.ToolCallData) bool { return call.ID == part.ToolResult.ToolCallID })
-			if state, ok := schema.DecodeCommunicateToolState(part.ToolResult.ToolState); ok && state.BoundaryPending {
-				r.draft = true
-			}
-		}
-	}
-	return r
 }
 
 // answer is the entry that gave the round's final answer, or nil when the turn
@@ -219,8 +210,7 @@ func unfinishedAnswer(err error) error {
 // settleEndedInput retires the client message turnID ran for, if any. It
 // reports false when the turn is not this recovery's to finish: a Stop names
 // it, or its message is still in another state than running. A settled message
-// the disk refused to save is an error beside true. A turn that waited for no
-// message waits no longer.
+// the disk refused to save is an error beside true.
 func (s *Session) settleEndedInput(turnID string) (bool, error) {
 	if s.clientMutations == nil {
 		return true, nil
@@ -240,39 +230,24 @@ func (s *Session) settleEndedInput(turnID string) (bool, error) {
 			return errors.Is(err, errClientMutationUnsaved), err
 		}
 	}
-	s.endWait(turnID)
 	return true, nil
 }
 
 // stopEndsTurn reports whether an accepted Stop ends turnID: its fence names
 // the turn, or it has already settled the turn's message as interrupted, which
 // comes before the turn's completion is recorded. The Stop's own record proves
-// it only for a turn no message is named after: a message the Stop put back on
-// the queue, or a steer it left pending, runs again under the same name.
+// nothing: a message it put back on the queue runs again under the same name.
 func stopEndsTurn(snapshot clientMutationSnapshot, turnID string) bool {
 	if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == turnID {
 		return true
 	}
-	stopped, named := false, false
-	for id, record := range snapshot.Journal {
-		if record.StableTurnID != turnID {
-			continue
-		}
-		interrupted := record.ExecutionState == "interrupted"
-		switch record.Method {
-		case clientMutationMethodInterrupt:
-			stopped = stopped || interrupted
-		case clientMutationMethodStart, clientMutationMethodQueue:
-			if interrupted {
-				return true
-			}
-			named = true
-		default:
-			_, pending := snapshot.PendingExecutions[id]
-			named = named || pending
+	for _, record := range snapshot.Journal {
+		if record.StableTurnID == turnID && record.ExecutionState == "interrupted" &&
+			(record.Method == clientMutationMethodStart || record.Method == clientMutationMethodQueue) {
+			return true
 		}
 	}
-	return stopped && !named
+	return false
 }
 
 // recordAnsweredTurnEnd records what the crash cut off after answer: the

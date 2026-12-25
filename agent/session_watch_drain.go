@@ -59,7 +59,7 @@ func (s *Session) drainPendingWatchSendsReport(ctx context.Context) (watchSendDr
 // never blocks on a child's loop.
 //
 // Drive signals (spec §3): (a) queued job notifications (peekNotifications) and
-// (b) pending watch sends that can go out now (hasDrivableWatchSends). Signal (b) is
+// (b) pending caller-targeted watch sends (hasPendingWatchSends). Signal (b) is
 // read here now that the v2 child-iteration re-route is deleted — a mid-owner
 // caller frame renders in the mid's own drive turn instead of being re-tokened
 // onto the parent's rail. A deliberately stopped child is stop-gated (no
@@ -81,7 +81,7 @@ func (s *Session) driveChildrenWithUndeliveredAttention() {
 		if s.childDriveGated(child.id) {
 			continue
 		}
-		if child.peekNotifications() > 0 || child.jobManager.hasDrivableWatchSends() {
+		if child.peekNotifications() > 0 || child.jobManager.hasPendingWatchSends() {
 			if s.driveSubagentNotificationTurn(sub) {
 				// Settle the parent's forwarded drive signal on a successful
 				// handoff so the same stale pending does not re-drive forever; the

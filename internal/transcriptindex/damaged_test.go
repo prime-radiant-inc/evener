@@ -594,8 +594,7 @@ func TestAnInterruptedExtensionLeavesNoRecordWithoutItsStrings(t *testing.T) {
 func TestASoundIndexIsNeverTakenForADamagedOne(t *testing.T) {
 	t.Parallel()
 	header := everything().header
-	shapes := append(fixtures(), communicateOnlyFixtures()...)
-	shapes = append(shapes, namedResults(), namedCalls(3), preludeFixture(),
+	shapes := append(fixtures(), namedResults(), namedCalls(3), preludeFixture(),
 		inheritedCommunicateFixture("communicate"), quietYieldFixture(false), quietYieldFixture(true),
 		fixture{name: "legacy, texts of any bytes", header: header, lines: []fixtureLine{
 			entryLine(user("question")),

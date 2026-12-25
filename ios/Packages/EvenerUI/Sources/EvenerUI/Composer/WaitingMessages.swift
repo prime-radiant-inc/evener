@@ -241,7 +241,7 @@ struct WaitingEntry: Identifiable, Hashable {
         state =
             switch row.state {
             case _ where row.awaitsHistory: .awaitingHistory
-            case .queued, .sending, .nextTurn, .ended: .queued
+            case .queued, .sending, .nextTurn: .queued
             case .held: .parked
             case .uncertain: .uncertain
             }

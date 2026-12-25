@@ -2,8 +2,6 @@
 
 package sim
 
-import "slices"
-
 // storage: the browser's or phone's own storage fails. What a person sends
 // over a healthy connection must still arrive.
 var _ = Register(&Feature{
@@ -52,8 +50,6 @@ var _ = Register(&Feature{
 					case fails.Mode != "open":
 					case kind == "ios":
 						fails.Mode = "quota"
-					case kind == "expo": // reading counts as well
-						fails.N = r.in(0, 30)
 					default:
 						fails.N = 0
 					}
@@ -74,14 +70,6 @@ var _ = Register(&Feature{
 			return Step{Do: "stop", On: fails.On, Chat: g.last}, true
 		}},
 	},
-	Settle: func(r *Runner) { // the phone asks the person to save a draft or to bring back a message again
-		for _, c := range r.W.Clients {
-			if c.Host.Kind == "expo" && c.Running() {
-				r.act(c, map[string]any{"do": "press", "label": "Retry saving"})
-				r.act(c, map[string]any{"do": "press", "label": "Retry", "beside": "Error code 1"})
-			}
-		}
-	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"draft": func(r *Runner, c *Client, s Step) {
 			if c == nil || !c.Running() || r.pressAgain(c, false, "") != "" {
@@ -99,11 +87,7 @@ var _ = Register(&Feature{
 				ms, after = s.N, 0
 			}
 			c.storage(s.Mode, ms, after)
-			what := "storage "
-			if s.Mode == "locked" { // what the app itself saves goes on
-				what = "key store "
-			}
-			r.later(what+s.On, s.For, func() { c.storage("none", 0, 0) })
+			r.later("storage "+s.On, s.For, func() { c.storage("none", 0, 0) })
 		},
 	},
 })
@@ -119,26 +103,4 @@ func (g *generator) storageFails(c int) Step {
 		s.N = g.r.in(20, 20000)
 	}
 	return s
-}
-
-// keysShut has a phone, now and then as its app comes back, not open its key
-// store yet: it is not unlocked, and the app needs the token.
-func (p *Plan) keysShut(r *rng) {
-	phone := map[string]bool{}
-	for _, c := range p.Clients {
-		phone[c.ID] = c.Kind == "expo"
-	}
-	for i := len(p.Steps) - 1; i >= 0; i-- {
-		s := p.Steps[i]
-		away := s.Do == "reload" || s.Do == "hide" && (s.Mode == "hidden" || s.Mode == "frozen")
-		if !phone[s.On] || !away || s.For <= 0 || !r.one(10) {
-			continue
-		}
-		shut := Step{At: max(s.At, s.At+s.For+int64(r.in(-400, 100))), Do: "storage", On: s.On, Mode: "locked", For: int64(r.in(500, 20000))}
-		at := i + 1
-		for at < len(p.Steps) && p.Steps[at].At <= shut.At {
-			at++
-		}
-		p.Steps = slices.Insert(p.Steps, at, shut)
-	}
 }

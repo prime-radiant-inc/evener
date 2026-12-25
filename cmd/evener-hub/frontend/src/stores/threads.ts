@@ -57,7 +57,6 @@ import {
   ErrorTranscriptHistoryFailed,
   errorText,
   frontierFromCursor,
-  type HistoryState,
   historyFallback,
   hostRequest,
   hydrateThread,
@@ -548,9 +547,8 @@ export interface ThreadsStoreState {
   // Removes the queued follow-up at index so it is never consumed (issue
   // #23; also the removal half of the composer's edit-and-recompose flow).
   // expectedEntryId must match the entry at index: a mismatch (the queue
-  // shifted under the caller's snapshot) is a Conflict. The authoritative
-  // removal result is owned by the asynchronous dispatcher; this resolves once
-  // the intent itself is durably committed.
+  // shifted under the caller's snapshot) is a Conflict. The authoritative removal result is owned by the asynchronous dispatcher;
+  // this resolves once the intent itself is durably committed.
   cancelQueued(ref: string, index: number, expectedEntryId: string): Promise<void>;
   // The same removal for a message the person wants to change. Resolves once
   // the daemon has answered: with the recovery row that now holds the message,
@@ -1793,16 +1791,16 @@ let dispatchReadyClient: AppwireClientLike | null = null;
 let dispatchReadyEpoch = -1;
 const dispatchableMutationRefs = new Set<string>();
 // Per ref, the clientMutationIds of that ref's durably committed rows this tab
-// has not yet seen settled. The fallback's ordering guard asks exactly one
+// has not yet proven handled. The fallback's ordering guard asks exactly one
 // question - does this ref have a committed row that has not been delivered? -
-// and this map answers it, less the rows in provenDeliveries, with the rows
-// themselves rather than a boolean that has to be guessed at. Deliberately NOT the mutation pins: that is a
+// and this map answers it with the rows themselves rather than a boolean that
+// has to be guessed at. Deliberately NOT the mutation pins: that is a
 // retention pin, and a canceled row (which leaves only on an explicit Retry or
 // the thread going away) keeps a ref pinned with nothing left to deliver.
 //   - a commit whose row is not born-canceled adds that row's id (every writer
 //     can name its row: the send funnel from the record, the recovery writes
 //     from the record they create or the id they reopen);
-//   - a settle write that landed (settleReceipt / settleApplied) removes it;
+//   - a settle that proves delivery (settleReceipt / settleApplied) removes it;
 //   - a successful read replaces the ref's ids with the non-canceled rows it
 //     observed - also how a persisted row this tab never committed (a reload,
 //     another tab) enters the set;
@@ -1812,29 +1810,23 @@ const dispatchableMutationRefs = new Set<string>();
 //     storage is unreadable is precisely the reorder this guard exists to
 //     prevent.
 const undeliveredMutationIds = new Map<string, Set<string>>();
-// The ids whose delivery the daemon proved while their settle has not landed.
-// Storage that refuses the settle leaves the durable row reading as
-// undelivered, so the proof is kept beside the rows and outlives every read of
-// them. An id leaves when its row is settled or gone.
-const provenDeliveries = new Set<string>();
-// The guard's question for the fallback admission.
+// Whether the guard's question is answered yes for a ref, for the places that
+// want a bool (the fallback admission, disarmQuiescedMutationArm).
 function hasUndeliveredMutation(ref: string): boolean {
-  for (const id of undeliveredMutationIds.get(ref) ?? []) if (!provenDeliveries.has(id)) return true;
-  return false;
+  return (undeliveredMutationIds.get(ref)?.size ?? 0) > 0;
 }
 function noteUndeliveredMutation(ref: string, clientMutationId: string): void {
   const ids = undeliveredMutationIds.get(ref) ?? new Set<string>();
   ids.add(clientMutationId);
   undeliveredMutationIds.set(ref, ids);
 }
-// A row that is settled or gone, from the two settle writes (see the runtime's
-// storage wiring) and every write that removes rows. This is what clears a settled row - no read required, so a settle
+// A proven delivery, from the two settle writes (see the runtime's storage
+// wiring). This is what clears a settled row - no read required, so a settle
 // whose clearing refresh fails cannot leave the guard armed forever. Only the
 // id removal lives here; the read invalidation is separate and unconditional
 // (see noteMutationStateChange), because a settle for a row this tab never
 // registered still changed the ref's outbox.
 function noteHandledMutation(clientMutationId: string): void {
-  provenDeliveries.delete(clientMutationId);
   for (const [ref, ids] of undeliveredMutationIds) {
     if (!ids.delete(clientMutationId)) continue;
     if (ids.size === 0) undeliveredMutationIds.delete(ref);
@@ -1844,7 +1836,6 @@ function noteHandledMutation(clientMutationId: string): void {
 // exactly the rows that read observed as non-canceled work.
 function replaceUndeliveredMutations(ref: string, clientMutationIds: Iterable<string>): void {
   const ids = new Set(clientMutationIds);
-  for (const id of undeliveredMutationIds.get(ref) ?? []) if (!ids.has(id)) provenDeliveries.delete(id);
   if (ids.size === 0) undeliveredMutationIds.delete(ref);
   else undeliveredMutationIds.set(ref, ids);
 }
@@ -2136,7 +2127,7 @@ function foregroundDispatchReady(ref: string): boolean {
 // that set for its own sake, and the clause's absence only means "the client is
 // current and the ref is not fenced" - the admission the fallback needs. The
 // refs that DO hold durable work are covered separately, by the fallback's own
-// ordering guard: hasUndeliveredMutation (a committed row this tab has not
+// ordering guard: undeliveredMutationIds (the committed rows this tab has not
 // proven delivered) plus inflightDurableEnqueues (a durable enqueue for the ref
 // still in flight).
 function currentDispatchClient(
@@ -2439,7 +2430,11 @@ function handleDiscoveredMutations(
         runtime.idleRecovery.set(ref, last);
         return false;
       }
-      runtime.idleRecovery.set(ref, { key, retryAt: now + 60_000 });
+      // Only a read sends an unanswered request again, so one that waits out
+      // its pause is read when that ends. A resend re-queues under a new row,
+      // so a pause it starts always comes with a new key.
+      const dueAt = daemonlessResends.get(ref)?.dueAt ?? 0;
+      runtime.idleRecovery.set(ref, { key, retryAt: dueAt > now ? dueAt : now + 60_000 });
       return true;
     });
   } else {
@@ -2574,31 +2569,25 @@ function getMutationRuntime(): MutationRuntime | null {
         if (isCurrentMutationRuntime(runtime)) threadsStore.setState({ mutationWriteStalled: waiting });
       },
     });
-  // A settle resolves a committed row's id. `settleReceipt` is the
-  // dispatcher's receipt commit and `settleApplied` the live-submission
-  // reconciliation. This is what clears a settled row: no read has to succeed
-  // for the guard to stand down. A settle that found no row resolves the id as
-  // well. A `settleApplied` that storage refuses still carries the authority's
-  // proof of delivery; the dispatcher's onDelivered carries a receipt's. The
+  // A proven delivery is what resolves a committed row's id: the two settle
+  // writes are the only place this tab learns that a committed row reached the
+  // daemon. `settleReceipt` is the dispatcher's receipt commit and
+  // `settleApplied` the live-submission reconciliation. This is what clears a
+  // settled row: no read has to succeed for the guard to stand down. The
   // invalidation is unconditional and comes with the settled record's own ref,
   // so a settle for a row this tab never registered still invalidates that
   // ref's in-flight reads (see noteMutationStateChange).
   const settleReceipt = storage.settleReceipt.bind(storage);
   storage.settleReceipt = async (clientMutationId, projectionState, queueEntryIds) => {
     const settled = await settleReceipt(clientMutationId, projectionState, queueEntryIds);
-    noteHandledMutation(clientMutationId);
+    if (settled) noteHandledMutation(clientMutationId);
     return settled;
   };
   const settleApplied = storage.settleApplied.bind(storage);
   storage.settleApplied = async (clientMutationId, options) => {
-    try {
-      const settled = await settleApplied(clientMutationId, options);
-      noteHandledMutation(clientMutationId);
-      return settled;
-    } catch (error) {
-      provenDeliveries.add(clientMutationId);
-      throw error;
-    }
+    const settled = await settleApplied(clientMutationId, options);
+    if (settled) noteHandledMutation(clientMutationId);
+    return settled;
   };
   // The settlement's wire sweep retires the wire's sibling rows from storage;
   // their in-memory registrations resolve through this listener, fired inside
@@ -2691,9 +2680,6 @@ function getMutationRuntime(): MutationRuntime | null {
     },
     onRefused: (record) => {
       if (isCurrentMutationRuntime(runtime)) publishUnsentMessage({ clientMutationId: effectiveWireId(record) });
-    },
-    onDelivered: (record) => {
-      provenDeliveries.add(record.clientMutationId);
     },
     onClearResponse: applyClearResponse,
     onHumanNoteReconciled: (record) => {
@@ -2816,7 +2802,7 @@ export async function readMutationPersistence(targetRef?: string): Promise<Mutat
     left.intentSequence - right.intentSequence;
   merged.sort(bySequence);
   mergedRecovery.sort(bySequence);
-  const inQueue = messagesInQueue(merged, mergedRecovery);
+  const inQueue = messagesInQueue(merged);
   const waiting = new Map(
     mergedRecovery
       .filter((record) => inQueue.has(record.clientMutationId))
@@ -2845,7 +2831,7 @@ function takenBackMessage(ref: string, messageId: string): Promise<MutationRecov
       const { outbox, recovery } = await readMutationPersistence(ref);
       const message = recovery.find((record) => record.clientMutationId === messageId);
       const asking = outbox.filter((record) => record.state !== "canceled");
-      if (!message && messagesInQueue(asking, []).has(messageId)) return;
+      if (!message && messagesInQueue(asking).has(messageId)) return;
       unsubscribe();
       resolve(message && !mayHaveRunInQueue(message) ? message : undefined);
     };
@@ -4314,16 +4300,10 @@ function threadReadParams(
 // The heldSnapshot a pending hydration's thread/read carries: the base
 // model's held history identity, when it has one with a recorded
 // incarnation (a v6 model that has completed at least one latest-window
-// read), at the length up to which that history misses nothing.
+// read).
 function heldSnapshotFor(baseModel: ThreadModel | undefined): SnapshotIdentity | undefined {
   const history = baseModel?.history;
-  return history?.incarnation === undefined
-    ? undefined
-    : { incarnation: history.incarnation, length: wholeLengthOf(history) };
-}
-
-function wholeLengthOf(history: HistoryState): number {
-  return history.wholeLength ?? history.length;
+  return history?.incarnation === undefined ? undefined : { incarnation: history.incarnation, length: history.length };
 }
 
 // A held snapshot whose length the kept update log no longer reaches (spec's
@@ -4787,7 +4767,7 @@ async function readThreadHydration(
     heldHistory !== undefined &&
     !historyFallback(response) &&
     readDisposition(heldHistory, response) === "merge" &&
-    (response.snapshot?.length ?? 0) > wholeLengthOf(heldHistory)
+    (response.snapshot?.length ?? 0) > heldHistory.length
   ) {
     if (!canIssue()) throw new Error("Thread hydration attempt was retired");
     renewsOlderCursor = false;
@@ -4829,9 +4809,7 @@ async function readThreadHydration(
     (poisonedOutline ||
       refreshDiscardsBase ||
       (previewIncarnation !== undefined && previewIncarnation === response.snapshot?.incarnation));
-  if (pending.baseModel && answersInWholeRows(ref, pending)) {
-    pending.baseModel = withHeldBackRows(pending.baseModel, pending);
-  }
+  if (pending.baseModel) pending.baseModel = withHeldBackRows(pending.baseModel, ref, pending);
   const base = pending.baseModel ?? (preserveFallback ? timedOutPreview : undefined);
   const model =
     (!discardHeldHistory || preserveFallback) && (!paintedPreview || response.deltaOnly) && base?.history !== undefined
@@ -5560,7 +5538,7 @@ export function noteSaveWaits(ref: string): boolean {
 // fallback in enqueueMutationIntent and its no-IndexedDB branch. It re-earns the
 // admission the dispatcher would grant (currentDispatchClient, which re-checks
 // the wired client and the ref's fences) and refuses to jump earlier durable
-// work for the ref: hasUndeliveredMutation sees the committed rows this tab has
+// work for the ref: undeliveredMutationIds holds the committed rows this tab has
 // not proven delivered, and inflightDurableEnqueues counts durable enqueues
 // whose write has not settled yet. Returns the client to dispatch against, or
 // null when a fence or either ordering guard refuses it - the caller decides
@@ -5648,8 +5626,7 @@ async function trackOutboxWrite<T>(
 }
 
 // Remove a ref's dispatch arm once the ref is genuinely idle: it has no
-// unsettled durable work (a non-canceled outbox row, also one whose delivery is
-// proven but whose settle the dispatcher still owes) and no durable enqueue
+// undelivered durable work (a non-canceled outbox row) and no durable enqueue
 // still in flight. Ownership is deliberately NOT consulted - the arm is shared
 // state, and with ownership two clicks can each decline to remove it (A's
 // because B was still in flight at A's failure, B's because B never added it),
@@ -5659,7 +5636,7 @@ async function trackOutboxWrite<T>(
 // whose only row is canceled (which leaves only on an explicit Retry or the
 // thread going away) stays pinned forever.
 function disarmQuiescedMutationArm(ref: string): void {
-  if (!undeliveredMutationIds.has(ref) && (inflightDurableEnqueues.get(ref) ?? 0) === 0) {
+  if (!hasUndeliveredMutation(ref) && (inflightDurableEnqueues.get(ref) ?? 0) === 0) {
     dispatchableMutationRefs.delete(ref);
   }
 }
@@ -5817,8 +5794,8 @@ async function enqueueMutationIntent(
     // so the waiver does not wait for the reconcile's own watchdog.
     //
     // A fallback send must not jump an earlier durable send for the ref, and
-    // two in-memory facts cover what this tab can see. hasUndeliveredMutation
-    // sees the ref's committed rows this tab has not proven delivered. (Not
+    // two in-memory facts cover what this tab can see. undeliveredMutationIds
+    // holds the ref's committed rows this tab has not proven delivered. (Not
     // the mutation pins: that is a retention pin, and a canceled row keeps a
     // ref pinned with nothing left to deliver, so reading it would refuse the
     // fallback for a ref whose only row a Stop already canceled.) And
@@ -5857,8 +5834,7 @@ async function enqueueMutationIntent(
       throw error;
     }
     // The admission above proved the ref has no undelivered work and no enqueue
-    // in flight: drop the arm unless a settle is still owed - see
-    // disarmQuiescedMutationArm.
+    // in flight, so it is idle: drop the arm - see disarmQuiescedMutationArm.
     disarmQuiescedMutationArm(ref);
     //
     // The forfeited cross-tab Stop fence: this send carries no click-time stop
@@ -6242,63 +6218,21 @@ function applyHydrationResponseCut(pending: PendingThreadHydration, ref: string,
 // An answer of whole rows names only its window, so an update held back for it
 // is the only word on a held row outside that window. An outline answer names
 // every change since the held snapshot, or replaces the window.
-function answersInWholeRows(ref: string, pending: PendingThreadHydration): boolean {
-  return !outlineProtocolEnabled(pending.client) || outlineReadsDisabled(ref);
-}
-
-function withHeldBackRows(model: ThreadModel, pending: PendingThreadHydration): ThreadModel {
+function withHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
+  if (outlineProtocolEnabled(pending.client) && !outlineReadsDisabled(ref)) return model;
   return refreshHeldRows(
     model,
     pending.notifications.map((update) => update.notification),
   );
 }
 
-// What the page shows when a read ends without an answer. The next update moves
-// the length past those the read held back, and no answer to a later read names
-// them again, so they fold in like live ones. The read may itself have been
-// sent for rows the page missed: the history keeps the length up to which it is
-// whole, for the next read to name. Two models take no new rows here. A saved
-// preview is confirmed by its next read, from the saved copy's own length. An
-// answer in whole rows finds the gap above the held rows by its window, which a
-// row past the gap would hide.
-function shownAfterLostRead(
-  kind: HydrationOwnerKind,
-  ref: string,
-  model: ThreadModel,
-  pending: PendingThreadHydration,
-): ThreadModel {
-  const { history } = model;
-  const owing =
-    history?.incarnation === undefined || history.wholeLength !== undefined
-      ? model
-      : { ...model, history: { ...history, wholeLength: history.length } };
-  if (answersInWholeRows(ref, pending)) {
-    const refreshed = withHeldBackRows(owing, pending);
-    return refreshed === owing ? owing : withoutBackgroundBodies(kind, ref, refreshed);
-  }
-  if (!displayConfirmedLive(owing)) return owing;
-  const { model: folded } = replayHydrationNotifications(owing, pending.notifications);
-  return folded === owing ? owing : withoutBackgroundBodies(kind, ref, captureOutlineHistory(ref, folded, owing, true));
-}
-
-// Ends a read of a conversation that stays on the page, and gets no answer.
-function loseRead(
-  kind: HydrationOwnerKind,
-  ref: string,
-  pending: PendingThreadHydration,
-  pendingHydrations: Map<string, PendingThreadHydration>,
-): void {
-  const { threads, watchedThreads } = threadsStore.getState();
-  const shown = (kind === "watched" ? watchedThreads : threads).get(ref);
-  const kept = shown && shownAfterLostRead(kind, ref, shown, pending);
-  if (kept && kept !== shown) (kind === "watched" ? putWatchedThreadModel : putThreadModel)(ref, kept);
-  retirePendingHydration(ref, pending, pendingHydrations);
-}
-
-// An offscreen conversation keeps no bodies.
-function withoutBackgroundBodies(kind: HydrationOwnerKind, ref: string, model: ThreadModel): ThreadModel {
-  if (kind === "watched") return watchIncludeTurns.get(ref) ? model : pruneBackgroundHistoryBodies(model);
-  return isEntryTranscriptBackgroundOnly(ref) ? normalizeBackgroundHistoryBodies(ref, model) : model;
+// The page's own model takes the rows of a read that ends without an answer. An
+// offscreen conversation keeps no bodies, as with a live update.
+function shownWithHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
+  const refreshed = withHeldBackRows(model, ref, pending);
+  return refreshed !== model && isEntryTranscriptBackgroundOnly(ref)
+    ? normalizeBackgroundHistoryBodies(ref, refreshed)
+    : refreshed;
 }
 
 function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration, keep = 0): void {
@@ -6579,7 +6513,7 @@ function beginThreadHydration(
   const attempt = (trackedHydrationAttempts.get(ref) ?? 0) + 1;
   trackedHydrationAttempts.set(ref, attempt);
   const previousPending = pendingThreadHydrations.get(ref);
-  const held = model && previousPending ? shownAfterLostRead("thread", ref, model, previousPending) : model;
+  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingThreadHydrations);
   const readSequence = (threadReadSequences.get(ref) ?? 0) + 1;
   threadReadSequences.set(ref, readSequence);
@@ -6609,7 +6543,7 @@ function beginWatchedHydration(
   includeTurns: boolean,
 ): PendingThreadHydration {
   const previousPending = pendingWatchedHydrations.get(ref);
-  const held = model && previousPending ? shownAfterLostRead("watched", ref, model, previousPending) : model;
+  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingWatchedHydrations);
   // Only a history-requesting read orders the repair-status sequence: a
   // lean watch the hub can answer without touching the transcript index
@@ -6687,13 +6621,6 @@ function replayHydrationNotifications(
   return { model: hydrated, appliedAt, waitUnread };
 }
 
-// The outline cache takes a read at the read's own cut. Rows replayed onto it
-// are written like any live update, or the next one would advance the saved
-// snapshot past them.
-function cacheReplayedHistory(ref: string, read: ThreadModel, replayed: ThreadModel): void {
-  if (replayed.history !== read.history) captureOutlineHistory(ref, replayed, read, true);
-}
-
 // An older daemon's status frame carries no askPending, so the fold keeps the
 // flags of the last read. They are out of date once the session starts to
 // wait, or leaves a wait the model still shows; only a read says which
@@ -6708,6 +6635,13 @@ function statusLeavesWaitUnread(n: AnyNotification, before: ThreadModel, after: 
     !SHUT_DOWN_STATUSES.has(after.status.type) &&
     (after.status.type === "awaiting" || after.askPending || after.awaitingAnswer)
   );
+}
+
+// The outline cache takes a read at the read's own cut. Rows replayed onto it
+// are written like any live update, or the next one would advance the saved
+// snapshot past them.
+function cacheReplayedHistory(ref: string, read: ThreadModel, replayed: ThreadModel): void {
+  if (replayed.history !== read.history) captureOutlineHistory(ref, replayed, read, true);
 }
 
 // The clientMutationIds a published model holds. A delta read names only the
@@ -8037,7 +7971,12 @@ function scheduleOwnedHydrationRetry(kind: HydrationOwnerKind, ref: string, pend
   // must be able to see that no attempt is in flight for this ref. A newer
   // attempt already owns the entry, so leave that one — and its retry — alone.
   if (pendingHydrations.get(ref) !== pending) return;
-  loseRead(kind, ref, pending, pendingHydrations);
+  // The retry may answer with whole rows, which name no older change.
+  const { threads, watchedThreads } = threadsStore.getState();
+  const shown = (kind === "watched" ? watchedThreads : threads).get(ref);
+  const kept = shown && shownWithHeldBackRows(shown, ref, pending);
+  if (kept && kept !== shown) (kind === "watched" ? putWatchedThreadModel : putThreadModel)(ref, kept);
+  retirePendingHydration(ref, pending, pendingHydrations);
   // A durably deleted target is terminal (see the `deletedRefs` field doc):
   // retire the lifecycle — cancelling its retry and settling any owner — and
   // arm nothing. markThreadDeletedIfFenced recorded the flag on the way here.
@@ -10049,8 +9988,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     try {
       await requestMappingConflict("thread/compact/start", { ref });
     } catch (error) {
-      // The answer comes when the compaction ends, however long that takes. The
-      // thread's status shows it running and over.
+      // A daemon of an older version answers when the compaction ends, however
+      // long that takes. The thread's status shows it running and over.
       if (!(error instanceof RequestTimeoutError)) throw error;
     }
   },
@@ -10386,7 +10325,7 @@ export async function clearCachedSessions(): Promise<{ committed: boolean }> {
     clearHydrationDemands.set(kind, demands);
     for (const [ref, pending] of [...pendingHydrations]) {
       demands.set(ref, hydrationOwnerGeneration(kind, ref));
-      loseRead(kind, ref, pending, pendingHydrations);
+      retirePendingHydration(ref, pending, pendingHydrations);
     }
   }
   residencyIfCreated?.retireClaims();
@@ -10705,7 +10644,6 @@ export function resetThreadsStoreForTests(): void {
   retireAllOwnedHydrations();
   inflightDurableEnqueues.clear();
   undeliveredMutationIds.clear();
-  provenDeliveries.clear();
   mutationStateGenerations.clear();
   discoveryReadGenerations.clear();
   dispatchableMutationRefs.clear();

@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"syscall"
-	"time"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -65,8 +62,8 @@ func (s *Session) hydrationReset() {
 // and the entry model — and only the dropped payload sub-values are copied
 // from the decoded entry. A line already decoded in the running turn is served
 // from the memo, and a line decoded here is recorded for the turn's later
-// rounds, and a read the disk refuses is tried again (awaitStoredEntry). Request
-// preparation calls this; readers that can run between turns call decodeTurn.
+// rounds. Request preparation calls this; readers that can run between turns
+// call decodeTurn.
 func (s *Session) hydrateTurn(ctx context.Context, t schema.Turn) (schema.Turn, error) {
 	return s.hydrateTurnWith(ctx, t, true)
 }
@@ -87,11 +84,7 @@ func (s *Session) hydrateTurnWith(ctx context.Context, t schema.Turn, retain boo
 	stored := *t.Stored
 	written, ok := s.hydrationLookup(stored)
 	if !ok {
-		read := s.readStoredEntry
-		if retain {
-			read = s.awaitStoredEntry
-		}
-		entry, err := read(ctx, stored)
+		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
 		if err != nil {
 			return schema.Turn{}, err
 		}
@@ -134,53 +127,6 @@ func (s *Session) hydrateTurnWith(ctx context.Context, t schema.Turn, retain boo
 	t.Message.Content = content
 	t.BodyStub = nil
 	return t, nil
-}
-
-func (s *Session) readStoredEntry(ctx context.Context, stored schema.TurnStored) (transcript.Entry, error) {
-	return readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
-}
-
-// refusedReadLimit is how long a turn waits for a disk that refuses it every read.
-const refusedReadLimit = 10 * time.Minute
-
-// readRefusedByDisk reports whether a read failed with an I/O error, which says
-// nothing about what is stored: the same read can work later.
-func readRefusedByDisk(err error) bool { return errors.Is(err, syscall.EIO) }
-
-// awaitStoredEntry is readStoredEntry for the running turn, which cannot ask the
-// model without the entry. While the disk refuses the read the turn waits and
-// reads again, at the pace of a refused write, until ctx ends or refusedReadLimit
-// has passed without one good read.
-func (s *Session) awaitStoredEntry(ctx context.Context, stored schema.TurnStored) (transcript.Entry, error) {
-	for attempt := 0; ; attempt++ {
-		entry, err := s.readStoredEntry(ctx, stored)
-		if !s.waitsForRead(readRefusedByDisk(err)) {
-			return entry, err
-		}
-		again := s.sclock().NewTimer(backoffDelay(attempt, jobNotificationRetryInitialDelay, jobNotificationRetryMaxDelay))
-		select {
-		case <-ctx.Done():
-			again.Stop()
-			return transcript.Entry{}, ctx.Err()
-		case <-again.C():
-		}
-	}
-}
-
-// waitsForRead notes how the running turn's last read went, and reports whether
-// the turn waits for another try.
-func (s *Session) waitsForRead(refused bool) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !refused {
-		s.execution.readRefusedSince = time.Time{}
-		return false
-	}
-	now := s.sclock().Now()
-	if s.execution.readRefusedSince.IsZero() {
-		s.execution.readRefusedSince = now
-	}
-	return now.Sub(s.execution.readRefusedSince) < refusedReadLimit
 }
 
 // hydrateCapturedTurnsBestEffort hydrates the stubs in a captured history copy,

@@ -180,10 +180,7 @@ Each job has at most one `active_run` (always `running` when present):
        `notes/human/set`, and claimed queue entries; a raw active turn ID does
        not bypass it. Every other busy state shares one grace-bounded wait
        path (`pending`, `target_busy` or `queued_behind_ask`) so waiting input
-       and human decisions drain without an interrupt fence. A start that a Stop
-       ended is not waiting input, also while the session still owes its message
-       to the conversation and shows the turn as open: its run is over, and it
-       does not hold the fire.
+       and human decisions drain without an interrupt fence.
      - **Active turn:** interrupt the active turn with a deterministic
        interrupt mutation ID, emit an `interrupted_active_turn` notice, then
        start the scheduled turn once the interrupt fence clears. If the start
@@ -210,23 +207,10 @@ Each job has at most one `active_run` (always `running` when present):
        with a `blocked` notice carrying the terminal reason and no retry; only
        grace expiry carries the pending wait reason on the notice. A sticky
        target that is missing
-       still creates its replacement session. A session program that ended
-       without saving its session is a rejected launch and carries the program's
-       own error. A launch that is over and can be shown neither to have started
-       a session nor not to have started one finishes the slot as `failed` on the
-       next try, with a text that asks the person to look for the session; see
-       [a start that a hub restart cut off](message-recovery.md#a-start-that-a-hub-restart-cut-off).
-       A launch that is still under way is waited for.
-       If a target disappears between
+       still creates its replacement session. If a target disappears between
        the target read and the interrupt call, an explicit target finalizes
        once as `target_missing` (no second start attempt or duplicate failure
        streak), while a sticky target creates its replacement session.
-     - **Hub restart during the start of a new session:** the retry sends the
-       slot's own start ID again. It adopts the session the earlier hub started, or
-       starts it when none was started, so one slot never makes two sessions.
-     - A retry that ends as the one before it leaves the job as it was, and open
-       pages hear of no change. A retry that cannot stop the running turn is the
-       exception: it records the failed stop and then the refused start.
      - On accepted dispatch, persist `active_run` (`running`), clear
        `pending`, advance `last_slot`, and emit a `delivered` notice whose
        `reason` preserves `queued_behind_ask` or `interrupted_active_turn` when

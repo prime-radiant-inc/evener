@@ -202,8 +202,6 @@ type refusedAppend struct {
 	// wrote is what the append may have left there. Only these bytes are the
 	// store's to cut; any others are another writer's.
 	wrote []byte
-	// folds are the folds of the durable bytes, once a read has asked for them.
-	folds *journalFolds
 }
 
 // Open opens (creating if needed) the jobs.jsonl at path and recovers the next
@@ -501,16 +499,6 @@ func (s *Store) foldsLocked() (*journalFolds, error) {
 	if err := s.ensureOpenLocked(); err != nil {
 		return nil, err
 	}
-	if s.refused != nil {
-		if s.refused.folds == nil {
-			folds, _, err := s.foldJournalLocked()
-			if err != nil {
-				return nil, err
-			}
-			s.refused.folds = folds
-		}
-		return s.refused.folds, nil
-	}
 	current, err := s.cursorAtEndLocked()
 	if err != nil {
 		return nil, err
@@ -526,28 +514,18 @@ func (s *Store) foldsLocked() (*journalFolds, error) {
 	}
 	// Only a foreign writer leaves events out of sequence or a last line with no
 	// newline. Neither can extend a fold, so sort and fold the whole journal.
-	folds, consumed, err := s.foldJournalLocked()
+	events, consumed, err := s.readJournalLocked()
 	if err != nil {
 		return nil, err
 	}
-	if len(tail) == 0 && consumed == s.cursor.offset {
-		s.cursor.folds = *folds
-	}
-	return folds, nil
-}
-
-// foldJournalLocked sorts and folds the whole journal, and reports the offset
-// just past the last newline it read.
-func (s *Store) foldJournalLocked() (*journalFolds, int64, error) {
-	events, consumed, err := s.readJournalLocked()
-	if err != nil {
-		return nil, 0, err
-	}
-	folds := &journalFolds{}
+	var folds journalFolds
 	for _, e := range orderedBySeq(events) {
 		folds.apply(e, journalRange{})
 	}
-	return folds, consumed, nil
+	if len(tail) == 0 && consumed == s.cursor.offset {
+		s.cursor.folds = folds
+	}
+	return &folds, nil
 }
 
 // CommittedJournalState is one snapshot of a store's committed journal.
@@ -963,10 +941,8 @@ func (s *Store) LoadEventsWhere(keep func(*Event) bool) ([]Event, error) {
 }
 
 func (s *Store) loadEventsWhereLocked(keep func(*Event) bool) ([]Event, error) {
-	if s.refused == nil {
-		if _, err := s.recoverTrailingLineLocked(context.Background()); err != nil {
-			return nil, err
-		}
+	if _, err := s.recoverTrailingLineLocked(context.Background()); err != nil {
+		return nil, err
 	}
 	var events []Event
 	err := s.scanJournalLocked(0, 0, func(line journalLine) {
@@ -1638,6 +1614,11 @@ func (s *Store) trailingLineFromHandleLocked(ctx context.Context, size int64) (i
 // unexamined tail. Those are the separately filed bug; see CommittedJournal's
 // baseline note.
 func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, err error) {
+	if s.refused != nil {
+		// The end of the file belongs to an append the disk refused, and only
+		// takeBackRefusedLocked may cut it.
+		return false, nil
+	}
 	named, statErr := s.fs.Stat(s.path)
 	if statErr != nil {
 		if os.IsNotExist(statErr) {

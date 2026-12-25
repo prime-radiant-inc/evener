@@ -1,4 +1,4 @@
-import { type NavigationSessionSummary, WireError } from "@evener/appwire-client";
+import type { NavigationSessionSummary } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { sessionReadProgress } from "../../stores/readProgress";
-import { threadsStore } from "../../stores/threads";
 import { seenThroughToMark, seenThroughWithMotion, useMarkSessionSeenOnOpen } from "./markSeen";
 
 const REF = "local:01SEEN";
@@ -360,110 +359,4 @@ test("opening a row the hub cannot decide records this browser's read mark", asy
   showRow({ updated_at: updatedAt });
   renderHook(() => useMarkSessionSeenOnOpen(REF));
   await waitFor(() => expect(sessionReadProgress.isSeen(afterReload)).toBe(true));
-});
-
-// openWhileHubFails marks FIRST_TURN over a connection that is lost before the
-// hub answers, then closes the pane: what is left is only the waiting mark.
-async function openWhileHubFails(error: Error, fields: Partial<NavigationSessionSummary> = {}): Promise<FakeClient> {
-  showRow({ unseen: true, turn_ended_at: FIRST_TURN, ...fields });
-  const failing = connectFake();
-  failing.on(SEEN_SET, () => Promise.reject(error));
-  const pane = renderHook(() => useMarkSessionSeenOnOpen(REF));
-  await settle();
-  pane.unmount();
-  expect(marks(failing)).toEqual([markFor(FIRST_TURN)]);
-  return failing;
-}
-
-async function reconnect(client: FakeClient): Promise<void> {
-  act(() => {
-    client.emitStateChange("reconnecting");
-    client.emitStateChange("ready");
-  });
-  await settle();
-}
-
-const rowIsSeen = (turn: string) => sessionReadProgress.isSeen({ ref: REF, unseen: true, turn_ended_at: turn });
-
-test("a mark the hub never answered goes again on every reconnect until it lands, then no more", async () => {
-  const client = await openWhileHubFails(new Error("connection closed"));
-  expect(rowIsSeen(FIRST_TURN)).toBe(true);
-  // An error of the hub's own says nothing about the mark either.
-  client.on(SEEN_SET, () => Promise.reject(new WireError("store error", -32603)));
-  await reconnect(client);
-  expect(marks(client)).toHaveLength(2);
-
-  const second = connectFake();
-  await settle();
-  expect(marks(second)).toEqual([markFor(FIRST_TURN)]);
-  await reconnect(second);
-  expect(marks(second)).toHaveLength(1);
-});
-
-test("a mark still unanswered when its connection is replaced goes over the new one, whatever the old one says", async () => {
-  showRow({ unseen: true, turn_ended_at: FIRST_TURN });
-  const first = connectFake();
-  let refuse: (error: Error) => void = () => {};
-  first.on(SEEN_SET, () => new Promise((_resolve, reject) => (refuse = reject)));
-  renderHook(() => useMarkSessionSeenOnOpen(REF)).unmount();
-  const second = new FakeClient("ready");
-  second.on(SEEN_SET, () => new Promise(() => {}));
-  act(() => connectionStore.getState().connect(second));
-  expect(marks(second)).toEqual([markFor(FIRST_TURN)]);
-  refuse(new WireError("refused", -32602));
-  await settle();
-  expect(rowIsSeen(FIRST_TURN)).toBe(true);
-});
-
-test("only the newest mark of a session waits, and an older read does not replace it", async () => {
-  await openWhileHubFails(new Error("connection closed"));
-  sessionReadProgress.markRead({ ref: REF, turn_ended_at: NEXT_TURN, unseen: true }, Date.parse(NEXT_TURN));
-  sessionReadProgress.markRead({ ref: REF, turn_ended_at: FIRST_TURN, unseen: true }, Date.parse(FIRST_TURN));
-  const next = connectFake();
-  await settle();
-  expect(marks(next)).toEqual([markFor(NEXT_TURN)]);
-});
-
-test.each([
-  { name: "already seen through it", unseen: false },
-  { name: "marked unread since", unseen: true },
-])("a waiting mark is dropped when the hub reports the session $name", async ({ unseen }) => {
-  await openWhileHubFails(new Error("connection closed"));
-  act(() => showRow({ unseen, turn_ended_at: FIRST_TURN, seen_through: SEEN_MARK }));
-  const next = connectFake();
-  await settle();
-  expect(marks(next)).toEqual([]);
-  expect(rowIsSeen(FIRST_TURN)).toBe(false);
-});
-
-test("a waiting mark that was made to clear an unread goes again though the hub's time already covers it", async () => {
-  showRow({ seen_through: SEEN_MARK, unseen: true, turn_ended_at: FIRST_TURN });
-  const failing = connectFake();
-  failing.on(ACTIVITY_READ, () => activityFor());
-  failing.on(SEEN_SET, () => Promise.reject(new Error("connection closed")));
-  renderHook(() => useMarkSessionSeenOnOpen(REF));
-  await settle();
-  const next = connectFake();
-  await settle();
-  expect(marks(next)).toEqual([markFor(FIRST_TURN)]);
-});
-
-test("a waiting mark is dropped when its session is deleted", async () => {
-  await openWhileHubFails(new Error("connection closed"));
-  threadsStore.setState({ deletedRefs: new Set([REF]) });
-  const next = connectFake();
-  await settle();
-  threadsStore.setState({ deletedRefs: new Set() });
-  await reconnect(next);
-  expect(marks(next)).toEqual([]);
-});
-
-test.each([
-  { name: "as invalid", code: -32602 },
-  { name: "because it does not know the method", code: -32601 },
-])("a mark the hub refuses $name is dropped, and the row shows the hub's state again", async ({ code }) => {
-  const client = await openWhileHubFails(new WireError("refused", code));
-  expect(rowIsSeen(FIRST_TURN)).toBe(false);
-  await reconnect(client);
-  expect(marks(client)).toHaveLength(1);
 });

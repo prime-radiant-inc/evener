@@ -20,10 +20,6 @@ Controls follow that ownership, not the preview text or connection status.
   only the local copy and leaves the daemon message queued. A refused queue
   cancellation stays visible as a dismissible control-failure row carrying the
   daemon's reason.
-- A steer of a queued message that the daemon refuses, as when the turn ends
-  first, never owned that message. The refusal stays while the message waits
-  and goes away by itself once the message has left the queue, delivered or
-  canceled. Only a copy the person has edited is kept.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
@@ -35,6 +31,8 @@ Controls follow that ownership, not the preview text or connection status.
   restarted, and never clears twice. The receipts are in
   `thread-clear-journal.json`, which the daemons of a project share: each
   changes only the records of the ref it serves, under a file lock.
+- Once a Clear has settled, the iPhone offers a message that a Stop held before it
+  with Edit instead of **Send now**, because its conversation is gone.
 - A delivery-uncertain message is otherwise one local message like any other:
   **Edit message** and **Remove from queue** reach it, and its row carries
   "Delivery uncertain" as a subtitle. That row is the browser's own
@@ -70,9 +68,16 @@ Controls follow that ownership, not the preview text or connection status.
 The browser checks a newly uncertain send against session history. While it
 waits for proof, one IndexedDB transaction every two seconds checks for changes
 another tab may have made without announcing them. An unchanged, parked queue
-gets another history check after a minute. A new send, a peer notification,
+gets another history check after a minute, or sooner when the pause of
+[a message whose session has no daemon](#a-message-whose-session-has-no-daemon)
+ends. A new send, a peer notification,
 reconnect or renewed focus wakes recovery immediately. A failed check stays
 eligible for the next scan. Waiting never authorizes a resend.
+
+A message that the browser reopens by itself after a history check keeps its
+place among the messages of its session. The messages behind it wait, however
+often the check repeats. A **Retry** that a person presses moves the message to
+the end.
 
 On connection or reconnect, the browser runs at most two offscreen history
 recovery reads at once. Open panes and independent watches read immediately.
@@ -100,9 +105,7 @@ blocked outbox copy cannot make an executing promotion or drain editable.
 
 The browser remembers recorded client mutation IDs for the life of the page,
 even while the session's pane is closed. A pending row with a matching ID stays
-hidden after the recorded item leaves the live transcript window. A message that
-the session's queue lists follows the transcript alone: it is hidden only while
-the transcript holds it.
+hidden after the recorded item leaves the live transcript window.
 
 A **Retry** of a canceled or delivery-uncertain row mints a fresh row at the
 queue's tail and settles the predecessor terminal. The predecessor keeps its
@@ -177,6 +180,15 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+Every client shows the session's queue in the session's order, whichever client
+wrote each message. In the browser, a message the session has already taken from
+the queue or started stands ahead of it. On the iPhone, a message that left the
+queue stands ahead of the rest of it at once, at rest too, before the session
+says which turn took it. In the browser, a message of this client that is not in
+the queue, such as one still being sent, uncertain or refused, stands before the
+first message this client wrote after it, and behind the whole queue when there
+is none.
+
 ## The New session form
 
 The browser saves the New session form while the person fills it in. The text, its
@@ -205,9 +217,6 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   a [refusal that speaks only for its own press](friction.md#c02-uncertain-session-creation)
   keeps the id. An id is not given up because the hub or the list of hosts has not
   yet said whether it is supported.
-- A hub that restarted in the middle of a start answers the repeated request with
-  the one session it is about; see
-  [below](#a-start-that-a-hub-restart-cut-off).
 - A session that was made removes the record and its attachments, also when the
   answer comes after the person left the form. The answer then opens nothing.
   Emptying the form removes them too. What the person typed while Start was
@@ -239,37 +248,33 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
 - Signing the browser out keeps the record, as it keeps composer drafts. Records
   belong to the page's origin, so a hub at another address does not see them.
 
-### A start that a hub restart cut off
+## One message in several tabs
 
-The hub picks the ID of a new session and records it before it launches the
-session program, which takes that ID (`serve --session-id`). The same request
-asked again, from any client or a scheduled job, therefore settles by looking for
-that session:
+The tabs of a browser share the outbox but not their connections. The tab that
+sees a message recorded removes its row for all of them, while another tab, on
+a slow or silent connection, may not have the message in its history yet. That
+tab keeps showing the message as on its way until it has it.
 
-- A program serves the session, or the session is saved: the answer is that
-  session, and its first message is delivered once.
-- Nothing is saved under the ID: no session was started, and the request starts it
-  now under the same ID. Files that a program left before it saved the session do
-  not count as one.
-- The earlier program is still coming up: it holds the session's lock, so a second
-  program ends by itself. The hub waits for the first one and answers with its
-  session. If the request cannot be launched again, for example because the
-  provider's key cannot be read, the start stays unconfirmed for as long as the
-  earlier launch may take, one minute by default. After that it is refused.
-- A program that ended without saving the session is a refused start with the
-  program's own error. The person's text stays, and Start starts anew. A scheduled
-  job ends its slot as `failed` with that error.
-- What cannot be read now, for example after a disk error, stays unconfirmed, and
-  the next try looks again.
-
-Two launches name no session. A program from an earlier version does not know the
-option, and the hub starts it all the same. An external harness can hold a
-conversation of its own before Evener has saved the session, so a missing session
-would not show that nothing was started. When such a launch ends with an error after
-the program ran, or the hub ends during it, nothing can show whether the session was
-started. The answer then asks the person to look for it in the session list and to
-start it again if it is not there. The hub does not start a second one by itself. A
-launch that is still under way is always waited for.
+- The tab that removes a row because its history names the message tells the
+  others which message it was. It names no other row. A message the person
+  removes, edits or cancels is not named, and goes or changes in every tab.
+- The other tab keeps a copy of a row it showed. It does so also when it found
+  the row gone before the word arrived; between the two the message is not
+  shown. When the word is lost, or comes from a tab that does not send it, the
+  message returns with the tab's next history.
+- The copy ends as soon as the tab's own history names the message, on its own or
+  as part of the message that steered or drained it. It also ends with a read of
+  the session that the tab asked for after it learned that the row was gone, from
+  the word or by finding it gone: a message that still waits is then in the
+  session's own queue. A page without any rows, or saved history that stands in
+  for a live read that failed, does not end it.
+- The copy ends with its conversation, when a Clear replaces it or the tab leaves
+  the session. It is in memory only: a reloaded tab reads the session anew.
+- The tab that removed the row does the same for itself while a read of the
+  session is out: the conversation it draws takes the update that names the
+  message only with the answer. The message stays on its way until then, also
+  when the read fails and is repeated or the connection is lost. A message that
+  was canceled is not named, and goes with the answer.
 
 ## Editing a message in the daemon's queue
 
@@ -306,28 +311,23 @@ no daemon runs the session, `pendingMutations` and `queue` carry what the
 journal holds and the transcript does not.
 
 - The answer is the one a resume would give. The hub and the restoring daemon
-  settle the journal against the transcript with the same code, so recorded
-  input is not reported, and a claim that never ran waits again. A start that
-  failed, or that a Stop ended, before the conversation held its message is
-  reported as input that ended: the resume records it as a failed or stopped turn
-  and does not run it. The queue also has the revision that the next daemon starts
-  with, native or ACP, so one revision never names two different queues. Reading
-  saves nothing and starts nothing.
+  settle the journal against the transcript with the same code, so recorded,
+  failed and Stop-ended input is not reported, and a claim that never ran waits
+  again. Reading saves nothing and starts nothing.
 - A running daemon is the only authority over its input. The hub reports the
   journal only while its roster establishes that no daemon owns the session.
 - A journal that is missing, torn or from another version reports no input. The
   read still serves the history.
-- Browser and shared-client rows show this input as waiting for the next turn, or
-  as input that did not run, whichever client sent it, once per mutation ID. The
-  recorded message replaces the row after a resume. Queue rows offer no Edit,
-  Remove or Steer now until then, because changing the queue takes the daemon.
+- The browser's rows show this input as waiting for the next turn,
+  whichever client sent it, once per mutation ID. The recorded message replaces
+  the row after a resume. Queue rows offer no Edit, Remove or Steer now until
+  then, because changing the queue takes the daemon.
+- The iPhone shows such a queue in the transcript as going with the next turn,
+  and offers no action on it.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: the hub may have
   [stopped trying](#a-session-that-crashed-with-messages-to-run).
-- The Swift iPhone client shows the held queue and other held input, such as a
-  message that was starting a turn, in the transcript, and says of input that
-  ended that it did not run. It offers no actions on them.
 
 ## A session that crashed with messages to run
 
@@ -335,29 +335,21 @@ The sender of an accepted message holds a receipt and does not send it again.
 When the session's daemon dies first, the hub therefore
 [starts the session again](../../cmd/evener-hub/crash_restart.go) without anyone
 acting, and the new daemon runs the messages in their order, each once. A turn
-the crash cut off counts as such a message, also one that a steer began, and is
-finished as after any resume. It can therefore repeat a command whose effect had
-already happened.
+the crash cut off counts as such a message, and is finished as after any resume.
+It can therefore repeat a command whose effect had already happened.
 
 - Only a crash counts: the daemon's process is gone and its rendezvous file is
   still there. A daemon that shuts down removes the file, whatever made it shut
   down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
 - Only input that would run counts, by the
-  [journal](../../agent/session_client_mutation_persist.go), and by the transcript
-  for a steer that a turn had taken and not answered. An idle session stays
-  stopped, and so does one whose waiting messages a Stop parked, one whose
-  journal makes no sense, and one with nothing but a goal to continue or a job's
-  notice to answer. The turn of such a notice [goes on](lifecycles.md#turn) once
-  somebody opens the session.
+  [journal](../../agent/session_client_mutation_persist.go) alone. An idle
+  session stays stopped, and so does one whose waiting messages a Stop parked,
+  one whose journal makes no sense, and one with nothing but a goal to continue.
 - A session that a person force-stopped, shut down, archived, cleared or deleted
-  stays stopped. So does one whose Stop
-  [found no daemon](#a-stop-whose-session-has-no-daemon). The hub remembers that
+  stays stopped. So does one whose Stop found no daemon. The hub remembers that
   Stop, and a shutdown the daemon died in, until the session is resumed, a
   daemon of it takes a later message from a person, or the hub itself restarts.
-  The unfinished turn then runs again. A Stop that a client still
-  [keeps](#a-stop-whose-session-has-no-daemon) ends it; after a Stop that was
-  refused, the person has to press Stop again. An ACP session waits for a
-  person's resume.
+  An ACP session waits for a person's resume.
 - The start is the resume a message uses, under the same locks and
   [pauses](#while-a-stopped-session-cannot-start). A message, a resume and the
   hub's own start give the session one daemon between them.
@@ -407,177 +399,11 @@ that waits there counts in every tab, whichever tab wrote it.
   connection is away.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
-  releases it. In the browser, a queued message that the session
-  accepted and does not show yet still counts as waiting.
-- Every client shows the session's queue in the session's order, whichever
-  client wrote each message. In the browser, a message the session has already
-  taken from the queue or started stands ahead of it. A message of this client
-  that is not in the queue, such as one still being sent, uncertain or refused,
-  stands before the first message this client wrote after it, and behind the
-  whole queue when there is none.
-- While a turn runs, the steers the session has accepted stand above its queue in
-  the browser, in the session's order: that turn takes them, also
-  when a queued message was accepted first. The other messages keep their places.
-  In a session of another harness, which takes steers only between turns, the
-  browser keeps the order of acceptance.
-- The daemon's history names a message that starts to run before its queue lets
-  go of it. The browser leaves such an entry out of the waiting messages, by the
-  client mutation ID and never by the text. An entry without an ID stays, and a message that
-  returns to the queue shows again.
-- The session also lists the other input it accepted and still holds, such as
-  steers a Stop parked, in the order it accepted them, also when no daemon runs
-  it. The browser shows those messages in that order, whichever client wrote
-  them. The session's order wins over the time a client
-  wrote a message; that time only places a message the session has not accepted
-  yet. A daemon that lists them by their ids gives no such order: there a client
-  shows its own messages by when they were written, and those of other clients
-  after them.
-- The iPhone shows the session's queue and behind it its own messages, then those
-  of other clients. A message the session accepted stands ahead of every one it
-  accepted later, whichever client wrote them, and one it has not accepted keeps
-  its place. While a turn runs, what that turn takes stands ahead of the queue:
-  its own message, the accepted steers and the messages they took. A steer the
-  session has accepted and does not list yet comes behind the ones it lists. A
-  list in the order of its ids gives no order among the messages here either.
-- On the iPhone, a queue frame with a lower revision than the queue it holds
-  for the same conversation takes no message off the screen: a read overtook the
-  frame. The same holds for a frame about inputs that ended. A frame without a
-  revision, or with the revision held, is taken, and a read always replaces both.
-- An uncertain message that the browser reopens by itself after a history check
-  keeps its place in that order. The messages behind it wait, however often the
-  check repeats. A **Retry** that a person presses moves the message to the end.
+  releases it. In the browser, a queued message that the session accepted and
+  does not show yet still counts as waiting.
 - A message that Stop held before it left never counts: no turn can come of it.
 - A Send on a session that needs a resume still resumes it when it is queued
   behind waiting messages.
-
-## One message in several tabs
-
-The tabs of a browser share the outbox but not their connections. The tab that
-sees a message recorded removes its row for all of them, while another tab, on
-a slow or silent connection, may not have the message in its history yet. That
-tab keeps showing the message as on its way until it has it.
-
-- The tab that removes a row because its history names the message tells the
-  others which message it was. It names no other row. A message the person
-  removes, edits or cancels is not named, and goes or changes in every tab.
-- The other tab keeps a copy of a row it showed. It does so also when it found
-  the row gone before the word arrived; between the two the message is not
-  shown. When the word is lost, or comes from a tab that does not send it, the
-  message returns with the tab's next history.
-- The copy ends as soon as the tab's own history names the message, on its own or
-  as part of the message that steered or drained it. It also ends with a read of
-  the session that the tab asked for after it learned that the row was gone, from
-  the word or by finding it gone: a message that still waits is then in the
-  session's own queue. A page without any rows, or saved history that stands in
-  for a live read that failed, does not end it.
-- The copy ends with its conversation, when a Clear replaces it or the tab leaves
-  the session. It is in memory only: a reloaded tab reads the session anew.
-- The tab that removed the row does the same for itself while a read of the
-  session is out: the conversation it draws takes the update that names the
-  message only with the answer. The message stays on its way until then, also
-  when the read fails and is repeated or the connection is lost. A message that
-  was canceled is not named, and goes with the answer.
-
-## A Stop with no answer
-
-Stop ends whatever its session runs; its request names no turn. A Stop that goes
-out again therefore must not reach a turn that began after the press. The
-browser and the iPhone keep in memory which turn ran when the
-person pressed Stop, and compare it with the next live read:
-
-- The same turn runs: the Stop goes out again under its own id.
-- No turn runs, but the read shows the stopped turn unfinished in the history or
-  as pending input: the daemon has just started and is about to run it again, so
-  the Stop goes out and ends it.
-- Another turn runs, or the stopped turn is over: the Stop settles and nothing
-  goes out.
-- The client does not know the turn: the Stop settles, unless the person pressed
-  its **Retry** in the browser. That is a new press, so the Stop goes out at the
-  next live read whatever runs then, and is meant for the turn the page showed at
-  the Retry from there on. Otherwise the person sees whether a turn still runs
-  and can press Stop again.
-
-The turn is not saved, so a Stop with no answer does not outlive the app: after a
-restart of the app or a reload of the page its turn is unknown. It is also
-unknown when the client had not seen a turn at the press, and to another page of
-the same browser: when that page reads the session first, it settles the Stop. A
-Stop that never went out, such as one pressed offline, goes out at the next live
-read whatever runs then. While the connection stays up, a Stop whose request
-timed out goes out again under its own id without a read before it.
-
-## A Stop whose session has no daemon
-
-A Stop that went out and got no answer keeps its place in front of the
-client's later messages until its outcome is known. When its session's daemon
-has died, no daemon can answer, and the hub starts none for a session a person
-stopped, so only one of those messages would start one.
-
-- The browser and the iPhone settle a Stop that has an unsent
-  message behind it when a read establishes that no daemon runs the session: its
-  status is `notLoaded` and its
-  [serving facts](history-content.md#serving-facts-and-status-comparison) name
-  the saved index without a fallback reason. The messages behind the Stop go out
-  as they would after its answer.
-- A Stop with nothing behind it stays while the client knows its turn, and is not
-  sent to the stopped session: there is no turn to end, and a Stop must not start
-  a daemon. By itself it also causes no further reads. The session's unfinished
-  turn runs again when the session next runs, and the client sends the Stop once
-  on its next live read, which ends that turn. A client that shows the
-  conversation makes that read when the hub reports that a daemon serves the
-  session again; any client makes it when it opens the conversation or
-  reconnects. A message written in the meantime makes the client read the session
-  again and settles the Stop as above.
-- A Stop whose turn the client [does not know](#a-stop-with-no-answer) settles.
-- What the Stop held stays held, and the Stop epoch stays where the press put it.
-  A held message that the person sends counts as a message behind the Stop.
-- Any other read leaves the Stop in its place, because the daemon may still run:
-  one that failed, such as for a machine that is away; saved history that stands
-  in for a failed live read; a session whose daemon must be restarted; and a hub
-  that sends no serving facts.
-- Settling the Stop resumes nothing and passes no resume fence. A session that a
-  person must resume keeps its messages waiting for that.
-- The daemon may have died before it recorded a Stop that settles this way. Its
-  unfinished turn then runs again ahead of the message, and a new Stop ends it.
-- A Stop also settles when it is refused because no turn
-  runs (`turnNotRunning`) or because no daemon serves the session
-  (`sessionUnavailable`, not to be retried). A Stop refused for any other reason
-  stays visible as a refused Stop.
-- Only a Stop settles this way. A message or a note save asks for something that
-  is still to be done; see the next section. A Clear leaves the line; see
-  [A Clear among a client's messages](#a-clear-among-a-clients-messages).
-
-## A message whose session has no daemon
-
-A message can be on its way when the hub or the session's daemon goes. Its
-outcome is then unknown, and while no daemon runs the session no later read can
-tell: only a request starts one. The browser and the iPhone
-therefore send the original again when a read establishes, as for a Stop, that no
-daemon runs the session. A note save goes the same way. A Stop does not: it waits
-as [described above](#a-stop-whose-session-has-no-daemon).
-
-- A message the read names, in the history or as
-  [input the session still holds](#input-a-stopped-session-still-holds), is
-  settled and not sent.
-- The original keeps its id and its place before the later messages. The hub
-  starts the session's daemon for it, and the session's journal knows the id: a
-  message it already accepted gets its recorded answer, and any other runs once.
-  This also holds when the first request arrives after all.
-- When no answer comes again, the client waits before it sends the message once
-  more: 1 second, then doubling to every 30 seconds, for as long as it is
-  connected and whether or not a screen shows the session. The browser starts at
-  2 seconds and doubles to a minute. A client neither reads nor sends once
-  nothing is uncertain.
-- A Stop pressed after the message wins, also one that got no answer itself. On
-  the phones the message is held like the others of that Stop, with **Send now**
-  and Discard or Cancel. In the browser it stays delivery-uncertain with its Edit
-  and Remove, and the messages behind it go on. In the browser, ending the
-  session counts like such a Stop: nothing written before it starts the session
-  again. A discarded or removed message never goes again.
-- A session that a person must resume keeps its messages until then, the
-  uncertain ones too. A deleted session refuses the message and starts no
-  daemon.
-- Any other read leaves the message delivery-uncertain, because a daemon may
-  still run and answer. The client reads again after the same pauses.
 
 ## A Clear among a client's messages
 
@@ -589,8 +415,7 @@ messages, so the messages behind it wait for its outcome.
   not to be retried. It leaves the line as a refused control and the messages
   behind it go out, also the answer that the session waits for. The refusal
   carries the daemon's reason, whether the hub or the daemon meets the work, and
-  every client shows it.
-  The person presses Clear again when it is offered.
+  every client shows it. The person presses Clear again when it is offered.
 - While the session is still being resumed there is no refusal: the Clear is
   offered until a daemon answers it. A session whose daemon is on its way out
   refuses it to be retried automatically.
@@ -615,9 +440,7 @@ messages, so the messages behind it wait for its outcome.
 - A message pressed before the Clear never moves, also when it reaches the line
   behind it. Neither does one that went out, a resend that repeats an earlier
   attempt under its id, or a control of the old conversation's queue. The old
-  conversation's instance refuses them, and they wait for the person. Once the
-  Clear has settled, the iPhone offers a message that a Stop held before it with
-  Edit instead of **Send now**, because its conversation is gone.
+  conversation's instance refuses them, and they wait for the person.
 - A Clear of unknown outcome keeps its place when it is offered again, so it
   never erases a message written after it.
 - A Clear offered again after its answer was lost finds another instance behind
@@ -643,57 +466,8 @@ daemon:
 - When the session was resumed for the request and then cannot be read, nothing
   is decided. The hub answers not accepted, to be retried automatically, unless
   the read itself got a definite refusal. A message, and the browser's note
-  save, stay in the outbox and go out again. The phone clients save notes and
-  remove links directly: they show the failure and keep the note as a draft.
-
-## While the session's machine is away
-
-A hub that has no channel to the session's machine refuses a message by name:
-not accepted, to be retried automatically. It answers the same when the channel
-goes while it is still preparing the request. Nothing went to the machine, so
-the client keeps no evidence of a delivery. The message stays an ordinary
-unsent one with its Edit and Remove, and the client offers it again, in order
-with the messages behind it, until the machine answers. If the session has
-stopped by then, the message resumes it like any other.
-
-A message is delivery-uncertain only once its request was on the way to that
-machine and no answer came back.
-
-## While a stopped session cannot start
-
-A message for a stopped session resumes it. The resume can fail for a reason
-that passes, for example when one of the session's files cannot be read for some
-seconds and the new daemon exits before it is ready. No daemon took the message,
-so nothing about it is unknown. The hub refuses it by name, as it does for a
-machine that is away: not accepted, to be retried automatically. The message
-stays an ordinary unsent one, and the client offers it again, in order with the
-messages behind it, until the session starts.
-
-- The hub paces the attempts, because every client offers its own messages every
-  few seconds and each attempt starts a process. After a failure it answers the
-  session's messages with that failure for 1 second, doubling to 30 seconds. The
-  next message then tries again.
-- A message that a daemon takes ends the pause, and so does a Resume that a
-  person presses. That a daemon started does not: one that is gone again before
-  it takes the message counts as one more failure. A Resume that a person presses
-  does not wait for the pause, and neither does a scheduled start.
-- Messages that come while a resume runs for another one share its outcome. They
-  start no daemon of their own when it fails.
-- The cause may never pass, for example when the session's working directory is
-  gone. The person can take the message back between two attempts: the browser
-  keeps its Edit and Remove, and the iPhone offers Discard
-  on touch and hold.
-- Every client that has the session open hears that a daemon serves it again, and
-  reads it anew. It does not matter who started the daemon, or whether the
-  client that did lost its connection before the daemon was ready. After a
-  forced stop that read also gives a client its controls back that stayed
-  connected all along. What it sent before the stop is still refused: the hub
-  first [waits for the client to answer a ping](../../cmd/evener-hub/app_sources.go),
-  and only what comes after the answer counts as sent since.
-- A session that waits for a person keeps its fence, and the hub reports its
-  messages as blocked: it was force-stopped, its daemon must be restarted, it
-  runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
-  of such a session, or the session it moved to was stopped.
+  save, stay in the outbox and go out again. The iPhone saves notes and
+  removes links directly: it shows the failure and keeps the note as a draft.
 
 ## Transactions and races
 
@@ -720,28 +494,6 @@ the browser's (`MutationStorageError` in
 [mutationOutboxIndexedDB.ts](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
 keeps the browser's error as its cause). A refused send keeps its draft. A hub's
 refusal keeps the hub's own text.
-
-One rule settles a receipt in the outboxes of the browser and the iPhone
-(`retainsAcceptedCopy` and `settlementRetiresRecovery` in the AppWire package).
-A `pending` receipt keeps an accepted copy of an input-bearing turn and of a note
-save until authoritative state describes it, a receipt-only control keeps none,
-and a recovery row a composer has edited outlives settlement. A session that a
-Clear replaced will never describe a turn it accepted, so the copy retires once a
-Clear's receipt, an authoritative read or a saved read without a daemon names
-the replacement. The iPhone settles again on a resync while it holds accepted
-copies, because another client's Clear reaches it that way.
-Each authoritative read of an open conversation on the iPhone also retires the
-copies accepted before that read started which it does not name. A read of only
-the changed rows counts the rows the phone holds as named.
-A message that the session lists as ended (`failureRecording`) is described too:
-it did not run, so its copy retires at once and holds back no later message.
-
-The browser retries failed empty-source cleanup on its existing serialized
-queue, starting after 250 ms and doubling to a 5-second cap. It cancels retries
-when the source is disposed, replaced, edited, or cleanup succeeds. Command
-execution stays separate from cleanup, but it cannot promise exactly-once external
-RPC effects if the process or storage is lost before any successful local
-completion evidence can persist.
 
 ### Browser seat and selection ownership
 
@@ -773,6 +525,53 @@ is missing. The Send press captures its Stop barrier before asynchronous draft
 persistence, so a newer Stop leaves the fresh row canceled rather than dispatching
 it. Storage failure retains recoverable content and reports the failure.
 
+One rule settles a receipt in the outboxes of the browser and the iPhone
+(`retainsAcceptedCopy` and `settlementRetiresRecovery` in the AppWire package).
+A `pending` receipt keeps an accepted copy of an input-bearing turn and of a note
+save until authoritative state describes it, a receipt-only control keeps none,
+and a recovery row a composer has edited outlives settlement. A session that a
+Clear replaced will never describe a turn it accepted, so the copy retires once a
+Clear's receipt, an authoritative read or a saved read without a daemon names
+the replacement. The iPhone settles again on a resync while it holds accepted
+copies, because another client's Clear reaches it that way.
+
+A Stop that is refused because no turn runs (`turnNotRunning`) or because no
+daemon serves the session (`sessionUnavailable`, not to be retried) has nothing
+left to do, so every client settles it and shows nothing. A Stop refused for any
+other reason stays visible as a refused Stop.
+
+## While a stopped session cannot start
+
+A message for a stopped session resumes it. The resume can fail for a reason
+that passes, for example when one of the session's files cannot be read for some
+seconds and the new daemon exits before it is ready. No daemon took the message,
+so nothing about it is unknown. The hub refuses it by name: not accepted, to be
+retried automatically. The message stays an ordinary unsent one, and the client
+offers it again, in order with the messages behind it, until the session starts.
+
+- The hub paces the attempts, because every client offers its own messages every
+  few seconds and each attempt starts a process. After a failure it answers the
+  session's messages with that failure for 1 second, doubling to 30 seconds. The
+  next message then tries again.
+- A message that a daemon takes ends the pause, and so does a Resume that a
+  person presses. That a daemon started does not: one that is gone again before
+  it takes the message counts as one more failure. A Resume that a person presses
+  does not wait for the pause, and neither does a scheduled start.
+- Messages that come while a resume runs for another one share its outcome. They
+  start no daemon of their own when it fails.
+- Every client that has the session open is asked to read it again once a daemon
+  serves it. After a forced stop that read also gives a client its controls back
+  that stayed connected all along. What it sent before the stop is still refused:
+  the hub first [waits for the client to answer a ping](../../cmd/evener-hub/app_sources.go),
+  and only what comes after the answer counts as sent since.
+- The cause may never pass, for example when the session's working directory is
+  gone. The person can take the message back between two attempts: the browser
+  keeps its Edit and Remove, and the iPhone offers Discard on touch and hold.
+- A session that waits for a person keeps its fence, and the hub reports its
+  messages as blocked: it was force-stopped, its daemon must be restarted, it
+  runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
+  of such a session, or the session it moved to was stopped.
+
 ## iPhone workspace
 
 The Swift client persists the draft for each hub and conversation on the phone.
@@ -801,11 +600,14 @@ since restarted, or that the session cannot take, never leaves the phone; it
 waits with the refused messages, saying why, for the person to edit or
 discard. A Stop holds provisional rows exactly as it holds other unsent ones.
 
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
+
 When the settle read finds that the session was deleted, no later read can send
 or settle what the phone still has for it. Every such message then waits with
 the refused ones, whether it was unsent, sent without an answer, or accepted and
-not yet recorded. One that had gone out keeps its uncertain delivery. A Stop
-for a deleted session settles instead, for nothing runs there that it could end.
+not yet recorded. One that had gone out keeps its uncertain delivery.
 
 When the hub cannot read the session's history, the app reads again by itself
 and the messages keep waiting. The first read that lands sends what was unsent
@@ -842,6 +644,112 @@ through both updates so its app container stays on the phone. If the previous
 build opens to a blank screen, dismiss Evener in the App Switcher and reopen it.
 Open the same hub to inspect the messages and attachments, then return to the
 current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
+
+## While the session's machine is away
+
+A hub that has no channel to the session's machine refuses a message by name:
+not accepted, to be retried automatically. It answers the same when the channel
+goes while it is still preparing the request. Nothing went to the machine, so
+the client keeps no evidence of a delivery. The message stays an ordinary
+unsent one with its Edit and Remove, and the client offers it again, in order
+with the messages behind it, until the machine answers. If the session has
+stopped by then, the message resumes it like any other.
+
+A message is delivery-uncertain only once its request was on the way to that
+machine and no answer came back.
+
+## A Stop with no answer
+
+Stop ends whatever its session runs; its request names no turn. A Stop that goes
+out again therefore must not reach a turn that began after the press. The
+browser and the iPhone app keep in memory which turn ran when the
+person pressed Stop, and compare it with the next live read:
+
+- The same turn runs: the Stop goes out again under its own id.
+- No turn runs, but the read shows the stopped turn unfinished in the history or
+  as pending input: the daemon has just started and is about to run it again, so
+  the Stop goes out and ends it.
+- Another turn runs, or the stopped turn is over: the Stop settles and nothing
+  goes out.
+- The client does not know the turn: the Stop settles, unless the person pressed
+  its **Retry** in the browser. That is a new press, so the Stop goes out at the
+  next live read whatever runs then, and is meant for the turn the page showed at
+  the Retry from there on. Otherwise the person sees whether a turn still runs
+  and can press Stop again.
+
+The turn is not saved, so a Stop with no answer does not outlive the app: after a
+restart of the app or a reload of the page its turn is unknown. It is also
+unknown when the client had not seen a turn at the press, and to another page of
+the same browser: when that page reads the session first, it settles the Stop. A
+Stop that never went out, such as one pressed offline, goes out at the next live
+read whatever runs then. While the connection stays up, a Stop whose request
+timed out goes out again under its own id without a read before it.
+
+## A Stop whose session has no daemon
+
+A Stop that went out and got no answer keeps its place in front of the
+client's later messages until its outcome is known. When its session's daemon
+has died, no daemon can answer, and only one of those messages would start one.
+
+- The browser and the iPhone settle a Stop that has an unsent message behind it
+  when a read establishes that no daemon runs the session: its
+  status is `notLoaded` and its
+  [serving facts](history-content.md#serving-facts-and-status-comparison) name
+  the saved index without a fallback reason. The messages behind the Stop go out
+  as they would after its answer.
+- A Stop with nothing behind it stays while the client knows its turn, and is
+  not sent to the stopped session: there is no turn to end, and a Stop must not
+  start a daemon. By itself it also causes no further reads. The session's
+  unfinished turn runs again when the session next runs, and the client sends
+  the Stop once on its next live read, which ends that turn. A client makes that
+  read when the hub asks for one, when it opens the conversation and when it
+  reconnects. A message written in the meantime makes the client read the
+  session again and settles the Stop as above.
+- A Stop whose turn the client [does not know](#a-stop-with-no-answer) settles.
+- What the Stop held stays held, and the Stop epoch stays where the press put it.
+  A held message that the person sends counts as a message behind the Stop.
+- Any other read leaves the Stop in its place, because the daemon may still run:
+  one that failed, such as for a machine that is away; saved history that stands
+  in for a failed live read; a session whose daemon must be restarted; and a hub
+  that sends no serving facts.
+- Settling the Stop resumes nothing and passes no resume fence. A session that a
+  person must resume keeps its messages waiting for that.
+- The daemon may have died before it recorded a Stop that settles this way. Its
+  unfinished turn then runs again ahead of the message, and a new Stop ends it.
+- Only a Stop settles this way. A message or a note save asks for something that
+  is still to be done; see the next section. A Clear leaves the line; see
+  [A Clear among a client's messages](#a-clear-among-a-clients-messages).
+
+## A message whose session has no daemon
+
+A message can be on its way when the hub or the session's daemon goes. Its
+outcome is then unknown, and while no daemon runs the session no later read can
+tell: only a request starts one. The browser and the iPhone
+therefore send the original again when a read establishes, as for a Stop, that no
+daemon runs the session. A note save goes the same way. A Stop does not: it waits
+as [described above](#a-stop-whose-session-has-no-daemon).
+
+- A message the read names is settled and not sent.
+- The original keeps its id and its place before the later messages. The hub
+  starts the session's daemon for it, and the session's journal knows the id: a
+  message it already accepted gets its recorded answer, and any other runs once.
+  This also holds when the first request arrives after all.
+- When no answer comes again, the client waits before it sends the message once
+  more: 1 second, then doubling to every 30 seconds, for as long as it is
+  connected and whether or not a screen shows the session. The browser starts at
+  2 seconds and doubles to a minute. A client neither reads nor sends once
+  nothing is uncertain.
+- A Stop pressed after the message wins, also one that got no answer itself. On
+  the iPhone the message is held like the others of that Stop, with **Send now**
+  and Discard. In the browser it stays delivery-uncertain with its Edit
+  and Remove, and the messages behind it go on. In the browser, ending the
+  session counts like such a Stop: nothing written before it starts the session
+  again. A discarded or removed message never goes again.
+- A session that a person must resume keeps its messages until then, the
+  uncertain ones too. A deleted session refuses the message and starts no
+  daemon.
+- Any other read leaves the message delivery-uncertain, because a daemon may
+  still run and answer. The client reads again after the same pauses.
 
 ## Owners and checks
 

@@ -5,18 +5,22 @@ import AppWireTypes
 // reads and pages go out as the versioned methods, and fall back to the plain
 // ones on a hub that predates them.
 
-/// History reads and older pages over one hub connection.
+/// History reads and older pages of one hub.
 ///
 /// A hub at the protocol floor has no `evener/thread/history/read` or
 /// `evener/thread/history/turns/list`. It answers them with method-not-found,
 /// and the same request then goes out as `thread/read` or `thread/turns/list`.
-/// The first such answer switches every later request to the plain methods
-/// for this object's life; a request already out still falls back for
-/// itself.
+/// The first such answer switches every later request on that connection to
+/// the plain methods; a request already out still falls back for itself. The
+/// hub at the end of the next connection may be a newer one, so it is asked
+/// anew: only the versioned methods say that no daemon runs a session.
 @MainActor
 final class ThreadHistoryWire {
     private let wire: any ThreadWire
     private var versionedUnsupported = false
+    /// Counts connections, so an answer from before a change says nothing
+    /// about the hub that is connected now.
+    private var connection = 0
 
     // The plain methods answer with the versioned results' members minus the
     // serving facts. Decoded as the versioned result, a plain answer is one
@@ -32,6 +36,12 @@ final class ThreadHistoryWire {
 
     init(wire: any ThreadWire) {
         self.wire = wire
+    }
+
+    /// A new connection is ready, perhaps to another version of the hub.
+    func connectionChanged() {
+        connection += 1
+        versionedUnsupported = false
     }
 
     /// Reads a thread, running `apply` with the answer in the hub's order
@@ -66,9 +76,8 @@ final class ThreadHistoryWire {
             let request = ThreadHistoryItemsFetchParams(ref: ref, incarnation: snapshot.incarnation, positions: positions)
             let result = try await wire.request(.evenerThreadHistoryItemsFetch, request)
             guard result.snapshot?.incarnation == snapshot.incarnation, result.bootGeneration == bootGeneration,
-                result.epoch == epoch else { return nil }
-            guard result.missingPositions.isEmpty else { throw MissingBodies(positions: Set(result.missingPositions)) }
-            guard result.remainingPositions.count < positions.count else { return nil }
+                result.epoch == epoch, result.missingPositions.isEmpty,
+                result.remainingPositions.count < positions.count else { return nil }
             for item in result.items {
                 if let position = item.position { bodies[position] = item }
             }
@@ -92,17 +101,12 @@ final class ThreadHistoryWire {
         apply: @escaping @MainActor (R) -> Void
     ) async throws -> R {
         if versionedUnsupported { return try await wire.request(plain, params, apply: apply) }
+        let asked = connection
         do {
             return try await wire.request(versioned, params, apply: apply)
         } catch where isMethodNotFound(error) {
-            versionedUnsupported = true
+            if asked == connection { versionedUnsupported = true }
             return try await wire.request(plain, params, apply: apply)
         }
     }
-}
-
-/// The hub answered for the history asked about, and holds no body at these
-/// positions.
-struct MissingBodies: Error {
-    let positions: Set<ThreadItemPosition>
 }

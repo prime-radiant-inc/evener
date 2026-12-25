@@ -283,14 +283,10 @@ staged on disk:
   its own start, not the file behind it. Within one AppWire protocol version
   those sessions work under the old hub. Across a change of the protocol version
   the new binary refuses the hub's launch check, so the hub can start and resume
-  none of Evener's own sessions until it restarts; running sessions go on. A
-  message to a stopped session then stays on the client that sent it, shown as
-  being sent or waiting without the reason, and is delivered once by itself after
-  the restart. A new session is refused with the reason and its text stays in the
-  form. A session of an [ACP harness](../product/acp-harnesses.md) has no launch
-  check: starting or resuming one runs the new binary, which the hub may not be
-  able to use until it restarts, and a stopped one is resumed only explicitly, as
-  at any other time.
+  no session until it restarts; running sessions go on. A message to a stopped
+  session then stays on the client that sent it, shown as being sent or waiting
+  without the reason, and is delivered once by itself after the restart. A new
+  session is refused with the reason and its text stays in the form.
 - **Review `<offer>` instead** appears as a collapsed disclosure when a staged
   update is waiting for restart, letting you inspect or install the channel
   offer instead of restarting into the staged binary.

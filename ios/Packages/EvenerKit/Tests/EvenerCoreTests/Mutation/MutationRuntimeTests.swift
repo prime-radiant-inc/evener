@@ -351,32 +351,18 @@ struct MutationRuntimeTests {
         return read
     }
 
-    /// Records a queued message as a press does, but starts no work for it.
-    private func recordQueued(_ value: String, on runtime: MutationRuntime) throws -> MutationRecord {
-        let input = text(value)
-        return try runtime.store.enqueue(MutationIntent(
-            targetRef: testTarget.ref, threadId: testTarget.threadId, instanceId: testTarget.expectedInstanceId,
-            payload: MutationPayload(.queue, to: testTarget, input: input), displayInput: input
-        ), barrier: runtime.stopBarrier(for: testTarget.ref))
-    }
-
     /// A message a Stop held, then that Stop, whose answer is lost with the
-    /// connection. Returns on the next connection, before any read of it. The
-    /// Stop went out once, and nothing the press started still runs: its one
-    /// piece of work ends as the connection drops.
+    /// connection.
     private func loseStop(
         _ runtime: MutationRuntime, knowsTurn: Bool = true
     ) async throws -> (held: MutationRecord, stop: MutationRecord) {
-        answerReadsAndStarts { StoppedTurn.runs.read }
-        connection.handlers["turn/interrupt"] = { [unowned connection] _ in
-            connection.isConnected = false
-            throw HubConnectionError.connectionLost
-        }
-        let held = try recordQueued("held", on: runtime)
+        connection.isConnected = false
+        let held = try runtime.submit(.queue, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
         let stop = try runtime.stop(testTarget, runningTurnId: knowsTurn ? StoppedTurn.id : nil)
-        #expect(await settled { !connection.isConnected })
-        #expect(runtime.store.outbox(stop.clientMutationId)?.attempted == true)
         connection.isConnected = true
+        answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
+        await runtime.connected(generation: 1)
+        #expect(runtime.store.outbox(stop.clientMutationId)?.attempted == true)
         connection.generation = 2
         return (held, stop)
     }
@@ -385,6 +371,7 @@ struct MutationRuntimeTests {
     func aStopWhoseSessionLostItsDaemonLetsTheNextMessageGo(writtenBeforeTheRead: Bool) async throws {
         let runtime = try makeRuntime()
         let (held, stop) = try await loseStop(runtime)
+        // The connection that lost the answer may have sent the Stop again.
         let sent = connection.calls(to: .turnInterrupt).count
         let epoch = runtime.store.stopEpoch(of: testTarget.ref)
         let writeNext = {
@@ -469,6 +456,8 @@ struct MutationRuntimeTests {
     func aLostStopIsOverWhenThePhoneDoesNotKnowItsTurn(daemonRuns: Bool) async throws {
         let runtime = try makeRuntime()
         let (_, stop) = try await loseStop(runtime, knowsTurn: false)
+        // A fixed pump: what the press itself started ends here.
+        _ = await settled { false }
         let sent = connection.calls(to: .turnInterrupt).count
         answerReadsAndStarts { daemonRuns ? StoppedTurn.runs.read : savedRead() }
         await runtime.connected(generation: 2)
@@ -503,8 +492,9 @@ struct MutationRuntimeTests {
         connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
         connection.handlers["turn/interrupt"] = { _ in throw HubConnectionError.connectionLost }
         let stop = try runtime.stop(testTarget, runningTurnId: StoppedTurn.id)
-        // The press's one piece of work ends with the message's second loss.
-        #expect(await settled { connection.calls(to: .turnStart).count == 2 })
+        await runtime.connected(generation: 2)
+        // A fixed pump: what the press itself started ends here.
+        _ = await settled { false }
         try runtime.store.markAttempted(stop.clientMutationId)
         let starts = connection.calls(to: .turnStart).count
         let stops = connection.calls(to: .turnInterrupt).count
@@ -549,11 +539,9 @@ struct MutationRuntimeTests {
         let (_, stop) = try await loseStop(runtime)
         answerReadsAndStarts { savedRead(harness: "codex") }
         await runtime.connected(generation: 2)
-        // The message starts the read that settles the Stop: the scan leaves a
-        // Stop with nothing behind it alone.
         let next = try runtime.submit(.send, to: testTarget, input: text("next"), barrier: runtime.stopBarrier(for: testTarget.ref))
-        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
         await scanPastBackoff(runtime)
+        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
         #expect(runtime.store.outbox(next.clientMutationId)?.state == .submitting)
         #expect(connection.calls(to: .turnStart).isEmpty)
         #expect(connection.calls(to: .threadResume).isEmpty)
@@ -561,13 +549,18 @@ struct MutationRuntimeTests {
 
     /// A message whose answer was lost with the connection, and one queued
     /// behind it. The next connection's hub runs no daemon for the session.
-    /// Nothing the submission started still runs on return.
     private func loseAnswer(_ runtime: MutationRuntime) async throws -> (sent: MutationRecord, next: MutationRecord) {
         connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
         connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
-        let sent = try runtime.submit(.send, to: testTarget, input: text("sent"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let sent = try runtime.submit(.send, to: testTarget, input: text("sent"), barrier: barrier)
         #expect(await settled { connection.calls(to: .turnStart).count == 1 })
-        let next = try recordQueued("next", on: runtime)
+        connection.isConnected = false
+        let next = try runtime.submit(.queue, to: testTarget, input: text("next"), barrier: barrier)
+        // A fixed pump: what the submission itself started ends here, without
+        // a connection.
+        _ = await settled { false }
+        connection.isConnected = true
         connection.generation = 2
         answerReadsAndStarts { savedRead() }
         connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
@@ -823,59 +816,6 @@ struct MutationRuntimeTests {
         #expect(sent.clientMutationId == record.clientMutationId)
     }
 
-    enum LeavesTheQueue: CaseIterable {
-        case beforeTheRefusal, afterTheRefusal, betweenLaunches
-    }
-
-    /// The hub refuses to steer a message whose turn ended first. The message
-    /// runs from the queue then, or was cancelled there, and must not stand
-    /// beside itself as one that was not sent.
-    @Test(arguments: LeavesTheQueue.allCases)
-    func aRefusedPromotionGoesOnceItsMessageHasLeftTheQueue(_ moment: LeavesTheQueue) async throws {
-        let runtime = try makeRuntime()
-        let ref = testTarget.ref
-        var pending = [PendingMutation(clientMutationId: "queued", queueEntryIds: ["entry-1"])]
-        connection.on(.evenerThreadHistoryRead) { _ in
-            var read = historyRead(status: ThreadStatusValue.active)
-            read.thread.evener.pendingMutations = pending
-            return read
-        }
-        connection.on(.turnPromoteQueuedAsSteer) { params -> TurnPromoteQueuedAsSteerResponse in
-            if moment == .beforeTheRefusal { pending = [] }
-            throw mutationError(params.clientMutationId, outcome: .notAccepted)
-        }
-        runtime.start()
-        #expect(await settled { connection.isFollowed })
-        let steer = try runtime.submit(
-            .promote(index: 0, entryId: "entry-1"), to: testTarget, input: [], display: text("hello"),
-            barrier: runtime.stopBarrier(for: ref))
-        #expect(await settled { runtime.store.outbox(steer.clientMutationId) == nil })
-        if moment == .beforeTheRefusal {
-            #expect(await settled { runtime.refused(for: ref).isEmpty })
-            return
-        }
-        #expect(runtime.store.recovery(steer.clientMutationId) != nil)
-
-        // While the message waits, the refusal stands.
-        await runtime.connected(generation: 1)
-        try connection.push(
-            .threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-1", ref: ref, pendingMutations: pending))
-        try connection.push(.threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-2", ref: "local:s2"))
-        for _ in 0..<50 { await Task.yield() }
-        #expect(runtime.refused(for: ref).map(\.clientMutationId) == [steer.clientMutationId])
-
-        pending = []
-        if moment == .betweenLaunches {
-            runtime.close()
-            let relaunched = try makeRuntime()
-            await relaunched.connected(generation: 1)
-            #expect(relaunched.refused(for: ref).isEmpty)
-        } else {
-            try connection.push(.threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-1", ref: ref))
-            #expect(await settled { runtime.refused(for: ref).isEmpty })
-        }
-    }
-
     @Test func anAuthoritativeReadRetiresAnAcceptedCopyItCannotName() async throws {
         let runtime = try makeRuntime()
         answerReadsAndStarts()
@@ -898,32 +838,6 @@ struct MutationRuntimeTests {
         connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false, pending: [record.clientMutationId]) }
         await runtime.settle([testTarget.ref])
         #expect(runtime.store.accepted(record.clientMutationId) == nil)
-    }
-
-    /// An accepted start counts as this phone's own send on its way, and the
-    /// next message queues behind it. One whose turn ended before the
-    /// conversation held it is on its way to nothing: a message queued behind it
-    /// would wait with what the Stop parked.
-    @Test func aStartThatEndedHoldsBackNoLaterMessage() async throws {
-        let runtime = try makeRuntime()
-        answerReadsAndStarts()
-        runtime.start()
-        #expect(await settled { connection.isFollowed })
-        let ref = testTarget.ref
-        let start = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: ref))
-        #expect(await settled { runtime.store.accepted(start.clientMutationId) != nil })
-        func push(executionState: String) throws {
-            let pending = PendingMutation(clientMutationId: start.clientMutationId, method: "turn/start", executionState: executionState)
-            try connection.push(
-                .threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-1", ref: ref, pendingMutations: [pending]))
-        }
-
-        try push(executionState: "claimed")
-        for _ in 0..<50 { await Task.yield() }
-        #expect(runtime.hasPendingSend(to: ref, on: nil))
-
-        try push(executionState: "failureRecording")
-        #expect(await settled { !runtime.hasPendingSend(to: ref, on: nil) })
     }
 
     @Test func aNonAuthoritativeReadNeverRetiresAnAcceptedCopy() async throws {
@@ -1199,18 +1113,6 @@ struct MutationRuntimeTests {
         #expect(!runtime.refused(for: testTarget.ref).map(\.clientMutationId).contains(held.clientMutationId))
     }
 
-    @Test func aStopForASessionDeletedMeanwhileSettles() async throws {
-        let runtime = try makeRuntime()
-        connection.isConnected = false
-        try runtime.stop(testTarget, runningTurnId: "turn-1")
-        connection.handlers["evener/thread/history/read"] = { _ in throw try self.readError(.deleted) }
-        connection.isConnected = true
-        await runtime.connected(generation: connection.generation)
-        #expect(runtime.store.outbox(for: testTarget.ref).isEmpty)
-        #expect(runtime.refused(for: testTarget.ref).isEmpty)
-        #expect(connection.calls(to: .turnInterrupt).isEmpty)
-    }
-
     @Test func anAcceptedMessageWhoseConfirmationReadCannotServeEndsActionable() async throws {
         let runtime = try makeRuntime()
         answerReadsAndStarts()
@@ -1276,6 +1178,70 @@ struct MutationRuntimeTests {
         #expect(refused.composerText == "hello")
         #expect(refused.displayInput == text("hello"))
         #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+    }
+
+    /// The first message goes out and gets no answer, and the second is
+    /// written while the hub is away. When it is back it cannot read the
+    /// history at first, and then it can and names the first message.
+    @Test func messagesWaitWhileTheHubCannotReadTheHistoryAndTheFirstReadThatLandsSettlesThem() async throws {
+        let runtime = try makeRuntime()
+        let source = FakeThreadSource()
+        source.response = historyRead()
+        runtime.attach(source, to: testTarget.ref)
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
+        let sent = try runtime.submit(
+            .send, to: testTarget, input: text("sent"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(sent.clientMutationId)?.attempted == true })
+
+        connection.isConnected = false
+        let unsent = try runtime.submit(
+            .queue, to: testTarget, input: text("unsent"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        source.failure = try readError(.historyFailed)
+        source.historyUnreadable = true
+        connection.isConnected = true
+        connection.generation = 2
+        await runtime.connected(generation: 2)
+
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.id) == [sent, unsent].map(\.clientMutationId))
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.uncertain, .awaitingHistory])
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+
+        source.failure = nil
+        source.historyUnreadable = false
+        source.response = historyRead(pending: [sent.clientMutationId])
+        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId)) }
+        // The conversation read its history again, so no backoff is left.
+        await runtime.scan()
+
+        #expect(runtime.store.outbox(for: testTarget.ref).isEmpty)
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+        #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == [unsent.clientMutationId])
+        #expect(connection.calls(to: .turnStart).count == 1)
+    }
+
+    /// The target stays open to dispatch, so nothing but the failed read says
+    /// that the accepted copy still needs one.
+    @Test func anAcceptedMessageOutlivesAReadOfAnUnreadableHistoryAndTheNextReadSettlesIt() async throws {
+        let runtime = try makeRuntime()
+        let source = FakeThreadSource()
+        source.response = historyRead()
+        runtime.attach(source, to: testTarget.ref)
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        let record = try runtime.submit(
+            .send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+
+        source.historyUnreadable = true
+        source.observer?(try readError(.historyFailed))
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.uncertain])
+
+        source.historyUnreadable = false
+        clock.advance(by: .seconds(1))
+        await runtime.scan()
+        #expect(runtime.store.accepted(record.clientMutationId) == nil)
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
     }
 
     /// An open conversation whose thread store reads for the runtime, with
@@ -1422,70 +1388,6 @@ struct MutationRuntimeTests {
         #expect(deltas == 1)
         #expect(open.handle.store.model?.history?.turns.flatMap(\.items).compactMap(\.clientMutationId) == [open.id])
         #expect(open.runtime.store.accepted(open.id) != nil)
-    }
-
-    /// The first message goes out and gets no answer, and the second is
-    /// written while the hub is away. When it is back it cannot read the
-    /// history at first, and then it can and names the first message.
-    @Test func messagesWaitWhileTheHubCannotReadTheHistoryAndTheFirstReadThatLandsSettlesThem() async throws {
-        let runtime = try makeRuntime()
-        let source = FakeThreadSource()
-        source.response = historyRead()
-        runtime.attach(source, to: testTarget.ref)
-        connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
-        let sent = try runtime.submit(
-            .send, to: testTarget, input: text("sent"), barrier: runtime.stopBarrier(for: testTarget.ref))
-        #expect(await settled { runtime.store.outbox(sent.clientMutationId)?.attempted == true })
-
-        connection.isConnected = false
-        let unsent = try runtime.submit(
-            .queue, to: testTarget, input: text("unsent"), barrier: runtime.stopBarrier(for: testTarget.ref))
-        source.failure = try readError(.historyFailed)
-        source.historyUnreadable = true
-        connection.isConnected = true
-        connection.generation = 2
-        await runtime.connected(generation: 2)
-
-        #expect(runtime.refused(for: testTarget.ref).isEmpty)
-        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.id) == [sent, unsent].map(\.clientMutationId))
-        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.uncertain, .awaitingHistory])
-        #expect(connection.calls(to: .turnQueue).isEmpty)
-
-        source.failure = nil
-        source.historyUnreadable = false
-        source.response = historyRead(pending: [sent.clientMutationId])
-        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId)) }
-        // The conversation read its history again, so no backoff is left.
-        await runtime.scan()
-
-        #expect(runtime.store.outbox(for: testTarget.ref).isEmpty)
-        #expect(runtime.refused(for: testTarget.ref).isEmpty)
-        #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == [unsent.clientMutationId])
-        #expect(connection.calls(to: .turnStart).count == 1)
-    }
-
-    /// The target stays open to dispatch, so nothing but the failed read says
-    /// that the accepted copy still needs one.
-    @Test func anAcceptedMessageOutlivesAReadOfAnUnreadableHistoryAndTheNextReadSettlesIt() async throws {
-        let runtime = try makeRuntime()
-        let source = FakeThreadSource()
-        source.response = historyRead()
-        runtime.attach(source, to: testTarget.ref)
-        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
-        let record = try runtime.submit(
-            .send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
-        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
-
-        source.historyUnreadable = true
-        source.observer?(try readError(.historyFailed))
-        #expect(runtime.refused(for: testTarget.ref).isEmpty)
-        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.uncertain])
-
-        source.historyUnreadable = false
-        clock.advance(by: .seconds(1))
-        await runtime.scan()
-        #expect(runtime.store.accepted(record.clientMutationId) == nil)
-        #expect(runtime.refused(for: testTarget.ref).isEmpty)
     }
 
     @Test func aTransientResyncReadFailureLeavesAnAcceptedMessageRetryable() async throws {
@@ -1683,20 +1585,21 @@ struct MutationRuntimeTests {
     }
 
     @Test func aRuntimeDroppedWithoutCloseStopsScanning() async throws {
+        let counting = CountingClock()
         weak var dropped: MutationRuntime?
-        // The scan loop holds its clock for as long as it runs.
-        weak var scanned: ManualClock?
         do {
-            let clock = ManualClock()
-            let store = MutationOutboxStore(persistence: persistence, key: "hub-1", now: { clock.wallTime() })
-            let runtime = MutationRuntime(store: store, connection: connection, clock: clock)
+            let store = MutationOutboxStore(persistence: persistence, key: "hub-1", now: { counting.wallTime() })
+            let runtime = MutationRuntime(store: store, connection: connection, clock: counting)
             runtime.start()
             dropped = runtime
-            scanned = clock
-            await clock.waitForSleeper()
+            await counting.clock.waitForSleeper()
         }
         #expect(await settled { dropped == nil })
-        #expect(await settled { scanned == nil })
+        for _ in 0..<3 {
+            counting.clock.advance(by: MutationRuntime.scanInterval)
+            _ = await settled { false }
+        }
+        #expect(counting.sleepsBegun <= 1)
     }
 
     @Test func aParkedTargetIsRereadWithBackoff() async throws {

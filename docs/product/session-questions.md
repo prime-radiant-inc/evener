@@ -73,15 +73,9 @@ takes such a frame as a reason for one read of the session when the status
 changes to `awaiting`, or changes while the page still shows a wait and the
 session has not shut down. The read brings the question, or takes away one
 answered on another device. A restated status, and a frame that carries
-`askPending`, cause no read. The iPhone app reads again when a turn settles:
-that read brings the question the turn asked, and takes away an answered one
+`askPending`, cause no read. The iPhone reads again when a turn settles: that
+read brings the question the turn asked, and takes away an answered one
 when the turn that took the answer settles.
-
-A new connection reads the session before the iPhone app takes anything in it as
-current. Until that read lands, the question card stays with the choices already
-made, and goes when a status frame says that no question waits. The app adds no
-question to the card in that time, since an answer given on another device may
-not show yet, and the card's Send reports that the answer did not go out.
 
 ## An answer that is taken back
 
@@ -92,28 +86,21 @@ screen, with the choices it carried, while the session still waits for it.
 The browser hides its composer while a question waits and keeps the text in the
 draft.
 
-The iPhone app shows each question in one place. The question card has it while
-this phone offers it; otherwise its `ask_user` call is an ordinary row of the
-conversation. A question whose answer waits to reach the session can therefore
-be read there, however long the phone is offline, and the row makes way when the
-card offers the question again.
-
 An answer that the hub refuses for good offers its question again in the same
-way on the web and iPhone. The refusal is final when the daemon
+way on the web and the iPhone. The refusal is final when the daemon
 recorded it, or when the refused attempt is the only one the answer ever had.
 The live list of pending questions decides here too: a question that somebody
 answered on another device does not return.
 
 - The refused text stays where refused messages stay, and goes out again only
-  when the person sends it from there. The composer takes it without its
-  `[answers]` line, so it goes out as an ordinary message. A new answer is a message of its own.
+  when the person sends it from there. A new answer is a message of its own.
 - A refusal the hub asks to retry, an unknown outcome, and a refusal while
   another attempt may still land all keep the message as the answer.
 - The browser page that gave an answer offers its question again only for what
   happens in that page. When another open tab takes the answer back or meets the
   refusal, the first page shows the question after it is loaded again.
-- The iPhone app offers Remove and Edit on an unsent message only when a Stop
-  holds it or the history cannot be read; the same rule applies there.
+- The iPhone app lets a person drop an unsent message only when a Stop holds it;
+  the same rule applies there.
 - An answer that was attempted, or whose delivery is uncertain, stays the
   answer when its row goes away: it may already have settled the question.
 - An answer a Stop holds is still the person's to send, so its question returns
@@ -152,11 +139,7 @@ present at admission. Consumption and restore resolve only that capture, so a
 question appended later survives both. `schema.Turn.AskResolution` retains this
 evidence separately from execution-level `AnswerToTurnIDs`; steering omits its
 active execution from answer links without discarding the resolution evidence.
-A start whose text a question form composed captures without a fence too: the
-questions open at admission or, when a message ahead of it has closed them, the
-newest one. It runs behind that message, and a question the message's turn asks
-stays open and takes its own reply. Other unfenced input, legacy records and
-sessions of an external harness retain whole-set behavior. An accepted
+Unfenced input and legacy records retain whole-set behavior. An accepted
 interrupt and session close also retain their explicit whole-set clear behavior.
 
 An answer's observation carries that capture to clients as two fields:
@@ -194,11 +177,6 @@ in #6765. This guide states the contract only.
 
 A [message from another session](session-input.md#messages-from-other-sessions)
 never settles a question. It waits for the turn that carries the answer.
-
-A Stop that ends an answer does not reopen the question, however soon after the
-session accepted the answer it comes. The answer stands in the conversation as a
-stopped turn, the question is closed, and the agent reads the question, the
-answer and the interruption with the person's next message.
 
 Only the person answering settles a pending `ask_user` boundary. A
 `TurnUserInput` recorded as written by an agent — a delegate's first assignment,

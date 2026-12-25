@@ -98,9 +98,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 
 ### `serve` options
 
-`serve` takes most one-shot options, but not `--timeout` or `--ask-responder`. It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root`, `--session-id` and `--manager`.
-
-`--session-id` gives the new session its ID, in the form Evener's own IDs have. `serve` refuses an ID under which a session is saved or another program is running, and it cannot be combined with a resume. The hub passes it so that it can find the session again after a restart.
+`serve` takes most one-shot options, but not `--timeout` or `--ask-responder`. It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root` and `--manager`.
 
 `--manager` starts the session as a [Manager](automation.md#manager-sessions). It is saved with the session and can't be turned off.
 

@@ -1,14 +1,14 @@
 // CPU time of each kind of request over a whole scripted run, in process. CPU time, unlike wall time, means the same
 // on a busy machine.
-//   node bench.mjs [runs] [width | expo]     (run.sh lists the node flags the host uses)
+//   node bench.mjs [runs] [width]     (run.sh lists the node flags the host uses)
 
 import { EPOCH, Sim } from "./driver.mjs";
 import { FakeHub, REF } from "./fakehub.mjs";
+import { createWebWorld } from "./host.mjs";
 
 const runs = Number(process.argv[2] ?? 100);
-const phone = process.argv[3] === "expo";
-const options = phone ? {} : { width: Number(process.argv[3] ?? 1280) };
-const world = phone ? (await import("../expo/host.mjs")).createExpoWorld() : (await import("./host.mjs")).createWebWorld();
+const options = { width: Number(process.argv[3] ?? 1280) };
+const world = createWebWorld();
 const cpu = () => {
   const { user, system } = process.cpuUsage();
   return (user + system) / 1000;

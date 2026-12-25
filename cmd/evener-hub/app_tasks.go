@@ -93,8 +93,8 @@ func pastTasksListResponse(cfg hubcore.WebConfig, params appwire.TaskListParams)
 
 // loadPersistedTasks reads a session's task list from
 // <stateDir>/tasks/<sessionID>.json through agent/task's own TaskStore
-// (Load+View) — the same reader a resumed daemon's
-// getOrCreateTaskStore uses (agent/session_tools_task.go) — instead of a hand-rolled parser, so this path
+// (Load+View) — the same reader a resumed daemon's getOrCreateTaskStore uses
+// (agent/session_tools.go) — instead of a hand-rolled parser, so this path
 // inherits TaskStore.Load's not-exist-is-empty semantics and decode-error
 // handling directly, and so the restart-parity fuzz coverage
 // (FuzzTaskStoreLoad, FuzzTaskStorePersistence's requireSameReload) applies

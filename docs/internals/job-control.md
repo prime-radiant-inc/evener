@@ -519,12 +519,13 @@ Launch-and-return (immediate background) shape:
 }
 ```
 
-A background command owes the job journal its start record. When the journal
-cannot take one, the command does not run. When the record fails after the
-process started, Evener stops the process. Either way the result is `failed`
-with reason `start_failed`, names no job, and its `output` gives the reason; for
-a command that had started, it also says that what the command did stands. The
-next background command tries the journal again.
+A background command owes the job journal its start record. The command does not
+run while the journal still holds a refused record that the disk will not give
+back. When the record fails after the process started, as on a full disk, Evener
+stops the process. Either way the result is `failed` with reason `start_failed`,
+names no job, and its `output` gives the reason; for a command that had started,
+it also says that what the command did stands. The next background command tries
+the journal again.
 
 Compatibility example with an explicit process-runtime cap (not an advertised
 model-facing parameter):
@@ -2001,13 +2002,12 @@ restart. Reconciliation is provider-free:
    durable descriptor and transcript still permit restore.
 3. Finalize shell records still marked running as `stopped/runtime_lost` once, in
    the journal of the session that ran them, deepest delegate first. A forwarded
-   copy takes the end its owner's journal records. An owner's journal that cannot
-   be read is one warning: the session's copies from it stay as they are for the
-   next restore, a finalized delegate's own copies end as lost, and everything
-   else goes on. The established terminal
-   notification contract holds, except that a delegate whose generation step 2
-   finalized is not woken: its notices are written when its runtime is next
-   restored.
+   copy takes the end its owner's journal records. When the root holds copies of
+   a delegate that the delegate journal does not name, and that one's shell
+   journal cannot be read, they stay as they are and the root warns once. The
+   established terminal notification contract holds, except that a delegate whose
+   generation step 2 finalized is not woken: its notices are written when its
+   runtime is next restored.
 4. Rebuild ordered delegate delivery and pending receiver-transcript attention
    by exact durable ID; acknowledge already-committed receiver entries and re-arm
    unresolved work.
@@ -2164,7 +2164,7 @@ Safety and behavior rules:
 - Observer/sidecar telemetry should be excluded from frames by default to avoid feedback loops.
 - Observer advice is runtime-originated commentary, not user instruction.
 - Observer failures should not fail the watched session; they produce diagnostics or warnings. A failed observer-frame delivery must surface as a caller-visible diagnostic notification rather than silently dropping the matched condition.
-- Watch frames to busy sidecars are retried from durable latest-frame-wins pending state. Hard/non-resumable delivery failure drops the pending frame only after emitting a caller-visible diagnostic. When the receiving delegate is closed for good, a frame of another delegate goes to the root conversation instead, and only a frame of the root itself is dropped.
+- Watch frames to busy sidecars are retried from durable latest-frame-wins pending state. Hard/non-resumable delivery failure drops the pending frame only after emitting a caller-visible diagnostic.
 - Access control is source-resolution based: `parent` requires `delegate(watch_parent:true)`, concrete jobs must be owned by this session or a live descendant, and unrelated sessions are rejected.
 - Broad unbounded transcript watches are not part of v1; watch a concrete `job_id`, `self`, or a granted `parent` session source.
 - Same-watch feedback is causal, and it is classified rather than suppressed: watch-originated events carry provenance, so an event whose provenance already holds this watch's `(watch_id, generation)` is recognised as the watch's own echo. It still fires and still delivers — marked self-influenced, with the gradient notice on the frame — and the runaway fuse is what stops a runaway, on the send and the no-send rail alike. The classification is scoped to the current generation, so a re-arm reads as fresh, and a later top-level user input starts with fresh provenance.

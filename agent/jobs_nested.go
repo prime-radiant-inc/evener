@@ -656,30 +656,6 @@ func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now
 	return ends, errors.Join(unread...)
 }
 
-// adoptOwnerEnds gives each of copies the end its owner's journal records, and
-// passes that on to the sessions above.
-func (jm *jobManager) adoptOwnerEnds(copies map[string]*jobstore.JobRecord) (unread, err error) {
-	ends, unread := endsRecordedByOwners(jm.dir, copies, jm.now())
-	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
-		if err := jm.forwardEvent(ends[jobID]); err != nil {
-			return unread, err
-		}
-	}
-	return unread, nil
-}
-
-// adoptEndsOf gives the copies of ownerSessionID's commands the ends that its
-// journal records by now.
-func (jm *jobManager) adoptEndsOf(ownerSessionID string) error {
-	copies, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.Status == jobstore.StatusRunning && rec.OwnerSessionID == ownerSessionID
-	})
-	if err != nil {
-		return err
-	}
-	return errors.Join(jm.adoptOwnerEnds(copies))
-}
-
 func (jm *jobManager) recoverForwardedPendingNotifications() error {
 	jm.mu.Lock()
 	forward := jm.forward

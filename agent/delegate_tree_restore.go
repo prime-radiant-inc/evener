@@ -37,7 +37,6 @@ type shellNotificationIdentity struct {
 
 type shellRuntimeLossEvidence struct {
 	runningJobIDs       []string
-	runningOwners       map[string]string // by running job: the session it belongs to
 	pendingNotification []shellNotificationIdentity
 	terminalWatchJobIDs []string
 	unnotifiedTerminal  []shellNotificationIdentity
@@ -74,7 +73,6 @@ type delegateReconcileRequirements struct {
 	shellStores          map[string]string
 	attentionTranscripts map[string]string
 	shellEvidence        *shellEvidenceMemo
-	unavailable          map[string]bool
 }
 
 type delegateReconcileEvidence struct {
@@ -118,7 +116,7 @@ func (c *delegateTreeController) takeOwedAttentionAdmission() bool {
 // owedAttentionStartsFromTranscripts finds accepted attention generations that
 // survived in a child transcript but not in the delegate journal. A zero
 // generation is historical resolution metadata and never creates work.
-func (c *delegateTreeController) owedAttentionStartsFromTranscripts(only map[string]struct{}) ([]delegateOwedAttentionStart, error) {
+func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegateOwedAttentionStart, error) {
 	if c == nil {
 		return nil, errors.New("delegate controller is nil")
 	}
@@ -130,10 +128,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts(only map[str
 	maps.Copy(runStarts, c.runStarts)
 	stateDir := c.stateDir
 	for id, aggregate := range c.durable {
-		if aggregate == nil || aggregate.Phase != delegatestore.PhaseIdle || !delegatestore.AttentionProjectionEligible(c.durable, id) || c.storageBlockLocked(id) != nil {
-			continue
-		}
-		if _, selected := only[id]; only != nil && !selected {
+		if aggregate == nil || aggregate.Phase != delegatestore.PhaseIdle || !delegatestore.AttentionProjectionEligible(c.durable, id) {
 			continue
 		}
 		refs = append(refs, coldDelegateAttentionRef{delegateID: id, transcriptRef: aggregate.Descriptor.TranscriptRef})
@@ -151,11 +146,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts(only map[str
 		}
 		fold, err := readExistingDelegateAttentionFold(path, sessionID)
 		if err != nil {
-			err = fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
-			if c.noteStorageUnavailable(ref.delegateID, err) {
-				continue
-			}
-			return nil, err
+			return nil, fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
 		}
 		type owedResume struct {
 			attentionID string
@@ -244,7 +235,6 @@ func (c *delegateTreeController) reconcileRequirementsLocked(stop *delegateStopS
 		shellStores:          make(map[string]string),
 		attentionTranscripts: make(map[string]string),
 		shellEvidence:        &c.shellEvidence,
-		unavailable:          c.unavailableDelegateIDsLocked(),
 	}
 	if stop != nil {
 		requirements.stopRequestSeq = stop.requestSeq
@@ -329,9 +319,42 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 		return compareDelegateLeafFirst(c.delegateDepthLocked(a), a, c.delegateDepthLocked(b), b)
 	})
 	for _, id := range allIDs {
-		if plan := c.shellRepairPlanLocked(id, evidence.shells[id]); plan != nil {
-			plans.shellRepairs = append(plans.shellRepairs, *plan)
+		covered := c.stopCoversLocked(id)
+		// A running delegate settles its own commands, and what its journal does
+		// not say yet is no loss. Only the stop that covers it settles them for it.
+		if live := c.live[id]; !covered && live != nil && live.runtime != nil {
+			continue
 		}
+		shell, known := c.repairableShellEvidenceLocked(id, evidence.shells[id])
+		if !known {
+			continue
+		}
+		// A delegate that lost its run rests until somebody needs it, and news
+		// would wake it. Its commands get their end; opening it tells it of them.
+		latest := c.durable[id].LatestOutcome
+		ownerRests := !covered && latest != nil && latest.Reason == delegateRuntimeLost
+		if ownerRests {
+			shell = shellRuntimeLossEvidence{runningJobIDs: shell.runningJobIDs}
+		}
+		// A plan must have work to do. A pending notification alone outside a
+		// stop is not work: the notification stays pending by design and only a
+		// terminal watch that is still active needs clearing. Planning an empty
+		// repair would make the stop and bootstrap drains treat it as progress
+		// and spin.
+		if len(shell.runningJobIDs) == 0 && len(shell.terminalWatchJobIDs) == 0 && len(shell.unnotifiedTerminal) == 0 &&
+			(!covered || len(shell.pendingNotification) == 0) {
+			continue
+		}
+		plans.shellRepairs = append(plans.shellRepairs, delegateShellRepairPlan{
+			delegateID:          id,
+			storePath:           filepath.Join(jobsDir(c.stateDir, c.durable[id].Descriptor.ChildSessionID), "jobs.jsonl"),
+			runningJobIDs:       append([]string(nil), shell.runningJobIDs...),
+			pendingNotification: append([]shellNotificationIdentity(nil), shell.pendingNotification...),
+			terminalWatchJobIDs: append([]string(nil), shell.terminalWatchJobIDs...),
+			unnotifiedTerminal:  append([]shellNotificationIdentity(nil), shell.unnotifiedTerminal...),
+			suppressOwnerNotify: covered,
+			ownerRests:          ownerRests,
+		})
 	}
 	if c.stop == nil {
 		return plans, nil
@@ -428,7 +451,6 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	}
 	if _, err := c.appendLocked(delegatestore.Event{
 		Kind:       delegatestore.EventDelegateSubtreeStopCompleted,
-		TS:         c.now(),
 		DelegateID: stop.targetID,
 		SubtreeStopCompleted: &delegatestore.SubtreeStopCompleted{
 			RequestSeq: stop.requestSeq,
@@ -449,7 +471,6 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	close(stop.done)
 	c.stop = nil
 	c.evidenceVersion++
-	plans.stopCompleted = true
 	for _, id := range ids {
 		plans.updates = append(plans.updates, c.capturedPlanLocked(id))
 	}
@@ -468,59 +489,6 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 		}
 	}
 	return plans, nil
-}
-
-// shellRepairPlanLocked plans what a lost runtime left open in one delegate's
-// command journal, or nil when there is nothing to write.
-func (c *delegateTreeController) shellRepairPlanLocked(id string, evidence shellRuntimeLossEvidence) *delegateShellRepairPlan {
-	covered := c.stopCoversLocked(id)
-	// A running delegate settles its own commands, and what its journal does
-	// not say yet is no loss. Only the stop that covers it settles them for it.
-	if live := c.live[id]; !covered && live != nil && live.runtime != nil {
-		return nil
-	}
-	// A delegate that has not run since a stop completed over it started no
-	// command after it.
-	if _, stopped := c.stopHistory.completedAt[id]; stopped {
-		covered = true
-	}
-	shell, known := c.repairableShellEvidenceLocked(id, evidence)
-	if !known {
-		return nil
-	}
-	// The copies of a delegate that is set aside stay as they are: only its own
-	// journal knows their ends.
-	setAside := c.unavailableDelegateSessionsLocked()
-	delete(setAside, c.durable[id].Descriptor.ChildSessionID)
-	shell.runningJobIDs = slices.DeleteFunc(slices.Clone(shell.runningJobIDs), func(jobID string) bool {
-		return setAside[evidence.runningOwners[jobID]]
-	})
-	// A delegate that lost its run rests until somebody needs it, and news
-	// would wake it. Its commands get their end; opening it tells it of them.
-	latest := c.durable[id].LatestOutcome
-	ownerRests := !covered && latest != nil && latest.Reason == delegateRuntimeLost
-	if ownerRests {
-		shell = shellRuntimeLossEvidence{runningJobIDs: shell.runningJobIDs}
-	}
-	// A plan must have work to do. A pending notification alone outside a
-	// stop is not work: the notification stays pending by design and only a
-	// terminal watch that is still active needs clearing. Planning an empty
-	// repair would make the stop and bootstrap drains treat it as progress
-	// and spin.
-	if len(shell.runningJobIDs) == 0 && len(shell.terminalWatchJobIDs) == 0 && len(shell.unnotifiedTerminal) == 0 &&
-		(!covered || len(shell.pendingNotification) == 0) {
-		return nil
-	}
-	return &delegateShellRepairPlan{
-		delegateID:          id,
-		storePath:           filepath.Join(jobsDir(c.stateDir, c.durable[id].Descriptor.ChildSessionID), "jobs.jsonl"),
-		runningJobIDs:       append([]string(nil), shell.runningJobIDs...),
-		pendingNotification: append([]shellNotificationIdentity(nil), shell.pendingNotification...),
-		terminalWatchJobIDs: append([]string(nil), shell.terminalWatchJobIDs...),
-		unnotifiedTerminal:  append([]shellNotificationIdentity(nil), shell.unnotifiedTerminal...),
-		suppressOwnerNotify: covered,
-		ownerRests:          ownerRests,
-	}
 }
 
 func (c *delegateTreeController) reconcileRecoveryRequiredStopLocked() (delegateMutationPlans, context.CancelFunc, error) {
@@ -894,7 +862,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 	now := c.now
 	ids := make([]string, 0, len(c.durable))
 	for id, aggregate := range c.durable {
-		if aggregate != nil && !aggregate.Resumable && aggregate.Phase == delegatestore.PhaseClosed && c.unavailable[id] == nil {
+		if aggregate != nil && !aggregate.Resumable && aggregate.Phase == delegatestore.PhaseClosed {
 			ids = append(ids, id)
 		}
 	}
@@ -903,9 +871,6 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 	for _, id := range ids {
 		aggregate := c.durable[id]
 		targetID := nearestReachableAttentionAncestorLocked(c.durable, aggregate.Descriptor.ParentDelegateID)
-		for targetID != "" && c.unavailable[targetID] != nil {
-			targetID = nearestReachableAttentionAncestorLocked(c.durable, c.durable[targetID].Descriptor.ParentDelegateID)
-		}
 		targetRef := ""
 		if targetID != "" {
 			targetRef = c.durable[targetID].Descriptor.TranscriptRef
@@ -919,7 +884,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 	}
 	fencedIDs := make([]string, 0, len(c.durable))
 	for id, aggregate := range c.durable {
-		if aggregate == nil || !aggregate.Resumable || aggregate.Phase != delegatestore.PhaseIdle || aggregate.PendingStopSeq != 0 || c.unavailable[id] != nil {
+		if aggregate == nil || !aggregate.Resumable || aggregate.Phase != delegatestore.PhaseIdle || aggregate.PendingStopSeq != 0 {
 			continue
 		}
 		blocked, closedAncestorID := c.ancestorFenceLocked(aggregate.Descriptor.ParentDelegateID)
@@ -969,7 +934,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 		}
 		fold, err := readDelegateAttentionFold(sourcePath, sourceSessionID)
 		if err != nil {
-			return delegateStorageFailure(plan.sourceDelegateID, fmt.Errorf("delegate %s attention fold: %w", plan.sourceDelegateID, err))
+			return fmt.Errorf("delegate %s attention fold: %w", plan.sourceDelegateID, err)
 		}
 		for _, attentionID := range fold.pendingIDs() {
 			if _, done := resolved[plan.sourceDelegateID][attentionID]; done {
@@ -977,7 +942,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 			}
 			message := fold.content[attentionID]
 			if _, err := appendColdDelegateAttentionMessageDurablyWithOpen(targetPath, targetSessionID, attentionID, message, now(), open); err != nil {
-				return delegateStorageFailure(plan.targetDelegateID, fmt.Errorf("delegate %s transfer attention %s: %w", plan.sourceDelegateID, attentionID, err))
+				return fmt.Errorf("delegate %s transfer attention %s: %w", plan.sourceDelegateID, attentionID, err)
 			}
 			// The source is resolved in the journal alone: its transcript keeps
 			// the rendered message, and a read-only source still transfers.

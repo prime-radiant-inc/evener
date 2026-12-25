@@ -20,15 +20,13 @@ export class Profile {
     this.after = 0;
     // The pictures the server let this device keep, by address.
     this.pictures = new Map();
-    // What only a phone has; its client kind fills it in.
-    this.disk = null;
   }
   // The first `after` writes still succeed, of each kind of storage by itself.
   setFault(fault, ms, after = 0) {
-    if (!["none", "quota", "abort-next-tx", "open", "slow", "locked"].includes(fault)) throw new Error(`unknown storage fault ${fault}`);
+    if (!["none", "quota", "abort-next-tx", "open", "slow"].includes(fault)) throw new Error(`unknown storage fault ${fault}`);
     this.fault = fault === "none" ? null : fault;
     this.after = after;
-    this.indexedDB.fault = ["none", "slow", "locked"].includes(fault) ? null : fault;
+    this.indexedDB.fault = ["none", "slow"].includes(fault) ? null : fault;
     this.indexedDB.after = after;
     this.indexedDB.slowMs = fault === "slow" ? (ms ?? 5) : 0;
   }
@@ -47,7 +45,7 @@ export class Profile {
 }
 
 // Whether a write succeeds although a fault waits.
-export function spared(storage) {
+function spared(storage) {
   if (storage.after === 0) return false;
   storage.after -= 1;
   return true;

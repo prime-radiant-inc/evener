@@ -439,10 +439,6 @@ func (r *Runner) Do(s Step) {
 		r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text), Host: s.Host}
 		form := map[string]any{"do": "start", "text": s.Text, "cwd": w.path("home/work")}
 		maps.Copy(form, w.machineOf(s.Host))
-		// These forms ask for a model only by refusing to start.
-		if c != nil && c.Host.Kind == "expo" {
-			form["model"] = "sim/sim-1"
-		}
 		r.submit(c, s, form)
 	case "send":
 		if chat != nil && chat.instead != 0 {
@@ -893,7 +889,6 @@ type ViewState struct {
 	Pages    []string            `json:"pages"`
 	Listed   map[string][]string `json:"listed"`
 	Folded   bool                `json:"folded"` // a part of that page stands closed
-	Alerts   []string            `json:"alerts"`
 	Projects []struct {
 		Key      string `json:"key"`
 		Favorite bool   `json:"favorite"`

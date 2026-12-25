@@ -91,19 +91,13 @@ func owedAttentionPreserveSet(owed []delegateOwedAttentionStart) map[string]map[
 }
 
 func (s *Session) admitOwedDelegateAttentionStarts() error {
-	return s.admitOwedDelegateAttentionStartsFor(nil)
-}
-
-// admitOwedDelegateAttentionStartsFor is the last bootstrap step for the
-// delegates in only, or for all of them when only is nil.
-func (s *Session) admitOwedDelegateAttentionStartsFor(only map[string]struct{}) error {
 	if s == nil || s.delegateController == nil {
 		return errors.New("owed delegate attention controller is unavailable")
 	}
 	if strings.TrimSpace(s.cfg.StateDir) == "" {
 		return nil
 	}
-	owed, err := s.delegateController.owedAttentionStartsFromTranscripts(only)
+	owed, err := s.delegateController.owedAttentionStartsFromTranscripts()
 	if err != nil {
 		return err
 	}
@@ -117,7 +111,7 @@ func (s *Session) admitOwedDelegateAttentionStartsFor(only map[string]struct{}) 
 		}
 		deferred = append(deferred, *admitted)
 	}
-	if err := s.delegateController.reconcileDelegateAttentionFromTranscriptsPreserving(preserved, only); err != nil {
+	if err := s.delegateController.reconcileDelegateAttentionFromTranscriptsPreserving(preserved); err != nil {
 		return errors.Join(err, s.abortOwedDelegateBootstrap(gate, err))
 	}
 	for _, restored := range gate.restored {

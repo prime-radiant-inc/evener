@@ -466,30 +466,6 @@ func countWakes(s *Session) *wakeCounter {
 	return wakes
 }
 
-// runAcceptedInput runs every accepted start and queued message, as the serve
-// loop does after a wake, and returns the refusal that stopped it, if any.
-func runAcceptedInput(s *Session) error {
-	for {
-		_, ran, err := s.ProcessClientMutationStart(context.Background(), nil)
-		if !ran && err == nil {
-			_, ran, err = s.ProcessPendingUserInput(context.Background(), nil)
-		}
-		if err != nil || !ran {
-			return err
-		}
-	}
-}
-
-func acceptStart(t *testing.T, s *Session, id string) {
-	t.Helper()
-	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: id, ExpectedInstanceID: s.ID(),
-		Input: []appwire.InputItem{{Type: "text", Text: id}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func acceptQueued(t *testing.T, s *Session, id string) {
 	t.Helper()
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: id, Input: clientMutationInput(id, nil, nil)}); err != nil {
@@ -503,79 +479,156 @@ func acceptQueued(t *testing.T, s *Session, id string) {
 // every later entry, and the messages accepted meanwhile run without another
 // client action.
 func TestAStoppedSessionResumesOnceItsCompletionIsRecorded(t *testing.T) {
-	for name, refusedRetries := range map[string]int{
-		"disk back before the first retry": 0,
-		"disk full across retries":         4,
-	} {
+	clk := agenttest.NewFakeClock()
+	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+	served := serveFailClosedSession(s)
+	var wakes atomic.Int32
+	s.SetPendingUserInputWakeFunc(func() { wakes.Add(1) })
+	s.SetClientMutationStartWakeFunc(func() { wakes.Add(1) })
+	var healed atomic.Bool
+	refuseEntriesUntil(t, s, schema.TurnCompletion, &healed)
+	adapter.script(func(context.Context) (llm.Response, error) {
+		if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+			ClientMutationID: "queued", ExpectedInstanceID: s.ID(),
+			Input: []appwire.InputItem{{Type: "text", Text: "queued"}},
+		}); err != nil {
+			t.Error(err)
+		}
+		return agenttest.CommunicateResponse(true, "answered"), nil
+	})
+
+	acceptStart(t, s, "stopped")
+	_ = runAcceptedInput(s)
+	acceptStart(t, s, "follow-up")
+	requireStopped := func(when string) {
+		t.Helper()
+		if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) {
+			t.Fatalf("%s: a later turn was admitted ahead of an unrecorded completion: %v", when, err)
+		}
+		if state := s.WireState(); !appwire.IsRestingThreadStatus(state) {
+			t.Errorf("%s: a session that runs nothing reports %q", when, state)
+		}
+	}
+	requireStopped("disk full")
+	for range 4 {
+		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Drain()
+		requireStopped("disk still full")
+	}
+
+	wakes.Store(0)
+	healed.Store(true)
+	clk.Advance(jobNotificationRetryMaxDelay)
+	clk.Drain()
+	if wakes.Load() == 0 {
+		t.Fatal("the disk takes the completion again, but nothing woke the accepted messages")
+	}
+	if err := runAcceptedInput(s); err != nil {
+		t.Fatalf("the accepted messages did not run once the disk recovered: %v", err)
+	}
+
+	evs := served.settle(s)
+	for _, ev := range evs {
+		if end, ok := ev.Data.(events.SessionEndData); ok {
+			if !appwire.IsRestingThreadStatus(end.State) {
+				t.Errorf("the stopped turn's end announced %q while nothing could run", end.State)
+			}
+			break
+		}
+	}
+	order, spans := entriesByTurn(transcriptTurnsOf(t, s))
+	var executions []string
+	for _, turnID := range order {
+		if span := spans[turnID]; span[0].TurnKind == schema.TurnSpanExecution {
+			requireExecution(t, span, schema.TurnCompleted)
+			executions = append(executions, turnID)
+		}
+	}
+	if len(executions) != 3 {
+		t.Fatalf("%d turns ran, want the stopped one and each accepted message once", len(executions))
+	}
+	if got := failClosedDiagnostics(evs); got != 1 {
+		t.Fatalf("%d fail-closed diagnostics for one stop, want 1", got)
+	}
+}
+
+// The disk refuses both ends of an answered turn, the store's and the
+// transcript's, and the store recovers first. The turn does not run again, and
+// the messages accepted before and during the stop run once each behind it, in
+// the order they were accepted.
+func TestMessagesAcceptedDuringAStopRunOnceBehindItsTurn(t *testing.T) {
+	for name, queued := range map[string]bool{"behind a start": false, "behind a queued message": true} {
 		t.Run(name, func(t *testing.T) {
 			clk := agenttest.NewFakeClock()
 			s, adapter := newFailClosedSessionWithClock(t, nil, clk)
 			served := serveFailClosedSession(s)
 			wakes := countWakes(s)
-			var healed atomic.Bool
+			var healed, storeFull atomic.Bool
 			refuseEntriesUntil(t, s, schema.TurnCompletion, &healed)
+			if err := s.ensureClientMutationStore(); err != nil {
+				t.Fatal(err)
+			}
+			s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: &storeFull}
+			calls := 0
 			adapter.script(func(context.Context) (llm.Response, error) {
-				if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
-					ClientMutationID: "queued", ExpectedInstanceID: s.ID(),
-					Input: []appwire.InputItem{{Type: "text", Text: "queued"}},
-				}); err != nil {
-					t.Error(err)
-				}
+				calls++
+				acceptQueued(t, s, "before the stop")
+				storeFull.Store(true)
 				return agenttest.CommunicateResponse(true, "answered"), nil
 			})
-
-			acceptStart(t, s, "stopped")
+			for range 4 {
+				adapter.script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "answered"), nil
+				})
+			}
+			if queued {
+				acceptQueued(t, s, "stopped")
+			} else {
+				acceptStart(t, s, "stopped")
+			}
 			_ = runAcceptedInput(s)
-			acceptStart(t, s, "follow-up")
-			requireStopped := func(when string) {
-				t.Helper()
-				if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) {
-					t.Fatalf("%s: a later turn was admitted ahead of an unrecorded completion: %v", when, err)
-				}
-				if state := s.WireState(); !appwire.IsRestingThreadStatus(state) {
-					t.Errorf("%s: a session that runs nothing reports %q", when, state)
-				}
+			storeFull.Store(false)
+			acceptStart(t, s, "during the stop")
+			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Drain()
+			if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) || calls != 1 {
+				t.Fatalf("input before the transcript recovered = %v after %d model calls, want the fail-closed refusal after one", err, calls)
 			}
-			requireStopped("disk full")
-			for range refusedRetries {
-				clk.Advance(jobNotificationRetryMaxDelay)
-				clk.Drain()
-				requireStopped("disk still full")
-			}
-
 			wakes.sent.Store(0)
 			healed.Store(true)
 			clk.Advance(jobNotificationRetryMaxDelay)
 			clk.Drain()
 			if wakes.sent.Load() == 0 {
-				t.Fatal("the disk takes the completion again, but nothing woke the accepted messages")
+				t.Error("the stop ended, but nothing woke the messages that waited")
 			}
 			if err := runAcceptedInput(s); err != nil {
-				t.Fatalf("the accepted messages did not run once the disk recovered: %v", err)
+				t.Fatalf("the waiting messages did not run once the disk recovered: %v", err)
 			}
-
-			evs := served.settle(s)
-			for _, ev := range evs {
-				if end, ok := ev.Data.(events.SessionEndData); ok {
-					if !appwire.IsRestingThreadStatus(end.State) {
-						t.Errorf("the stopped turn's end announced %q while nothing could run", end.State)
-					}
-					break
-				}
+			acceptStart(t, s, "after the stop")
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatalf("a message sent after the stop did not run: %v", err)
 			}
+			served.settle(s)
 			order, spans := entriesByTurn(transcriptTurnsOf(t, s))
-			var executions []string
+			var ran []string
 			for _, turnID := range order {
-				if span := spans[turnID]; span[0].TurnKind == schema.TurnSpanExecution {
-					requireExecution(t, span, schema.TurnCompleted)
-					executions = append(executions, turnID)
+				span := spans[turnID]
+				if span[0].TurnKind != schema.TurnSpanExecution {
+					continue
+				}
+				requireExecution(t, span, schema.TurnCompleted)
+				for _, entry := range span {
+					switch entry.Kind {
+					case schema.TurnUserInput:
+						ran = append(ran, entry.Message.Text())
+					case schema.TurnReopen:
+						t.Errorf("turn %s was reopened", turnID)
+					}
 				}
 			}
-			if len(executions) != 3 {
-				t.Fatalf("%d turns ran, want the stopped one and each accepted message once", len(executions))
-			}
-			if got := failClosedDiagnostics(evs); got != 1 {
-				t.Fatalf("%d fail-closed diagnostics for one stop, want 1", got)
+			if want := []string{"stopped", "before the stop", "during the stop", "after the stop"}; !slices.Equal(ran, want) || calls != len(want) {
+				t.Errorf("turns ran for %q with %d model calls, want one each for %q", ran, calls, want)
 			}
 		})
 	}

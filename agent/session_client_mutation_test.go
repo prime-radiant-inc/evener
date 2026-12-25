@@ -1605,8 +1605,8 @@ func TestClientMutation_InterruptAcceptedStartFallbackTerminalizesTargetAtomical
 		receipt.ExecutionState != "interrupted" {
 		t.Fatalf("accepted interrupt receipt = %#v", receipt)
 	}
-	if owed := snapshot.PendingExecutions[start.ClientMutationID]; owed.ExecutionState != appwire.PendingMutationEnded || len(owed.Input) == 0 {
-		t.Fatalf("interrupted accepted start = %#v, want its words kept until they are recorded", owed)
+	if _, pending := snapshot.PendingExecutions[start.ClientMutationID]; pending {
+		t.Fatal("successfully interrupted accepted start remained pending")
 	}
 	if _, reserved := snapshot.BudgetReservations[start.ClientMutationID]; reserved {
 		t.Fatal("successfully interrupted accepted start retained its turn budget")

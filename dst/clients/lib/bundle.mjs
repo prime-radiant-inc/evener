@@ -1,4 +1,4 @@
-// Bundles a real client into one script that the host evaluates once per page load or app launch.
+// Bundles the real client into one script that the host evaluates once per page load.
 
 import path from "node:path";
 import fs from "node:fs";
@@ -31,7 +31,7 @@ export function appwireAliases(root) {
 }
 
 // Returns the script, the names of the globals it uses and the files it was made of. `own` are those of the build itself.
-export async function bundle({ name, entry, cwd, plugins, resolve, define, minify, outDir, own, edit = (code) => code }) {
+export async function bundle({ name, entry, cwd, plugins, resolve, define, minify, outDir, own }) {
   if (!fs.existsSync(path.join(frontendModules, "rolldown"))) throw new Error("run `npm ci` in cmd/evener-hub/frontend first");
   const load = (file) => import(pathToFileURL(path.join(frontendModules, "rolldown/dist", file)).href);
   const { rolldown } = await load("index.mjs");
@@ -51,7 +51,7 @@ export async function bundle({ name, entry, cwd, plugins, resolve, define, minif
     },
   });
   const { output } = await build.generate({ format: "iife", name: "__app", codeSplitting: false, sourcemap: false, minify });
-  const code = edit(namedKeys(literalFibers(shareNamespaces(output[0].code), warn)), warn);
+  const code = namedKeys(literalFibers(shareNamespaces(output[0].code), warn));
   const { modules } = output[0];
   const free = freeNames(parseAst(code)).filter((n) => !PURE.has(n));
   const read = [...(await build.watchFiles), ...parsed].filter((file) => path.isAbsolute(file) && fs.existsSync(file));

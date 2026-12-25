@@ -271,6 +271,7 @@ func (s *TaskStore) stamp() *time.Time {
 func (s *TaskStore) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	data, err := afero.ReadFile(s.fs, s.path)
 	if os.IsNotExist(err) {
 		s.tasks = nil

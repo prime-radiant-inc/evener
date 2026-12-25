@@ -68,22 +68,6 @@ extension HistoryState {
 
     /// Whether history merges: present and not awaiting a replacement.
     var isLive: Bool { invalidatedAtGeneration == nil }
-
-    mutating func awaitReadAfterResync() {
-        unansweredResync = .init(generation: issuedGeneration, updatedLength: unansweredResync?.updatedLength ?? 0)
-    }
-
-    /// The resync still unanswered once `response` applies: a saved fallback,
-    /// a read issued before the resync, or one cut before an update already
-    /// shown does not prove what the updates skipped.
-    func resyncLeft(by response: ThreadHistoryReadResponse, _ disposition: ReadDisposition) -> UnansweredResync? {
-        guard var resync = unansweredResync else { return nil }
-        // A replacement drops the rows the updates showed.
-        if disposition == .replace { resync.updatedLength = 0 }
-        let answered = !response.isHistoryFallback && response.requestGeneration > resync.generation
-            && ReadIdentity(response).length >= resync.updatedLength
-        return answered ? nil : resync
-    }
 }
 
 /// What a signal does to held history. It compares against what an invalid
@@ -124,25 +108,18 @@ func invalidated(_ history: HistoryState, _ signal: HistorySignal = HistorySigna
     return next
 }
 
-/// Whether an identity is stale against what held history has, or awaits. The
-/// boot-generation verdict runs first; only an applied boot compares epochs.
-///
-/// Two absent boot generations compare equal without naming a boot. Within one
-/// boot epochs only grow, and request generations have already dropped every
-/// answer that a newer read or an invalidation superseded, so a lower epoch
-/// between them is a restarted count, not an old read. A read that names no
-/// record proves neither. A push has no request to order it, so
-/// `classifySignal` keeps ordering live updates and pages by epoch.
+/// Whether an identity is stale against held history. The boot-generation
+/// verdict runs first; only an applied boot compares epochs.
 private func staleRead(_ held: HistoryState, _ identity: ReadIdentity) -> Bool {
-    let awaited = held.awaited ?? .init(bootGeneration: held.bootGeneration, epoch: held.epoch)
-    switch BootGeneration.compare(held: awaited.bootGeneration, incoming: identity.bootGeneration) {
-    case .ignore: return true
-    case .replace: return false
-    case .apply: break
+    if !held.isLive {
+        return classifySignal(held, HistorySignal(bootGeneration: identity.bootGeneration, epoch: identity.epoch))
+            == .ignore
     }
-    if identity.epoch >= awaited.epoch { return false }
-    let bootsNamed = !awaited.bootGeneration.isEmpty || !identity.bootGeneration.isEmpty
-    return bootsNamed || identity.incarnation == nil
+    switch BootGeneration.compare(held: held.bootGeneration, incoming: identity.bootGeneration) {
+    case .ignore: return true
+    case .apply: return identity.epoch < held.epoch
+    case .replace: return false
+    }
 }
 
 /// What a latest-window read does to held history.
@@ -157,16 +134,14 @@ private func identityDisposition(_ held: HistoryState, _ identity: ReadIdentity)
     if BootGeneration.compare(held: held.bootGeneration, incoming: identity.bootGeneration) != .apply {
         return .replace
     }
-    // A restarted daemon can have lost the unsynced end of the same record, so
-    // held rows and lengths count only within one epoch.
-    if identity.epoch != held.epoch || identity.incarnation != held.incarnation { return .replace }
+    if identity.epoch > held.epoch || identity.incarnation != held.incarnation { return .replace }
     return identity.length < held.length ? .discard : .merge
 }
 
 /// A latest-window read's disposition, in order: a stale request generation
 /// is discarded; a saved-index fallback merges; `replacedHeldHistory`
 /// replaces unless stale; otherwise boot generation, epoch and incarnation
-/// decide, and a shorter answer of the same incarnation and epoch is discarded.
+/// decide, and a shorter same-incarnation answer is discarded.
 func readDisposition(_ held: HistoryState, _ response: ThreadHistoryReadResponse) -> ReadDisposition {
     let generation = response.requestGeneration
     if generation < held.issuedGeneration { return .discard }

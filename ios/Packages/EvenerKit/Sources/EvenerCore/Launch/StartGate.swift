@@ -1,4 +1,3 @@
-import AppWire
 import AppWireTypes
 import Foundation
 
@@ -25,70 +24,6 @@ public enum HostReach: Hashable, Sendable {
         } else {
             self = .pending
         }
-    }
-}
-
-/// Whether the form's host has come back since it was last read, so its reads
-/// are due again. The host list says a host was away only if a poll fell
-/// while it was; a read it refused meanwhile says so too.
-struct HostReturn {
-    private var host: String
-    /// The host list last showed the host away.
-    private var away = false
-    /// The reads refused as from an absent host since the last round.
-    private var refused: Set<String> = []
-    /// The refused reads already asked again. One refused twice while the
-    /// host list shows its host attached waits until the host leaves, since
-    /// the refusal is then the host's own answer, not its absence.
-    private var retried: Set<String> = []
-
-    init(host: String = LaunchHost.local) {
-        self.host = host
-    }
-
-    /// A new connection, or a form shown again, reads everything itself.
-    mutating func readAfresh() {
-        away = false
-        retried = []
-    }
-
-    mutating func answered(_ read: String, by host: String) {
-        follow(host)
-        refused.remove(read)
-        retried.remove(read)
-    }
-
-    mutating func failed(_ read: String, on host: String, _ error: any Error) {
-        guard let error = error as? WireCallError,
-              error.hasInfo(.actionUnavailable) || error.hasInfo(.sessionUnavailable) else { return }
-        follow(host)
-        if !retried.contains(read) { refused.insert(read) }
-    }
-
-    /// Takes in the host list's word on the host, and returns whether its
-    /// reads are due.
-    mutating func listed(_ host: String, _ reach: HostReach) -> Bool {
-        follow(host)
-        switch reach {
-        case .offline, .missing:
-            away = true
-            return false
-        case .connected:
-            return away || !refused.isEmpty
-        case .local, .pending:
-            return false
-        }
-    }
-
-    /// The due reads are going out.
-    mutating func reading() {
-        retried = away ? [] : retried.union(refused)
-        refused = []
-        away = false
-    }
-
-    private mutating func follow(_ host: String) {
-        if host != self.host { self = HostReturn(host: host) }
     }
 }
 

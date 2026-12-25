@@ -37,12 +37,7 @@ func (p *Plan) fill(r *rng) {
 	for j := i + 1; j < len(p.Steps); j++ {
 		p.Steps[j].At += wait
 	}
-	looks := []Step{look}
-	looks[0].At = began + wait - int64(r.in(0, 2000))
-	if look.Do == "visit" && kind != "web" { // it covers the conversation
-		back := Step{At: looks[0].At + int64(r.in(500, 20000)), Do: "open", On: look.On, Chat: 1}
-		looks = append(looks, back)
-	}
-	p.Steps = append(p.Steps, looks...)
+	look.At = began + wait - int64(r.in(0, 2000))
+	p.Steps = append(p.Steps, look)
 	slices.SortStableFunc(p.Steps, func(a, b Step) int { return cmp.Compare(a.At, b.At) })
 }

@@ -323,15 +323,8 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			return rendezvous.Entry{}, err
 		}
 	}
-	launchFlags, err := evenerLaunchContract(ctx, h.EvenerBinary, req.Resolved.Effective.Model, req.Env, optionalLaunchFlags(req.Resolved)...)
-	if err != nil {
+	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, req.Resolved.Effective.Model, req.Env, optionalLaunchFlags(req.Resolved)...); err != nil {
 		return rendezvous.Entry{}, err
-	}
-	if req.SessionID != "" && !slices.Contains(launchFlags, appwire.SessionIDLaunchFlag) {
-		req.SessionID = ""
-		if err := req.ForgetSessionID(); err != nil {
-			return rendezvous.Entry{}, err
-		}
 	}
 	preExec = false
 	return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, childConfig)
@@ -589,9 +582,6 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 		}
 		return args
 	}
-	if req.SessionID != "" {
-		args = append(args, "--"+appwire.SessionIDLaunchFlag, req.SessionID)
-	}
 	if req.PluginRoot != "" {
 		args = append(args, "--plugin-root", req.PluginRoot)
 	}
@@ -677,8 +667,8 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	if evenerBinary == "" {
 		evenerBinary = "evener"
 	}
-	// The daemon reports its session's id through rendezvous, so the file is
-	// named after the session below.
+	// A fresh spawn cannot name the log after its session yet: the daemon mints
+	// the id and reports it through rendezvous, so the file is adopted below.
 	dlog, err := openDaemonLog(runDir, "")
 	if err != nil {
 		return rendezvous.Entry{}, err
@@ -1501,37 +1491,30 @@ func runEvenerLaunchCheck(ctx context.Context, evenerBinary string, env []string
 }
 
 func validateEvenerLaunchContract(ctx context.Context, evenerBinary, model string, env []string, extraFlags ...string) error {
-	_, err := evenerLaunchContract(ctx, evenerBinary, model, env, extraFlags...)
-	return err
-}
-
-// evenerLaunchContract refuses a child binary that cannot serve this launch, and
-// returns the launch flags the binary advertises.
-func evenerLaunchContract(ctx context.Context, evenerBinary, model string, env []string, extraFlags ...string) ([]string, error) {
 	var extraArgs []string
 	if strings.TrimSpace(model) != "" {
 		extraArgs = []string{"--model", model}
 	}
 	out, err := runEvenerLaunchCheck(ctx, evenerBinary, env, extraArgs...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var resp struct {
 		Protocol    string   `json:"protocol"`
 		LaunchFlags []string `json:"launch_flags"`
 	}
 	if err := json.NewDecoder(bytes.NewReader(out)).Decode(&resp); err != nil {
-		return nil, appwire.HubLaunchError("evener launch-check returned invalid response")
+		return appwire.HubLaunchError("evener launch-check returned invalid response")
 	}
 	if resp.Protocol != appwire.ProtocolVersion {
-		return nil, appwire.HubLaunchError(fmt.Sprintf("evener launch-check protocol %q does not match Hub protocol %q", resp.Protocol, appwire.ProtocolVersion))
+		return appwire.HubLaunchError(fmt.Sprintf("evener launch-check protocol %q does not match Hub protocol %q", resp.Protocol, appwire.ProtocolVersion))
 	}
 	for _, flag := range append([]string{requiredLaunchFlag}, extraFlags...) {
 		if !slices.Contains(resp.LaunchFlags, flag) {
-			return nil, launchRefusal(fmt.Errorf("%w (--%s): upgrade the evener binary the hub spawns", errLaunchFlagUnadvertised, flag))
+			return launchRefusal(fmt.Errorf("%w (--%s): upgrade the evener binary the hub spawns", errLaunchFlagUnadvertised, flag))
 		}
 	}
-	return resp.LaunchFlags, nil
+	return nil
 }
 
 func listEvenerLaunchModelContract(ctx context.Context, evenerBinary string, env []string) (appwire.ModelListResponse, error) {

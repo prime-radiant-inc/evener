@@ -29,14 +29,11 @@ type failedReplySession struct {
 
 func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedReplySession {
 	t.Helper()
-	replies := []llm.Response{
-		agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid())),
-		agenttest.FinalResponse("noted"),
-		agenttest.FinalResponse("noted"),
-	}
-	steps := make([]func(llm.Request) llm.Response, len(replies))
-	for i, reply := range replies {
-		steps[i] = func(llm.Request) llm.Response { return reply }
+	steps := []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+	}}
+	for range 2 {
+		steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") })
 	}
 	adapter := newFakeAdapter("openai", steps...)
 	client := llm.NewClient()
@@ -320,6 +317,53 @@ func TestAJobThatEndsBehindAStoppedPromptWaitsForTheNextInput(t *testing.T) {
 				if err := f.serveWake(t); err != nil {
 					t.Fatalf("notification turn: %v", err)
 				}
+			}
+			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
+				t.Errorf("the notice was delivered %d times, want once", n)
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
+	}
+}
+
+// A job ended behind a stopped prompt, and the turn of the next input fails before
+// it tells the notice. The session wakes once for it, also when the daemon was
+// started again meanwhile.
+func TestANoticeBehindAStoppedPromptGoesOutWhenTheNextInputFails(t *testing.T) {
+	t.Parallel()
+	for name, restart := range map[string]bool{"in the same daemon": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(call int) error {
+				if call == 1 {
+					return refusedByProvider()
+				}
+				return nil
+			})
+			f.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
+			f.hookRunner = stoppingHook(plugin.HookUserPromptSubmit)
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err != nil {
+				t.Fatalf("the stopped prompt: %v", err)
+			}
+			f.hookRunner = nil
+			f.finishJob(t, "job_a")
+			if restart {
+				f.restart(t)
+				f.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
+			}
+			if calls, wakes := f.calls.Load(), f.wakes.Load(); calls != 1 || wakes != 0 {
+				t.Fatalf("behind the stopped prompt: %d model calls and %d wakes, want 1 and none", calls, wakes)
+			}
+			if _, err := f.ProcessInput(tripwireCtx(t), "go on", nil); err == nil {
+				t.Fatal("setup: the turn of the next input did not fail")
+			}
+			if wakes := f.wakes.Load(); wakes != 1 {
+				t.Fatalf("the session woke %d times behind the failed turn, want once", wakes)
+			}
+			if err := f.serveWake(t); err != nil {
+				t.Fatalf("notification turn: %v", err)
 			}
 			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
 				t.Errorf("the notice was delivered %d times, want once", n)

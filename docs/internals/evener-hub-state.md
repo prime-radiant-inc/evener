@@ -73,7 +73,7 @@ or paste private files into diagnostics.
 | `browser-sessions.json` | Preserve with `auth-token`. It holds a hash of the secret of each signed-in browser and paired device, and of each pairing link not yet used. Without it, browsers sign in again, devices pair again and apps installed from them are added again. |
 | `deletions/state.json` | Preserve durable deletion fences. |
 | `recovery/state.json` | Preserve session/exit/alias recovery authority, including paths. |
-| `creations/state.json` | Preserve durable `thread/start` idempotency state (`clientMutationId` outcomes, the session each start names before its launch and Turn 1 mutation keys). |
+| `creations/state.json` | Preserve durable `thread/start` idempotency state (`clientMutationId` outcomes and Turn 1 mutation keys). |
 | Entire `hostops/` directory | Preserve journal, allocator/history, epochs, custody, quarantined payloads and companions, subject to the bounded adjustment below. |
 | `transcript-display/state.json`, `keybindings/state.json` | Preserve durable preferences and revisions. |
 | `search.db` and SQLite companions | Derived full-text search data, either copy the complete offline set or omit the set and rebuild. |

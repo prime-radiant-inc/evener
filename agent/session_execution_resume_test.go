@@ -3,11 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -212,7 +209,7 @@ func TestRestoreClosesAnOpenExecutionItsPendingWorkAbandoned(t *testing.T) {
 	}
 }
 
-// recordOwedClientInputs must not lose the open-pending marker when
+// recoverClientMutationFailures must not lose the open-pending marker when
 // the failure it tries to record for an already-recorded (not "own")
 // execution fails to record: takeOpenPendingExecution consumes the marker
 // before the record runs, and a record failure here leaves nothing else that
@@ -253,12 +250,12 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheRecordFails(t *testin
 	sess.openPendingExecutions = map[string]bool{started.Turn.ID: true}
 	sess.mu.Unlock()
 
-	// The next attempt to record the failure (recordOwedClientInputs,
+	// The next attempt to record the failure (recoverClientMutationFailures,
 	// as restore runs it) fails at the store's own commit. Both items are
 	// already recorded, so "own" is false, and wasOpen && err == nil is the
 	// only outcome that ever completes the turn.
 	sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return errors.New("store commit failure") }
-	if _, err := sess.recordOwedClientInputs(false); err == nil {
+	if err := sess.recoverClientMutationFailures(false); err == nil {
 		t.Fatal("recovery reported success despite the store commit failing")
 	}
 	sess.clientMutations.faults.BeforeEffectSnapshotRename = nil
@@ -271,8 +268,8 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheRecordFails(t *testin
 	}
 }
 
-// recordOwedClientInputs's wasOpen branch must not lose the
-// open-pending marker when recordOwedClientInputEntries itself succeeds but
+// recoverClientMutationFailures's wasOpen branch must not lose the
+// open-pending marker when recordClientMutationFailure itself succeeds but
 // the completion entry it then writes fails: the marker is the only thing
 // that ever lets this turn close, and taking it before the completion
 // actually lands leaves nothing to retry -- a later restart would then close
@@ -323,11 +320,11 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheCompletionWriteFails(
 		t.Fatal(err)
 	}
 	// This time the client-mutation store commit succeeds -- both entries are
-	// already recorded, so recordOwedClientInputEntries has nothing left to do
+	// already recorded, so recordClientMutationFailure has nothing left to do
 	// and returns nil, reaching the wasOpen && err == nil case -- but the
 	// completion entry's own write fails.
 	refuseEntries(t, sess, schema.TurnCompletion)
-	if _, err := sess.recordOwedClientInputs(false); err == nil {
+	if err := sess.recoverClientMutationFailures(false); err == nil {
 		t.Fatal("recovery reported success despite the completion write failing")
 	}
 
@@ -339,7 +336,7 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheCompletionWriteFails(
 	}
 }
 
-// recordOwedClientInputs's wasOpen branch must chase durability for a
+// recoverClientMutationFailures's wasOpen branch must chase durability for a
 // RETAINED (recorded-but-unsynced) recovered completion the same way
 // completeExecution does, not just adopt it and never retry: without that,
 // a served session's recovered-turn completion could stay undurable forever
@@ -388,8 +385,8 @@ func TestRecoverClientMutationFailuresRetriesADurabilityDebtOnTheRecoveredComple
 	// barrier never succeeds either: durability can never be established.
 	attachRetainedBarrierWrite(t, sess, schema.TurnCompletion, durabilityRetryAttempts+1)
 	baseline := clk.BlockedCount()
-	if _, err := sess.recordOwedClientInputs(false); err != nil {
-		t.Fatalf("recordOwedClientInputs = %v, want nil: a retained record is adopted, not an error", err)
+	if err := sess.recoverClientMutationFailures(false); err != nil {
+		t.Fatalf("recoverClientMutationFailures = %v, want nil: a retained record is adopted, not an error", err)
 	}
 	driveDurabilityRetries(clk, baseline, durabilityRetryAttempts)
 	sess.sendersWG.Wait() // the retry goroutine fails closed (or not) before this returns
@@ -400,7 +397,7 @@ func TestRecoverClientMutationFailuresRetriesADurabilityDebtOnTheRecoveredComple
 }
 
 // A crash can land after a failed client start's USER_INPUT entry is recorded
-// and before its TURN_FAILURE entry is: recordOwedClientInputEntries's error
+// and before its TURN_FAILURE entry is: recordClientMutationFailure's error
 // gates the own branch's completion, so the process dies with the file ending
 // at the USER_INPUT entry, no completion, exactly as it really would.
 // Recovery at restart then owns the execution itself (own == true:
@@ -449,8 +446,8 @@ func TestRecoveredFailedStartAfterUserEntryGetsExactlyOneCompletion(t *testing.T
 	}
 }
 
-// The "own" branch of recordOwedClientInputs must not complete the
-// execution when recordOwedClientInputEntries itself fails before it records
+// The "own" branch of recoverClientMutationFailures must not complete the
+// execution when recordClientMutationFailure itself fails before it records
 // the FAILURE entry: a first recovery attempt that dies between the USER_INPUT
 // entry and the FAILURE entry must leave the execution open, so a second
 // recovery attempt -- the next restore, reading the same still-pending
@@ -484,7 +481,7 @@ func TestRecoverClientMutationFailuresOwnBranchCompletesOnlyOnce(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := sess.recordOwedClientInputs(false); !errors.Is(err, recordFailure) {
+	if err := sess.recoverClientMutationFailures(false); !errors.Is(err, recordFailure) {
 		t.Fatalf("first recovery attempt = %v, want the injected record failure", err)
 	}
 	if got := completionsOf(transcriptTurnsOf(t, sess), started.Turn.ID); len(got) != 0 {
@@ -494,7 +491,7 @@ func TestRecoverClientMutationFailuresOwnBranchCompletesOnlyOnce(t *testing.T) {
 	// The process dies right there: close as a crash would leave it, with
 	// nothing more written. The next restore reads the same on-disk state --
 	// still pending, still missing its FAILURE entry -- through the real
-	// resume path, which runs recordOwedClientInputs itself with no
+	// resume path, which runs recoverClientMutationFailures itself with no
 	// fault armed, so this time recording succeeds.
 	sess.Close()
 	restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{})
@@ -518,33 +515,6 @@ func crashImageAt(t *testing.T, s *Session, cut func(schema.Turn) bool) string {
 		}
 	})
 	return image
-}
-
-// copyCrashImage copies a running session's state directory as it stands. A
-// file that is gone before it is read was a temporary one.
-func copyCrashImage(t *testing.T, stateDir, image string) {
-	t.Helper()
-	if err := filepath.WalkDir(stateDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(stateDir, path)
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return os.MkdirAll(filepath.Join(image, rel), 0o700)
-		}
-		data, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(image, rel), data, 0o600)
-	}); err != nil {
-		t.Errorf("copy the crash image: %v", err)
-	}
 }
 
 // recordedMessage matches the COMMUNICATE entry of one call.
@@ -616,26 +586,25 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 		// call; unknown is the calls whose outcome the crash took.
 		delivered map[string]bool
 		unknown   []string
-		messages  int
 		state     SessionState
 		// send runs the input; the default is a client's start.
 		send func(*testing.T, *Session)
 	}{
 		"before the tool results": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
-			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
 		},
 		"before the completion": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnToolResults),
-			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
 		},
 		"after the completion": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
-			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
 		},
 		"after the completion, its message never settled": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
-			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
 			send: func(t *testing.T, s *Session) {
 				acceptStart(t, s, "cm-answered")
 				store := s.clientMutations
@@ -649,7 +618,7 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 		},
 		"the answer to a queued message": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
-			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
 			send: func(t *testing.T, s *Session) {
 				if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "cm-answered", Input: clientMutationInput("answer me", nil, nil)}); err != nil {
 					t.Fatal(err)
@@ -658,7 +627,7 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 		},
 		"the answer to input no client owns": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
-			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionIdle,
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
 			send: func(t *testing.T, s *Session) {
 				if _, err := s.ProcessInput(context.Background(), "answer me", nil); err != nil {
 					t.Fatal(err)
@@ -667,23 +636,23 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 		},
 		"an answer that waits for the user": {
 			round: toolRound(sayCall("c1", "which one?", ask)), cut: recordedMessage("c1"),
-			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionAwaiting,
+			delivered: map[string]bool{"c1": true}, state: SessionAwaiting,
 		},
 		"an answer beside a posted question": {
 			round: toolRound(sayCall("c1", "the answer", end), askUserCall("c2", askUserArgsValid())), cut: recordedKind(schema.TurnToolResults),
-			delivered: map[string]bool{"c1": true}, messages: 1, state: SessionAwaiting,
+			delivered: map[string]bool{"c1": true}, state: SessionAwaiting,
 		},
 		"progress and answer in one round": {
 			round: toolRound(sayCall("c1", "nearly there", more), sayCall("c2", "the answer", end)), cut: recordedMessage("c2"),
-			delivered: map[string]bool{"c1": true, "c2": true}, messages: 2, state: SessionIdle,
+			delivered: map[string]bool{"c1": true, "c2": true}, state: SessionIdle,
 		},
 		"a second answer recorded": {
 			round: toolRound(sayCall("c1", "the answer", end), sayCall("c2", "another", end)), cut: recordedMessage("c2"),
-			delivered: map[string]bool{"c1": true, "c2": false}, messages: 2, state: SessionIdle,
+			delivered: map[string]bool{"c1": true, "c2": false}, state: SessionIdle,
 		},
 		"a second answer never made": {
 			round: toolRound(sayCall("c1", "the answer", end), sayCall("c2", "another", end)), cut: recordedMessage("c1"),
-			delivered: map[string]bool{"c1": true}, unknown: []string{"c2"}, messages: 1, state: SessionIdle,
+			delivered: map[string]bool{"c1": true}, unknown: []string{"c2"}, state: SessionIdle,
 		},
 		"a reply without a tool call": {
 			round: bareReply, cut: recordedKind(schema.TurnAssistant), state: SessionIdle,
@@ -722,15 +691,6 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			kinds := spanKinds(turns, turnID)
 			if slices.Contains(kinds, schema.TurnReopen) {
 				t.Errorf("the answered turn was reopened: %v", kinds)
-			}
-			messages := 0
-			for _, kind := range kinds {
-				if kind == schema.TurnCommunicate {
-					messages++
-				}
-			}
-			if messages != tc.messages {
-				t.Errorf("the turn holds %d messages, want %d: %v", messages, tc.messages, kinds)
 			}
 			requireToolOutcomes(t, turns, tc.delivered, tc.unknown)
 			answers := 0
@@ -840,16 +800,17 @@ func TestResumeFinishesAnAnsweredTurnAnEarlierResumeLeftOpen(t *testing.T) {
 					t.Errorf("%d model calls, want %d: one for each later message", got, asked)
 				}
 			}
-			var healed atomic.Bool
 			resumed := restoreExecutionSessionOn(t, image, id, model, func(s *Session) {
-				refuseEntriesUntil(t, s, tc.refused, &healed)
+				refuseEntries(t, s, tc.refused)
 			})
 			answered := firstInputTurn(t, transcriptTurnsOf(t, resumed))
 			if ends := completionsOf(transcriptTurnsOf(t, resumed), answered); len(ends) != 0 {
 				t.Fatalf("setup: the refused recovery left the completions %v", ends)
 			}
-			requireNothingOwed(t, resumed)
-			healed.Store(true)
+			if owed := resumed.clientMutations.snapshot(); len(owed.PendingExecutions) != 0 || len(owed.InputQueue) != 0 || owed.ActiveTurnID != "" {
+				t.Errorf("the refused recovery left pending %v, queue %v, active turn %q, want nothing owed", owed.PendingExecutions, owed.InputQueue, owed.ActiveTurnID)
+			}
+			refuseEntries(t, resumed, "") // the disk takes every entry again
 			if tc.later {
 				run(resumed, "cm-later")
 			}
@@ -997,17 +958,11 @@ func TestResumeRunsAgainATurnWithNoSettledAnswer(t *testing.T) {
 		"an answer a Stop hook had not yet decided on": {next: schema.CommunicateNextSendAndEndTurn, stopHook: true, cut: recordedKind(schema.TurnToolResults)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			adapter := &executionAdapter{}
-			client := llm.NewClient()
-			client.Register(adapter)
-			cfg := SessionConfig{
-				StateDir: t.TempDir(),
-				testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
-			}
+			var plugins []string
 			if tc.stopHook {
-				cfg.PluginDirs = []string{hookPluginDirForEvent(t, string(plugin.HookStop), "true")}
+				plugins = append(plugins, hookPluginDirForEvent(t, string(plugin.HookStop), "true"))
 			}
-			s := newSession(t, withClient(client), withConfig(cfg))
+			s, adapter := newExecutionSession(t, plugins...)
 			image := crashImageAt(t, s, tc.cut)
 			adapter.script(toolRound(append([]llm.ToolCallData{sayCall("c1", "a message", tc.next)}, tc.beside...)...))
 			acceptStart(t, s, "cm-open")

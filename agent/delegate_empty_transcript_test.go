@@ -97,8 +97,8 @@ func TestSessionStartsBesideADelegateThatRecordedNothing(t *testing.T) {
 }
 
 // A damaged first line with records behind it is another matter: what the
-// delegate is owed is unknown, so the start sets it aside and closes nothing.
-func TestSessionSetsAsideADelegateRecordItCannotRead(t *testing.T) {
+// delegate is owed is unknown, so the start fails.
+func TestSessionDoesNotStartOverADelegateRecordItCannotRead(t *testing.T) {
 	t.Parallel()
 	c, journalPath := newDelegateControllerTestHarness(t, 3, 1)
 	seedStableAttentionRepairDelegate(t, c, "dlg", "", true)
@@ -112,30 +112,15 @@ func TestSessionSetsAsideADelegateRecordItCannotRead(t *testing.T) {
 	if records == "" {
 		t.Fatal("the transcript holds no record behind its header")
 	}
-	damaged := `{"type":"hea` + "\n" + records
-	if err := os.WriteFile(path, []byte(damaged), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"type":"hea`+"\n"+records), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	writeEmptyAttentionTranscript(t, transcriptPath(c.stateDir, "root-session"), "root-session")
 	copyDelegateJournalForBootstrap(t, c, journalPath)
 
 	root := newAttentionRepairRoot(c.stateDir, nil)
-	if err := root.bootstrapDelegateResources(); err != nil {
-		t.Fatal(err)
-	}
-	if !root.delegateController.storageUnavailable("dlg") {
-		t.Error("the start did not set the delegate aside")
-	}
-	root.delegateController.mu.Lock()
-	delegate := *root.delegateController.durable["dlg"]
-	root.delegateController.mu.Unlock()
-	if delegate.Phase != delegatestore.PhaseIdle || !delegate.Resumable {
-		t.Errorf("the delegate is %q, resumable %t", delegate.Phase, delegate.Resumable)
-	}
-	if err := root.closeOwnedDelegateStore(); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != damaged {
-		t.Errorf("the delegate's transcript changed: %q, %v", got, err)
+	if err := root.bootstrapDelegateResources(); err == nil {
+		_ = root.closeOwnedDelegateStore()
+		t.Fatal("the start took a damaged transcript for one that holds nothing")
 	}
 }

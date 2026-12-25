@@ -12,9 +12,6 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
         /// The session has it and no turn has taken it: a steer waits for a
         /// turn to join.
         case accepted
-        /// Its turn ended, by a Stop or a failure, before the conversation held
-        /// it. The session records it and never runs it.
-        case ended
         /// It went out and no answer came back, so whether the hub has it is
         /// unknown until the thread is read again.
         case uncertain

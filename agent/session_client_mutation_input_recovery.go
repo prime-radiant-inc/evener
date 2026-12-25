@@ -43,8 +43,6 @@ type HeadlessRecoveredOutcome struct {
 	Status        string `json:"status"`
 	Reason        string `json:"reason,omitempty"`
 	WriteUserText string `json:"write_user_text,omitempty"`
-	// Actor is who wrote the message. The input's own journal record keeps it.
-	Actor schema.SessionActor `json:"-"`
 }
 
 // HeadlessRecovery is the result of reconciling a reopened snapshot against
@@ -55,9 +53,8 @@ type HeadlessRecovery struct {
 
 // RecoverTranscribed reconciles pending client-mutation input after a crash:
 // recorded steering is finalized, claims that never reached the transcript wait
-// again, starts that a Stop ended before that settle interrupted, and
-// recorded-but-uncompleted turns settle uncertain. Holds, parked input and starts
-// that no owner claimed are left as they were.
+// again, and recorded-but-uncompleted turns settle uncertain. Holds, parked input
+// and starts that no owner claimed are left as they were.
 func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscriptIndex) (HeadlessRecovery, error) {
 	var recovery HeadlessRecovery
 	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
@@ -170,8 +167,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			mark, hasMark := index.Turns[id]
 			recordedUser := hasMark && mark.User &&
 				(mark.StableTurnID == "" || mark.StableTurnID == pending.TurnID)
-			ended := pending.ExecutionState == appwire.PendingMutationEnded
-			if !recordedUser && !ended && pending.ExecutionState != "incorporated" {
+			if !recordedUser && pending.ExecutionState != "incorporated" {
 				if pending.Method == clientMutationMethodStart && pending.ExecutionState == "accepted" {
 					// Every owner claims a start before it records or sends it, so
 					// nothing of this one has happened.
@@ -192,12 +188,6 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			dispatchedTurns[pending.TurnID] = true
 			if completion, ok := index.Completions[pending.TurnID]; ok {
 				settlePendingTurnFromCompletion(snapshot, id, pending, completion)
-				continue
-			}
-			if ended {
-				// A Stop ended it before an owner sent anything, whatever the
-				// owner had claimed or recorded of it.
-				recovery.Outcomes = append(recovery.Outcomes, settleUndispatchedStart(snapshot, id, pending))
 				continue
 			}
 			record := snapshot.Journal[id]
@@ -253,7 +243,6 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				continue
 			}
 			seenOutcomes[key] = true
-			outcome.Actor = snapshot.Journal[outcome.ClientMutationID].Actor
 			uniqueOutcomes = append(uniqueOutcomes, outcome)
 		}
 		recovery.Outcomes = uniqueOutcomes
@@ -286,42 +275,6 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		return cmp.Compare(a.ClientMutationID, b.ClientMutationID)
 	})
 	return recovery, nil
-}
-
-// SettleStoppedStarts settles the starts a Stop ended before the transcript
-// held their messages, and returns what the owner records for each: the user
-// row and an interrupted completion. Each outcome is durable until the owner
-// acknowledges it (AcknowledgeRecoveryOutcome).
-func (s *HeadlessClientMutationStore) SettleStoppedStarts() ([]HeadlessRecoveredOutcome, error) {
-	owed := false
-	s.store.read(func(snapshot *clientMutationSnapshot) { owed = len(owedClientInputs(snapshot)) != 0 })
-	if !owed {
-		return nil, nil
-	}
-	var outcomes []HeadlessRecoveredOutcome
-	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
-		for _, id := range owedClientInputs(snapshot) {
-			outcome := settleUndispatchedStart(snapshot, id, snapshot.PendingExecutions[id])
-			outcome.Actor = snapshot.Journal[id].Actor
-			outcomes = append(outcomes, outcome)
-		}
-		snapshot.RecoveryOutcomes = append(snapshot.RecoveryOutcomes, outcomes...)
-		return nil
-	})
-	return outcomes, err
-}
-
-// settleUndispatchedStart retires a start that never reached the transcript and
-// returns the record it is still owed there.
-func settleUndispatchedStart(snapshot *clientMutationSnapshot, id string, pending appwire.PendingMutation) HeadlessRecoveredOutcome {
-	settlePendingTurnRecord(snapshot, id, pending, snapshot.Journal[id], "interrupted")
-	return HeadlessRecoveredOutcome{
-		TurnID:           pending.TurnID,
-		ClientMutationID: id,
-		Status:           "interrupted",
-		Reason:           "owner stopped before dispatch",
-		WriteUserText:    queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input}).Text,
-	}
 }
 
 func settlePendingTurnFromCompletion(snapshot *clientMutationSnapshot, id string, pending appwire.PendingMutation, completion HeadlessCompletion) {

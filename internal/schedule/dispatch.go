@@ -162,12 +162,12 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 	// Persist the resolved dispatch target before StartTurn so a retry after a
 	// lost response adopts the turn against the session it was sent to, even
 	// if the job's target changes before the next tick.
-	pendingReason, pendingError, interruptedTurnID := "", "", ""
+	pendingReason, interruptedTurnID := "", ""
 	if pending != nil {
-		pendingReason, pendingError, interruptedTurnID = pending.Reason, pending.Error, pending.InterruptedTurnID
+		pendingReason, interruptedTurnID = pending.Reason, pending.InterruptedTurnID
 	}
 	startMutationID := scheduledStartMutationID(def, slot, pending)
-	updatedPending, err := l.persistPendingAttempt(def, runID, slot, pendingReason, pendingError, interruptedTurnID, targetRef, startMutationID, nil, now)
+	updatedPending, err := l.persistPendingAttempt(def, runID, slot, pendingReason, "", interruptedTurnID, targetRef, startMutationID, nil, now)
 	if err != nil {
 		return Run{}, err
 	}

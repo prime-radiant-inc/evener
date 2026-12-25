@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -335,39 +334,10 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 	return nil
 }
 
-// watchSendTaken reports whether the receiver holds the frame of the send with
-// its attention armed. Only the acknowledgement is owed then, which asks nothing
-// of the receiver: it may have read the frame and closed since.
-func (jm *jobManager) watchSendTaken(deliveryID string) bool {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	unsettled, noted := jm.unsettledWatchSends[deliveryID]
-	return noted && !unsettled.unarmed
-}
-
-// dropUndeliverableWatchSend ends a send whose receiver never takes news again.
-// One the receiver took before it closed is acknowledged instead.
-func (jm *jobManager) dropUndeliverableWatchSend(cfg *watchConfig, state jobstore.WatchSendState) error {
-	if jm.hasUnsettledWatchSend(state.DeliveryID) {
-		return jm.settleWatchSendDelivered(cfg, state)
-	}
-	if err := jm.dropWatchSend(state, cfg, errWatchReceiverGone.Error()); err != nil {
-		return err
-	}
-	slog.Warn("watch send dropped", "session", jm.sessionID, "watch", state.Key.WatchID, "delivery", state.DeliveryID, "receiver", state.ReceiverDelegateID)
-	return nil
-}
-
 func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.WatchSendState) (bool, error) {
 	controller := jm.delegateController
 	if controller == nil {
 		return false, errors.New("stable watch controller is unavailable")
-	}
-	if jm.watchSendTaken(state.DeliveryID) {
-		if err := jm.settleWatchSendDelivered(cfg, state); err != nil {
-			return false, err
-		}
-		return true, nil
 	}
 	receipt := jm.stableWatchReceipt(state.DeliveryID)
 	acquiredReceipt := false
@@ -379,10 +349,8 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 			state.ReceiverDelegateID,
 			state.DeliveryID,
 			state.UpdateSeq,
+			state.EndNotice,
 		)
-		if errors.Is(err, errDelegateNotControllable) {
-			return false, jm.dropUndeliverableWatchSend(cfg, state)
-		}
 		if err != nil {
 			return false, err
 		}
@@ -418,20 +386,9 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 		}
 		return false, errors.New("stable watch delivery is not the durable pending head")
 	}
-	receiver, takerID, err := controller.watchSendTaker(state)
-	if errors.Is(err, errWatchReceiverGone) {
-		return false, jm.dropUndeliverableWatchSend(cfg, state)
-	}
+	receiver, err := controller.stableWatchReceiver(state.ReceiverSessionID, state.ReceiverDelegateID)
 	if err != nil {
-		if watchSendMustWait(err) {
-			// A stop and the end of the process wait for the receipt, and the
-			// send waits for them. The append under the same id can be repeated.
-			jm.releaseStableWatchReceipt(state.DeliveryID)
-		}
 		return false, err
-	}
-	if takerID != state.ReceiverDelegateID {
-		slog.Warn("watch send handed to the root", "session", jm.sessionID, "watch", state.Key.WatchID, "delivery", state.DeliveryID, "receiver", state.ReceiverDelegateID)
 	}
 	attentionID := stableWatchAttentionID(state)
 	// A frame that carries the hourly backstop notice renders content its
@@ -481,7 +438,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 			}
 			return false, appendErr
 		}
-		if err := jm.armAcceptedStableWatchFrame(controller, receiver, takerID, cfg, state); err != nil {
+		if err := jm.armAcceptedStableWatchFrame(controller, receiver, cfg, state, attentionID); err != nil {
 			return false, err
 		}
 		if err := jm.settleWatchSendDelivered(cfg, state); err != nil {
@@ -493,7 +450,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	if appendErr != nil {
 		return false, appendErr
 	}
-	if err := jm.armAcceptedStableWatchFrame(controller, receiver, takerID, cfg, state); err != nil {
+	if err := jm.armAcceptedStableWatchFrame(controller, receiver, cfg, state, attentionID); err != nil {
 		return false, err
 	}
 	if err := jm.settleWatchSendDelivered(cfg, state); err != nil {
@@ -532,8 +489,8 @@ func (jm *jobManager) noteUnsettledWatchSend(cfg *watchConfig, state jobstore.Wa
 // durably taken. A failed arm notes the frame like a failed acknowledgement:
 // while it stays pending a redelivery re-arms it, and once a replacement
 // coalesces over it the settlement retry arms and acknowledges it.
-func (jm *jobManager) armAcceptedStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID string, cfg *watchConfig, state jobstore.WatchSendState) error {
-	err := jm.armStableWatchFrame(controller, receiver, receiverDelegateID, cfg, state)
+func (jm *jobManager) armAcceptedStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, cfg *watchConfig, state jobstore.WatchSendState, attentionID string) error {
+	err := jm.armStableWatchFrame(controller, receiver, state.ReceiverDelegateID, attentionID)
 	if err != nil {
 		jm.noteUnsettledWatchSend(cfg, state, true)
 	}
@@ -542,38 +499,13 @@ func (jm *jobManager) armAcceptedStableWatchFrame(controller *delegateTreeContro
 
 // armStableWatchFrame arms a stable watch frame's attention on its receiver,
 // failing as stableWatchArmFailure says when a test sets it.
-func (jm *jobManager) armStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID string, cfg *watchConfig, state jobstore.WatchSendState) error {
-	attentionID := stableWatchAttentionID(state)
+func (jm *jobManager) armStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID, attentionID string) error {
 	if jm.stableWatchArmFailure != nil {
 		if err := jm.stableWatchArmFailure(attentionID); err != nil {
 			return err
 		}
 	}
-	return armWatchNews(controller, receiver, receiverDelegateID, attentionID, watchNewsSavedAt(cfg, state))
-}
-
-// armWatchNews arms attention for news that was saved at savedAt, which decides
-// whether it wakes a delegate that was stopped.
-func armWatchNews(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID, attentionID string, savedAt time.Time) error {
-	if receiverDelegateID == "" {
-		return armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
-	}
-	controller.noteNewsSavedAt(attentionID, savedAt)
-	err := armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
-	if err == nil {
-		controller.forgetNewsSavedAt(attentionID)
-	}
-	return err
-}
-
-// watchNewsSavedAt is when the news of a send arose. The end notice of a watch
-// that this process never ran is written by a restart and tells of the process
-// before it, so its own time says nothing.
-func watchNewsSavedAt(cfg *watchConfig, state jobstore.WatchSendState) time.Time {
-	if state.EndNotice && cfg.createdAt.IsZero() {
-		return time.Time{}
-	}
-	return state.UpdatedAt
+	return armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
 }
 
 func armStableWatchAttention(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID, attentionID string) error {
@@ -1554,17 +1486,8 @@ func (jm *jobManager) appendWatchSendEvents(events []jobstore.Event) error {
 	return nil
 }
 
-// appendWatchSendPendingState makes state the journal's pending send unless it
-// already is, so that no attempt at a send that waits writes anything.
 func (jm *jobManager) appendWatchSendPendingState(cfg *watchConfig, state jobstore.WatchSendState) error {
 	if !jm.isCurrentPendingWatchSend(cfg, state) {
-		return nil
-	}
-	folded, err := jm.store.LoadWatchSends()
-	if err != nil {
-		return err
-	}
-	if saved := folded.Pending[state.Key]; saved != nil && saved.DeliveryID == state.DeliveryID && saved.UpdateSeq == state.UpdateSeq && saved.Frame == state.Frame {
 		return nil
 	}
 	pending := state
@@ -1597,10 +1520,6 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 		return result, nil
 	}
 	for _, delivery := range jm.pendingWatchSendDeliveries(nil) {
-		if jm.watchSendMustRest(&delivery.state) {
-			jm.releaseStableWatchReceipt(delivery.state.DeliveryID)
-			continue
-		}
 		target := delivery.state.Key.ResolvedSendTo
 		if target == runtimeMessageAliasCaller {
 			// Caller sends render on the OWNING session's own rail. Tokens are
@@ -1621,15 +1540,13 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 		}
 		delivered, err := jm.deliverPendingWatchSend(delivery.cfg, delivery.state, true)
 		result.observerHandoff = result.observerHandoff || delivered
-		if err != nil && !watchSendMustWait(err) {
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return result, errors.Join(errs...)
 }
 
-// pendingWatchSendDeliveries lists what jm still owes, the oldest send first
-// whichever watch or run made it.
 func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSendState) bool) []pendingWatchSendDelivery {
 	jm.mu.Lock()
 
@@ -1663,9 +1580,6 @@ func (jm *jobManager) pendingWatchSendDeliveries(include func(*jobstore.WatchSen
 			deliveries = append(deliveries, delivery)
 		}
 	}
-	slices.SortStableFunc(deliveries, func(a, b pendingWatchSendDelivery) int {
-		return compareWatchSendState(&a.state, &b.state)
-	})
 	return deliveries
 }
 
@@ -1696,71 +1610,25 @@ func (jm *jobManager) hasLiveUnfiredWatchOnTarget(jobID string) bool {
 }
 
 // hasPendingWatchSends reports whether any live or terminal-flush watch config
-// holds undelivered sends that a drain can hand over. Drain-loop tails use it to
-// decide whether a wake needs a drain pass, so a send for a delegate that is set
-// aside does not count: the delegate's return wakes the source for it.
+// holds undelivered pending sends. Drain-loop tails use it to decide whether a
+// wake needs a drain pass.
 func (jm *jobManager) hasPendingWatchSends() bool {
-	if jm.hasPendingStableWatchSettlementRetry() {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if len(jm.stableWatchSettlementRetries) != 0 || jm.stableWatchSettlementRetrying {
 		return true
 	}
-	receivers := make(map[string]struct{})
-	jm.mu.Lock()
-	collect := func(cfg *watchConfig) {
-		for _, key := range cfg.pendingOrder {
-			receiverID := ""
-			if state := cfg.pending[key]; state != nil {
-				receiverID = state.ReceiverDelegateID
-			}
-			receivers[receiverID] = struct{}{}
+	for _, cfg := range jm.watches {
+		if len(cfg.pendingOrder) > 0 {
+			return true
 		}
 	}
-	for _, cfg := range jm.watches {
-		collect(cfg)
-	}
 	for cfg := range jm.terminalFlush {
-		collect(cfg)
-	}
-	jm.mu.Unlock()
-	return jm.anyWatchReceiverPresent(receivers)
-}
-
-// hasDrivableWatchSends reports whether a drain can hand over a send now, so
-// that a turn of the session's own is due for it. A send that a stop holds is
-// owed but not drivable: a drive would find it held for as long as the stop
-// lasts, and the end of the stop wakes the source (wakeOwedWatchSources). A
-// drive that this wake finds running asks again once it is over, and the stop
-// is gone from the controller before the wake goes out, so neither misses it.
-func (jm *jobManager) hasDrivableWatchSends() bool {
-	return jm.hasPendingStableWatchSettlementRetry() || len(jm.pendingWatchSendDeliveries(func(state *jobstore.WatchSendState) bool {
-		return !jm.watchSendMustRest(state)
-	})) != 0
-}
-
-// watchSendMustRest reports whether state cannot go out until something wakes
-// its source: its receiver is away, or a stop under way refuses it. A send with
-// a receipt goes out despite the stop, which waits for it, and one that is only
-// to be acknowledged needs neither. The caller must not hold jm.mu.
-func (jm *jobManager) watchSendMustRest(state *jobstore.WatchSendState) bool {
-	if !state.StableReceiver || jm.delegateController == nil || jm.watchSendTaken(state.DeliveryID) {
-		return false
-	}
-	return jm.watchReceiverAway(state.ReceiverDelegateID) || jm.stableWatchReceipt(state.DeliveryID) == nil &&
-		jm.delegateController.stopHoldsWatchSend(state.SourceDelegateID, state.ReceiverDelegateID)
-}
-
-func (jm *jobManager) anyWatchReceiverPresent(receivers map[string]struct{}) bool {
-	for receiverID := range receivers {
-		if !jm.watchReceiverAway(receiverID) {
+		if len(cfg.pendingOrder) > 0 {
 			return true
 		}
 	}
 	return false
-}
-
-// watchReceiverAway reports whether the receiver is a delegate that is set aside
-// until its files can be read. The caller must not hold jm.mu.
-func (jm *jobManager) watchReceiverAway(receiverDelegateID string) bool {
-	return receiverDelegateID != "" && jm.delegateController != nil && jm.delegateController.awaitsStorage(receiverDelegateID)
 }
 
 func resolveWatchSendTarget(target, watchedJobID string) (string, error) {

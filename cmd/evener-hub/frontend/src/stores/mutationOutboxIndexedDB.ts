@@ -1084,10 +1084,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         // the press model's, so under the superseded ref it can never be retried
         // and the identity rewrite below is what makes it reachable under the
         // resumed one. A message whose queue cancel stays behind stays with it.
-        const inQueue = messagesInQueue(
-          outboxHere.filter((record) => record.state === "canceled"),
-          [],
-        );
+        const inQueue = messagesInQueue(outboxHere.filter((record) => record.state === "canceled"));
         const eligibleRecovery = bySequence(
           (await requestResult<MutationRecoveryRecord[]>(recoveryStore.getAll())).filter(
             (record) => record.targetRef === fromRef && !inQueue.has(record.clientMutationId),
@@ -2038,17 +2035,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
     return this.#write([OUTBOX_STORE, RECOVERY_STORE], "transferToRecovery", async (transaction) => {
       const outbox = transaction.objectStore(OUTBOX_STORE);
       const record = await requestResult<MutationOutboxRecord | undefined>(outbox.get(clientMutationId));
-      if (!record) {
-        // Another tab, which knows nothing of the message, moved the cancel.
-        const moved =
-          recoveryKind === "rejected" && !options?.wireDeliveryUncertain
-            ? await requestResult<MutationRecoveryRecord | undefined>(
-                transaction.objectStore(RECOVERY_STORE).get(clientMutationId),
-              )
-            : undefined;
-        if (moved) await this.#endEdit(transaction, moved, false);
-        return undefined;
-      }
+      if (!record) return undefined;
       if (record.method === "turn/cancelQueued" && recoveryKind === "rejected") {
         // Only a daemon can say whether an attempt with no answer took the
         // message out. Until one does the cancel stays open, and the queue
@@ -2530,11 +2517,6 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         sweepRecovery: false,
       });
       await requestResult(store.delete(clientMutationId));
-      // A refused cancel that still has its message hides it, so nobody has seen
-      // the message: it ends with the cancel unless the queue may have let it go.
-      const { wireDeliveryUncertain } = record as VersionedMutationRecoveryRecord;
-      if (record.recoveryKind === "rejected")
-        await this.#endEdit(transaction, record, wireDeliveryUncertain === true && mayHaveTakenMessage(record));
       return { retiredIds };
     });
     if (!outcome) return false;

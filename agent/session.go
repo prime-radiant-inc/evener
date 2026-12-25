@@ -808,9 +808,8 @@ type Session struct {
 	// write, unset when it recorded nothing; guarded by mu and meaningful only
 	// inside the attentionMu hold that made the write.
 	lastRecorded recordedOrdinal
-	// openPendingExecutions holds the executions left open because pending
-	// client work owns them: restore found them open, or the record of their
-	// message was refused. Guarded by mu.
+	// openPendingExecutions holds the executions restore found open and left
+	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
 	// cutOffRounds holds the last round of each execution pending client work
 	// will run again; guarded by mu. See resumeCutOffRound.
@@ -1416,10 +1415,6 @@ type Session struct {
 	// Guarded by s.mu.
 	goalParkedOnDependents bool
 	goalHoldEpoch          uint64
-	// goalAwaitsRecord records that a goal continuation was turned away because
-	// the transcript is owed an earlier message. The record of that message
-	// sends it again. Guarded by s.mu.
-	goalAwaitsRecord bool
 	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
 	// per-continuation turn state from admission to armGoalContinuation.
 	// goalHandoff carries the drain-local stop-versus-cut decision to the next
@@ -4270,13 +4265,14 @@ func (s *Session) recordedUsage(u llm.Usage) llm.Usage {
 }
 
 // recordTranscriptLocked is the one door every session write to its transcript
-// but a compaction's (recordCommitLocked) goes through, with attentionMu held: it stamps the entry with the session's
-// configured model, holds a write through any door but the synced one made
-// before the writer is attached (see holdTurnUntilTranscriptReady; the synced
-// door refuses one instead), and otherwise appends through door with the given
-// placement, reporting whether the entry was recorded. A held turn reports not
-// recorded, with no error. Results the disk still refuses refuse the entry too:
-// it is written behind them or not at all.
+// but a compaction's (recordCommitLocked) goes through, with attentionMu held:
+// it stamps the entry with the session's configured model, holds a write
+// through any door but the synced one made before the writer is attached (see
+// holdTurnUntilTranscriptReady; the synced door refuses one instead), and
+// otherwise appends through door with the given placement, reporting whether
+// the entry was recorded. A held turn reports not recorded, with no error.
+// Results the disk still refuses refuse the entry too: it is written behind
+// them or not at all.
 func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, place transcript.Placement) (transcript.Record, error) {
 	t = s.withEntryModel(t)
 	t.Usage = s.recordedUsage(t.Usage)
@@ -4312,15 +4308,11 @@ func (s *Session) appendTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	if err != nil && !rec.Recorded && !writer.Closed() && !errors.Is(err, transcript.ErrUnencodable) {
 		err = refusedEntryError{error: err, entry: t}
 	}
-	if door == transcript.DoorSynced && rec.Recorded && err == nil && t.Kind != schema.TurnCompletion {
+	if door == transcript.DoorSynced && rec.Recorded && err == nil {
 		s.diskTookEntry()
 	}
 	s.mu.Lock()
 	s.noteRecordedLocked(rec)
-	if !rec.Recorded && err == nil && t.OriginalOrdinal == nil {
-		// A session that keeps no transcript asks and is answered all the same.
-		s.conversation.reply = s.conversation.reply.after(t)
-	}
 	s.mu.Unlock()
 	if rec.Recorded {
 		s.publishTranscriptLocked(rec.Offset + rec.Length)
@@ -4342,9 +4334,6 @@ func (s *Session) recordCommitLocked(turns []transcript.Placed) error {
 	}
 	if len(ready) == 0 {
 		return nil
-	}
-	if err := s.recordOwedResultsLocked(); err != nil {
-		return err
 	}
 	writer := s.attachedTranscript()
 	records, err := writer.RecordCommit(ready)

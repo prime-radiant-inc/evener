@@ -36,13 +36,10 @@ import (
 // stopped session runs nothing, so it never reports itself busy. Accepted input
 // waits in the client-mutation store meanwhile and is woken then.
 //
-// A turn that the stop cut short (endTurnCutByDisk) is among that input. The
-// message of a client's turn stays owed, and the claim that runs a turn a crash
-// cut short runs it again. Any other turn a client can address, begun by a
-// notice, by a goal or by a steer, waits (keepTurnCutByDisk) and goes on with the
-// next wake. Both go on after reconcileCutTurn has read back what the transcript
-// holds of them, and ahead of the messages accepted since. A turn that had ended
-// keeps the end it had.
+// A client message's turn that the stop cut short (endTurnCutByDisk) is among
+// that input: its message stays owed, and the claim that runs a turn a crash cut
+// short runs it again, after reconcileCutTurn has read back what the transcript
+// holds of it. A turn that had ended keeps the end it had.
 //
 // It applies to served sessions only (those a daemon consumes events from),
 // decided at the moment of failure: an unserved session keeps
@@ -71,26 +68,12 @@ type failClosedState struct {
 	cutTurn atomic.Pointer[cutTurn]
 }
 
-// cutTurn is a turn that a stop cut short, or one begun by a wake that a restore
-// found cut short (reclaimWakeTurn).
+// cutTurn is a client message's turn that a stop cut short.
 type cutTurn struct {
 	// name is what the client-mutation store calls the turn.
 	name string
-	// waits is whether the turn goes on with the next wake, since no message's
-	// claim runs it. Until then the turn holds the store's active turn.
-	waits atomic.Bool
-	// kind is how that wake enters the turn.
-	kind EntryKind
-	// steered is whether a message that steers began the turn: its rounds are
-	// those of a person's input, whatever wake it goes on with.
-	steered bool
-	// goal is the goal whose continuation the turn is.
-	goal goalIdentity
-	// news is the delegate attention the turn was woken for, by ID. Only its
-	// answer consumes it.
-	news []string
-	// reopened is whether the transcript holds what the turn's next run begins
-	// with: the reopen marker or, in a turn that had recorded nothing, the reply.
+	// reopened is whether the transcript holds the marker that the turn's next
+	// run begins with.
 	reopened atomic.Bool
 	// reply is the model's reply the transcript refused, which the turn goes on
 	// from; nil when it refused none, once the turn goes on, and once a Stop ends
@@ -130,7 +113,7 @@ type failClosedStop struct {
 	// announced is set once the stop's diagnostic is emitted.
 	announced atomic.Bool
 	// goalDue is whether the goal goes on when the stop ends: the turn it met had
-	// completed, or will not go on itself.
+	// completed, or the stop cut short a turn that no message pays for.
 	goalDue atomic.Bool
 	// cut is whether the stop cut short failClosedState.cutTurn.
 	cut atomic.Bool
@@ -206,127 +189,49 @@ func (s *Session) recordStopDebts(stop *failClosedStop) (err error) {
 	return s.recordOwedCompletionLocked()
 }
 
-// cutShort reports whether a turn that ended with err may go on: a turn that a
-// Stop, a used-up budget or the provider ended is over, whatever the disk refuses
-// besides.
-func cutShort(ctx context.Context, err error) bool {
+// endTurnCutByDisk ends a turn that only the disk cut short, err being what it
+// ended with, and reports whether it did. message is the client message the turn
+// ran for, zero when none did. That message stays owed and its turn gets no
+// completion, as if the process had died: the stop in force refuses every claim
+// until reconcileCutTurn has read back what the turn recorded, and then the
+// message's claim runs it again. A turn no message pays for ends interrupted,
+// and the goal goes on after it. A turn that a Stop, a used-up budget or the
+// provider ended is over, whatever the disk refuses besides, and a message the
+// transcript never took was not run: neither is this function's to end.
+func (s *Session) endTurnCutByDisk(ctx context.Context, message queuedClientMutationIdentity, err error) bool {
 	if err == nil || ctx.Err() != nil || isProviderTerminalError(err) {
 		return false
 	}
-	_, exhausted := budgetExhaustionFromError(err)
-	return !exhausted
-}
-
-// stopAtRefusedEntry stops the session, if stops, for the entry whose refusal a
-// turn ended with. It returns the stop in force, nil for none, and the model's
-// reply that entry held, if it held one.
-func (s *Session) stopAtRefusedEntry(err error, stops bool) (*failClosedStop, *refusedReply) {
+	if _, exhausted := budgetExhaustionFromError(err); exhausted {
+		return false
+	}
+	owed := message.ClientMutationID != "" && !message.SteeringCarrier
+	if owed && (!s.clientMutationUserTranscriptIncorporated(message.ClientMutationID, message.StableTurnID) ||
+		stopEndsTurn(s.clientMutations.committed(), message.StableTurnID)) {
+		return false
+	}
+	goalStatus, _, _ := s.GoalStatus()
 	refused, ok := errors.AsType[refusedEntryError](err)
-	if ok && stops {
+	if ok && (owed || goalStatus == string(goal.StatusActive)) {
 		_ = s.failClosed(fmt.Errorf("a turn's entry was not recorded: %w", refused))
 	}
-	return s.failedClosed.stop.Load(), refused.reply
-}
-
-// keepCutTurn has stop's end settle cut, which goes on from reply.
-func (s *Session) keepCutTurn(stop *failClosedStop, cut *cutTurn, reply *refusedReply) {
-	cut.reply.Store(reply)
-	s.failedClosed.cutTurn.Store(cut)
-	stop.cut.Store(true)
-}
-
-// waitingTurnError is what a turn ended with that waits to go on.
-type waitingTurnError struct{ error }
-
-func (e waitingTurnError) Unwrap() error { return e.error }
-
-// keepTurnCutByDisk lets turn, which ran for no message and ended with err, wait
-// to go on when only the disk cut it short, and returns a waitingTurnError then,
-// err otherwise. Its name is empty when no client can address it: such a turn
-// never runs again.
-func (s *Session) keepTurnCutByDisk(ctx context.Context, turn *cutTurn, err error) error {
-	if turn.name == "" || !cutShort(ctx, err) || stopEndsTurn(s.clientMutations.committed(), turn.name) {
-		return err
-	}
-	stop, reply := s.stopAtRefusedEntry(err, true)
+	stop := s.failedClosed.stop.Load()
 	if stop == nil {
-		return err
-	}
-	turn.waits.Store(true)
-	s.keepCutTurn(stop, turn, reply)
-	return waitingTurnError{err}
-}
-
-// turnToGoOn is the turn that waits for the next wake to go on, nil when none
-// does. It runs before any accepted message.
-func (s *Session) turnToGoOn() *cutTurn {
-	if cut := s.failedClosed.cutTurn.Load(); cut != nil && cut.waits.Load() {
-		return cut
-	}
-	return nil
-}
-
-// endWait ends the wait of turnID, which is over, and gives back the active turn
-// it held.
-func (s *Session) endWait(turnID string) {
-	if cut := s.turnToGoOn(); cut != nil && cut.name == turnID && cut.waits.CompareAndSwap(true, false) {
-		s.releaseRunningTurnID(turnID)
-	}
-}
-
-// dropOutdatedGoalTurn closes the waiting continuation of a goal that is not
-// pursued any more or has been replaced since. What is pursued now is the goal
-// engine's to start.
-func (s *Session) dropOutdatedGoalTurn() {
-	cut := s.turnToGoOn()
-	if cut == nil || !cut.kind.isContinuation() {
-		return
-	}
-	if current, active := s.getOrCreateGoalStore().EvaluationSnapshot(); active && cut.goal.matches(current) {
-		return
-	}
-	s.endWait(cut.name)
-	s.closeAbandonedExecutions(func(err error) { s.emit(events.WarningData{Message: err.Error()}) })
-}
-
-// endTurnCutByDisk ends a turn that only the disk cut short, err being what it
-// ended with, and reports whether it did. message is the client message the turn
-// ran for, zero when none did. That message stays owed, or the turn waits
-// (keepTurnCutByDisk), and the turn gets no completion, as if the process had
-// died: the stop in force refuses every claim and wake until reconcileCutTurn has
-// read back what the turn recorded, and then it runs again. A turn that can do
-// neither ends interrupted, and the goal goes on after it. A message the
-// transcript never took was not run, and is not this function's to end.
-func (s *Session) endTurnCutByDisk(ctx context.Context, message queuedClientMutationIdentity, err error) bool {
-	_, waits := errors.AsType[waitingTurnError](err)
-	owed := message.ClientMutationID != "" && !message.SteeringCarrier
-	if !waits {
-		if !cutShort(ctx, err) {
-			return false
-		}
-		if owed && (!s.clientMutationUserTranscriptIncorporated(message.ClientMutationID, message.StableTurnID) ||
-			stopEndsTurn(s.clientMutations.committed(), message.StableTurnID)) {
-			return false
-		}
-		goalStatus, _, _ := s.GoalStatus()
-		stop, reply := s.stopAtRefusedEntry(err, owed || goalStatus == string(goal.StatusActive))
-		if stop == nil {
-			return false
-		}
-		if owed {
-			s.keepCutTurn(stop, &cutTurn{name: message.StableTurnID}, reply)
-		} else {
-			stop.goalDue.Store(true)
-		}
+		return false
 	}
 	s.mu.Lock()
 	s.turnInterrupted = true
 	s.mu.Unlock()
 	s.finishProcessingAtFailureBoundary(ctx)
 	s.announceFailClosed()
-	if waits || owed {
+	if owed {
+		cut := &cutTurn{name: message.StableTurnID}
+		cut.reply.Store(refused.reply)
+		s.failedClosed.cutTurn.Store(cut)
+		stop.cut.Store(true)
 		s.announceExecutionEnd(s.takeExecution(), schema.TurnInterrupted)
 	} else {
+		stop.goalDue.Store(true)
 		s.completeExecution(schema.TurnInterrupted)
 	}
 	s.endInputAtInterruption()
@@ -336,9 +241,10 @@ func (s *Session) endTurnCutByDisk(ctx context.Context, message queuedClientMuta
 // reconcileCutTurn settles the turn a stop cut short from what the transcript
 // holds of it, the way restore settles one a crash cut short: a turn whose final
 // answer is recorded is finished, one a Stop ended meanwhile is closed, and any
-// other stays open to run again. For that run the transcript takes the reopen
-// marker and the reply it had refused now, so the stop does not end before the
-// disk has room for them. It reports whether the turn is finished.
+// other stays open for the claim of its message, which runs it again. For that
+// run the transcript takes the reopen marker and the reply it had refused now,
+// so the stop does not end before the disk has room for them. It reports whether
+// the turn is finished.
 func (s *Session) reconcileCutTurn(cut *cutTurn) (finished bool, err error) {
 	if !cut.reopened.Load() {
 		_, entries, _, err := readTranscript(context.Background(), s.TranscriptPath(), s.stateDir)
@@ -350,28 +256,20 @@ func (s *Session) reconcileCutTurn(cut *cutTurn) (finished bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		pending, reopens := s.turnsPendingWork()[cut.name], s.executionRecorded(cut.name)
-		if !pending || !reopens && !cut.waits.Load() {
+		s.mu.Lock()
+		reopens := s.recordedExecutions[cut.name]
+		s.mu.Unlock()
+		if pending := s.turnsPendingWork()[cut.name]; !pending || !reopens {
 			cut.reply.Store(nil)
 			return !pending && !stopEndsTurn(s.clientMutations.committed(), cut.name), nil
 		}
-		if reopens {
-			rec, err := s.recordInTurn(cut.name, schema.Turn{Kind: schema.TurnReopen})
-			cut.reopened.Store(rec.Recorded)
-			if err != nil {
-				return false, err
-			}
+		rec, err := s.recordInTurn(cut.name, schema.Turn{Kind: schema.TurnReopen})
+		cut.reopened.Store(rec.Recorded)
+		if err != nil {
+			return false, err
 		}
 	}
 	return false, s.recordRefusedReply(cut)
-}
-
-// executionRecorded reports whether the transcript holds an entry of the
-// execution turnID, a client-mutation name.
-func (s *Session) executionRecorded(turnID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.recordedExecutions[turnID]
 }
 
 // recordRefusedReply records the reply the transcript refused, once.
@@ -380,26 +278,17 @@ func (s *Session) recordRefusedReply(cut *cutTurn) error {
 	if reply == nil || reply.response.recorded {
 		return nil
 	}
-	first := !s.executionRecorded(cut.name)
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	place := transcript.PlaceInTurn(cut.name)
-	if first {
-		s.attachedTranscript().BeginExecution(cut.name, false)
-		place = transcript.PlaceSession
-	}
 	err := s.appendTurnAfterTranscriptWriteLocked(
 		reply.entry,
 		func() error {
-			_, err := s.recordTranscriptLocked(reply.entry, transcript.DoorSynced, place)
+			_, err := s.recordTranscriptLocked(reply.entry, transcript.DoorSynced, transcript.PlaceInTurn(cut.name))
 			return err
 		},
 		func() { s.adoptReplyLocked(reply.entry) },
 	)
 	reply.response.recorded = err == nil
-	if first && err == nil {
-		cut.reopened.Store(true)
-	}
 	return err
 }
 

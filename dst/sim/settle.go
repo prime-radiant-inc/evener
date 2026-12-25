@@ -93,7 +93,6 @@ func (r *Runner) Settle() {
 			f.Settle(r)
 		}
 	})
-	r.reopenPhones()
 	r.openAgain()
 	r.settled()
 	r.checkRestarts()
@@ -131,47 +130,6 @@ func (r *Runner) Settle() {
 		r.listen(2 * time.Minute)
 	}
 	r.undone()
-}
-
-// reopenPhones closes and opens the Android apps that keep a message to
-// themselves after their storage works again, or that go on complaining. Those that recovered by themselves stay as they are.
-func (r *Runner) reopenPhones() {
-	again := false
-	for _, c := range r.W.Clients {
-		if c.Host.Kind != "expo" || !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.what == "storage" && t.client == c }) {
-			continue
-		}
-		v := c.Look()
-		for range 7 { // the app tries to save again at least every 30 s
-			if v == nil || len(v.Alerts) == 0 {
-				break
-			}
-			r.W.Run(5*time.Second, nil)
-			v = c.Look()
-		}
-		if v == nil {
-			continue
-		}
-		accepted := r.accepted()
-		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool {
-			// What a daemon has taken only waits for its turn, whoever sent it.
-			return (x.State == "sending" || x.State == "waiting") && !slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] })
-		})
-		if stuck {
-			r.W.fault("stuck", c.ID+" keeps a message to itself since its storage failed")
-		}
-		if len(v.Alerts) > 0 {
-			r.W.fault("stuck", c.ID+" goes on warning about its storage after that works again: "+strings.Join(v.Alerts, "; "))
-		} else if !stuck {
-			continue
-		}
-		c.Stop(false)
-		_ = c.Start()
-		again = true
-	}
-	if again {
-		r.W.Run(5*time.Second, nil)
-	}
 }
 
 // startAgain goes back to the form of a conversation that never began: whoever
@@ -346,8 +304,7 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 }
 
 // atEnd returns what a client shows at the end of the conversation. What waits
-// is there, and a web page draws only what is on its screen. Android draws the
-// first messages that wait and counts the others, which open from there.
+// is there, and a web page draws only what is on its screen.
 func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	if c.Host.Kind == "web" {
 		if taken, why := r.act(c, map[string]any{"do": "latest"}); !taken {
@@ -357,11 +314,6 @@ func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	v := c.Look()
 	if v == nil || v.Open == nil || c.Host.Kind == "ios" { // the iPhone says how many more wait, and sends them with the ones it shows
 		return v
-	}
-	if c.Host.Kind == "expo" && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.Unseen }) {
-		if shown, _ := r.act(c, map[string]any{"do": "latest"}); shown {
-			return v
-		}
 	}
 	v.Open.Pending = slices.DeleteFunc(slices.Clone(v.Open.Pending), func(x Row) bool {
 		if x.Unseen {

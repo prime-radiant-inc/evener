@@ -819,7 +819,7 @@ test("another tab's durable send is not claimed as this client's submission", as
 // daemon's authoritative projection still lists the send as pending under its
 // clientMutationId, and the pending store has no durable record to derive
 // provenance from. Without a provenance seam the row reads as another
-// client's: no ghost and ownPendingSend "none", so a fast second Send routes as
+// client's: no ghost and ownPendingSend false, so a fast second Send routes as
 // turn/start and the daemon refuses it while the first turn runs.
 test("a storage-fallback direct send is claimed as this client's on the authoritative reread", async () => {
   const storage = new MutationOutboxIndexedDB();

@@ -374,9 +374,8 @@ func (c *delegateTreeController) suspendFinalization(lease delegateLease, cause 
 // every send waiting on it. The root's attention drive skips a delegate
 // while it finalizes, and nothing else wakes the drive for attention it
 // skipped, so a release that leaves attention owed to the delegate wakes the
-// drive here, except for a barred delegate, which the drive would only refuse.
-// The caller holds c.mu, and the drive re-enters the controller, so the wake
-// runs on its own goroutine.
+// drive here. The caller holds c.mu, and the drive re-enters the controller,
+// so the wake runs on its own goroutine.
 //
 // A job-tree drain also waits for a delegate while it finalizes (see
 // subagentActive), and the release can be the last thing it waits for. Only a
@@ -388,7 +387,7 @@ func (c *delegateTreeController) releaseFinalizationLocked(live *delegateLiveSta
 	}
 	close(finalizing.released)
 	live.finalizing = nil
-	if aggregate := c.durable[finalizing.delegateID]; aggregate != nil && len(aggregate.PendingAttention) != 0 && c.runBarLocked(finalizing.delegateID) == nil {
+	if aggregate := c.durable[finalizing.delegateID]; aggregate != nil && len(aggregate.PendingAttention) != 0 {
 		if root := c.rootRuntime; root != nil {
 			go root.notify()
 		}

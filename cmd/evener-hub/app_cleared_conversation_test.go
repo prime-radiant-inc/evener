@@ -17,7 +17,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -318,70 +317,6 @@ func TestSessionDeleteOfAReplacedReplacementLeavesTheConversation(t *testing.T) 
 	}
 }
 
-// A session deleted alone takes nothing from the conversation it was replaced
-// in, also when this hub stopped and resumed that session earlier: the
-// conversation still resumes, for a person and for a message, and the deleted
-// session does not.
-func TestAConversationResumesAfterAReplacedReplacementWasDeleted(t *testing.T) {
-	for name, resume := range map[string]func(context.Context, hubcore.WebConfig, *appsource.Registry, appwire.ThreadResumeParams) error{
-		"for a person": func(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) error {
-			_, err := hubThreadResume(ctx, cfg, sources, params)
-			return err
-		},
-		"for a message": func(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) error {
-			_, err := hubThreadAutoResumeWithModel(ctx, cfg, sources, params, "")
-			return err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg, sources, stateDir := clearedConversationFixture(t)
-			replaced, newest := coldReplacementThreadID, identifier.MustNewSessionID()
-			cfg.RunDir, cfg.Roster, cfg.ResumeLocks = t.TempDir(), hubcore.NewRosterWithEntries(), hubcore.NewResumeLocks()
-			stopAndResume(t, cfg.ResumeLocks, coldPreClearThreadID, replaced)
-			clearAgain(t, cfg, stateDir, newest, 1)
-			var launched []string
-			cfg.Spawner = &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
-				launched = append(launched, req.SessionID)
-				return rendezvous.Entry{}, errors.New("launch observed")
-			}}
-			web := NewWebServer(cfg)
-			if response := mustDeleteSession(t, web, replaced); !slices.Equal(response.Deleted, []string{replaced}) {
-				t.Fatalf("delete = %+v, want session %s alone", response, replaced)
-			}
-
-			if err := resume(t.Context(), web.cfg, sources, appwire.ThreadResumeParams{Ref: localAppRef(coldPreClearThreadID)}); err == nil {
-				t.Fatal("the observed launch reported success")
-			}
-			if !slices.Equal(launched, []string{newest}) {
-				t.Fatalf("resume of the conversation launched %q, want its current session %q", launched, newest)
-			}
-			if err := resume(t.Context(), web.cfg, sources, appwire.ThreadResumeParams{Ref: localAppRef(replaced)}); err == nil || len(launched) != 1 {
-				t.Errorf("resume of the deleted session = %v with launches %q, want it refused", err, launched)
-			}
-		})
-	}
-}
-
-// stopAndResume leaves locks as a force stop of the daemon that served current
-// under conversation's ref does, once the conversation was resumed again.
-func stopAndResume(t *testing.T, locks *hubcore.ResumeLocks, conversation, current string) {
-	t.Helper()
-	aliases := []string{conversation, current}
-	fence := locks.BeginForceStop(aliases)
-	if _, err := locks.PersistForceStop(aliases, current, daemonprocess.Target{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := locks.ConfirmForceStop(current); err != nil {
-		t.Fatal(err)
-	}
-	fence.Finish(true)
-	epoch := locks.RecoveryState(conversation).Epoch
-	if err := locks.ExplicitResumeCompleted(conversation, epoch); err != nil {
-		t.Fatal(err)
-	}
-	locks.RecordResolvedSession(conversation, current, epoch)
-}
-
 // The ID of the session that answers now names the conversation as well as its
 // ref does.
 func TestSessionDeleteByTheCurrentSessionRemovesTheConversation(t *testing.T) {
@@ -559,86 +494,6 @@ func TestResumeOfAReplacedReplacementStartsTheNewestSession(t *testing.T) {
 	}
 }
 
-// Two clients have an ended, cleared conversation open. What one sends starts
-// the daemon, and the other sees it without reading again.
-func TestEveryClientOfAnEndedClearedConversationSeesWhatOneSends(t *testing.T) {
-	fixture := newStoppedSessionFixture(t)
-	opened := identifier.MustNewSessionID()
-	saved, ok := fixture.cfg.Past.Find(fixture.sessionID)
-	if !ok {
-		t.Fatal("the stopped session is not saved")
-	}
-	seedPastAnswerJournal(t, saved.StateDir, opened, "pre-clear answer")
-	meta, err := schema.LoadSessionMeta(saved.StateDir, fixture.sessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conversation := localAppRef(opened)
-	meta.WorkspaceRef = conversation
-	if err := schema.SaveSessionMeta(saved.StateDir, meta); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := fixture.cfg.Past.Find(opened); !ok {
-		t.Fatal("the cleared session is not saved")
-	}
-	fixture.cfg.Past.RefreshOne(fixture.sessionID)
-	spawner := fixture.cfg.Spawner.(*fakeRPCSpawner)
-	launch := spawner.resume
-	spawner.resume = func(ctx context.Context, request hubcore.ResumeRequest) (rendezvous.Entry, error) {
-		entry, err := launch(ctx, request)
-		if err != nil {
-			return entry, err
-		}
-		entry.WorkspaceRef = conversation
-		writeRendezvous(t, fixture.cfg.RunDir, entry)
-		return entry, nil
-	}
-	hub, _ := newHubRPCTestServerWithWeb(t, fixture.cfg)
-	t.Cleanup(hub.Close)
-	subscribed := appwire.ThreadReadParams{Ref: conversation, Subscribe: true}
-	watcher, sender := dialHubRPCInitialized(t, hub), dialHubRPCInitialized(t, hub)
-	for _, client := range []*appwire.Client{watcher, sender} {
-		if _, err := client.ThreadRead(t.Context(), subscribed); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := sender.Request(t.Context(), appwire.MethodTurnStart, appwire.TurnStartParams{
-		Ref: conversation, ClientMutationID: "m1", ExpectedInstanceID: fixture.sessionID,
-		Input: []appwire.InputItem{{Type: "text", Text: "carry on"}},
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	// The sender's next read attaches the hub to the daemon's frames.
-	if _, err := sender.ThreadRead(t.Context(), subscribed); err != nil {
-		t.Fatal(err)
-	}
-
-	emit := time.NewTicker(20 * time.Millisecond)
-	defer emit.Stop()
-	deadline := time.After(5 * time.Second)
-	resynced := false
-	for {
-		select {
-		case notification := <-watcher.Notifications():
-			switch notification.Method {
-			case appwire.NotifyEvenerThreadResync:
-				resynced = true
-			case appwire.NotifyThreadReasoningEffortChanged:
-				if !resynced {
-					t.Error("the client was not told that a daemon serves the conversation again")
-				}
-				return
-			}
-		case <-emit.C:
-			fixture.daemon.Broadcast(fixture.sessionID, appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
-				ThreadID: fixture.sessionID, Ref: conversation, ReasoningEffort: "high",
-			})
-		case <-deadline:
-			t.Fatal("no frame of the conversation reached the client that did not send")
-		}
-	}
-}
-
 // A daemon can die inside a clear, after the replacement took the conversation
 // over and before anyone was told. Whoever has the conversation open is told to
 // read again and gets the replacement, although the index had not seen it yet.
@@ -683,21 +538,17 @@ func TestClientsLearnOfAClearItsDaemonDiedIn(t *testing.T) {
 	assertReplacementAnswers(t, read.Thread)
 }
 
-// A client is told under the address it read with, and finds what it has open by
-// that address. The conversation keeps its ref over a clear while the session
-// that answers has an ID of its own, so each way to name the two hears of a
-// rename, without a daemon to announce it. An ID counts before a ref.
+// A client is told under the address it read with. The conversation keeps its
+// ref over a clear while the session that answers has an ID of its own, so each
+// way to name the two hears of a rename, without a daemon to announce it.
 func TestEveryReaderOfAnEndedClearedConversationHearsOfItsNewName(t *testing.T) {
-	conversation, session := localAppRef(coldPreClearThreadID), localAppRef(coldReplacementThreadID)
-	for name, reads := range map[string]struct {
-		address appwire.ThreadReadParams
-		wantRef string
-	}{
-		"the conversation":                  {appwire.ThreadReadParams{Ref: conversation}, conversation},
-		"the conversation and its first ID": {appwire.ThreadReadParams{Ref: conversation, ThreadID: coldPreClearThreadID}, conversation},
-		"the conversation and its session":  {appwire.ThreadReadParams{Ref: conversation, ThreadID: coldReplacementThreadID}, session},
-		"the session's own ref":             {appwire.ThreadReadParams{Ref: session}, session},
-		"the session's ID without a ref":    {appwire.ThreadReadParams{ThreadID: coldReplacementThreadID}, session},
+	conversation := localAppRef(coldPreClearThreadID)
+	for name, address := range map[string]appwire.ThreadReadParams{
+		"the conversation":                  {Ref: conversation},
+		"the conversation and its first ID": {Ref: conversation, ThreadID: coldPreClearThreadID},
+		"the conversation and its session":  {Ref: conversation, ThreadID: coldReplacementThreadID},
+		"the session's own ref":             {Ref: localAppRef(coldReplacementThreadID)},
+		"the session's ID without a ref":    {ThreadID: coldReplacementThreadID},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -706,15 +557,15 @@ func TestEveryReaderOfAnEndedClearedConversationHearsOfItsNewName(t *testing.T) 
 			hub := httptest.NewServer(http.HandlerFunc(newHubAppServer(testWebConfig(t, cfg), sources).ServeWebSocket))
 			t.Cleanup(hub.Close)
 			reader, renamer := dialHubRPCInitialized(t, hub), dialHubRPCInitialized(t, hub)
-			reads.address.Subscribe = true
-			if _, err := reader.ThreadRead(ctx, reads.address); err != nil {
+			address.Subscribe = true
+			if _, err := reader.ThreadRead(ctx, address); err != nil {
 				t.Fatal(err)
 			}
 			if err := renamer.Request(ctx, appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: conversation, Name: "renamed"}, nil); err != nil {
 				t.Fatal(err)
 			}
 			got := awaitThreadNameChanged(ctx, t, name, reader)
-			want := appwire.ThreadNameChangedParams{ThreadID: coldReplacementThreadID, Ref: reads.wantRef, Name: "renamed", Source: "user"}
+			want := appwire.ThreadNameChangedParams{ThreadID: coldReplacementThreadID, Ref: conversation, Name: "renamed", Source: "user"}
 			if got != want {
 				t.Errorf("name change = %+v, want %+v", got, want)
 			}

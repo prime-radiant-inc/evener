@@ -1,57 +1,10 @@
-import {
-  type AppwireClientLike,
-  decodeActivityRead,
-  isMethodNotFound,
-  type NavigationSessionSummary,
-  WireError,
-} from "@evener/appwire-client";
+import { decodeActivityRead, type NavigationSessionSummary } from "@evener/appwire-client";
 import { hubTime } from "@evener/appwire-client/state/navigation";
 import { useEffect } from "react";
-import { connectionStore, readyConnectionTransition } from "../../stores/connection";
+import { connectionStore } from "../../stores/connection";
 import { selectSessionSummary } from "../../stores/navigation/selectors";
 import { navigationStore } from "../../stores/navigation/store";
 import { sessionReadProgress } from "../../stores/readProgress";
-import { threadsStore } from "../../stores/threads";
-
-/** appwire's CodeInvalidParams (appwire/errors.go): a malformed mark, or one
- * that names an unknown host. */
-const INVALID_PARAMS = -32602;
-
-/** Sends every waiting mark that is not already out on this client. A deleted
- * session's mark is dropped, and so is one the row held here already covers,
- * unless it was made to clear an unread at that time. The held row can be
- * missing, or older than this connection: a mark that reached the hub but lost
- * its answer goes again before the row is read again, and the repeat clears an
- * unread set in between. A mark whose call failed waits for the next call
- * here. As on the phone (hubSeen.ts), a mark the hub refuses for good is
- * dropped. */
-function sendWaitingMarks(client: AppwireClientLike): void {
-  for (const [ref, mark] of sessionReadProgress.waitingMarks()) {
-    if (mark.sentOn === client) continue;
-    const { seenThrough } = mark;
-    const reported = hubTime(selectSessionSummary(ref, navigationStore.getState())?.seen_through) ?? 0;
-    if (threadsStore.getState().deletedRefs.has(ref) || (reported >= seenThrough && !mark.clearsUnread)) {
-      sessionReadProgress.dropMark(ref, mark);
-      continue;
-    }
-    mark.sentOn = client;
-    client.request("evener/session/seen/set", { sessions: [{ ref, seenThrough }] }).then(
-      () => sessionReadProgress.acknowledge(ref, seenThrough),
-      (error: unknown) => {
-        // A newer connection carries the mark now, and its answer decides.
-        if (mark.sentOn !== client) return;
-        mark.sentOn = null;
-        if (isMethodNotFound(error) || (error instanceof WireError && error.code === INVALID_PARAMS))
-          sessionReadProgress.dropMark(ref, mark);
-      },
-    );
-  }
-}
-
-// Outside any pane: a mark outlives the pane that made it.
-connectionStore.subscribe((state, previous) => {
-  if (state.client && readyConnectionTransition(state, previous)) sendWaitingMarks(state.client);
-});
 
 /** The seenThrough a pane opening on this row sends: the row's own
  * turn_ended_at in milliseconds, when the hub reports that turn unseen. A seen
@@ -103,8 +56,7 @@ function markedRowKey(summary: Pick<NavigationSessionSummary, "turn_ended_at" | 
  * also covers the session's last motion, read once per opening; a read that
  * fails or can't be decoded falls back to the turn alone. The hub's mark is
  * idempotent (and also clears a "Mark as unread"), so each opening and each
- * new turn end sends its mark, and a failed one waits for the next mark or
- * connection (sendWaitingMarks). */
+ * new turn end sends its mark, and a failed one is left for the next. */
 export function useMarkSessionSeenOnOpen(ref: string): void {
   useEffect(() => {
     let disposed = false;
@@ -132,7 +84,14 @@ export function useMarkSessionSeenOnOpen(ref: string): void {
         sessionReadProgress.markRead(summary, seenThrough);
         if (seenThrough === undefined) return;
         const current = connectionStore.getState();
-        if (current.state === "ready" && current.client) sendWaitingMarks(current.client);
+        if (current.state !== "ready" || !current.client) {
+          marked = undefined;
+          return;
+        }
+        current.client
+          .request("evener/session/seen/set", { sessions: [{ ref, seenThrough }] })
+          .then(() => sessionReadProgress.acknowledge(ref, seenThrough))
+          .catch(() => {});
       };
       // An older hub sends no seen_through, so its motion can't be compared.
       if (summary.seen_through === undefined) {

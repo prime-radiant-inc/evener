@@ -2,7 +2,7 @@
  "name": "helper-waits-behind-one-without-an-account",
  "guards": "^(stuck|lost|repeated|disagree|harness)",
  "undo": "a-helper-that-cannot-go-on-blocks-the-others.patch",
- "seed": 115,
+ "seed": 116,
  "clients": [
   {
    "id": "ios-1",

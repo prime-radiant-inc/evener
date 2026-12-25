@@ -272,11 +272,10 @@ func (r *hubRelay) resyncLocalThread(ref, threadID string) {
 
 // broadcastLocalThread tells every client that has a local session open. A
 // client is subscribed under the identity its own read named: the session, or
-// the ref of a conversation the session took over. It finds what it has open by
-// the ref a frame names, so each copy names the address it goes to.
-func broadcastLocalThread(server *appserver.Server, ref, threadID, method string, params appwire.NotificationTargeted) {
-	server.Broadcast(ref, method, params.WithNotificationTarget(threadID, ref))
+// the ref of a conversation the session took over.
+func broadcastLocalThread(server *appserver.Server, ref, threadID, method string, params any) {
+	server.Broadcast(ref, method, params)
 	if session := localAppRef(threadID); session != ref {
-		server.Broadcast(session, method, params.WithNotificationTarget(threadID, session))
+		server.Broadcast(session, method, params)
 	}
 }

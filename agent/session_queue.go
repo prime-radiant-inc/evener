@@ -731,9 +731,9 @@ func claimQueueHeadInput(snapshot *clientMutationSnapshot, opts queueHeadClaimOp
 //
 // Accepted input runs in the order it was accepted, so a turn/start or a
 // leftover steer accepted before the head also refuses it: the start path or a
-// steering carrier runs first. So does a turn that waits to go on.
+// steering carrier runs first.
 func queueHeadClaimable(snapshot *clientMutationSnapshot, steering steeringSample) bool {
-	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld || steering.turnWaits {
+	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
 		return false
 	}
 	if _, _, unfinished := activeIncorporatedQueueMutation(snapshot); unfinished {
@@ -1105,21 +1105,19 @@ func (s *Session) steeringParkedNow() bool {
 
 // steeringSample is what the session alone knows about the work its store calls
 // accepted: the steers a turn took (steeringInFlight), whether a failed attempt
-// parked the rest (steeringParked), whether a turn waits to go on ahead of all of
-// it (turnToGoOn), and whether nothing here claims a start. A
+// parked the rest (steeringParked), and whether nothing here claims a start. A
 // session no serve loop drives, as in `evener run --resume`, leaves a start for
 // the next daemon, so the start holds up nothing that can run now.
 type steeringSample struct {
 	inFlight      map[string]string
 	parked        bool
-	turnWaits     bool
 	noStartRunner bool
 }
 
 // sampleSteering reads steeringSample under s.mu, for a caller about to decide
 // what runs next inside the store's serializer (which must never wait on s.mu).
 func (s *Session) sampleSteering() steeringSample {
-	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), turnWaits: s.turnToGoOn() != nil, noStartRunner: !s.hasStartRunner()}
+	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), noStartRunner: !s.hasStartRunner()}
 }
 
 // hasStartRunner reports whether a serve loop claims this session's starts.
@@ -1595,12 +1593,6 @@ func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID str
 		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 	}
 	return err
-}
-
-// interruptedTurnReminder tells the model, on its next request, that the user
-// stopped the turn before.
-func interruptedTurnReminder() string {
-	return systemReminderBlock("The user interrupted the previous turn before it completed. Any partial tool output above is incomplete. Wait for the user's next message before continuing.")
 }
 
 // hasPendingSteering reports whether the next drain would deliver anything.

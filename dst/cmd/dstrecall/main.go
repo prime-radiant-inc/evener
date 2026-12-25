@@ -226,7 +226,7 @@ func (o *options) build(name, patch string) program {
 	}
 	if _, err := os.Stat(filepath.Join(work, "src")); err == nil {
 		p.env = append(p.env, "EVENER_SRC="+filepath.Join(work, "src"),
-			"DST_WEB_DIST="+filepath.Join(work, "web"), "DST_EXPO_DIST="+filepath.Join(work, "expo"))
+			"DST_WEB_DIST="+filepath.Join(work, "web"))
 		if swiftFile.Match(text) {
 			if !slices.Contains(strings.Split(o.clients, ","), "ios") {
 				if !otherFile.Match(text) {

@@ -140,11 +140,6 @@ public final class MutationOutboxStore {
         Array(Set(snapshot.outbox.map(\.targetRef) + snapshot.accepted.map(\.targetRef))).sorted()
     }
 
-    /// Every target with a promotion the hub refused.
-    func refusedPromotionRefs() -> Set<String> {
-        Set(snapshot.recovery.filter { if case .promote = $0.payload { true } else { false } }.map(\.targetRef))
-    }
-
     /// The target's durable stop epoch; 0 for a target never stopped.
     public func stopEpoch(of targetRef: String) -> Int {
         snapshot.targets[targetRef]?.stopEpoch ?? 0
@@ -241,8 +236,7 @@ public final class MutationOutboxStore {
     /// Moves what the target's outbox still means to send or settle to
     /// recovery with `kind` and the hub's `reason`: no read will ever open the
     /// target for it. What went out with no answer may have been delivered. A
-    /// Stop is done when the session is gone. A message a Stop held stays,
-    /// since it already waits for the person.
+    /// message a Stop held stays, since it already waits for the person.
     func refuseUnsettled(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
         try commit { snapshot in
             let refused = snapshot.outbox.filter {
@@ -251,8 +245,7 @@ public final class MutationOutboxStore {
             guard !refused.isEmpty else { return }
             let ids = Set(refused.map(\.clientMutationId))
             snapshot.outbox.removeAll { ids.contains($0.clientMutationId) }
-            snapshot.recovery += refused.compactMap { row in
-                if kind == .orphaned, case .interrupt = row.payload { return nil }
+            snapshot.recovery += refused.map { row in
                 var row = row
                 row.provisional = nil
                 row.recoveryKind = kind
@@ -443,25 +436,6 @@ public final class MutationOutboxStore {
 
     // MARK: Settlement
 
-    /// Retires the target's Stops that went out, got no answer and that
-    /// `settles` names, as their receipts would. `holdsWork` tells it whether a
-    /// record behind the Stop is still to be done. One behind it that went out
-    /// before is there because the person released it after the Stop. What the
-    /// Stops held stays held.
-    func settleUnansweredStops(
-        _ targetRef: String, where settles: (_ stop: MutationRecord, _ holdsWork: Bool) -> Bool
-    ) throws {
-        try commit { snapshot in
-            let lastWaiting = snapshot.outbox
-                .filter { $0.targetRef == targetRef && !$0.payload.isStop && $0.holdsItsPlace }
-                .map(\.intentSequence).max()
-            snapshot.outbox.removeAll { row in
-                guard row.targetRef == targetRef, row.payload.isStop, row.attempted else { return false }
-                return settles(row, lastWaiting.map { row.intentSequence < $0 } ?? false)
-            }
-        }
-    }
-
     /// Moves the target's parked Clears to recovery, where the person sends or
     /// discards each (`MutationRecord.isUnansweredClear`): no daemon can answer
     /// until something behind them starts one. `shown` is the conversation the
@@ -494,6 +468,25 @@ public final class MutationOutboxStore {
     func followsUnsettledClear(_ message: MutationRecord) -> Bool {
         snapshot.outbox.contains { $0.attempted && message.follows($0) }
             || snapshot.recovery.contains { $0.isUnansweredClear && message.follows($0) }
+    }
+
+    /// Retires the target's Stops that went out, got no answer and that
+    /// `settles` names, as their receipts would. `holdsWork` tells it whether a
+    /// record behind the Stop is still to be done. One behind it that went out
+    /// before is there because the person released it after the Stop. What the
+    /// Stops held stays held.
+    func settleUnansweredStops(
+        _ targetRef: String, where settles: (_ stop: MutationRecord, _ holdsWork: Bool) -> Bool
+    ) throws {
+        try commit { snapshot in
+            let lastWaiting = snapshot.outbox
+                .filter { $0.targetRef == targetRef && !$0.payload.isStop && $0.holdsItsPlace }
+                .map(\.intentSequence).max()
+            snapshot.outbox.removeAll { row in
+                guard row.targetRef == targetRef, row.payload.isStop, row.attempted else { return false }
+                return settles(row, lastWaiting.map { row.intentSequence < $0 } ?? false)
+            }
+        }
     }
 
     /// Records a receipt. A pending receipt for an input-bearing message or a
@@ -684,19 +677,6 @@ public final class MutationOutboxStore {
             let ids = Set(replaced.map(\.clientMutationId))
             snapshot.accepted.removeAll { ids.contains($0.clientMutationId) }
             return replaced.sorted { $0.intentSequence < $1.intentSequence }.map(\.clientMutationId)
-        }
-    }
-
-    /// Drops refused promotions of messages the session no longer lists as
-    /// pending. A promotion only points at a queued message: once a turn took
-    /// that message, or someone cancelled it, nothing is left to decide.
-    func pruneRefusedPromotions(_ targetRef: String, pending: [PendingMutation]) throws {
-        let waitingEntries = Set(pending.flatMap(\.queueEntryIds))
-        try commit { snapshot in
-            snapshot.recovery.removeAll { record in
-                guard record.targetRef == targetRef, case .promote(let params) = record.payload else { return false }
-                return !waitingEntries.contains(params.expectedEntryId)
-            }
         }
     }
 

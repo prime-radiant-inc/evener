@@ -196,9 +196,6 @@ func loadThreadClearJournal(path string) (map[string]threadClearRecord, error) {
 }
 
 func persistThreadClearJournal(path string, records map[string]threadClearRecord) error {
-	if path == "" {
-		return nil
-	}
 	ids := make([]string, 0, len(records))
 	for id := range records {
 		ids = append(ids, id)

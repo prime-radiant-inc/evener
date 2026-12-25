@@ -24,7 +24,7 @@ func useUndone() error {
 	if b, err := os.ReadFile(filepath.Join(src, "undone")); err != nil || string(b) != patch {
 		return fmt.Errorf("the client sources that this program was built for are no longer in %s: build it again", src)
 	}
-	for name, value := range map[string]string{"EVENER_SRC": src, "DST_WEB_DIST": filepath.Join(work, "web"), "DST_EXPO_DIST": filepath.Join(work, "expo")} {
+	for name, value := range map[string]string{"EVENER_SRC": src, "DST_WEB_DIST": filepath.Join(work, "web")} {
 		if err := os.Setenv(name, value); err != nil {
 			return err
 		}

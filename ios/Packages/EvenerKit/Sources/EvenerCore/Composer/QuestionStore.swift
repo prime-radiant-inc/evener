@@ -49,15 +49,8 @@ public final class QuestionStore {
     }
 
     /// Folds the thread's live questions into the batches. Call it whenever
-    /// the thread changes. Until a new connection has read the session, the
-    /// questions on the card stay while the held thread still waits for them,
-    /// and none is added: an answer from elsewhere may not show yet.
+    /// the thread changes.
     public func reconcile() {
-        if let held = source.awaitingRead {
-            if !missingBodies.isEmpty { missingBodies = [] }
-            let waiting = Set(AskQuestions.pendingCalls(in: held).map(PendingAskCall.init(item:)))
-            return offer(questions.filter { waiting.contains($0.key.call) })
-        }
         let calls = source.thread.map(AskQuestions.pendingCalls) ?? []
         let missing = calls.compactMap { item in
             item.bodyOmitted == true && item.raw == nil ? item.position : nil
@@ -65,11 +58,8 @@ public final class QuestionStore {
         if missing != missingBodies { missingBodies = missing }
         // The numbered reply follows transcript order, even if later calls' arguments arrived first.
         guard missing.isEmpty else { return }
-        let live = source.thread.map(AskQuestions.live) ?? []
-        offer(live.filter { !sentKeys.contains($0.key) })
-    }
-
-    private func offer(_ visible: [AskQuestion]) {
+        let live = calls.flatMap(AskQuestions.questions(of:))
+        let visible = live.filter { !sentKeys.contains($0.key) }
         let next = AskBatch.reconcile(batches, live: visible) {
             mintedBatches += 1
             return "ask-batch-\(mintedBatches)"
@@ -88,10 +78,6 @@ public final class QuestionStore {
 
     /// The batches' questions in transcript order.
     public var questions: [AskQuestion] { batches.flatMap(\.questions) }
-
-    /// The calls whose questions the card shows. The transcript shows every
-    /// other call, so a question is read in exactly one place.
-    var offeredCalls: Set<PendingAskCall> { Set(questions.map(\.key.call)) }
 
     /// Sets a question's resolution. A one-tap answer (a single-select
     /// option, a skip, a fallback) on the visible question moves on to the

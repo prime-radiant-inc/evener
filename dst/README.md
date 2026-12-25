@@ -1,10 +1,15 @@
 # Crash simulator
 
-`dst` runs the real hub, the real session daemons and the real web, Expo and
-iPhone clients together on one simulated machine. One seed decides everything:
+`dst` runs the real hub, the real session daemons and the real web and iPhone
+clients together on one simulated machine. One seed decides everything:
 the plan, the order in which goroutines run, the clock, the network, the disk
 and the faults. The same seed gives the same run, byte for byte, so a failure
 found once can be replayed, filmed and cut down.
+
+A seed means something only together with the build and with `-clients`: what a
+seed draws changes with every feature, weight and kind of client that is added or
+taken out. The number of a seed from an older build names another run. What has to
+last is kept as a plan (`-draw` prints the plan of a seed), which stays the same.
 
 At the end of a run everything is repaired, the installation settles, and what
 every client shows is compared with a client that has never been used, with the
@@ -15,12 +20,11 @@ be lost, repeated, out of order, stuck, or shown differently in two places.
 
 Linux only. The simulator needs root (or `CAP_SYS_ADMIN`), because every run gets a
 disk in memory that it mounts for itself alone. Start it in the root of a checkout
-with the JavaScript packages of `cmd/evener-hub/frontend` (for `web`) and
-`mobile-native` (for `expo`) installed.
+with the JavaScript packages of `cmd/evener-hub/frontend` installed.
 
 ```bash
 go run ./dst/cmd/dstbuild -o /tmp/dst ./cmd/evener   # first build: some minutes
-/tmp/dst -clients web,expo -seed 1 -n 100 -j 2       # seeds 1 to 100
+/tmp/dst -clients web -seed 1 -n 100 -j 2            # seeds 1 to 100
 /tmp/dst -clients web -seed 87 -v                    # one seed, with every event
 /tmp/dst -clients web -seed 87 -shrink               # the fewest steps that still fail
 /tmp/dst -plan plan.json -film run.json              # one plan, filmed for the page
@@ -34,8 +38,8 @@ dst/clients/ios/build.sh
 /tmp/dst -clients ios,web -seed 1 -n 100 -j 2
 ```
 
-The web and Expo clients are bundled on first use, and again whenever a file of the
-bundle has changed (`DST_REBUILD=1` forces it). After a change to the iPhone code, run
+The web client is bundled on first use, and again whenever a file of the bundle has
+changed (`DST_REBUILD=1` forces it). After a change to the iPhone code, run
 `build.sh` again: a host that was built from other sources refuses to start.
 
 The last line counts the runs, those with problems, and those in which the model never
@@ -75,7 +79,7 @@ saved every 20 seconds, which is the most that an interruption can cost.
 share a range. `dsttally` adds their files up:
 
 ```bash
-/tmp/dst -clients web,expo -seed 1 -n 1000000 -shard 7/50 -j 4 -q -limit 5h -sum shard-7.json
+/tmp/dst -clients ios,web -seed 1 -n 1000000 -shard 7/50 -j 4 -q -limit 5h -sum shard-7.json
 go run ./dst/cmd/dsttally -seeds 1-1000000 -o all.json shard-*.json
 ```
 
@@ -108,7 +112,7 @@ go run ./dst/cmd/dsttally -seeds 1-10000000 -o all.json campaign-*.json
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
 again. When the fix is in client code, the program needs the changed sources under `-work`:
 it bundles its clients from them, and does not start once another build has replaced them. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
-many the simulator notices. `dst/recall` holds forty of them, each as the patch that
+many the simulator notices. `dst/recall` holds 37 of them, each as the patch that
 takes the fix out of the present code. The patch is all a case has: what the fix was
 for, and how to provoke it, stays out, because the simulator must find it by itself. A
 change to the code around such a fix changes the patch with it; one that no longer

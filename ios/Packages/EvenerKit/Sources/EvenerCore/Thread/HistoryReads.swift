@@ -94,20 +94,6 @@ extension ThreadModel {
         updatedAt = wireInstant(seconds: thread.updatedAt)
     }
 
-    /// Installs the figures a turn moves, complete: a read and a status frame
-    /// carry the same ones, and one left out is one the session has not got.
-    mutating func apply(_ meters: ThreadMeters) {
-        contextUsed = meters.contextUsed
-        contextWindow = meters.contextWindow
-        contextPressure = meters.contextPressure
-        contextAssumed = meters.contextAssumed
-        compactionThreshold = meters.compactionThreshold
-        usage = meters.usage
-        cost = meters.cost.nonEmpty
-        workMillis = meters.workMillis
-        activeTurnStartedAt = wireInstant(milliseconds: meters.activeTurnStartedAt)
-    }
-
     /// Keeps the waiting input `held` shows for the same thread when the read
     /// behind this model could not tell what waits. A read that could keeps
     /// the starts `held` knows to be due while all of them still wait: a turn
@@ -124,6 +110,20 @@ extension ThreadModel {
         queue = held.queue
         pendingMutations = held.pendingMutations
         startsDue = held.startsDue
+    }
+
+    /// Installs the figures a turn moves, complete: a read and a status frame
+    /// carry the same ones, and one left out is one the session has not got.
+    mutating func apply(_ meters: ThreadMeters) {
+        contextUsed = meters.contextUsed
+        contextWindow = meters.contextWindow
+        contextPressure = meters.contextPressure
+        contextAssumed = meters.contextAssumed
+        compactionThreshold = meters.compactionThreshold
+        usage = meters.usage
+        cost = meters.cost.nonEmpty
+        workMillis = meters.workMillis
+        activeTurnStartedAt = wireInstant(milliseconds: meters.activeTurnStartedAt)
     }
 
     /// `fields` laid over this model, as the reference spreads a read's
@@ -299,7 +299,6 @@ extension ThreadSyncState {
             issuedGeneration: max(held.issuedGeneration, response.requestGeneration),
             turns: turns
         )
-        history.unansweredResync = held.resyncLeft(by: response, disposition)
         if fallback && disposition != .delta { history.readLength = held.readLength }
         if disposition != .replace { history.observedPages = held.observedPages }
         let previous = model

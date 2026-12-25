@@ -237,8 +237,6 @@ Opening a session (on the web, a pane opening or the page becoming visible
 with it open) marks it seen through the later of an unseen turn end and motion
 after that mark. The web reads that session's activity once per open for this,
 and a read whose connection was replaced is read again through the new one.
-A mark the hub did not answer [waits in the browser](browser-data-flows.md#attention-activity-and-panels)
-and goes again after a reconnect.
 
 The phone Board's pulse meter and quiet presentation, and the `lastMovedAt`
 behind the web's seen mark, come from a different, hub-level read:
@@ -283,10 +281,8 @@ A daemon that resumed a session loads a resting subagent only when there is work
 for it. Until then a card reads the subagent's saved history. When a subagent
 that somebody has open starts, its parent's update makes the hub ask the daemon
 which subagents it serves, and every reader of a newly listed one is told to
-read again. A reader that was being answered from saved history while the listing
-came is told right after its answer. Without a relay of the parent, and for a
-subagent of a subagent, the hub notices at its next check of the daemons, at most
-about five seconds later.
+read again. Without a relay of the parent, the hub notices at its next check of
+the daemons, at most about five seconds later.
 The count leaves out a turn that ended before it recorded anything, as a page of
 history does.
 
@@ -590,7 +586,8 @@ Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
 an established empty source. Current job sources of a live session need no
-repeated probe; invalidated unchanged sources revalidate their file evidence without replaying records.
+repeated probe; invalidated unchanged sources revalidate their file evidence
+without replaying records.
 A descendant admitted after an established source above it was opened is new:
 its journal holds nothing older, so a summary folds it from its start within the
 same budget, and an open client counts a subagent started while it watches.
@@ -651,8 +648,9 @@ and end reasons remain useful, and retained watch history has a bounded lifetime
 A settled delegate that holds an armed timer of its own keeps its runtime: the
 timer stays `armed` and fires on time, and the delegate still counts as settled,
 not running. Its runtime is released once the timer has ended.
+
 Releasing a settled delegate's runtime while its session continues leaves the
-other watches it held `unknown` and the watch counts of their receivers unknown.
+watches it held `unknown` and the watch counts of their receivers unknown.
 Restoring the runtime ends those watches; it does not arm them again. Disposing
 the delegate's worktree ends them too. Each of these changes invalidates
 `watches` for every affected receiver and its ancestors, once a read already
@@ -1557,8 +1555,7 @@ namespaced names and provider-native web search when the model request admits
 it. A session whose daemon reports no tool inventory shows no Tools row, and
 the disclosure stays omitted when access, plugins, and tools are all unknown.
 When an MCP server reconnects after session start, the recovered tools refresh
-the Tools row in open About panes. So does a goal: `update_goal` belongs to the
-session from its first goal until the goal is cleared. Overview's
+the Tools row in open About panes. Overview's
 category choices use the same per-session persistence without changing another
 category's disclosure or scroll intent.
 

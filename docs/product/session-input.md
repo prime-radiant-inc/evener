@@ -88,6 +88,11 @@ that knows the field.
 
 ## Queue, steering and Stop holds
 
+A steer that reaches a session whose daemon has died wakes it, as a sent or
+queued message does: a client may still show a turn whose daemon has just died,
+and the words belong in the session either way. A steer that finds no turn opens
+the next one.
+
 Native sessions and ACP roots share one durable input journal for `turn/start`,
 `turn/queue`, `turn/steer`, `turn/drainAsSteer`, `turn/promoteQueuedAsSteer` and
 `turn/cancelQueued`. A steer goes to the turn that runs. Steering no turn took,
@@ -106,13 +111,12 @@ turn, because a second client, a timer or a job notice began one at that moment,
 is accepted all the same. It waits for the turn that runs, ends or is being
 recovered, runs after the messages queued before it and ahead of those queued
 after it, and no goal continuation or notification turn goes in between. A
-Stop's hold is the one
-exception: the start that releases it runs first, and the parked messages, steers
-and starts follow in their own order. Another session's message, a human-note edit
-and the daemon's own steering have no place in this order: they ride in
-whichever turn runs next and get their own only when nothing else waits. The
-same goes for steering when the journal, written by an older version, does not
-say whether it or the waiting message came first.
+Stop's hold is the one exception: the start that releases it runs first, and the
+parked messages, steers and starts follow in their own order. Another session's
+message, a human-note edit and the daemon's own steering have no place in this
+order: they ride in whichever turn runs next and get their own only when nothing
+else waits. The same goes for steering when the journal, written by an older
+version, does not say whether it or the waiting message came first.
 
 A start is refused as not accepted only when a later turn cannot give what it
 asked for. One that needs a session at rest (`requireIdle`, which scheduled runs
@@ -120,30 +124,18 @@ send) is told that the session is busy, and its sender decides when to ask
 again. A question takes one reply: of two clients that answer it, the first
 answers, and the reply of the other goes back to its composer instead of running
 as a second message. A reply is a start whose text a question form composed (its
-first line is `[answers]`) or that names the revision of the open questions. It
-is refused while the start of another reply to the same question waits, and once
-that reply has run until the session asks again; the second kind also when the
-open questions are no longer the ones it names. A reply that the model never got
-to, because its turn failed or was stopped, does not count: the same answer can
-be given again. A turn that goes on by itself, after a crash or once a full disk
-has room, still holds its reply. Any other text is an ordinary message and runs
-next. It is no answer, whether it was sent before the question or after it: a
-reply that meets it, waiting or running, is accepted and runs behind it,
-although the clients stop showing the question once the message runs. The words
-of a refused reply wait with the refused messages. The composer takes them
-without the `[answers]` line, so sent from there they are an ordinary message.
-The turn limit of a session and a Stop that is being carried out
-refuse every start.
+first line is `[answers]`) or that names the revision of the open questions; it
+is refused while another start waits to answer or runs with the answer, and the
+second kind also when the open questions are no longer the ones it names. Any
+other text sent at that moment is an ordinary message and runs next. The turn
+limit of a session and a Stop that is being carried out refuse every start.
 
-A message sent to a stopped session wakes it, whether it was sent as a start, a
-queued message or a steer: a client may still show a turn whose daemon has just
-died, and the words belong in the session either way. A steer that finds no
-turn opens the next one. The daemon the hub starts for the message may first take
-what the last one left: a waiting message, or the turn it was
-running. The message then waits for that work and runs after it, exactly once,
-also when the connection drops during the start and the client sends the message
-again. `evener run --resume` runs no starts: one that a dead daemon left stays
-for the next daemon, and neither the queue nor a goal waits for it.
+The daemon that a message to a stopped session starts may first take what the
+last one left: a waiting message, or the turn it was running. The message then
+waits for that work and runs after it, exactly once, also when the connection
+drops during the start and the client sends the message again. `evener run
+--resume` runs no starts: one that a dead daemon left stays for the next daemon,
+and neither the queue nor a goal waits for it.
 
 Drain and promote act on the queue as it is when they arrive, so a turn that
 takes a message at that moment sends neither back to the person. A drain steers
@@ -187,77 +179,29 @@ from retiring.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. While either stands, delegates' reports to the session and the
-session's news for its idle delegates wait with them, and the retry that would
-pass that news on does not wake the session. A start that waits behind a parked
-message or a person's parked steer waits with it until the hold is released, or
-until nothing parked is left ahead of it. A start with nothing parked ahead of it
-runs once the Stop is done. A turn begun by a notice, such as the end of a
-background job, leaves parked steers alone. A fresh start, queue, steer, drain or
-promote clears both holds and wakes the session for what waited; removing one
-queued entry does not. Holds survive worker exit, Stop timeout and harness
-failure. An admitted Stop keeps durable ownership until it completes even if the
-requesting client disconnects, so a retry reports the recorded receipt as
-replayed. A harness failure retires the generation without setting a hold, so
-after a successful resume unparked input runs again; the uncertain prompt of a
-failed turn is never replayed automatically. ACP task reminders and human-note
-edits use the same steering rail, with daemon-sourced task steering rows
-carrying their `steeringKind` and user-sourced note steering carrying
-`source: user`.
+session's news for its idle delegates wait with them. A start that waits behind a
+parked message or a person's parked steer waits with it until the hold is
+released, or until nothing parked is left ahead of it. A start with nothing parked
+ahead of it runs once the Stop is done. A turn begun by a notice, such as the end
+of a background job, leaves parked steers alone. A fresh start, queue, steer, drain or
+promote clears both holds and wakes the session for what waited;
+removing one queued entry does not. Holds survive worker exit, Stop timeout and
+harness failure. An admitted Stop keeps durable ownership until it completes
+even if the requesting client disconnects, so a retry reports the recorded
+receipt as replayed. A harness failure retires the generation without setting a
+hold, so after a successful resume unparked input runs again; the uncertain
+prompt of a failed turn is never replayed automatically. A helper that still has
+news to take waits for the person too: while a hold stands, the retry that would
+bring it the news does not wake the session. ACP task
+reminders and human-note edits use the same steering rail, with daemon-sourced
+task steering rows carrying their `steeringKind` and user-sourced note steering
+carrying `source: user`.
 
-A Stop also ends the `turn/start` the daemon accepted a moment before, when the
-conversation does not hold its message yet. The message then stands in the
-conversation at its place, as a turn that was stopped, the same as when the Stop
-comes a moment later. It does not run, and it does not go back to the queue: the
-Stop was aimed at it, and a held message would run before the person's next one.
-A queued message that a turn had taken and not recorded does go back to the front
-of the queue, held.
-
-The daemon records the stopped message once its turn has unwound, before it runs
-or records anything else, and a resume does it from the journal when the daemon
-died first. The receipt of the message says `interrupted` from the moment the
-Stop returns. Until the record stands the journal keeps the words the way it
-keeps those of a start that failed, and `pendingMutations` carries them with
-`executionState` `failureRecording`: every client shows that they did not run,
-not that they are on their way or waiting. A disk that refuses the record holds
-up neither the Stop nor the opening of the session. The daemon tries again as it
-does for its other owed records. The turn stays open meanwhile, and repeated
-tries add nothing to the transcript: a turn that had an entry before is reopened
-in the same write as its next one. What follows the message, the note of the
-Stop or the failure and then the end of the turn, is owed with it and written
-once, also when the daemon dies in between. Everything sent since waits behind
-the message, and so does what the session starts by itself: a wake and the next
-step of a goal come again once the disk has taken it, and input that another
-part of the daemon hands in goes back to it with the error. A Stop pressed while
-the record is written stops the next message, not the one that has ended.
-
-Every client shows the same waiting inputs, whether it was open when they
-changed or opens later. The daemon keeps the accepted inputs no turn has
-recorded, a steer a Stop parked among them, in the thread's `pendingMutations`.
-A read returns that set, and `thread/pending-mutations/changed` gives
-subscribers the whole new set each time it moves, with the same content a read
-carries except the bytes of waiting images. A client keeps the bytes an earlier
-read gave it for the same image; one that has none shows the image without a
-preview until its next read, which the iPhone asks for as soon as the queue
-names the message. An input a turn took leaves the set only after
-`history/updated` has shown it in the transcript, so it is never missing from
-both. The queue's own frame can arrive before the set moves. Until it does, a
-client keeps showing a message that left the queue, as on its way, unless the
-daemon has named its input as retired: someone removed it. The queue's frame can
-also arrive after the history names the message. The iPhone then already shows
-only the recorded message, without the queue's actions. It tells this by the
-`clientMutationId` alone, never by the text, so an entry without an id stays
-until the queue changes. A message whose turn is refused before it is recorded
-goes back to the queue, is not in the transcript and shows as queued again. A
-steer that takes waiting messages is then one message with every word it brings.
-
-What the session says it holds under an id is the message, also on the client
-that sent it, whose own copy of a steer holds only the words typed with it. The
-own copy stands alone until the session names the message, and afterwards adds
-only what the session leaves out, such as the bytes of a photo. The steer's
-receipt already says which waiting messages it took. From then on each of them
-shows as on its way beside the own copy, with no queue actions, and all of them
-become the one message as soon as the session names the steer. A steer sent
-without words has no row of its own beside them.
+A prompt given on the command line, as in `evener --resume SESSION_ID 'prompt'`,
+is a fresh start as well: it clears both holds, takes the parked steers along,
+and the parked queue runs after it. A prompt the turn limit refuses clears
+nothing. What the harness writes itself and what a delegate's owner sends it are
+not the person's word and leave both holds.
 
 While no daemon runs the session, the hub answers a read from the saved journal,
 so what waits stays on every screen until the next daemon takes it. When the
@@ -267,20 +211,41 @@ same, and a client keeps the waiting inputs it shows until a read or a frame can
 tell. One that has none yet shows none: nothing can name them to it before a
 daemon runs.
 
+Every client holds the same set of waiting inputs, whether it was open when they
+changed or opens later. The browser and the iPhone show all of them.
+The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
+among them, in the thread's `pendingMutations`. A read returns that set, and
+`thread/pending-mutations/changed` gives subscribers the whole new set each time
+it moves, with the same content a read carries except the bytes of waiting
+images. A client keeps the bytes an earlier read gave it for the same image; one
+that has none shows the image without a preview until its next read, which the
+iPhone asks for as soon as the queue names the message. An input a turn took
+leaves the set only after `history/updated` has shown it in the transcript, so
+it is never missing from both. The queue's own frame can arrive before the set
+moves. Until it does, a client keeps showing a message that left the queue, as
+on its way, unless the daemon has named its input as retired: someone removed
+it. A steer that takes waiting messages is then one message with every word it
+brings.
+
+What the session says it holds under an id is the message, also on the client
+that sent it, whose own copy of a steer holds only the words typed with it. The
+own copy stands alone until the session names the message, and afterwards adds
+only what the session leaves out, such as the bytes of a photo. The steer's
+receipt already says which waiting messages it took. From then on the browser
+and the iPhone app show each of them as on its way beside the own copy, with no
+queue actions, until all of them become the one message when the session names
+the steer. There a steer sent without words or attachments has no row of its own
+beside them.
+
 An ordinary send or steer costs two such frames: one when the daemon accepts it
-and one when a turn takes it. An accepted steer with no turn to join, a parked
-one included, reads on every client as delivering with the next turn, not as
-still being sent. So does an accepted start while no turn runs and a parked
-message or steer is ahead of it, and the user's next Send still goes out as a
-Send that runs first. A client that opens or reconnects between the
+and one when a turn takes it. An accepted steer with no turn to join, one that a
+Stop parked included, reads on the web and the iPhone as delivering with the next
+turn, not as still being sent.
+An accepted start reads the same way on every client while no turn runs and a
+parked message or steer is ahead of it, and the user's next Send still goes out
+as a Send that runs first. A client that opens or reconnects between the
 acceptance of an ordinary start and its turn, while older messages are parked,
 shows that start as going with the next turn too, until its turn begins.
-
-A prompt given on the command line, as in `evener --resume SESSION_ID 'prompt'`,
-is a fresh start as well: it clears both holds, takes the parked steers along,
-and the parked queue runs after it. A prompt the turn limit refuses clears
-nothing. What the harness writes itself and what a delegate's owner sends it are
-not the person's word and leave both holds.
 
 ## Messages from other sessions
 
@@ -386,7 +351,7 @@ that the probe and the wakes leave accepted messages alone until the session's
 from a quarter of a second to five seconds until the transcript takes an entry.
 The message then runs once, ahead of those accepted after it, without a client
 or a restart. A steer the disk refused is parked instead and waits for the next
-wake; the messages accepted after it do not wait for it.
+wake.
 
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection

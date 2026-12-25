@@ -634,18 +634,8 @@ func prepareColdDelegateDeliveryReplay(c *delegateTreeController, plans []delega
 	for len(queue) != 0 {
 		plan := queue[0]
 		queue = queue[1:]
-		if c.storageUnavailable(plan.ownerDelegateID) {
-			// The delivery stays pending in the journal; the owner's return
-			// plans it again.
-			c.dropDeliveryClaim(plan)
-			continue
-		}
 		committed, err := callerCommittedDelegateDelivery(c, plan)
 		if err != nil {
-			if c.noteStorageFailure(err) {
-				c.dropDeliveryClaim(plan)
-				continue
-			}
 			return nil, err
 		}
 		if !committed {
@@ -676,7 +666,7 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 	}
 	fold, err := readDelegateAttentionFold(path, sessionID)
 	if err != nil {
-		return false, delegateStorageFailure(plan.ownerDelegateID, err)
+		return false, err
 	}
 	if fold.deliveryCommits[plan.deliveryID] == "" {
 		return false, nil
@@ -687,18 +677,18 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 	}
 	writer, entries, err := open(path, sessionID)
 	if err != nil {
-		return false, delegateStorageFailure(plan.ownerDelegateID, err)
+		return false, err
 	}
 	defer func() { _ = writer.Close() }()
 	verified, err := foldDelegateAttention(entries)
 	if err != nil {
-		return false, delegateStorageFailure(plan.ownerDelegateID, err)
+		return false, err
 	}
 	if verified.deliveryCommits[plan.deliveryID] == "" {
 		return false, nil
 	}
 	if err := writer.EstablishDurability(); err != nil {
-		return false, delegateStorageFailure(plan.ownerDelegateID, err)
+		return false, err
 	}
 	return true, nil
 }
@@ -793,9 +783,6 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 	}
 	attentionID := delegateAttentionID(plan.deliveryID)
 	if _, err := receiver.appendDelegateNotificationDurably(attentionID, content); err != nil {
-		if _, cold := receiver.(coldDelegateDeliveryReceiver); cold {
-			err = delegateStorageFailure(plan.ownerDelegateID, err)
-		}
 		_, completionErr := plan.controller.CompleteDelivery(token, false)
 		return delegateMutationPlans{}, errors.Join(err, completionErr)
 	}
@@ -1166,7 +1153,7 @@ func (c *delegateTreeController) deliveryReceiverLocked(ownerDelegateID string) 
 	if live := c.live[ownerDelegateID]; live != nil && live.runtime != nil {
 		return live.runtime
 	}
-	if owner := c.durable[ownerDelegateID]; owner != nil && c.unavailable[ownerDelegateID] == nil && owner.Phase == delegatestore.PhaseIdle && owner.Descriptor.TranscriptRef != "" {
+	if owner := c.durable[ownerDelegateID]; owner != nil && owner.Phase == delegatestore.PhaseIdle && owner.Descriptor.TranscriptRef != "" {
 		return coldDelegateDeliveryReceiver{
 			stateDir:      c.stateDir,
 			transcriptRef: owner.Descriptor.TranscriptRef,
@@ -1247,16 +1234,7 @@ func (s *Session) deliverDelegatedPlan(plan delegateDeliveryPlan) (delegateMutat
 		return next, err
 	}
 	if _, cold := plan.receiver.(coldDelegateDeliveryReceiver); cold {
-		next, err := deliverColdDelegatePacket(plan)
-		if err != nil && plan.controller != nil && (plan.controller.noteStorageFailure(err) || plan.controller.storageUnavailable(plan.ownerDelegateID)) {
-			// The delivery stays pending in the journal; the owner's return
-			// plans it again.
-			plan.controller.dropDeliveryClaim(plan)
-			s.scheduleDelegateStorageRetry()
-			s.tellUnavailableDelegates()
-			return delegateMutationPlans{}, nil
-		}
-		return next, err
+		return deliverColdDelegatePacket(plan)
 	}
 	return deliverDelegatePacket(plan, plan.receiver)
 }

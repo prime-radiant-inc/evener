@@ -1291,8 +1291,6 @@ func (s *Session) beginRootDelegateAttentionTurn() []string {
 //     tool-round exhaustion, provider failure) forgets what its settled
 //     requests presented: the model read the report, so a successor must not
 //     replay it.
-//   - A turn that only the disk cut short keeps every row pending: what the
-//     model made of the report was not recorded, so it is presented again.
 //   - An unpresented aborted generation keeps its accepted row pending. A user
 //     or hook stop is settled by the finalize tail (settleUnpresentedDelegateTrigger)
 //     with a durable hold; a plain transient failure leaves the row unheld for
@@ -1315,9 +1313,6 @@ func (s *Session) finishAttentionTurn(ids []string, turnErr error) error {
 		s.attentionAcceptedCause = nil
 	}
 	s.attentionMu.Unlock()
-	if stoppedByDisk(turnErr) {
-		return nil
-	}
 	covered := s.unionCoveredAttention(ids)
 	if len(covered) == 0 {
 		return nil

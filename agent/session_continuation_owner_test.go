@@ -311,8 +311,8 @@ func TestStopAfterSamplingFencesTheSuccessorClaim(t *testing.T) {
 	if got := snapshot.Journal[successor.ClientMutationID].ExecutionState; got != "interrupted" {
 		t.Fatalf("claimed successor state = %q, want interrupted", got)
 	}
-	if owed := snapshot.PendingExecutions[successor.ClientMutationID]; owed.ExecutionState != appwire.PendingMutationEnded {
-		t.Fatalf("claimed successor is pending as %q after the Stop finalized, want it to wait only for its record", owed.ExecutionState)
+	if _, still := snapshot.PendingExecutions[successor.ClientMutationID]; still {
+		t.Fatal("claimed successor remained pending after the Stop finalized")
 	}
 }
 

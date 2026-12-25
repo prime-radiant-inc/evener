@@ -8,7 +8,7 @@ import Foundation
 // - consecutive steps fold into one run, never across a turn change;
 // - a live thought and an unknown item in progress are left to the liveness
 //   line; a call in progress is listed from its start;
-// - a question the question dock offers is left to it;
+// - a question still waiting is left to the question dock;
 // - a time marker introduces the first turn (once no older history is left
 //   to load), a turn that starts after ten quiet minutes, and a new day.
 

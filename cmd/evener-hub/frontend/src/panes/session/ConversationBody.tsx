@@ -459,11 +459,11 @@ function LiveConversationBody({
   // the retired footer strip showed them through ended/closed/notLoaded
   // and restartRequired sessions - hiding their Retry/Edit on those states
   // would leave the work reachable from nowhere. Input a shut-down session
-  // accepted and never ran is settled in the same way, waiting or ended:
-  // this row is the only thing that shows it.
+  // accepted and never ran is settled in the same way: this row is the only
+  // thing that says it is still waiting.
   const pendingRowsVisible =
     (heldSurfaceLive && pendingEntries.length > 0) ||
-    pendingEntries.some((entry) => entry.state === "held" || entry.state === "ended") ||
+    pendingEntries.some((entry) => entry.state === "held") ||
     blockedRows.length > 0 ||
     canceledRows.length > 0 ||
     recoveryRows.length > 0 ||

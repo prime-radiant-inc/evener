@@ -30,9 +30,6 @@ var _ = Register(&Feature{
 			}
 			g.add(Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: fmt.Sprintf("%s[fail %d] [say]", text, r.in(1, 900))})
 			g.at += int64(r.in(100, 5000))
-			if g.p.Clients[c].Kind == "expo" && r.one(75) {
-				return Step{Do: "retry-turn", On: g.p.Clients[c].ID, Chat: chat}, true
-			}
 			g.send(c, chat, "")
 			s := g.p.Steps[len(g.p.Steps)-1]
 			g.p.Steps = g.p.Steps[:len(g.p.Steps)-1]

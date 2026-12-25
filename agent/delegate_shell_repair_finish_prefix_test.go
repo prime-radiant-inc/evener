@@ -87,9 +87,6 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 		frames[0].Frame == "" {
 		t.Fatalf("watch-end notice frames = %#v, want one for watch-shell to receiver-session", frames)
 	}
-	if frames[0].CreatedAt.IsZero() || frames[0].UpdatedAt.IsZero() {
-		t.Fatal("the end notice has no time, so its place among other sends is lost")
-	}
 
 	first, err := os.ReadFile(path)
 	if err != nil {

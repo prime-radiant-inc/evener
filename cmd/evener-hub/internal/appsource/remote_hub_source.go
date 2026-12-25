@@ -876,9 +876,8 @@ type remoteItemPagingState struct {
 	// window keeps its incarnation and a client's live cursors survive the append,
 	// but no locally served answer may cross the stretch between two runs.
 	spans []remoteItemSpan
-	// complete marks a window that needs no remote cursor, so native is empty: the
-	// remote hub named no older one for the last page, or that page continued a
-	// complete window, which still holds everything below it.
+	// complete marks a page the remote hub returned in full (it named no older
+	// cursor).
 	complete bool
 	// head is the newest position observed for this thread at the last fresh
 	// page, so a later fresh page whose newest position precedes it is
@@ -1606,15 +1605,6 @@ func remoteSpanContains(span remoteItemSpan, position appwire.ThreadItemPosition
 	return appitempaging.ComparePosition(span.lower, position) <= 0 && appitempaging.ComparePosition(position, span.upper) <= 0
 }
 
-// remoteWindowHoldsAllBelow reports whether a window that reached the thread's
-// oldest item holds every item older than position: older items are retained, and
-// one observed run connects them to position.
-func remoteWindowHoldsAllBelow(window []appitempaging.TranscriptItemCandidate, spans []remoteItemSpan, position appwire.ThreadItemPosition) bool {
-	oldest := window[0].Position
-	run := remoteSpanContaining(spans, oldest)
-	return run >= 0 && appitempaging.ComparePosition(oldest, position) < 0 && remoteSpanContains(spans[run], position)
-}
-
 // remoteCandidateAt returns the window's candidate at position, if it holds one.
 // The window is keyed by position, so at most one candidate can match.
 func remoteCandidateAt(candidates []appitempaging.TranscriptItemCandidate, position appwire.ThreadItemPosition) (appitempaging.TranscriptItemCandidate, bool) {
@@ -2005,8 +1995,7 @@ func remoteTrimCandidatesToBound(candidates []appitempaging.TranscriptItemCandid
 // a continuation page was fetched from through the retained remote cursor, and nil
 // for a page fetched on its own (a fresh page or a materialized read); it is the
 // traversal evidence remoteItemSpansAfterObserving uses to continue an observed
-// run. A page that continues a complete window leaves it complete while everything
-// below the page is retained, whatever older cursor the page itself names.
+// run.
 func (s *RemoteHubSource) recordRemoteItemPage(
 	key string,
 	identity appitempaging.CursorIdentity,
@@ -2017,14 +2006,14 @@ func (s *RemoteHubSource) recordRemoteItemPage(
 	hasHead bool,
 	from *appwire.ThreadItemPosition,
 ) (ItemCandidateResult, error) {
-	previous, ok := s.itemPaging.peek(key)
-	if !ok || previous.identity != identity {
-		previous = remoteItemPagingState{}
+	retained := []appitempaging.TranscriptItemCandidate(nil)
+	spans := []remoteItemSpan(nil)
+	if previous, ok := s.itemPaging.peek(key); ok && previous.identity == identity {
+		retained = previous.candidates
+		spans = previous.spans
 	}
 	windowCandidates := candidates
-	retainedNative := native
-	var spans []remoteItemSpan
-	merged, compatible := remoteMergeCandidates(previous.candidates, candidates)
+	merged, compatible := remoteMergeCandidates(retained, candidates)
 	if !compatible || remoteRetainedCandidatesExceedBounds(merged) {
 		// The fresh page contradicts the retained window, or the union would
 		// exceed the retained bound, so the accumulated history cannot be served
@@ -2046,15 +2035,10 @@ func (s *RemoteHubSource) recordRemoteItemPage(
 		// observed run.
 		spans = remoteItemSpansForCandidates(merged)
 	} else {
-		spans = remoteItemSpansAfterObserving(merged, previous.spans, candidates, from)
-		if from != nil && previous.complete && remoteWindowHoldsAllBelow(merged, spans, candidates[0].Position) {
-			// The page names an older cursor, but the window needs none: it keeps
-			// answering for a host that goes away.
-			retainedNative = ""
-		}
+		spans = remoteItemSpansAfterObserving(merged, spans, candidates, from)
 	}
 	window := appitempaging.TranscriptItemWindow{Candidates: windowCandidates}
-	state := remoteItemPagingState{identity: identity, native: retainedNative, candidates: merged, spans: spans, complete: retainedNative == "", head: head, hasHead: hasHead, history: history}
+	state := remoteItemPagingState{identity: identity, native: native, candidates: merged, spans: spans, complete: native == "", head: head, hasHead: hasHead, history: history}
 	if native == "" {
 		// The identity is returned even when the page is complete: packing can
 		// still drop the oldest item for size and needs an identity to mint a

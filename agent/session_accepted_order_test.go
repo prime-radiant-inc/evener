@@ -579,63 +579,35 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 }
 
 // A daemon can die when it has reserved the messages of a drain and has not
-// steered them. They still wait then, and each is said once.
-func TestADrainCutOffWithItsDaemonLeavesItsMessagesWaiting(t *testing.T) {
+// steered them. The drain sent again takes them along, and each is said once.
+func TestADrainCutOffWithItsDaemonIsCarriedOutWhenItIsSentAgain(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		ranFirst, sentAgain bool
-		taken               []string
-		want                [][]string
-	}{
-		"the drain is not sent again": {
-			ranFirst: true,
-			want:     [][]string{{"queued"}, {"start"}},
-		},
-		"the drain is sent again": {
-			sentAgain: true,
-			taken:     []string{"cm-queued", "cm-start"},
-			want:      [][]string{{"queued\n\nstart\n\nsteer"}},
-		},
-		"the drain is sent again when they have run": {
-			ranFirst: true, sentAgain: true,
-			want: [][]string{{"queued"}, {"start"}, {"steer"}},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			dir, image := t.TempDir(), t.TempDir()
-			crashed := newOrderTestSession(t, dir, nil)
-			queueOneMutation(t, crashed, "cm-queued", "queued")
-			startMutation(t, crashed, "start")
-			drain := appwire.TurnDrainAsSteerParams{
-				ClientMutationID:      "cm-drain",
-				ExpectedQueueRevision: crashed.clientMutations.snapshot().QueueRevision,
-				Input:                 []appwire.InputItem{{Type: "text", Text: "steer"}},
-			}
-			crashed.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
-				copyCrashImage(t, dir, image)
-				return errors.New("the daemon died")
-			}
-			if _, err := crashed.AcceptClientMutationDrainAsSteer(drain); err == nil {
-				t.Fatal("the drain was applied, want it cut off")
-			}
-			crashed.clientMutations.faults.BeforeEffectSnapshotRename = nil
-			crashed.Close()
-
-			restored := restoreOrderTestSession(t, image, crashed.ID(), nil)
-			if tc.ranFirst {
-				runServeProbes(t, restored)
-			}
-			if tc.sentAgain {
-				drained, err := restored.AcceptClientMutationDrainAsSteer(drain)
-				if err != nil || !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, tc.taken) {
-					t.Fatalf("the drain sent again took %q, %v, want %q", drained.Receipt.ConsumedClientMutationIDs, err, tc.taken)
-				}
-				runServeProbes(t, restored)
-			}
-			assertTurnsSaid(t, restored, tc.want...)
-		})
+	dir, image := t.TempDir(), t.TempDir()
+	crashed := newOrderTestSession(t, dir, nil)
+	queueOneMutation(t, crashed, "cm-queued", "queued")
+	startMutation(t, crashed, "start")
+	drain := appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "cm-drain",
+		ExpectedQueueRevision: crashed.clientMutations.snapshot().QueueRevision,
+		Input:                 []appwire.InputItem{{Type: "text", Text: "steer"}},
 	}
+	crashed.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+		copyCrashImage(t, dir, image)
+		return errors.New("the daemon died")
+	}
+	if _, err := crashed.AcceptClientMutationDrainAsSteer(drain); err == nil {
+		t.Fatal("the drain was applied, want it cut off")
+	}
+	crashed.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	crashed.Close()
+
+	restored := restoreOrderTestSession(t, image, crashed.ID(), nil)
+	drained, err := restored.AcceptClientMutationDrainAsSteer(drain)
+	if taken := []string{"cm-queued", "cm-start"}; err != nil || !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, taken) {
+		t.Fatalf("the drain sent again took %q, %v, want %q", drained.Receipt.ConsumedClientMutationIDs, err, taken)
+	}
+	runServeProbes(t, restored)
+	assertTurnsSaid(t, restored, []string{"queued\n\nstart\n\nsteer"})
 }
 
 // A start a drain took along is settled like the queued messages beside it. The

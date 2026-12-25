@@ -16,22 +16,21 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// Stop can end a start on either side of the canonical input append. The input
-// stands in the conversation either way, so it keeps fencing old output, and the
-// next request carries it.
+// Stop can terminalize a start on either side of the canonical input append.
+// Only the input that never reached that append may stop fencing old output.
 func TestConversationProvenance_InterruptedStartEligibility(t *testing.T) {
 	t.Parallel()
-	for _, ran := range []bool{false, true} {
+	for _, incorporated := range []bool{false, true} {
 		for _, recovery := range []string{"live", "restore", "fold-restore"} {
-			t.Run(fmt.Sprintf("ran=%t/%s", ran, recovery), func(t *testing.T) {
+			t.Run(fmt.Sprintf("incorporated=%t/%s", incorporated, recovery), func(t *testing.T) {
 				t.Parallel()
-				runInterruptedConversationStart(t, ran, recovery)
+				runInterruptedConversationStart(t, incorporated, recovery)
 			})
 		}
 	}
 }
 
-func runInterruptedConversationStart(t *testing.T, ran bool, recovery string) {
+func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery string) {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -73,7 +72,7 @@ func runInterruptedConversationStart(t *testing.T, ran bool, recovery string) {
 		t.Fatal("accepted input did not fence the older reply")
 	}
 	var cancelAndWait func()
-	if ran {
+	if incorporated {
 		runCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		entered := make(chan struct{})
@@ -109,10 +108,7 @@ func runInterruptedConversationStart(t *testing.T, ran bool, recovery string) {
 	if stopped.Receipt.TurnID != started.Turn.ID {
 		t.Fatal("stop did not target the accepted start")
 	}
-	if _, ran, err := s.ProcessClientMutationStart(ctx, nil); err != nil || ran {
-		t.Fatalf("stopped start ran after the Stop: ran=%t err=%v", ran, err)
-	}
-	checkInterruptedConversationStart(t, s, start, inputID)
+	checkInterruptedConversationStart(t, s, start, inputID, incorporated)
 
 	if recovery == "fold-restore" {
 		s.contextMgr.CheckpointThreshold = 2
@@ -149,7 +145,7 @@ func runInterruptedConversationStart(t *testing.T, ran bool, recovery string) {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		checkInterruptedConversationStart(t, s, start, inputID)
+		checkInterruptedConversationStart(t, s, start, inputID, incorporated)
 	}
 	// A reconnect rereads this authoritative projection. Interrupted input
 	// already in canonical history must still disqualify the older reply.
@@ -157,18 +153,18 @@ func runInterruptedConversationStart(t *testing.T, ran bool, recovery string) {
 	if !state.Authoritative || !slices.Contains(state.AdmittedInputs, inputID) {
 		t.Fatalf("stopped admission disappeared or became unknown: %+v", state)
 	}
-	if slices.Contains(state.RetiredInputs, inputID) {
-		t.Error("an input that stands in the conversation was retired")
+	if retired := slices.Contains(state.RetiredInputs, inputID); retired == incorporated {
+		t.Errorf("interrupted input retirement=%t, incorporated=%t", retired, incorporated)
 	}
-	if appwire.ConversationOutputEligible(state, oldOutput) {
-		t.Error("the older reply became eligible beside the stopped input")
+	if eligible := appwire.ConversationOutputEligible(state, oldOutput); eligible == incorporated {
+		t.Errorf("older reply eligibility=%t, incorporated=%t", eligible, incorporated)
 	}
 	const freshText = "opaque-fresh-928"
 	requests := 0
 	s.client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		requests++
-		if !conversationRequestContains(req, freshText) {
-			t.Error("fresh request lost its new input")
+		if !conversationRequestContains(req, freshText) || (!incorporated && conversationRequestContains(req, stoppedText)) {
+			t.Error("fresh request lost its new input or replayed the never-incorporated stopped input")
 		}
 		return response(req)
 	}))
@@ -184,15 +180,15 @@ func runInterruptedConversationStart(t *testing.T, ran bool, recovery string) {
 	state = s.ConversationProvenance()
 	output := interruptedConversationOutput(t, s)
 	coverage, ok := appwire.ResolveConversationFrontier(state, output.FrontierID)
-	if !ok || !slices.Contains(coverage, inputID) {
-		t.Fatalf("fresh actual request coverage=%v, want the stopped input in it", coverage)
+	if !ok || slices.Contains(coverage, inputID) != incorporated {
+		t.Fatalf("fresh actual request coverage=%v, incorporated=%t", coverage, incorporated)
 	}
 	if !appwire.ConversationOutputEligible(state, output) {
-		t.Errorf("fresh committed reply ineligible after stopped start: state=%+v coverage=%v", state, coverage)
+		t.Errorf("fresh committed reply ineligible after stopped start: incorporated=%t state=%+v coverage=%v", incorporated, state, coverage)
 	}
 }
 
-func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.TurnStartParams, inputID string) {
+func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.TurnStartParams, inputID string, incorporated bool) {
 	t.Helper()
 	snapshot := s.clientMutations.snapshot()
 	record := snapshot.Journal[start.ClientMutationID]
@@ -214,8 +210,12 @@ func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.T
 			}
 		}
 	}
-	if canonical != 1 {
-		t.Fatalf("canonical stopped-input records=%d, want one", canonical)
+	want := 0
+	if incorporated {
+		want = 1
+	}
+	if canonical != want {
+		t.Fatalf("canonical stopped-input records=%d, want %d", canonical, want)
 	}
 	replayed, err := s.AcceptClientMutationStart(start)
 	if err != nil || replayed.Receipt.Disposition != appwire.MutationDispositionReplayed || replayed.Turn.ID != record.StableTurnID {

@@ -243,6 +243,9 @@ func TestCIModuleLanesRunEveryModuleOnce(t *testing.T) {
 			agentParts := &partSet{}
 			subpackages := 0
 			for _, run := range moduleRuns(t, lane.job, lane.target) {
+				if load := run.env["LOAD_AWARE_LOAD1"]; load != "0" {
+					t.Errorf("%s sizes itself to load %q, so its own setup can cut it to one package at a time", run.cell, load)
+				}
 				switch {
 				case run.env["MODULES"] == ".":
 				case run.env["AGENT_SHARDS"] == "elsewhere":

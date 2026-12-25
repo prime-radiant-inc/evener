@@ -129,7 +129,6 @@ export class Realm {
     this.steps = 0;
     this.stepLimit = Infinity;
     this.halted = false;
-    this.timersHeld = false;
   }
   elapsed() {
     return this.now - this.bootAt;
@@ -186,7 +185,7 @@ export class Realm {
       return fn;
     }
     const t = this.timers.peek();
-    if (t !== null && t.due <= this.now && !this.timersHeld) return this.runTimer;
+    if (t !== null && t.due <= this.now) return this.runTimer;
     const visible = this.window === null || !this.window.document.hidden;
     if (visible) {
       if (this.scrollTargets.size > 0) return this.runScrolls;
@@ -285,7 +284,7 @@ export class Realm {
   nextDue() {
     if (this.dead || this.frozen) return null;
     if (this.taskHead < this.tasks.length) return this.now;
-    const t = this.timersHeld ? null : this.timers.peek();
+    const t = this.timers.peek();
     return t === null ? null : Math.max(t.due, this.now);
   }
   setTimeout(fn, ms, args, every) {
@@ -556,8 +555,7 @@ export function installBrowser(realm, { url, token, options, html, isPort }) {
 
   // ---- network ----
   class WebSocket extends EventTarget {
-    // Only a phone's socket takes headers; its bearer token is what a page's cookie or address carries.
-    constructor(target, protocols, headers) {
+    constructor(target, protocols) {
       super();
       Object.defineProperty(this, "_realm", { value: realm });
       this.url = new URL(target, window.location.href).href;
@@ -570,8 +568,7 @@ export function installBrowser(realm, { url, token, options, html, isPort }) {
       this._conn = `${realm.id}/${realm.boot}/${++realm.serial}`;
       realm.sockets.set(this._conn, this);
       const list = protocols === undefined ? [] : Array.isArray(protocols) ? protocols : [protocols];
-      const bearer = /^Bearer (.+)$/.exec(headers?.Authorization ?? "")?.[1] ?? token;
-      realm.effect({ t: "ws.connect", conn: this._conn, url: this.url, protocols: list, ...(bearer ? { token: bearer } : {}) });
+      realm.effect({ t: "ws.connect", conn: this._conn, url: this.url, protocols: list, ...(token ? { token } : {}) });
     }
     send(data) {
       if (this.readyState === 0) throw new DOMException("Still in CONNECTING state.", "InvalidStateError");

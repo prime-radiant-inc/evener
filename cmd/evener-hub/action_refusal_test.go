@@ -40,10 +40,6 @@ func TestUnavailableActionRefusesItsMutationByName(t *testing.T) {
 			_, err := removeURLWithResume(t.Context(), hubcore.WebConfig{}, sources, appwire.UrlsRemoveParams{Ref: "far:t1", ClientMutationID: id, ExpectedInstanceID: "t1"})
 			return err
 		},
-		"fork": func(sources *appsource.Registry) error {
-			_, err := forkRemoteThread(t.Context(), hubcore.WebConfig{}, sources, appwire.ThreadForkParams{Ref: "far:t1", ClientMutationID: id, SourceItemKey: "k1"})
-			return err
-		},
 	} {
 		for status, want := range map[string]appwire.RetryDisposition{
 			appwire.ThreadStatusActive: appwire.RetryDispositionNone,

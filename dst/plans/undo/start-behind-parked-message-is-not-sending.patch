@@ -12,7 +12,7 @@ index 6540e6bdcb..8f3c586c25 100644
  
      /// Whether the dock under this transcript has its cards for waiting
 diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift
-index 3ef8ecddfc..98bd815731 100644
+index 9e659186c5..8ed163a94c 100644
 --- a/ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift
 +++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift
 @@ -455,7 +455,7 @@ public final class ComposerStore {
@@ -34,7 +34,7 @@ index 3ef8ecddfc..98bd815731 100644
          let input = ComposerInput.build(text: text)
          return try runtime.submit(verb, to: MutationTarget(thread), input: input, composerText: text, barrier: barrier)
 diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Model/ThreadModel.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Model/ThreadModel.swift
-index 73293f9153..b1916a5c1b 100644
+index 591f6e4e4d..5ad298caa5 100644
 --- a/ios/Packages/EvenerKit/Sources/EvenerCore/Model/ThreadModel.swift
 +++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Model/ThreadModel.swift
 @@ -87,10 +87,6 @@ public struct ThreadModel: Hashable, Sendable {
@@ -49,10 +49,10 @@ index 73293f9153..b1916a5c1b 100644
      var waitingInputUnknown = false
      /// The daemon's conversation provenance; `retiredInputs` names inputs that
 diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift
-index 115c5bac92..dccb001bfe 100644
+index 7752aea40b..30ad60b0e0 100644
 --- a/ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift
 +++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift
-@@ -575,7 +575,7 @@ public final class MutationRuntime {
+@@ -559,7 +559,7 @@ public final class MutationRuntime {
          guard store.awaitsBinding(targetRef) else { return }
          let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
          let target = MutationTarget(thread)
@@ -61,7 +61,7 @@ index 115c5bac92..dccb001bfe 100644
          try store.bindProvisional(targetRef) { record in
              var bound = target
              if let shown = record.instanceId, shown != target.expectedInstanceId {
-@@ -912,22 +912,20 @@ public final class MutationRuntime {
+@@ -896,22 +896,20 @@ public final class MutationRuntime {
  
      /// Whether this phone has input of its own on its way to `ref` that opens
      /// a turn on a session that reads idle (ownPendingSend): the next message
@@ -91,10 +91,10 @@ index 115c5bac92..dccb001bfe 100644
      }
  
 diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryReads.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryReads.swift
-index 15bed72ec7..4d053c67f8 100644
+index aa51656a97..16a3896311 100644
 --- a/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryReads.swift
 +++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryReads.swift
-@@ -109,21 +109,11 @@ extension ThreadModel {
+@@ -95,21 +95,11 @@ extension ThreadModel {
      }
  
      /// Keeps the waiting input `held` shows for the same thread when the read
@@ -117,9 +117,9 @@ index 15bed72ec7..4d053c67f8 100644
 -        startsDue = held.startsDue
      }
  
-     /// `fields` laid over this model, as the reference spreads a read's
+     /// Installs the figures a turn moves, complete: a read and a status frame
 diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift
-index 5d566cab9b..2ae5ab7687 100644
+index ddd1365015..905b25a19b 100644
 --- a/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift
 +++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift
 @@ -103,7 +103,6 @@ extension ThreadSyncState {
@@ -130,7 +130,7 @@ index 5d566cab9b..2ae5ab7687 100644
                  let held = model.pendingMutations
                  model.pendingMutations = params.pendingMutations.map { pushed in
                      pushed.keepingImageBytes(of: held.first { $0.clientMutationId == pushed.clientMutationId })
-@@ -365,9 +364,6 @@ extension ThreadSyncState {
+@@ -359,9 +358,6 @@ extension ThreadSyncState {
              model.modelRetry = endedWaitChip ? nil : heldChip
              // The running turn is the frame's; an idle frame ends it.
              model.runningTurnId = frameTurnId
@@ -141,10 +141,10 @@ index 5d566cab9b..2ae5ab7687 100644
              // Absent (an older daemon's or a descendant's frame) means no
              // update.
 diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift
-index a80d4e4165..5a24ed8ff6 100644
+index 2799c194a2..ef300412c1 100644
 --- a/ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift
 +++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift
-@@ -133,51 +133,6 @@ extension PendingInput {
+@@ -124,51 +124,6 @@ extension PendingInput {
      }
  }
  
@@ -196,9 +196,9 @@ index a80d4e4165..5a24ed8ff6 100644
  /// Joins the queue's compact counts to the input projected by its owning mutation.
  struct QueuedMessageInputs {
      private var mutations: [String: [InputItem]] = [:]
-@@ -240,12 +195,8 @@ public struct PendingRows: Hashable, Sendable {
-     /// steer, then this client's inputs and those the session says it holds
-     /// (`projected`), each once. `statusType` is the thread status's type,
+@@ -231,12 +186,8 @@ public struct PendingRows: Hashable, Sendable {
+     /// queue in its order, then this client's inputs and those the session says
+     /// it holds (`projected`), each once. `statusType` is the thread status's type,
      /// which decides what the queue waits for and whether a steer has a turn
 -    /// to join. `startsBehindParked` names the starts that wait for the next
 -    /// turn (ThreadModel.startsBehindParked).
@@ -211,7 +211,7 @@ index a80d4e4165..5a24ed8ff6 100644
          var rows: [PendingRow] = []
          var queuedRows = Set<String>()
          var queuedInputs = Set<String>()
-@@ -335,9 +286,7 @@ public struct PendingRows: Hashable, Sendable {
+@@ -339,9 +290,7 @@ public struct PendingRows: Hashable, Sendable {
                  switch input.delivery {
                  case .sending, .awaitingHistory: .sending
                  case .queued: queueState
@@ -219,6 +219,6 @@ index a80d4e4165..5a24ed8ff6 100644
 -                    input.hasTurn(statusType: statusType) && !startsBehindParked.contains(input.id)
 -                        ? .sending : .nextTurn
 +                case .accepted: input.hasTurn(statusType: statusType) ? .sending : .nextTurn
-                 case .ended: .ended
                  case .uncertain: .uncertain
                  }
+             let id = "pending:\(input.id)"

@@ -82,21 +82,12 @@ function askResolutionText(item: AskAnswerItem): string {
   return "skipped (no answer)";
 }
 
-const ANSWERS_MARKER = "[answers]";
-
-/** The text a person's own composer takes of a refused reply. The marker names a
- * reply, and a question that has one takes no other: without it the words go out
- * as an ordinary message. */
-export function refusedReplyText(text: string): string {
-  return text.startsWith(`${ANSWERS_MARKER}\n`) ? text.slice(ANSWERS_MARKER.length + 1) : text;
-}
-
 // composeAskAnswers renders the [answers] reply (spec §4.3, byte-exact):
 // global numbering in posting order across every ask_user call in the
 // pending set, one resolution per line, every line carrying its header and
 // an optional trailing note (the annotation is universal, not chip-only).
 export function composeAskAnswers(items: AskAnswerItem[]): string {
-  const lines = [ANSWERS_MARKER];
+  const lines = ["[answers]"];
   items.forEach((item, idx) => {
     let line = `${idx + 1}. [${askAnswerHeader(item.header, idx)}] → ${askResolutionText(item)}`;
     if (item.note.trim()) line += ` — note: ${quoteGoString(item.note)}`;

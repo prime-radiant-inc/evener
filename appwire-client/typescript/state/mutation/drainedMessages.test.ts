@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadModel } from "../../model";
 import { hydrateThread } from "../../transcriptHistory";
-import type { PendingMutation, QueueState, ThreadItem, ThreadReadResponse } from "../../types.gen";
+import type { InputItem, PendingMutation, QueueState, ThreadItem, ThreadReadResponse } from "../../types.gen";
 import { type ConsumedQueueEntry, type PendingMessage, projectPendingMessages } from "./pendingMessages";
 import type { MutationOptimisticRecord, MutationOutboxRecord, MutationRecoveryRecord } from "./records";
 
@@ -38,8 +38,9 @@ function accepted(
   method: "turn/drainAsSteer" | "turn/promoteQueuedAsSteer",
   text: string,
   queueEntryIds: string[],
+  attached: InputItem[] = [],
 ): MutationOptimisticRecord {
-  const input = text === "" ? [] : [{ type: "text", text }];
+  const input = [...(text === "" ? [] : [{ type: "text", text }]), ...attached];
   return {
     clientMutationId: "steer",
     targetRef: REF,
@@ -191,6 +192,15 @@ describe("messages an accepted steer took from the queue", () => {
     const wordless = accepted("turn/drainAsSteer", "", ["entry-1", "entry-2"]);
 
     expect(texts(rows(session({ queue }), [wordless], consumed))).toEqual(["FIRST", "SECOND"]);
+  });
+
+  it.each<[string, InputItem]>([
+    ["an image", { type: "image", mediaType: "image/png", data: "AA==" }],
+    ["a file", { type: "file", name: "notes.txt" }],
+  ])("stand beside a steer that carries only %s", (_, attachment) => {
+    const attached = accepted("turn/drainAsSteer", "", ["entry-1", "entry-2"], [attachment]);
+
+    expect(rows(session({}), [attached]).map((row) => row.id)).toEqual(["queued-1", "queued-2", "steer"]);
   });
 
   it("leave a steer without words on screen when no row shows what it took", () => {

@@ -902,10 +902,6 @@ func TestWritingDuringANoticeTurnReleasesTheParkedSteer(t *testing.T) {
 		write func(*Session) error
 		want  []string
 	}{
-		{"start", func(s *Session) error {
-			_, err := s.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "wrote", Input: []appwire.InputItem{{Type: "text", Text: "go on"}}})
-			return err
-		}, []string{"steer-parked"}},
 		{"queue", func(s *Session) error {
 			_, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "wrote", Input: []appwire.InputItem{{Type: "text", Text: "go on"}}})
 			return err
@@ -1020,8 +1016,8 @@ func TestAParkedSteerSurvivesACrashDuringANoticeTurn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if err := serveWakesOf(restored).run(t); err != nil { // the notice's turn goes on first
-		t.Fatalf("the session did not go on: %v", err)
+	if _, _, err := restored.ProcessClientMutationStart(context.Background(), nil); err != nil {
+		t.Fatalf("ProcessClientMutationStart: %v", err)
 	}
 	if got := deliveredSteers(restored); !slices.Equal(got, []string{"steer-parked"}) {
 		t.Fatalf("delivered steers = %v, want the parked one once", got)

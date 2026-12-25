@@ -22,7 +22,6 @@ export class World {
   }
   clear(seed) {
     for (const realm of this.realms?.values() ?? []) realm.drop();
-    for (const profile of this.profiles?.values() ?? []) profile.disk?.close();
     this.seed = String(seed ?? 0);
     this.realms = new Map();
     this.boots = new Map();

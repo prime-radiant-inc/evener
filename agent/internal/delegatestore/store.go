@@ -330,21 +330,6 @@ func (s *Store) ensureUsableLocked() error {
 	return s.takeBackRefusedLocked()
 }
 
-// RefuseSyncsForTesting makes the disk refuse with err to sync the log, so that
-// an append and its rollback fail together, until restore runs. Nothing outside
-// this package can make a rollback fail otherwise.
-func (s *Store) RefuseSyncsForTesting(err error) (restore func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	previous := s.ops.sync
-	s.ops.sync = func(*os.File) error { return err }
-	return func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.ops.sync = previous
-	}
-}
-
 func defaultFileOps() fileOps {
 	return fileOps{
 		write:    func(file *os.File, data []byte) (int, error) { return file.Write(data) },

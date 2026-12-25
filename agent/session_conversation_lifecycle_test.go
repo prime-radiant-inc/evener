@@ -412,13 +412,7 @@ func TestConversationProvenance_UnsettledAndRejectedAdmission(t *testing.T) {
 	if !inspected {
 		t.Fatal("inflight interrupt boundary never executed")
 	}
-	for _, recorded := range []bool{false, true} {
-		state := s.ConversationProvenance()
-		if !slices.Contains(state.AdmittedInputs, "client:pending-start") || len(state.RetiredInputs) != 0 || appwire.ConversationOutputEligible(state, old) {
-			t.Fatalf("stopped start (recorded: %v) = %+v, want it to be part of the conversation", recorded, state)
-		}
-		if _, _, err := s.ProcessClientMutationStart(context.Background(), nil); err != nil {
-			t.Fatalf("record the stopped start: %v", err)
-		}
+	if !slices.Contains(s.ConversationProvenance().RetiredInputs, "client:pending-start") {
+		t.Fatal("settled interrupted start was not retired")
 	}
 }

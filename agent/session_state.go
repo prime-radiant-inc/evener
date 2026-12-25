@@ -79,9 +79,9 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // when the delegate can be woken for it now, so not while a Stop holds it back,
 // and the session's own news not while a hook-stopped prompt does.
 // Live child activity belongs to the child's wire state, not the settled
-// parent's, also while the child has news unread. Work a stopped session holds
-// (failClosed) cannot start until the stop ends, so the session reads as
-// resting until then.
+// parent's, also while the child has news unread.
+// Work a stopped session holds (failClosed) cannot start until the stop ends, so
+// the session reads as resting until then.
 //
 // Precedence: the override raises a resting state ONLY. A session awaiting
 // its user projects as awaiting even with autonomy in flight: a session that
@@ -200,15 +200,15 @@ func (s *Session) nonMutationWorkPending() bool {
 }
 
 // notificationWakeOwed reports whether a notification wake has something to pass
-// on: a turn that waits to go on, a report for this session, news for one of its
-// delegates, or the notice of a job or a watch. Whoever sends such a wake for
-// work already owed, or sends one again that was turned away, asks this.
+// on: a report for this session, news for one of its delegates, or the notice of
+// a job or a watch. Whoever sends such a wake for work already owed, or sends one
+// again that was turned away, asks this.
 //
 // A prompt that a hook kept from the model (hookStoppedTheInput) holds back what
 // takes a turn of this session, because the model would read the prompt in that
 // turn. It waits for the person's next input.
 func (s *Session) notificationWakeOwed() bool {
-	return s.turnToGoOn() != nil || s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
+	return s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
 }
 
 // endsWithStoppedPrompt reports whether the last thing said in entries is a message

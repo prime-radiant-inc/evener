@@ -424,17 +424,6 @@ func assertRollbackUncertainty(t *testing.T, s *Store, base afero.Fs, wantBytes 
 		t.Fatalf("partial uncertain replay = %+v, want torn tail discarded", events)
 	}
 
-	second := Event{Kind: EventJobStarted, JobID: "job_second"}
-	if err := s.Append(second); err != nil {
-		t.Fatalf("append once the disk takes writes: %v", err)
-	}
-	gotBytes, err = afero.ReadFile(base, "/jobs.jsonl")
-	if err != nil {
-		t.Fatalf("read journal after the append: %v", err)
-	}
-	if want := mustEventLine(t, second, 1); !bytes.Equal(gotBytes, want) {
-		t.Fatalf("journal after the append = %q, want %q", gotBytes, want)
-	}
 	if err := s.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}

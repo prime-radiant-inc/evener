@@ -46,7 +46,7 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 			activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
 			answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
 				ClientMutationID: "answer-turn",
-				Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. [Database] → \"Postgres\""}},
+				Input:            []appwire.InputItem{{Type: "text", Text: "Postgres"}},
 			})
 			_, secondErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
 				ClientMutationID: "second-answer-turn",
@@ -331,7 +331,7 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 
 	answer, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "queued-answer",
-		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. [Continue] → \"yes\""}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "yes"}},
 	})
 	if err != nil {
 		t.Fatalf("answer the queued turn's question: %v", err)

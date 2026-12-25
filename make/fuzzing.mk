@@ -5,7 +5,7 @@
 override FUZZ_GOWORK := $(abspath $(CURDIR)/go.work)
 
 # test-fuzz runs the seqfuzz/schemafuzz stateful rapid.Check family (delegate,
-# watch, lifecycle, jobs descendant-merge, tool-args schema, jobstore, context
+# watch, lifecycle, tool-args schema, jobstore, context
 # compaction x2, appserver router, appserver multi-session) at FULL depth:
 # EVENER_FUZZ_TESTS=1 opts each t.Skip()-gated test back in, and the absence of
 # -short lets rapid.Check run its full default check count instead of the
@@ -15,7 +15,7 @@ override FUZZ_GOWORK := $(abspath $(CURDIR)/go.work)
 # FuzzXxx corpora and this SAME rapid family against a fixed coverage seed
 # bank (scripts/fuzz/run-fuzz.sh) for deterministic CI coverage, not a search.
 ## Run the seqfuzz/schemafuzz stateful rapid.Check family at full depth:
-## delegate, watch, lifecycle, jobs descendant-merge, tool-args schema,
+## delegate, watch, lifecycle, tool-args schema,
 ## jobstore, two context-compaction surfaces, appserver router, appserver
 ## multi-session. See "The seqfuzz/schemafuzz Family Lives Only in make
 ## test-fuzz" in docs/developing-evener/fuzzing.md.

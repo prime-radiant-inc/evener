@@ -17,9 +17,9 @@ import (
 // other parts say the same whichever is open.
 var perChat = []string{"session", "transcript", "overview"}
 
-// survey opens everything there is to open in every web and Expo client that
-// shows the conversation, and compares what a person would read there with an
-// unused client. The iPhone host has no pages to open.
+// survey opens everything there is to open in every browser that shows the
+// conversation, and compares what a person would read there with an unused
+// client. The iPhone host has no pages to open.
 //
 // A daemon that ends meanwhile, as one without work does after a while, shows
 // its end only to the clients that look later, so all of them look again.
@@ -106,7 +106,7 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 				continue
 			}
 			old := r.versions.lacked("meters")
-			if old && slices.Contains(meters, region) {
+			if old && region == "overview about" {
 				continue
 			}
 			theirs, mine := shared(fresh[region], old), shared(own[region], old)
@@ -116,7 +116,7 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 			if held { // nothing before its own message is tried again
 				theirs, mine = without("[disabled]", theirs), without("[disabled]", mine)
 			}
-			mine = r.jobsSeen(c, chat, region, theirs, r.impersonal(c, chat, mine))
+			mine = r.jobsSeen(c, chat, region, theirs, mine)
 			if d := diff(theirs, mine); d != "" {
 				for _, x := range []*Client{r.client(freshOf(c)), c} {
 					w.K.Trace.Note(x.ID, "screen", fmt.Sprintf("%s: %.4000s", region, strings.Join(screens[x.ID][region], " / ")))
@@ -163,53 +163,11 @@ func private(screen map[string][]string, region string) bool {
 // but a status without meters, from an older version, leaves it as it was.
 var contextUse = regexp.MustCompile(`(Context: )[\d.]+K?( of [\d.]+K? tokens used, )\d+( percent)|\d+%( [\d.]+K?)( / [\d.]+K)`)
 
-// meters are the pages that show those figures together with tokens and times.
-var meters = []string{"overview about", "overview session info"}
-
 // without takes a mark out of lines.
 func without(mark string, lines []string) []string {
 	out := make([]string, len(lines))
 	for i, l := range lines {
 		out[i] = strings.Replace(l, mark, "", 1)
-	}
-	return out
-}
-
-// An Android phone says on the row of a helper that it stopped at the request
-// of the phone's own person, in a line of its own below the row or in the row's
-// label. The number is the same in the helper's name and in its task.
-var (
-	helperEntry = regexp.MustCompile(`^button \((?:helper-|d)(\d+)\b`)
-	atRequest   = regexp.MustCompile(`(, Stopped) at your request(,|\))`)
-)
-
-// impersonal takes these words out of what a client shows of the helpers that
-// were stopped from it. Nobody else knows whose request it was, and a client
-// that says so of another helper is wrong.
-func (r *Runner) impersonal(c *Client, chat *Chat, lines []string) []string {
-	if chat == nil || chat.File == "" || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, " at your request") }) {
-		return lines
-	}
-	stopped := map[string]bool{}
-	for id, h := range readHelpers(chat.file("delegates.jsonl")) {
-		stopped[strings.TrimPrefix(h.name, "helper-")] = slices.ContainsFunc(r.W.Decided, func(d *Decision) bool {
-			return d.What == "halted" && d.Of == id && d.Client == c.ID && !d.No
-		})
-	}
-	var out []string
-	helper := ""
-	for _, l := range lines {
-		if m := helperEntry.FindStringSubmatch(l); m != nil {
-			helper = m[1]
-		}
-		switch {
-		case !stopped[helper]:
-		case strings.HasPrefix(l, "subagent-why:stop-settled "):
-			continue
-		default:
-			l = atRequest.ReplaceAllString(l, "$1$2")
-		}
-		out = append(out, l)
 	}
 	return out
 }

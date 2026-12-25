@@ -40,19 +40,15 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
-| [C15](#c15-session-actions-after-a-clear-elsewhere) | Medium | A session action can reach, and a goal can start, the conversation that replaced the one on screen | S03, S05, S08 |
 | [C16](#c16-list-actions-after-a-forced-stop) | Low | After a forced stop, another client cannot rename the session from its list until it opens a session | S02, S03, S05 |
-| [C17](#c17-the-reason-a-session-cannot-start) | Medium | A message to a session that cannot start waits without a reason | S03, S11 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
-| [R04](#r04-idle-child-blocks-parent-restore) | High | A child whose saved metadata is damaged is closed instead of waiting for repair | S08, S12, S13 |
+| [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
 | [R05](#r05-goal-blocking-after-transient-failure) | Medium | A temporary execution failure leaves an authorized goal blocked | S09, S15 |
 | [R07](#r07-restored-goals-without-a-wake) | Medium | An active restored goal can remain idle until another turn arrives | S08, S09 |
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
 | [R09](#r09-a-crashed-session-the-hub-gave-up-on) | Medium | Messages read as waiting although nothing will run them | S03, S08, S11 |
 | [R10](#r10-sessions-stopped-without-a-crash-or-a-message) | Medium | Work stops with the machine and does not go on when it is back | S08, S09 |
-| [R11](#r11-a-session-whose-own-job-file-is-damaged) | Medium | A session with a damaged job file does not open, and its messages wait for ever | S08, S12 |
-| [R12](#r12-a-scheduled-run-recorded-as-missed-although-it-ran) | Medium | A job reports a time as missed although its prompt ran, and a second run by hand repeats the work | S06 |
 | [H01](#h01-credential-store-failure-scope) | High | A credential-file problem prevents the entire hub from starting | S01, S06, S15 |
 | [H02](#h02-live-daemons-after-api-key-repair) | High | Saving a corrected API key leaves running sessions using the old key | S08, S15 |
 | [H03](#h03-host-journal-failure-scope) | High | Incomplete host-journal quarantine prevents unrelated local work | S06, S07 |
@@ -64,9 +60,6 @@ and should not be presented as reproduced production incidents.
 | [H11](#h11-remote-bootstrap-diagnostics) | Low | First-start output is discarded when it would explain a failed connection | S07, S20, S21 |
 | [H12](#h12-dormant-host-notices) | Low | An unused disconnected host becomes a recovery notice | S03, S06, S07 |
 | [H13](#h13-wind-down-for-an-incompatible-session-daemon) | Medium | A fenced session's active work can only be moved by an immediate kill | S08 |
-| [H14](#h14-the-rest-of-an-item-on-another-hub-after-a-clear) | Low | An assistant cannot load the rest of a long item from a cleared conversation on another host | S07, S10 |
-| [H15](#h15-empty-list-until-a-host-attaches-again) | Low | After a hub restart another machine's sessions are missing from the list for some seconds | S02, S06, S07 |
-| [H16](#h16-a-connection-for-every-page-read-from-an-older-daemon) | Low | Reading a busy session of an older daemon opens a connection for every page | S07, S08 |
 | [H17](#h17-confirmed-list-changes-and-a-power-cut) | Low | A pin, archive or favorite the hub confirmed can be gone after a power cut | S02, S03, S06 |
 | [T01](#t01-tool-call-parking) | High | Repeated failure parks an operation even after the dependency heals | S14 |
 | [T02](#t02-mcp-initial-discovery-recovery) | High (resolved) | An initially unavailable MCP server contributes no tools until the session redials it at a round boundary | S18, S19 |
@@ -84,14 +77,9 @@ and should not be presented as reproduced production incidents.
 (`<HubStateRoot>/creations/state.json`) coalesces concurrent requests, persists
 `spawning`/`spawned`/`completed`/`uncertain` records plus one
 `initialTurnMutationId` so Turn 1 executes at most once, replays completed
-results, finishes `spawned` partial errors without re-spawning, and rolls back
-refusals as `notAccepted`: a program that did not launch, or that ended without
-saving a session. The hub records the session's id before the launch, so after a
-restart the same request
-[finds that session or starts it](message-recovery.md#a-start-that-a-hub-restart-cut-off).
-Only a launch that names no session, of an older program or an external harness,
-ends as `uncertain` (`retryDisposition: "blocked"`) when it fails after the program
-ran or the hub ends during it.
+results, finishes `spawned` partial errors without re-spawning, rolls back
+`preExecSpawnError` refusals as `notAccepted`, and marks post-exec spawn
+failures or pre-spawn crashes `uncertain` (`retryDisposition: "blocked"`).
 Browser (`pendingStart` in the [saved form](message-recovery.md#the-new-session-form)) and the iPhone app (saved with its launch
 draft) reuse the key across transport drops and transient errors
 while the draft stays unchanged, clear or refresh it on edits or host switches,
@@ -100,7 +88,7 @@ remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
 unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
 refusal speaks only for the press it answers: after an earlier press under the
-same key whose outcome is unknown, the browser and iPhone clients keep
+same key whose outcome is unknown, the browser and the iPhone app keep
 the key and the start stays unconfirmed, so the next Start reuses the key.
 
 Keyed `thread/fork` uses the same store, announced by
@@ -149,11 +137,12 @@ the initial turn.
 **Current behavior.** Browser hydration retries ordinary failures, but suppresses
 its retry for a structured history failure when a base transcript already exists.
 A quiet session can remain incomplete until a later event, reopen or reconnect.
-The iPhone app reads again by itself with backoff, after a structured history
-failure too. The server can repair a projection on a later read.
+The iPhone app retries ordinary failures with backoff, but a structured history
+failure sets no timer there either. The server can repair a projection on a later read.
 
 **Evidence.** Browser
-[refreshTrackedThread](../../cmd/evener-hub/frontend/src/stores/threads.ts) and server
+[refreshTrackedThread](../../cmd/evener-hub/frontend/src/stores/threads.ts),
+iPhone [`readFailed`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadStore.swift), and server
 [recoverForRead](../../server/thread_history.go#L355) expose the ownership gap.
 Shared `reducer.history.test.ts` specifies that a later success clears history failure.
 
@@ -352,8 +341,7 @@ dispatcher's admission and refuses when this tab can see an earlier undelivered
 or in-flight durable send for the same ref, but it carries none of the durable
 row's guarantees. Three gaps remain. (1) Per-ref ordering: the guard reads this
 tab's in-memory snapshot — its own enqueues plus any non-canceled rows a
-successful outbox read has observed, less the rows whose delivery the daemon has
-proven — so a durable row another tab wrote after
+successful outbox read has observed — so a durable row another tab wrote after
 this page's last successful read, a row from a previous session this page never
 read, or a concurrent enqueue in another tab still in flight is invisible, and a
 later send can reach the daemon ahead of an earlier undelivered one for the ref.
@@ -461,42 +449,6 @@ image is ever brought back rather than removed.
 **When discussed.** Record the accepted behavior with its acceptance
 scenario here.
 
-### C15 Session actions after a Clear elsewhere
-
-**Current behavior.** A model or vision model change, a reasoning effort, a
-rename, a compaction, a goal and a shutdown name the session by its ref alone. A
-Clear keeps the ref and replaces the conversation behind it. When another client
-cleared the session and this one has not heard of it yet, such an action reaches
-the replacement, which the person has not seen, and nobody is told. A goal is the
-worst case: the model starts working on it in the replacement at once. A shutdown
-stops the replacement's daemon, and a model, effort or title meant for the old
-conversation holds in the new one. Messages, Stop, Clear, notes and queue
-cancellation carry the instance they were meant for, and the daemon refuses them.
-The window is the time that the news of the Clear takes to reach the client: one
-network trip, or as long as a slow or stalled connection holds it back.
-
-**Evidence.** In the crash simulator, with the connection of one client stalled
-for 1.5 seconds while another cleared the session, a model change, effort,
-rename, compaction, goal and shutdown from the browser and from the iPhone app
-were all answered by the replacement, whose model began to work on the goal. The
-vision model change is known from the code only, and so is what a compaction does
-to a replacement that already has content. Neither client repeats these requests
-when their answer is lost. They are sent without an instance by
-[threads.ts](../../cmd/evener-hub/frontend/src/stores/threads.ts) and
-[SessionCommands.swift](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/SessionCommands.swift),
-and their parameters in [types_turn.go](../../appwire/types_turn.go) have no
-field for one. The daemon checks them with `requireRootMutationTarget` in
-[appwire_thread_settings.go](../../server/appwire_thread_settings.go), which
-accepts the stable ref for whatever conversation it serves;
-`requireRootMutationIdentity` beside it also compares the instance.
-
-**Discuss.** Whether these requests carry an expected instance that the daemon
-compares, which is what closes the gap, and what a client shows when the action
-is refused for it.
-
-**When discussed.** Record the accepted behavior with its acceptance scenario
-here.
-
 ### C16 List actions after a forced stop
 
 **Current behavior.** A client that stayed connected through a forced stop gets
@@ -511,27 +463,6 @@ with the stop, [Rename](../../cmd/evener-hub/app_rename.go) asks it, and only a
 session's read calls `renewSessionConnection`.
 
 **Discuss.** Whether reading the list renews the connection as well.
-
-**When discussed.** Record the accepted behavior with its acceptance scenario
-here.
-
-### C17 The reason a session cannot start
-
-**Current behavior.** A message to a stopped session that cannot start, for
-example because one of its own files is damaged, stays an unsent one and is
-[offered again](message-recovery.md#while-a-stopped-session-cannot-start). The
-person can take it back, but nothing in the conversation says why it waits. Both
-phones show it as being sent, for as long as the cause lasts, and the browser as
-waiting for the hub, although the hub answers. Only the session list marks the
-session as failed.
-
-**Evidence.** The hub's refusal carries the reason. The browser keeps only which
-message was refused last (`transientRefusalPaces` in
-[threads.ts](../../cmd/evener-hub/frontend/src/stores/threads.ts)), and the
-phones keep the message as one that has not gone out.
-
-**Discuss.** Whether the waiting message names the reason, in the place where a
-refused message already shows one, while it goes on being offered.
 
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.
@@ -628,17 +559,16 @@ replaced target generations are not silently rearmed.
 
 ### R04 Idle child blocks parent restore
 
-**Current behavior.** A delegate whose command journal, transcript, metadata or
-working directory cannot be read is set aside, and its parent and the other
-delegates restore ([lifecycle rule](lifecycles.md#delegate)). Two cases remain
-outside that rule: a delegate whose session metadata can be read but not parsed
-is closed as not resumable, and does not return if the file is repaired later;
-and a resident agent below the root learns of an unavailable delegate of its own
-only when it is restored or when it sends to that delegate.
+**Current behavior.** Operational IO errors such as EACCES or EIO while preparing
+an idle retained delegate can abort restoration of its otherwise healthy parent.
+The child's resumable data is preserved, but unrelated parent work becomes
+unavailable until the child storage problem is fixed.
 
-**Evidence.** [Setting aside and recovery](../../agent/delegate_storage.go) and
-the [restore-input classification](../../agent/delegate_bootstrap.go) that
-closes a delegate for corrupt metadata.
+**Evidence.** Parent [initialization](../../agent/session_init.go#L1202) calls
+[delegate restoration](../../agent/delegate_restore_idle.go), whose
+[resource error handling](../../agent/delegate_bootstrap.go) propagates the
+operational error. `delegate_resource_bootstrap_test.go` tests parent failure
+while leaving the child resumable, including EACCES/EIO scenarios.
 
 **Decision.** Restore the parent and healthy delegates while the affected idle
 child remains temporarily unavailable. Preserve that child's identity, files,
@@ -649,14 +579,14 @@ result, the parent agent can wait, investigate or choose an alternative within
 the user's task. Temporary unavailability does not mean the child is finished,
 deleted or forgotten. Distinguish an idle child from an active process that may
 still change the workspace, and preserve required authoritative scratch.
+Implementation remains pending.
 
 **Acceptance.** Make one idle child's storage unreadable. The parent opens and
 can continue independent work, other children remain usable, and the parent
 agent receives the affected child's status and reason. Its identity, data and
 unfinished obligations remain intact. After storage heals, the child becomes
 available with its original state without requiring the user to repair the
-parent chat. An unavailable dependency is never reported as completed. The same
-holds for metadata that cannot be parsed.
+parent chat. An unavailable dependency is never reported as completed.
 
 ### R05 Goal blocking after transient failure
 
@@ -789,62 +719,6 @@ its session runs again.
 **Discuss.** Whether waiting messages, a cut-off turn or an active goal bring a
 session back after an ordinary restart of the machine, and what becomes of the
 setting then.
-
-**When discussed.** Record the accepted behavior with its acceptance scenario
-here.
-
-### R11 A session whose own job file is damaged
-
-**Current behavior.** A session whose own `jobs.jsonl` is damaged before its last
-line does not start. Messages sent to it keep waiting, and nothing in the client
-says why. No file changes: the conversation and the job file stay whole on disk.
-A cut-off last line and zero bytes at the end do not count as damage; the next
-append cuts them. A delegate's damaged job file sets only that delegate aside
-([R04](#r04-idle-child-blocks-parent-restore)).
-
-**Evidence.** The start reads the file twice and fails on either read:
-`repairStableWatchStoreForBootstrap` in
-[delegate_tree_watch.go](../../agent/delegate_tree_watch.go), and the job manager
-that [session_init.go](../../agent/session_init.go) opens.
-
-**Discuss.** How the conversation opens while the damaged file stays as it is.
-Two ways are known:
-
-- A second file takes the new commands. Background work goes on, but every
-  reader of the job file, older daemons among them, has to know the second file,
-  and it needs a rule for the day the first one is repaired.
-- The session opens without its job list. The conversation goes on and the saved
-  form stays the same, but the session can start no background command, watch or
-  delegate until the file is repaired, and every caller that expects a job
-  manager has to handle its absence.
-
-**When discussed.** Record the accepted behavior with its acceptance scenario
-here.
-
-### R12 A scheduled run recorded as missed although it ran
-
-**Current behavior.** A hub can end after it sent a scheduled prompt and before it
-recorded the run. The next hub finds that run as long as the job may still start
-late (`grace`). If no hub runs until that time has passed, the job records the time
-as `missed` without looking for the run. The session exists and its answer is in the
-list, but the job does not name it, and someone who trusts the job runs it again. A
-related gap is left when two hubs end one after the other in the launch of the same
-session: the creation record keeps the time of the first launch, so a third hub that
-cannot launch it more than a minute later refuses the start, although the second
-program may still come up.
-
-**Evidence.** `tickJob` in [loop.go](../../internal/schedule/loop.go) ends a pending
-attempt whose `grace` has passed before it dispatches. Only a dispatch, or a job
-edited in the meantime, looks for an accepted start. For a new session the hub's
-[creation record](../../cmd/evener-hub/internal/hubcore/creation_store.go) names the
-session under the attempt's start ID; for an existing one the session's own journal
-holds the accepted turn.
-
-**Discuss.** Whether the hub looks once more before it records the time as missed,
-and adopts the run it finds. Such a look must start nothing, so it needs a way to
-read the creation record and a session that no program serves. It also needs a rule
-for a session that was started and never got its prompt: sending the prompt now
-goes past the limit the person set.
 
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.
@@ -1201,79 +1075,6 @@ fallback; the question is whether the mid-flight work can be spared.
 grace, self-retirement) and record the accepted behavior with its acceptance
 scenario here.
 
-### H14 The rest of an item on another hub after a Clear
-
-**Current behavior.** An assistant that reads a conversation of another host
-through its session tools is shown the beginning of a long item and a cursor for
-the rest. Once somebody resumes and clears that conversation, the cursor is
-refused as stale, although the session that holds the item is still saved over
-there. The same fetch works for a conversation of the assistant's own hub.
-
-**Evidence.** `FetchTranscriptItem` in
-[remote_hub_source.go](../../cmd/evener-hub/internal/appsource/remote_hub_source.go)
-asks the owning hub with the conversation's ref, and with the thread ID only when
-the first read named one. A thread ID that repeats the ref asks for the
-conversation, so the owning hub answers from the replacement in both cases, as
-the [history guide](history-content.md#manager-bounded-transcript-reads)
-describes.
-
-**Discuss.** Whether the first hub keeps the session that answered its read and
-names it alone in the fetch. A read that named no thread would then stay with
-that session instead of following the conversation, and a hub that has not
-learned to answer such a request must still be handled.
-
-**When discussed.** Record the accepted behavior with its acceptance scenario
-here.
-
-### H15 Empty list until a host attaches again
-
-**Current behavior.** A hub that has just started does not know the sessions of
-another machine until that host is attached again, which the hub does by itself.
-Until then the web list has nothing where those sessions were, and the host
-itself reads only as offline. The gap lasts a few seconds on a quick line and
-longer on a slow one, because every step of the attach crosses it. No work is
-lost: the sessions run on their own host and come back with it. A person who
-looks at the list in that time cannot tell a host that is being attached from
-one that has no sessions, or from sessions that are gone.
-
-**Evidence.** The first navigation snapshot of a new hub generation is built
-from the attached sources ([navigation service](../../cmd/evener-hub/navigation_service.go)),
-and the manifest names the unattached host with `online: false`. The
-hub [dials the hosts that were attached when it stopped](../../cmd/evener-hub/app_host_reconnect.go),
-and an invalidation then brings their rows.
-
-**Discuss.** Whether the list says that a host is being attached and that its
-sessions follow, in the place where they stood.
-
-**When discussed.** Record what the list shows between the start of the hub and
-the first answer of the host, and how that differs from a host that stays away.
-
-### H16 A connection for every page read from an older daemon
-
-**Current behavior.** The hub opens a new connection to a session's daemon for
-every call that a read makes, and closes it afterwards. A daemon that cannot
-answer a window in one response makes the hub walk its older pages, one call
-each. Several pages open on a busy session then cost many short connections, and
-the daemon projects its transcript again for each of them. The content is right;
-the cost is processor time and memory churn on the machine that runs the session.
-
-**Evidence.** `withClientCallMapper` in
-[local_daemon.go](../../cmd/evener-hub/internal/appsource/local_daemon.go) dials,
-initializes and closes around each call; `localDaemonHiddenHistory` in
-[source.go](../../cmd/evener-hub/internal/appsource/source.go) makes one
-`ListTurns` call per page, each after the one before. In a simulated run with an
-older daemon and 58 background jobs that finished within seconds, about 175 reads
-by clients became 978 connections to one daemon, up to 413 of them within one
-simulated second.
-
-**Discuss.** Whether the calls of one page walk share a connection: they follow
-one another, so nothing in the walk itself needs more than one. Whether reads of
-the same session that arrive together also share one answer needs its own look,
-because each reader names the history it already holds.
-
-**When discussed.** Record the accepted behavior with its acceptance scenario
-here.
-
 ### H17 Confirmed list changes and a power cut
 
 **Current behavior.** The hub answers a pin, a pin section, an archive, a
@@ -1618,8 +1419,9 @@ These are useful patterns and preservation checks, rather than new fix requests.
   A fallback button by itself does not establish a manual-only experience.
 - Browser [IndexedDB recovery](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts#L717)
   bounds opening and transaction stalls, retires stale handles and rejects late
-  owners. Unknown mutations trigger discovery and reconciliation in every client.
-  The iPhone app's scan rechecks them while connected.
+  owners. Browser unknown mutations also trigger discovery/reconciliation. The iPhone
+  app's scan rechecks them while connected. Uncertain commit
+  outcome still needs reconciliation.
 - Server [history reads](../../server/history_read.go#L85) can rebuild a failed
   display projection. [Transcript indexing](../../internal/transcriptindex/index.go#L797)
   quarantines one unreadable display entry and continues. Authoritative transcript

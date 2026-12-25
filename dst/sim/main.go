@@ -123,6 +123,9 @@ func Main(evener func()) {
 	}
 
 	kinds := Kinds(strings.Split(*clients, ","))
+	if err := kinds.known(); err != nil {
+		fatal(err)
+	}
 	var plans []Plan
 	if *planFile != "" {
 		var err error
@@ -322,6 +325,11 @@ func readPlans(name string) ([]Plan, error) {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
 		p.Name = strings.TrimSuffix(filepath.Base(f), ".json")
+		for _, c := range p.Clients {
+			if err := (Kinds{c.Kind}).known(); err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", f, c.ID, err)
+			}
+		}
 		plans = append(plans, p)
 	}
 	return plans, nil

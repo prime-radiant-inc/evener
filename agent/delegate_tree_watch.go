@@ -144,11 +144,7 @@ func (c *delegateTreeController) AbortWatchEnqueue(receipt *delegateWatchReceipt
 	c.signalStopProgressLocked()
 }
 
-// AcquireWatchDelivery admits the delivery of a send its source already made.
-// The send outlives the run that made it: a source that has ended that run, or
-// begun another, still owes it, and a run never comes back, so refusing it for
-// its generation would refuse it for ever.
-func (c *delegateTreeController) AcquireWatchDelivery(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64) (*delegateWatchReceipt, error) {
+func (c *delegateTreeController) AcquireWatchDelivery(sourceID string, sourceGeneration uint64, receiverID, deliveryID string, updateSeq uint64, terminalSource bool) (*delegateWatchReceipt, error) {
 	retirementRelease, retirementErr := c.beginRetirementMutation()
 	if retirementErr != nil {
 		return nil, retirementErr
@@ -156,7 +152,7 @@ func (c *delegateTreeController) AcquireWatchDelivery(sourceID string, sourceGen
 	defer retirementRelease()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.validateWatchRouteLocked(sourceID, receiverID); err != nil {
+	if err := c.validateWatchReceiptLocked(sourceID, sourceGeneration, receiverID, terminalSource); err != nil {
 		return nil, err
 	}
 	for _, receipt := range c.watchDeliveries {
@@ -200,29 +196,6 @@ func (c *delegateTreeController) CompleteWatchDelivery(receipt *delegateWatchRec
 	return nil
 }
 
-// errWatchReceiverGone refuses a watch send whose receiver never takes news
-// again. Every other refusal ends with a change of the receiver's state.
-var errWatchReceiverGone = fmt.Errorf("%w", errDelegateDeliveryReceiverUnavailable)
-
-// watchSendMustWait reports whether err refuses a watch send only for now: a
-// stop or a close is under way, or the receiver cannot take news yet. Nothing
-// failed, and the send stays owed.
-func watchSendMustWait(err error) bool {
-	return errors.Is(err, errDelegateTargetBusy) || errors.Is(err, errDelegateDeliveryReceiverUnavailable)
-}
-
-// watchSendTaker is who takes state now: its receiver or, once that one is
-// closed for good, the root, which takes over what a closed delegate is owed.
-// Only a send of the root itself then has nobody left to take it.
-func (c *delegateTreeController) watchSendTaker(state jobstore.WatchSendState) (receiver delegateDeliveryReceiver, delegateID string, err error) {
-	receiver, err = c.stableWatchReceiver(state.ReceiverSessionID, state.ReceiverDelegateID)
-	if !errors.Is(err, errWatchReceiverGone) || state.SourceDelegateID == "" {
-		return receiver, state.ReceiverDelegateID, err
-	}
-	receiver, err = c.stableWatchReceiver(c.rootSessionID, "")
-	return receiver, "", err
-}
-
 func (c *delegateTreeController) stableWatchReceiver(receiverSessionID, receiverDelegateID string) (delegateDeliveryReceiver, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -234,13 +207,10 @@ func (c *delegateTreeController) stableWatchReceiver(receiverSessionID, receiver
 	}
 	aggregate := c.durable[receiverDelegateID]
 	if aggregate == nil || aggregate.Descriptor.ChildSessionID != receiverSessionID {
-		return nil, errWatchReceiverGone
+		return nil, errDelegateDeliveryReceiverUnavailable
 	}
 	receiver := c.deliveryReceiverLocked(receiverDelegateID)
 	if receiver == nil {
-		if aggregate.Phase == delegatestore.PhaseClosed {
-			return nil, errWatchReceiverGone
-		}
 		return nil, errDelegateDeliveryReceiverUnavailable
 	}
 	return receiver, nil
@@ -270,160 +240,20 @@ func (c *delegateTreeController) watchSourceSessions() []*Session {
 	return sessions
 }
 
-// wakeOwedWatchSources wakes every live session that owes a watch send, whose
-// loop then delivers it. What held a send back calls it once it no longer does.
-func (c *delegateTreeController) wakeOwedWatchSources() {
-	for _, source := range c.watchSourceSessions() {
-		if source.jobManager != nil && source.jobManager.hasPendingWatchSends() {
-			source.jobManager.kick()
-		}
-	}
-}
-
-// deliverColdWatchSends hands over the sends to the given receivers that wait in
-// the journals of delegates without a runtime. No wake reaches those: they have
-// no loop. A source that is being opened or let go meanwhile is left alone.
-func (c *delegateTreeController) deliverColdWatchSends(receivers map[string]struct{}) error {
-	c.mu.Lock()
-	var sources []string
-	for id, aggregate := range c.durable {
-		if aggregate != nil && c.coldWatchSourceLocked(id) {
-			sources = append(sources, id)
-		}
-	}
-	c.mu.Unlock()
-	slices.Sort(sources)
-	var errs []error
-	for _, sourceID := range sources {
-		errs = append(errs, c.deliverColdWatchSendsOf(sourceID, receivers))
-	}
-	return errors.Join(errs...)
-}
-
-// coldWatchSourceLocked reports whether nothing has the journal of the delegate
-// open or is about to open it. Callers must hold c.mu.
-func (c *delegateTreeController) coldWatchSourceLocked(sourceID string) bool {
-	live := c.live[sourceID]
-	return !c.closing && c.unavailable[sourceID] == nil && c.durable[sourceID].Phase != delegatestore.PhaseRunning &&
-		(live == nil || live.runtime == nil && live.binding == nil) &&
-		c.releasing[sourceID] == nil && c.laneRestores[sourceID] == 0 && !c.reclamationCoversLocked(sourceID) &&
-		!c.delegateStartReservedLocked(sourceID)
-}
-
-func (c *delegateTreeController) delegateStartReservedLocked(delegateID string) bool {
-	for _, reservation := range c.reservations {
-		if reservation.delegateID == delegateID {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *delegateTreeController) deliverColdWatchSendsOf(sourceID string, receivers map[string]struct{}) (err error) {
-	c.mu.Lock()
-	path := filepath.Join(jobsDir(c.stateDir, c.durable[sourceID].Descriptor.ChildSessionID), "jobs.jsonl")
-	c.mu.Unlock()
-	owed := func() ([]jobstore.WatchSendState, error) {
-		saved, _, err := jobstore.ReadEventsWhere(path, func(event *jobstore.Event) bool { return event.WatchSend != nil })
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		var states []jobstore.WatchSendState
-		for _, state := range jobstore.FoldWatchSends(saved).Pending {
-			if _, wanted := receivers[state.ReceiverDelegateID]; wanted && state.StableReceiver {
-				states = append(states, *state)
-			}
-		}
-		slices.SortFunc(states, func(a, b jobstore.WatchSendState) int { return compareWatchSendState(&a, &b) })
-		return states, err
-	}
-	if states, err := owed(); err != nil || len(states) == 0 {
-		return err
-	}
-	c.mu.Lock()
-	if !c.coldWatchSourceLocked(sourceID) {
-		c.mu.Unlock()
-		return nil
-	}
-	claim := c.armRuntimeReclamationClaimLocked(nil, []delegateRuntimeReclamationEntry{{delegateID: sourceID}})
-	c.mu.Unlock()
-	defer func() { err = errors.Join(err, c.AbortRuntimeReclamation(claim)) }()
-	// A run of the source may have come and gone before the claim.
-	states, err := owed()
-	if err != nil || len(states) == 0 {
-		return err
-	}
-	store, err := jobstore.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, store.Close()) }()
-	for _, state := range states {
-		if err := c.deliverColdWatchSend(store, state); err != nil && !watchSendMustWait(err) {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *delegateTreeController) deliverColdWatchSend(store *jobstore.Store, state jobstore.WatchSendState) error {
-	receipt, err := c.AcquireWatchDelivery(state.SourceDelegateID, state.SourceDelegateGeneration, state.ReceiverDelegateID, state.DeliveryID, state.UpdateSeq)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = c.CompleteWatchDelivery(receipt) }()
-	receiver, takerID, err := c.watchSendTaker(state)
-	if err != nil {
-		return err
-	}
-	attentionID := stableWatchAttentionID(state)
-	if _, err := receiver.appendDelegateNotificationDurably(attentionID, stableWatchNotificationContent(state.Frame)); err != nil {
-		return err
-	}
-	savedAt := state.UpdatedAt
-	if state.EndNotice {
-		savedAt = time.Time{}
-	}
-	if err := armWatchNews(c, receiver, takerID, attentionID, savedAt); err != nil {
-		return err
-	}
-	return store.Append(jobstore.Event{Kind: jobstore.EventWatchSendDelivered, TS: c.now(), WatchSend: &state})
-}
-
-// validateWatchReceiptLocked admits a new send. Only the source's current run
-// may start one; terminalSource lets that run's end notice in after it closed.
 func (c *delegateTreeController) validateWatchReceiptLocked(sourceID string, sourceGeneration uint64, receiverID string, terminalSource bool) error {
-	if err := c.validateWatchRouteLocked(sourceID, receiverID); err != nil {
-		return err
-	}
-	if sourceID != "" {
-		aggregate := c.durable[sourceID]
-		if aggregate.Generation != sourceGeneration || (!terminalSource && !aggregate.CurrentRunOpen) {
-			return errDelegateStaleLease
-		}
-	}
-	return nil
-}
-
-// validateWatchRouteLocked checks that both ends of a watch send are delegates
-// this controller knows, whatever run either is in.
-func (c *delegateTreeController) validateWatchRouteLocked(sourceID, receiverID string) error {
 	if c.closing {
 		return errDelegateTargetBusy
 	}
-	if sourceID != "" && c.durable[sourceID] == nil {
-		return errDelegateStaleLease
+	if sourceID != "" {
+		aggregate := c.durable[sourceID]
+		if aggregate == nil || aggregate.Generation != sourceGeneration || (!terminalSource && !aggregate.CurrentRunOpen) {
+			return errDelegateStaleLease
+		}
 	}
 	if receiverID != "" && c.durable[receiverID] == nil {
 		return errDelegateNotControllable
 	}
 	return nil
-}
-
-func (c *delegateTreeController) stopHoldsWatchSend(sourceID, receiverID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.stopIntersectsWatchLocked(sourceID, receiverID)
 }
 
 func (c *delegateTreeController) stopIntersectsWatchLocked(sourceID, receiverID string) bool {
@@ -438,9 +268,7 @@ func (c *delegateTreeController) stopIntersectsWatchLocked(sourceID, receiverID 
 type stableWatchBootstrapSnapshot struct {
 	stateDir      string
 	storePaths    []string
-	sourceByPath  map[string]string // the delegate each store belongs to; empty for the root
 	receiverByID  map[string]stableWatchReceiverSnapshot
-	unavailable   map[string]bool
 	attentionOpen delegateAttentionWriterOpener
 	now           func() time.Time
 }
@@ -505,21 +333,17 @@ func repairStableWatchDeliveriesForBootstrap(c *delegateTreeController) error {
 	}
 	snapshot := c.stableWatchBootstrapSnapshot()
 	for _, storePath := range snapshot.storePaths {
-		sourceID := snapshot.sourceByPath[storePath]
-		for {
-			snapshot.unavailable = c.unavailableDelegateIDs()
-			if snapshot.unavailable[sourceID] {
-				break
-			}
-			err := repairStableWatchStoreForBootstrap(snapshot, storePath)
-			if err == nil {
-				break
-			}
-			// A receiver that fails is set aside, and the frames for the
-			// others go through on the next pass.
-			if c.noteStorageFailure(err) || c.noteStorageUnavailable(sourceID, err) {
-				continue
-			}
+		info, err := os.Stat(storePath)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("stat stable watch source journal: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("stable watch source journal %s is not a regular file", storePath)
+		}
+		if err := repairStableWatchStoreForBootstrap(snapshot, storePath); err != nil {
 			return err
 		}
 	}
@@ -529,8 +353,8 @@ func repairStableWatchDeliveriesForBootstrap(c *delegateTreeController) error {
 func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBootstrapSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	paths := map[string]string{
-		filepath.Join(jobsDir(c.stateDir, c.rootSessionID), "jobs.jsonl"): "",
+	paths := map[string]struct{}{
+		filepath.Join(jobsDir(c.stateDir, c.rootSessionID), "jobs.jsonl"): {},
 	}
 	receivers := map[string]stableWatchReceiverSnapshot{
 		"": {sessionID: c.rootSessionID, transcriptRef: "local:" + c.rootSessionID},
@@ -540,7 +364,7 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 			continue
 		}
 		descriptor := aggregate.Descriptor
-		paths[filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl")] = id
+		paths[filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl")] = struct{}{}
 		receivers[id] = stableWatchReceiverSnapshot{
 			sessionID:     descriptor.ChildSessionID,
 			transcriptRef: descriptor.TranscriptRef,
@@ -554,7 +378,6 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 	return stableWatchBootstrapSnapshot{
 		stateDir:      c.stateDir,
 		storePaths:    storePaths,
-		sourceByPath:  paths,
 		receiverByID:  receivers,
 		attentionOpen: c.attentionOpen,
 		now:           c.now,
@@ -562,16 +385,6 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 }
 
 func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, storePath string) (err error) {
-	info, err := os.Stat(storePath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("stat stable watch source journal: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("stable watch source journal %s is not a regular file", storePath)
-	}
 	// Read before opening: opening a store decodes its whole journal, and is
 	// needed only to acknowledge a watch send or to cut a torn tail.
 	eventsLog, diagnostics, err := jobstore.ReadEventsWhere(storePath, func(event *jobstore.Event) bool { return event.WatchSend != nil })
@@ -590,8 +403,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 	pending := make([]jobstore.WatchSendState, 0, len(folded.Pending))
 	current := make(map[stableWatchDeliveryIdentity]struct{}, len(folded.Pending))
 	for _, state := range folded.Pending {
-		// A frame for an unavailable receiver stays pending in its source.
-		if state != nil && state.StableReceiver && !snapshot.unavailable[state.ReceiverDelegateID] {
+		if state != nil && state.StableReceiver {
 			pending = append(pending, *state)
 			current[stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}] = struct{}{}
 		}
@@ -604,7 +416,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 	})
 	for _, state := range exactUnacknowledgedStableWatchSends(eventsLog) {
 		identity := stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}
-		if _, isCurrent := current[identity]; isCurrent || snapshot.unavailable[state.ReceiverDelegateID] {
+		if _, isCurrent := current[identity]; isCurrent {
 			continue
 		}
 		receiver, ok := snapshot.receiverByID[state.ReceiverDelegateID]
@@ -620,7 +432,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 		}
 		fold, err := readDelegateAttentionFold(path, sessionID)
 		if err != nil {
-			return delegateStorageFailure(state.ReceiverDelegateID, err)
+			return err
 		}
 		if _, exists := fold.content[stableWatchAttentionID(state)]; !exists {
 			continue
@@ -667,7 +479,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 			open = transcript.OpenWriterForSession
 		}
 		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, stableWatchAttentionID(state), stableWatchNotificationContent(state.Frame), now, open); err != nil {
-			return delegateStorageFailure(state.ReceiverDelegateID, err)
+			return err
 		}
 		if err := store.Append(jobstore.Event{
 			Kind:      jobstore.EventWatchSendDelivered,

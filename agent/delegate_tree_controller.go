@@ -86,18 +86,7 @@ type delegateTreeController struct {
 	// state and no open run. Guarded by mu; see sessionSubtreeStatuses.
 	settledStatuses map[string]settledDelegateStatus
 	shellEvidence   shellEvidenceMemo
-	// unavailable holds the delegates whose files cannot be read, by delegate
-	// ID. Every step that needs such a delegate's files or runtime leaves it
-	// alone and goes on with the rest of the tree. Guarded by mu.
-	unavailable  map[string]*delegateUnavailability
-	storageRetry backoffTimer
-	stopHistory  delegateStopHistory
-	// startedAt tells news of this process from what an earlier one saved.
-	startedAt time.Time
-	// newsSavedAt is when attention that is about to be queued was saved at its
-	// source. What it does not name counts as saved by an earlier process.
-	newsSavedAt  map[string]time.Time
-	activityKeys []sessionActivityKey
+	activityKeys    []sessionActivityKey
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64
 	activityAdmission  uint64
@@ -137,9 +126,6 @@ type delegateTreeController struct {
 	// drops all of it at once. Process-local.
 	attention             map[string]*delegateAttentionState
 	attentionRestoreHolds map[string]int
-	// runBars holds the delegates whose failed run bars automatic ones.
-	// Process-local.
-	runBars map[string]*delegateRunBar
 	// laneHandoffs fences an in-flight worktree-lane handoff over the whole
 	// subtree rooted at the key delegate. laneRestores counts cold attention
 	// restore windows from their commit through runtime installation. Both are
@@ -380,7 +366,7 @@ type delegateLiveState struct {
 	// failedStart is the settlement of a committed start that failed while the
 	// journal refused it. A paced retry appends it, or a stop closes the
 	// generation; nothing else may finish it.
-	failedStart *delegateFailedStart
+	failedStart []delegatestore.Event
 	// discardStart takes back what a failed start kept while its generation was
 	// open. It runs once whoever settles the generation has, before a stop that
 	// covers it completes and admits the next start.
@@ -485,8 +471,6 @@ type delegateMutationPlans struct {
 	attentionFinalization *delegateSettlementClaim
 	shellRepairs          []delegateShellRepairPlan
 	warnings              []events.WarningData
-	// stopCompleted wakes the sources of the watch sends the stop held back.
-	stopCompleted bool
 }
 
 func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTreeController, error) {
@@ -558,18 +542,13 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		releasing:           make(map[string]*Session),
 		reconcileOrder:      delegateOpenRunOrder(events, durable),
 		runStarts:           runStarts,
-		stopHistory:         newDelegateStopHistory(),
-		startedAt:           cfg.now(),
-		newsSavedAt:         make(map[string]time.Time),
 		owedAdmission:       true,
 	}
 	for _, event := range events {
-		c.stopHistory.apply(event)
 		if event.Created != nil {
 			c.noteActivityAdmissionLocked(event)
 		}
 	}
-	c.stopHistory.running = true
 	if err := c.restorePendingStop(events); err != nil {
 		return nil, err
 	}
@@ -597,7 +576,6 @@ func (c *delegateTreeController) appendLocked(events ...delegatestore.Event) ([]
 	}
 	c.durable = next
 	for _, event := range appended {
-		c.stopHistory.apply(event)
 		if event.RunStarted != nil {
 			c.runStarts[delegateLease{delegateID: event.DelegateID, generation: event.RunStarted.Generation}] = event.RunStarted.Trigger
 		}
@@ -1714,9 +1692,6 @@ func (c *delegateTreeController) emitDelegateUpdate(plan delegateUpdatePlan) {
 func (c *delegateTreeController) emitDelegateUpdates(plans delegateMutationPlans) {
 	for _, plan := range plans.updates {
 		c.emitDelegateUpdate(plan)
-	}
-	if plans.stopCompleted && c != nil {
-		c.wakeOwedWatchSources()
 	}
 }
 

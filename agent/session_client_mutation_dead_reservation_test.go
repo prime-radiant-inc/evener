@@ -361,14 +361,6 @@ func TestDeadProcessCancelRemovesItsMessage(t *testing.T) {
 		t.Fatal("the cancel outlived its process")
 	}
 
-	queue, _, err := ReadPersistedClientMutationProjection(t.Context(), dir, dying.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(queue.ClientMutationIDs, []string{"second"}) {
-		t.Fatalf("queue of the stopped session = %+v, want only the other message", queue)
-	}
-
 	// Nothing has been written yet, so each restart finds the same files.
 	restoreQueuePersistTestSession(t, dir, dying.ID()).Close()
 	restored := restoreQueuePersistTestSession(t, dir, dying.ID())

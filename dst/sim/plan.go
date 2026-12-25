@@ -40,7 +40,7 @@ func (p Plan) title() string {
 // ClientPlan is a device that takes part.
 type ClientPlan struct {
 	ID      string `json:"id"`
-	Kind    string `json:"kind"`              // web, expo or ios
+	Kind    string `json:"kind"`              // web or ios
 	Profile string `json:"profile,omitempty"` // tabs of one browser share a profile
 }
 
@@ -140,6 +140,19 @@ func (r *rng) weighted(w []int) int {
 // Kinds lists the client kinds a generated plan may use.
 type Kinds []string
 
+// clientKinds are the kinds of clients that have a host in ../clients.
+var clientKinds = Kinds{"ios", "web"}
+
+// known returns an error if there is no host for one of the kinds.
+func (k Kinds) known() error {
+	for _, kind := range k {
+		if !slices.Contains(clientKinds, kind) {
+			return fmt.Errorf("there is no client of the kind %q, only %s", kind, strings.Join(clientKinds, " and "))
+		}
+	}
+	return nil
+}
+
 // only limits generated plans to these features, for work on one of them.
 var only []string
 
@@ -217,8 +230,6 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	}
 	haste := rng(mix(seed ^ 0x4a57e))
 	p.hurry(&haste)
-	keys := rng(mix(seed ^ 0x6e795))
-	p.keysShut(&keys)
 	stalls := rng(mix(seed ^ 0x57a11))
 	for i := range p.Steps {
 		if w := p.Steps[i].When; w != nil && w.For > 0 && w.Op > 0 && w.Locks == 0 && !w.Ask && w.At == "" && !strings.Contains(w.On, "-") && stalls.one(45) {

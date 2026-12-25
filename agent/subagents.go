@@ -122,8 +122,7 @@ type subagent struct {
 	driving          bool                      // a drive-down notification turn (§3), or a committed delegate start not yet handed to its run, is in flight on this idle child
 	driveCancel      context.CancelFunc        // cancels the drive turn in flight; nil when none is
 	driveStopped     bool                      // a Stop (stopDrive) cancelled the drive turn in flight
-	fatalRunGated    bool                      // terminal run error freezes automatic drives; delegateRunBar says until when
-	diskCuts         int                       // consecutive runs that only the disk ended
+	fatalRunGated    bool                      // terminal run error freezes automatic drives until an explicit resume
 	finalizing       bool                      // the run accepts no input while owned work drains and terminal state/notify ownership are handed off
 	// disposeGated freezes a quiescent, retained TERMINAL child while a dispose op
 	// (spec §P1 step 4) evaluates and evicts it: no wake-edge drive may launch and
@@ -1549,6 +1548,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.spawn.subscriberCount = subscriberCount
 	subCfg.spawn.forwardJobEvent = nil
 	subCfg.spawn.parentWatchGranted = false
+	subCfg.spawn.ownWorktree = false
 	if frozen != nil {
 		subCfg.spawn.rolePromptOverride = ""
 		subCfg.spawn.activatedSkillNames = nil
@@ -1558,6 +1558,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		subCfg.spawn.deniedToolNames = nil
 		subCfg.spawn.communicateOutputSchema = nil
 		subCfg.spawn.isolation = frozen.Isolation
+		subCfg.spawn.ownWorktree = frozen.Isolation == "worktree"
 		subCfg.spawn.delegationAllowance = frozen.DelegationAllowance
 	}
 	subCfg.spawn.parentSessionID = s.id
@@ -1813,6 +1814,7 @@ func (s *Session) applyCallerContext(ctx context.Context, subCfg *SessionConfig)
 	}
 	if isolation, ok := ctx.Value(ctxIsolation).(string); ok {
 		subCfg.spawn.isolation = isolation
+		subCfg.spawn.ownWorktree = isolation == "worktree"
 	}
 	// The granted delegation_allowance (validated by createDelegate against this
 	// session's own allowance) shapes the child's grant capability. The delegate
@@ -2358,7 +2360,7 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 // is released so the wait holds no budget. It is idempotent and
 // self-terminating: it re-drives only when real attention remains, each
 // re-drive is a fresh goroutine, and it stops when
-// peek==0 && !hasDrivableWatchSends. The re-drive is paced: it waits
+// peek==0 && !hasPendingWatchSends. The re-drive is paced: it waits
 // driveRedriveMinInterval (or drive cancel) before launching so a child whose
 // attention never drains cannot hot-loop its budget slot.
 func (s *Session) redriveChildIfAttentionRemains(driveCtx context.Context, sub *subagent, childSess *Session) {
@@ -2371,7 +2373,7 @@ func (s *Session) redriveChildIfAttentionRemains(driveCtx context.Context, sub *
 	if s.childStopGated(childSess.id) {
 		return
 	}
-	if childSess.peekNotifications() > 0 || (childSess.jobManager != nil && childSess.jobManager.hasDrivableWatchSends()) {
+	if childSess.peekNotifications() > 0 || (childSess.jobManager != nil && childSess.jobManager.hasPendingWatchSends()) {
 		select {
 		case <-s.sclock().After(driveRedriveMinInterval):
 		case <-driveCtx.Done():
@@ -2387,22 +2389,9 @@ func (a *subagent) gateFatalRun(err error) error {
 	if a == nil || err == nil {
 		return nil
 	}
-	byDisk := stoppedByDisk(err)
 	a.mu.Lock()
 	a.fatalRunGated = true
-	if byDisk {
-		a.diskCuts++
-	} else {
-		a.diskCuts = 0
-	}
-	diskCuts := a.diskCuts
 	a.mu.Unlock()
-	if stableDelegateChild(a.sess) {
-		bar := a.sess.delegateController.barDelegateRuns(a.sess.owningDelegateID, byDisk)
-		if byDisk {
-			a.awaitDisk(bar, backoffDelay(diskCuts-1, jobNotificationRetryInitialDelay, diskRunRetryMaxDelay))
-		}
-	}
 	// A failed child turn must not leave owned managed work alive. Preserve the
 	// retained run's error/state even if stopping races with a job-manager error.
 	if a.sess != nil {
@@ -2456,21 +2445,6 @@ func resetSubagentForRunLocked(sub *subagent, cancel context.CancelFunc, started
 	// The run drains the child's attention, so a refusal recorded on the guard
 	// it takes over is no longer owed a re-drive.
 	sub.attentionDriveRefused = false
-}
-
-// endWithoutRun ends a child whose first run failed to start with err. A new
-// child counts as running from its construction on, and only the run it was
-// built for ends that otherwise.
-func (a *subagent) endWithoutRun(err error) {
-	endedAt := a.sess.sclock().Now()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cancel()
-	a.running = false
-	a.status = SubagentFailed
-	a.err = err
-	a.endedAt = &endedAt
-	close(a.done)
 }
 
 func (s *Session) launchSubagentRun(runCtx context.Context, sub *subagent, runCancel context.CancelFunc, input string, inputProvenance *provenance.Causal) {
@@ -3059,9 +3033,6 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	a.endedAt = &finalizeTime
 	runEnd := classifyRunEnd(f.err, a.cancelRequested)
 	a.status = runEnd.status
-	if !stoppedByDisk(f.err) {
-		a.diskCuts = 0
-	}
 	// The payload is non-nil exactly when the run published Exhausted
 	// (classifier contract), so its presence alone is the overwrite decision.
 	if runEnd.exhaustion != nil {
@@ -3273,9 +3244,7 @@ func (a *subagent) scheduleFinalizationRetry(f subagentFinalize, delay time.Dura
 // finished before the delegate is ready for a send, and no successor starts
 // ahead of the result.
 func (a *subagent) announceFinishedGeneration(lease delegateLease, announcements delegateMutationPlans) {
-	if err := a.sess.executeDelegateMutationPlans(announcements); err != nil {
-		a.sess.emit(warningDataFromError("delegate result delivery incomplete", err))
-	}
+	a.sess.announceSettledGeneration(announcements)
 	if hook := a.sess.cfg.testOnly.subagentBeforeGenerationReleased; hook != nil {
 		hook(a, lease)
 	}
@@ -3472,7 +3441,7 @@ func (a *subagent) delegateTerminalRunInputs(result string, runErr error) delega
 		}
 		controller.mu.Unlock()
 	}
-	inputs.worktree = reporter.descriptorWorktreeReport(descriptor)
+	inputs.worktree = reporter.descriptorWorktreeReport(descriptor, false)
 	// SessionScratchDir is a reporting-only accessor (never provisions), so this
 	// is safe to read even on an externally cancelled run — it costs nothing and
 	// carries no side effect, matching the worktree report above.
@@ -3607,6 +3576,7 @@ type delegateTerminalWorktreeReport struct {
 	HeadSHA      string `json:"head_sha"`
 	Ahead        int    `json:"ahead"`
 	Dirty        bool   `json:"dirty"`
+	Unchanged    bool   `json:"unchanged,omitempty"`
 	DisposalHint string `json:"disposal_hint,omitempty"`
 }
 
@@ -3756,6 +3726,7 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 			HeadSHA:      inputs.worktree.HeadSHA,
 			Ahead:        inputs.worktree.Ahead,
 			Dirty:        inputs.worktree.Dirty,
+			Unchanged:    inputs.worktree.Unchanged,
 			DisposalHint: inputs.worktree.DisposalHint,
 		}
 	}

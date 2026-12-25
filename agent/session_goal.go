@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 	"time"
 
@@ -82,13 +81,14 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	// pending hold so the settle cannot suppress this goal's kick with it.
 	s.goalDependentsHeld = false
 	holdActive, holdEpoch := s.setGoalParkedOnDependentsLocked(false)
-	promptWarning, toolsChanged := s.refreshGoalToolsLocked()
+	var promptWarning string
+	if s.reg != nil {
+		s.rebuildToolDefsCache()
+		promptWarning, _ = s.refreshSystemPromptCache(s.env)
+	}
 	s.mu.Unlock()
 	s.reportPromptRenderFailure(promptWarning)
 	s.emitCurrentGoalState()
-	if toolsChanged {
-		s.emit(events.ToolInventoryData{Tools: s.sessionToolInfos()})
-	}
 	s.goalUpdateMu.Unlock()
 	s.syncGoalHoldTimer(holdActive, holdEpoch)
 	// The caller's answer confirms the goal, and the kick acts on it: save it
@@ -120,32 +120,19 @@ func (s *Session) ClearGoal() error {
 	s.getOrCreateGoalStore().Clear()
 	s.goalDependentsHeld = false
 	holdActive, holdEpoch := s.setGoalParkedOnDependentsLocked(false)
-	promptWarning, toolsChanged := s.refreshGoalToolsLocked()
+	var promptWarning string
+	if s.reg != nil {
+		s.rebuildToolDefsCache()
+		promptWarning, _ = s.refreshSystemPromptCache(s.env)
+	}
 	s.mu.Unlock()
 	s.reportPromptRenderFailure(promptWarning)
 	s.emitCurrentGoalState()
-	if toolsChanged {
-		s.emit(events.ToolInventoryData{Tools: s.sessionToolInfos()})
-	}
 	s.goalUpdateMu.Unlock()
 	s.syncGoalHoldTimer(holdActive, holdEpoch)
 	// Saved before the caller confirms it, or a crash brings the goal back.
 	s.maybeAutoSave()
 	return nil
-}
-
-// refreshGoalToolsLocked rebuilds what the model is offered after a goal was set
-// or cleared, and reports whether that changed the tools the session can call.
-// The caller holds s.mu, and announces a change under goalUpdateMu, so that
-// inventories leave in the order of the goals they belong to.
-func (s *Session) refreshGoalToolsLocked() (promptWarning string, toolsChanged bool) {
-	if s.reg == nil {
-		return "", false
-	}
-	before := s.availableToolNamesLocked()
-	s.rebuildToolDefsCache()
-	promptWarning, _ = s.refreshSystemPromptCache(s.env)
-	return promptWarning, !maps.Equal(before, s.availableToolNamesLocked())
 }
 
 // GoalStatus reports the session's current /goal lifecycle state. The objective

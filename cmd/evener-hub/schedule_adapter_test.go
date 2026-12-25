@@ -177,7 +177,7 @@ func newScheduleTestDaemon(t *testing.T, stateDir, workDir string, nonInteractiv
 	if prov == nil {
 		prov = &scheduleScriptedProvider{}
 	}
-	return wrapScheduleTestDaemon(t, stateDir, workDir, prov, newScheduleTestSession(t, stateDir, workDir, "", nonInteractive, prov))
+	return wrapScheduleTestDaemon(t, stateDir, workDir, prov, newScheduleTestSession(t, stateDir, workDir, nonInteractive, prov))
 }
 
 func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *scheduleScriptedProvider, sess *agent.Session) *scheduleTestDaemon {
@@ -263,7 +263,7 @@ func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *schedu
 	return td
 }
 
-func newScheduleTestSession(t *testing.T, stateDir, workDir, sessionID string, nonInteractive bool, prov *scheduleScriptedProvider) *agent.Session {
+func newScheduleTestSession(t *testing.T, stateDir, workDir string, nonInteractive bool, prov *scheduleScriptedProvider) *agent.Session {
 	t.Helper()
 	client := llm.NewClient()
 	client.Register(prov)
@@ -272,7 +272,6 @@ func newScheduleTestSession(t *testing.T, stateDir, workDir, sessionID string, n
 		provider.NewOpenAIProfile("gpt-5.2"),
 		execenv.NewLocalExecutionEnvironment(workDir),
 		agent.SessionConfig{
-			SessionID:      sessionID,
 			StateDir:       stateDir,
 			Sandbox:        "off",
 			NonInteractive: nonInteractive,
@@ -362,7 +361,7 @@ func (d *scheduleTestDaemon) runServeLoop(ctx context.Context) {
 func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 	t.Helper()
 	d.currentSession().Close()
-	next := newScheduleTestSession(t, d.stateDir, d.workDir, "", false, d.provider)
+	next := newScheduleTestSession(t, d.stateDir, d.workDir, false, d.provider)
 	d.mu.Lock()
 	d.sess = next
 	d.mu.Unlock()
@@ -411,14 +410,8 @@ type scheduleTestSpawner struct {
 	stateDir string
 	provider *scheduleScriptedProvider
 
-	// runDir, when set, is where each daemon registers itself.
-	runDir string
-	// onSpawn, when set, answers a Spawn in place of run.
-	onSpawn func(req hubcore.SpawnRequest) (rendezvous.Entry, error)
-
 	mu       sync.Mutex
 	requests []hubcore.SpawnRequest
-	resumed  []string
 	daemons  []*scheduleTestDaemon
 }
 
@@ -426,19 +419,12 @@ func (s *scheduleTestSpawner) Spawn(_ context.Context, req hubcore.SpawnRequest)
 	s.mu.Lock()
 	s.requests = append(s.requests, req)
 	s.mu.Unlock()
-	if s.onSpawn != nil {
-		return s.onSpawn(req)
-	}
-	return s.run(req), nil
-}
-
-// run starts the daemon req asks for and registers it.
-func (s *scheduleTestSpawner) run(req hubcore.SpawnRequest) rendezvous.Entry {
 	nonInteractive := req.Resolved.Effective.NonInteractive != nil && *req.Resolved.Effective.NonInteractive
-	sess := newScheduleTestSession(s.t, s.stateDir, req.WorkingDir, req.SessionID, nonInteractive, s.provider)
-	td := wrapScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, s.provider, sess)
-	s.addExistingDaemon(td)
-	return td.entry
+	td := newScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.provider)
+	s.mu.Lock()
+	s.daemons = append(s.daemons, td)
+	s.mu.Unlock()
+	return td.entry, nil
 }
 
 func (s *scheduleTestSpawner) Resume(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
@@ -473,9 +459,8 @@ func (s *scheduleTestSpawner) Resume(_ context.Context, req hubcore.ResumeReques
 	}
 	td := wrapScheduleTestDaemon(s.t, stateDir, workDir, s.provider, restored)
 	s.mu.Lock()
-	s.resumed = append(s.resumed, req.SessionID)
+	s.daemons = append(s.daemons, td)
 	s.mu.Unlock()
-	s.addExistingDaemon(td)
 	return td.entry, nil
 }
 
@@ -494,9 +479,6 @@ func (s *scheduleTestSpawner) stopDaemon(sessionID string) {
 	s.mu.Unlock()
 	if target != nil {
 		target.close()
-		if s.runDir != "" {
-			_ = os.Remove(rendezvous.ArtifactPath(s.runDir, target.entry.PID))
-		}
 	}
 }
 
@@ -517,10 +499,6 @@ func (s *scheduleTestSpawner) recordedRequests() []hubcore.SpawnRequest {
 }
 
 func (s *scheduleTestSpawner) addExistingDaemon(d *scheduleTestDaemon) {
-	if s.runDir != "" {
-		d.entry.PID = os.Getpid()
-		writeRendezvous(s.t, s.runDir, d.entry)
-	}
 	s.mu.Lock()
 	s.daemons = append(s.daemons, d)
 	s.mu.Unlock()
@@ -544,15 +522,8 @@ type scheduleRPCWebFixture struct {
 
 func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) *scheduleRPCWebFixture {
 	t.Helper()
-	return newScheduleRPCWebFixtureAt(t, t.TempDir(), &scheduleTestSpawner{provider: prov})
-}
-
-// newScheduleRPCWebFixtureAt starts a hub over the state in root. A second hub
-// over the same root is that hub after a restart.
-func newScheduleRPCWebFixtureAt(t *testing.T, root string, spawner *scheduleTestSpawner) *scheduleRPCWebFixture {
-	t.Helper()
+	root := t.TempDir()
 	f := &scheduleRPCWebFixture{
-		spawner:      spawner,
 		hubStateRoot: filepath.Join(root, "hub"),
 		workDir:      filepath.Join(root, "work"),
 		launchRoot:   filepath.Join(root, "launch"),
@@ -564,10 +535,10 @@ func newScheduleRPCWebFixtureAt(t *testing.T, root string, spawner *scheduleTest
 			t.Fatal(err)
 		}
 	}
-	spawner.t, spawner.stateDir = t, stateDir
-	if spawner.provider == nil {
-		spawner.provider = &scheduleScriptedProvider{}
+	if prov == nil {
+		prov = &scheduleScriptedProvider{}
 	}
+	f.spawner = &scheduleTestSpawner{t: t, stateDir: stateDir, provider: prov}
 	localSrc := appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, f.spawner.localEntries, &http.Client{})
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
 	roster.Refresh()
@@ -575,7 +546,6 @@ func newScheduleRPCWebFixtureAt(t *testing.T, root string, spawner *scheduleTest
 		HubID:            "hub-schedule-test",
 		HubStateRoot:     f.hubStateRoot,
 		LaunchConfigRoot: f.launchRoot,
-		RunDir:           spawner.runDir,
 		StateDir:         filepath.Join(root, "projects"),
 		Past:             hubcore.NewPastIndex(filepath.Join(root, "projects", "*")),
 		Roster:           roster,
@@ -1427,17 +1397,6 @@ func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) 
 			wantBusy: true,
 		},
 		{
-			name: "a stopped start leaves the session at rest",
-			thread: appwire.Thread{
-				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-				Evener: appwire.EvenerThread{
-					PendingMutations: []appwire.PendingMutation{
-						{ClientMutationID: "m-start", Method: appwire.MethodTurnStart, ExecutionState: appwire.PendingMutationEnded, TurnID: "turn-stopped"},
-					},
-				},
-			},
-		},
-		{
 			name: "pending note blocks interrupt even with active turn",
 			thread: appwire.Thread{
 				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
@@ -1578,47 +1537,6 @@ func TestTargetFromThreadReadUnfinishedInputHoldsATurnOnlyWhileADaemonRuns(t *te
 				if target := targetFromThreadRead(resp); !target.Exists || target.Busy != tc.wantBusy || target.ActiveTurn {
 					t.Errorf("%s input: target = %+v, want busy=%v", name, target, tc.wantBusy)
 				}
-			}
-		})
-	}
-}
-
-// A run whose start a Stop ended is over, also while its session still owes the
-// message to the conversation: it neither counts as running nor holds the
-// session.
-func TestScheduleAdapter_AStoppedRunIsOverBeforeItsMessageIsRecorded(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		state   string
-		turns   []appwire.Turn
-		running bool
-	}{
-		{name: "accepted", state: "accepted", running: true},
-		{name: "ended", state: appwire.PendingMutationEnded},
-		{name: "ended, its turn begun", state: appwire.PendingMutationEnded, turns: []appwire.Turn{{ID: "turn-m", Status: appwire.TurnStatusInProgress}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp := stubThreadReadResp("boot", "sess-1", "peer:sess-1", "inst-1", appwire.ThreadStatusIdle)
-			resp.Thread.Turns = tc.turns
-			resp.Thread.Evener.PendingMutations = []appwire.PendingMutation{
-				{ClientMutationID: "m", Method: appwire.MethodTurnStart, ExecutionState: tc.state, TurnID: "turn-m"},
-			}
-			f := newScheduleRPCWebFixture(t, nil)
-			f.web.sources.Add(&scriptedSource{id: "peer", onRead: func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-				return resp, nil
-			}})
-			ctx, cancel := scheduleBoundedContext(t)
-			defer cancel()
-			want := schedule.StatusInterrupted
-			if tc.running {
-				want = schedule.StatusRunning
-			}
-			if rs, err := f.adapter.PollTurn(ctx, "peer:sess-1", "sess-1", "turn-m"); err != nil || rs.Status != want || rs.DaemonDead {
-				t.Errorf("PollTurn = (%+v, %v), want %v", rs, err, want)
-			}
-			target := targetFromThreadRead(resp)
-			if holds := slices.Contains(target.PendingTurnIDs, "turn-m"); holds != tc.running || target.Busy != tc.running {
-				t.Errorf("target = %+v, want the run to hold the session: %v", target, tc.running)
 			}
 		})
 	}

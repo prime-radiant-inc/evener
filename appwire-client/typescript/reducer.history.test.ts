@@ -302,17 +302,6 @@ describe("merging history by version", () => {
     expect(shown(next)).toEqual([["t1", [itemKey("t1", 0), itemKey("t1", 1), itemKey("t1", 5)]]]);
   });
 
-  test("a row held without a transcript key takes the update that names it by its key", () => {
-    const bare = item("t1", 2, { id: "call-1", text: "held", version: undefined });
-    delete bare.transcriptKey;
-    const model = hydrate([turn("t1", 3, [bare])]);
-    const named = (index: number, text: string) => item("t1", 2, { id: "call-1", text, version: 2 + index });
-    // The second row makes the merge look rows up by its index instead of a scan.
-    const next = applyNotification(model, updated([item("t1", 5), named(1, "first"), named(2, "second")]), NOW);
-    expect(shown(next)).toEqual([["t1", ["call-1", itemKey("t1", 5)]]]);
-    expect(textOf(next, "call-1")).toBe("second");
-  });
-
   test("turns merge by version too", () => {
     const model = hydrate([turn("t1", 4, [item("t1", 0)], "inProgress")]);
     const older = applyNotification(model, updated([], [turn("t1", 3, [], "failed")]), NOW);

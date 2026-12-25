@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { decodeHistoryServingResponse, type HistoryServingFacts } from "./historyServing";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
 import { applyNotification } from "./reducer";
@@ -33,7 +33,6 @@ import {
   pruneBackgroundHistoryBodies,
   splitWireTurns,
   withDisplay,
-  withHeldWaitingInput,
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";
 import { itemIsIdentityOnly, markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
@@ -564,47 +563,6 @@ for (const path of ["wire", "hydrated"] as const) {
   });
 }
 
-const WAITING = {
-  queue: { revision: 4, depth: 1, texts: ["later"], ids: ["queue_1"], clientMutationIds: ["m-later"] },
-  pendingMutations: [
-    {
-      clientMutationId: "m-later",
-      method: "turn/queue",
-      executionState: "accepted",
-      projectionState: "pending",
-      queueEntryIds: ["queue_1"],
-      input: [{ type: "text", text: "later" }],
-    },
-  ],
-};
-// A saved read that cannot tell what waits: its queue is empty for want of an answer.
-const NO_ANSWER = { queue: { revision: 0 }, waitingInputUnknown: true };
-
-for (const path of ["wire", "hydrated"] as const) {
-  const reread = (held: ThreadModel, evener: Partial<Thread["evener"]>, thread: Partial<Thread> = {}, at = 1) => {
-    const response = { ...historyRead(), requestGeneration: at, thread: testThread({ ...thread, evener }) };
-    return path === "wire"
-      ? applyReadResponse(held, response, 1000 + at)
-      : applyReadModel(held, hydrateThread(response, "ref_t", 1000 + at));
-  };
-  const waiting = () => hydrateThread({ ...historyRead(), thread: testThread({ evener: WAITING }) }, "ref_t", 1000);
-
-  test(`${path} read that cannot tell what waits leaves the waiting input as it was`, () => {
-    const held = reread(waiting(), NO_ANSWER);
-    expect(held).toMatchObject(WAITING);
-    // However often that happens, the next read that can tell decides.
-    const answered = reread(reread(held, NO_ANSWER, {}, 2), { queue: { revision: 5 } }, {}, 3);
-    expect(answered.queue).toEqual({ revision: 5 });
-    expect(answered.pendingMutations).toEqual([]);
-  });
-
-  test(`${path} read of another thread takes over no waiting input`, () => {
-    const replaced = reread(waiting(), NO_ANSWER, { id: "thread_other" });
-    expect(replaced.queue).toEqual({ revision: 0 });
-    expect(replaced.pendingMutations).toEqual([]);
-  });
-}
-
 // The daemon was killed while the second call ran, so history still holds it open.
 function cutOffRead(status: string, facts: HistoryServingFacts = {}, epoch = 1): ThreadReadResponse {
   const call = (id: string, status: string, entry: number) => ({
@@ -662,6 +620,47 @@ test("a saved read that stands in for an unanswered daemon leaves its running ca
   const facts = { servedFrom: "saved-index", fallbackReason: "live-read-failed", asOf: "2026-11-08T00:00:00Z" };
   expect(callStatuses(hydrateThread(cutOffRead("notLoaded", facts), "ref_t", 1000).turns)).toEqual(RECORDED);
 });
+
+const WAITING = {
+  queue: { revision: 4, depth: 1, texts: ["later"], ids: ["queue_1"], clientMutationIds: ["m-later"] },
+  pendingMutations: [
+    {
+      clientMutationId: "m-later",
+      method: "turn/queue",
+      executionState: "accepted",
+      projectionState: "pending",
+      queueEntryIds: ["queue_1"],
+      input: [{ type: "text", text: "later" }],
+    },
+  ],
+};
+// A saved read that cannot tell what waits: its queue is empty for want of an answer.
+const NO_ANSWER = { queue: { revision: 0 }, waitingInputUnknown: true };
+
+for (const path of ["wire", "hydrated"] as const) {
+  const reread = (held: ThreadModel, evener: Partial<Thread["evener"]>, thread: Partial<Thread> = {}, at = 1) => {
+    const response = { ...historyRead(), requestGeneration: at, thread: testThread({ ...thread, evener }) };
+    return path === "wire"
+      ? applyReadResponse(held, response, 1000 + at)
+      : applyReadModel(held, hydrateThread(response, "ref_t", 1000 + at));
+  };
+  const waiting = () => hydrateThread({ ...historyRead(), thread: testThread({ evener: WAITING }) }, "ref_t", 1000);
+
+  test(`${path} read that cannot tell what waits leaves the waiting input as it was`, () => {
+    const held = reread(waiting(), NO_ANSWER);
+    expect(held).toMatchObject(WAITING);
+    // However often that happens, the next read that can tell decides.
+    const answered = reread(reread(held, NO_ANSWER, {}, 2), { queue: { revision: 5 } }, {}, 3);
+    expect(answered.queue).toEqual({ revision: 5 });
+    expect(answered.pendingMutations).toEqual([]);
+  });
+
+  test(`${path} read of another thread takes over no waiting input`, () => {
+    const replaced = reread(waiting(), NO_ANSWER, { id: "thread_other" });
+    expect(replaced.queue).toEqual({ revision: 0 });
+    expect(replaced.pendingMutations).toEqual([]);
+  });
+}
 
 test("hydrateThread records a real read's older-frontier provenance (#5585)", () => {
   const cursorless = hydrateThread(historyRead(), "ref_t", 1000);
@@ -2836,50 +2835,6 @@ test("hydrateThread treats Go's zero created/updated stamps as absent rather tha
   expect(model.updatedAt).toBeUndefined();
 });
 
-describe.each([
-  {
-    name: "a merged response",
-    read: (held: ThreadModel, thread: Thread) => applyReadResponse(held, { thread }, 2000),
-  },
-  {
-    name: "a merged model",
-    read: (held: ThreadModel, thread: Thread) =>
-      applyReadModel(held, hydrateThread({ thread }, thread.evener.ref, 2000)),
-  },
-  {
-    name: "a replacing model",
-    read: (held: ThreadModel, thread: Thread) =>
-      withHeldWaitingInput(hydrateThread({ thread }, thread.evener.ref, 2000), held),
-  },
-])("the thread's times after $name", ({ read }) => {
-  const known = { createdAt: 1_784_829_766, updatedAt: 1_784_872_877 };
-  const unknown = { createdAt: 0, updatedAt: 0 };
-  const later = { createdAt: 1_784_829_000, updatedAt: 1_784_880_000 };
-  const instants = ({ createdAt, updatedAt }: typeof known) => ({
-    createdAt: new Date(createdAt * 1000).toISOString(),
-    updatedAt: new Date(updatedAt * 1000).toISOString(),
-  });
-
-  test("a read that does not know them keeps the held ones, and one that does replaces them", () => {
-    const kept = read(testHydrate(known), testThread(unknown));
-    expect(kept).toMatchObject(instants(known));
-    expect(read(kept, testThread(later))).toMatchObject(instants(later));
-  });
-
-  test("unknown times stay unknown until a read knows them", () => {
-    const still = read(testHydrate(unknown), testThread(unknown));
-    expect(still.createdAt).toBeUndefined();
-    expect(still.updatedAt).toBeUndefined();
-    expect(read(still, testThread(known))).toMatchObject(instants(known));
-  });
-
-  test("another thread at the same ref does not take them over", () => {
-    const next = read(testHydrate(known), testThread({ ...unknown, id: "thr_next" }));
-    expect(next.createdAt).toBeUndefined();
-    expect(next.updatedAt).toBeUndefined();
-  });
-});
-
 test("hydrateThread preserves clientMutationId on authoritative transcript items", () => {
   const model = hydrateThread(
     {
@@ -3334,141 +3289,6 @@ test("a restarted daemon's newer boot applies even when its epoch restarts", () 
   } as ThreadReadResponse;
   expect(applyReadResponse(restarted, { ...late, deltaOnly: true }, 3000)).toBe(restarted);
   expect(applyReadResponse(restarted, { ...late, replacedHeldHistory: true }, 3000)).toBe(restarted);
-});
-
-// A peer that stamps no boot generation leaves two boots of one daemon
-// indistinguishable, and epochs count again from zero in each.
-describe("a lower epoch where neither side names a boot generation", () => {
-  const cleared = () =>
-    hydrateThread(
-      {
-        ...historyRead(),
-        thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["half", 1]])] }),
-        snapshot: { incarnation: "inc-cleared", length: 2 },
-      },
-      "ref_t",
-      1000,
-    );
-  const saved = (over: Partial<ThreadReadResponse> & { servedFrom?: string } = {}) =>
-    ({
-      ...historyRead(),
-      epoch: 0,
-      servedFrom: "saved-index",
-      snapshot: { incarnation: "inc-saved", length: 1 },
-      thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["recorded", 1]])] }),
-      ...over,
-    }) as ThreadReadResponse;
-  const resync = { method: "evener/thread/resync", params: { threadId: "thr_t", ref: "ref_t", epoch: 2 } } as const;
-
-  test("the newest read replaces history of another incarnation", () => {
-    const issued = issueLatestWindowRead(cleared());
-    const next = applyReadResponse(issued.model, saved({ requestGeneration: issued.requestGeneration }), 2000);
-    expect(itemIds(next)).toEqual(["recorded"]);
-    expect(next.history).toMatchObject({ epoch: 0, incarnation: "inc-saved" });
-  });
-
-  test("a read issued after an invalidation replaces, one issued before it does not", () => {
-    const inFlight = issueLatestWindowRead(cleared());
-    const invalid = applyNotification(inFlight.model, resync, 1500);
-    expect(invalid.history?.invalidatedAtGeneration).toBe(inFlight.requestGeneration);
-    expect(applyReadResponse(invalid, saved({ requestGeneration: inFlight.requestGeneration }), 2000)).toBe(invalid);
-    const issued = issueLatestWindowRead(invalid);
-    const next = applyReadResponse(issued.model, saved({ requestGeneration: issued.requestGeneration }), 2001);
-    expect(itemIds(next)).toEqual(["recorded"]);
-    expect(next.history?.invalidatedAtGeneration).toBeUndefined();
-  });
-
-  test("an answer to a superseded request stays discarded", () => {
-    const first = issueLatestWindowRead(cleared());
-    const second = issueLatestWindowRead(first.model);
-    expect(applyReadResponse(second.model, saved({ requestGeneration: first.requestGeneration }), 2000)).toBe(
-      second.model,
-    );
-  });
-
-  test.each([
-    ["grew", 5],
-    ["lost its unsynced end", 1],
-  ])("a resumed daemon's read replaces history of the same incarnation when the record %s", (_how, length) => {
-    // The hub announces the resumed daemon without an epoch, and the daemon's
-    // first update can come before the read it asks for.
-    let model = applyNotification(
-      cleared(),
-      { method: "evener/thread/resync", params: { threadId: "thr_t", ref: "ref_t" } },
-      1500,
-    );
-    const update = (id: string, at: number) => ({
-      epoch: 0,
-      snapshot: { incarnation: "inc-cleared", length: at },
-      items: [{ id, turnId: "turn_1", type: "agentMessage", version: at, position: { entry: at, item: 0 } }],
-    });
-    model = applyHistory(model, update("early", length), 1600);
-    const issued = issueLatestWindowRead(model);
-    const next = applyReadResponse(
-      issued.model,
-      saved({
-        requestGeneration: issued.requestGeneration,
-        servedFrom: "live-daemon",
-        snapshot: { incarnation: "inc-cleared", length },
-      }),
-      2000,
-    );
-    expect(itemIds(next)).toEqual(["recorded"]);
-    expect(next.history).toMatchObject({ epoch: 0, incarnation: "inc-cleared", length });
-    expect(itemIds(applyHistory(next, update("later", length + 5), 2100))).toEqual(["recorded", "later"]);
-  });
-
-  test("a read that names no record at a lower epoch stays discarded", () => {
-    const issued = issueLatestWindowRead(cleared());
-    const { requestGeneration } = issued;
-    expect(applyReadResponse(issued.model, saved({ requestGeneration, snapshot: undefined }), 2000)).toBe(issued.model);
-  });
-
-  test("a delta over the epoch before a restart stays discarded", () => {
-    const issued = issueLatestWindowRead(cleared());
-    const delta = saved({
-      requestGeneration: issued.requestGeneration,
-      servedFrom: "live-daemon",
-      snapshot: { incarnation: "inc-cleared", length: 5 },
-      deltaOnly: true,
-      changes: { items: [], turns: [] },
-    });
-    expect(applyReadResponse(issued.model, delta, 2000)).toBe(issued.model);
-  });
-
-  test("a named boot generation still orders epochs", () => {
-    const held = hydrateThread({ ...historyRead(), bootGeneration: "3" }, "ref_t", 1000);
-    const issued = issueLatestWindowRead(held);
-    const late = saved({ bootGeneration: "3", requestGeneration: issued.requestGeneration });
-    expect(applyReadResponse(issued.model, late, 2000)).toBe(issued.model);
-  });
-
-  test("a live update of another incarnation stays ignored", () => {
-    const held = cleared();
-    const next = applyHistory(
-      held,
-      {
-        epoch: 0,
-        snapshot: { incarnation: "inc-before", length: 9 },
-        items: [{ id: "late", turnId: "turn_1", type: "agentMessage", version: 9 }],
-      },
-      2000,
-    );
-    expect(itemIds(next)).toEqual(["half"]);
-    expect(next.history?.invalidatedAtGeneration).toBeUndefined();
-  });
-
-  test("a hydrated read replaces live history, and invalid history only when it was issued after", () => {
-    const fresh = hydrateThread(saved(), "ref_t", 2000);
-    expect(itemIds(applyReadModel(cleared(), fresh))).toEqual(["recorded"]);
-    const resumed = hydrateThread(saved({ snapshot: { incarnation: "inc-cleared", length: 5 } }), "ref_t", 2000);
-    expect(itemIds(applyReadModel(cleared(), resumed))).toEqual(["recorded"]);
-    const invalid = applyNotification(cleared(), resync, 1500);
-    expect(applyReadModel(invalid, fresh)).toBe(invalid);
-    const next = applyReadModel(invalid, fresh, undefined, undefined, { issuedAfterInvalidation: true });
-    expect(itemIds(next)).toEqual(["recorded"]);
-    expect(next.history?.invalidatedAtGeneration).toBeUndefined();
-  });
 });
 
 test("a delta for another incarnation or a shorter snapshot is discarded", () => {
@@ -3949,7 +3769,7 @@ test("applyReadModel replaces held history when the read reports replacedHeldHis
   const stale = hydrateThread(
     {
       thread: testThread({ turns: [positionedFragmentTurn("replacement-turn", [["replacement-page", 1]])] }),
-      bootGeneration: "3",
+      bootGeneration: "",
       epoch: 0,
       snapshot: { incarnation: "inc-1", length: 2 },
       replacedHeldHistory: true,
@@ -3957,8 +3777,7 @@ test("applyReadModel replaces held history when the read reports replacedHeldHis
     "ref_t",
     3000,
   );
-  const named: ThreadModel = { ...held, history: { ...held.history!, bootGeneration: "3" } };
-  expect(applyReadModel(named, stale, undefined, undefined, { replacedHeldHistory: true })).toBe(named);
+  expect(applyReadModel(held, stale, undefined, undefined, { replacedHeldHistory: true })).toBe(held);
 });
 
 test("applyReadModel preserves held turns and older cursor through an empty delta", () => {

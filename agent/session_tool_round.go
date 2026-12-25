@@ -500,9 +500,7 @@ func (s *Session) consumePersistedTerminalJobNotifications(calls []llm.ToolCallD
 
 // notifyStrategyAfterAction tells the context strategy that a tool round completed
 // so it can run any post-action bookkeeping. A strategy error is surfaced as a
-// warning, not a turn failure, and so is a disk that refuses to read the turns
-// back: the round may have recorded the final answer, and a turn that goes on
-// reads them for its next request.
+// warning, not a turn failure; only cancellation aborts the turn.
 func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	if s.strategy == nil {
 		return nil
@@ -523,18 +521,16 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	s.mu.Unlock()
 	// The strategy reasons over the turns themselves, so the stubs are read back
 	// first: it must see the payloads every other reader of these turns sees.
-	hist, afterErr := s.decodeCapturedTurns(ctx, hist)
-	if afterErr != nil && !readRefusedByDisk(afterErr) {
-		return afterErr
+	hist, err := s.decodeCapturedTurns(ctx, hist)
+	if err != nil {
+		return err
 	}
 	// The strategy reasons over the same projection the next request will
 	// expand, so it obeys the same withholding rule: a still-pending watch row
 	// must not reach the strategy any more than it may reach an unleased
 	// request. A leased turn drops nothing.
-	if afterErr == nil {
-		hist, _ = s.dropUnleasedWatchAttentionTurns(ctx, hist)
-		afterErr = s.strategy.AfterAction(ctx, hist, s.client)
-	}
+	hist, _ = s.dropUnleasedWatchAttentionTurns(ctx, hist)
+	afterErr := s.strategy.AfterAction(ctx, hist, s.client)
 	// Warn once per failing streak: a repeated failure is suppressed while a
 	// successful call clears the state so a later failure warns again.
 	degraded := afterErr != nil

@@ -154,21 +154,11 @@ public enum AskQuestions {
 
     // MARK: The reply
 
-    private static let answersMarker = "[answers]"
-
-    /// The text the composer takes of a refused reply. The marker names a reply,
-    /// and a question that has one takes no other: without it the words go out as
-    /// an ordinary message.
-    static func refusedReplyText(_ text: String) -> String {
-        let marker = answersMarker + "\n"
-        return text.hasPrefix(marker) ? String(text.dropFirst(marker.count)) : text
-    }
-
     /// The `[answers]` reply, byte for byte as the daemon parses it: one line
     /// per question, numbered across the whole set in posting order, each
     /// with its header and an optional note.
     public static func composeAnswers(_ items: [(header: String?, answer: AskAnswer, ifUnanswered: String?)]) -> String {
-        var lines = [answersMarker]
+        var lines = ["[answers]"]
         for (index, item) in items.enumerated() {
             var line = "\(index + 1). [\(answerHeader(item.header, index: index))] → \(resolutionText(item.answer.resolution, ifUnanswered: item.ifUnanswered))"
             if !isBlankAfterJavaScriptTrim(item.answer.note) {

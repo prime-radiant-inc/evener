@@ -687,7 +687,7 @@ func TestScheduleIntegration_DeadSessionWithUnfinishedInputTakesItsTurn(t *testi
 		}}
 		f, clock := newScheduleIntegrationFixture(t, prov, t0)
 		running := t.TempDir()
-		sess := newScheduleTestSession(t, running, f.workDir, "", true, prov)
+		sess := newScheduleTestSession(t, running, f.workDir, true, prov)
 		t.Cleanup(func() { sess.Close() })
 		ref := localAppRef(sess.ID())
 		accept := func(id string) {

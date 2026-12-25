@@ -29,13 +29,10 @@ var _ = Register(&Feature{
 				if g.open[by] != chat {
 					by = c
 				}
-				if _, ok := pagesOf[g.p.Clients[by].Kind]; !ok {
+				if g.p.Clients[by].Kind != "web" { // the iPhone host has no pages to open
 					break
 				}
 				g.add(Step{Do: "visit", On: g.p.Clients[by].ID, Chat: chat, Mode: "overview jobs", N: r.in(1, 3)})
-				if g.p.Clients[by].Kind != "web" { // it covers the conversation
-					g.open[by] = 0
-				}
 			}
 			g.at += int64(r.in(200, 4000))
 			g.marker++

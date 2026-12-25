@@ -190,16 +190,14 @@ func TestAStartThatCannotWaitIsRefused(t *testing.T) {
 		assertRanInOrder(t, sess, "asks", composed("now")[0].Text, "follow-up")
 	})
 
-	t.Run("a reply that names the question another reply is about to answer", func(t *testing.T) {
+	t.Run("a reply that names the question another message is about to answer", func(t *testing.T) {
 		t.Parallel()
 		sess := newOrderTestSession(t, t.TempDir(), nil)
 		sess.mu.Lock()
 		sess.setAskPendingLocked([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
 		sess.mu.Unlock()
 		_, state := sess.PendingAskSnapshot()
-		if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "cm-first", Input: composed("yes")}); err != nil {
-			t.Fatalf("answer the question: %v", err)
-		}
+		startMutation(t, sess, "answer")
 		notAccepted(t, sess, appwire.TurnStartParams{
 			ClientMutationID:          "cm-second",
 			ExpectedAskRevision:       &state.Revision,
@@ -390,13 +388,13 @@ func TestHeadlessInputThatMeetsATurnIsAccepted(t *testing.T) {
 		}
 	}
 
-	acceptHeadlessStart(t, store, "running", "[answers]\n1. [Old] → \"no\"", false)
-	if _, err := store.AcceptTurnStart(appwire.TurnStartParams{ClientMutationID: "reply", Input: headlessTextInput("[answers]\n1. [Old] → \"yes\"")}, actor, false); !isClientMutationConflict(err) {
-		t.Fatalf("a reply behind another = %v, want a conflict", err)
-	}
+	acceptHeadlessStart(t, store, "running", "running", false)
 	running := claim("running")
 	queue("before")
 	acceptHeadlessStart(t, store, "start", "start", false)
+	if _, err := store.AcceptTurnStart(appwire.TurnStartParams{ClientMutationID: "reply", Input: headlessTextInput("[answers]\n1. [Old] → \"yes\"")}, actor, false); !isClientMutationConflict(err) {
+		t.Fatalf("a reply beside a running turn = %v, want a conflict", err)
+	}
 	queue("after")
 	queue("last")
 	seen, _ := store.QueueProjection()

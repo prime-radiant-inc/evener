@@ -124,19 +124,8 @@ into the history it holds. `replacedHeldHistory` marks a full window that
 replaces the held history even under an unchanged identity. Both are gated by
 boot generation first and epoch second: a read from an older boot or an older
 epoch is discarded, while a restarted daemon's newer boot is applied even when
-its epoch restarts. When neither the read nor the held history names a boot
-generation, as with a hub that stamps none, a lower epoch is the count of a
-restarted daemon, not an older read: a full window replaces the held history on
-the web and on both phone apps and brings its own epoch. That holds for another
-snapshot incarnation, as after a Clear whose daemon died, and for the same one,
-whether the resumed record grew or lost its unsynced end. A `deltaOnly` answer
-across two epochs is discarded, and the full read that follows it replaces.
-Request order keeps old answers out: a client drops every answer to a request
-that a newer one superseded, or that it sent before the history was last
-invalidated. Live updates and older pages carry no request order, so a lower
-epoch still retires them; the resync the hub sends ahead of a resumed daemon's
-updates asks for the read that brings their rows. A saved-index fallback stays
-additive to held history even when it names a replacement window. Ephemeral flush rows are re-delivered by
+its epoch restarts. A saved-index fallback stays additive to held history even
+when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
@@ -144,9 +133,9 @@ A session's own daemon and the hub beside it send a read's answer after every
 update the answer contains and before every later one. A hub that forwards the
 read to [another machine's hub](remote-sessions.md) gets answers and updates by
 separate paths, so later updates can reach a client before the older answer.
-The web client and both phone apps therefore keep what arrives during a read.
+The web client therefore keeps what arrives during a read.
 A `history/updated` of the answer's boot generation, epoch and incarnation with
-a greater `snapshot.length` is not in the answer. Once there is one, they fold
+a greater `snapshot.length` is not in the answer. Once there is one, it folds
 everything that arrived during the read onto the answer in order, except the
 updates the answer contains and text appended to a live row that began before
 the read. Rows merge by version, so a repeated row changes nothing. Without such
@@ -157,15 +146,6 @@ iPhone app's [reducer](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/Th
 When the connection changes or notifications are lost during a read, rows can be
 missing between the updates and the answer, so the iPhone app folds none of them
 onto it.
-
-After a resync that names no epoch, rows recorded while no update reached the
-client may lie between the held history and the next `history/updated`. The
-iPhone app shows such an update's rows at once, but its `heldSnapshot`, also in
-its saved copy, stays where it was until a read issued after the resync applies.
-It never covers a gap. Any other update follows on what the app holds and
-advances the snapshot. The web client reads at once after a resync, and keeps
-its `heldSnapshot` in the same way when
-[that read is lost](browser-data-flows.md#from-recorded-history-to-pixels).
 
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,
@@ -193,8 +173,7 @@ changes to the older pages the iPhone holds. They stay on screen while the phone
 reads them again and merges what changed in place, and the reread stays owed
 until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
 cut before the missed frames names those changes, and a full read for message
-reconciliation does not stand in for it.
-A hub forwarding an outline request
+reconciliation does not stand in for it. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
@@ -251,10 +230,10 @@ cleared in turn also stays readable by the ref its own ID forms, as history
 only: a resume under that ref starts the newest session. Deleting the
 conversation, by its ref or by the ID of the session that answers for it,
 removes every session it moved through; deleting a replacement that was cleared
-in turn removes that session alone, and the conversation still resumes. A
-question about what one session recorded, such as the receipt of a message, the
-outcome of a scheduled run or the rest of a truncated item, names that session
-and is answered from its journal, also when the ref repeats the ID.
+in turn removes that session alone. A question about what one
+session recorded, such as the receipt of a message, the outcome of a scheduled
+run or the rest of a truncated item, names that session and is answered from its
+journal, also when the ref repeats the ID.
 
 A claim is worth nothing while another session serves the conversation. When a
 Clear is abandoned its claim is withdrawn; a withdrawal that the disk refuses
@@ -268,9 +247,8 @@ Its marker then names the replacement, so the hub reads that session's record
 before it tells subscribers to read again. Subscriptions belong to the ref or
 thread a client named, not to the session that answers. Whatever the hub itself
 tells the readers of a conversation, such as a resync or a new name, reaches both.
-A new name comes under the address each reader opened, because a client finds what
-it has open by that address. A new name for a replacement that was cleared in turn
-is news to the readers of that session alone.
+A new name for a replacement that was cleared in turn is news to the readers of
+that session alone.
 
 A daemon from before `workspace_ref` drops the record when it resumes a
 replacement and saves it. The conversation then returns to the newest session
@@ -324,7 +302,10 @@ continue from them.
 
 `evener/thread/history/read` and `evener/thread/history/turns/list` take the
 existing read and page parameters and add serving facts to their results.
-The shared browser/native client upgrades history requests to these methods.
+The shared browser/native client and the iPhone upgrade history requests to these
+methods. A hub that does not know them is asked with the plain ones for as long as
+that connection lasts; the next connection may lead to an updated hub, which is
+asked anew.
 Manager history reads use them too. Content selection and subscription rules
 above are unchanged.
 
@@ -476,21 +457,13 @@ item the response covered and did not return is omitted.
 When a transcript entry replaces a live reply or communication preview, the
 daemon publishes that entry in `history/updated` before sending the round's
 `overlay/end`. Clients replace the preview by call ID or the stream by round
-ID, so the reader sees one copy throughout. While a reply is live, every client
-shows the text that has arrived so far, once. Only the end waits for publication.
+ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
-`history/updated` names only the turns and items whose recorded entries changed,
-and its turns carry no item list. Every client keeps an item the update leaves
-out, also when the update ends the item's turn: the finished steps and the
-answer stay on screen without waiting for a read. An item the session no longer
-has goes when a read replaces the held history. Live rows are never part of the
-held history, also when a read or an older page is merged while they show: only
-the overlay ends them, so a row merged into the history would stand beside the
-recorded one for good.
-A row that a client holds without a transcript key, from an older daemon, is the
-row that an update names by its key if both carry the same id.
+A provider can give a tool call the id of a call in an earlier round. The later
+call has its own live state from its start until its own result is recorded, also
+when the earlier round's end reaches the overlay after the later call's entry.
 
 A subagent that is used again, after its idle runtime was unloaded or its
 session closed, continues the history its readers hold. The daemon's updates go
@@ -591,18 +564,17 @@ the two continues
   continues again. Gaps nest, newest first. Paging by position, for a saved
   view or for trimmed rows, starts above the newest gap.
 
-A refused page re-reads the latest window and asks again in the same scroll with
-the read's cursor. A second refusal ends the attempt; the next scroll starts
-over. When a newer read overtakes that re-read, the refusal is not reported as a
-failure: the demand stays and asks again. A `deltaOnly` answer carries no
-cursor, so the browser's outline read after a refusal names no `heldSnapshot`.
-If the record grew past what the browser holds, that window cannot tell which
-rows outside it changed: a second read names the held snapshot and brings the
-changes, and the demand that is left renews the cursor. The rows held below the
-window stay on screen, also in the browser cache. When the thread advertises
-`pageBefore`, the request also names the oldest of them as `before`, which moves
-the cursor past them. Any other hub pages down through them, and each row merges
-into the copy already held.
+A refused page re-reads the latest window and asks again in the same scroll
+with the read's cursor. A second refusal ends the attempt; the next scroll
+starts over. A `deltaOnly` answer carries no cursor, so the browser's outline
+read after a refusal names no `heldSnapshot`. If the record grew past what the
+browser holds, that window cannot tell which rows outside it changed: a second
+read names the held snapshot and brings the changes, and the demand that is left
+renews the cursor. The rows held below the window stay on screen, also in the
+browser cache. When the thread
+advertises `pageBefore`, the request also names the oldest of them as `before`,
+which moves the cursor past them. Any other hub pages down through them, and
+each row merges into the copy already held.
 
 When a page or a read comes from the saved index as a fallback, the live cursor
 is kept for the live view's return.
@@ -826,17 +798,6 @@ copies. An explicit request reads the exact key and version from the cache
 before the hub, and incomplete skeletons never become resident bodies.
 Same-version fills and ask-resolution evidence update a stored row through the
 shared planner; a preview replay cannot shorten complete text.
-
-The iPhone app's [transcript](../../ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/TranscriptPresentation.swift)
-reads the omitted bodies of the rows on screen, at most 32 in one request and
-one request at a time per session. After a failed read, every one of these rows
-asks again, also a folded thought and a long reply that shows its first part:
-after pauses that grow from 1 to 30 seconds, and at once when a new connection
-can read bodies. That ends when the row leaves the screen, a closed row needs no
-body any more, or the conversation closes. A request that waited behind a failed
-one still goes out. A body the hub reports missing is not asked for
-again unless the row gets a newer version, and the other rows of that request
-still get theirs.
 
 As a reply streams, the [shared client](../../appwire-client/typescript/transcriptHistory.ts)
 checks which recorded rows to show once per item list. Merging new items or
@@ -1062,7 +1023,8 @@ the last compaction marker that did land and brings back the pre-compaction
 history. A served session fails closed — one diagnostic,
 every later input refused — only when the transcript cannot record what it
 announces (a COMMUNICATE message or a turn completion was not recorded) or what
-a turn that [goes on](lifecycles.md#turn) needs for that (the model's reply);
+the turn of a client's message or of an active goal needs to go on (the model's
+reply);
 ordinary append failures keep the session running with a warning. The results of
 a tool round are kept when the disk refuses them and written once, in the turn
 that ran the round and before any later entry: results the disk still refuses
@@ -1071,22 +1033,23 @@ undone with the write (a delegate's delivery, a loaded skill, a code workspace
 change) and the acknowledged question of a canceled round. The stopped
 session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
 its recovery: it retries with backoff while it stays open, reopening a poisoned
-writer, and admits input again once the transcript takes entries and holds the
-completion the stopped turn owes, with the status that turn ended with. Every
+writer, and admits input again once the
+[mutation journal](../../agent/session_client_mutation.go) holds that the
+stopped turn is over, so nothing runs that turn again, and the transcript takes
+entries and holds the completion it owes, with the status it ended with. Every
 later entry therefore follows that completion, and history never misses what a
 client was shown. A turn the stop cut short before it ended [goes
 on](lifecycles.md#turn) by itself, however long the stop lasted. Messages
 accepted during the stop wait in the mutation journal and run when it ends,
-behind that turn; an active goal goes on in the turn that was cut short, or in a
-new one behind a turn that had ended. The session runs nothing meanwhile, so it
-reports a resting state, never `active`. Closing it makes one last attempt to
-record an owed completion. A poisoned writer refuses that one, and the next
-restore ends the turn. A turn cut short [goes on](lifecycles.md#turn) when the
-session is opened again. A transcript with a damaged entry in the middle is left
-as it is, and the session stays stopped beside it. A transcript that could not be
-created when the session started is created at its first input, or by the same
-retry; what the session recorded until then goes into it, and its thread's
-history starts with the first entry. The retained
+behind that turn; an active goal continues. The session runs nothing meanwhile,
+so it reports a resting state, never `active`. Closing it makes one last attempt
+to record an owed completion. A poisoned writer refuses that one, and the next
+restore ends the turn. A turn cut short goes on when the session is opened
+again. A transcript with a damaged entry in the middle is left as it is,
+and the session stays stopped beside it. A transcript that
+could not be created when the session started is created at its first input, or
+by the same retry; what the session recorded until then goes into it, and its
+thread's history starts with the first entry. The retained
 tail after compaction is preserved verbatim — a byte-identical suffix of the
 pre-compaction history, not trimmed to a fit guarantee — so an occasional first
 request after compaction can fail with a context-window error the user retries;

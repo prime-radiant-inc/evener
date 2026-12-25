@@ -81,16 +81,10 @@ func localEntry(httpURL, sessionID string) rendezvous.Entry {
 	}
 }
 
-// spawnerWritingEntry launches a program that names its session itself: entry's.
 func spawnerWritingEntry(t *testing.T, runDir string, entry rendezvous.Entry, spawns *atomic.Int32) *fakeRPCSpawner {
-	return &fakeRPCSpawner{spawn: func(_ context.Context, req hubcore.SpawnRequest) (rendezvous.Entry, error) {
+	return &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
 		if spawns != nil {
 			spawns.Add(1)
-		}
-		if req.SessionID != "" {
-			if err := req.ForgetSessionID(); err != nil {
-				return rendezvous.Entry{}, err
-			}
 		}
 		writeRendezvous(t, runDir, entry)
 		return entry, nil
@@ -306,12 +300,8 @@ func TestThreadStartIdempotencyPreSpawnAndPreExecRefusals(t *testing.T) {
 		t.Fatalf("retry after RollbackSpawning BeforeRename failed: resp=%+v err=%v", rbResp, err)
 	}
 
-	// Post-exec failure of a program that names its session itself transitions
-	// to uncertain + Blocked.
-	postSpawner := &fakeRPCSpawner{spawn: func(_ context.Context, req hubcore.SpawnRequest) (rendezvous.Entry, error) {
-		if err := req.ForgetSessionID(); err != nil {
-			return rendezvous.Entry{}, err
-		}
+	// Post-exec spawn failure transitions to uncertain + Blocked.
+	postSpawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
 		return rendezvous.Entry{}, errors.New("daemon exited after start before rendezvous")
 	}}
 	postHub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
@@ -937,7 +927,7 @@ func TestThreadStartIdempotencyHubRestartRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		acq, err := store1.Acquire(t.Context(), params.ClientMutationID, hash, true, "turn-mut-persisted", "")
+		acq, err := store1.Acquire(t.Context(), params.ClientMutationID, hash, true, "turn-mut-persisted")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1004,7 +994,7 @@ func TestThreadStartIdempotencyHubRestartRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		acq, err := store1.Acquire(t.Context(), params.ClientMutationID, hash, false, "", "")
+		acq, err := store1.Acquire(t.Context(), params.ClientMutationID, hash, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1041,7 +1031,7 @@ func TestThreadStartIdempotencyHubRestartRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("restart during a launch that names no session stays uncertain", func(t *testing.T) {
+	t.Run("restart during spawning fails closed as uncertain", func(t *testing.T) {
 		stateRoot := t.TempDir()
 		store1, err := hubcore.NewCreationStore(stateRoot)
 		if err != nil {
@@ -1053,7 +1043,7 @@ func TestThreadStartIdempotencyHubRestartRecovery(t *testing.T) {
 			CWD:              workDir,
 		}
 		hash, _ := hubcore.CreationPayloadHash(params)
-		if _, err := store1.Acquire(t.Context(), params.ClientMutationID, hash, false, "", ""); err != nil {
+		if _, err := store1.Acquire(t.Context(), params.ClientMutationID, hash, false, ""); err != nil {
 			t.Fatal(err)
 		}
 		hub2 := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
@@ -1249,7 +1239,7 @@ func TestThreadStartIdempotencyPayloadConflictAndTargetDeleted(t *testing.T) {
 	}
 	spawnedParams := appwire.ThreadStartParams{ClientMutationID: "mut-spawned-del", Model: "openai/gpt-5", CWD: cwd}
 	h, _ := hubcore.CreationPayloadHash(spawnedParams)
-	acq, _ := store.Acquire(t.Context(), spawnedParams.ClientMutationID, h, false, "", "")
+	acq, _ := store.Acquire(t.Context(), spawnedParams.ClientMutationID, h, false, "")
 	_, _ = store.CommitSpawned(spawnedParams.ClientMutationID, "local:"+spawnedID, spawnedID, spawnedID)
 	store.ReleaseOwner(acq.Owner, appwire.ThreadStartResponse{}, nil)
 	hubDelSpawned := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
@@ -1810,7 +1800,7 @@ func TestThreadStartIdempotencyCommitSpawnedAfterRenameRetainsSpawnedAndFinishes
 	}
 	var writeCount atomic.Int32
 	store.SetFaultsForTest(nil, func() error {
-		if writeCount.Add(1) == 3 { // 1 = Acquire (spawning), 2 = the name dropped, 3 = CommitSpawned (spawned)
+		if writeCount.Add(1) == 2 { // 1 = Acquire (spawning), 2 = CommitSpawned (spawned)
 			return errors.New("dir fsync failed after rename")
 		}
 		return nil
@@ -1853,7 +1843,7 @@ func TestThreadStartIdempotencyCommitSpawnedAfterRenameRetainsSpawnedAndFinishes
 	// BeforeRename on CommitSpawned marks uncertain (blocking retry) while still preserving createdRef/createdInstanceId.
 	var beforeCount atomic.Int32
 	store.SetFaultsForTest(func() error {
-		if beforeCount.Add(1) == 3 { // 1 = Acquire (spawning), 2 = the name dropped, 3 = CommitSpawned (spawned)
+		if beforeCount.Add(1) == 2 { // 1 = Acquire (spawning), 2 = CommitSpawned (spawned)
 			return errors.New("rename failed before publish")
 		}
 		return nil

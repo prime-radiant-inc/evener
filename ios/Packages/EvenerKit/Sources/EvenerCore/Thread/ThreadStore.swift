@@ -85,7 +85,7 @@ public final class ThreadStore {
     @ObservationIgnored private let wire: any ThreadWire
     @ObservationIgnored private let history: ThreadHistoryWire
     @ObservationIgnored private let lease: ThreadLease
-    @ObservationIgnored let clock: any SessionClock
+    @ObservationIgnored private let clock: any SessionClock
     @ObservationIgnored private let diagnose: @MainActor (ThreadSyncDiagnostic) -> Void
     private var readInFlight = false
     @ObservationIgnored private var rereadRequested = false
@@ -102,7 +102,7 @@ public final class ThreadStore {
     private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var nextWarningID = 0
     /// Counts connection changes, so a page from before one is dropped.
-    @ObservationIgnored private(set) var connectionEpoch = 0
+    @ObservationIgnored private var connectionEpoch = 0
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var checkpointLoad: Task<ConversationCheckpoint?, Never>?
     @ObservationIgnored private var reconnectCheckpoint: ConversationCheckpoint?
@@ -314,7 +314,7 @@ public final class ThreadStore {
             invalidatedAtGeneration = state.model.history?.invalidatedAtGeneration
             activeTurnId = state.model.activeTurnId
             turnsRevision = state.turnsRevision
-            if case .queueChanged(let frame) = notification, state.model.queue != frame.queue, !state.model.hasOvertaken(frame) {
+            if case .queueChanged(let frame) = notification, state.model.queue != frame.queue {
                 let inputs = QueuedMessageInputs(state.model.pendingMutations, local: [])
                 let queue = frame.queue
                 needsQueueInput = queue.ids.indices.contains { index in
@@ -529,8 +529,6 @@ public final class ThreadStore {
             return true
         } catch let error as WireCallError where error.evenerErrorInfo == ErrorInfo.transcriptItemCursorStale.rawValue {
             return false
-        } catch is MissingBodies {
-            return false
         } catch where isMethodNotFound(error) || (error as? WireCallError)?.evenerErrorInfo == ErrorInfo.outlineUnsupported.rawValue {
             if epoch == connectionEpoch { supportsOutline = false }
             return false
@@ -556,7 +554,6 @@ public final class ThreadStore {
                 identity: ReadIdentity(bootGeneration: checkpoint.bootGeneration, epoch: checkpoint.epoch, snapshot: checkpoint.snapshot),
                 appliedGeneration: 0, issuedGeneration: answer.requestGeneration, turns: checkpoint.turns)
             fields.history?.observedPages = checkpoint.observedPages ?? []
-            fields.history?.unansweredResync = model?.history?.unansweredResync
             if let held = model { fields.keepWaitingInput(of: held) }
             state = ThreadSyncState(model: fields)
         }
@@ -590,10 +587,8 @@ public final class ThreadStore {
             applyRead(response)
             settleMissedFrames(read, response, disposition)
             // A discarded answer replaced nothing, so nothing is folded again.
-            if disposition != .discard {
-                replayFramesPastRead(response)
-                readObserver?(response, readStartedAt)
-            }
+            if disposition != .discard { replayFramesPastRead(response) }
+            if disposition != .discard { readObserver?(response, readStartedAt) }
         }
         replayFramesAfterOutline()
         readFailure = nil
@@ -923,8 +918,7 @@ public final class ThreadStore {
         guard !wanted.isEmpty else { return }
         while !Task.isCancelled, !closed {
             if let bodyFetch {
-                // Its failure belongs to the rows it asked for.
-                _ = await bodyFetch.result
+                try await bodyFetch.value
                 continue
             }
             guard let model, let held = model.history, held.isLive, let incarnation = held.incarnation else {
@@ -961,9 +955,6 @@ public final class ThreadStore {
                         requestRead()
                     }
                     throw error
-                } catch let missing as MissingBodies {
-                    if current() { requestRead() }
-                    throw missing
                 }
                 guard let bodies = fetched, current() else {
                     if current() { requestRead() }

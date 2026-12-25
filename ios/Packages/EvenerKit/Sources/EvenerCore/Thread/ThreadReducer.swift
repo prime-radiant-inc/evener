@@ -42,23 +42,6 @@ func notificationsPastRead(
     }.map(\.element)
 }
 
-extension ThreadModel {
-    /// Whether the held queue is newer than the frame's, as after a read that
-    /// overtook the frame. Revisions order the queues of one conversation. A
-    /// daemon that numbers none sends 0.
-    func hasOvertaken(_ frame: ThreadQueueChangedParams) -> Bool {
-        guard let queue, frame.queue.revision != 0, frame.threadId.isEmpty || frame.threadId == threadId else { return false }
-        return frame.queue.revision < queue.revision
-    }
-
-    /// Whether the held provenance is newer than `provenance`. Revisions order
-    /// the states of one conversation instance.
-    func hasOvertaken(_ provenance: ConversationProvenanceState) -> Bool {
-        guard let held = conversationProvenance, held.instanceId == provenance.instanceId else { return false }
-        return provenance.revision < held.revision
-    }
-}
-
 extension ThreadSyncState {
     /// Folds `notification` at `now`. A notification about another thread
     /// changes nothing.
@@ -105,18 +88,16 @@ extension ThreadSyncState {
             applyOverlayChange(now: now) { $0.removing { $0.kind != .notice && $0.roundId == params.roundId } }
 
         case .queueChanged(let params):
-            let overtaken = model.hasOvertaken(params)
             update {
-                if !overtaken { $0.queue = params.queue }
+                $0.queue = params.queue
                 $0.lastFrameAt = now
             }
 
         case .provenanceChanged(let params):
             // The state names inputs that ended before reaching history: the
             // only durable evidence a pending row's message will never arrive.
-            let overtaken = params.provenance.map(model.hasOvertaken) == true
             update {
-                if let provenance = params.provenance, !overtaken { $0.conversationProvenance = provenance }
+                if let provenance = params.provenance { $0.conversationProvenance = provenance }
                 $0.lastFrameAt = now
             }
 
@@ -296,12 +277,10 @@ extension ThreadSyncState {
         // An update whose snapshot grew past held history re-delivers every
         // live ephemeral row: the copy held until then is superseded.
         let length = UInt(max(0, params.snapshot.length))
-        let advanced = length > max(held.length, held.unansweredResync?.updatedLength ?? 0)
+        let advanced = length > held.length
         let turns = advanced ? withoutEphemeralFlushRows(merged) : merged
         var history = held
-        if advanced, held.unansweredResync != nil {
-            history.unansweredResync?.updatedLength = length
-        } else if advanced {
+        if advanced {
             history.readLength = held.readLength ?? held.length
             history.length = length
         }
@@ -314,15 +293,11 @@ extension ThreadSyncState {
     }
 
     /// A versioned resync invalidates history. A hub's epochless hint only
-    /// asks for a read, whose identity decides whether history changed; until
-    /// that read applies, the held length stays where it is.
+    /// asks for a read, whose identity decides whether history changed.
     private mutating func applyResync(_ params: ThreadResyncParams, now: Date) {
         guard let held = model.history else { return }
         update { $0.lastFrameAt = now }
-        if params.bootGeneration.isEmpty, params.epoch == 0 {
-            update { $0.history?.awaitReadAfterResync() }
-            return
-        }
+        if params.bootGeneration.isEmpty, params.epoch == 0 { return }
         let signal = HistorySignal(
             bootGeneration: params.bootGeneration.nonEmpty,
             epoch: params.epoch == 0 ? nil : params.epoch

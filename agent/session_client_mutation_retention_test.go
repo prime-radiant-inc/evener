@@ -294,16 +294,15 @@ func TestClientMutationReadersDoNotCopySettledHistory(t *testing.T) {
 	s.ConversationProvenance()
 
 	for name, read := range map[string]func(){
-		"active turn owner":    func() { s.activeTurnOwner() },
-		"running turn name":    func() { s.runningTurnNameHasOwner() },
-		"pending turns":        func() { s.turnsPendingWork() },
-		"claimed input":        func() { s.claimedInputRecordedInTranscript() },
-		"owed input":           func() { s.owesClientInput() },
-		"recovered start":      func() { s.recoveredStartTurnID() },
-		"queue projection":     func() { s.ClientMutationProjectionSnapshot() },
-		"headless projection":  func() { store.QueueProjectionSnapshot() },
-		"steering reflection":  func() { s.reflectDurableClientSteering() },
-		"unchanged provenance": func() { s.ConversationProvenance() },
+		"active turn owner":     func() { s.activeTurnOwner() },
+		"running turn name":     func() { s.runningTurnNameHasOwner() },
+		"pending turns":         func() { s.turnsPendingWork() },
+		"claimed queue entries": func() { s.claimedQueuedRecordedInTranscript() },
+		"recovered start":       func() { s.recoveredStartTurnID() },
+		"queue projection":      func() { s.ClientMutationProjectionSnapshot() },
+		"headless projection":   func() { store.QueueProjectionSnapshot() },
+		"steering reflection":   func() { s.reflectDurableClientSteering() },
+		"unchanged provenance":  func() { s.ConversationProvenance() },
 	} {
 		if allocs := testing.AllocsPerRun(5, read); allocs > budget {
 			t.Errorf("%s allocates %v times over %d settled records, budget %d", name, allocs, settled, budget)

@@ -80,7 +80,7 @@ func TestReadersOfAFencedSessionAreToldWhenItsDaemonIsGone(t *testing.T) {
 				threadID, ref string
 			}{
 				"the conversation": {appwire.ThreadReadParams{Ref: conversation}, coldReplacementThreadID, conversation},
-				"the session":      {appwire.ThreadReadParams{ThreadID: coldReplacementThreadID}, coldReplacementThreadID, localAppRef(coldReplacementThreadID)},
+				"the session":      {appwire.ThreadReadParams{ThreadID: coldReplacementThreadID}, coldReplacementThreadID, conversation},
 				"a delegate":       {appwire.ThreadReadParams{Ref: localAppRef(delegate)}, delegate, localAppRef(delegate)},
 			}
 			clients := map[string]*appwire.Client{}

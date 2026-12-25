@@ -342,12 +342,6 @@ type SpawnRequest struct {
 	// Manager starts this session as a Manager. Assigned from the start request,
 	// never from launch config, and persisted by the daemon with the session.
 	Manager bool
-	// SessionID is the ID the new session takes. Empty lets the session program
-	// pick one.
-	SessionID string
-	// ForgetSessionID is called before a program that cannot take SessionID is
-	// launched without it. Its error refuses the launch.
-	ForgetSessionID func() error
 }
 
 // ResumeRequest carries the resolved state needed to resume a saved session.

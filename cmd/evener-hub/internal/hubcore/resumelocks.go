@@ -934,21 +934,6 @@ func (r *ResumeLocks) RecoveryAliases(sessionID string) []string {
 	return []string{sessionID}
 }
 
-// LeaveRecoveryGroup takes sessionID out of the ownership group that a completed
-// recovery retains, so that resuming the others no longer reserves it. A pending
-// recovery keeps its group whole: its saved records change together.
-func (r *ResumeLocks) LeaveRecoveryGroup(sessionID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	state := r.recovery[sessionID]
-	if state.group == nil || state.ResumeRequired {
-		return
-	}
-	state.group.aliases = slices.DeleteFunc(state.group.aliases, func(alias string) bool { return alias == sessionID })
-	state.group = nil
-	r.recovery[sessionID] = state
-}
-
 // HasSeparatePendingRecovery identifies an obligation the requested alias cannot
 // acknowledge. Repeated stops of the same transcript still create a new group.
 func (r *ResumeLocks) HasSeparatePendingRecovery(sessionID, targetID string) bool {

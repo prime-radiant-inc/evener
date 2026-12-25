@@ -68,19 +68,6 @@ type creationStoreFaults struct {
 	OnWait       func()
 }
 
-// UncertainCreationError refuses a keyed thread/start of which neither can be
-// shown: that its session was started, or that it was not. Asking again gives
-// the same answer.
-type UncertainCreationError struct{ wire appwire.WireError }
-
-// NewUncertainCreationError is the refusal for the start named id.
-func NewUncertainCreationError(id string) UncertainCreationError {
-	return UncertainCreationError{wire: appwire.MutationUnknown(id, "Evener could not confirm whether this session was started. Look for it in the session list. If it is not there, start it again.")}
-}
-
-func (e UncertainCreationError) Error() string { return e.wire.Error() }
-func (e UncertainCreationError) Unwrap() error { return e.wire }
-
 // CreationOwner represents the active in-flight executor for one keyed
 // thread/start or thread/fork so concurrent duplicates coalesce onto it.
 type CreationOwner struct {
@@ -113,8 +100,8 @@ type CreationStore struct {
 }
 
 // NewCreationStore opens the creation journal under stateRoot (in-memory only
-// when stateRoot is empty). A persisted spawning record that names no session
-// is uncertain at startup. Corrupt files are left untouched.
+// when stateRoot is empty). Startup normalizes persisted spawning records to
+// uncertain and leaves corrupt files untouched.
 func NewCreationStore(stateRoot string) (*CreationStore, error) {
 	return newCreationStoreFS(afero.NewOsFs(), stateRoot, creationStoreFaults{}, time.Now)
 }
@@ -173,32 +160,15 @@ func ForkPayloadHash(params appwire.ThreadForkParams) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// Acquire claims ownership of a new keyed thread/start or of a recorded one
-// that names its session, waits on an active in-flight owner, replays a
-// completed record, or refuses conflicts and uncertain outcomes.
-//
-// A new record names sessionID before the launch, so whatever happens to the
-// hub, the owner of a retry can look whether that session was started. An empty
-// sessionID is a launch whose program picks its own ID.
-func (s *CreationStore) Acquire(ctx context.Context, id, payloadHash string, hasInitialInput bool, initialTurnMutationID, sessionID string) (CreationAcquireResult, error) {
-	rec := CreationRecord{
+// Acquire claims ownership of a new or spawned keyed thread/start, waits on an
+// active in-flight owner, replays a completed record, or refuses conflicts and
+// uncertain outcomes.
+func (s *CreationStore) Acquire(ctx context.Context, id, payloadHash string, hasInitialInput bool, initialTurnMutationID string) (CreationAcquireResult, error) {
+	return s.acquire(ctx, CreationRecord{
 		ClientMutationID: id, PayloadHash: payloadHash,
 		HasInitialInput: hasInitialInput, InitialTurnMutationID: initialTurnMutationID,
 		State: CreationStateSpawning,
-	}
-	if sessionID != "" {
-		rec.CreatedRef, rec.CreatedSessionID = appwire.LocalRef(sessionID).String(), sessionID
-	}
-	return s.acquire(ctx, rec)
-}
-
-// ForgetSessionName removes the session from a spawning record because the
-// program about to be launched picks its own ID.
-func (s *CreationStore) ForgetSessionName(id string) error {
-	_, err := s.updateRecord(id, func(rec *CreationRecord) {
-		rec.CreatedRef, rec.CreatedSessionID = "", ""
 	})
-	return err
 }
 
 // AcquireFork is Acquire for a keyed thread/fork. A new record names the child
@@ -285,17 +255,17 @@ func (s *CreationStore) acquireExistingLocked(id, payloadHash string) (res Creat
 	if rec.PayloadHash != payloadHash {
 		return CreationAcquireResult{}, nil, nil, true, conflictingCreationError(id)
 	}
-	switch {
-	case rec.State == CreationStateCompleted:
+	switch rec.State {
+	case CreationStateCompleted:
 		resp := creationReplayResponse(id, rec)
 		return CreationAcquireResult{Response: &resp}, nil, nil, true, nil
-	case rec.State == CreationStateSpawned || rec.CreatedSessionID != "":
+	case CreationStateSpawned:
 		owner := &CreationOwner{id: id, payloadHash: payloadHash, done: make(chan struct{})}
 		s.owners[id] = owner
 		cloned := cloneCreationRecord(rec)
 		return CreationAcquireResult{Owner: owner, Record: &cloned}, nil, nil, true, nil
 	default:
-		return CreationAcquireResult{}, nil, nil, true, NewUncertainCreationError(id)
+		return CreationAcquireResult{}, nil, nil, true, appwire.MutationUnknown(id, "thread/start outcome is unknown; verify whether the session started before retrying")
 	}
 }
 
@@ -497,9 +467,7 @@ func loadCreationRecordsFS(fs afero.Fs, stateRoot string) (map[string]CreationRe
 		}
 		switch rec.State {
 		case CreationStateSpawning:
-			if rec.CreatedSessionID == "" {
-				rec.State = CreationStateUncertain
-			}
+			rec.State = CreationStateUncertain
 		case CreationStateSpawned, CreationStateCompleted, CreationStateUncertain:
 		default:
 			return nil, fmt.Errorf("decode creation state: invalid state %q", rec.State)

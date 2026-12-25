@@ -917,9 +917,6 @@ func (s *Server) SetProcessingTurn(turnID string) {
 // client sees the work and can stop it, also one that did not ask for it. serve
 // installs it as the session's Session.SetCompactionRunningFunc.
 func (s *Server) SetCompacting(threadID string, running bool) {
-	// The status that ends the compaction carries the figures it moved, also
-	// when its events are still on their way.
-	s.refreshFacets(facetMeters)
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		rootID, ref := s.appRootIdentityLocked()

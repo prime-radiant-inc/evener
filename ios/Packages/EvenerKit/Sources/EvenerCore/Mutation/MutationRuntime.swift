@@ -39,10 +39,6 @@ public protocol MutationThreadSource: AnyObject {
     /// The session as the thread store holds it now; nil before its first
     /// read.
     var thread: ThreadModel? { get }
-    /// While `thread` is nil because a new connection has yet to read the
-    /// session: the thread as this phone still shows it. What it says may be
-    /// out of date, so it can end what is on screen and begin nothing.
-    var awaitingRead: ThreadModel? { get }
     /// What a message sent while `thread` is nil is recorded against: the
     /// identity of what the phone shows of the session (a thread held from
     /// an earlier connection, else the saved checkpoint on screen), else the
@@ -64,7 +60,6 @@ public protocol MutationThreadSource: AnyObject {
 }
 
 public extension MutationThreadSource {
-    var awaitingRead: ThreadModel? { nil }
     var historyUnreadable: Bool { false }
     func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {}
     func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?) {}
@@ -211,10 +206,6 @@ public final class MutationRuntime {
                 Task { _ = try? await source.reread() }
             },
             onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil },
-            onRefusedPromotion: { [weak self] targetRef in
-                // The message may have left the queue before the refusal.
-                Task { await self?.settle([targetRef]) }
-            },
             onRefused: { [weak self] record in self?.noteRefused(record) }
         )
     }
@@ -315,13 +306,7 @@ public final class MutationRuntime {
         // the scan's backoff starts over.
         openTargets.removeAll()
         settleFailures.removeAll()
-        await settle(followedRefs)
-    }
-
-    /// The targets a new connection has to read again: those with work, the
-    /// open conversations, and those a refused promotion may be over for.
-    private var followedRefs: Set<String> {
-        Set(store.targetRefs()).union(sources.keys).union(store.refusedPromotionRefs())
+        await settle(Set(store.targetRefs()).union(sources.keys))
     }
 
     private func handle(_ event: ConnectionEvent) async {
@@ -330,17 +315,12 @@ public final class MutationRuntime {
             // generations() reports the same handshake.
             return
         case .missed:
-            await settle(followedRefs)
+            await settle(Set(store.targetRefs()).union(sources.keys))
         case .notification(let notification):
             if let params = try? notification.params(as: .threadQueueChanged) {
                 settleIdentities(settledMutationIds(params))
             } else if let params = try? notification.params(as: .historyUpdated) {
                 settleIdentities(settledMutationIds(params))
-            } else if let params = try? notification.params(as: .threadPendingMutationsChanged) {
-                try? store.pruneRefusedPromotions(params.ref, pending: params.pendingMutations)
-                // No turn comes of a message that has ended, so the next one
-                // does not wait behind this phone's copy of it.
-                settleIdentities(params.pendingMutations.filter(\.hasEnded).map(\.clientMutationId))
             } else if let params = try? notification.params(as: .evenerThreadResync),
                 restingStops.contains(params.ref) || !store.accepted(for: params.ref).isEmpty {
                 // The hub asks for a new read once a daemon serves the session,
@@ -445,7 +425,6 @@ public final class MutationRuntime {
                 // never landed, and an accepted copy it does not name has.
                 try store.restoreProvenAbsent(targetRef, authoritativeIds: ids)
                 try store.pruneUnlistedAccepted(targetRef, acceptedBefore: readStarted, authoritativeIds: ids)
-                try store.pruneRefusedPromotions(targetRef, pending: read.thread.evener.pendingMutations)
             } else {
                 // Without a complete projection, a request that went out is
                 // of unknown outcome; it waits for a read that can tell. A
@@ -808,7 +787,7 @@ public final class MutationRuntime {
     }
 
     /// Discards a message that has not gone out, that a Stop held, or whose
-    /// delivery is unknown. Removing a parked head lets the next message go.
+    /// delivery is unknown. Removing the head lets the next message go.
     @discardableResult
     public func discardUndelivered(_ clientMutationId: String, on ref: String) throws -> Bool {
         let discarded = try store.discardUndelivered(clientMutationId, targetRef: ref)

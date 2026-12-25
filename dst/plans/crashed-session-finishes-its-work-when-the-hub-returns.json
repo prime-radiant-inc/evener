@@ -7,8 +7,8 @@
    "kind": "web"
   },
   {
-   "id": "expo-1",
-   "kind": "expo"
+   "id": "ios-1",
+   "kind": "ios"
   }
  ],
  "steps": [
@@ -22,7 +22,7 @@
   {
    "at": 1300,
    "do": "open",
-   "on": "expo-1",
+   "on": "ios-1",
    "chat": 1
   },
   {

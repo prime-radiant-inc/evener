@@ -45,8 +45,6 @@ final class MutationDispatcher {
     /// Called when an outcome nobody can vouch for parks a record: the target
     /// stays closed until an authoritative read settles it.
     private let onBlocked: (_ targetRef: String) -> Void
-    /// Called when the hub refused to steer a queued message for good.
-    private let onRefusedPromotion: (_ targetRef: String) -> Void
     /// Called when the hub refused a record for good and no attempt of it can
     /// have landed.
     private let onRefused: (_ record: MutationRecord) -> Void
@@ -64,14 +62,12 @@ final class MutationDispatcher {
         transport: @escaping (_ targetRef: String) -> (any MutationTransport)?,
         cleared: @escaping (_ clear: MutationRecord, _ replacement: MutationTarget?) -> Void,
         onBlocked: @escaping (_ targetRef: String) -> Void,
-        onRefusedPromotion: @escaping (_ targetRef: String) -> Void,
         onRefused: @escaping (_ record: MutationRecord) -> Void
     ) {
         self.store = store
         self.cleared = cleared
         self.transport = transport
         self.onBlocked = onBlocked
-        self.onRefusedPromotion = onRefusedPromotion
         self.onRefused = onRefused
     }
 
@@ -187,7 +183,6 @@ final class MutationDispatcher {
             // A refusal settles its own attempt, so it is final when that was
             // the only one, even where the session journaled nothing.
             if kind == .rejected, !uncertain || moved.unresolvedAttempts == 1 { onRefused(moved) }
-            if case .promote = record.payload { onRefusedPromotion(record.targetRef) }
             return .advance
         case .transientRefusal:
             _ = try? store.unmarkAttempted(record.clientMutationId)

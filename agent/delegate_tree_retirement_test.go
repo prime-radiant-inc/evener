@@ -165,7 +165,7 @@ func TestRetirementDelegateWatchReceiptOrders(t *testing.T) {
 				return tree.BeginWatchEnqueue("", 0, "", "receipt-sentinel", 1, false)
 			},
 			func() (*delegateWatchReceipt, error) {
-				return tree.AcquireWatchDelivery("", 0, "", "receipt-sentinel", 1)
+				return tree.AcquireWatchDelivery("", 0, "", "receipt-sentinel", 1, false)
 			},
 		} {
 			receipt, err := acquire()
@@ -775,7 +775,7 @@ func TestRetirementDelegatePopulatedSourceRefusal(t *testing.T) {
 					t.Fatal("refusal consumed original outcome claim identity")
 				}
 			} else {
-				_, err := tree.AcquireWatchDelivery(watch.sourceDelegateID, watch.sourceGeneration, watch.receiverDelegateID, watch.deliveryID, watch.updateSeq)
+				_, err := tree.AcquireWatchDelivery(watch.sourceDelegateID, watch.sourceGeneration, watch.receiverDelegateID, watch.deliveryID, watch.updateSeq, true)
 				if !errors.Is(err, ErrRetirementUnavailable) {
 					t.Fatalf("watch refusal: %v", err)
 				}

@@ -18,7 +18,7 @@ export async function opened(host, options) {
   assert.deepEqual([connect.url, connect.token], ["wss://hub.test/rpc", TOKEN]);
   const list = await s.view();
   assert.equal(list.connected, true);
-  // A narrow page shows no list beside the session, and the phone folds its idle sessions.
+  // A narrow page shows no list beside the session.
   if (s.options.width >= 900) assert.deepEqual(list.sessions.map((r) => r.ref), [REF]);
   await openSession(s);
   const { open } = await s.view();
@@ -26,7 +26,7 @@ export async function opened(host, options) {
   assert.deepEqual(open.rows.map((r) => r.kind), ["user", "assistant"]);
   return s;
 }
-export async function openSession(s) {
+async function openSession(s) {
   assert.equal((await s.act({ do: "open", session: REF })).taken, true);
   await s.pass(500);
 }
@@ -82,15 +82,14 @@ async function start(s, client) {
   await s.pass(500);
 }
 
-// Every page opens and stays open, but for the `missing` ones, which this session has nothing for. Each of the `kept`
-// ones, left open while the connection was lost and the title changed, says what it says on a client that opens it only
-// then.
-export async function visits(s, kept, missing = []) {
+// Every page opens and stays open. Each of the `kept` ones, left open while the connection was lost and the title
+// changed, says what it says on a client that opens it only then.
+export async function visits(s, kept) {
   const { pages } = JSON.parse(await s.host.send({ op: "hello" })).result;
   for (const page of pages) {
     const { taken, reason } = await acted(s, { do: "visit", page, more: 1 });
-    assert.equal(taken, !missing.includes(page), `${page}: ${reason}`);
-    if (taken && page !== "sessions") assert.ok((await s.view()).pages?.includes(page), page);
+    assert.equal(taken, true, `${page}: ${reason}`);
+    if (page !== "sessions") assert.ok((await s.view()).pages?.includes(page), page);
   }
   assert.equal((await acted(s, { do: "draft", text: "unsent words" })).taken, true);
   assert.deepEqual(places(await s.view(), "unsent words"), ["draft"]);
@@ -390,14 +389,14 @@ async function runAll(host, scenarios, variants) {
   return digests;
 }
 
-export async function selftest({ kind, command, scenarios, variants, reopen, resets, launch }) {
-  const host = new HostProcess(command);
+export async function selftest({ kind, scenarios, variants, reopen, resets, launch }) {
+  const host = new HostProcess();
   assert.equal(JSON.parse(await host.send({ op: "hello" })).result.kind, kind);
   const first = await runAll(host, scenarios, variants);
   console.log(`ok   ${Object.keys(first).length} scenarios`);
   assert.deepEqual(await runAll(host, scenarios, variants), first);
   console.log("ok   same bytes from a reused process");
-  const other = new HostProcess(command);
+  const other = new HostProcess();
   assert.deepEqual(await runAll(other, scenarios, variants), first);
   await other.close();
   console.log("ok   same bytes from a fresh process");

@@ -207,7 +207,6 @@ struct WaitingMessageTests {
         #expect(composer.pendingInputs.isEmpty && composer.refused.isEmpty)
     }
 
-    /// The row was drawn while nothing could show what became of the message.
     @Test func aMessageThatIsOutCannotBeTakenBackOnceTheHistoryWasRead() async throws {
         let (composer, runtime) = try makeComposer()
         let record = try waiting(.unanswered, runtime)

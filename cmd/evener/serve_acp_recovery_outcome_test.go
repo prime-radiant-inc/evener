@@ -131,8 +131,7 @@ func TestACPWorkerRecoveryReplaysOutcomeWithoutDuplicatingRecordedUserRow(t *tes
 }
 
 // A message that waited behind the turn its owner died in is no part of that
-// turn. The stopped thread holds it under its turn, which runs once the thread is
-// resumed, and the lost turn does not run again.
+// turn. It runs once the thread is resumed, and the lost turn does not run again.
 func TestACPResumeRunsTheMessageThatWaitedBehindTheLostTurn(t *testing.T) {
 	r := newACPStartRun(t)
 	exe, err := os.Executable()
@@ -156,15 +155,6 @@ func TestACPResumeRunsTheMessageThatWaitedBehindTheLostTurn(t *testing.T) {
 	testwait.Until(t, "the harness to receive the first message", func() bool { return len(readPromptTextsAt(t, r.wd)) == 1 })
 	waiting := start("waiting", "next")
 	stopWorker(t, done, stop)
-
-	// The stopped thread is said to hold what the resume below runs.
-	queue, held, err := agent.ReadPersistedClientMutationProjection(t.Context(), r.state, first.SessionID)
-	if err != nil {
-		t.Fatalf("read what the stopped thread holds: %v", err)
-	}
-	if queue.Depth != 0 || len(held) != 1 || held[0].ClientMutationID != "waiting" || held[0].TurnID != waiting {
-		t.Errorf("the stopped thread holds %+v and %d queued messages, want the waiting message alone, for turn %q", held, queue.Depth, waiting)
-	}
 
 	resumed, done, stop := r.startRegistered(t, "--resume", first.SessionID, "--acp-harness", "fixture")
 	client = connectOwner(t, resumed)
@@ -261,122 +251,6 @@ func TestACPResumeOfTheTurnItsOwnerWasKilledIn(t *testing.T) {
 			}
 			if prompts := readPromptTextsAt(t, f.wd); !slices.Equal(prompts, tc.prompts) {
 				t.Errorf("the harness received %q, want %q", prompts, tc.prompts)
-			}
-		})
-	}
-}
-
-// A Stop can come after a start is accepted and before the harness takes it.
-// The message stands in the transcript as a stopped turn, recorded by the Stop
-// or, when the owner died first, by the next open, also when the owner had begun
-// to take it. Nothing runs it, nothing records it twice, and it stays the message
-// of who sent it.
-func TestACPWorkerRecordsAStartThatAStopEndedBeforeItRan(t *testing.T) {
-	const id = "stopped-start"
-	sender := schema.SessionActor{Kind: "manager", ManagerRef: "local:s-manager"}
-	params := appwire.TurnInterruptParams{ClientMutationID: "stop"}
-	stops := func(t *testing.T, w *acpWorker) {
-		if _, err := w.input.InterruptTurn(params, agent.HeadlessInterruptSample{}); err != nil {
-			t.Fatalf("Stop: %v", err)
-		}
-	}
-	claims := func(t *testing.T, w *acpWorker) agent.HeadlessInputClaim {
-		claim, ok, err := w.input.ClaimNextTurn(false)
-		if err != nil || !ok || claim.ClientMutationID != id {
-			t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
-		}
-		return claim
-	}
-	for name, stop := range map[string]func(*testing.T, *acpWorker){
-		"recorded by the Stop": func(t *testing.T, w *acpWorker) {
-			if _, err := w.interrupt(context.Background(), params); err != nil {
-				t.Fatalf("Stop: %v", err)
-			}
-		},
-		"recorded by the next open": stops,
-		"claimed, and its owner died after the Stop": func(t *testing.T, w *acpWorker) {
-			claims(t, w)
-			stops(t, w)
-		},
-		"claimed, and its owner died within the Stop": func(t *testing.T, w *acpWorker) {
-			claims(t, w)
-			died := make(chan struct{})
-			go func() {
-				defer close(died)
-				_, err := w.input.InterruptTurn(params, agent.HeadlessInterruptSample{Running: true, CancelAndWait: runtime.Goexit})
-				t.Errorf("the owner outlived its Stop: %v", err)
-			}()
-			<-died
-		},
-		"written down, and the journal refused to say so": func(t *testing.T, w *acpWorker) {
-			claim := claims(t, w)
-			if err := w.store.BeginPromptTurn(claim.TurnID); err != nil {
-				t.Fatalf("begin the turn: %v", err)
-			}
-			if err := w.store.RecordPromptTurn(agent.HeadlessUserInputTurn(id, claim.TurnID, claim.Text, claim.Actor)); err != nil {
-				t.Fatalf("record the message: %v", err)
-			}
-			stops(t, w)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			stateDir, sessionID, cwd := t.TempDir(), "s-stopped-start", t.TempDir()
-			var recorded []schema.SessionActor
-			open := func() *acpWorker {
-				t.Helper()
-				store, err := acpbridge.Open(stateDir, sessionID, "fixture", cwd)
-				if err != nil {
-					t.Fatalf("open archive: %v", err)
-				}
-				t.Cleanup(func() { _ = store.Close() })
-				store.SetHistoryHooks(func(rec transcript.Record) {
-					if rec.Turn.Kind == schema.TurnUserInput && rec.Turn.ClientMutationID == id {
-						recorded = append(recorded, rec.Turn.Actor)
-					}
-				}, func(int64, *appwire.ConversationProvenanceState) {})
-				input, err := agent.NewHeadlessClientMutationStore(stateDir, sessionID, agent.HeadlessClientMutationConfig{UpdateMeta: store.UpdateMeta})
-				if err != nil {
-					t.Fatalf("open input journal: %v", err)
-				}
-				return &acpWorker{ctx: context.Background(), id: sessionID, stateDir: stateDir, store: store, input: input, profile: "fixture"}
-			}
-			accept := func(w *acpWorker, id string) string {
-				t.Helper()
-				started, err := w.input.AcceptTurnStart(appwire.TurnStartParams{
-					ClientMutationID: id, Input: []appwire.InputItem{{Type: "text", Text: id}},
-				}, sender, false)
-				if err != nil {
-					t.Fatalf("accept %s: %v", id, err)
-				}
-				return started.Turn.ID
-			}
-
-			w := open()
-			turnID := accept(w, id)
-			stop(t, w)
-			for range 2 {
-				if err := w.store.Close(); err != nil {
-					t.Fatalf("close archive: %v", err)
-				}
-				w = open()
-				if err := w.recoverInputs(); err != nil {
-					t.Fatalf("recover: %v", err)
-				}
-			}
-
-			index := w.store.TranscriptMutationIndex()
-			if mark := index.Turns[id]; !mark.User || mark.StableTurnID != turnID {
-				t.Errorf("the transcript's mark of the stopped message = %+v, want its user row in turn %s", mark, turnID)
-			}
-			if !slices.Equal(recorded, []schema.SessionActor{sender}) {
-				t.Errorf("the message was recorded as from %+v, want once, from %+v", recorded, sender)
-			}
-			if completion, ok := index.Completions[turnID]; !ok || completion.Status != schema.TurnInterrupted || completion.Uncertain {
-				t.Errorf("the stopped turn's completion = %+v (%v), want it interrupted", completion, ok)
-			}
-			accept(w, "next")
-			if claim, ok, err := w.input.ClaimNextTurn(false); err != nil || !ok || claim.ClientMutationID != "next" {
-				t.Errorf("the next claim = %+v (%v, %v), want the message sent after the Stop", claim, ok, err)
 			}
 		})
 	}

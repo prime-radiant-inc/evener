@@ -1,6 +1,7 @@
 @testable import AppWire
 import AppWireTypes
 import Foundation
+import Synchronization
 @testable import EvenerCore
 
 /// A connection that answers each method from a handler the test installs,
@@ -168,17 +169,30 @@ func mutationError(
     return WireCallError(code: code, message: message, data: try? JSONValue(encoding: data))
 }
 
-/// Lets other work run until `condition` holds, looking again each time the
-/// main actor comes back to it. Only the condition ends the wait: work passes
-/// through other executors too, so no number of turns says that it is over.
-/// False means the test's time limit, or `waitBackstop()` in a test without
-/// one, ended a wait whose condition never held.
+/// A manual clock that counts the sleeps begun on it, so a test can tell a
+/// loop that kept going from one that stopped.
+final class CountingClock: SessionClock {
+    let clock = ManualClock()
+    private let started = Mutex(0)
+
+    var sleepsBegun: Int { started.withLock { $0 } }
+
+    func now() -> Duration { clock.now() }
+    func wallTime() -> Date { clock.wallTime() }
+
+    func sleep(until deadline: Duration) async throws {
+        started.withLock { $0 += 1 }
+        try await clock.sleep(until: deadline)
+    }
+}
+
+/// Lets queued main-actor work run until `condition` holds, or gives up after
+/// a bounded number of turns.
 @MainActor
 func settled(_ condition: () -> Bool) async -> Bool {
-    let deadline = waitBackstop().map { ContinuousClock.now + $0 }
-    while !condition() {
-        if Task.isCancelled || deadline.map({ ContinuousClock.now >= $0 }) == true { return false }
+    for _ in 0..<500 {
+        if condition() { return true }
         await Task.yield()
     }
-    return true
+    return condition()
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
@@ -105,18 +104,15 @@ func readExistingDelegateAttentionFold(path, expectedSessionID string) (delegate
 // resolves the rows it no longer carries in one journal batch per delegate,
 // and lowers a rowless legacy boolean through the legacy event.
 func (c *delegateTreeController) reconcileDelegateAttentionFromTranscripts() error {
-	return c.reconcileDelegateAttentionFromTranscriptsPreserving(nil, nil)
+	return c.reconcileDelegateAttentionFromTranscriptsPreserving(nil)
 }
 
 // reconcileDelegateAttentionFromTranscriptsPreserving reconciles the journal
 // queue with the transcripts, keeping the rows in preserved. Bootstrap passes
 // the owed starts it just committed: their legacy consumed markers hide them
 // from the transcript's pending set, but the recovered generation still owes
-// them, so resolving them here would lose its wake. A non-nil only limits the
-// reconciliation to those delegates and says that the tree is live: a row
-// without its message can have been queued a moment ago, so none is resolved for
-// that. An unavailable delegate keeps its journal rows as they are.
-func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreserving(preserved map[string]map[string]struct{}, only map[string]struct{}) error {
+// them, so resolving them here would lose its wake.
+func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreserving(preserved map[string]map[string]struct{}) error {
 	if c == nil {
 		return errors.New("delegate attention controller is nil")
 	}
@@ -125,15 +121,11 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 		return err
 	}
 	defer release()
-	skipped := func(id string) bool {
-		_, selected := only[id]
-		return c.unavailable[id] != nil || only != nil && !selected
-	}
 	c.mu.Lock()
 	stateDir := c.stateDir
 	refs := make([]coldDelegateAttentionRef, 0, len(c.durable))
 	for id, aggregate := range c.durable {
-		if aggregate == nil || skipped(id) || !delegatestore.AttentionProjectionEligible(c.durable, id) {
+		if aggregate == nil || !delegatestore.AttentionProjectionEligible(c.durable, id) {
 			continue
 		}
 		refs = append(refs, coldDelegateAttentionRef{delegateID: id, transcriptRef: aggregate.Descriptor.TranscriptRef})
@@ -142,7 +134,6 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 	slices.SortFunc(refs, func(a, b coldDelegateAttentionRef) int { return cmp.Compare(a.delegateID, b.delegateID) })
 
 	pending := make(map[string][]string, len(refs))
-	receivedAt := make(map[string]map[string]time.Time, len(refs))
 	for _, ref := range refs {
 		path, sessionID, err := delegateTranscriptPathFromRef(stateDir, ref.transcriptRef)
 		if err != nil {
@@ -150,19 +141,10 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 		}
 		fold, err := readExistingDelegateAttentionFold(path, sessionID)
 		if err != nil {
-			err = fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
-			if c.noteStorageUnavailable(ref.delegateID, err) {
-				continue
-			}
-			return err
+			return fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
 		}
 		if ids := fold.pendingIDs(); len(ids) != 0 {
 			pending[ref.delegateID] = ids
-			at := make(map[string]time.Time, len(ids))
-			for _, attentionID := range ids {
-				at[attentionID] = fold.turns[attentionID].Timestamp
-			}
-			receivedAt[ref.delegateID] = at
 		}
 	}
 
@@ -176,7 +158,7 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 	events := make([]delegatestore.Event, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]
-		if aggregate == nil || skipped(id) {
+		if aggregate == nil {
 			continue
 		}
 		want := make(map[string]struct{}, len(pending[id]))
@@ -186,7 +168,7 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 		have := make(map[string]struct{}, len(aggregate.PendingAttention))
 		for _, row := range aggregate.PendingAttention {
 			have[row.AttentionID] = struct{}{}
-			if _, keep := want[row.AttentionID]; !keep && only == nil {
+			if _, keep := want[row.AttentionID]; !keep {
 				if _, recovered := preserved[id][row.AttentionID]; recovered {
 					continue
 				}
@@ -212,20 +194,12 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 		}
 		slices.Sort(added)
 		for _, attentionID := range added {
-			// A stop that completed while the transcript could not be read
-			// discards what the transcript held then.
-			if c.stopHistory.covers(id, receivedAt[id][attentionID]) {
-				events = append(events, attentionResolvedEvent(id, attentionID))
-				delete(want, attentionID)
-				continue
-			}
-			arrival, _ := c.attentionArrivalEventsLocked(id, attentionID)
-			events = append(events, arrival...)
+			events = append(events, attentionQueuedEvent(id, attentionID, true))
 		}
 		// A pre-queue journal can also carry the legacy boolean with no rows to
 		// derive it from. The bootstrap is the one migration boundary allowed to
 		// lower it; steady-state production never emits the legacy event again.
-		if only == nil && len(aggregate.PendingAttention) == 0 && len(want) == 0 && aggregate.NeedsAttention {
+		if len(aggregate.PendingAttention) == 0 && len(want) == 0 && aggregate.NeedsAttention {
 			events = append(events, delegatestore.Event{
 				Kind:       delegatestore.EventDelegateAttentionChanged,
 				DelegateID: id,
@@ -246,11 +220,6 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 	// drive's scheduling; one that no longer owes any leaves the drive's line
 	// entirely.
 	rebuilt := make(map[string]*delegateAttentionState, len(pending))
-	for id, state := range c.attention {
-		if skipped(id) {
-			rebuilt[id] = state
-		}
-	}
 	for id := range pending {
 		if !delegatestore.AttentionProjectionEligible(c.durable, id) {
 			continue
@@ -346,9 +315,8 @@ func (c *delegateTreeController) openDelegateAttentionLocked(delegateID, attenti
 	if c.delegateAttentionCommittedLocked(delegateID, attentionID) {
 		return false, nil, delegateUpdatePlan{}, false, nil
 	}
-	arrival, wakes := c.attentionArrivalEventsLocked(delegateID, attentionID)
-	raised := wakes && c.delegateAttentionWillRaiseLocked(delegateID)
-	if _, err := c.appendLocked(arrival...); err != nil {
+	raised := c.delegateAttentionWillRaiseLocked(delegateID)
+	if _, err := c.appendLocked(attentionQueuedEvent(delegateID, attentionID, true)); err != nil {
 		return false, nil, delegateUpdatePlan{}, false, err
 	}
 	c.resetDelegateAttentionAttemptsLocked(delegateID)
@@ -358,39 +326,6 @@ func (c *delegateTreeController) openDelegateAttentionLocked(delegateID, attenti
 	}
 	c.evidenceVersion++
 	return true, nil, plan, raised, nil
-}
-
-// attentionArrivalEventsLocked queues news as the wake of its delegate, unless
-// a stop still quiets the delegate: one of this process that it has not run
-// since, or an earlier one if the news is of that time too. Then the row is
-// queued held, what the stop held stays held, and the next run that somebody
-// starts reads them all. Callers must hold c.mu.
-func (c *delegateTreeController) attentionArrivalEventsLocked(delegateID, attentionID string) (arrival []delegatestore.Event, wakes bool) {
-	queued := attentionQueuedEvent(delegateID, attentionID, true)
-	_, stopped := c.stopHistory.completedAt[delegateID]
-	savedAt := c.newsSavedAt[attentionID]
-	if !stopped || !c.stopHistory.inProcess[delegateID] && !savedAt.IsZero() && !savedAt.Before(c.startedAt) {
-		return []delegatestore.Event{queued}, true
-	}
-	var none uint64
-	queued.AttentionQueued.ReleaseHoldsThrough = &none
-	// A delegate stopped before its first run has no settled generation to name.
-	generation := max(1, c.durable[delegateID].SettledGeneration())
-	return []delegatestore.Event{queued, attentionHeldEvent(delegateID, attentionID, generation)}, false
-}
-
-// noteNewsSavedAt records when the news under attentionID was saved at its
-// source, for the arms that try to queue it until forgetNewsSavedAt.
-func (c *delegateTreeController) noteNewsSavedAt(attentionID string, at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.newsSavedAt[attentionID] = at
-}
-
-func (c *delegateTreeController) forgetNewsSavedAt(attentionID string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.newsSavedAt, attentionID)
 }
 
 // attentionQueuedEvent builds the durable queue event that marks
@@ -785,8 +720,7 @@ func (c *delegateTreeController) hasDeliverableDelegateAttention() bool {
 
 // hasOwedDelegateAttentionLocked reports whether any delegate owes attention
 // that skip does not hold back. parked is always held back: a parked delegate's
-// own paths say why in their own warning. So is a barred one: whatever ends the
-// bar drives the attention.
+// own paths say why in their own warning.
 func (c *delegateTreeController) hasOwedDelegateAttentionLocked(skip func(*delegateAttentionState) bool) bool {
 	if c == nil {
 		return false
@@ -798,14 +732,6 @@ func (c *delegateTreeController) hasOwedDelegateAttentionLocked(skip func(*deleg
 			continue
 		}
 		if state := c.attention[delegateID]; state != nil && (state.parked || (skip != nil && skip(state))) {
-			continue
-		}
-		if c.runBarLocked(delegateID) != nil {
-			continue
-		}
-		// Unreadable storage holds the row back until the storage retry
-		// brings the delegate back; no drive or drain can make progress on it.
-		if c.storageBlockLocked(delegateID) != nil {
 			continue
 		}
 		// Resumable alone excludes a closed delegate: every fold transition
@@ -913,8 +839,8 @@ const (
 	// delegate's runtime has a run, drive or finalizer in flight, or worktree
 	// disposal holds it.
 	delegateAttentionRefusedStartBlocked = "start_blocked"
-	// delegateAttentionRefusedFatalRunGated: a failed run bars the delegate
-	// (delegateRunBar).
+	// delegateAttentionRefusedFatalRunGated: the delegate's runtime is gated
+	// after a failed turn.
 	delegateAttentionRefusedFatalRunGated = "fatal_run_gated"
 )
 
@@ -958,8 +884,8 @@ func (c *delegateTreeController) pendingDelegateAttentionRefusals() []delegateAt
 // delegateAttentionRefusalLocked names the guard predicate refusing
 // delegateID's attention wake eligibility right now — one of the
 // delegateAttentionRefused* tokens, or empty when nothing holds the wake. The
-// deliberate silences: an eligible delegate no bar holds (the leading check pins
-// this classifier to delegateAttentionWakeEligibleLocked, so a guard later added
+// deliberate silences: an eligible delegate (the leading check pins this
+// classifier to delegateAttentionWakeEligibleLocked, so a guard later added
 // there cannot leave a state this one warns about), a run still open that is
 // presenting what it owes, a delegate owned by its teardown or escalation (a
 // closing, stopping or reclaimed one — their own paths report), a delegate
@@ -969,9 +895,6 @@ func (c *delegateTreeController) pendingDelegateAttentionRefusals() []delegateAt
 // caller holds c.mu.
 func (c *delegateTreeController) delegateAttentionRefusalLocked(delegateID string) string {
 	if c.delegateAttentionWakeEligibleLocked(delegateID) {
-		if c.runBarLocked(delegateID) != nil {
-			return delegateAttentionRefusedFatalRunGated
-		}
 		return ""
 	}
 	aggregate := c.durable[delegateID]
@@ -1014,8 +937,7 @@ func (c *delegateTreeController) delegateAttentionRefusalLocked(delegateID strin
 // attention work: a wake it may commit, or attention it must escalate because
 // a permanently closed ancestor fences the wake off forever. Attention parked
 // under a transient ancestor stop, or under an ancestor chain its restore
-// cannot make resident yet, is pending, not runnable. Attention of a barred
-// delegate is neither.
+// cannot make resident yet, is pending, not runnable.
 func (c *delegateTreeController) hasRunnableDelegateAttention() bool {
 	if c == nil {
 		return false
@@ -1086,16 +1008,12 @@ func (c *delegateTreeController) attentionWakeAncestorGateLocked(delegateID stri
 
 // coldRestoreDriveCandidateLocked reports whether the attention drive may
 // cold-restore delegateID to deliver its wake-eligible attention: the drive
-// has not parked it, no failed run bars it, and the ancestor gate is ready. The
-// park stops this drive's cold restores of a delegate that could not be
-// restored or handed over, and only that: its own live runtime can still
-// reserve its attention (ReserveAttention), and the fenced escalation still
-// reaches it.
+// has not parked it and the ancestor gate is ready. The park stops this
+// drive's cold restores of a delegate that could not be restored or handed
+// over, and only that: its own live runtime can still reserve its attention
+// (ReserveAttention), and the fenced escalation still reaches it.
 func (c *delegateTreeController) coldRestoreDriveCandidateLocked(delegateID string) bool {
 	if state := c.attention[delegateID]; state != nil && state.parked {
-		return false
-	}
-	if c.runBarLocked(delegateID) != nil {
 		return false
 	}
 	ready, _ := c.attentionWakeAncestorGateLocked(delegateID)
@@ -1443,7 +1361,7 @@ func (c *delegateTreeController) residentDelegateRuntimeLocked(delegateID string
 // a controller that is not closing.
 func (c *delegateTreeController) idleRestorableLocked(delegateID string) bool {
 	aggregate := c.durable[delegateID]
-	return !c.closing && aggregate != nil && aggregate.Phase == delegatestore.PhaseIdle && aggregate.Resumable && aggregate.PendingStopSeq == 0 && !c.reclamationCoversLocked(delegateID) && c.storageBlockLocked(delegateID) == nil
+	return !c.closing && aggregate != nil && aggregate.Phase == delegatestore.PhaseIdle && aggregate.Resumable && aggregate.PendingStopSeq == 0 && !c.reclamationCoversLocked(delegateID)
 }
 
 // AttachIdleRuntime installs only the exact lazily restored runtime identity.

@@ -952,7 +952,6 @@ export function validCurrentHistory(value: unknown): value is CurrentTranscriptS
     "incarnation",
     "length",
     "readLength",
-    "wholeLength",
     "appliedGeneration",
     "issuedGeneration",
     "invalidatedAtGeneration",
@@ -970,8 +969,6 @@ export function validCurrentHistory(value: unknown): value is CurrentTranscriptS
     isNonNegativeInteger(value.epoch) &&
     isNonNegativeInteger(value.length) &&
     (value.readLength === undefined || (isNonNegativeInteger(value.readLength) && value.readLength <= value.length)) &&
-    (value.wholeLength === undefined ||
-      (isNonNegativeInteger(value.wholeLength) && value.wholeLength <= value.length)) &&
     isNonNegativeInteger(value.appliedGeneration) &&
     isNonNegativeInteger(value.issuedGeneration) &&
     Array.isArray(value.deferredPages) &&

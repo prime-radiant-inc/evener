@@ -1,14 +1,11 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
-import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import dialogStyles from "../../../../widgets/dialog/dialog.module.css";
 import { ImageGallery } from "./ImageGallery";
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
-  resetConnectionStoreForTests();
   // The keydown-listener tests below spy on window.addEventListener/
   // removeEventListener; vi.spyOn's call history otherwise survives across
   // tests in this file (nothing here uses vitest's restoreMocks config),
@@ -328,53 +325,43 @@ test("stepping the lightbox to a new image updates its caption", () => {
   expect(screen.getByTestId("image-gallery-lightbox-caption").textContent).toBe("hero-b.png");
 });
 
-// --- images that fail to load ---------------------------------------------
+// A descriptor can name bytes the hub cannot serve yet: a still-streaming
+// session addresses a tool result's image by sha as soon as the call ends,
+// while the transcript entry holding those bytes is only written when the
+// round finishes. Until then the fetch 404s, and a broken-image glyph is a
+// worse answer than no thumbnail.
+test("an image the browser cannot load drops out of the strip instead of showing broken", () => {
+  render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }, { src: "/s/ref/images/bbb" }]} />);
+  const failing = screen.getAllByTestId("image-gallery-thumb")[0]!.querySelector("img")!;
 
-const thumbImage = () => screen.getByTestId("image-gallery-thumb").querySelector("img")!;
+  fireEvent.error(failing);
 
-test("an image whose load the connection dropped is loaded again once the connection is back", () => {
-  act(() => connectionStore.setState({ state: "ready" }));
-  render(<ImageGallery images={[{ src: "/s/ref/images/aaa", name: "one" }]} />);
-  const first = thumbImage();
-  act(() => connectionStore.setState({ state: "reconnecting" }));
-  fireEvent.error(first);
-  expect(screen.queryByTestId("image-gallery-thumb")).toBeNull();
-  expect(screen.getByTestId("image-gallery-waiting")).toBeTruthy();
-  expect(screen.getByTestId("image-gallery-caption").textContent).toBe("one");
-
-  act(() => connectionStore.setState({ state: "ready" }));
-  expect(screen.queryByTestId("image-gallery-waiting")).toBeNull();
-  expect(thumbImage()).not.toBe(first);
-  expect(thumbImage().getAttribute("src")).toBe("/s/ref/images/aaa");
+  const remaining = screen.getAllByTestId("image-gallery-thumb");
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]!.querySelector("img")!.getAttribute("src")).toBe("/s/ref/images/bbb");
 });
 
-test("an image that fails every time it is asked for says so, and is asked for again after a reconnect", () => {
-  vi.useFakeTimers();
-  act(() => connectionStore.setState({ state: "ready" }));
-  render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }]} />);
-  for (let load = 0; load < 20 && screen.queryByTestId("image-gallery-unavailable") === null; load++) {
-    fireEvent.error(thumbImage());
-    act(() => void vi.runOnlyPendingTimers());
-  }
-  expect(screen.getByTestId("image-gallery-unavailable")).toBeTruthy();
-  expect(screen.queryByTestId("image-gallery-thumb")).toBeNull();
+test("a strip whose only image fails to load renders nothing at all", () => {
+  const { container } = render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }]} />);
 
-  act(() => connectionStore.setState({ state: "reconnecting" }));
-  act(() => connectionStore.setState({ state: "ready" }));
-  expect(screen.queryByTestId("image-gallery-unavailable")).toBeNull();
-  expect(thumbImage().getAttribute("src")).toBe("/s/ref/images/aaa");
+  fireEvent.error(screen.getByTestId("image-gallery-thumb").querySelector("img")!);
+
+  expect(screen.queryAllByTestId("image-gallery-thumb")).toHaveLength(0);
+  expect(container.firstChild).toBeNull();
 });
 
-test("the lightbox steps past an image that did not load", () => {
+test("only the failing src is dropped when two descriptors share a strip", () => {
   render(
-    <ImageGallery images={[{ src: "/s/ref/images/a" }, { src: "/s/ref/images/b" }, { src: "/s/ref/images/c" }]} />,
+    <ImageGallery
+      images={[
+        { src: "/s/ref/images/aaa", name: "one" },
+        { src: "/s/ref/images/bbb", name: "two" },
+      ]}
+    />,
   );
-  fireEvent.error(screen.getAllByTestId("image-gallery-thumb")[1]!.querySelector("img")!);
-  const [first] = screen.getAllByTestId("image-gallery-thumb");
-  fireEvent.click(first!);
 
-  fireEvent.click(screen.getByTestId("image-gallery-next"));
-  expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("/s/ref/images/c");
-  fireEvent.click(screen.getByTestId("image-gallery-prev"));
-  expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("/s/ref/images/a");
+  fireEvent.error(screen.getAllByTestId("image-gallery-thumb")[1]!.querySelector("img")!);
+
+  const captions = screen.getAllByTestId("image-gallery-caption").map((node) => node.textContent);
+  expect(captions).toEqual(["one"]);
 });

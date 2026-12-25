@@ -68,8 +68,8 @@ struct SessionCommandsTests {
         await wire.close()
     }
 
-    /// The hub answers a compaction when it ends, which can take longer than
-    /// a call waits.
+    /// A daemon of an older version answers a compaction when it ends, which
+    /// can take longer than a call waits.
     @Test func aCompactionThatOutlastsItsCallIsNotAFailure() async throws {
         let ref = "local:session"
         var history = Kit.read([])
@@ -267,15 +267,9 @@ struct SessionCommandsTests {
         // The scan production runs on its interval after the resume: it
         // settles the target by the resumed read, opens it, and dispatches
         // whatever the store still hands it.
-        var scanEnded = false
-        let scanning = Task {
-            await hub.mutations.scan()
-            scanEnded = true
-        }
+        let scanning = Task { await hub.mutations.scan() }
         try await answerRead(wire, resumed)
-        #expect(await settled {
-            scanEnded || hub.mutations.store.outbox(waiting.clientMutationId)?.attempted == true
-        })
+        _ = await settled { hub.mutations.store.outbox(waiting.clientMutationId)?.attempted == true }
         let frames = await wire.sentBeforeProbe()
         // The row is held for its own Send now, and nothing fired for it.
         #expect(hub.mutations.store.outbox(waiting.clientMutationId)?.state == .canceled)

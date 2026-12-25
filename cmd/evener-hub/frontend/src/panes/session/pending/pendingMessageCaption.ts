@@ -29,8 +29,6 @@ export function pendingMessageCaption(
       return "Delivery uncertain";
     case "canceled":
       return "Canceled by Stop";
-    case "ended":
-      return "Did not run";
     case "refused":
       if (row.controlFailure === "cancel") {
         return row.reason ? `Couldn't remove from queue: ${row.reason}` : "Couldn't remove from queue";

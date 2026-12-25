@@ -501,13 +501,15 @@ Queued messages show the names and sizes the hub supplies for staged files.
 Each waiting message has its own card above the composer, and a row under the
 last one steers the running turn with all queued messages.
 It shows there and not in the transcript. A message on its way, or one the dock
-has no room to show, is in the transcript. Touch and hold one that has not gone
-out, such as while its session cannot start, to discard it.
+has no room to show, is in the transcript.
 A steer the session accepted while no turn runs, or one a Stop parked, is in the
-transcript too and says that it delivers with the next turn. One whose turn ended
-before the session recorded it, by a Stop or a failure, says that it did not run.
-Messages the session has accepted show on every phone, whichever client sent them.
+transcript too and says that it delivers with the next turn. Messages the
+session has accepted show on every phone, whichever client sent them.
+The queue of a session that has shut down is there as well, without **Edit**,
+**Remove** or **Steer now** until the session resumes.
 This leaves any text you are composing in place.
+Touch and hold a message that has not gone out, such as while the hub is out of
+reach or its session cannot start, to discard it.
 Available photo previews stay with a message through **Steer now**.
 **Edit** restores the full text and its skill and command selections to the
 draft before removing the queue entry. Entries with attachments, inline

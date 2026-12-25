@@ -405,7 +405,7 @@ its server drives it.
 A parent drains its own watch outbox in `drainPendingWatchSends`, and at the tail of that
 same boundary it calls `driveChildrenWithUndeliveredAttention` (`agent/session_watch_drain.go`).
 That scan reads each direct child's mailboxes as **signal only** — a queued owner
-notification (`peekNotifications`) or watch sends that can go out now (`hasDrivableWatchSends`) — and, for
+notification (`peekNotifications`) or pending watch sends (`hasPendingWatchSends`) — and, for
 any child with undelivered attention, calls `driveSubagentNotificationTurn`
 (`agent/subagents.go`). The drive launches **one** notification turn on the *child's own*
 loop (`ProcessInputKind(..., EntryNotification)`), so the child's own `acceptNotificationInput`

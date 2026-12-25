@@ -105,9 +105,14 @@ func shellNotStarted(err error) shellResult {
 	return shellStartFailure(fmt.Sprintf("shell start failed: %v", err))
 }
 
-// shellNotRecorded is the result of a command that ran until Evener could not
-// record its job. It is not kept, but what it did stands.
-func shellNotRecorded(err error) shellResult {
+// shellNotRecorded settles run, whose start commitDelayedShell could not record
+// for err, and is its result. The command is not kept, but what it did stands.
+func (jm *jobManager) shellNotRecorded(run *runningJob, err error) shellResult {
+	if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
+		go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
+	} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
+		jm.discardDelayedShell(run)
+	}
 	return shellStartFailure(fmt.Sprintf("The command started, but Evener could not record its job and stopped it: %v\nIt may already have changed something: check before you run it again.", err))
 }
 
@@ -254,12 +259,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	if args.Background {
 		if err := jm.commitDelayedShell(run); err != nil {
 			handle.Signal()
-			if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-				go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-			} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-				jm.discardDelayedShell(run)
-			}
-			return shellNotRecorded(err)
+			return jm.shellNotRecorded(run, err)
 		}
 		jm.armLongRunningReminder()
 		go jm.finalizeShellWhenDone(run, waitCh, &runtimeTimedOut)
@@ -351,12 +351,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 		jm.mu.Unlock()
 		if err := jm.commitDelayedShell(run); err != nil {
 			handle.Signal()
-			if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-				go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-			} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-				jm.discardDelayedShell(run)
-			}
-			return shellNotRecorded(err)
+			return jm.shellNotRecorded(run, err)
 		}
 		output, total, truncated, _ := tailOutput(run.output, shellDefaultTailBytes)
 		jm.armLongRunningReminder()
@@ -494,12 +489,7 @@ func (c *startOnlyContext) detachStart() {
 func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait shellWaitResult) shellResult {
 	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.exitCode, wait.signalName, true, wait.err)
 	if err := jm.commitDelayedShell(run); err != nil {
-		if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
-			go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
-		} else if !errors.Is(err, errDelayedShellStartForwardFailed) {
-			jm.discardDelayedShell(run)
-		}
-		return shellNotRecorded(err)
+		return jm.shellNotRecorded(run, err)
 	}
 	output, total, truncated, _ := tailOutput(run.output, shellDefaultTailBytes)
 	dropped := run.output.RetainedStart()

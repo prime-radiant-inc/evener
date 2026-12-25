@@ -251,8 +251,8 @@ func TestWriter_PeriodicSync_SyncsAfterIntervalExpires(t *testing.T) {
 	}
 	defer w.Close()
 
-	// No background sync comes due while the test runs.
-	w.SyncInterval = time.Hour
+	// Set a very short sync interval.
+	w.SyncInterval = 1 * time.Millisecond
 
 	// Write first entry.
 	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("first")), RecordOptions{Door: DoorBuffered}); err != nil {
@@ -262,7 +262,7 @@ func TestWriter_PeriodicSync_SyncsAfterIntervalExpires(t *testing.T) {
 	// Advance lastSync into the past so the interval appears elapsed without
 	// sleeping: the test is in the same package so it can reach the field directly.
 	w.mu.Lock()
-	w.lastSync = time.Now().Add(-2 * w.SyncInterval)
+	w.lastSync = time.Now().Add(-2 * time.Millisecond)
 	w.mu.Unlock()
 
 	// Next write should trigger a sync because the interval has elapsed.

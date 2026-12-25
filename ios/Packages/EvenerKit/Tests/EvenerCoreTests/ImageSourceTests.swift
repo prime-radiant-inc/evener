@@ -145,38 +145,3 @@ import Testing
         }
     }
 }
-
-/// What a read of an image says when it gets none: that this answer stands,
-/// or that a later read may bring the image.
-@MainActor
-struct HubImageReadTests {
-    private struct Answering: HubHTTPClient {
-        let status: Int
-
-        func send(_ request: HubHTTPRequest, responseLimit: Int) async throws(HubHTTPError) -> HubHTTPResponse {
-            HubHTTPResponse(status: status, body: Data([1]))
-        }
-    }
-
-    private func read(answering status: Int) async throws -> Data {
-        let wire = try BoardHarness(http: Answering(status: status))
-        let storage = InMemoryPersistence()
-        let hub = HubScope(
-            hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
-            settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
-        return try await hub.imageData(src: "/s/worker:task/images/\(String(repeating: "ab", count: 32))")
-    }
-
-    /// A hub answers 503 while the session's machine is away, and a proxy 502
-    /// or 504 while the hub is.
-    @Test(arguments: [500, 502, 503, 504])
-    func aServerThatCannotAnswerNowIsAskedAgain(_ status: Int) async throws {
-        await #expect(throws: TranscriptImageError.unreachable) { try await read(answering: status) }
-    }
-
-    @Test(arguments: [400, 403, 404])
-    func aRefusalStands(_ status: Int) async throws {
-        await #expect(throws: TranscriptImageError.refused(status: status)) { try await read(answering: status) }
-        #expect(try await read(answering: 200) == Data([1]))
-    }
-}

@@ -55,7 +55,6 @@ func newACPMCPFixture(t *testing.T) *acpMCPFixture {
 	t.Setenv("XDG_STATE_HOME", xdg)
 	t.Setenv("EVENER_HUB_TOKEN", "")
 	t.Setenv("EVENER_MODEL", "deliberately-invalid-native-model")
-	turnOffGoTelemetry(t)
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -78,25 +77,6 @@ func newACPMCPFixture(t *testing.T) *acpMCPFixture {
 		run:    t.TempDir(),
 		ctx:    ctx,
 		cancel: cancel,
-	}
-}
-
-// turnOffGoTelemetry turns Go's telemetry off in the config home the test has
-// set. A session forks `go env` as it starts, and with telemetry on that leaves
-// a detached process writing into the config home while the test's cleanup
-// removes it.
-func turnOffGoTelemetry(t *testing.T) {
-	t.Helper()
-	config, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(config, "go", "telemetry")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte("off\n"), 0600); err != nil {
-		t.Fatal(err)
 	}
 }
 

@@ -95,21 +95,6 @@ without reopening the picker or reloading the page. Only that hub's rows are
 affected; another hub's cached list and the controller's own models keep their
 cache behavior.
 
-## Starting a session on a remote host
-
-The iPhone's New session form reads the chosen host's models, launch defaults,
-harnesses, recent projects and the project's branch from that host's hub, and
-follows the controller's host list while it is open. When the host comes back,
-or the list shows it attached after it refused one of those reads as
-unavailable, the form reads all of them again without being reopened. This
-covers a controller restart, a detached host, and a form opened while the host
-is still attaching. A host that stays attached is not read again on each poll:
-a read it refuses twice waits until the host has left and returned.
-
-The reread keeps the draft as the person left it, including an effort changed
-while the reread is out. A chosen model stays chosen while the host still
-offers it. While a start or a host change is out, the reread waits for it.
-
 ## Sending to a shut-down remote session
 
 A remote session with no running daemon reports `notLoaded`. When its host
@@ -153,17 +138,16 @@ A forwarded mutation whose response is lost is reported as outcome unknown
 rather than retried blindly, because the controller cannot tell whether the
 host applied it.
 
-Older history is read from the host's hub while it is connected, because a
-recorded command or turn can still change after it was first read. A page the
-controller has already read in full is served from its retained window while the
-host is detached, so continuing that page keeps working, also from a smaller page
-read out of it since; only a page outside the retained window needs the
-connection back. The window holds each item, and each turn's status and usage, as
-last observed: a page that reaches only part of a turn updates that turn for all
-of its retained items. Work that ended on the host
-meanwhile still shows as running there. When the host is back, the controller
-tells subscribed clients to read again; the iPhone then corrects the older pages
-it holds [in place](history-content.md).
+Older history in the full view is read from the host's hub while it is connected,
+because a recorded command or turn can still change after it was first read. A
+page the controller has already read in full is served from its retained window
+while the host is detached, so continuing that page keeps working; a page outside
+the retained window needs the connection back. Older outline pages always do. The
+window holds each item, and each turn's status and usage, as last observed: a
+page that reaches only part of a turn updates that turn for all of its retained
+items. Work that ended on the host meanwhile still shows as running there. When a
+resync makes the iPhone read again, it corrects the older pages it holds
+[in place](history-content.md).
 
 ## Related
 

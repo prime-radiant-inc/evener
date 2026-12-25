@@ -424,24 +424,6 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(acceptedStates(.send, method: "turn/start", status: "closed") == [.nextTurn, .nextTurn])
     }
 
-    /// The turn of the start ended before the conversation held it. It is not on
-    /// its way on any phone, whatever its own copy says, and nothing is left
-    /// for the person to decide.
-    @Test(arguments: ["idle", "active", "closed", "notLoaded"])
-    func anEndedStartReadsAsEndedOnEveryPhone(status: String) {
-        let mutation = PendingMutation(
-            clientMutationId: "m", method: "turn/start", input: [InputItem(type: "text", text: "also this")],
-            executionState: "failureRecording")
-        let own = PendingInput(id: "m", text: "also this", attachmentCount: 0, delivery: .sending)
-        for pending in [[], [own]] {
-            let rows = PendingRows(
-                queue: QueueState(depth: 0), statusType: status, pending: pending, projected: [mutation])
-            #expect(rows.shown.map(\.state) == [.ended])
-            #expect(rows.shown.map(\.text) == ["also this"])
-            #expect(rows.inDock.isEmpty)
-        }
-    }
-
     /// Once a turn has taken a message it is on its way whatever the last
     /// status said, and a message still in the queue is the queue's row.
     @Test func aProjectedMessageHasOneRowWhereverItStands() {
@@ -484,10 +466,41 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         let half = PendingRows(
             queue: QueueState(depth: 1, ids: ["queue_10"], texts: ["words of queue_10"]), statusType: "active",
             pending: [], projected: named)
-        #expect(half.shown.map(\.id) == ["queue:queue_10", "pending:b"])
+        #expect(half.shown.map(\.id) == ["pending:b", "queue:queue_10"])
         // A queue that names none of its entries proves nothing about them.
         let unnamed = PendingRows(queue: QueueState(depth: 2), statusType: "active", pending: [], projected: named)
         #expect(unnamed.shown.allSatisfy { $0.state == .queued })
+    }
+
+    private func queued(_ id: String, _ entry: String, state: String = "accepted") -> PendingMutation {
+        PendingMutation(
+            clientMutationId: id, method: "turn/queue", input: [InputItem(type: "text", text: id)],
+            executionState: state, queueEntryIds: [entry])
+    }
+
+    /// The queue runs from its front, so a message that left it stands ahead
+    /// of the rest from the first frame without it, in every status and
+    /// whichever phone sent it.
+    @Test(arguments: ["active", "idle"], [true, false])
+    func aMessageThatLeftTheQueueStandsAheadOfTheRest(status: String, sentHere: Bool) {
+        let own = PendingInput(id: "m1", text: "m1", attachmentCount: 0, delivery: .queued, kind: .queue)
+        for state in ["accepted", "claimed", "failureRecording"] {
+            let rows = PendingRows(
+                queue: QueueState(depth: 1, ids: ["queue_10"]), statusType: status, pending: sentHere ? [own] : [],
+                projected: [queued("m1", "queue_9", state: state), queued("m2", "queue_10")])
+            #expect(rows.shown.map(\.id) == ["pending:m1", "queue:queue_10"], "\(state)")
+        }
+    }
+
+    /// The session can name a message it has just queued before the queue
+    /// with it arrives.
+    @Test(arguments: ["active", "idle"], [true, false])
+    func aMessageTheQueueDoesNotListYetStandsBehindIt(status: String, sentHere: Bool) {
+        let own = PendingInput(id: "m2", text: "m2", attachmentCount: 0, delivery: .queued, kind: .queue)
+        let rows = PendingRows(
+            queue: QueueState(depth: 1, ids: ["queue_9"]), statusType: status, pending: sentHere ? [own] : [],
+            projected: [queued("m1", "queue_9"), queued("m2", "queue_10")])
+        #expect(rows.shown.map(\.id) == ["queue:queue_9", "pending:m2"])
     }
 
     /// The steer's receipt says which entries it took. Until the session names
@@ -499,10 +512,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         var steer = PendingInput(id: "own", text: "own words", attachmentCount: 0, delivery: .accepted, kind: .drain)
         steer.takenEntryIds = ["q1", "q2"]
         let taken = PendingRows(queue: queue, statusType: status, pending: [steer])
-        let running = status == ThreadStatusValue.active
-        #expect(
-            taken.shown.map(\.text)
-                == (running ? ["first", "second", "own words", "later"] : ["first", "second", "later", "own words"]))
+        #expect(taken.shown.map(\.text) == ["first", "second", "later", "own words"])
         #expect(taken.shown.filter { $0.text != "later" }.allSatisfy { $0.state == state })
         #expect(taken.inDock.map(\.text) == ["later"])
 
@@ -511,8 +521,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             input: [InputItem(type: "text", text: "first\nsecond\nown words")],
             executionState: "accepted", queueEntryIds: ["q1", "q2"])
         let named = PendingRows(queue: queue, statusType: status, pending: [steer], projected: [whole])
-        let words = "first\nsecond\nown words"
-        #expect(named.shown.map(\.text) == (running ? [words, "later"] : ["later", words]))
+        #expect(named.shown.map(\.text) == ["later", "first\nsecond\nown words"])
     }
 
     /// A steer brings the words of the messages it took ahead of its own.
@@ -562,103 +571,6 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.shown.map(\.text) == ["own words"])
     }
 
-    /// An input the session accepted as its `sequence`th.
-    private func accepted(
-        _ id: String, _ sequence: Int, method: String = "turn/steer", state: String = "accepted"
-    ) -> PendingMutation {
-        PendingMutation(
-            clientMutationId: id, method: method, input: [InputItem(type: "text", text: id)], executionState: state,
-            turnId: "turn_m\(sequence)")
-    }
-
-    private func own(
-        _ id: String, _ delivery: PendingInput.Delivery, kind: PendingInput.Kind = .steer
-    ) -> PendingInput {
-        PendingInput(id: id, text: id, attachmentCount: 0, delivery: delivery, kind: kind)
-    }
-
-    /// The ids sort against the order of acceptance, and this phone wrote its
-    /// second message before its first one reached the session.
-    @Test(arguments: ["active", "idle"])
-    func messagesOfEveryDeviceStandInTheSessionsOrder(status: String) {
-        let projected = ["z", "own1", "y", "own2", "a"].enumerated().map { accepted($0.element, $0.offset + 7) }
-        let rows = PendingRows(
-            queue: nil, statusType: status, pending: [own("own2", .accepted), own("own1", .accepted)],
-            projected: projected)
-        #expect(rows.shown.map(\.clientMutationId) == ["z", "own1", "y", "own2", "a"])
-    }
-
-    /// Only messages the session accepted move, and only ahead of ones it
-    /// accepted later.
-    @Test func whatTheSessionHasNotAcceptedKeepsItsPlace() {
-        let pending = [
-            own("uncertain", .uncertain), own("own1", .accepted), own("unsent", .sending), own("own2", .accepted),
-        ]
-        let rows = PendingRows(
-            queue: nil, statusType: "active", pending: pending,
-            projected: [accepted("z", 7), accepted("own1", 8), accepted("own2", 9), accepted("a", 10)])
-        #expect(rows.shown.map(\.clientMutationId) == ["uncertain", "z", "own1", "unsent", "own2", "a"])
-    }
-
-    /// A list in the order of its ids says nothing about the order among the
-    /// messages. The running turn still takes the steers before the queue.
-    @Test func aListInTheOrderOfItsIdsLeavesTheMessagesInTheirOrder() {
-        let rows = PendingRows(
-            queue: QueueState(depth: 1, ids: ["q1"]), statusType: "active", pending: [own("m", .accepted)],
-            projected: [accepted("a", 9), accepted("m", 8), accepted("z", 7)])
-        #expect(rows.shown.map(\.id) == ["pending:m", "pending:a", "pending:z", "queue:q1"])
-    }
-
-    /// The running turn takes the steers, so they go ahead of the queue. A
-    /// start waits for a turn of its own. At rest nothing passes the queue.
-    @Test func whatTheRunningTurnTakesStandsAheadOfTheQueue() {
-        let queue = QueueState(depth: 1, ids: ["q1"])
-        let pending = [own("unsent", .sending), own("own", .accepted)]
-        func order(_ status: String, _ projected: [PendingMutation]) -> [String] {
-            PendingRows(queue: queue, statusType: status, pending: pending, projected: projected).shown.map(\.id)
-        }
-        let waiting = [accepted("start", 3, method: "turn/start"), accepted("z", 7), accepted("own", 8), accepted("a", 9)]
-        #expect(
-            order("active", waiting)
-                == ["pending:z", "pending:own", "pending:a", "queue:q1", "pending:unsent", "pending:start"])
-        #expect(
-            order("idle", waiting)
-                == ["queue:q1", "pending:unsent", "pending:start", "pending:z", "pending:own", "pending:a"])
-        // The turn's own message is ahead of the steers it takes.
-        let claimed = [
-            accepted("start", 3, method: "turn/start", state: "claimed"), accepted("z", 7, state: "claimed"),
-            accepted("own", 8),
-        ]
-        #expect(
-            order("active", claimed)
-                == ["pending:start", "pending:z", "pending:own", "queue:q1", "pending:unsent"])
-    }
-
-    /// The session accepted a steer it does not list yet after those it lists.
-    /// A queued message its queue does not show yet is no place to go ahead of.
-    @Test func aSteerTheSessionDoesNotListYetStandsBehindTheOnesItLists() {
-        let pending = [own("queued", .queued, kind: .queue), own("own", .accepted)]
-        func order(_ queue: QueueState?) -> [String] {
-            PendingRows(queue: queue, statusType: "active", pending: pending, projected: [accepted("a", 7)]).shown.map(\.id)
-        }
-        #expect(
-            order(QueueState(depth: 1, ids: ["q1"])) == ["pending:a", "pending:own", "queue:q1", "pending:queued"])
-        #expect(order(nil) == ["pending:queued", "pending:own", "pending:a"])
-    }
-
-    /// The queue's frame can come before the one that names the steer. The
-    /// messages it took stay ahead of its own words.
-    @Test func aSteerStandsBehindTheMessagesItTookThatLeftTheQueue() {
-        var steer = own("own", .accepted, kind: .drain)
-        steer.takenEntryIds = ["q1"]
-        let first = PendingMutation(
-            clientMutationId: "first", method: "turn/queue", input: [InputItem(type: "text", text: "first")],
-            executionState: "accepted", queueEntryIds: ["q1"])
-        let rows = PendingRows(
-            queue: QueueState(depth: 1, ids: ["q2"]), statusType: "active", pending: [steer], projected: [first])
-        #expect(rows.shown.map(\.id) == ["pending:first", "pending:own", "queue:q2"])
-    }
-
     @Test func aControlHasNoRow() {
         let stop = PendingMutation(clientMutationId: "stop", method: "turn/interrupt", executionState: "interruptRequested")
         #expect(PendingRows(queue: nil, statusType: "active", pending: [], projected: [stop]).shown.isEmpty)
@@ -678,6 +590,25 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.shown.map(\.state) == [.held])
         let running = PendingRows(queue: QueueState(depth: 1, ids: ["q1"]), statusType: "active", pending: [])
         #expect(running.shown.map(\.state) == [.queued])
+    }
+
+    /// What a stopped session holds beside its queue goes with the next turn as
+    /// well, but only the queue's own messages are counted and folded.
+    @Test(arguments: ["ended", "closed", "notLoaded"])
+    func onlyTheQueuesMessagesAreCountedInAStoppedSession(_ status: String) {
+        let rows = PendingRows(
+            queue: QueueState(depth: 4, ids: ["a", "b", "c", "d"]), statusType: status,
+            pending: [PendingInput(id: "steer", text: "x", attachmentCount: 0, delivery: .accepted, kind: .steer)],
+            projected: [
+                PendingMutation(
+                    clientMutationId: "start", method: "turn/start", input: [InputItem(type: "text", text: "y")],
+                    executionState: "accepted")
+            ])
+        #expect(rows.shown.map(\.id) == ["queue:a", "queue:b", "queue:c", "pending:steer", "pending:start"])
+        #expect(rows.shown.allSatisfy { $0.state == .nextTurn })
+        #expect(rows.moreQueued == 1)
+        #expect(rows.moreInDock == 0)
+        #expect(rows.inTranscript(dockShowsWaiting: true) == rows)
     }
 
     /// No turn runs that a stopped session's queue could wait for: it goes

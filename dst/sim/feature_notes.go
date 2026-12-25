@@ -151,7 +151,7 @@ func (r *Runner) noteWaits(n *note) bool {
 func (r *Runner) showsWaiting(c *Client, chat int, region string, screen []string) bool {
 	return slices.ContainsFunc(r.notes, func(n *note) bool {
 		return n.client == c && n.chat == chat && n.kind == typed && n.boot == c.Boot && r.noteWaits(n) &&
-			(region == "overview session info" || slices.ContainsFunc(screen, func(line string) bool { return strings.Contains(line, n.text) }))
+			slices.ContainsFunc(screen, func(line string) bool { return strings.Contains(line, n.text) })
 	})
 }
 

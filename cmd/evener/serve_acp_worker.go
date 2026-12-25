@@ -372,7 +372,6 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 		return response, normalized
 	}
 	w.mu.Lock()
-	w.recordStoppedInputLocked()
 	w.publishQueueLocked()
 	w.mu.Unlock()
 	if w.fullHost != nil {

@@ -18,7 +18,7 @@ import (
 var patched = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/(\S+)`)
 
 // clientTrees hold the product code that the client hosts bundle.
-var clientTrees = []string{"cmd/evener-hub/frontend", "appwire-client/typescript", "mobile-native", "ios"}
+var clientTrees = []string{"cmd/evener-hub/frontend", "appwire-client/typescript", "ios"}
 
 // undo applies a patch without touching the checkout: Go files are replaced
 // through the overlay, client sources in a copy of their trees under

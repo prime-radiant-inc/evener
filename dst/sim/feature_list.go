@@ -15,13 +15,7 @@ var _ = Register(&Feature{
 	User: []Move{
 		{60, func(g *generator, c int) (Step, bool) { return g.stopInList(c) }},
 		{25, func(g *generator, c int) (Step, bool) {
-			id := g.p.Clients[c].ID
-			if g.open[c] != 0 && g.p.Clients[c].Kind != "web" { // the conversation covers the list
-				g.open[c] = 0
-				g.add(Step{Do: "leave", On: id})
-				g.at += int64(g.r.in(50, 900))
-			}
-			return Step{Do: "favorite", On: id, N: g.r.n(4) / 3}, g.p.Clients[c].Kind != "ios"
+			return Step{Do: "favorite", On: g.p.Clients[c].ID, N: g.r.n(4) / 3}, g.p.Clients[c].Kind == "web"
 		}},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){

@@ -1678,8 +1678,6 @@ func TestDelegateAttentionRestore_HoldsOffIdleReleaseMidWake(t *testing.T) {
 	t.Parallel()
 	workspace := t.TempDir()
 	adapter := &fakeAdapter{name: "openai"}
-	// A failed first run would bar the delegate from the wake.
-	adapter.setSteps([]func(llm.Request) llm.Response{func(llm.Request) llm.Response { return agenttest.FinalResponse("idle") }})
 	client := llm.NewClient()
 	client.Register(adapter)
 	profile := withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))

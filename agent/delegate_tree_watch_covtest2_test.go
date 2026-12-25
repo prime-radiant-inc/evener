@@ -13,7 +13,7 @@ func TestAcquireWatchDelivery_NewDelivery(t *testing.T) {
 	seedDelegateControllerRunning(t, c, "dlg_source", "")
 	seedDelegateControllerRunning(t, c, "dlg_recv", "")
 
-	receipt, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1)
+	receipt, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1, false)
 	if err != nil {
 		t.Fatalf("AcquireWatchDelivery: %v", err)
 	}
@@ -32,11 +32,11 @@ func TestAcquireWatchDelivery_Idempotent(t *testing.T) {
 	seedDelegateControllerRunning(t, c, "dlg_source", "")
 	seedDelegateControllerRunning(t, c, "dlg_recv", "")
 
-	first, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1)
+	first, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1, false)
 	if err != nil {
 		t.Fatalf("first AcquireWatchDelivery: %v", err)
 	}
-	second, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1)
+	second, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1, false)
 	if err != nil {
 		t.Fatalf("second AcquireWatchDelivery: %v", err)
 	}
@@ -53,12 +53,12 @@ func TestAcquireWatchDelivery_StaleLeaseMismatch(t *testing.T) {
 	seedDelegateControllerRunning(t, c, "dlg_recv", "")
 	seedDelegateControllerRunning(t, c, "dlg_other", "")
 
-	_, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1)
+	_, err := c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1, false)
 	if err != nil {
 		t.Fatalf("first AcquireWatchDelivery: %v", err)
 	}
 	// Same deliveryID and updateSeq but different source — should return stale lease error.
-	_, err = c.AcquireWatchDelivery("dlg_other", 1, "dlg_recv", "delivery-1", 1)
+	_, err = c.AcquireWatchDelivery("dlg_other", 1, "dlg_recv", "delivery-1", 1, false)
 	if err == nil {
 		t.Fatal("expected stale lease error for mismatched source")
 	}
@@ -76,7 +76,7 @@ func TestAcquireWatchDelivery_StopIntersects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StopSubtree: %v", err)
 	}
-	_, err = c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1)
+	_, err = c.AcquireWatchDelivery("dlg_source", 1, "dlg_recv", "delivery-1", 1, false)
 	if err == nil {
 		t.Fatal("expected target busy error for stop intersection")
 	}
@@ -87,7 +87,7 @@ func TestAcquireWatchDelivery_StopIntersects(t *testing.T) {
 func TestAcquireWatchDelivery_ValidationError(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	// No delegates seeded — source not found.
-	_, err := c.AcquireWatchDelivery("dlg_nonexistent", 1, "", "delivery-1", 1)
+	_, err := c.AcquireWatchDelivery("dlg_nonexistent", 1, "", "delivery-1", 1, false)
 	if err == nil {
 		t.Fatal("expected validation error for nonexistent source")
 	}
@@ -113,11 +113,9 @@ func TestRepairStableWatchDeliveriesForBootstrap_DirectoryStoreFile(t *testing.T
 	if err := os.MkdirAll(storePath, 0o755); err != nil {
 		t.Fatalf("mkdir store path: %v", err)
 	}
-	if err := repairStableWatchDeliveriesForBootstrap(c); err != nil {
-		t.Fatalf("one delegate's journal failed the whole repair: %v", err)
-	}
-	if !c.storageUnavailable("dlg_target") {
-		t.Fatal("the delegate whose journal cannot be read was not set aside")
+	err := repairStableWatchDeliveriesForBootstrap(c)
+	if err == nil {
+		t.Fatal("expected error for directory store file")
 	}
 }
 

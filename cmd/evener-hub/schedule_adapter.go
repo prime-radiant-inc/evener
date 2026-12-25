@@ -105,7 +105,7 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 	}
 	var pending []string
 	for _, m := range thread.Evener.PendingMutations {
-		if id := strings.TrimSpace(m.TurnID); id != "" && m.ExecutionState != appwire.PendingMutationEnded {
+		if id := strings.TrimSpace(m.TurnID); id != "" {
 			pending = append(pending, id)
 		}
 	}
@@ -159,10 +159,6 @@ func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.Laun
 		params.LaunchOverrides = &appwire.LaunchConfigLayer{Sandbox: sandbox}
 	}
 	resp, err := hubThreadStart(ctx, a.cfg, a.sources, params)
-	if _, uncertain := errors.AsType[hubcore.UncertainCreationError](err); uncertain {
-		// Asking again until the slot's grace ends would change nothing.
-		return schedule.LaunchResult{}, fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
-	}
 	if err != nil {
 		return schedule.LaunchResult{}, classifyScheduleTurnError(err)
 	}
@@ -224,24 +220,14 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 	cold := liveResp.BootGeneration == appwire.DaemonlessBootGeneration ||
 		liveResp.Thread.Status.Type == appwire.ThreadStatusClosed ||
 		liveResp.Thread.Status.Type == appwire.ThreadStatusNotLoaded
-	pending := liveResp.Thread.Evener.PendingMutations
 	if status, errMsg, found := findTurnStatus(liveResp.Thread.Turns, turnID); found {
 		if cold && status == schedule.StatusRunning {
 			return schedule.RunStatus{DaemonDead: true}, nil
 		}
-		if status == schedule.StatusRunning && slices.ContainsFunc(pending, func(m appwire.PendingMutation) bool {
-			return m.TurnID == turnID && m.ExecutionState == appwire.PendingMutationEnded
-		}) {
-			// Scheduled text carries no files, so only a Stop ends its start
-			// before the message is recorded: the turn stays open for the message.
-			status = schedule.StatusInterrupted
-		}
 		return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: cold}, nil
 	}
 	active := !cold && turnID != "" && (strings.TrimSpace(liveResp.Thread.Evener.ActiveTurnID) == turnID ||
-		slices.ContainsFunc(pending, func(m appwire.PendingMutation) bool {
-			return m.TurnID == turnID && m.ExecutionState != appwire.PendingMutationEnded
-		}))
+		slices.ContainsFunc(liveResp.Thread.Evener.PendingMutations, func(m appwire.PendingMutation) bool { return m.TurnID == turnID }))
 	if active {
 		return schedule.RunStatus{Status: schedule.StatusRunning}, nil
 	}
@@ -363,7 +349,7 @@ func scheduleThreadApprovalPending(thread appwire.Thread) bool {
 
 func hasPendingScheduleMutation(pending []appwire.PendingMutation) bool {
 	for _, mutation := range pending {
-		if mutation.ExecutionState == "incorporated" || mutation.ExecutionState == appwire.PendingMutationEnded {
+		if mutation.ExecutionState == "incorporated" {
 			continue
 		}
 		switch mutation.Method {

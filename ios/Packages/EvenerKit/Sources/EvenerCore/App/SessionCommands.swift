@@ -178,8 +178,9 @@ extension SessionScope {
         do {
             _ = try await context.session.call(.threadCompactStart, ThreadCompactStartParams(ref: ref))
         } catch HubConnectionError.timedOut {
-            // The answer comes when the compaction ends, however long that
-            // takes. The thread's status shows it running and over.
+            // A daemon of an older version answers when the compaction ends,
+            // however long that takes. The thread's status shows it running
+            // and over.
         }
         thread.requestRead()
     }

@@ -25,11 +25,8 @@ public enum HubReach: Hashable, Sendable {
 public enum TranscriptImageError: Error, Hashable, Sendable {
     /// The image names nothing that can be fetched.
     case unavailable
-    /// The hub, or the site the image is on, answered with this status, and
-    /// would again.
+    /// The hub, or the site the image is on, answered with this status.
     case refused(status: Int)
-    /// No answer, or one that says the image cannot be had just now, as while
-    /// the session's machine is away. A later read may bring it.
     case unreachable
     /// The image is larger than this app reads.
     case tooLarge
@@ -316,11 +313,10 @@ public final class HubScope {
             } catch {
                 throw TranscriptImageError.unreachable
             }
-            switch response.status {
-            case 200..<300: return response.body
-            case 500...: throw TranscriptImageError.unreachable
-            default: throw TranscriptImageError.refused(status: response.status)
+            guard (200..<300).contains(response.status) else {
+                throw TranscriptImageError.refused(status: response.status)
             }
+            return response.body
         }
     }
 
