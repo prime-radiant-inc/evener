@@ -252,7 +252,7 @@ func (o *sessionOperations) Steer(ctx context.Context, params appwire.TurnSteerP
 			return appwire.TurnSteerResponse{}, err
 		}
 		if err := prepareInputMode(ctx, source, params.Ref, params.ThreadID, params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, nil); err != nil {
-			return appwire.TurnSteerResponse{}, err
+			return appwire.TurnSteerResponse{}, refusedBeforeSend(params.ClientMutationID, err)
 		}
 		return source.SteerTurn(ctx, params)
 	})
@@ -286,7 +286,7 @@ func (o *sessionOperations) Queue(ctx context.Context, params appwire.TurnQueueP
 			return appwire.TurnQueueResponse{}, err
 		}
 		if err := prepareInputMode(ctx, source, params.Ref, "", params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, nil); err != nil {
-			return appwire.TurnQueueResponse{}, err
+			return appwire.TurnQueueResponse{}, refusedBeforeSend(params.ClientMutationID, err)
 		}
 		return source.QueueTurn(ctx, params)
 	})

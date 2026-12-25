@@ -1073,6 +1073,21 @@ func MutationNotAccepted(clientMutationID, message string) WireError {
 	}
 }
 
+// ClearBlockedReason says which unfinished work keeps a thread from being
+// cleared, or is empty when none does. A daemon and a hub in front of it refuse
+// the same Clear with the same words.
+func ClearBlockedReason(turn, queued, approval bool) string {
+	switch {
+	case turn:
+		return "thread has unresolved turn work"
+	case queued:
+		return "thread has unresolved queued work"
+	case approval:
+		return "thread has unresolved approval work"
+	}
+	return ""
+}
+
 // NotAccepted marks the refusal as a request that wasn't carried out and isn't
 // to be retried as it is, since it would be refused the same way.
 // clientMutationID names the refused mutation, or is empty when the request

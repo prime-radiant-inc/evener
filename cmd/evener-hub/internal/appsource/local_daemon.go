@@ -1578,7 +1578,7 @@ func (s *LocalDaemonSource) UrlsRemove(ctx context.Context, params appwire.UrlsR
 }
 
 func (s *LocalDaemonSource) ClearThread(ctx context.Context, params appwire.ThreadClearParams) (appwire.ThreadClearResponse, error) {
-	return localForward(ctx, s, params.Ref, func(ctx context.Context, client *appwire.Client) (appwire.ThreadClearResponse, error) {
+	return localForwardMutation(ctx, s, params.Ref, params.ClientMutationID, func(ctx context.Context, client *appwire.Client) (appwire.ThreadClearResponse, error) {
 		return client.ThreadClear(ctx, params)
 	})
 }

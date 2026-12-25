@@ -864,6 +864,47 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 	return adoptCallerMutationID(err, clientMutationID)
 }
 
+// refusedBeforeSend names clientMutationID as not accepted by err, a failure
+// the hub met before it sent the mutation to a daemon. Only the place that
+// knows nothing was sent may call it: a daemon can answer with the same code
+// and text.
+//
+// A few failures keep their own answer. A read that failed decided nothing (see
+// uncheckedError); a session without a daemon is what a resume is for; a
+// deleted target, a recovery or restart fence and a refused request shape each
+// tell the client more; and the caller's own cancellation is no mutation
+// outcome.
+//
+// A failure that says it passes by itself, as a daemon on its way out does,
+// leaves the mutation to be sent again.
+func refusedBeforeSend(clientMutationID string, err error) error {
+	if _, unchecked := errors.AsType[uncheckedError](err); unchecked ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		isSessionUnavailableError(err) || !resumeMayRecover(err) || isShapeRefusal(err) {
+		return err
+	}
+	refusal := appserver.WireError(err)
+	if data, _ := typedWireErrorData(err); data.RetryDisposition == appwire.RetryDispositionAutomatic {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+	} else {
+		refusal = refusal.NotAccepted(clientMutationID)
+	}
+	return causedWireError{wire: refusal, cause: err}
+}
+
+// uncheckedError is the failure of a read that a check before the send needed.
+// The check could not be made, which says nothing for or against the request.
+type uncheckedError struct{ error }
+
+func (e uncheckedError) Unwrap() error { return e.error }
+
+// refusesRead reports whether a read failed with an answer that asking again
+// would only repeat: the request, its method or its target is refused.
+func refusesRead(err error) bool {
+	wire := appserver.WireError(err)
+	return wire.Code == appwire.CodeInvalidParams || wire.Code == appwire.CodeInvalidRequest || wire.Code == appwire.CodeMethodNotFound
+}
+
 // requireClientMutationID refuses a mutation request that carries no
 // clientMutationId, which every receipt-bearing mutation correlates on.
 func requireClientMutationID(clientMutationID string) error {
@@ -1010,6 +1051,14 @@ func correlateRetryFailure(clientMutationID string, err error) error {
 		if enriched := nameTargetDeletedFailure(clientMutationID, err); enriched != nil {
 			return enriched
 		}
+	}
+	// Nothing was sent when the read before it failed. The client offers the
+	// request again, unless the read would only get the same refusal.
+	if unchecked, ok := errors.AsType[uncheckedError](err); ok && resumeMayRecover(err) {
+		if refusesRead(err) {
+			return refusedBeforeSend(clientMutationID, unchecked.error)
+		}
+		return unservedMutationError(clientMutationID, err)
 	}
 	return blockedUnknownMutationError(clientMutationID, err)
 }
