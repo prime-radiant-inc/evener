@@ -1424,11 +1424,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		return appwire.ThreadReadResponse{}, err
 	}
 	if cfg.Roster != nil {
-		if _, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
+		if _, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
 			if err := refreshReadRoster(ctx, cfg.Roster, "resolve"); err != nil {
 				// Refresh may fail on an unrelated marker. Recheck the target
 				// before allowing its saved, non-authoritative projection.
-				_, required, ownershipErr = restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
+				_, required, ownershipErr = threadReadOwner(ctx, cfg, params.Ref, params.ThreadID)
 				if ctx.Err() != nil || (!required && !isDaemonDiscoveryError(ownershipErr)) {
 					return appwire.ThreadReadResponse{}, appwire.Unavailable(err.Error())
 				}
@@ -1610,7 +1610,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		allowPast := allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if _, local := localPastThreadID(params); local && cfg.Roster != nil && daemonOwnershipMayHaveChanged(err) {
 			refreshErr := refreshReadRoster(ctx, cfg.Roster, "hub")
-			_, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
+			_, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID)
 			if ctx.Err() != nil {
 				return appwire.ThreadReadResponse{}, ctx.Err()
 			}
@@ -1676,7 +1676,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			// shape or asked for ServingFacts; an ordinary saved fallback takes
 			// no roster snapshot.
 			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
-			absenceConfirmed := wantAbsence && rosterEstablishesAbsence(ctx, cfg, params)
+			absenceConfirmed := wantAbsence && threadReadAbsence(ctx, cfg, params)
 			archived := needsOwnSavedReadShape(params) && absenceConfirmed
 			savedParams := savedFallbackReadParams(params)
 			if archived {
