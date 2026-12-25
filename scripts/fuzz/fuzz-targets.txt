@@ -454,6 +454,7 @@ native:.:./cmd/evener-doctor:FuzzRun
 native:.:./cmd/evener-doctor:FuzzDoctorCoverage
 native:.:./cmd/evener-fuzz-harvest:FuzzSanitize
 native:.:./cmd/evener-fuzz-harvest:FuzzHarvestProgram
+native:.:./cmd/evener-gate:FuzzReadIndex
 native:.:./cmd/evener-hub/internal/fspaths:FuzzResolveInRoot
 native:.:./cmd/evener-hub/internal/fspaths:FuzzSanitizeDirPrefix
 native:.:./cmd/evener-hub/internal/fspaths:FuzzFSPathsBehaviorProgram

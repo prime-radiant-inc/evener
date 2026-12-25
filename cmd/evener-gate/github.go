@@ -77,7 +77,7 @@ type apiJob struct {
 	CompletedAt time.Time `json:"completed_at"`
 	// Steps are the job's steps when GitHub describes it, and in an index
 	// those of them that failed.
-	Steps []apiStep `json:"steps,omitempty"`
+	Steps []apiStep `json:"steps,omitzero"`
 }
 
 type apiStep struct {
