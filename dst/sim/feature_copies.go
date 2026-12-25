@@ -205,7 +205,11 @@ func (r *Runner) forkPoint(chat *Chat, marker string, found func(key string)) {
 // offered reports whether a client offers in the box of a copy what was said
 // in the conversation that it is a copy of.
 func (r *Runner) offered(chat *Chat, marker string) bool {
-	return chat != nil && chat.From != nil && slices.ContainsFunc(r.Sent, func(x *Submission) bool { return x.Marker == marker && x.Chat != chat.Slot })
+	copied := chat != nil && chat.From != nil
+	for _, old := range r.Chats { // the box outlasts a Clear
+		copied = copied || chat != nil && old.Of == chat.Slot && old.From != nil
+	}
+	return copied && slices.ContainsFunc(r.Sent, func(x *Submission) bool { return x.Marker == marker && x.Chat != chat.Slot })
 }
 
 // replied learns from an answer of the hub which conversations there are now.
@@ -393,6 +397,31 @@ func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
 	}
 	if d := diff(want, got); d != "" {
 		r.W.fault("disagree", fmt.Sprintf("chat %d is a copy of chat %d: %s\n before the point %v\n in the copy %v", c.Slot, c.From.Slot, d, want, got))
+	}
+}
+
+// undone finds conversations that are what they were before a Clear again,
+// which a crash of the daemon can do.
+func (r *Runner) undone() {
+	for _, old := range r.chats() {
+		c := r.Chats[old.Of]
+		if old.Gone != "cleared" || c == nil || c.Gone != "" {
+			continue
+		}
+		var now final
+		if !r.ask("thread/read", map[string]any{"ref": r.refOf(c), "includeTurns": false}, &now) || now.Thread.ID != old.ID {
+			continue
+		}
+		what := fmt.Sprintf("chat %d is again what it was before the Clear at %v", c.Slot, old.Born)
+		if len(r.W.troubles) == 0 {
+			r.W.fault("disagree", what)
+		} else {
+			r.W.known("clear undone", what)
+		}
+		old.ID, c.ID = c.ID, old.ID
+		old.File, c.File = c.File, old.File
+		old.From, c.From = c.From, old.From
+		old.Cut, c.Cut = c.Cut, old.Cut
 	}
 }
 

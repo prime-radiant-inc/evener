@@ -170,7 +170,7 @@ func (r *Runner) checkFallbacks() {
 	}
 	past := map[string]bool{} // a session keeps the list that it was started with
 	for _, c := range r.chats() {
-		past[c.ID] = c.past
+		past[c.ID] = c.past || c.Host != "" // only the first machine has such a list
 	}
 	for i, x := range r.W.Provider.Calls {
 		if past[x.Session] {

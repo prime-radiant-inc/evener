@@ -232,10 +232,15 @@ func (v *versions) edit(p *kernel.Proc, path string, data []byte) {
 	}
 }
 
-// farOlder reports whether the program that is installed on the second machine
-// has an older protocol than the first machine's hub.
+// farOlder reports whether the second machine has an older protocol than the
+// first machine's hub: the program installed there, or the hub that runs, which
+// was started while the first machine was older still.
 func (v *versions) farOlder() bool {
-	return v != nil && slices.Contains(v.installed[farHost], protocol) && !slices.Contains(v.hub(), protocol)
+	if v == nil || v.r.W.Far == nil || slices.Contains(v.hub(), protocol) {
+		return false
+	}
+	h := v.hubAt(farHost)
+	return slices.Contains(v.installed[farHost], protocol) || h != nil && slices.Contains(v.running[h], protocol)
 }
 
 // ask gives the second machine's program a protocol that it does not have, if

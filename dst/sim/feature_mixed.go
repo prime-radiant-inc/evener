@@ -117,7 +117,7 @@ func upgrade(r *Runner, c *Client, s Step) {
 		r.Do(Step{Do: "reload", On: s.On, Mode: "close", For: s.For})
 	case s.On == farHost && r.W.Far != nil:
 		stopFarHub(r, nil, s)
-		if refused && !r.versions.farOlder() { // the hub has given up on it, until somebody presses Connect
+		if refused && !slices.Contains(r.versions.installed[farHost], protocol) { // the hub has given up on it, until somebody presses Connect
 			r.later("connect", s.For+3000, func() { r.call(appwire.MethodEvenerHostAttach, map[string]any{"host": farHost}, nil) })
 		}
 	case s.On != "hub":

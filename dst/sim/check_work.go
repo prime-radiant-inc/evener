@@ -182,7 +182,7 @@ func (r *Runner) checkWork(last bool) {
 			continue // reported with the records
 		}
 		dir := strings.TrimSuffix(c.File, ".transcript.jsonl")
-		alive := c.Daemon != nil && !c.Daemon.Exited && !r.stopPressed(c) && !root.asking()
+		alive := c.Daemon != nil && !c.Daemon.Exited && !r.stopPressed(c) && !root.asking() && c.Gone != "cleared"
 		helpers := readHelpers(filepath.Join(dir, "delegates.jsonl"))
 		above := func(id string, is func(h *helper) bool) bool { // it, or somebody above it
 			for h := helpers[id]; h != nil; h = helpers[h.parent] {

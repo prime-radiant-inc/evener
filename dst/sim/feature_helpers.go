@@ -146,7 +146,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 				r.W.fault("repeated", fmt.Sprintf("notice %s was delivered %d times to chat %d", id, n, c.Slot))
 			}
 		}
-		if c.Daemon.Exited || rec.asking() {
+		if c.Daemon.Exited || rec.asking() || c.Gone == "cleared" {
 			continue // delivered when the session is resumed, or has its answer
 		}
 		text := plain.Replace(told.String())
@@ -155,7 +155,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 				if !call.Result {
 					continue
 				}
-				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) && !sawEnd(text, m[1]) {
+				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) && !sawEnd(text, m[1]) && !c.copied(m[1]) {
 					r.W.fault("lost", fmt.Sprintf("chat %d never heard that background job %s ended", c.Slot, m[1]))
 				}
 				d, child := delegateID.FindStringSubmatch(call.Text), childID.FindStringSubmatch(call.Text)
@@ -169,6 +169,17 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 			}
 		}
 	}
+}
+
+// copied reports whether a job belongs to the conversation that this one is a
+// copy of, or to one further back. Only its owner is told of its end.
+func (c *Chat) copied(job string) bool {
+	for from := c.From; from != nil; from = from.From {
+		if from.ID != "" && strings.Contains(job, from.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 // sawEnd reports whether the model asked about a job and was told that it had
