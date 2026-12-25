@@ -843,6 +843,47 @@ test("a resume-required session keeps its unattempted queued send's waiting row 
   expect(within(stack!).getByRole("button", { name: "Remove from queue" })).toBeTruthy();
 });
 
+// A killed daemon leaves its running call open in history. The row must read
+// as the same call does once its interruption is recorded, not as one that
+// still runs or finished.
+test.each(["shell", "run_code"])("a %s call cut off with its daemon reads as an interrupted one", async (toolName) => {
+  const rowFor = async (threadStatus: string, status: string) => {
+    const fake = connectReadyFakeClient();
+    fake.on("thread/read", () =>
+      versionedReadResponse("ref_a", {
+        status: { type: threadStatus },
+        turns: [
+          {
+            id: "turn_1",
+            status,
+            itemsView: "full",
+            items: [
+              { id: "i1", turnId: "turn_1", type: "userMessage", text: "go" },
+              { id: "call", turnId: "turn_1", type: "commandExecution", toolName, callId: "call", status },
+            ],
+          },
+        ],
+      }),
+    );
+    const view = render(
+      <ClientProvider client={fake}>
+        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
+      </ClientProvider>,
+    );
+    const row = await screen.findByTestId("tool-call-item");
+    // React numbers its generated ids per mount.
+    const markup = row.outerHTML.replace(/ aria-controls="[^"]*"/g, "");
+    view.unmount();
+    resetThreadsStoreForTests();
+    setMutationStorageForTests(mutationStorage);
+    return markup;
+  };
+  const running = await rowFor("active", "inProgress");
+  const recorded = await rowFor("notLoaded", "interrupted");
+  expect(recorded).not.toBe(running);
+  expect(await rowFor("notLoaded", "inProgress")).toBe(recorded);
+});
+
 // Stop cancels a locally owned, never-attempted row. It is not a held ghost
 // and must not produce a held outcome announcement.
 test("Stop keeps a dormant session's unattempted row in local queue ownership", async () => {
