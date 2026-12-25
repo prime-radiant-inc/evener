@@ -736,6 +736,10 @@ func queueHeadClaimable(snapshot *clientMutationSnapshot, steering steeringSampl
 	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
 		return false
 	}
+	if _, _, unfinished := activeIncorporatedQueueMutation(snapshot); unfinished {
+		// A queued message whose turn was cut short runs again first.
+		return false
+	}
 	head := snapshot.InputQueue[0]
 	turnID := snapshot.Journal[head.ClientMutationID].StableTurnID
 	return !clientMutationQueueEntryReserved(snapshot, head.ID) &&
