@@ -1243,7 +1243,8 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 		return nil
 	})
 	if err != nil {
-		if !transcriptRefusedClaim(err) {
+		// Only input the claim would have taken waits for the disk.
+		if claimed.ClientMutationID != "" {
 			s.waitForDisk()
 		}
 		return queuedInput{}, false, err
