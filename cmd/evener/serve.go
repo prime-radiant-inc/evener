@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -963,7 +964,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// history/updated extends. Preparation is the only fallible half; a
 	// transcript that belongs to another session is one this daemon must not
 	// serve.
-	workspaceRef := appwire.Ref{SourceID: "local", ThreadID: sess.ID()}.String()
+	workspaceRef := cmp.Or(sess.Meta().WorkspaceRef, appwire.LocalRef(sess.ID()).String())
 	prepared, err := deps.prepareAppIdentity("local", sess.ID(), workspaceRef, sess.TranscriptPath())
 	if err != nil {
 		sess.Close()

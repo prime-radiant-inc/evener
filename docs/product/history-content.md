@@ -178,6 +178,17 @@ Clear keeps the workspace ref but starts a new session. When a local live read
 names only the ref, the hub uses the responding session's journal for saved
 titles and turns. An explicit thread ID still selects its own journal.
 
+The replacement's metadata records the ref it took over (`workspace_ref`)
+before the daemon moves its rendezvous marker, and a later Clear hands that
+record on. A daemon that resumes the replacement serves the same ref, so a
+conversation stays cleared through a daemon exit, a crash and a hub restart.
+While no daemon serves the ref, the hub answers for it from the newest saved
+session that records it: reads by the ref, or by the ref and the thread ID it
+repeats, resume, fork, rename, the Board, the thread list and deletion all
+reach that session. The cleared session has no row of its own; its journal
+stays on disk and readable by its thread ID, and deleting the conversation
+removes both.
+
 Window and item cursors are hub-owned and bind the requested ref, source
 incarnation and projection. The client sends the requested ref with a cursor,
 and the hub checks that binding. A saved item's retained entry also records
@@ -185,7 +196,7 @@ the session whose journal supplied the item. A local fetch opens that
 journal, a forwarded fetch names it to the owning hub, and the requested ref
 still selects the owner. A read that named no thread of its own records none, so
 its fetch stays ref-only and the owning hub resolves its stable ref itself —
-including a cleared ref onto its live replacement. Window continuations retain
+including a cleared ref onto its replacement. Window continuations retain
 the original selection
 and bounds. A settled truncated item can carry a version-fenced fetch cursor.
 Before measuring or truncating a Manager window, the hub applies its visible image

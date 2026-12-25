@@ -2201,6 +2201,18 @@ func (i *PastIndex) RootIndex() *RootIndex {
 	return built
 }
 
+// CurrentSession names the session that answers for the conversation id opened,
+// from the saved record alone (see RootIndex.CurrentSession).
+func (i *PastIndex) CurrentSession(id string) string {
+	return i.RootIndex().CurrentSession(id)
+}
+
+// FindConversation is Find for a ref's thread ID: the row of the session that
+// answers for the conversation now.
+func (i *PastIndex) FindConversation(id string) (PastEntry, bool) {
+	return i.Find(i.CurrentSession(id))
+}
+
 // ConfirmAbsent reports whether a fresh disk probe establishes that no project
 // holds this session's metadata. A Find miss alone cannot establish absence:
 // unreadable or corrupt metadata also produces a miss.
