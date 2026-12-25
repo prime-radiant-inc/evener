@@ -98,6 +98,12 @@ reminders and human-note edits use the same steering rail, with daemon-sourced
 task steering rows carrying their `steeringKind` and user-sourced note steering
 carrying `source: user`.
 
+A prompt given on the command line, as in `evener --resume SESSION_ID 'prompt'`,
+is a fresh start as well: it clears both holds, takes the parked steers along,
+and the parked queue runs after it. A prompt the turn limit refuses clears
+nothing. What the harness writes itself and what a delegate's owner sends it are
+not the person's word and leave both holds.
+
 ## Messages from other sessions
 
 A top-level session can write to another on its own hub, or on a hub connected
