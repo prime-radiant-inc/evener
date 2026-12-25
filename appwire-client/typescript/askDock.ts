@@ -36,9 +36,10 @@ export interface AskDockRefState {
   // question" (the dock's render-time default).
   active: Record<string, string>;
   // Keys this client has finished with after its own durable send commit, for
-  // good unless that message is taken back before it leaves the client. Excluding them from the live scan for this ref prevents the
-  // original ask_user item from resurfacing before the eventual resolving
-  // reply is reflected in the transcript.
+  // good unless that message is taken back before it leaves the client.
+  // Excluding them from the live scan for this ref prevents the original
+  // ask_user item from resurfacing before the eventual resolving reply is
+  // reflected in the transcript.
   excludedKeys: Set<string>;
   // The answers each accepted send carried, by the id its host knows the
   // message by. takeBackAnswer reads it to undo exactly that send's exclusion.
