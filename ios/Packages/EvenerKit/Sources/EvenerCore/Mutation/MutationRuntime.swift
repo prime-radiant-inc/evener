@@ -84,12 +84,18 @@ public enum ComposerVerb: Hashable, Sendable {
     case send
     case resumeAndSend
     case queue
+    /// Queue behind this phone's own waiting messages, on a session a Send
+    /// resumes.
+    case resumeAndQueue
     case steer
     /// Steer that first drains the queue; fenced on the queue revision the
     /// person saw.
     case drain(expectedQueueRevision: UInt)
     /// Steer the queued entry at `index` now; fenced on its id.
     case promote(index: Int, entryId: String)
+
+    /// Whether the message authorizes resuming its session before it goes.
+    var resumes: Bool { self == .resumeAndSend || self == .resumeAndQueue }
 }
 
 extension MutationPayload {
@@ -100,7 +106,7 @@ extension MutationPayload {
         switch verb {
         case .send, .resumeAndSend:
             self = .start(TurnStartParams(ref: target.ref, expectedInstanceId: fence, input: input))
-        case .queue:
+        case .queue, .resumeAndQueue:
             self = .queue(TurnQueueParams(ref: target.ref, expectedInstanceId: fence, input: input))
         case .steer:
             self = .steer(TurnSteerParams(ref: target.ref, expectedInstanceId: fence, input: input))
@@ -451,10 +457,10 @@ public final class MutationRuntime {
                 return .refuse(.unsupported(unsupported))
             }
             let decision = thread.sendDecision(hasPendingSend: pendingSend, connected: true)
-            guard let verb = ComposerVerb(decision) else { return .refuse(.notAccepted(decision.reason)) }
+            guard let verb = ComposerVerb(decision, recovery: thread.sendRecovery) else { return .refuse(.notAccepted(decision.reason)) }
             // A second message bound in this pass sees the first as this
             // phone's pending send, as a second press would.
-            if verb == .send || verb == .resumeAndSend { pendingSend = true }
+            pendingSend = true
             return .bind(verb, to: bound)
         }
     }
@@ -576,7 +582,7 @@ public final class MutationRuntime {
             composerText: composerText,
             composerMentions: composerMentions,
             composerAttachmentAnchors: composerAttachmentAnchors)
-        intent.resumeForSend = !provisional && verb == .resumeAndSend
+        intent.resumeForSend = !provisional && verb.resumes
         intent.provisional = provisional
         let record = try store.enqueue(intent, barrier: barrier, clientMutationId: nil, submittedDraft: submittedDraft)
         if intent.resumeForSend { openTargets[target.ref] = nil }
@@ -721,21 +727,23 @@ public final class MutationRuntime {
         store.recovery(for: ref)
     }
 
-    /// Whether this phone has a turn/start of its own to `ref` the session has
-    /// not shown yet (ownPendingSend): a second message then queues behind it.
-    /// A provisional message counts: whatever its verb becomes, it was
-    /// pressed first.
+    /// Whether this phone has input of its own on its way to `ref` that opens
+    /// a turn on a session that reads idle (ownPendingSend): the next message
+    /// then queues behind it. A turn/start counts until the session shows it.
+    /// Any other input counts while it waits in the outbox, which sends it
+    /// first; once accepted, the session orders it, and a plain Send may
+    /// still have to run ahead of what a Stop parked there. A provisional
+    /// message counts: whatever its verb becomes, it was pressed first.
     public func hasPendingSend(to ref: String) -> Bool {
         hasPendingSend(to: ref, countingProvisional: true)
     }
 
     private func hasPendingSend(to ref: String, countingProvisional: Bool) -> Bool {
-        let isStart: (MutationRecord) -> Bool = {
-            if case .start = $0.payload { return countingProvisional || $0.provisional != true }
-            return false
+        store.outbox(for: ref).contains {
+            $0.payload.isPendingTurn && $0.state != .canceled && (countingProvisional || $0.provisional != true)
+        } || store.accepted(for: ref).contains {
+            if case .start = $0.payload { true } else { false }
         }
-        return store.outbox(for: ref).contains { isStart($0) && $0.state != .canceled }
-            || store.accepted(for: ref).contains(where: isStart)
     }
 
     private static func pendingInput(_ record: MutationRecord, _ delivery: PendingInput.Delivery) -> PendingInput? {

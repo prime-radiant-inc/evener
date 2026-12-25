@@ -180,18 +180,24 @@ export function queueEntryAt(
   };
 }
 
-// Whether THIS client has a turn/start of its own that the session has not
-// reflected yet: deriveSendQueueAvailability's tier 6 input. A fast second
-// message is composed while the thread still reads idle; routed to
+// Whether THIS client has input of its own on its way that opens a turn on a
+// session that reads idle: deriveSendQueueAvailability's tier 6 input. A fast
+// second message is composed while the thread still reads idle; routed to
 // turn/start it is refused with Conflict("turn is already active").
 //
-// Someone else's pending send never counts: a routing decision must not
-// follow another tab's or the TUI's send. It is fromThisClient, not
-// entry.source, because a hydrate landing mid-send re-describes this client's
-// own unsettled send as "authoritative". blockedUnknown counts: the send's
-// response was lost, so its turn may already be running. A canceled row does
-// not count: Stop wrote its cancellation before dispatch, so no turn can be
-// running because of it.
+// A send counts until the session reflects it. Any other input counts while it
+// waits in this client's outbox: it was composed while the session worked or
+// was out of reach, and it goes out ahead of a message written now. Once the
+// session accepted it, the session orders it, and a plain send may still have
+// to run ahead of what a Stop parked.
+//
+// Someone else's pending input never counts: a routing decision must not
+// follow another tab's or the TUI's. It is fromThisClient, not entry.source,
+// that says whose a send is, because a hydrate landing mid-send re-describes
+// this client's own unsettled send as "authoritative". blockedUnknown counts:
+// the response was lost, so its turn may already be running. A canceled row
+// does not count: Stop wrote its cancellation before dispatch, so no turn can
+// be running because of it.
 //
 // The answer is "held" when every such send waits in a session that shut down
 // before running it. It still comes first, so a message behind it queues; but
@@ -199,9 +205,11 @@ export function queueEntryAt(
 export type PendingSend = boolean | "held";
 
 export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | undefined): PendingSend {
-  const sends = (entries ?? []).filter((entry) => entry.method === "send" && isOwnUnsettledEntry(entry));
-  if (sends.length === 0) return false;
-  return sends.every((entry) => entry.state === "held") ? "held" : true;
+  const ahead = (entries ?? []).filter(
+    (entry) => (entry.method === "send" || entry.source === "outbox") && isOwnUnsettledEntry(entry),
+  );
+  if (ahead.length === 0) return false;
+  return ahead.every((entry) => entry.state === "held") ? "held" : true;
 }
 
 // The provenance/state half of "this client has input the session has not
@@ -221,8 +229,8 @@ function isOwnUnsettledEntry(entry: PendingTurnEntry): boolean {
 //
 // This is not readiness. Null or undefined entries mean the pending read has
 // not answered yet, so a false result here is not proof the read completed;
-// the caller loads that state from its owner. ownPendingSend above keeps its
-// narrower send-only meaning for ordinary composer routing.
+// the caller loads that state from its owner. Ordinary composer routing asks
+// ownPendingSend above instead, which leaves accepted queue input out.
 export function ownPendingTurnInput(entries: readonly PendingTurnEntry[] | null | undefined): boolean {
   return (entries ?? []).some(
     (entry) => (entry.method === "send" || entry.method === "queue") && isOwnUnsettledEntry(entry),

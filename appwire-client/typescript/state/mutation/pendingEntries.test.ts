@@ -660,10 +660,22 @@ test("ownPendingSend counts this client's unreflected send, uncertain ones inclu
   expect(ownPendingSend([entry({ state: "accepted", source: "authoritative" })])).toBe(true);
 });
 
-test("ownPendingSend ignores a send Stop canceled, another client's send, and other methods", () => {
+// Any of them opens a turn on a session that reads idle once it goes out, so a
+// message behind it would be a second turn/start.
+test("ownPendingSend counts whatever this client still has in its outbox", () => {
+  for (const method of ["queue", "steer", "drain", "promote"] as const) {
+    for (const state of ["submitting", "blockedUnknown"] as const) {
+      expect(ownPendingSend([entry({ method, state })])).toBe(true);
+    }
+    expect(ownPendingSend([entry({ method, state: "canceled" })])).toBe(false);
+    expect(ownPendingSend([entry({ method, fromThisClient: false })])).toBe(false);
+  }
+  expect(ownPendingSend([entry({ state: "held" }), entry({ id: "cmid-2", method: "queue" })])).toBe(true);
+});
+
+test("ownPendingSend ignores a send Stop canceled and another client's send", () => {
   expect(ownPendingSend([entry({ state: "canceled" })])).toBe(false);
   expect(ownPendingSend([entry({ fromThisClient: false })])).toBe(false);
-  expect(ownPendingSend([entry({ method: "queue" })])).toBe(false);
   expect(ownPendingSend([])).toBe(false);
   expect(ownPendingSend(null)).toBe(false);
   expect(ownPendingSend(undefined)).toBe(false);
@@ -708,9 +720,15 @@ test("ownPendingTurnInput sees one own unsettled entry in a mixed list", () => {
   ).toBe(false);
 });
 
-test("ownPendingSend keeps counting only this client's sends", () => {
-  expect(ownPendingSend([entry({ method: "send", state: "claimed" })])).toBe(true);
-  expect(ownPendingSend([entry({ method: "queue", state: "claimed" })])).toBe(false);
-  expect(ownPendingSend([entry({ method: "steer", state: "claimed" })])).toBe(false);
-  expect(ownPendingSend([entry({ method: "send", fromThisClient: false })])).toBe(false);
+// A Stop can park what the session accepted, and a plain Send is what runs
+// ahead of it, so of the input the session has only a send counts.
+test("of the input the session accepted, ownPendingSend counts only this client's sends", () => {
+  for (const state of ["accepted", "claimed", "held"] as const) {
+    const accepted = { state, source: "authoritative" } as const;
+    expect(ownPendingSend([entry({ ...accepted, method: "send" })])).toBe(state === "held" ? "held" : true);
+    expect(ownPendingSend([entry({ ...accepted, method: "queue" })])).toBe(false);
+    expect(ownPendingSend([entry({ ...accepted, method: "steer" })])).toBe(false);
+    expect(ownPendingSend([entry({ ...accepted, method: "send", fromThisClient: false })])).toBe(false);
+  }
+  expect(ownPendingSend([entry({ method: "queue", state: "accepted", source: "optimistic" })])).toBe(false);
 });

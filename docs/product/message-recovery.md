@@ -176,6 +176,22 @@ journal holds and the transcript does not.
 - The Swift iPhone client lists the held queue. It does not list a held message
   that was starting a turn.
 
+## The order of a client's own messages
+
+Messages go out in the order they were written, and the session starts a turn
+only when none runs. A message the client still holds opens a turn when it
+arrives, whether it was written as a send, a queued message or a steer. The next
+message is therefore queued behind it even when the session reads idle. This
+covers messages written while the hub or the session's machine was away,
+including one pressed after the reconnect and before the session has been read.
+
+- Once the session has accepted a queued message, the session orders it. A
+  queue a Stop parked does not hold back a plain Send, which runs first and
+  releases it.
+- A message that Stop held before it left never counts: no turn can come of it.
+- On the iPhone and Android, a Send on a session that needs a resume still
+  resumes it when it is queued behind waiting messages.
+
 ## While the session's machine is away
 
 A hub that has no channel to the session's machine refuses a message by name:
