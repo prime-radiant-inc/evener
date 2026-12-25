@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -100,7 +99,7 @@ func TestSessionLiveRolloverStrip_DropsForgedSuffixToolCallsAndAnchor(t *testing
 	srv := httptest.NewServer(script)
 	t.Cleanup(srv.Close)
 
-	sess, evs := newLiveRolloverSession(t, dir, srv.URL)
+	sess, closed := newLiveRolloverSession(t, dir, srv.URL)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with scripted replies, no real network I/O; only fires on a genuine hang.
 	defer cancel()
@@ -133,9 +132,10 @@ func TestSessionLiveRolloverStrip_DropsForgedSuffixToolCallsAndAnchor(t *testing
 		}
 	}
 
-	warning, ok := evs.findWarning("live_rollover_stripped")
+	evs := closed()
+	warning, ok := findWarning(evs, "live_rollover_stripped")
 	if !ok {
-		t.Fatalf("no live_rollover_stripped warning emitted: %+v", evs.all())
+		t.Fatalf("no live_rollover_stripped warning emitted: %+v", evs)
 	}
 	if !strings.Contains(warning, "(user)") || !strings.Contains(warning, "1 tool call") {
 		t.Fatalf("warning does not name the boundary and the dropped call: %q", warning)
@@ -169,7 +169,7 @@ func TestSessionLiveRollover_KeepsLegalInteractionsStepOrder(t *testing.T) {
 			srv := httptest.NewServer(script)
 			t.Cleanup(srv.Close)
 
-			sess, evs := newLiveRolloverSession(t, dir, srv.URL)
+			sess, closed := newLiveRolloverSession(t, dir, srv.URL)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with scripted replies, no real network I/O; only fires on a genuine hang.
 			defer cancel()
 			if got, err := sess.ProcessInput(ctx, "start the unit", nil); err != nil || got != "legal settled" {
@@ -185,8 +185,9 @@ func TestSessionLiveRollover_KeepsLegalInteractionsStepOrder(t *testing.T) {
 			if text := turn.Message.Text(); !strings.Contains(text, tc.match) || len(text) != len(tc.text) {
 				t.Fatalf("legal turn text was rewritten: %q, want %q", text, tc.text)
 			}
-			if _, ok := evs.findWarning("live_rollover_stripped"); ok {
-				t.Fatalf("legal response was reported as a rollover: %+v", evs.all())
+			evs := closed()
+			if _, ok := findWarning(evs, "live_rollover_stripped"); ok {
+				t.Fatalf("legal response was reported as a rollover: %+v", evs)
 			}
 		})
 	}
@@ -215,21 +216,8 @@ func liveRolloverSSE(model, interactionID, base, suffix, tool string, args map[s
 		"event: done\ndata: [DONE]\n\n"
 }
 
-// liveRolloverEvents is the session's event stream, drained after the turn so a
-// test can assert on the guard's diagnostic.
-type liveRolloverEvents struct {
-	mu  sync.Mutex
-	evs []events.SessionEvent
-}
-
-func (e *liveRolloverEvents) all() []events.SessionEvent {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]events.SessionEvent(nil), e.evs...)
-}
-
-func (e *liveRolloverEvents) findWarning(code string) (string, bool) {
-	for _, ev := range e.all() {
+func findWarning(evs []events.SessionEvent, code string) (string, bool) {
+	for _, ev := range evs {
 		if w, ok := ev.Data.(events.WarningData); ok && w.Code == code {
 			return w.Message, true
 		}
@@ -237,7 +225,10 @@ func (e *liveRolloverEvents) findWarning(code string) (string, bool) {
 	return "", false
 }
 
-func newLiveRolloverSession(t *testing.T, dir, baseURL string) (*Session, *liveRolloverEvents) {
+// newLiveRolloverSession returns the session and a function that closes it and
+// returns every event it emitted. An event can reach its consumer after the turn
+// that emitted it has returned, so only the closed session's stream is complete.
+func newLiveRolloverSession(t *testing.T, dir, baseURL string) (*Session, func() []events.SessionEvent) {
 	t.Helper()
 	client := registryClientAt(t, dir, map[string]registry.Provider{
 		"google": {
@@ -258,21 +249,13 @@ func newLiveRolloverSession(t *testing.T, dir, baseURL string) (*Session, *liveR
 	}
 	sess.envCollector = nil
 
-	evs := &liveRolloverEvents{}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ev := range sess.Events() {
-			evs.mu.Lock()
-			evs.evs = append(evs.evs, ev)
-			evs.mu.Unlock()
-		}
-	}()
-	t.Cleanup(func() {
+	drained := drainEventsLossless(sess)
+	closed := func() []events.SessionEvent {
 		sess.Close()
-		<-done
-	})
-	return sess, evs
+		return drained()
+	}
+	t.Cleanup(func() { closed() })
+	return sess, closed
 }
 
 func assistantTurnContaining(t *testing.T, sess *Session, text string) schema.Turn {
