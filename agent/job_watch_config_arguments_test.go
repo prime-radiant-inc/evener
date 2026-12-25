@@ -63,7 +63,8 @@ func TestConfigureWatchRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
 }
 
 // The config hash is the watch's identity: spellings of one request hash
-// alike, and every field that makes a different watch changes it.
+// alike, and changing what is watched, what fires it, or who receives it changes
+// the hash.
 func TestNormalizedWatchConfigHashIdentity(t *testing.T) {
 	base := func() watchArgs {
 		return watchArgs{
@@ -90,6 +91,12 @@ func TestNormalizedWatchConfigHashIdentity(t *testing.T) {
 		"receiver session":  func(a *watchArgs) { a.ReceiverSessionID = "other" },
 		"receiver delegate": func(a *watchArgs) { a.ReceiverDelegateID = "dlg_other" },
 		"events":            func(a *watchArgs) { a.Events = []string{"communicate"} },
+		"target":            func(a *watchArgs) { a.Target = "job_other" },
+		"output match":      func(a *watchArgs) { a.OutputMatch = "done" },
+		"every":             func(a *watchArgs) { a.Every = 3 },
+		"filter tool":       func(a *watchArgs) { a.EventFilter.ToolName = "shell" },
+		"filter status":     func(a *watchArgs) { a.EventFilter.Status = "error" },
+		"send target":       func(a *watchArgs) { a.Send.To = "dlg_other" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := base()
