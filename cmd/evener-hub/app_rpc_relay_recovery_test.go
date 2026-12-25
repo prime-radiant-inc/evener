@@ -730,6 +730,14 @@ func TestRelayRetryClockWaitStopsOnCancellation(t *testing.T) {
 	}
 }
 
+func TestRelayTimerClockWaitCompletesWhenTheDelayElapses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := newRelayRetryClock().Wait(ctx, time.Millisecond); err != nil {
+		t.Fatalf("Wait error=%v, want nil once the delay elapses", err)
+	}
+}
+
 func TestRelayRetryBackoffCapsAtFiveSeconds(t *testing.T) {
 	var backoff relayRetryBackoff
 	want := []time.Duration{

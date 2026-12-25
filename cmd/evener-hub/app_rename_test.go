@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -517,5 +518,99 @@ func TestRenameEndedSessionHintsItsOwnProject(t *testing.T) {
 	}
 	if mutation.projectKey != "project-x-0123456789" {
 		t.Fatalf("hint project key = %q, want %q", mutation.projectKey, "project-x-0123456789")
+	}
+}
+
+// Nothing but the hub can tell an open pane that a stopped session was
+// renamed: no daemon exists to announce it. Every client that reads the
+// session gets the same frame a live daemon would send, whether it is
+// connected to the owning hub or reads through a controller, and the last
+// frame names the title the metadata ends up with.
+func TestAppWireRenameOfStoppedSessionReachesEverySubscriber(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fixture := newEndedRenameFixture(t, "project-subscribers-0123456789")
+	localRef := "local:" + fixture.original.ID
+	connect := func(server *appserver.Server) *appwire.Client {
+		t.Helper()
+		transport, err := server.NewInProcessTransport(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := appwire.NewClient(transport)
+		client.Start(ctx)
+		t.Cleanup(func() { _ = client.Close() })
+		if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+	peerClient := connect(fixture.server)
+	controllerSources := appsource.NewRegistry()
+	controllerSources.Add(appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
+		return peerClient, nil
+	}))
+	controllerHub := newHubAppServer(hubcore.WebConfig{}, controllerSources)
+	defer controllerHub.Shutdown(ctx)
+
+	renamer := connect(fixture.server)
+	readers := []struct {
+		name, ref string
+		client    *appwire.Client
+	}{
+		{name: "the client that renames", ref: localRef, client: renamer},
+		{name: "another client", ref: localRef, client: connect(fixture.server)},
+		{name: "a client of a controller", ref: "peer:" + fixture.original.ID, client: connect(controllerHub)},
+	}
+	for _, reader := range readers {
+		if _, err := reader.client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: reader.ref, Subscribe: true}); err != nil {
+			t.Fatalf("%s: subscribed read: %v", reader.name, err)
+		}
+	}
+
+	titles := []string{"first title", "second title"}
+	for _, title := range titles {
+		if err := renamer.Request(ctx, appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: localRef, Name: title}, &appwire.EmptyResponse{}); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+	}
+
+	for _, reader := range readers {
+		for _, title := range titles {
+			got := awaitThreadNameChanged(ctx, t, reader.name, reader.client)
+			want := appwire.ThreadNameChangedParams{ThreadID: fixture.original.ID, Ref: reader.ref, Name: title, Source: "user"}
+			if got != want {
+				t.Errorf("%s: name change = %+v, want %+v", reader.name, got, want)
+			}
+		}
+	}
+	meta, err := schema.LoadSessionMeta(fixture.stateDir, fixture.original.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := titles[len(titles)-1]; meta.Name != last {
+		t.Errorf("saved title = %q, want the last announced %q", meta.Name, last)
+	}
+}
+
+func awaitThreadNameChanged(ctx context.Context, t *testing.T, reader string, client *appwire.Client) appwire.ThreadNameChangedParams {
+	t.Helper()
+	for {
+		select {
+		case notification, ok := <-client.Notifications():
+			if !ok {
+				t.Fatalf("%s: connection closed before a name change arrived", reader)
+			}
+			if notification.Method != appwire.NotifyThreadNameChanged {
+				continue
+			}
+			var params appwire.ThreadNameChangedParams
+			if err := json.Unmarshal(notification.Params, &params); err != nil {
+				t.Fatal(err)
+			}
+			return params
+		case <-ctx.Done():
+			t.Fatalf("%s: no name change arrived", reader)
+		}
 	}
 }

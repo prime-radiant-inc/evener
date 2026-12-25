@@ -86,7 +86,7 @@ func TestResolveWithProject_EmptyRootIgnoresRelativeLegacyProjectToml(t *testing
 	}
 }
 
-func checkResolve_LayersMerge(t *testing.T) {
+func TestResolve_LayersMerge(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	writeFile(t, filepath.Join(stateRoot, "launch.toml"), `model = "g"
@@ -132,7 +132,7 @@ decision = "trusted"
 	}
 }
 
-func checkResolve_LegacyProjectLayerFallback(t *testing.T) {
+func TestResolve_LegacyProjectLayerFallback(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)
@@ -153,7 +153,7 @@ func checkResolve_LegacyProjectLayerFallback(t *testing.T) {
 	}
 }
 
-func checkResolve_ProjectLayerPrefersLocalFileOverLegacy(t *testing.T) {
+func TestResolve_ProjectLayerPrefersLocalFileOverLegacy(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)
@@ -179,7 +179,7 @@ func checkResolve_ProjectLayerPrefersLocalFileOverLegacy(t *testing.T) {
 	}
 }
 
-func checkResolve_UntrustedRepoSkipped(t *testing.T) {
+func TestResolve_UntrustedRepoSkipped(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	writeFile(t, filepath.Join(cwd, ".evener", "launch.toml"), `model = "from-repo"`)
@@ -198,7 +198,7 @@ func checkResolve_UntrustedRepoSkipped(t *testing.T) {
 	}
 }
 
-func checkResolve_RejectedRepoSkippedSilently(t *testing.T) {
+func TestResolve_RejectedRepoSkippedSilently(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	writeFile(t, filepath.Join(cwd, ".evener", "launch.toml"), `model = "from-repo"`)
@@ -223,7 +223,7 @@ decision = "rejected"
 	}
 }
 
-func checkResolve_RepoPathsExpandedAndValidated(t *testing.T) {
+func TestResolve_RepoPathsExpandedAndValidated(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	writeFile(t, filepath.Join(cwd, ".evener", "launch.toml"), `skills_dirs = ["../outside", "good/dir"]`)
@@ -256,7 +256,7 @@ decision = "trusted"
 	}
 }
 
-func checkResolve_GlobalProjectInvalidPathsReportDiagnostics(t *testing.T) {
+func TestResolve_GlobalProjectInvalidPathsReportDiagnostics(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	project, err := identifier.ResolveProject(cwd)
@@ -308,7 +308,7 @@ func hasDiagnostic(diags []Diagnostic, layer LayerName, field string) bool {
 	return false
 }
 
-func checkLoadProjectLayer_StatError(t *testing.T) {
+func TestLoadProjectLayer_StatError(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)
@@ -329,7 +329,7 @@ func checkLoadProjectLayer_StatError(t *testing.T) {
 
 // An editor given an empty layer in place of a file it could not read would save
 // over the user's settings.
-func checkLoadProjectLayer_LegacyLoadError(t *testing.T) {
+func TestLoadProjectLayer_LegacyLoadError(t *testing.T) {
 	paths, err := PathsFor(t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +340,7 @@ func checkLoadProjectLayer_LegacyLoadError(t *testing.T) {
 	}
 }
 
-func checkLoadRepoFile_ReadFileError(t *testing.T) {
+func TestLoadRepoFile_ReadFileError(t *testing.T) {
 	cwd := t.TempDir()
 	repoPath := filepath.Join(cwd, ".evener", "launch.toml")
 	// Make the parent component (<cwd>/.evener) a regular file so os.ReadFile on
@@ -365,7 +365,7 @@ func checkLoadRepoFile_ReadFileError(t *testing.T) {
 	}
 }
 
-func checkResolvePaths_InvalidRepoPaths(t *testing.T) {
+func TestResolvePaths_InvalidRepoPaths(t *testing.T) {
 	cwd := t.TempDir()
 	in := Layer{
 		SkillsDirs:             []string{"../escape", "ok"},

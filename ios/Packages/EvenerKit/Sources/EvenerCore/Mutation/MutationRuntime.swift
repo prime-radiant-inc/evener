@@ -326,8 +326,8 @@ public final class MutationRuntime {
             guard isCurrent() else { return }
             settleFailed(targetRef)
             // No later read of a deleted session, or of a history the hub
-            // reports failed for good, can bind a provisional message or
-            // confirm an accepted one; both wait with the refused ones.
+            // reports failed for good, can open the target or confirm an
+            // accepted message; everything waits with the refused ones.
             recoverTerminalReadFailure(error, for: targetRef)
             return
         }
@@ -422,7 +422,7 @@ public final class MutationRuntime {
     private func recoverTerminalReadFailure(_ error: any Error, for targetRef: String) {
         guard let refusal = error as? WireCallError, let kind = terminalReadRecovery(refusal) else { return }
         let reason = kind == .orphaned ? nil : refusal.message
-        try? store.refuseProvisional(targetRef, kind: kind, reason: reason)
+        try? store.refuseUnsettled(targetRef, kind: kind, reason: reason)
         try? store.refuseAccepted(targetRef, kind: kind, reason: reason)
     }
 
@@ -700,8 +700,15 @@ public final class MutationRuntime {
             return Self.pendingInput(record, delivery).map { (record, $0) }
         }
         let accepted = store.accepted(for: ref).compactMap { record -> (MutationRecord, PendingInput)? in
-            if case .queue = record.payload { return Self.pendingInput(record, .queued).map { (record, $0) } }
-            return Self.pendingInput(record, .sending).map { (record, $0) }
+            let delivery: PendingInput.Delivery
+            switch record.payload {
+            case .queue: delivery = .queued
+            // A start brings its own turn, so it is on its way until that
+            // turn records it.
+            case .start: delivery = .sending
+            default: delivery = .accepted
+            }
+            return Self.pendingInput(record, delivery).map { (record, $0) }
         }
         // Oldest first across both stores, as the reference's pending
         // projection orders by creation time.
