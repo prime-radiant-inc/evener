@@ -198,6 +198,58 @@ struct SessionNotificationTests {
         #expect(second.posted.allSatisfy { !before.contains($0.id) })
     }
 
+    @Test func pairingAgainKeepsTheHubsHistoryBoardAndNotificationsUntilItIsRemoved() async throws {
+        struct Offline: Error {}
+        @MainActor final class Reachable { var demo: DemoHub? }
+        let notes = RecordingNotifications()
+        let reachable = Reachable()
+        // Only the first credential connects, so what the hub shows after
+        // pairing again can only have come from the phone.
+        let harness = try AppHarness(saved: [.standard], notifications: notes, connect: { hub, client in
+            let demo = hub.token == DemoHub.token ? reachable.demo : nil
+            return try HubSession(hub: hub, client: client, dial: {
+                guard let demo else { throw Offline() }
+                return try await demo.dialer()
+            }, http: RecordingHTTPClient())
+        })
+        let app = harness.app
+        let paired = harness.saved[0]
+        reachable.demo = harness.demos[paired.id]
+        await app.start()
+        await app.sceneChanged(to: .inactive)
+        let hub = try #require(app.hub)
+        try await settled("the Board loads") { hub.board.loaded && hub.deck.cards.count == hub.board.bands.needsYou.count }
+        let asked = try await retryTheFailedSession(harness, hub)
+        try await settled("the approval is posted") { notes.posted.contains { $0.ref == asked } }
+        let ref = DemoHub.ref(of: .long)
+        app.router.open(ref)
+        let conversation = try #require(hub.conversation)
+        try await settled("recorded history arrived") { conversation.transcript.loaded && !conversation.transcript.rows.isEmpty }
+        let shown = notes.shown
+        try #require(!shown.isEmpty)
+
+        let added = try await app.hubs.add(HubCredential(address: paired.origin.serialized, token: "new"))
+        #expect(added.hub.id == paired.id)
+        try await settled("the new pairing is in use") { app.hub?.hub.token == "new" }
+        let again = try #require(app.hub)
+        #expect(await again.savedConversations().map(\.ref).contains(ref))
+        #expect(!again.board.bands.needsYou.isEmpty)
+        app.router.open(ref)
+        let offline = try #require(again.conversation)
+        try await settled("the saved passage is readable") { !offline.transcript.rows.isEmpty }
+        #expect(offline.transcript.showingSavedHistory)
+        // Coming to the screen withdraws whatever is no longer known.
+        await app.sceneChanged(to: .active)
+        #expect(again.events.active.isSuperset(of: shown))
+        #expect(notes.shown == shown)
+
+        try await app.hubs.remove(paired.id)
+        #expect(await again.savedConversations().isEmpty)
+        #expect(SessionEventTracker(hub: paired.id, persistence: harness.persistence).causes == nil)
+        #expect(BoardStore(session: again.session, persistence: harness.persistence).bands.needsYou.isEmpty)
+        try await settled("the hub's notifications are withdrawn") { notes.shown.isEmpty }
+    }
+
     @Test func theBadgeCountsTheSessionsThatNeedThePerson() async throws {
         let notes = RecordingNotifications()
         let (harness, hub) = try await AppHarness.exploring(notifications: notes)

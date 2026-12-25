@@ -47,9 +47,12 @@ retired local session answers from its persisted journal (for status, its
 names a replacement `threadId` beside a ref, that thread's journal is the one
 read and the ref only decides whether this hub's own saved index answers: Clear
 keeps the client's workspace ref while the replacement session gets a new ID,
-so the ref's own thread ID is the session the replacement superseded. A query
-with no `threadId` reads the journal the ref names. Unknown status ids are
-omitted, so a client resends only what the target does not already know.
+so the ref's own thread ID is the session the replacement superseded. A status
+query for that ID reads the superseded session's journal, which holds the
+receipts of the messages it accepted, while a history read of it follows the
+ref to the replacement. A query with no `threadId` reads the journal the ref
+names. Unknown status ids are omitted, so a client resends only what the target
+does not already know.
 
 The journal keeps every record that live work still names (a pending
 execution, a queue entry, pending steering, the Stop fence). It also keeps the
@@ -99,14 +102,14 @@ rows carrying their `steeringKind` and user-sourced note steering carrying
 
 ## Messages from other sessions
 
-A top-level session can write to another on the same hub with `delegate_send`
-and a session ref. The hub identifies the sender from its live binding, resumes
+A top-level session can write to another on its own hub, or on a hub connected
+to it, with `delegate_send` and a session ref. The hub identifies the sender from its live binding, resumes
 an exited receiver, and delivers over `evener/session/message`. The receiver
 journals the message once before answering, so a retry with the same ID cannot
 deliver it twice and a restart cannot lose it.
 
 The message is steering with source `peer` and kind `session-message`. The model
-reads it in a `<session-notification>` frame built by the receiver, which names
+reads it in a `<agent-peer-message>` frame built by the receiver, which names
 the sender and says the text carries no authorization from the user. It is never
 the user's reply: it settles no question or approval and runs no command.
 
@@ -125,6 +128,10 @@ sender has been told it was delivered.
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
 and the next message of an exchange that has passed ten without a turn from a
 user. A receiver holds at most 20 unread. Each refusal names its limit.
+
+Between hubs, the sender's hub names the sender and the receiver's hub applies
+every rule above. See
+[messages between hosts](remote-sessions.md#messages-between-hosts).
 
 ## Inline images
 

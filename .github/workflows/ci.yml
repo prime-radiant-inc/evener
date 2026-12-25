@@ -34,10 +34,12 @@ env:
   # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
   # cancelled run, or any skip in a merge group or on main, where changes
-  # names none) fails the aggregate.
+  # names none) fails the aggregate. The one exception is timing-budget, which
+  # does not run in a merge group.
   REQUIRE_LANES: >-
     (.changes.outputs.skip // "") as $s
-    | (if .changes.result == "success" and $s != "" then $s | fromjson else [] end) as $skipped
+    | ((if .changes.result == "success" and $s != "" then $s | fromjson else [] end)
+      + (if env.GITHUB_EVENT_NAME == "merge_group" then ["timing-budget"] else [] end)) as $skipped
     | del(.changes) | to_entries
     | all(.value.result == "success" or (.value.result == "skipped" and (.key as $job | $skipped | any(. == $job))))
 
@@ -198,8 +200,12 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-1.56.1
 
+      # Without --with-deps: the runner image has the libraries Chromium links,
+      # and Playwright names a missing one instead of starting. It also leaves
+      # out fonts for a few signs, such as the command key and the star, which
+      # then show as boxes. No journey looks at how a sign is drawn.
       - name: Install Playwright Chromium
-        run: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install --with-deps chromium)
+        run: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
 
       - name: Build and run Playwright E2E smoke suite
         run: make test-web-browser
@@ -1139,19 +1145,18 @@ jobs:
   # The timing ratchet, over the rows every web-unit and tests part measured.
   # A package or suite whose tests ran on several runners has a row from each,
   # and the check adds them up, so a split lane is held to the same budget as
-  # the whole. A part that ran must have left its rows. The root module's rows,
-  # the other modules' and the frontend's are checked apart, because the check
-  # scales the limits by the median of the rows it is given: judged together,
-  # the root module's many packages would hide that a slow runner had the
-  # others'.
+  # the whole. A part that ran must have left its rows. Each part's rows stay in
+  # a file of their own, because the check judges how slow a runner was from the
+  # rows of one file.
   #
-  # In a merge group the check is warn-only: a breach is reported and a broken
-  # measurement still fails. Every member's own pull-request run already
-  # enforced the budget, and a breach here removes the whole group from the
-  # queue, bystanders included, for what is most often the runner's load.
+  # A merge group skips it, so `web` and `tests` do not wait for it there. A
+  # breach would remove the whole group from the queue, bystanders included, for
+  # what is most often the runner's load. Each member's own pull request was held
+  # to the budget by the parts its change could affect, and main's run of the
+  # merged commit holds every part to it.
   timing-budget:
     needs: [web-unit, tests-parts]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1176,27 +1181,25 @@ jobs:
 
       - name: Timing budget (the rows of every part, added up)
         env:
-          BUDGET_POLICY: ${{ github.event_name == 'merge_group' && '--local' || '--strict' }}
           ROWS_DIR: /tmp/gate-timing
           WEB_RESULT: ${{ needs.web-unit.result }}
         run: |
           . scripts/lib/timing-tsv-lib.sh
-          measured="$(mktemp -d)"
+          # A lane that left nothing fails here, because its pattern then names
+          # no file. Every change runs some part of the Go tests; one that
+          # reaches no web lane skips the frontend's suite and its reports.
+          measured=()
           for rows in "$ROWS_DIR"/*.tsv; do
-            case "${rows##*/}" in
-            gate-timing-root-*) cat "$rows" >> "$measured/root.tsv" ;;
-            *) cat "$rows" >> "$measured/nonroot.tsv" ;;
-            esac
+            measured+=(--measured "$rows")
           done
           if [ "$WEB_RESULT" != skipped ]; then
             for report in "$ROWS_DIR"/*.json; do
-              vitest_json_to_tsv "$report" >> "$measured/web.tsv"
+              vitest_json_to_tsv "$report" > "$report.tsv"
+              measured+=(--measured "$report.tsv")
             done
           fi
           status=0
-          for rows in "$measured"/*.tsv; do
-            scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" --measured "$rows" || status=1
-          done
+          scripts/gate/test-timing-budget.sh --check --strict "${measured[@]}" || status=1
           [ "$status" -eq 0 ] || echo "::notice::Re-running failed jobs judges these rows again. To measure a package again, re-run the job of the part that tests it."
           exit "$status"
 

@@ -1,6 +1,6 @@
-// Static CSS class parsing for the stylesheet contract tests
-// (requireclass-contract.test.ts, layoutguard-class-collisions.test.ts),
-// which read *.module.css straight off disk rather than through vite.
+// Static CSS class parsing for the stylesheet contract test
+// (requireclass-contract.test.ts), which reads *.module.css straight off disk
+// rather than through vite.
 //
 // A class is "defined" only when it appears in SELECTOR position, never
 // inside a declaration's value - so a declaration value with a literal dot

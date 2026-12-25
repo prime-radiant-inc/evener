@@ -29,12 +29,15 @@ flowchart LR
   Settings are `/auth/code/<code>`: fetching one shows a page with a button, and
   pressing it uses the code, which works once within ten minutes and not after a
   hub restart or once the browser that made it is signed out. [`/auth/<token>`](../../cmd/evener-hub/internal/hubedge/auth_token.go)
-  links, which phone pairing still shows, sign in directly every time. The cookie holds a random secret of
-  that browser's own, never the hub token, and lasts a year from its last
-  request. The hub keeps [each signed-in browser](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
+  links from older hubs sign in directly every time. A link shown for phone
+  pairing holds [a secret made for one device](../../cmd/evener-hub/internal/hubedge/device_secret.go)
+  instead. Its first use starts that device's sign-in, which every later use of
+  the link shares. Unused, it works for 30 days, unless the browser that made it
+  is signed out first. The cookie holds a random secret of that browser's own,
+  never the hub token, and lasts a year from its last request. The hub keeps [each signed-in browser and paired device](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
   secret as a hash in `browser-sessions.json` beside `auth-token`, so sign-in
   survives hub restarts and upgrades. Replacing the hub token signs every
-  browser out. A cookie that still holds the hub token is swapped for a
+  browser and device out. A cookie that still holds the hub token is swapped for a
   secret of the browser's own on its next request. A browser that opens a
   sign-in link while signed in keeps its session.
   `/manifest.webmanifest` gives an installed app a `start_url` link holding the
@@ -165,6 +168,12 @@ that asked for the daemon lost its connection before the daemon was ready, or
 whether the hub replaced a daemon that was retiring. The hub does not subscribe
 on a client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
+
+A session whose daemon speaks another protocol is read from saved history too,
+and that read withholds every action. When that daemon is gone, by a forced
+shutdown, an exit or a crash, or a daemon of the hub's own version serves the
+session instead, the hub sends the same resync to the readers of the session and
+of its delegates.
 
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
@@ -399,12 +408,14 @@ for the background queue.
   harness's output reads `evener/harness/diagnostic` from the selected host on
   demand. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
   poll pending exchanges. Device invitations travel by QR code or sound. The
-  Clients section requests the hub-token link with `evener/mobile/pairing`.
-  When that is unavailable it makes a single-use link with
-  `evener/signIn/createLink`. Its [signed-in browsers](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
+  Clients section makes two links with `evener/mobile/pairing`, one to copy and
+  one for the QR code, so each device has its own sign-in. It makes them once
+  each time it opens, and again for **New link**.
+  When they are unavailable it makes a single-use link with
+  `evener/signIn/createLink`. Its [signed-in browsers and devices](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
   come from `evener/signIn/list` on open and after each change.
-  `evener/signIn/revoke` ends that browser's sign-in, requests and sockets. Its
-  open pages then show the sign-in prompt in the connection banner, which asks
+  `evener/signIn/revoke` ends that sign-in, its requests and its sockets. A
+  browser's open pages then show the sign-in prompt in the connection banner, which asks
   again every ten seconds while they reconnect. A browser
   that signs itself out reloads. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.

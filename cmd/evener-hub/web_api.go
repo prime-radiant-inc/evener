@@ -84,10 +84,7 @@ func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		MobileAPIVersion: hubapi.MobileAPIVersion,
 		StartedAt:        s.startedAt,
 		HubAddr:          s.cfg.HubAddr,
-		RunDir:           s.cfg.RunDir,
-		StateGlob:        s.apiStateGlob(),
 		BackendGitSha:    buildinfo.GitSHA,
-		FrontendHash:     s.frontendHash,
 		WebAppBuilt:      webAppBuilt(distFS()),
 		Capabilities: hubapi.HealthCapabilities{
 			TranscriptFollow: true,
@@ -103,11 +100,4 @@ func (s *WebServer) handleAPIDebugSubscriptions(w http.ResponseWriter, r *http.R
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeAPIJSON(w, http.StatusOK, s.appRPC.DebugSubscriptions())
-}
-
-func (s *WebServer) apiStateGlob() string {
-	if s.cfg.Past == nil {
-		return ""
-	}
-	return s.cfg.Past.StateGlob()
 }

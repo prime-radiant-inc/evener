@@ -26,12 +26,18 @@ import (
 // fresh httptest WebSocket server, closed at test end.
 func newRelayTestServer(t *testing.T, source appsource.Source) *httptest.Server {
 	t.Helper()
+	hub, _ := newRelayTestServerWithApp(t, source)
+	return hub
+}
+
+func newRelayTestServerWithApp(t *testing.T, source appsource.Source) (*httptest.Server, *appserver.Server) {
+	t.Helper()
 	sources := appsource.NewRegistry()
 	sources.Add(source)
 	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), sources)
 	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
 	t.Cleanup(hub.Close)
-	return hub
+	return hub, appServer
 }
 
 func TestHubAtomicRejoinUsesRelaySessionRead(t *testing.T) {
@@ -298,6 +304,7 @@ func TestHubRelayCanonicalIdleRetiresChildBeforeRoot(t *testing.T) {
 		t.Fatalf("lease closes after child retirement = %d, want 0 while root remains", got)
 	}
 
+	awaitLiveHubSubscriptions(t, appServer, 1)
 	childAck := make(chan struct{})
 	deliveries <- appsource.RelayDelivery{
 		Notification: appwire.Notification{
@@ -309,11 +316,7 @@ func TestHubRelayCanonicalIdleRetiresChildBeforeRoot(t *testing.T) {
 		Acknowledge: func() { close(childAck) },
 	}
 	<-childAck
-	select {
-	case notification := <-child.Notifications():
-		t.Fatalf("retired child route delivered notification %+v", notification)
-	default:
-	}
+	requireNothingDelivered(t, appServer, child, root)
 
 	rootAck := make(chan struct{})
 	deliveries <- appsource.RelayDelivery{
@@ -325,9 +328,7 @@ func TestHubRelayCanonicalIdleRetiresChildBeforeRoot(t *testing.T) {
 		},
 		Acknowledge: func() { close(rootAck) },
 	}
-	if got := <-root.Notifications(); got.Method != appwire.NotifyOverlayDelta {
-		t.Fatalf("root notification method = %q, want %q", got.Method, appwire.NotifyOverlayDelta)
-	}
+	expectRelayDelta(t, root.Notifications(), "live")
 	<-rootAck
 
 	if _, err := root.ThreadUnsubscribe(context.Background(), appwire.ThreadUnsubscribeParams{Ref: rootRef}); err != nil {
@@ -376,7 +377,7 @@ func TestHubRelayReconnectRoutesOneResyncThroughCanonicalListener(t *testing.T) 
 			return appwire.ParseRef(rootRef)
 		},
 	}
-	hub := newRelayTestServer(t, source)
+	hub, appServer := newRelayTestServerWithApp(t, source)
 	root := dialHubRPC(t, hub)
 	defer root.Close()
 	child := dialHubRPC(t, hub)
@@ -391,6 +392,7 @@ func TestHubRelayReconnectRoutesOneResyncThroughCanonicalListener(t *testing.T) 
 		t.Fatalf("child ThreadRead: %v", err)
 	}
 
+	awaitLiveHubSubscriptions(t, appServer, 2)
 	acknowledged := make(chan struct{})
 	deliveries <- appsource.RelayDelivery{
 		Notification: *appwire.NotificationMessage(appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
@@ -410,16 +412,7 @@ func TestHubRelayReconnectRoutesOneResyncThroughCanonicalListener(t *testing.T) 
 		t.Fatalf("root recovery target = %+v, want reconnect-root/%s", params, rootRef)
 	}
 	<-acknowledged
-	select {
-	case extra := <-root.Notifications():
-		t.Fatalf("reconnect emitted extra root notification %+v", extra)
-	default:
-	}
-	select {
-	case extra := <-child.Notifications():
-		t.Fatalf("targeted reconnect resync reached child %+v", extra)
-	default:
-	}
+	requireNothingDelivered(t, appServer, root, child)
 	if got := lease.listenCallCount(); got != 1 {
 		t.Fatalf("RelaySession Listen calls after reconnect resync = %d, want one resumed canonical listener", got)
 	}
@@ -3322,7 +3315,7 @@ func TestHubRelayRemapMovesDownstreamAndTargetRouteOwnership(t *testing.T) {
 			return routeAwareTestLease(newLeaseValue), nil
 		},
 	}
-	hub := newRelayTestServer(t, source)
+	hub, appServer := newRelayTestServerWithApp(t, source)
 	client := dialHubRPCInitialized(t, hub)
 	if _, err := client.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: downstreamRef, Subscribe: true}); err != nil {
 		t.Fatalf("old ThreadRead: %v", err)
@@ -3336,6 +3329,7 @@ func TestHubRelayRemapMovesDownstreamAndTargetRouteOwnership(t *testing.T) {
 		t.Fatalf("replacement ThreadRead: %v", err)
 	}
 
+	awaitLiveHubSubscriptions(t, appServer, 1)
 	staleAck := make(chan struct{})
 	newLeaseValue.deliveries <- appsource.RelayDelivery{
 		Notification: appwire.Notification{
@@ -3347,11 +3341,7 @@ func TestHubRelayRemapMovesDownstreamAndTargetRouteOwnership(t *testing.T) {
 		Acknowledge: func() { close(staleAck) },
 	}
 	<-staleAck
-	select {
-	case got := <-client.Notifications():
-		t.Fatalf("stale remap route delivered notification %+v", got)
-	default:
-	}
+	requireNothingDelivered(t, appServer, client)
 
 	liveAck := make(chan struct{})
 	newLeaseValue.deliveries <- appsource.RelayDelivery{
@@ -3363,9 +3353,7 @@ func TestHubRelayRemapMovesDownstreamAndTargetRouteOwnership(t *testing.T) {
 		},
 		Acknowledge: func() { close(liveAck) },
 	}
-	if got := <-client.Notifications(); got.Method != appwire.NotifyOverlayDelta {
-		t.Fatalf("replacement route method = %q, want %q", got.Method, appwire.NotifyOverlayDelta)
-	}
+	expectRelayDelta(t, client.Notifications(), "live")
 	<-liveAck
 	select {
 	case <-oldClosed:
@@ -3557,6 +3545,7 @@ func TestHubAtomicRelayPublicationStopsAfterDeletionWins(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	awaitLiveHubSubscriptions(t, appServer, 1)
 	acknowledged := make(chan struct{})
 	deliveries <- appsource.RelayDelivery{
 		Notification: appwire.Notification{
@@ -3570,11 +3559,7 @@ func TestHubAtomicRelayPublicationStopsAfterDeletionWins(t *testing.T) {
 		Acknowledge: func() { close(acknowledged) },
 	}
 	<-acknowledged
-	select {
-	case notification := <-client.Notifications():
-		t.Fatalf("deleted target published notification %+v", notification)
-	default:
-	}
+	requireNothingDelivered(t, appServer, client)
 }
 
 // TestHubRelayPublicationWaitsForHeldTargetAlias pins the Medium regression: the

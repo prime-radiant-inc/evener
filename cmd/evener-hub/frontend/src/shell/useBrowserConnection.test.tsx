@@ -32,13 +32,19 @@ test("connects one injected client and releases its background owner without clo
   expect(close).not.toHaveBeenCalled();
 });
 
-test("adopts a replacement in store and hook result without closing injected clients", async () => {
+test("adopts a replacement in store and hook result, retiring only the old background owner, without closing injected clients", async () => {
   const stale = new FakeClient("ready");
   const fresh = new FakeClient("ready");
   const close = vi.spyOn(stale, "close");
+  const owners: Array<{ dispose: ReturnType<typeof vi.fn<() => Promise<void>>> }> = [];
+  const startBackground = () => {
+    const owner = { dispose: vi.fn(async () => {}) };
+    owners.push(owner);
+    return owner;
+  };
   let replace: ((client: FakeClient) => void) | undefined;
   function Probe() {
-    const connection = useBrowserConnection({ client: stale });
+    const connection = useBrowserConnection({ client: stale, startBackground });
     replace = connection.onClientReplaced;
     return <output data-testid="provided-client">{connection.client === fresh ? "fresh" : "stale"}</output>;
   }
@@ -49,6 +55,7 @@ test("adopts a replacement in store and hook result without closing injected cli
   });
   expect(view.getByTestId("provided-client").textContent).toBe("fresh");
   expect(connectionStore.getState().client).toBe(fresh);
+  expect(owners.map((owner) => owner.dispose.mock.calls.length)).toEqual([1, 0]);
   view.unmount();
   expect(close).not.toHaveBeenCalled();
 });

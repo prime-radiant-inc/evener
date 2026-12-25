@@ -289,6 +289,10 @@ type Session struct {
 	installID       string
 	// origin round-trips saved legacy launch metadata; new sessions leave it empty.
 	origin string
+	// workspaceRef is the conversation this session answers for when a
+	// thread/clear installed it in place of another; empty when it answers for
+	// its own ref. Persisted with the meta; guarded by mu.
+	workspaceRef string
 	// strictTranscriptMaxLineBytes caps a child transcript line during resumability
 	// checks. Zero means the production default (transcript.DefaultMaxLineBytes); tests
 	// set a small value on their own session to exercise the oversized-line path
@@ -468,6 +472,10 @@ type Session struct {
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
 	retirementController atomic.Pointer[RetirementController]
+	// parentReports is where this session, as a stable delegate's child, reports
+	// its progress. A parent may bind a new run while a turn of the last one still
+	// reports, so each binding is published whole. Nil reports nothing.
+	parentReports atomic.Pointer[parentReportBinding]
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
@@ -3206,6 +3214,29 @@ func (s *Session) Rename(name string) error {
 	s.emit(events.SessionNameChangedData{Name: name, Source: sessionNameSourceUser})
 	// maybeAutoSave re-acquires s.mu via s.Meta(); must not hold the lock here.
 	s.maybeAutoSave()
+	return nil
+}
+
+// SetWorkspaceRef records the conversation this session answers for: the ref of
+// the session a thread/clear had it replace, or "" for its own. The claim is
+// durable when it returns nil. A claim that cannot be saved is not made; a
+// withdrawal that cannot be saved stands in memory, so that this session's next
+// save completes it and none restores the claim.
+func (s *Session) SetWorkspaceRef(ref string) error {
+	s.metaSaveMu.Lock()
+	defer s.metaSaveMu.Unlock()
+	s.mu.Lock()
+	previous := s.workspaceRef
+	s.workspaceRef = ref
+	s.mu.Unlock()
+	if err := s.autoSaveMetaLocked(); err != nil {
+		if ref != "" {
+			s.mu.Lock()
+			s.workspaceRef = previous
+			s.mu.Unlock()
+		}
+		return err
+	}
 	return nil
 }
 
