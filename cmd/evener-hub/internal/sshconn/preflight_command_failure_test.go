@@ -41,10 +41,6 @@ func TestEnsureLaunchCheckCommandFailure(t *testing.T) {
 						return nil, &RunError{Err: exitStatus(t, 255)}
 					}
 					return nil, nil
-				case mode == "cold" && strings.Contains(command, "api/health"):
-					return nil, errors.New("no listener")
-				case mode == "cold" && strings.Contains(command, "lsof -ti"):
-					return []byte(noListenerMarker), nil
 				default:
 					return cannedRun(nil)(ctx, argv, stdin)
 				}

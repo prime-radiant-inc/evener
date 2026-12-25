@@ -1,13 +1,16 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/envvars"
 )
@@ -49,6 +52,111 @@ func TestSeedDefaultMarketplaces_FirstRunOnly(t *testing.T) {
 	mk, _ = m.ListMarketplaces(context.Background())
 	if _, ok := mk["superpowers-marketplace"]; ok {
 		t.Fatal("removed seed was re-added")
+	}
+}
+
+// Seeding looks for the marketplaces file before it queues for the store lock
+// and looks again once it holds it: whoever held the lock first may have
+// written the file, and the defaults must not replace what it wrote.
+func TestSeedDefaultMarketplaces_LeavesAFileWrittenWhileItWaitedForTheLock(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	written := Marketplaces{"mine": {Source: Source{Kind: SourceGitHub, Repo: "acme/mine"}}}
+	orig := marketplaceAcquireLock
+	t.Cleanup(func() { marketplaceAcquireLock = orig }) // package-wide seam: keep this test serial.
+	marketplaceAcquireLock = func(ctx context.Context, path string, timeout time.Duration) (func(), error) {
+		release, err := orig(ctx, path, timeout)
+		if err != nil {
+			return nil, err
+		}
+		// The lock holder finishes its own write just as the lock is handed over.
+		if err := m.saveMarketplaces(written); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	}
+
+	seeded, err := m.SeedDefaultMarketplaces(context.Background())
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if seeded {
+		t.Fatal("seeded over a marketplaces file written while it waited")
+	}
+	got, err := m.loadMarketplaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["mine"].Source.Repo != "acme/mine" {
+		t.Fatalf("marketplaces = %+v, want only the entry the other writer saved", got)
+	}
+}
+
+// A store whose marketplaces file cannot even be looked up (its root is a
+// file) is reported, and nothing is created in its place.
+func TestSeedDefaultMarketplaces_ReportsAStoreItCannotLookIn(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "store")
+	if err := os.WriteFile(root, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(root)
+	m.Stderr = io.Discard
+
+	seeded, err := m.SeedDefaultMarketplaces(context.Background())
+	if err == nil || seeded {
+		t.Fatalf("SeedDefaultMarketplaces = %v, %v; want an error and no seed", seeded, err)
+	}
+	if info, statErr := os.Stat(root); statErr != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the store root file was replaced: %v, %v", info, statErr)
+	}
+}
+
+// Only a marketplaces file that is known to be missing is seeded. A lookup that
+// fails for another reason, before the lock or under it, says nothing about
+// whether the user has one, so the file that is there keeps its contents. The
+// lookup is faulted because a real directory that refuses it refuses the write
+// too, which would hide a seed that went ahead.
+func TestSeedDefaultMarketplaces_AFailedLookupNeverReplacesTheFile(t *testing.T) {
+	fault := errors.New("input/output error")
+	for _, test := range []struct {
+		name    string
+		lookups []error // one per lookup, in order
+	}{
+		{"before the lock", []error{fault, fault}},
+		{"under the lock", []error{fs.ErrNotExist, fault}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			m.Stderr = io.Discard
+			if err := m.saveMarketplaces(Marketplaces{"mine": {Source: Source{Kind: SourceGitHub, Repo: "acme/mine"}}}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(m.marketplacesFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+			orig := marketplaceStat
+			t.Cleanup(func() { marketplaceStat = orig }) // package-wide seam: keep this test serial.
+			lookups := test.lookups
+			marketplaceStat = func(path string) (os.FileInfo, error) {
+				if path != m.marketplacesFile() || len(lookups) == 0 {
+					return orig(path)
+				}
+				err := lookups[0]
+				lookups = lookups[1:]
+				return nil, err
+			}
+
+			seeded, err := m.SeedDefaultMarketplaces(context.Background())
+			if seeded || !errors.Is(err, fault) {
+				t.Fatalf("SeedDefaultMarketplaces = %v, %v; want the lookup error and no seed", seeded, err)
+			}
+			after, err := os.ReadFile(m.marketplacesFile())
+			if err != nil || !bytes.Equal(after, before) {
+				t.Fatalf("marketplaces file = %q, %v; want it unchanged", after, err)
+			}
+		})
 	}
 }
 
@@ -101,6 +209,32 @@ func TestBrowse_LazyFetchesSeededPointer(t *testing.T) {
 	}
 }
 
+// A lazy fetch that cannot record where the clone went is a failure: the caller
+// must not be served a catalog the store does not know it has.
+func TestBrowse_AFetchThatCannotBeRecordedFails(t *testing.T) {
+	skipWithoutGit(t)
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	pointer := Marketplaces{"acme": {Source: Source{Kind: SourceURL, URL: makeMarketplaceRepo(t, "acme")}}}
+	if err := m.saveMarketplaces(pointer); err != nil {
+		t.Fatal(err)
+	}
+	origWrite := marketplaceAtomicWriteFile
+	t.Cleanup(func() { marketplaceAtomicWriteFile = origWrite })
+	marketplaceAtomicWriteFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+
+	if cat, err := m.Browse(context.Background(), "acme"); err == nil {
+		t.Fatalf("Browse = %+v, want the failed save reported", cat)
+	}
+	mk, err := m.ListMarketplaces(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mk["acme"].InstallLocation; got != "" {
+		t.Fatalf("InstallLocation = %q after a failed save, want none", got)
+	}
+}
+
 // A store root that is not an absolute path — none could be resolved at all,
 // or one that names a directory relative to wherever the process happens to be
 // — leaves every path under it relative. Seeding would then write
@@ -150,5 +284,20 @@ func TestSeedDefaultMarketplaces_RefusesAStoreRootThatIsNotResolved(t *testing.T
 				t.Errorf("seeding wrote %v into the working directory", entries)
 			}
 		})
+	}
+}
+
+// A caller that has given up does not seed: the seed waits on the store lock
+// under the caller's context and writes nothing once it is canceled.
+func TestSeedDefaultMarketplaces_ACanceledCallerSeedsNothing(t *testing.T) {
+	m := NewManager(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := m.SeedDefaultMarketplaces(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SeedDefaultMarketplaces = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(m.marketplacesFile()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a canceled seed wrote the marketplaces file: %v", err)
 	}
 }

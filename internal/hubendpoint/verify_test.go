@@ -44,7 +44,7 @@ func TestEndpointLocalTargetLiteralAddresses(t *testing.T) {
 	}
 }
 
-func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
+func TestEndpointVerifiedConnReusableForAuthenticatedRequest(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyLocalConn(context.Background(), conn, origin, record); err != nil {
+	if _, err := verifyTCPConn(context.Background(), conn, origin, record); err != nil {
 		t.Fatalf("same connection verification: %v", err)
 	}
 	req, err := http.NewRequest(http.MethodGet, origin.String()+"/api/next", nil)
@@ -154,7 +154,7 @@ func TestEndpointVerifyRejectsRedirectAndOversizeHealth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := VerifyLocalConn(context.Background(), conn, origin, record); err == nil {
+			if _, err := verifyTCPConn(context.Background(), conn, origin, record); err == nil {
 				t.Fatal("untrusted health accepted")
 			} else if (name == "started_at" || name == "hub_addr") && !errors.Is(err, ErrIdentityMismatch) {
 				t.Fatalf("identity mismatch returned %T: %v", err, err)
@@ -212,7 +212,7 @@ func TestEndpointVerifyCancellationDuringRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- VerifyLocalConn(ctx, observed, origin, record) }()
+	go func() { _, err := verifyTCPConn(ctx, observed, origin, record); result <- err }()
 	select {
 	case headers := <-requested:
 		if headers.Get("Authorization") != "" {

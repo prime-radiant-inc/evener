@@ -17,7 +17,7 @@ import (
 // older hub still receives the set and applies it after its own resume.
 func setThreadModelWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, relays *hubRelay, params appwire.ThreadModelSetParams) error {
 	_, err := withSessionActionOwnership(ctx, cfg, params.Ref, "", func() (struct{}, error) {
-		return threadActionAttempt(ctx, sources, params.Ref, "model", func(source appsource.Source) (struct{}, error) {
+		return threadActionAttempt(ctx, sources, params.Ref, "", "model", func(source appsource.Source) (struct{}, error) {
 			return struct{}{}, source.SetThreadModel(ctx, params)
 		})
 	})

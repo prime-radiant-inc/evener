@@ -8,6 +8,7 @@ import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { describe, expect, test, vi } from "vitest";
+import { settleProjectionWorkForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
@@ -313,8 +314,12 @@ describe("accepted-copy journal replay", () => {
       let heldThreadId = "";
       const listOptimistic = storage.listOptimistic.bind(storage);
       let wedgeStorage = false;
+      let wedgedReads = 0;
       vi.spyOn(storage, "listOptimistic").mockImplementation(async (ref) => {
-        if (wedgeStorage) throw new Error("the database is busy");
+        if (wedgeStorage) {
+          wedgedReads += 1;
+          throw new Error("the database is busy");
+        }
         return listOptimistic(ref);
       });
       fake.on("turn/queue", () => {
@@ -337,7 +342,7 @@ describe("accepted-copy journal replay", () => {
 
       // A hydration replay may already have asked before the end disposition
       // arrives; count from wherever that leaves the journal.
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await settleProjectionWorkForTests();
       const attemptsBeforeEnd = queueCalls;
 
       // The end disposition consults the replay memo: its ask fails under
@@ -356,7 +361,8 @@ describe("accepted-copy journal replay", () => {
         .getState()
         .refreshThread(selected)
         .catch(() => undefined);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.waitFor(() => expect(wedgedReads).toBeGreaterThan(0));
+      await settleProjectionWorkForTests();
       expect(queueCalls).toBe(attemptsBeforeEnd + 1);
       wedgeStorage = false;
       expect(await storage.getOptimistic("m1")).toBeDefined();
