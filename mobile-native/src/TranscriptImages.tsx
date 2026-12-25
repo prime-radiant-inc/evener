@@ -1,5 +1,6 @@
+import { ImageRetry } from "@evener/appwire-client";
 import * as SecureStore from "expo-secure-store";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FlatList, Image, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import type { AttachmentRef } from "./projectedRows";
 import { useConnection } from "./ConnectionProvider";
@@ -12,47 +13,46 @@ import { Spinner } from "./sheet/Spinner";
 const hubs = new HubProfiles(SecureStore);
 
 function HubImage({ image, hubId }: { image: AttachmentRef; hubId: string }) {
-	const { profiles } = useConnection();
+	const { profiles, state } = useConnection();
+	const connected = state === "ready";
 	const origin = profiles.find((profile) => profile.id === hubId)?.origin;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: setConnected reports every later change
+	const retry = useMemo(() => new ImageRetry(image.src, connected), [image.src]);
+	const { phase, attempt } = useSyncExternalStore(retry.subscribe, retry.getState);
+	useEffect(() => retry.setConnected(connected), [retry, connected]);
 	const [source, setSource] = useState<ReturnType<typeof transcriptImageSource> | null>(null);
-	const [error, setError] = useState(false);
-	const [loading, setLoading] = useState(true);
+	const [loaded, setLoaded] = useState(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: each attempt loads anew
 	useEffect(() => {
 		let cancelled = false;
 		setSource(null);
-		setError(false);
-		setLoading(true);
+		setLoaded(false);
 		async function load() {
 			const token = image.src.startsWith("data:") ? "" : await hubs.token(hubId);
 			const next = transcriptImageSource(image.src, origin ?? "", token);
 			if (!cancelled) setSource(next);
 		}
 		void load().catch(() => {
-			if (!cancelled) {
-				setError(true);
-				setLoading(false);
-			}
+			if (!cancelled) retry.failed();
 		});
 		return () => {
 			cancelled = true;
 		};
-	}, [image.src, hubId, origin]);
+	}, [image.src, hubId, origin, retry, attempt]);
 	return (
 		<View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-			{source && !error ? (
+			{source && phase === "requested" ? (
 				<Image
+					key={attempt}
 					source={source}
 					resizeMode="contain"
 					accessibilityLabel={image.name ?? "Attached image"}
 					style={{ width: "100%", height: "100%" }}
-					onLoadEnd={() => setLoading(false)}
-					onError={() => {
-						setError(true);
-						setLoading(false);
-					}}
+					onLoad={() => setLoaded(true)}
+					onError={() => retry.failed()}
 				/>
 			) : null}
-			{loading ? (
+			{phase !== "unavailable" && !loaded ? (
 				<View
 					style={{
 						position: "absolute",
@@ -64,7 +64,7 @@ function HubImage({ image, hubId }: { image: AttachmentRef; hubId: string }) {
 					<Spinner label="Loading image" />
 				</View>
 			) : null}
-			{error ? <Copy muted>Image unavailable</Copy> : null}
+			{phase === "unavailable" ? <Copy muted>Image unavailable</Copy> : null}
 		</View>
 	);
 }

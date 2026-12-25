@@ -348,6 +348,12 @@ for the background queue.
   types; local and host-proxied transcript image responses are attachments
   with `X-Content-Type-Options: nosniff`, and a client-declared transcript
   media type is never replayed.
+  A picture whose load fails is asked for again by the
+  [shared retry](../../appwire-client/typescript/imageRetry.ts), which the
+  Android app uses too: a few times, further apart each time, while the
+  connection is up, and once more from the start whenever it comes back. Its
+  place stays in the message, and says the picture is unavailable once the
+  retries are used up.
 - **Local choices.** [Preferences](../../cmd/evener-hub/frontend/src/stores/prefs.ts),
   layout and read progress use browser storage. Theme, focus, scrolling and
   selection can change the view without a hub write. [Transcript display](../../cmd/evener-hub/frontend/src/stores/transcriptDisplay/crossTabSync.ts)

@@ -28,6 +28,19 @@
   object-fit: cover;
 }
 
+/* The frame of an image with no picture to show, as large as a thumbnail. */
+.missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 96px;
+  padding: var(--space-1);
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+  text-align: center;
+}
+
 /* size="large" (read_file image reads): the image whole at up to 600px
    square instead of a 96px cover crop. These rules must follow their base
    classes in this file - equal-specificity single-class selectors, so only

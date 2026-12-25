@@ -1,6 +1,7 @@
 import { act, type ReactTestInstance } from "react-test-renderer";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { flatListCalls, render, renderedText } from "./renderNative.testkit";
+import { Spinner } from "./sheet/Spinner";
 import { TranscriptImages } from "./TranscriptImages";
 
 vi.mock("react-native", async () => ({
@@ -9,7 +10,16 @@ vi.mock("react-native", async () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView" }));
 vi.mock("expo-secure-store", () => ({ getItemAsync: vi.fn(async () => null) }));
-vi.mock("./ConnectionProvider", () => ({ useConnection: () => ({ profiles: [] }) }));
+const connection = vi.hoisted(() => ({
+	profiles: [{ id: "hub-1", origin: "https://hub.example" }],
+	state: "ready",
+}));
+vi.mock("./ConnectionProvider", () => ({ useConnection: () => ({ ...connection }) }));
+
+afterEach(() => {
+	connection.state = "ready";
+	vi.useRealTimers();
+});
 
 const images = [
 	{ id: "a:0", src: "data:image/png;base64,AQID", name: "first.png" },
@@ -103,5 +113,52 @@ describe("the viewer with VoiceOver", () => {
 		expect(renderedText(tree)).toContain("2 of 2");
 		act(() => pager(tree.root).props.onAccessibilityAction({ nativeEvent: { actionName: "decrement" } }));
 		expect(renderedText(tree)).toContain("1 of 2");
+	});
+});
+
+describe("an image that fails to load", () => {
+	const hosted = [{ id: "a:0", src: "/s/local%3Aone/images/aaa", name: "shot.png" }];
+	const pictures = (root: ReactTestInstance) => root.findAll((node) => String(node.type) === "Image");
+	const picture = (root: ReactTestInstance) => pictures(root)[0];
+
+	async function shown() {
+		const tree = render(<TranscriptImages images={hosted} hubId="hub-1" />);
+		// The hub's token is read before the image is asked for.
+		await act(async () => {});
+		return tree;
+	}
+	async function connected(tree: Awaited<ReturnType<typeof shown>>, state: string) {
+		connection.state = state;
+		await act(async () => tree.update(<TranscriptImages images={hosted} hubId="hub-1" />));
+	}
+
+	it("loads again once the dropped connection is back", async () => {
+		const tree = await shown();
+		await connected(tree, "reconnecting");
+		await act(async () => picture(tree.root)?.props.onError());
+		expect(pictures(tree.root)).toEqual([]);
+		expect(tree.root.findAllByType(Spinner)).toHaveLength(1);
+
+		await connected(tree, "ready");
+		expect(picture(tree.root)?.props.source.uri).toBe("https://hub.example/s/local%3Aone/images/aaa");
+		await act(async () => picture(tree.root)?.props.onLoad());
+		expect(tree.root.findAllByType(Spinner)).toEqual([]);
+	});
+
+	it("stops loading when it fails every time, until the connection comes back", async () => {
+		vi.useFakeTimers();
+		const tree = await shown();
+		let asked = 0;
+		while (picture(tree.root) && asked < 20) {
+			asked += 1;
+			await act(async () => picture(tree.root)?.props.onError());
+			await act(async () => void vi.runOnlyPendingTimers());
+		}
+		expect(asked).toBeLessThan(6);
+		expect(tree.root.findAllByType(Spinner)).toEqual([]);
+
+		await connected(tree, "reconnecting");
+		await connected(tree, "ready");
+		expect(pictures(tree.root)).toHaveLength(1);
 	});
 });

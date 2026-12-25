@@ -22,8 +22,9 @@
 // already how the Previous/Next buttons group images; the arrow keys use the
 // exact same step() below, not a new grouping.
 
-import type { ItemImage } from "@evener/appwire-client";
-import { useCallback, useEffect, useState } from "react";
+import { ImageRetry, type ItemImage } from "@evener/appwire-client";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { connectionStore, useConnectionStore } from "../../../../stores/connection";
 import { Button, ImageThumbnail, MediaLightbox } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./imagegallery.module.css";
@@ -44,6 +45,7 @@ const CLASS = {
   thumbImg: requireClass(styles.thumbImg, "imagegallery.module.css", "thumbImg"),
   thumbImgLarge: requireClass(styles.thumbImgLarge, "imagegallery.module.css", "thumbImgLarge"),
   caption: requireClass(styles.caption, "imagegallery.module.css", "caption"),
+  missing: requireClass(styles.missing, "imagegallery.module.css", "missing"),
   nav: requireClass(styles.nav, "imagegallery.module.css", "nav"),
 };
 
@@ -63,39 +65,113 @@ function captionFor(image: ItemImage): string | undefined {
   return image.name ?? image.path ?? image.source;
 }
 
-export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
+interface GalleryThumbnailProps {
+  image: ItemImage;
+  alt: string;
+  large: boolean;
+  onOpen(): void;
+  onMissing(src: string, missing: boolean): void;
+}
+
+// One image of the strip. A descriptor names bytes some server said it can
+// serve, and a load can still fail: the connection drops, or the file-backed
+// /doc/image route re-reads a path the session has since moved or deleted.
+// ImageRetry asks again; between loads the frame stays empty rather than
+// showing the browser's broken-image glyph, and a picture that never loads
+// says so.
+function GalleryThumbnail({ image, alt, large, onOpen, onMissing }: GalleryThumbnailProps) {
+  const { src } = image;
+  const connected = useConnectionStore((connection) => connection.state === "ready");
+  const retry = useMemo(() => new ImageRetry(src, connectionStore.getState().state === "ready"), [src]);
+  const { phase, attempt } = useSyncExternalStore(retry.subscribe, retry.getState);
+  useEffect(() => retry.setConnected(connected), [retry, connected]);
+  const missing = phase !== "requested";
+  useEffect(() => onMissing(src, missing), [onMissing, src, missing]);
+  const caption = captionFor(image);
+  return (
+    <ImageThumbnail
+      key={attempt}
+      src={src}
+      alt={alt}
+      // No label: the thumbnail's alt text and caption name it.
+      onOpen={onOpen}
+      frameClassName={large ? `${CLASS.thumb} ${CLASS.thumbLarge}` : CLASS.thumb}
+      imageClassName={large ? `${CLASS.thumbImg} ${CLASS.thumbImgLarge}` : CLASS.thumbImg}
+      caption={caption}
+      captionClassName={CLASS.caption}
+      captionTestId="image-gallery-caption"
+      triggerTestId="image-gallery-thumb"
+      // Decode-scheduling only: thumbnails below the fold must not force
+      // the browser to fetch/decode full bytes up front. Opening the
+      // lightbox is an explicit request for the full image, so its
+      // image stays eager.
+      loading="lazy"
+      decoding="async"
+      // Reserve the 96px box before CSS/decode so lazy thumbnails don't
+      // shift layout on load. Only the default cover-crop thumbnails
+      // have a fixed box - size="large" preserves each image's own
+      // aspect ratio (unknown up front), so no attrs there.
+      width={large ? undefined : 96}
+      height={large ? undefined : 96}
+      onImageError={() => retry.failed()}
+      placeholder={
+        missing ? (
+          <>
+            {phase === "unavailable" ? (
+              <div className={CLASS.missing} data-testid="image-gallery-unavailable">
+                Image unavailable
+              </div>
+            ) : (
+              <div className={CLASS.missing} role="img" aria-label={alt} data-testid="image-gallery-waiting" />
+            )}
+            {caption !== undefined && (
+              <span className={CLASS.caption} data-testid="image-gallery-caption">
+                {caption}
+              </span>
+            )}
+          </>
+        ) : undefined
+      }
+    />
+  );
+}
+
+export function ImageGallery({ images, size }: ImageGalleryProps) {
   // null = closed; a number is the open lightbox's current index.
   const [openIndex, setOpenIndex] = useState<number | null>(null);
-  // A src the browser refused to load. A descriptor names bytes some server
-  // said it can serve, and it can still be wrong about that - the file-backed
-  // /doc/image route re-reads a path the tool named, which the session may
-  // since have moved or deleted - and a broken-image glyph is a worse answer
-  // than no thumbnail. Dropping the image on error leaves the row looking
-  // exactly as it would have with no descriptor at all. This is deliberately
-  // NOT the mechanism that covers a descriptor arriving before its bytes are
-  // fetchable: the daemon holds such a descriptor until its round is written
-  // (kata v3dv), because a src dropped here never gets a second attempt in
-  // this view.
-  const [unloadable, setUnloadable] = useState<ReadonlySet<string>>(() => new Set());
-  const markUnloadable = useCallback((src: string) => {
-    setUnloadable((current) => (current.has(src) ? current : new Set(current).add(src)));
+  // The srcs with no picture to show right now. The lightbox steps past them.
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
+  const markMissing = useCallback((src: string, isMissing: boolean) => {
+    setMissing((current) => {
+      if (current.has(src) === isMissing) return current;
+      const next = new Set(current);
+      if (isMissing) next.add(src);
+      else next.delete(src);
+      return next;
+    });
   }, []);
-  const images = supplied?.filter((image) => !unloadable.has(image.src));
-  // Computed before the `images` early return below, and hooks ordered
-  // ahead of it too (Rules of Hooks: every hook here must run on every
-  // render, regardless of whether this instance ends up rendering nothing).
+  // Hooks sit ahead of the `images` early return below (Rules of Hooks: every
+  // hook here must run on every render, regardless of whether this instance
+  // ends up rendering nothing).
   const total = images?.length ?? 0;
   const isOpen = openIndex !== null;
+  const canStep = images !== undefined && images.filter((image) => !missing.has(image.src)).length > 1;
 
   const step = useCallback(
-    (delta: number) => {
-      setOpenIndex((current) => (current === null ? current : (current + delta + total) % total));
+    (delta: 1 | -1) => {
+      setOpenIndex((current) => {
+        if (current === null || !images) return current;
+        let next = current;
+        do next = (next + delta + images.length) % images.length;
+        while (next !== current && missing.has(images[next]?.src ?? ""));
+        return next;
+      });
     },
-    [total],
+    [images, missing],
   );
 
   // Left/Right arrow-key navigation while the lightbox is open (kata b4xf),
-  // gated on the same total>1 the Previous/Next buttons use below - with
+  // gated on the same canStep the Previous/Next buttons use below - with
   // only one image there's nothing to step to, so no listener is attached
   // at all. A window listener, not a handler on some element inside the
   // dialog: initial focus can land on Dialog's own close button
@@ -104,14 +180,14 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
   // on close (isOpen flips false) or unmount, so a closed gallery's
   // keydowns never leak into whatever opens next.
   useEffect(() => {
-    if (!isOpen || total <= 1) return;
+    if (!isOpen || !canStep) return;
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "ArrowLeft") step(-1);
       else if (event.key === "ArrowRight") step(1);
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, total, step]);
+  }, [isOpen, canStep, step]);
 
   if (!images || images.length === 0) return null;
   // noUncheckedIndexedAccess means images[openIndex] is ItemImage|undefined
@@ -123,43 +199,22 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
 
   return (
     <div className={CLASS.strip}>
-      {images.map((image, i) => {
-        const caption = captionFor(image);
-        return (
-          // image.src is a content-addressed URL (/s/{ref}/images/{sha}, see
-          // this file's own top comment) - already unique per distinct image
-          // on its own; +i here is belt-and-suspenders against a literal
-          // duplicate (two entries hashing the same, which would collide as
-          // a bare-src key), not standing in for a missing real id.
-          <ImageThumbnail
-            // biome-ignore lint/suspicious/noArrayIndexKey: src is already content-stable, see above
-            key={image.src + i}
-            src={image.src}
-            alt={altFor(i, total)}
-            // No label: the thumbnail's alt text and caption name it.
-            onOpen={() => setOpenIndex(i)}
-            frameClassName={size === "large" ? `${CLASS.thumb} ${CLASS.thumbLarge}` : CLASS.thumb}
-            imageClassName={size === "large" ? `${CLASS.thumbImg} ${CLASS.thumbImgLarge}` : CLASS.thumbImg}
-            caption={caption}
-            captionClassName={CLASS.caption}
-            captionTestId="image-gallery-caption"
-            triggerTestId="image-gallery-thumb"
-            // Decode-scheduling only: thumbnails below the fold must not force
-            // the browser to fetch/decode full bytes up front. Opening the
-            // lightbox is an explicit request for the full image, so its
-            // image stays eager.
-            loading="lazy"
-            decoding="async"
-            // Reserve the 96px box before CSS/decode so lazy thumbnails don't
-            // shift layout on load. Only the default cover-crop thumbnails
-            // have a fixed box - size="large" preserves each image's own
-            // aspect ratio (unknown up front), so no attrs there.
-            width={size === "large" ? undefined : 96}
-            height={size === "large" ? undefined : 96}
-            onImageError={() => markUnloadable(image.src)}
-          />
-        );
-      })}
+      {images.map((image, i) => (
+        // image.src is a content-addressed URL (/s/{ref}/images/{sha}, see
+        // this file's own top comment) - already unique per distinct image
+        // on its own; +i here is belt-and-suspenders against a literal
+        // duplicate (two entries hashing the same, which would collide as
+        // a bare-src key), not standing in for a missing real id.
+        <GalleryThumbnail
+          // biome-ignore lint/suspicious/noArrayIndexKey: src is already content-stable, see above
+          key={image.src + i}
+          image={image}
+          alt={altFor(i, total)}
+          large={size === "large"}
+          onOpen={() => setOpenIndex(i)}
+          onMissing={markMissing}
+        />
+      ))}
 
       {openIndex !== null && activeImage !== undefined && (
         <MediaLightbox
@@ -172,7 +227,7 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
           captionTestId="image-gallery-lightbox-caption"
           imageTestId="image-gallery-lightbox-img"
         >
-          {total > 1 && (
+          {canStep && (
             <div className={CLASS.nav}>
               <Button variant="quiet" size="sm" data-testid="image-gallery-prev" onClick={() => step(-1)}>
                 Previous
