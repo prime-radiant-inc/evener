@@ -8,7 +8,7 @@ An invitation carries a Hub locator and a random short-lived secret, never the H
 
 The client generates an ephemeral X25519 key, computes and displays the comparison code below, then claims the invitation at the advertised Hub. The operator picks the claim whose code matches the device (**Codes match · Approve device** on iPhone). **No credential is released before approval.** Approval selects one public key for the invitation; another device needs a new invitation. Someone who hears the sound can submit a competing claim but can't decrypt the chosen device's result.
 
-Closing setup cancels an untouched pending invitation. After approval is submitted, closing leaves the invitation retrievable until expiry, so a lost acknowledgement doesn't revoke an approval. The cancel method still revokes it.
+Closing setup cancels an untouched pending invitation. After approval is submitted, closing leaves the invitation retrievable until expiry, so a lost acknowledgement doesn't revoke an approval. The cancel method still withdraws the invitation, but the approved device stays in the Hub's list of sign-ins until someone signs it out.
 
 Each paired device gets a credential of its own, never the Hub's token. Approval creates it, so a device can save it and first connect later. It works until someone [signs the device out](evener-hub.md#cut-off-a-lost-browser), which also closes its connections, until the Hub's token is replaced, or until the device goes unused for a year. Expiry, cancellation and Hub restart stop retrieval; they **do not revoke** a credential a device already has. Devices paired by an older Hub hold the shared token. They keep working, and [replacing the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) is the only way to cut one off.
 
@@ -66,7 +66,7 @@ A device must:
 
 ## Direct pairing link
 
-`evener/mobile/pairing` returns `authUrl`, `<origin>/auth/<secret>`, without an invitation or a comparison. The secret is a new device credential, sent as `Authorization: Bearer <secret>` on `/rpc` and every other Hub route. If nothing uses it within ten minutes, or the client that asked for it is signed out first, or the Hub restarts, it stops working. Its first use makes it permanent. Every use of one link shares one sign-in, so ask for a new link for each device.
+`evener/mobile/pairing` returns `authUrl`, `<origin>/auth/<secret>`, without an invitation or a comparison. The secret is a new device credential, sent as `Authorization: Bearer <secret>` on `/rpc` and every other Hub route. If nothing uses it within ten minutes, or the client that asked for it is signed out first, or the Hub restarts, it stops working. Its first use makes it permanent. Every use of one link shares one sign-in, so ask for a new link for each device. The device must reach the Hub in that time: one that only saves the link is refused when it connects later, and needs a new one.
 
 ## Comparison code
 

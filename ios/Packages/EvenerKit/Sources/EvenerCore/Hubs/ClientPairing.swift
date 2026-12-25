@@ -9,30 +9,58 @@ public final class ClientPairing {
     public private(set) var issued: DevicePairingInvitation?
     public private(set) var payload: PairingInvitation?
     public private(set) var status = DevicePairingStatus()
+    /// The sign-in link in the direct QR code.
     public private(set) var directLink: String?
+    /// The sign-in link to send to another device: a sign-in of its own, unless
+    /// the hub offers only the one link.
+    public private(set) var sharedLink: String?
     public private(set) var busy = false
     public private(set) var problem: String?
     public private(set) var selectedKey: String?
     private let session: HubSession
     private var revision = 0
 
+    /// An unused link stops working after ten minutes. The one it replaces still
+    /// works for the last minute, for someone already scanning.
+    private static let linkRenewal: Duration = .seconds(9 * 60)
+
     public init(session: HubSession) { self.session = session }
 
     public func discover(origin: String) async -> HubOrigin? {
         let revision = self.revision
         do {
-            let response = try await session.call(.evenerMobilePairing, MobilePairingParams(origin: origin))
-            let credential = try HubCredential(pairingLink: response.authUrl)
+            let scanned = try await session.call(.evenerMobilePairing, MobilePairingParams(origin: origin)).authUrl
+            let shared = try await session.call(.evenerMobilePairing, MobilePairingParams(origin: origin)).authUrl
+            let credential = try HubCredential(pairingLink: scanned)
             guard revision == self.revision else { return nil }
-            directLink = response.authUrl
+            directLink = scanned
+            sharedLink = shared
             return credential.origin
         } catch {
             guard self.revision == revision else { return nil }
             let link = await manifestSignInLink()
             guard self.revision == revision else { return nil }
             directLink = link
+            sharedLink = link
             return link == nil ? nil : session.hub.origin
         }
+    }
+
+    /// Replaces the links on screen before they stop working, and when the hub
+    /// comes back, because a restarted hub forgets the unused ones. Runs until
+    /// its task is cancelled.
+    public func keepLinksWorking(origin: String) async {
+        let shown = session.generation
+        let generations = session.generations()
+        async let reconnects: Void = {
+            for await generation in generations where generation != shown { await renewLinks(origin: origin) }
+        }()
+        while (try? await session.clock.sleep(for: Self.linkRenewal)) != nil { await renewLinks(origin: origin) }
+        await reconnects
+    }
+
+    private func renewLinks(origin: String) async {
+        if directLink != nil { _ = await discover(origin: origin) }
     }
 
     private func manifestSignInLink() async -> String? {
@@ -129,6 +157,7 @@ public final class ClientPairing {
         status = DevicePairingStatus()
         problem = nil
         directLink = nil
+        sharedLink = nil
         busy = false
         selectedKey = nil
     }

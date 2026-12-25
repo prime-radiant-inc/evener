@@ -80,9 +80,9 @@ struct PairClientView: View {
                 Section {
                     DisclosureGroup("Direct sign-in link", isExpanded: $showingLink) {
                         Text("Anyone with this link can sign in to the hub without approval.")
-                        if let link = pairing.directLink {
+                        if let link = pairing.directLink, let shared = pairing.sharedLink {
                             PairingQR(text: link)
-                            ShareLink(item: link) { Label("Share sign-in link", systemImage: "square.and.arrow.up") }
+                            ShareLink(item: shared) { Label("Share sign-in link", systemImage: "square.and.arrow.up") }
                         } else {
                             Button("Get sign-in link") { Task { await discover() } }
                             Text("A sign-in link requires a reachable hub with authentication enabled.")
@@ -95,6 +95,7 @@ struct PairClientView: View {
         .navigationTitle("Pair another client")
         .navigationBarTitleDisplayMode(.inline)
         .task { await discover() }
+        .task { await pairing.keepLinksWorking(origin: hub.hub.origin.serialized) }
         .task(id: pairing.issued?.invitation) {
             while !Task.isCancelled && pairing.canRefresh {
                 await pairing.refresh()

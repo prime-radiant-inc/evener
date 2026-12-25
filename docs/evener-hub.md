@@ -30,7 +30,7 @@ That doesn't test your model provider. To set one up, see [Connect a model](conn
 
 ## Trust boundary
 
-Anyone signed in to the hub, or holding its token, can do anything the hub can, including running commands as you. There are no separate users or roles. A sign-in link works for whoever uses it first, so don't paste one into chats, tickets or logs.
+Anyone signed in to the hub, or holding its token, can do anything the hub can, including running commands as you. There are no separate users or roles. A sign-in link lets in whoever opens it, so don't paste one into chats, tickets or logs.
 
 The token is in `auth-token` in the state folder, normally `~/.local/state/evener/`. The **Pair a phone** code and the **This hub** link under **Settings → Clients** don't contain it, but they sign in whoever uses them, so don't share or screenshot them. Unused, they stop working after ten minutes. Pairing by sound or by invitation is different: a device gets access only after you approve it.
 
@@ -107,7 +107,7 @@ Two phones that scan the same code share one sign-in. To give each its own, choo
 Signing out doesn't stop anything that holds the hub's token. A lost device may have it from any of these:
 
 - pairing with an older version of Evener; such a phone isn't in the list
-- a sign-in link from an older version of Evener, in its history or bookmarks (the address has no `/auth/code/` in it)
+- a sign-in link from an older version of Evener, in its history or bookmarks (the address has the contents of `auth-token` after `/auth/`)
 - an app installed from an older version of Evener
 
 If it may have one, [replace the token](#rotate-a-leaked-token-or-revoke-a-lost-device) instead.

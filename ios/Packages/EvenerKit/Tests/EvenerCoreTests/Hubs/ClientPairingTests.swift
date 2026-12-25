@@ -73,6 +73,48 @@ struct ClientPairingTests {
         await session.close()
     }
 
+    /// Answers one lookup's two requests with links numbered from `first`.
+    private func answerLinks(_ harness: BoardHarness, from first: Int) async {
+        for number in first..<first + 2 {
+            harness.reply(await harness.next(WireMethod.evenerMobilePairing.name),
+                          MobilePairingResponse(authUrl: "https://hub.test:9180/auth/secret-\(number)"))
+        }
+    }
+
+    @Test func theCodeAndTheSharedLinkAreSeparateSignInsReplacedBeforeTheyStopWorking() async throws {
+        let harness = try BoardHarness()
+        try await harness.connect()
+        let pairing = ClientPairing(session: harness.session)
+        let origin = harness.session.hub.origin.serialized
+        let discovering = Task { await pairing.discover(origin: origin) }
+        await answerLinks(harness, from: 1)
+        _ = await discovering.value
+        let scanned = try #require(pairing.directLink), shared = try #require(pairing.sharedLink)
+        #expect(scanned != shared)
+
+        let deadline = harness.clock.now() + .seconds(9 * 60)
+        let renewing = Task { await pairing.keepLinksWorking(origin: origin) }
+        await eventuallyAsleep(harness.clock, until: deadline)
+        harness.clock.advance(by: .seconds(9 * 60))
+        await answerLinks(harness, from: 3)
+        await eventually { pairing.directLink != scanned && pairing.sharedLink != shared }
+
+        // A restarted hub has forgotten the links it gave out.
+        let beforeRestart = pairing.directLink
+        await harness.drop()
+        try await harness.connect()
+        await answerLinks(harness, from: 5)
+        await eventually { pairing.directLink != beforeRestart }
+        #expect(pairing.directLink != pairing.sharedLink)
+        renewing.cancel()
+        await harness.close()
+        await renewing.value
+    }
+
+    private func eventuallyAsleep(_ clock: ManualClock, until deadline: Duration) async {
+        while !clock.hasSleeper(until: deadline), !Task.isCancelled { await Task.yield() }
+    }
+
     @Test(arguments: ["/auth/current?next=/", "/", "https://unrelated.test/auth/other"])
     func directFallbackUsesOnlyThePairedHubsManifest(startURL: String) async throws {
         let wire = scriptedHub(results: ["evener/mobile/pairing": #"{"authUrl":""}"#])
