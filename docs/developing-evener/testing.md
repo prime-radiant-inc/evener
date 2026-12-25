@@ -1245,7 +1245,6 @@ that compiles the most. If the job needs its own kind, read the size of a
 comparable kind's newest entry, add it to the current total, and keep the total
 under 6GB. Restore with go-cache-restore (or setup-toolchain's
 `go-cache-kind`), and save with go-cache-save after the job's last Go step.
-Swift qualification builds in the runner’s local DerivedData directory.
 
 To read the budget, list the entries and the total:
 
@@ -1259,6 +1258,42 @@ Every entry should be on `refs/heads/main`, one per prefix, apart from a
 `setup-ruby-bundler-cache-…` entry from the Swift iPhone workflow and the
 release workflow's tag-scoped entries. `cache-prune`'s log prints the total
 after each main push.
+
+### Saved iPhone Builds
+
+The `archive` and `simulator` lanes of `.github/workflows/ios-swift.yml` start
+from Xcode's compile cache as main last left it. A push to main that starts the
+workflow restores nothing, builds from scratch, and uploads its two caches (the
+Release archive's, and that of the Debug app with its tests) as workflow
+artifacts, which have no share in the 10GB and expire after 7 days. Pull
+requests and merge groups restore the newest one of their kind before they
+build. `ios/scripts/saved-build.sh` does both.
+
+Xcode looks each compile up by the content of everything it reads and by its
+flags, so a changed file, and whatever imports it, is compiled. Only compiled
+output is reused: each run of a lane still links its products and runs all of
+its tests or bundle checks.
+
+- **Only main's own builds are restored.** Any pull request can upload an
+  artifact under any name, so the script takes artifacts only from the
+  workflow's pushes to main. GitHub lists a push of a tag named `main` among
+  those, so the script also asks whether main holds the run's commit.
+- **A saved build cannot fail a lane.** Restoring, packing and uploading all
+  continue on error. A restore unpacks beside the cache's place and moves it
+  there only when it is whole, so a missing, expired or damaged artifact means
+  a build from scratch.
+- **A dispatched run starts from nothing.** To check a saved build under
+  suspicion, dispatch the workflow on the branch and compare.
+- **The name carries the runner image and the Xcode build** that filled the
+  cache. After GitHub updates either, lanes build from scratch until the next
+  push to main that starts the workflow.
+
+`TestIOSSavedBuildsCannotFailALane` pins who may save and restore.
+`TestIOSSavedBuildReachesTheNextBuild` runs each lane's shipped steps for a push
+and then for a pull request, against stubs of GitHub and Xcode.
+
+The other iPhone lanes compile from scratch. `distribution` installs its Ruby
+gems from setup-ruby's own entry in the Actions cache.
 
 ## The Test Timing Ratchet
 
