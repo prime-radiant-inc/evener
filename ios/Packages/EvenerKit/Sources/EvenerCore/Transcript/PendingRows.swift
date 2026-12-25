@@ -277,8 +277,8 @@ public struct PendingRows: Hashable, Sendable {
     /// The session's queue in order, the messages that left it for a turn or a
     /// steer, then this client's inputs and those the session says it holds
     /// (`projected`), each once. What the session accepted stands in the order
-    /// of `projected`, and what the running turn takes ahead of what waits in
-    /// the queue. `statusType` is the thread status's type,
+    /// of `projected`. What a turn took and what the running turn takes stand
+    /// ahead of what waits in the queue. `statusType` is the thread status's type,
     /// which decides what the queue waits for and whether a steer has a turn
     /// to join. `startsBehindParked` names the starts that wait for the next
     /// turn (ThreadModel.startsBehindParked). A queue entry whose client
@@ -309,11 +309,22 @@ public struct PendingRows: Hashable, Sendable {
         var own = pending
         var fromQueue: [(entry: String, input: PendingInput)] = []
         var others: [PendingInput] = []
+        // The session numbers its queue's entries as it accepts them.
+        func isNumbered(_ entry: String, before other: String) -> Bool {
+            entry.compare(other, options: .numeric) == .orderedAscending
+        }
         // The inputs a turn took or takes while it runs, by client mutation id.
         var inTurn = Set<String>()
         for mutation in projected {
             guard let held = mutation.heldInput(listed: listed) else { continue }
             if held.delivery == .sending || held.delivery == .ended { inTurn.insert(held.id) }
+            // One numbered before an entry still listed left the queue. One
+            // numbered after them all can be new, with its queue still to come.
+            if held.kind == .queue, held.delivery == .accepted, let entry = mutation.queueEntryIds.first,
+                listed?.contains(where: { isNumbered(entry, before: $0) }) == true
+            {
+                inTurn.insert(held.id)
+            }
             let local = own.firstIndex { $0.id == held.id }
             if local == nil, mutation.queueEntryIds.contains(where: locallyPromotedEntries.contains) { continue }
             // The steer that took a queue entry stands for it, even before
@@ -338,10 +349,8 @@ public struct PendingRows: Hashable, Sendable {
                 }
             }
         }
-        // The session numbers its queue's entries as it accepts them.
-        fromQueue.sort { $0.entry.compare($1.entry, options: .numeric) == .orderedAscending }
+        fromQueue.sort { isNumbered($0.entry, before: $1.entry) }
         let inputs = fromQueue.map(\.input) + own + others
-        inTurn.formUnion(fromQueue.filter { leaving[$0.entry] != nil }.map(\.input.id))
         // A drain says which messages it took by its receipt or once the session
         // names it. Before that they can still read as queued, and its own
         // words stay behind them.
@@ -349,7 +358,13 @@ public struct PendingRows: Hashable, Sendable {
             $0.delivery == .accepted && !$0.kind.startsTurn
                 && ($0.kind != .drain || named.contains($0.id) || !$0.takenEntryIds.isEmpty)
         }
-        inTurn.formUnion(steers.map(\.id))
+        // A steer and the messages it took go into the turn that runs. At rest
+        // they wait with the queue.
+        let running = statusType == ThreadStatusValue.active
+        if running {
+            inTurn.formUnion(fromQueue.filter { leaving[$0.entry] != nil }.map(\.input.id))
+            inTurn.formUnion(steers.map(\.id))
+        }
         let depth = min(max(queue?.depth ?? 0, 0), maxWireCount)
         let queueState: PendingRow.State =
             if shutDownStatuses.contains(statusType) { .nextTurn }
@@ -418,9 +433,9 @@ public struct PendingRows: Hashable, Sendable {
             if case .queue = row.origin { return queuedRows.contains(row.id) }
             return false
         }
-        if statusType == ThreadStatusValue.active, let queueStart {
+        if let queueStart {
             let taken = rows[queueStart...].filter { row in
-                if case .queue = row.origin { return !queuedRows.contains(row.id) }
+                if case .queue = row.origin { return running && !queuedRows.contains(row.id) }
                 return row.clientMutationId.map(inTurn.contains) == true
             }
             // The session accepted a steer it does not list yet after all it lists.

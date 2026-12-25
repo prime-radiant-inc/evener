@@ -402,7 +402,9 @@ that waits there counts in every tab, whichever tab wrote it.
 - The iPhone shows the session's queue and behind it its own messages, then those
   of other clients. A message the session accepted stands ahead of every one it
   accepted later, whichever client wrote them, and one it has not accepted keeps
-  its place. While a turn runs, what that turn takes stands ahead of the queue:
+  its place. A message that left the queue for its turn stands ahead of the rest
+  of the queue at once, at rest too, before the session says which turn took it.
+  While a turn runs, what that turn takes stands ahead of the queue:
   its own message, the accepted steers and the messages they took. A steer the
   session has accepted and does not list yet comes behind the ones it lists. A
   list in the order of its ids gives no order among the messages here either.
