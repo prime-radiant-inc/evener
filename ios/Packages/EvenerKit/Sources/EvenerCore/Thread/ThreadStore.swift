@@ -103,6 +103,13 @@ public final class ThreadStore {
     @ObservationIgnored private var checkpointLoad: Task<ConversationCheckpoint?, Never>?
     @ObservationIgnored private var reconnectCheckpoint: ConversationCheckpoint?
     @ObservationIgnored private var supportsOutline = true
+    /// Frames a resync said went missing, until a read makes up for them.
+    @ObservationIgnored private var missed: MissedFrames?
+    @ObservationIgnored private var missedAtReadStart: MissedFrames?
+    /// Held pages older than the window that made up for the rest.
+    @ObservationIgnored private var stalePages: StalePages?
+    /// Reads the stale pages again, on the store's own demand.
+    @ObservationIgnored private let pageRereads: HistoryPaging
     @ObservationIgnored private var bodyFetch: Task<Void, any Error>?
     private var usesOutline: Bool { supportsOutline && wire.offersHistoryOutlines }
     /// A body fetch completes an outline read at its original position in the frame stream.
@@ -116,14 +123,33 @@ public final class ThreadStore {
 
     var conversationCheckpoint: ConversationCheckpoint? {
         guard let model, let history = model.history, history.isLive, history.failed == nil else { return nil }
-        let snapshot = history.incarnation?.nonEmpty.map { SnapshotIdentity(incarnation: $0, length: Int(history.length)) }
         return ConversationCheckpoint(
             ref: ref, threadID: model.threadId, instanceID: model.instanceId ?? "",
             title: model.name, cwd: model.cwd, bootGeneration: history.bootGeneration,
-            epoch: history.epoch, snapshot: snapshot, olderCursor: model.olderCursor,
+            epoch: history.epoch, snapshot: completeCut, olderCursor: model.olderCursor,
             turns: history.turns, imageSessionID: model.imageSessionId,
             delegateRefs: model.delegateRefs.isEmpty ? nil : model.delegateRefs,
             observedPages: history.observedPages.isEmpty ? nil : history.observedPages)
+    }
+
+    /// The cut everything held is complete to. A cut past missed frames would
+    /// hide from a delta what they changed.
+    private var completeCut: SnapshotIdentity? {
+        guard let history = model?.history, history.isLive, let incarnation = history.incarnation?.nonEmpty else { return nil }
+        return missed?.since ?? stalePages?.since ?? SnapshotIdentity(incarnation: incarnation, length: Int(history.length))
+    }
+
+    private struct MissedFrames: Equatable {
+        var since: SnapshotIdentity
+        /// Tells a read started before the newest resync from one after it.
+        var resyncs: Int
+    }
+
+    private struct StalePages {
+        let since: SnapshotIdentity
+        var cursor: String
+        /// The oldest position held when the frames went missing.
+        let through: ThreadItemPosition
     }
 
     private struct ReadWaiter {
@@ -160,7 +186,14 @@ public final class ThreadStore {
             pageKey: { paged.store?.olderPageKey ?? .unavailable },
             loadPage: { try await paged.store?.loadOlderPage() }
         )
+        // Each load reads every stale page, so the key stands for all of them.
+        pageRereads = HistoryPaging(
+            clock: clock,
+            pageKey: { paged.store?.stalePages == nil ? .end : .cursor("") },
+            loadPage: { while try await paged.store?.rereadStalePage() == true {} }
+        )
         paged.store = self
+        _ = pageRereads.activate("store")
     }
 
     // MARK: Driven by ThreadStores
@@ -176,6 +209,7 @@ public final class ThreadStore {
         retryTask?.cancel()
         retryTask = nil
         olderPages.close()
+        pageRereads.close()
         lease.release()
         let waiters = readWaiters
         readWaiters.removeAll()
@@ -195,6 +229,7 @@ public final class ThreadStore {
         supportsOutline = true
         if let checkpoint = conversationCheckpoint { reconnectCheckpoint = checkpoint }
         framesAfterOutline = nil
+        pageRereads.cancel("store")
         connectionEpoch += 1
         readFailures = 0
         retryTask?.cancel()
@@ -223,6 +258,9 @@ public final class ThreadStore {
         guard let after = state.map({ FoldFacts($0, for: notification) }) else { return }
         if case .warning(let params) = notification, !after.showsActiveTurn {
             recordUnplacedWarning(params, afterItem: before.lastShownItem)
+        }
+        if case .resync = notification, let since = completeCut {
+            missed = MissedFrames(since: since, resyncs: (missed?.resyncs ?? 0) + 1)
         }
         if owesReread(notification, before: before, after: after) { requestRead() }
     }
@@ -349,6 +387,7 @@ public final class ThreadStore {
         let disk = await checkpointLoad?.value
         guard !closed else { return }
         let checkpoint = conversationCheckpoint ?? reconnectCheckpoint ?? (state == nil ? disk : nil)
+        missedAtReadStart = missed
         var generation = issueRead()
         var params = ThreadReadParams(
             includeTurns: true,
@@ -503,14 +542,45 @@ public final class ThreadStore {
         }
         checkpointLoad = nil
         reconnectCheckpoint = nil
-        if !closed { applyRead(response) }
+        let disposition = model?.history.map { readDisposition($0, response) } ?? .replace
+        if !closed {
+            applyRead(response)
+            settleMissedFrames(read, response, disposition)
+        }
         replayFramesAfterOutline()
-        readFailures = 0
         readFailure = nil
         // A retry an earlier failure scheduled has nothing left to do.
         retryTask?.cancel()
         retryTask = nil
+        if disposition == .discard, missed != nil, !closed { scheduleRetry() } else { readFailures = 0 }
+        if stalePages != nil, !closed { pageRereads.request("store") }
         readSettled(read, .success(response))
+    }
+
+    /// What a landed read says about the frames missed before it started. A
+    /// delta since their cut names every change and a replacement leaves nothing
+    /// older. A merged window is silent about the held pages behind it.
+    private func settleMissedFrames(_ read: Int, _ response: ThreadHistoryReadResponse, _ disposition: ReadDisposition) {
+        if disposition == .discard { return }
+        let started = missed == missedAtReadStart
+        if disposition == .replace || disposition == .delta {
+            stalePages = nil
+            if started { missed = nil } else if disposition == .replace, let cut = response.snapshot { missed?.since = cut }
+            return
+        }
+        guard let gap = missed, started, !response.isHistoryFallback else { return }
+        if supportsOutline, readWaiters.contains(where: { $0.read <= read }) {
+            // Reconciliation asked for the full window; the outline names the changes.
+            rereadRequested = true
+            return
+        }
+        missed = nil
+        stalePages = nil
+        let window = response.thread.turns.flatMap(\.items).compactMap(\.position).min { comparePositions($0, $1) == .orderedAscending }
+        if let window, let cursor = response.olderCursor.nonEmpty, let oldest = earliestPosition(model?.history?.turns ?? []),
+            comparePositions(oldest, window) == .orderedAscending {
+            stalePages = StalePages(since: gap.since, cursor: cursor, through: oldest)
+        }
     }
 
     private func readSettled(_ read: Int, _ outcome: Result<ThreadHistoryReadResponse, any Error>) {
@@ -603,6 +673,10 @@ public final class ThreadStore {
         if let wireError { readFailureObserver?(wireError) }
         // A connection that is not ready rereads when the next one is.
         guard !permanent, wire.isConnectionReady else { return }
+        scheduleRetry()
+    }
+
+    private func scheduleRetry() {
         readFailures += 1
         let delay = RetryBackoff.delay(afterFailures: readFailures)
         retryTask?.cancel()
@@ -703,20 +777,11 @@ public final class ThreadStore {
     private func loadOlderPage() async throws {
         guard let cursor = model?.olderCursor else { return }
         let epoch = connectionEpoch
-        let params = ThreadTurnsListParams(
-            ref: ref,
-            cursor: cursor,
-            itemsView: usesOutline ? "outline" : TurnItemsView.full.rawValue,
-            itemLimit: usesOutline ? Self.outlinePageSize : Self.itemPageSize
-        )
         do {
             // Merged in the page's own turn, like a read.
-            _ = try await history.page(params) { [weak self] page in
+            try await readPage(cursor) { [weak self] page in
                 self?.olderPageLanded(page, cursor: cursor, epoch: epoch)
             }
-        } catch let error as WireCallError where usesOutline && error.evenerErrorInfo == ErrorInfo.outlineUnsupported.rawValue {
-            supportsOutline = false
-            try await loadOlderPage()
         } catch let error as WireCallError where error.evenerErrorInfo == ErrorInfo.transcriptItemCursorStale.rawValue {
             // The cursor outlived its history: one latest-window read brings a
             // fresh one, unless the thread already moved on.
@@ -728,14 +793,65 @@ public final class ThreadStore {
         }
     }
 
+    private func readPage(_ cursor: String, apply: @escaping @MainActor (ThreadHistoryTurnsListResponse) -> Void) async throws {
+        let params = ThreadTurnsListParams(
+            ref: ref,
+            cursor: cursor,
+            itemsView: usesOutline ? "outline" : TurnItemsView.full.rawValue,
+            itemLimit: usesOutline ? Self.outlinePageSize : Self.itemPageSize
+        )
+        do {
+            _ = try await history.page(params, apply: apply)
+        } catch let error as WireCallError where usesOutline && error.evenerErrorInfo == ErrorInfo.outlineUnsupported.rawValue {
+            supportsOutline = false
+            try await readPage(cursor, apply: apply)
+        }
+    }
+
+    /// Reads the newest stale page and merges it in place; the reader's own
+    /// older cursor stays. Returns whether another one can follow at once.
+    private func rereadStalePage() async throws -> Bool {
+        guard !closed, let cursor = stalePages?.cursor, model?.history?.isLive == true else { return false }
+        let epoch = connectionEpoch
+        var advanced = false
+        do {
+            try await readPage(cursor) { [weak self] page in
+                guard let self, !closed, epoch == connectionEpoch, let stale = stalePages, stale.cursor == cursor,
+                    let held = model?.history, !page.isHistoryFallback else { return }
+                let merges = pageDisposition(held, page) == .merge
+                mergePage(page, takeCursor: false)
+                guard merges else { return }
+                let first = page.data.flatMap(\.items).compactMap(\.position).min { comparePositions($0, $1) == .orderedAscending }
+                if let next = page.nextCursor.nonEmpty,
+                    first.map({ comparePositions($0, stale.through) == .orderedDescending }) ?? true {
+                    stalePages?.cursor = next
+                    advanced = next != cursor
+                } else {
+                    stalePages = nil
+                }
+            }
+        } catch let error as WireCallError where error.evenerErrorInfo == ErrorInfo.transcriptItemCursorStale.rawValue {
+            // A new window names a cursor that works, and the same pages stay owed.
+            if epoch == connectionEpoch, stalePages?.cursor == cursor, let since = completeCut {
+                missed = MissedFrames(since: since, resyncs: (missed?.resyncs ?? 0) + 1)
+                requestRead()
+            }
+        }
+        return advanced
+    }
+
     private func olderPageLanded(_ page: ThreadHistoryTurnsListResponse, cursor: String, epoch: Int) {
         // A page that lands after the thread moved on (another cursor, a new
         // connection, or a latest-window read in flight) would merge into a
         // view it was not read against.
         guard pageStillCurrent(cursor: cursor, epoch: epoch) else { return }
+        mergePage(page, takeCursor: true)
+    }
+
+    private func mergePage(_ page: ThreadHistoryTurnsListResponse, takeCursor: Bool) {
         let before = model?.history?.invalidatedAtGeneration
         var merged = false
-        mutate { merged = $0.mergeOlderItemPage(page) }
+        mutate { merged = $0.mergeOlderItemPage(page, takeCursor: takeCursor) }
         if !merged { diagnose(.pageWithoutSnapshot(ref: ref)) }
         // A page from a newer incarnation invalidates history, which must
         // issue a read.

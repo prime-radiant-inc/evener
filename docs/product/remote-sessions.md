@@ -95,7 +95,9 @@ whether the host applied it.
 
 A page the controller has already read in full is served from its retained
 window, so continuing that page keeps working while the host is detached; only
-a page outside the retained window needs the connection back.
+a page outside the retained window needs the connection back. Work that ended on
+the host meanwhile still shows as running there. When a resync makes the iPhone
+read again, it corrects the older pages it holds [in place](history-content.md).
 
 ## Related
 
