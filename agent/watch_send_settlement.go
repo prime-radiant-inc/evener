@@ -181,7 +181,7 @@ func (jm *jobManager) retryStableWatchSettlements() (bool, error) {
 						return true, err
 					}
 				}
-				if err := jm.armStableWatchFrame(controller, receiver, takerID, attentionID); err != nil {
+				if err := jm.armStableWatchFrame(controller, receiver, takerID, retry.cfg, retry.state); err != nil {
 					if watchSendMustWait(err) {
 						waiting[retry.state.DeliveryID] = struct{}{}
 						continue
@@ -196,7 +196,7 @@ func (jm *jobManager) retryStableWatchSettlements() (bool, error) {
 			if retry.unarmed {
 				continue
 			}
-			if err := jm.armStableWatchFrame(controller, receiver, takerID, attentionID); err != nil {
+			if err := jm.armStableWatchFrame(controller, receiver, takerID, retry.cfg, retry.state); err != nil {
 				return true, err
 			}
 		}
