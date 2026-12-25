@@ -99,13 +99,28 @@ func (r *Runner) adopt(c *Client, ref string) *Chat {
 	if _, ok := r.copied[id]; !ok {
 		return nil
 	}
-	for _, x := range slices.Backward(r.chats()) {
-		if x.From != 0 && x.ID == "" && x.By == c.ID {
-			files, _ := filepath.Glob(filepath.Join(r.W.path(x.Host), "home/.local/state/evener/projects/*/sessions", id+".transcript.jsonl"))
-			if len(files) != 1 {
-				return nil
+	for _, m := range []string{"", farHost} {
+		files, _ := filepath.Glob(filepath.Join(r.W.path(m), "home/.local/state/evener/projects/*/sessions", id+".transcript.jsonl"))
+		if len(files) == 1 {
+			if x := r.forkOf(c.ID, files[0]); x != nil {
+				x.ID, x.File = id, files[0]
+				return x
 			}
-			x.ID, x.File = id, files[0]
+		}
+	}
+	return nil
+}
+
+// forkOf is the fork that a record belongs to: the newest one of that client
+// whose session is not known. One that the person did not wait for may appear
+// after a later one was asked for; the copy tells which message it ends before.
+func (r *Runner) forkOf(client, file string) *Chat {
+	rec, err := ReadRecord(file)
+	if err != nil {
+		return nil
+	}
+	for _, x := range slices.Backward(r.chats()) {
+		if x.From != 0 && x.ID == "" && x.By == client && rec.before(x.Until) == len(rec.Entries) {
 			return x
 		}
 	}

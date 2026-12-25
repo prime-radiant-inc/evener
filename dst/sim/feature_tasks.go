@@ -57,6 +57,9 @@ var _ = Register(&Feature{
 				if rec == nil {
 					continue
 				}
+				if file == c.File {
+					rec = r.own(c, rec) // a fork begins with an empty list
+				}
 				for _, x := range rec.Entries {
 					for _, call := range x.Calls {
 						for _, title := range taskTitle.FindAllString(call.State, -1) {

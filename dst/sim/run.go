@@ -227,6 +227,12 @@ func (r *Runner) watch() {
 				return
 			}
 			if c.ID == "" && strings.Contains(string(data), c.First+" [") {
+				if c.From != 0 {
+					// The text may have gone into a fork asked for before.
+					if c = r.forkOf(c.By, path); c == nil {
+						return
+					}
+				}
 				c.ID, c.File, c.Daemon = m[1], path, p
 				return
 			}
@@ -476,11 +482,17 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 		return
 	}
 	x.starting, x.boot = action["do"] == "start", c.Boot
+	if action["do"] == "send" { // the screen may have changed while the box was cleared
+		x.Chat = r.onScreen(c, x.Chat)
+	}
 	taken, why, pending := c.Act(action)
 	note := func(taken bool, why string) {
 		x.Taken, x.Why = taken, why
 		if taken {
 			r.tookBy[x.Marker] = c
+			if action["do"] == "fork" { // the text went into the fork that opened first
+				x.Chat = r.onScreen(c, x.Chat)
+			}
 		} else {
 			r.refused(c, cmp.Or(map[bool]string{true: "start"}[x.starting], "take message "+x.Marker), why)
 		}

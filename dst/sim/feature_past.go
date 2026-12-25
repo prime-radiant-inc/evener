@@ -270,8 +270,11 @@ func (r *Runner) foundChat(s Step) error {
 		if !strings.HasPrefix(text, waits) && !strings.HasPrefix(text, claimed) {
 			texts = append(texts, text)
 		}
-		m := strings.TrimLeft(text, waits+claimed)
-		r.Sent = append(r.Sent, &Submission{Marker: markerOf(m), Chat: s.Chat, At: int64(len(r.Sent)) - 1000, Taken: true, text: m})
+		m, mode := strings.TrimLeft(text, waits+claimed), ""
+		if strings.HasPrefix(text, claimed) {
+			mode = "steer" // it goes before what waits in the queue
+		}
+		r.Sent = append(r.Sent, &Submission{Marker: markerOf(m), Chat: s.Chat, At: int64(len(r.Sent)) - 1000, Mode: mode, Taken: true, text: m})
 	}
 	for i, text := range texts {
 		end := endDone
