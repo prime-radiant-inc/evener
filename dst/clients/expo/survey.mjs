@@ -35,11 +35,7 @@ function clocks(el, text) {
 
 const squeeze = (text) => text.replace(/[\s​]+/g, " ").trim();
 const letters = (text) => text.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
-// How long ago, in short, inside a control that says it in words.
-const BARE = new RegExp(`^(?:now|${SHORT})$`);
-// It says "2 minutes ago" there and "2m ago" here.
-const words = (text) => letters(text.replace(AGO, "ago"));
-const says = (text, part) => words(text).includes(words(part)) || (text.includes("<ago>") && BARE.test(part));
+const says = (text, part) => letters(text).includes(letters(part));
 
 const isToast = (el) =>
   idOf(el).startsWith("toast:") || (el.props.pointerEvents === "box-none" && propsAbove(el, (p) => p.toast?.text !== undefined && typeof p.dismiss === "function") !== null);
