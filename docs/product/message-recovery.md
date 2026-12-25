@@ -167,7 +167,7 @@ journal holds and the transcript does not.
   journal only while its roster establishes that no daemon owns the session.
 - A journal that is missing, torn or from another version reports no input. The
   read still serves the history.
-- Browser and shared-client rows show this input as waiting for the next turn,
+- The browser's rows show this input as waiting for the next turn,
   whichever client sent it, once per mutation ID. The recorded message replaces
   the row after a resume. Queue rows offer no Edit, Remove or Steer now until
   then, because changing the queue takes the daemon.
@@ -199,11 +199,11 @@ that waits there counts in every tab, whichever tab wrote it.
   connection is away.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
-  releases it. In the browser and on Android, a queued message that the session
-  accepted and does not show yet still counts as waiting.
+  releases it. In the browser, a queued message that the session accepted and
+  does not show yet still counts as waiting.
 - A message that Stop held before it left never counts: no turn can come of it.
 - A Send on a session that needs a resume still resumes it when it is queued
-  behind waiting messages. So does a review sent from a document on Android.
+  behind waiting messages.
 
 ## Transactions and races
 

@@ -401,28 +401,6 @@ it("sends a review to a paused session by resuming it", async () => {
 	expect(mutations()).toEqual(["turn/start"]);
 });
 
-it("resumes a paused session with a review that queues behind a waiting message", async () => {
-	resumeRequired = true;
-	await runtime.submit({
-		kind: "queue",
-		hubId: "studio",
-		targetRef: "local:fix",
-		threadId: "thread-fix",
-		instanceId: "instance-fix",
-		input: [{ type: "text", text: "written first" }],
-	});
-	const comments = memory.comments(KEY);
-	const tree = await mount();
-	choose(tree, "Approve");
-	await send(tree);
-	await vi.waitFor(() => expect(mutations()).toEqual(["turn/queue", "turn/queue"]));
-	const sent = client.calls.filter((call) => call.method === "turn/queue");
-	expect(sent.map((call) => (call.params as { input: { text: string }[] }).input[0]?.text)).toEqual([
-		"written first",
-		reviewMessage(PATH, "approve", comments, ""),
-	]);
-});
-
 it("returns to the owning conversation after its session resumes elsewhere", async () => {
 	status = "idle";
 	resumeRequired = true;

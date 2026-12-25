@@ -109,7 +109,7 @@ export function ReviewSheet({ route, navigation }: NativeStackScreenProps<Routes
 				now.target,
 				now.action === "queue" ? "queue" : "send",
 				reviewMessage(reviewDocumentName({ path, root, readTarget }), verdict, comments, note),
-				now.resumeOwed,
+				now.action === "resume",
 			);
 		} catch (error) {
 			setFailure(error instanceof Error ? error.message : String(error));
