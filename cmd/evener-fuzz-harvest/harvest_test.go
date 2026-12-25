@@ -85,7 +85,7 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-func scenarioHarvestEndToEnd(t *testing.T) {
+func TestHarvestEndToEnd(t *testing.T) {
 	state := writeFixtureState(t)
 	out := t.TempDir()
 
@@ -133,7 +133,7 @@ func scenarioHarvestEndToEnd(t *testing.T) {
 // A non-personal-source harvest with --keep-values is allowed to keep values,
 // but the always-on secret gate must still strip the planted secret
 // (decision 6): --keep-values is not a bypass for known-secret detection.
-func scenarioHarvestPersonalSourceForcesScrub(t *testing.T) {
+func TestHarvestPersonalSourceForcesScrub(t *testing.T) {
 	// state is an arbitrary fixture path, distinct from the personal default
 	// state root (cmdutil.DefaultStateRoot()), so isPersonalStateDir treats
 	// it as an explicit, non-personal source override.
@@ -288,9 +288,9 @@ func equalSnapshot(a, b map[string]bool) bool {
 	return true
 }
 
-// scenarioDiscoverSourcesFindsCanonicalSessionLogs verifies discovery selects
+// TestDiscoverSourcesFindsCanonicalSessionLogs verifies discovery selects
 // only sessions/<id>.api.jsonl.
-func scenarioDiscoverSourcesFindsCanonicalSessionLogs(t *testing.T) {
+func TestDiscoverSourcesFindsCanonicalSessionLogs(t *testing.T) {
 	state := writeFixtureState(t)
 	sessDir := filepath.Join(state, "evener", "projects", "abcdef0123456789", "sessions")
 

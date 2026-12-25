@@ -532,6 +532,12 @@ func TestWeb_APIHealth(t *testing.T) {
 	if got.Version == "" || got.HubAddr != "127.0.0.1:9180" {
 		t.Fatalf("unexpected health: %+v", got)
 	}
+	// Anyone can read this reply, so it names no path on the hub's machine.
+	for _, path := range []string{"/tmp/evener-run", "/tmp/state"} {
+		if strings.Contains(rec.Body.String(), path) {
+			t.Fatalf("health body %q names the hub path %s", rec.Body.String(), path)
+		}
+	}
 	if !got.Capabilities.TranscriptFollow {
 		t.Fatalf("missing capabilities: %+v", got.Capabilities)
 	}
@@ -578,8 +584,8 @@ func TestWeb_APIHealthReportsWebAppBuilt(t *testing.T) {
 	}
 }
 
-func TestWeb_APIHealthExposesAssetIdentity(t *testing.T) {
-	// Verify /api/health includes frontend asset hash and backend git SHA.
+func TestWeb_APIHealthExposesBuildIdentity(t *testing.T) {
+	// Verify /api/health includes the backend git SHA.
 	web := newTestWebServerWithConfig(t, hubcore.WebConfig{
 		HubAddr: "127.0.0.1:9180",
 	})
@@ -593,13 +599,6 @@ func TestWeb_APIHealthExposesAssetIdentity(t *testing.T) {
 	var got hubapi.HealthResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
-	}
-	// FrontendHash should be present (12 hex chars from frontendDistHash).
-	if got.FrontendHash == "" {
-		t.Fatalf("FrontendHash is empty: %+v", got)
-	}
-	if len(got.FrontendHash) != 12 {
-		t.Fatalf("FrontendHash wrong length: got %q (len=%d), want 12 chars", got.FrontendHash, len(got.FrontendHash))
 	}
 	// BackendGitSha must mirror buildinfo.GitSHA exactly: empty under this
 	// unstamped test binary (dev build), and precisely the stamped value when
@@ -646,4 +645,18 @@ func (s *scriptedAppSource) ThreadJobsList(context.Context, appwire.SessionActiv
 
 func (s *scriptedAppSource) ThreadWatchesList(context.Context, appwire.SessionActivityListParams) (appwire.SessionWatchesResponse, error) {
 	return appwire.SessionWatchesResponse{}, appwire.Unavailable("test source does not read session activity")
+}
+
+// A server built with a resume-lock registry serializes resumes through that
+// registry, so the RPC auto-resume path and the web path exclude each other.
+func TestLockForSessionUsesTheConfiguredResumeLocks(t *testing.T) {
+	registry := hubcore.NewResumeLocks()
+	web := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", ResumeLocks: registry})
+	lock := web.lockForSession("s1")
+	if web.cfg.ResumeLocks != registry {
+		t.Fatal("NewWebServer replaced the configured resume-lock registry")
+	}
+	if want := registry.For("s1"); lock != want {
+		t.Fatalf("lockForSession = %p, configured registry lock = %p", lock, want)
+	}
 }

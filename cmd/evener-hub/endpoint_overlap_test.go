@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -57,12 +56,8 @@ func TestEndpointOverlappingStarterChild(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			conn, err := net.DialTimeout("tcp", record.BoundAddr, 2*time.Second)
+			conn, _, err := hubendpoint.DialLocal(ctx, origin, record)
 			if err != nil {
-				return err
-			}
-			if err := hubendpoint.VerifyLocalConn(ctx, conn, origin, record); err != nil {
-				_ = conn.Close()
 				return err
 			}
 			_ = conn.Close()

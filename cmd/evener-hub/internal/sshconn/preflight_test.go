@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 )
@@ -165,7 +166,7 @@ func TestParseLaunchCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseLaunchCheck: %v", err)
 	}
-	if lc.Protocol != "evener-appwire-v7" || lc.Version != "dev" || len(lc.LaunchFlags) != 1 || lc.LaunchFlags[0] != "api-log" {
+	if lc.Protocol != appwire.ProtocolVersion || lc.Version != "dev" || len(lc.LaunchFlags) != 1 || lc.LaunchFlags[0] != "api-log" {
 		t.Fatalf("launchCheck = %+v", lc)
 	}
 
@@ -180,9 +181,9 @@ func TestParseLaunchCheck(t *testing.T) {
 	// reading it as a mismatch would send the host into a deploy whose identity was
 	// never established.
 	for _, out := range []string{
-		`{"protocol":"evener-appwire-v7"}`,
-		`{"protocol":"evener-appwire-v7","version":""}`,
-		`{"protocol":"evener-appwire-v7","version":"   "}`,
+		`{"protocol":"` + appwire.ProtocolVersion + `"}`,
+		`{"protocol":"` + appwire.ProtocolVersion + `","version":""}`,
+		`{"protocol":"` + appwire.ProtocolVersion + `","version":"   "}`,
 	} {
 		if _, err := parseLaunchCheck([]byte(out)); !errors.Is(err, ErrPreflightDecode) {
 			t.Fatalf("parseLaunchCheck(%s) err = %v, want ErrPreflightDecode", out, err)
@@ -516,12 +517,7 @@ func TestPreflightPresentFileIsNotFreshInstall(t *testing.T) {
 				if len(fr.recordedStarts()) != 1 {
 					t.Fatal("present file must get one read-only bridge attempt")
 				}
-				for _, argv := range fr.recordedRuns() {
-					remote := sshRemoteCommand(argv)
-					if strings.Contains(remote, "api/health") || strings.Contains(remote, "systemctl") || strings.Contains(remote, "kill") || strings.Contains(remote, "mktemp") {
-						t.Fatalf("present file reached lifecycle: %v", argv)
-					}
-				}
+				requireNoRemoteOps(t, fr, "a present file was replaced or started", opBinaryInstall, opRelaunch)
 			})
 		}
 	}

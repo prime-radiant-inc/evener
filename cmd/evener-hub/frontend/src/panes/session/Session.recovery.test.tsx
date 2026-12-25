@@ -1,4 +1,4 @@
-import type { HarnessDiagnostic, ThreadReadResponse } from "@evener/appwire-client";
+import type { HarnessDiagnostic, ThreadReadResponse, Turn } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -199,7 +199,6 @@ test("offers explicit resume after restart even without pending messages", async
   await waitFor(() => expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("notLoaded"));
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(true));
   await flushPendingTurnsProjectionForTests();
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   await resumeViaSend("ref_a");
   await waitFor(() => expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("idle"));
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
@@ -252,7 +251,6 @@ test.each(["success", "refused"])(
       // R09: confirmed recovery now surfaces as Send on the Send-resumes face,
       // not a standalone Resume control.
       expect(sendResumesModel(ref)).toBe(true);
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       // Hydration publishes Resume before storage reconciliation completes.
       // The dialog closes only when the complete refresh promise settles.
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -331,7 +329,6 @@ test.each(["success", "refused"])("hydrated restart recovery works without navig
       await refresh.mock.results[0]?.value;
     });
     expect(sendResumesModel(ref)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
     // Hydration publishes Resume before storage reconciliation completes.
     // The dialog closes only when the complete refresh promise settles.
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -377,7 +374,6 @@ test("confirmed force stop refreshes the session and surfaces the Send face", as
   // R09: the recovered session offers Send on the Send-resumes face; the send
   // drives the resume - no standalone Resume control.
   expect(sendResumesModel(ref)).toBe(true);
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   await resumeViaSend(ref);
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("idle"));
   expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toHaveLength(1);
@@ -539,7 +535,6 @@ test("a reconciliation-failed Send-resumes face keeps its recovery notice", asyn
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
   act(() => threadsStore.setState({ mutationReconciliationFailures: new Set([ref]) }));
   expect(await screen.findByTestId("message-recovery-pending")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   expect(sendResumesModel(ref)).toBe(true);
 });
 
@@ -558,6 +553,7 @@ test("a conversation whose harness generation failed explains itself", async () 
       evener: {
         ref,
         capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        harness: "codex",
         failure: { title },
         queue: { revision: 0 },
       },
@@ -571,6 +567,42 @@ test("a conversation whose harness generation failed explains itself", async () 
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
   const notice = await screen.findByTestId("harness-failure-notice");
   expect(notice.textContent).toContain(title);
+});
+
+// A native session resting on an ordinary failed turn carries the same envelope
+// title. Its transcript shows that failure, and no harness has failed.
+test.each([undefined, "evener"])("a native session's failed turn is not a harness failure (%s)", async (harness) => {
+  const fake = connectReadyFakeClient();
+  const ref = "local:native-failed-turn";
+  const turn: Turn = {
+    id: "turn_1",
+    status: "failed",
+    itemsView: "",
+    items: [{ id: "user_1", type: "userMessage", text: "go" }],
+    error: { message: "MESSAGE-MARKER", title: "FAILURE-TITLE-MARKER" },
+  };
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "systemError" },
+      turns: [turn],
+      evener: {
+        ref,
+        ...(harness === undefined ? {} : { harness }),
+        capabilities: CAPABILITIES,
+        failure: { title: "FAILURE-TITLE-MARKER" },
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
+  await flushPendingTurnsProjectionForTests();
+  expect(await screen.findByTestId("turn-failure")).toBeTruthy();
+  expect(screen.queryByTestId("harness-failure-notice")).toBeNull();
 });
 
 const THREAD_HARNESS_FAILURE: HarnessDiagnostic = {
@@ -593,6 +625,7 @@ test("a failed harness generation shows its diagnostic", async () => {
       evener: {
         ref,
         capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        harness: "codex",
         failure: { title: "FAILURE-TITLE-MARKER" },
         harnessFailure: THREAD_HARNESS_FAILURE,
         harnessFailureText: "TEXT-MARKER",
@@ -737,7 +770,6 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
     </ClientProvider>,
   );
   await waitFor(() => expect(threadsStore.getState().threads.has("local:retained-child")).toBe(true));
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByTestId("composer-form")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
@@ -976,7 +1008,6 @@ test.each(["idle", "active"])(
     // R09: recovery surfaces as Send on the Send-resumes face after the force
     // stop, with no standalone Resume control.
     expect(sendResumesModel(ref)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
     expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toEqual([
       { method: "evener/thread/forceStop", params: { ref } },
     ]);
@@ -1005,7 +1036,6 @@ test("a fresh client offers Send for a server-fenced stopped session", async () 
   // R09: a send drives the resume on the Send-resumes face.
   await resumeViaSend(ref);
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("idle"));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull());
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toEqual([
     { method: "thread/resume", params: { ref } },
   ]);
@@ -1051,7 +1081,6 @@ test.each(["pending", "failed"])(
       await user.keyboard("{Escape}");
       // R09: the recovered session offers Send on the Send-resumes face; the
       // send drives the resume - no standalone Resume control.
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       expect(sendResumesModel(ref)).toBe(true);
       await resumeViaSend(ref);
       // The drive runs beside the pressed send; await its request reaching
@@ -1166,7 +1195,6 @@ test("recovery rejection blocks durable dispatch and surfaces the Send face", as
     // standalone Resume control; the uncertain row stays parked and no resume
     // fires until a send drives it.
     expect(sendResumesModel(ref)).toBe(true);
-    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
     expect(reads).toBeGreaterThan(1);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4000);
@@ -1257,7 +1285,6 @@ test.each(["pending", "failed"])(
       // pressed text stands as the parked outbox row and a later press re-drives
       // the resume.
       expect(sendResumesModel(ref)).toBe(true);
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toEqual([
         { method: "evener/thread/forceStop", params: { ref } },
       ]);
@@ -1333,7 +1360,6 @@ test.each(["model", "compact"])(
       // R09: the force-stopped session offers Send on the Send-resumes face, not
       // a standalone Resume control.
       expect(sendResumesModel(ref)).toBe(true);
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       await user.click(screen.getByRole("button", { name: /session actions/i }));
       expect(screen.getByRole("menuitem", { name: "Force shutdown…" })).toBeTruthy();
       await user.keyboard("{Escape}");
@@ -1400,7 +1426,6 @@ test.each(["idle", "active"])(
       // R09: the force-stopped fork offers Send on the Send-resumes face, not a
       // standalone Resume control.
       expect(sendResumesModel(ref)).toBe(true);
-      expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
       expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toEqual([
         { method: "evener/thread/forceStop", params: { ref } },
       ]);

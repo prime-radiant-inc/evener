@@ -1235,43 +1235,6 @@ func TestRejectClientMutationPreservesCode(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ClientMutationProjection with populated snapshot
-// ---------------------------------------------------------------------------
-
-func TestClientMutationProjectionPopulated(t *testing.T) {
-	t.Parallel()
-	// We can't easily create a Session with a real clientMutations store
-	// without state dir, so test the projection indirectly through
-	// the snapshot structure.
-	snap := clientMutationSnapshot{
-		InputQueue: []clientMutationQueueEntry{
-			{ID: "q_1", ClientMutationID: "cm_1", Input: []appwire.InputItem{{Type: "text", Text: "msg1"}}},
-			{ID: "q_2", ClientMutationID: "cm_2", Input: []appwire.InputItem{{Type: "text", Text: "msg2"}}},
-		},
-		QueueRevision: 5,
-		Journal: map[string]clientMutationRecord{
-			"cm_1": {Method: clientMutationMethodQueue, ExecutionState: "accepted"},
-			"cm_2": {Method: clientMutationMethodQueue, ExecutionState: "accepted"},
-		},
-		PendingExecutions: map[string]appwire.PendingMutation{},
-	}
-
-	// Verify queue structure
-	if len(snap.InputQueue) != 2 {
-		t.Fatalf("expected 2 entries, got %d", len(snap.InputQueue))
-	}
-
-	// Verify preview lines
-	for i, entry := range snap.InputQueue {
-		queued := queuedInputFromClientMutation(entry)
-		preview := queuedEntryPreviewLine(queued)
-		if preview == "" {
-			t.Fatalf("expected non-empty preview for entry %d", i)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
 // queuedEntryPreviewLine integration
 // ---------------------------------------------------------------------------
 

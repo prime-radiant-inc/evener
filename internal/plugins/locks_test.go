@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -185,6 +186,119 @@ func TestAcquireLock_ExclusiveWithTimeout(t *testing.T) {
 	release2()
 }
 
+// A contended lock is polled at a wait that doubles from 10ms and stops
+// growing at 200ms, so a long-held lock is checked at a bounded interval and a
+// cancellation is noticed within one. The holder is a real file lock, released
+// from inside the eighth wait.
+func TestAcquireLock_BackoffDoublesThenStopsAtItsCap(t *testing.T) {
+	lp := filepath.Join(t.TempDir(), "l.lock")
+	acquired, err := acquireLock(context.Background(), lp, time.Second)
+	if err != nil {
+		t.Fatalf("holder acquire: %v", err)
+	}
+	holder := sync.OnceFunc(acquired)
+	defer holder()
+
+	var waits []time.Duration
+	orig := lockSleep
+	t.Cleanup(func() { lockSleep = orig }) // package-wide seam: keep this test serial.
+	lockSleep = func(d time.Duration) {
+		waits = append(waits, d)
+		if len(waits) == 8 {
+			holder()
+		}
+	}
+	release, err := acquireLock(context.Background(), lp, time.Hour)
+	if err != nil {
+		t.Fatalf("acquire after the holder let go: %v", err)
+	}
+	release()
+
+	ms := time.Millisecond
+	want := []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 200 * ms, 200 * ms, 200 * ms}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("waits = %v, want %v", waits, want)
+	}
+}
+
+// A lock still held when the timeout passes is reported as contention, the
+// error callers act on, not as some other failure.
+func TestAcquireLock_HeldPastItsTimeoutIsContention(t *testing.T) {
+	lp := filepath.Join(t.TempDir(), "l.lock")
+	holder, err := acquireLock(context.Background(), lp, time.Second)
+	if err != nil {
+		t.Fatalf("holder acquire: %v", err)
+	}
+	defer holder()
+
+	_, err = acquireLock(context.Background(), lp, 50*time.Millisecond)
+	if !errors.Is(err, errLockContention) {
+		t.Fatalf("err = %v, want errLockContention", err)
+	}
+}
+
+// A flock failure that is not another holder is a failure to take the lock, so
+// it is returned at once instead of polled until the timeout.
+func TestAcquireLock_AFlockFailureThatIsNotContentionIsNotRetried(t *testing.T) {
+	lp := filepath.Join(t.TempDir(), "l.lock")
+	fault := errors.New("flock refused")
+	origFlock, origSleep := lockFlock, lockSleep
+	t.Cleanup(func() { lockFlock, lockSleep = origFlock, origSleep }) // package-wide seams: keep this test serial.
+	lockFlock = func(int, int) error { return fault }
+	lockSleep = func(time.Duration) { t.Error("a flock failure that is not contention was retried") }
+
+	_, err := acquireLock(context.Background(), lp, time.Hour)
+	if !errors.Is(err, fault) {
+		t.Fatalf("err = %v, want it to wrap the flock failure", err)
+	}
+	if errors.Is(err, errLockContention) {
+		t.Fatalf("err = %v, a flock failure is not contention", err)
+	}
+}
+
+// A lock that cannot be created is refused rather than waited for: its parent
+// is a file, or the lock path is itself a directory.
+func TestAcquireLock_RefusesALockItCannotCreate(t *testing.T) {
+	base := t.TempDir()
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "dir")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, lockPath := range map[string]string{
+		"parent is a file":      filepath.Join(file, "l.lock"),
+		"lock path is a folder": dir,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if release, err := acquireLock(context.Background(), lockPath, time.Hour); err == nil {
+				release()
+				t.Fatal("acquireLock succeeded on a lock it cannot create")
+			}
+		})
+	}
+}
+
+// An absent lock file is a store no writer has locked, so there is nothing to
+// wait for; a lock file that exists but cannot be opened is a failure, not an
+// absent one.
+func TestAcquireExistingLock_AnUnreadableLockFileIsAFailureNotAnAbsentOne(t *testing.T) {
+	requireUnreadablePathEnforced(t)
+	lp := filepath.Join(t.TempDir(), "l.lock")
+	if err := os.WriteFile(lp, nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lp, 0o600) })
+
+	release, err := acquireExistingLock(context.Background(), lp, time.Second)
+	if err == nil {
+		release()
+		t.Fatal("an unreadable lock file was treated as one nobody holds")
+	}
+}
+
 // TestAcquireLock_ObservesContextCancellation pins that a canceled request
 // stops waiting for a contended lock promptly instead of spinning out the
 // full timeout (a disconnected client's handler used to park here up to 30s).
@@ -198,10 +312,7 @@ func TestAcquireLock_ObservesContextCancellation(t *testing.T) {
 	defer release()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
+	cancelOnFirstLockWait(t, cancel)
 	start := time.Now()
 	_, err = acquireLock(ctx, lp, 30*time.Second)
 	if err == nil {
@@ -275,6 +386,11 @@ func TestStoreWriters_RefuseARootThatIsNotResolved(t *testing.T) {
 		}},
 		{"UpdateAutoUpgrade", func(ctx context.Context, m *Manager) error {
 			_, err := m.UpdateAutoUpgrade(ctx)
+			return err
+		}},
+		// The sweep's per-plugin step takes the lock itself.
+		{"upgradeAuto", func(ctx context.Context, m *Manager) error {
+			_, _, _, err := m.upgradeAuto(ctx, "plugin", "marketplace")
 			return err
 		}},
 	}
