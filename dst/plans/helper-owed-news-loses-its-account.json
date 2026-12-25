@@ -1,6 +1,6 @@
 {
  "name": "helper-owed-news-loses-its-account",
- "guards": "^(stuck|lost|repeated|disagree|harness)",
+ "guards": "^(stuck|lost|repeated|disagree)",
  "undo": "3414",
  "seed": 115,
  "clients": [
