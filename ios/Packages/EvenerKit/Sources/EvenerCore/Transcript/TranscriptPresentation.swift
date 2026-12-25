@@ -170,7 +170,7 @@ public final class TranscriptPresentation {
     /// Bodies the hub said it does not hold. Within one history only a newer
     /// version of the row can bring one.
     @ObservationIgnored private var missingBodies: Set<BodyDemand> = []
-    /// The pauses between reads of an open row's body, each with the
+    /// The pauses between reads of a row's body, each with the
     /// connection its read failed on.
     @ObservationIgnored private var bodyPauses: [Task<Void, Never>: Int] = [:]
     /// The reads of rows opened in Find, which the viewport does not ask for.
@@ -181,10 +181,9 @@ public final class TranscriptPresentation {
         return blockIDs.compactMap { viewportBodies[$0] }
     }
 
-    /// Reads the bodies `demand` names. After a failed read the open rows
-    /// among them ask again, for as long as they stay open and the caller is
-    /// not cancelled: after a growing pause, and at once on a new connection.
-    /// Every other row waits for its next demand.
+    /// Reads the bodies `demand` names. After a failed read the rows among
+    /// them that still need theirs ask again, for as long as the caller is not
+    /// cancelled: after a growing pause, and at once on a new connection.
     public func hydrateVisible(_ demand: [BodyDemand]) async {
         var wanted = demand
         var failures = 0
@@ -203,17 +202,8 @@ public final class TranscriptPresentation {
             }
             if await reconnected(from: connection, within: RetryBackoff.delay(afterFailures: failures)) { failures = 0 }
             let asked = Set(wanted.map(\.position))
-            wanted = openBodies.filter { asked.contains($0.position) }
-        }
-    }
-
-    /// The bodies the open rows still lack.
-    private var openBodies: [BodyDemand] {
-        blocks.compactMap { block in
-            switch block.content {
-            case .row(_, isOpen: true), .step(_, isOpen: true): viewportBodies[block.id]
-            default: nil
-            }
+            wanted = viewportBodies.values.filter { asked.contains($0.position) }
+                .sorted { comparePositions($0.position, $1.position) == .orderedAscending }
         }
     }
 

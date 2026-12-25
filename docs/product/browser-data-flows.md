@@ -168,7 +168,7 @@ not by visible tab. Several paths can request the same conversation:
 | Trigger | Work and lifetime |
 | --- | --- |
 | Mounted reader | [useThreadClaim](../../cmd/evener-hub/frontend/src/stores/useThreadModel.ts) starts `ensureThread` when ready and releases on unmount. A disconnected first open can preview disk. A started claim survives disconnect. Pane handoff overlaps claims. About, Links, Tasks, session panels and session-bound document views can also claim a thread. |
-| Live roster | [Background transcripts](../../cmd/evener-hub/frontend/src/stores/backgroundTranscripts.ts) sweep Live pages even outside the rail, walking children for live rows of kind `session`. A partial sweep can add holds. Only a complete, current, single-revision sweep can remove absent refs. Incomplete sweeps retry. Shell disposal releases pages and holds. |
+| Live roster | [Background transcripts](../../cmd/evener-hub/frontend/src/stores/backgroundTranscripts.ts) sweep Live pages even outside the rail, walking children for live rows of kind `session` whose host is within reach. A partial sweep can add holds. Only a complete, current, single-revision sweep can remove absent refs. Incomplete sweeps retry. Shell disposal releases pages and holds. |
 | Delegate quotes | An expanded [delegate card](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/subagentModule.tsx) in view in a visible pane and tab watches the child with turns. Hiding or collapsing releases its watch, retaining recent quotes. A preview adds none. The watch path distinguishes lean reads from reads with turns. |
 | Temporary or pending work | Older paging holds history until the operation settles. Pending mutations can pin a ref after panes close. Recovery Send claims its destination. A dirty note can retain a reader. Final release rechecks ownership before dropping the model. |
 | Activity alone | A scoped observer can establish membership with `includeTurns: false`. A later conversation read still needs turns. |
@@ -226,6 +226,11 @@ A later read of such a session can be answered behind updates that are newer
 than the answer. The page [keeps those updates](history-content.md#outline-history-reads),
 on screen and in its saved outline.
 
+A read can also overtake changes of the queue that were sent before it. A
+`thread/queueChanged` with a lower revision than the queue held for the same
+thread does not replace it, so a waiting message stays on screen. A Clear starts
+a new thread with a new queue.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
@@ -281,8 +286,19 @@ for the background queue.
    notifications across the read's snapshot boundary and publishes the model.
    An answer of whole rows, as a daemon without outline history sends it, names
    only its latest page. Updates that arrived during the read still refresh the
-   older rows the page holds. A read that fails or is replaced leaves them to the
-   next one. Row versions decide, so no row returns to an older state.
+   older rows the page holds. Row versions decide, so no row returns to an older
+   state or shows twice.
+   A read can also end without an answer: it fails, a newer one replaces it, an
+   offscreen one runs out of room for updates, or the cache is cleared. The page
+   then shows the updates it held back, as it shows live ones. The lost read may
+   have been sent for rows the page missed. So until one is answered, the next
+   read names the length up to which nothing is missing. The saved copy keeps
+   that length too, though it can hold later rows. A saved preview takes none of
+   the updates and waits for its next read. From a source of whole rows the page
+   takes only changes to rows it holds; the next window brings the new ones.
+   A read that does not know when the session started or was last written keeps
+   the times the page holds for the same session. Another session at the same
+   ref does not take them over.
    The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
    stops at the first matching item for a single update. A second lookup in
    the same turn builds an identity index for the rest of the merge. Display
@@ -310,9 +326,12 @@ for the background queue.
    live tail takes the tail's recorded rows before they roll off, including rows
    another tab saved first. On remount, a live pane
    can show the current tail immediately; a detached pane restores its anchor.
-   Each pane can page into the prefix at the oldest cached row. If a write fails, readers keep their
-   pages. New page requests skip disk until the cache recovers from the
-   committed cut.
+   Each pane can page into the prefix at the oldest cached row. If a write fails or
+   storage evicts the copy, readers keep the rows they show. Until the cache
+   recovers, requests for the older rows go to the hub by position, as they do
+   after Clear. A repair read follows at once and then at growing intervals,
+   from 5 seconds up to 5 minutes, until a write lands. Live updates start no
+   write of their own in the meantime.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache
    and deletion fences reject late writes. A failed Clear leaves local paging
    available. See [cache recovery](history-content.md#browser-transcript-cache).
@@ -419,6 +438,11 @@ for the background queue.
   words.
   A late read cannot discard a newer local commit. Reconnect reconciles
   pending refs before dispatch.
+  A Clear answer carries the new session as it stood when the Clear ran, and a
+  repeated answer carries that same early state. The store applies it only over
+  a model of the session the Clear closed. A model that already shows the new
+  session, or a later one, keeps its rows, its saved copy and its canceled
+  messages. A read the answer overtakes is discarded and issued again.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
   check (`evener/mutation/status`). [Recovery](message-recovery.md) compares
   uncertain rows with history. An unchanged Retry reuses the identity. Edits
@@ -494,8 +518,7 @@ for the background queue.
   with `X-Content-Type-Options: nosniff`, and a client-declared transcript
   media type is never replayed.
   A picture whose load fails is asked for again by the
-  [shared retry](../../appwire-client/typescript/imageRetry.ts), which the
-  Android app uses too: a few times, further apart each time, while the
+  [shared retry](../../appwire-client/typescript/imageRetry.ts): a few times, further apart each time, while the
   connection is up, and once more from the start whenever it comes back. Its
   place stays in the message, and says the picture is unavailable once the
   retries are used up. The iPhone app keeps asking while the picture is on

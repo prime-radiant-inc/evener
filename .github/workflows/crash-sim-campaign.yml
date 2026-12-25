@@ -11,7 +11,7 @@ on:
       clients:
         description: Client kinds, drawn from evenly. A kind named twice comes twice as often.
         required: true
-        default: ios,web,expo
+        default: ios,web
       seed:
         description: The first seed.
         required: true
@@ -67,7 +67,7 @@ jobs:
           want() { [[ "$2" =~ ^($3)$ ]] || { echo "::error::$1 is not valid"; exit 2; }; }
           number='[1-9][0-9]{0,14}'
           want commit "$COMMIT" '[0-9a-f]{40}'
-          want clients "$CLIENTS" '(ios|web|expo)(,(ios|web|expo))*'
+          want clients "$CLIENTS" '(ios|web)(,(ios|web))*'
           want shards "$SHARDS" '[1-9][0-9]{0,2}'
           want parallel "$PARALLEL" '[1-9][0-9]{0,2}'
           want hours "$HOURS" '[1-9][0-9]?'
@@ -88,10 +88,8 @@ jobs:
 
       - uses: ./.github/actions/setup-toolchain
 
-      - name: Install the clients' packages
-        run: |
-          npm ci --prefix cmd/evener-hub/frontend
-          npm ci --prefix mobile-native
+      - name: Install the web client's packages
+        run: npm ci --prefix cmd/evener-hub/frontend
 
       - name: Build the simulator
         run: make crash-sim-build

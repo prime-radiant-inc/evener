@@ -15,18 +15,31 @@ func TestInterruptRefusalNamesTheMissingTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := func(id string, sample HeadlessInterruptSample) appwire.ErrorInfo {
+	refusal := func(id string, err error) appwire.ErrorInfo {
 		t.Helper()
-		_, err := store.InterruptTurn(appwire.TurnInterruptParams{ClientMutationID: id}, sample)
 		wire, ok := errors.AsType[appwire.WireError](err)
 		data, _ := appwire.DecodedErrorData(wire.Data)
-		if !ok || data.ClientMutationID != id || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		if !ok || data.ClientMutationID != id || data.MutationOutcome != appwire.MutationOutcomeNotAccepted ||
+			data.RetryDisposition != appwire.RetryDispositionNone {
 			t.Fatalf("error = %#v, want %s refused", err, id)
 		}
 		return data.EvenerErrorInfo
 	}
+	info := func(id string, sample HeadlessInterruptSample) appwire.ErrorInfo {
+		t.Helper()
+		_, err := store.InterruptTurn(appwire.TurnInterruptParams{ClientMutationID: id}, sample)
+		return refusal(id, err)
+	}
+	session := newQueuePersistTestSession(t, t.TempDir())
+	defer session.Close()
 	for range 2 {
 		if got := info("idle", HeadlessInterruptSample{}); got != appwire.ErrorTurnNotRunning {
+			t.Errorf("idle harness session: info = %s", got)
+		}
+		_, err := session.InterruptClientMutation(t.Context(), appwire.TurnInterruptParams{ClientMutationID: "idle"}, func() {
+			t.Error("a Stop of an idle session canceled something")
+		})
+		if got := refusal("idle", err); got != appwire.ErrorTurnNotRunning {
 			t.Errorf("idle session: info = %s", got)
 		}
 	}

@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -189,37 +188,27 @@ func checkExtensionOutcome(root, beforeHash, workspaceHash, sentNonce string) er
 		return err
 	}
 	echoNonce := ""
-	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
+	err = walkSessionFiles(root, schema.SessionMetaSuffix, func(_ string, b []byte) error {
+		var meta schema.SessionMeta
+		if err := json.Unmarshal(b, &meta); err != nil {
 			return err
 		}
-		if !d.IsDir() && strings.HasSuffix(path, ".meta.json") {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			var meta schema.SessionMeta
-			if err := json.Unmarshal(b, &meta); err != nil {
-				return err
-			}
-			for _, dir := range meta.Config.PluginDirs {
-				if dir == expectedPlugin {
-					pluginConfigured = true
-				}
-			}
-			if meta.Skills != nil {
-				if activation := meta.Skills.Inventory["change-summary"].Ordinary; activation != nil && activation.Route == "model_tool" && activation.Identity.FileDigest != "" {
-					skillCommitted = true
-				}
+		for _, dir := range meta.Config.PluginDirs {
+			if dir == expectedPlugin {
+				pluginConfigured = true
 			}
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".transcript.jsonl") {
-			return nil
+		if meta.Skills != nil {
+			if activation := meta.Skills.Inventory["change-summary"].Ordinary; activation != nil && activation.Route == "model_tool" && activation.Identity.FileDigest != "" {
+				skillCommitted = true
+			}
 		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	err = walkSessionFiles(root, schema.SessionTranscriptSuffix, func(_ string, b []byte) error {
 		calls := map[string]string{}
 		skillActivations := map[string]bool{}
 		skillResults := map[string]bool{}

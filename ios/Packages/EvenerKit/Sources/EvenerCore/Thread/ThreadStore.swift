@@ -314,7 +314,7 @@ public final class ThreadStore {
             invalidatedAtGeneration = state.model.history?.invalidatedAtGeneration
             activeTurnId = state.model.activeTurnId
             turnsRevision = state.turnsRevision
-            if case .queueChanged(let frame) = notification, state.model.queue != frame.queue {
+            if case .queueChanged(let frame) = notification, state.model.queue != frame.queue, !state.model.hasOvertaken(frame) {
                 let inputs = QueuedMessageInputs(state.model.pendingMutations, local: [])
                 let queue = frame.queue
                 needsQueueInput = queue.ids.indices.contains { index in
@@ -923,7 +923,8 @@ public final class ThreadStore {
         guard !wanted.isEmpty else { return }
         while !Task.isCancelled, !closed {
             if let bodyFetch {
-                try await bodyFetch.value
+                // Its failure belongs to the rows it asked for.
+                _ = await bodyFetch.result
                 continue
             }
             guard let model, let held = model.history, held.isLive, let incarnation = held.incarnation else {

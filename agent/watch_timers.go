@@ -350,9 +350,10 @@ func (s *Session) endOwnTimers() {
 
 // recordOwedTimerEnds writes the end records of timers that already ended in
 // memory. Records the journal refuses stay owed and are retried at a capped
-// backoff until the manager closes. An owed record is not work: it holds
-// neither the runtime nor the process, because a restore ends every
-// registration the journal still calls active.
+// backoff until the manager closes. An owed record is not work and does not
+// hold the delegate's runtime: a restore ends every registration the journal
+// still calls active. While the disk refuses, it can hold the daemon from
+// retiring.
 func (jm *jobManager) recordOwedTimerEnds() error {
 	jm.mu.Lock()
 	owed := jm.owedTimerEnds

@@ -32,6 +32,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/commitprovenance"
@@ -413,6 +414,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
 	nonInteractive := fs.Bool("non-interactive", false, "mark this daemon session as headless/non-interactive")
 	managerMode := fs.Bool("manager", false, "start this session as a Manager of the sessions its hub can reach (a start-time property; persisted with the session)")
+	newSessionID := fs.String(appwire.SessionIDLaunchFlag, "", "`ID` of the new session; refused if a session is saved under it (default: a new ID)")
 	peerMessaging := fs.Bool("peer-messaging", false, "offer the tools for listing and messaging this hub's other sessions (the Hub passes its peer_messaging setting)")
 	pluginRoot := fs.String("plugin-root", "", "internal plugin registry root override")
 	agentsDoc := fs.String("agents-doc", "", "personal AGENTS.md loaded ahead of project docs (default: <user config root>/AGENTS.md)")
@@ -433,6 +435,14 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 	if *daemonIdleTimeout < 0 {
 		return fmt.Errorf("--daemon-idle-timeout must not be negative (got %v)", *daemonIdleTimeout)
+	}
+	if *newSessionID != "" {
+		if *lf.resume != "" || *lf.resumeLast {
+			return fmt.Errorf("--%s names a new session and cannot be combined with a resume", appwire.SessionIDLaunchFlag)
+		}
+		if err := identifier.ValidateSessionID(*newSessionID); err != nil {
+			return fmt.Errorf("--%s: %w", appwire.SessionIDLaunchFlag, err)
+		}
 	}
 	pluginManager := plugins.NewManager(*pluginRoot)
 	if err := rejectPluginSelectionWithResume(lf.enabledPlugins.Value(), *lf.resume, *lf.resumeLast); err != nil {
@@ -685,6 +695,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if err := reserveSession(resumedMeta.ID); err != nil {
 			return err
 		}
+	} else if *newSessionID != "" {
+		if err := reserveNewSession(reserveSession, sd, *newSessionID); err != nil {
+			return err
+		}
 	}
 	profileCtx := ctx
 	if resuming {
@@ -732,6 +746,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		return fmt.Errorf("resolve MCP OAuth store root: %w", storeRootErr)
 	}
 	sessionCfg := agent.SessionConfig{
+		SessionID:       *newSessionID,
 		MemoryStateRoot: memoryStateRoot,
 		MemoryProjectID: memoryProjectID,
 		DisableMemory:   *lf.disableMemory,
@@ -1197,6 +1212,22 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, drain)
+}
+
+// reserveNewSession takes the lock of the session a launcher named, and refuses
+// the name when a session is already saved under it. Files that a program left
+// behind before it saved the session do not count: no session came of them.
+func reserveNewSession(reserve func(string) error, stateDir, sessionID string) error {
+	if err := reserve(sessionID); err != nil {
+		return err
+	}
+	switch _, err := os.Lstat(schema.SessionMetaPath(stateDir, sessionID)); {
+	case err == nil:
+		return fmt.Errorf("session %s already exists", sessionID)
+	case !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("check for session %s: %w", sessionID, err)
+	}
+	return nil
 }
 
 // removeRendezvousAtShutdown spends rendezvousRemovalAttempts on remove,

@@ -198,21 +198,13 @@ func TestAReaderThatSubscribesBehindTheListingHearsOfIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := t.TempDir()
-	entry := rendezvous.Entry{PID: os.Getpid(), SessionID: session, ThreadID: session, StateDir: stateDir, Endpoint: "ws://127.0.0.1:1", Protocol: appwire.ProtocolVersion}
-	if _, err := rendezvous.Write(run, entry); err != nil {
+	if _, err := rendezvous.Write(run, rendezvous.Entry{PID: os.Getpid(), SessionID: session, ThreadID: session, StateDir: stateDir, Endpoint: "ws://127.0.0.1:1", Protocol: appwire.ProtocolVersion}); err != nil {
 		t.Fatal(err)
 	}
 	prober := &listingProber{session: session}
 	prober.serves.Store(&[]string{})
 	roster := hubcore.NewRoster(run, prober)
-	// A resumed daemon names its resting delegates before it serves them.
-	resumed := appwire.Thread{ID: session, SessionID: session, Evener: appwire.EvenerThread{Ref: localAppRef(session)}}
-	resumed.Evener.Diagnostics = &appwire.EvenerDiagnostics{Delegates: []appwire.EvenerDelegateInfo{{ChildSessionID: helper, Lifecycle: string(appwire.DelegatePhaseIdle)}}}
-	if _, err := roster.ReadSpawnedThread(context.Background(), entry, func(context.Context) (appwire.ThreadReadResponse, error) {
-		return appwire.ThreadReadResponse{Thread: resumed}, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	roster.Refresh()
 	cfg := hubcore.WebConfig{Roster: roster, Past: past}
 	server := newHubAppServer(cfg, newHubSourceRegistry(cfg))
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })

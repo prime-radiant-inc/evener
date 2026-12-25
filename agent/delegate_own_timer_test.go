@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -156,6 +157,26 @@ func (f *ownTimerFixture) awaitRest(t *testing.T, d delegateResult) {
 		defer tree.mu.Unlock()
 		return tree.idleReleaseTimers[d.DelegateID].timer != nil
 	})
+}
+
+// spawnAtRest spawns a script's agent whose first turn creates watch, if any,
+// and waits until it is at rest.
+func (f *ownTimerFixture) spawnAtRest(t *testing.T, watch string) delegateResult {
+	t.Helper()
+	f.adapter.mu.Lock()
+	f.adapter.watch = watch
+	f.adapter.mu.Unlock()
+	spawned, err := f.root.codeAgents.Spawn(t.Context(), t.Context(), "outer", "cell", codemode.BridgeAgentRunRequest{Prompt: "rest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, ok := f.root.delegateController.childSessionIDFor(spawned.ID)
+	if !ok {
+		t.Fatal("the spawned agent has no session")
+	}
+	d := delegateResult{DelegateID: spawned.ID, ChildSessionID: child}
+	f.awaitRest(t, d)
+	return d
 }
 
 func (f *ownTimerFixture) resident(d delegateResult) bool {
@@ -471,6 +492,37 @@ func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 			requireEnded(t, f, d)
 		})
 	}
+	for name, stop := range map[string]func(*testing.T, *ownTimerFixture, delegateResult){
+		"script stop": func(t *testing.T, f *ownTimerFixture, d delegateResult) {
+			if _, err := f.root.codeAgents.Stop(t.Context(), d.DelegateID); err != nil {
+				t.Error(err)
+			}
+		},
+		"cell teardown": func(t *testing.T, f *ownTimerFixture, _ delegateResult) {
+			f.root.codeAgents.TeardownCell(t.Context(), "cell")
+		},
+	} {
+		t.Run(name+" at rest", func(t *testing.T) {
+			t.Parallel()
+			f := newOwnTimerFixture(t)
+			d := f.spawnAtRest(t, repeat)
+			stop(t, f, d)
+			requireEnded(t, f, d)
+			f.awaitReleased(t, d)
+		})
+		t.Run(name+" while running a notification turn", func(t *testing.T) {
+			t.Parallel()
+			f := newOwnTimerFixture(t)
+			d := f.spawnAtRest(t, "")
+			open := f.adapter.holdTurns(t)
+			sub := startNotificationTurn(t, f, d)
+			stop(t, f, d)
+			arm(t, sub.sess.jobManager)
+			open()
+			requireEnded(t, f, d)
+			f.awaitReleased(t, d)
+		})
+	}
 	// The turn arms its timer and ends while the Stop is still recording the
 	// end of an earlier one.
 	t.Run("user stop overtaken by the end of a notification turn", func(t *testing.T) {
@@ -571,6 +623,21 @@ func TestDelegateOwnTimer_OutlivesAnExhaustedBudget(t *testing.T) {
 	f.clock.Advance(time.Minute)
 
 	testwait.Until(t, "the timer to wake the delegate", func() bool { return f.adapter.requestCount() > settled })
+}
+
+func TestDelegateOwnTimer_OutlivesTheCellThatAwaitedItsAgent(t *testing.T) {
+	t.Parallel()
+	f := newOwnTimerFixture(t)
+	d := f.spawnAtRest(t, `{"operation":"create","after_seconds":60}`)
+	if _, err := f.root.codeAgents.Wait(t.Context(), d.DelegateID); err != nil {
+		t.Fatal(err)
+	}
+	f.root.codeAgents.TeardownCell(t.Context(), "cell")
+	settled := f.adapter.requestCount()
+
+	f.clock.Advance(time.Minute)
+
+	testwait.Until(t, "the timer to wake the agent", func() bool { return f.adapter.requestCount() > settled })
 }
 
 func TestDelegateOwnTimer_ParentCloseEndsIt(t *testing.T) {

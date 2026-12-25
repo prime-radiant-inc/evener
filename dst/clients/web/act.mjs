@@ -292,8 +292,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
   }
   // The form settles what the directory implies (access, default model) before a person reads and submits it.
   const resolving = () => find(doc, "[data-testid=spawn-effective-access]")?.getAttribute("data-state") === "pending";
-  const turned = () => host !== undefined && machine() !== chosen;
-  await realm.until(() => !resolving() || turned(), SETTLING);
+  await realm.until(() => !resolving(), SETTLING);
   if (model !== undefined || find(doc, "[data-testid=spawn-model-slot]")?.getAttribute("data-state") === "required") {
     const reason = await manage.chooseModel(page, find(doc, "[data-testid=spawn-model-trigger]"), model);
     if (reason !== null) return refused(reason);
@@ -309,7 +308,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
   await realm.until(() => submit() === null || enabled(submit()), PATIENCE);
   if (submit() === null || !enabled(submit())) return refused(find(doc, "[data-testid=spawn-start-reason]")?.textContent ?? "Start is disabled");
   // The form turns to the hub's own machine when the chosen one goes offline. Nobody presses Start for that unseen.
-  if (turned()) return refused("the form has turned to another machine");
+  if (host !== undefined && machine() !== chosen) return refused("the form has turned to another machine");
   await page.click(submit());
   return taken;
 }

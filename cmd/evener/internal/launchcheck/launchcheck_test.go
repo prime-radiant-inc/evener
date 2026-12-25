@@ -168,7 +168,7 @@ func TestLaunchCheckReportsProtocolAndValidatedModel(t *testing.T) {
 	if out.Protocol != appwire.ProtocolVersion || out.Provider != "gw" || out.Model != "glm-5" {
 		t.Fatalf("launch check output=%+v", out)
 	}
-	for _, flag := range []string{"api-log", "provider-availability", "peer-messaging"} {
+	for _, flag := range []string{"api-log", "provider-availability", "peer-messaging", "session-id"} {
 		if !slices.Contains(out.LaunchFlags, flag) {
 			t.Errorf("launch_flags=%v, want %s", out.LaunchFlags, flag)
 		}

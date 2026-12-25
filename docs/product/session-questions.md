@@ -73,36 +73,28 @@ takes such a frame as a reason for one read of the session when the status
 changes to `awaiting`, or changes while the page still shows a wait and the
 session has not shut down. The read brings the question, or takes away one
 answered on another device. A restated status, and a frame that carries
-`askPending`, cause no read. The native clients read again when a turn settles:
+`askPending`, cause no read. The iPhone app reads again when a turn settles:
 that read brings the question the turn asked, and takes away an answered one
 when the turn that took the answer settles.
 
 ## An answer that is taken back
 
 A client stops offering a question once its answer is in the outbox, before
-the session has it. In the browser and on Android, Edit or Remove on an answer
+the session has it. In the browser, Edit or Remove on an answer
 that provably never left the client offers the question again on the same
 screen, with the choices it carried, while the session still waits for it.
-After Edit on Android the text stays in the composer below the question, and
-Send answers with it. The browser hides its composer while a question waits and
-keeps the text in the draft.
-
-A taken-back answer in the Android composer is the whole reply. Send replaces
-every choice in the dock with that text, however the person changed it. Text
-typed there otherwise answers only the question in front, beside the choices for
-the others.
+The browser hides its composer while a question waits and keeps the text in the
+draft.
 
 An answer that the hub refuses for good offers its question again in the same
-way on the web, Android and iPhone. The refusal is final when the daemon
+way on the web and iPhone. The refusal is final when the daemon
 recorded it, or when the refused attempt is the only one the answer ever had.
 The live list of pending questions decides here too: a question that somebody
 answered on another device does not return.
 
 - The refused text stays where refused messages stay, and goes out again only
   when the person sends it from there. The composer takes it without its
-  `[answers]` line, so it goes out as an ordinary message. While the question is
-  open on Android the text keeps that line, and the composer sends it as the
-  whole reply, like an answer taken back. A new answer is a message of its own.
+  `[answers]` line, so it goes out as an ordinary message. A new answer is a message of its own.
 - A refusal the hub asks to retry, an unknown outcome, and a refusal while
   another attempt may still land all keep the message as the answer.
 - The browser page that gave an answer offers its question again only for what
@@ -114,8 +106,6 @@ answered on another device does not return.
   answer when its row goes away: it may already have settled the question.
 - An answer a Stop holds is still the person's to send, so its question returns
   only when the held row is taken back. The browser's Retry keeps it the answer.
-- While Android still shows a question whose answer went out, Send waits: a
-  connected session takes no other message until the answer lands.
 
 ## Fenced answers and complete pending-call reads
 

@@ -503,11 +503,3 @@ func canonicalRouteID(id string) string {
 	}
 	return ref.ThreadID
 }
-
-func splitProviderModel(raw string) (string, string) {
-	provider, model, ok := strings.Cut(strings.TrimSpace(raw), "/")
-	if !ok {
-		return "", strings.TrimSpace(raw)
-	}
-	return provider, model
-}

@@ -16,7 +16,6 @@ on:
       - internal/**
       - ios/Packages/EvenerKit/**
       - ios/Packages/EvenerUI/Sources/EvenerUI/Transcript/**
-      - mobile-native/src/**
       - server/**
   schedule:
     - cron: "41 3 * * *"
@@ -50,10 +49,8 @@ jobs:
 
       - uses: ./.github/actions/setup-toolchain
 
-      - name: Install the clients' packages
-        run: |
-          npm ci --prefix cmd/evener-hub/frontend
-          npm ci --prefix mobile-native
+      - name: Install the web client's packages
+        run: npm ci --prefix cmd/evener-hub/frontend
 
       - name: Build the iPhone client
         env:

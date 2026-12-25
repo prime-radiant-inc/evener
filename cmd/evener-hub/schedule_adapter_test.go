@@ -177,7 +177,7 @@ func newScheduleTestDaemon(t *testing.T, stateDir, workDir string, nonInteractiv
 	if prov == nil {
 		prov = &scheduleScriptedProvider{}
 	}
-	return wrapScheduleTestDaemon(t, stateDir, workDir, prov, newScheduleTestSession(t, stateDir, workDir, nonInteractive, prov))
+	return wrapScheduleTestDaemon(t, stateDir, workDir, prov, newScheduleTestSession(t, stateDir, workDir, "", nonInteractive, prov))
 }
 
 func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *scheduleScriptedProvider, sess *agent.Session) *scheduleTestDaemon {
@@ -263,7 +263,7 @@ func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *schedu
 	return td
 }
 
-func newScheduleTestSession(t *testing.T, stateDir, workDir string, nonInteractive bool, prov *scheduleScriptedProvider) *agent.Session {
+func newScheduleTestSession(t *testing.T, stateDir, workDir, sessionID string, nonInteractive bool, prov *scheduleScriptedProvider) *agent.Session {
 	t.Helper()
 	client := llm.NewClient()
 	client.Register(prov)
@@ -272,6 +272,7 @@ func newScheduleTestSession(t *testing.T, stateDir, workDir string, nonInteracti
 		provider.NewOpenAIProfile("gpt-5.2"),
 		execenv.NewLocalExecutionEnvironment(workDir),
 		agent.SessionConfig{
+			SessionID:      sessionID,
 			StateDir:       stateDir,
 			Sandbox:        "off",
 			NonInteractive: nonInteractive,
@@ -361,7 +362,7 @@ func (d *scheduleTestDaemon) runServeLoop(ctx context.Context) {
 func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 	t.Helper()
 	d.currentSession().Close()
-	next := newScheduleTestSession(t, d.stateDir, d.workDir, false, d.provider)
+	next := newScheduleTestSession(t, d.stateDir, d.workDir, "", false, d.provider)
 	d.mu.Lock()
 	d.sess = next
 	d.mu.Unlock()
@@ -410,8 +411,14 @@ type scheduleTestSpawner struct {
 	stateDir string
 	provider *scheduleScriptedProvider
 
+	// runDir, when set, is where each daemon registers itself.
+	runDir string
+	// onSpawn, when set, answers a Spawn in place of run.
+	onSpawn func(req hubcore.SpawnRequest) (rendezvous.Entry, error)
+
 	mu       sync.Mutex
 	requests []hubcore.SpawnRequest
+	resumed  []string
 	daemons  []*scheduleTestDaemon
 }
 
@@ -419,12 +426,19 @@ func (s *scheduleTestSpawner) Spawn(_ context.Context, req hubcore.SpawnRequest)
 	s.mu.Lock()
 	s.requests = append(s.requests, req)
 	s.mu.Unlock()
+	if s.onSpawn != nil {
+		return s.onSpawn(req)
+	}
+	return s.run(req), nil
+}
+
+// run starts the daemon req asks for and registers it.
+func (s *scheduleTestSpawner) run(req hubcore.SpawnRequest) rendezvous.Entry {
 	nonInteractive := req.Resolved.Effective.NonInteractive != nil && *req.Resolved.Effective.NonInteractive
-	td := newScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.provider)
-	s.mu.Lock()
-	s.daemons = append(s.daemons, td)
-	s.mu.Unlock()
-	return td.entry, nil
+	sess := newScheduleTestSession(s.t, s.stateDir, req.WorkingDir, req.SessionID, nonInteractive, s.provider)
+	td := wrapScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, s.provider, sess)
+	s.addExistingDaemon(td)
+	return td.entry
 }
 
 func (s *scheduleTestSpawner) Resume(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
@@ -459,8 +473,9 @@ func (s *scheduleTestSpawner) Resume(_ context.Context, req hubcore.ResumeReques
 	}
 	td := wrapScheduleTestDaemon(s.t, stateDir, workDir, s.provider, restored)
 	s.mu.Lock()
-	s.daemons = append(s.daemons, td)
+	s.resumed = append(s.resumed, req.SessionID)
 	s.mu.Unlock()
+	s.addExistingDaemon(td)
 	return td.entry, nil
 }
 
@@ -479,6 +494,9 @@ func (s *scheduleTestSpawner) stopDaemon(sessionID string) {
 	s.mu.Unlock()
 	if target != nil {
 		target.close()
+		if s.runDir != "" {
+			_ = os.Remove(rendezvous.ArtifactPath(s.runDir, target.entry.PID))
+		}
 	}
 }
 
@@ -499,6 +517,10 @@ func (s *scheduleTestSpawner) recordedRequests() []hubcore.SpawnRequest {
 }
 
 func (s *scheduleTestSpawner) addExistingDaemon(d *scheduleTestDaemon) {
+	if s.runDir != "" {
+		d.entry.PID = os.Getpid()
+		writeRendezvous(s.t, s.runDir, d.entry)
+	}
 	s.mu.Lock()
 	s.daemons = append(s.daemons, d)
 	s.mu.Unlock()
@@ -522,8 +544,15 @@ type scheduleRPCWebFixture struct {
 
 func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) *scheduleRPCWebFixture {
 	t.Helper()
-	root := t.TempDir()
+	return newScheduleRPCWebFixtureAt(t, t.TempDir(), &scheduleTestSpawner{provider: prov})
+}
+
+// newScheduleRPCWebFixtureAt starts a hub over the state in root. A second hub
+// over the same root is that hub after a restart.
+func newScheduleRPCWebFixtureAt(t *testing.T, root string, spawner *scheduleTestSpawner) *scheduleRPCWebFixture {
+	t.Helper()
 	f := &scheduleRPCWebFixture{
+		spawner:      spawner,
 		hubStateRoot: filepath.Join(root, "hub"),
 		workDir:      filepath.Join(root, "work"),
 		launchRoot:   filepath.Join(root, "launch"),
@@ -535,10 +564,10 @@ func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) *sch
 			t.Fatal(err)
 		}
 	}
-	if prov == nil {
-		prov = &scheduleScriptedProvider{}
+	spawner.t, spawner.stateDir = t, stateDir
+	if spawner.provider == nil {
+		spawner.provider = &scheduleScriptedProvider{}
 	}
-	f.spawner = &scheduleTestSpawner{t: t, stateDir: stateDir, provider: prov}
 	localSrc := appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, f.spawner.localEntries, &http.Client{})
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
 	roster.Refresh()
@@ -546,6 +575,7 @@ func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) *sch
 		HubID:            "hub-schedule-test",
 		HubStateRoot:     f.hubStateRoot,
 		LaunchConfigRoot: f.launchRoot,
+		RunDir:           spawner.runDir,
 		StateDir:         filepath.Join(root, "projects"),
 		Past:             hubcore.NewPastIndex(filepath.Join(root, "projects", "*")),
 		Roster:           roster,

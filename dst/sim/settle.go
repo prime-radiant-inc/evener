@@ -140,16 +140,9 @@ func (r *Runner) reopenPhones() {
 		if c.Host.Kind != "expo" || !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.what == "storage" && t.client == c }) {
 			continue
 		}
-		// What a daemon has taken only waits for its turn, whoever sent it.
-		stuck := func(v *ViewState) bool {
-			accepted := r.accepted()
-			return v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool {
-				return (x.State == "sending" || x.State == "waiting") && !slices.ContainsFunc(markersIn(x.Text), func(m string) bool { return accepted[m] })
-			})
-		}
 		v := c.Look()
-		for range 7 { // the app tries to save and to connect again at least every 30 s
-			if v == nil || len(v.Alerts) == 0 && !stuck(v) {
+		for range 7 { // the app tries to save again at least every 30 s
+			if v == nil || len(v.Alerts) == 0 {
 				break
 			}
 			r.W.Run(5*time.Second, nil)
@@ -158,13 +151,17 @@ func (r *Runner) reopenPhones() {
 		if v == nil {
 			continue
 		}
-		kept := stuck(v)
-		if kept {
+		accepted := r.accepted()
+		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool {
+			// What a daemon has taken only waits for its turn, whoever sent it.
+			return (x.State == "sending" || x.State == "waiting") && !slices.ContainsFunc(markersIn(x.Text), func(m string) bool { return accepted[m] })
+		})
+		if stuck {
 			r.W.fault("stuck", c.ID+" keeps a message to itself since its storage failed")
 		}
 		if len(v.Alerts) > 0 {
 			r.W.fault("stuck", c.ID+" goes on warning about its storage after that works again: "+strings.Join(v.Alerts, "; "))
-		} else if !kept {
+		} else if !stuck {
 			continue
 		}
 		c.Stop(false)

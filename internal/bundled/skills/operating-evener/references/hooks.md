@@ -107,7 +107,7 @@ Unknown fields are ignored.
 
 The input JSON arrives on stdin. With no `args` (or an empty array), Evener runs `bash -c "<command>"`. With `args`, it runs `command` directly with those arguments and no shell, so `$HOME` stays literal and spaces need no quoting. `shell` may only be `bash`; any other value is an error.
 
-The environment has inherited variables whose names match `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, or `*CREDENTIAL*` removed. Evener sets `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CLAUDE_PROJECT_DIR` (the working directory), and `CLAUDE_EFFORT` when an effort level is configured. It does not set `CLAUDE_PLUGIN_DATA`, `CLAUDE_CODE_REMOTE`, or `CLAUDE_ENV_FILE`. `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` also expand in `command` and `args`.
+A hook starts in the session's working directory, or at the root of its Git checkout when a sandbox is on. Inherited variables whose names contain `API_KEY`, `SECRET`, `TOKEN` (but not `TOKENIZ`), `PASSWORD`, or `CREDENTIAL` are removed from its environment. Evener sets `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CLAUDE_PROJECT_DIR` (the session's working directory), and `CLAUDE_EFFORT` when an effort level is configured. It does not set `CLAUDE_PLUGIN_DATA`, `CLAUDE_CODE_REMOTE`, or `CLAUDE_ENV_FILE`. `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` also expand in `command` and `args`.
 
 Background processes a hook starts are killed when it exits or times out.
 

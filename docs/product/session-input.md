@@ -131,9 +131,8 @@ next. It is no answer, whether it was sent before the question or after it: a
 reply that meets it, waiting or running, is accepted and runs behind it,
 although the clients stop showing the question once the message runs. The words
 of a refused reply wait with the refused messages. The composer takes them
-without the `[answers]` line, so sent from there they are an ordinary message;
-[while its question is open on Android](session-questions.md) they are the whole
-reply again. The turn limit of a session and a Stop that is being carried out
+without the `[answers]` line, so sent from there they are an ordinary message.
+The turn limit of a session and a Stop that is being carried out
 refuse every start.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a
@@ -276,6 +275,12 @@ message or steer is ahead of it, and the user's next Send still goes out as a
 Send that runs first. A client that opens or reconnects between the
 acceptance of an ordinary start and its turn, while older messages are parked,
 shows that start as going with the next turn too, until its turn begins.
+
+A prompt given on the command line, as in `evener --resume SESSION_ID 'prompt'`,
+is a fresh start as well: it clears both holds, takes the parked steers along,
+and the parked queue runs after it. A prompt the turn limit refuses clears
+nothing. What the harness writes itself and what a delegate's owner sends it are
+not the person's word and leave both holds.
 
 ## Messages from other sessions
 

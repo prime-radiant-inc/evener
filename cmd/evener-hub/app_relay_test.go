@@ -3669,26 +3669,6 @@ type relaySessionTestSource struct {
 	acquireRelay    func(appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error)
 }
 
-type baseOnlyCanonicalRelaySource struct {
-	relayLifecycleSource
-	lease appsource.RelaySessionLease
-}
-
-func (*baseOnlyCanonicalRelaySource) ResolveRelaySession(params appwire.ThreadReadParams) (appwire.Ref, error) {
-	return appwire.ParseRef(params.Ref)
-}
-
-func (s *baseOnlyCanonicalRelaySource) AcquireRelaySession(appwire.Ref) (appsource.RelaySessionLease, error) {
-	return s.lease, nil
-}
-
-func TestHubRelayCanonicalSourceCannotAcquireBaseOnlyLease(t *testing.T) {
-	source := any(&baseOnlyCanonicalRelaySource{lease: &scriptedRelaySessionLease{}})
-	if _, valid := source.(appsource.RelaySessionSource); valid {
-		t.Fatal("base-only RelaySessionLease still satisfies canonical RelaySessionSource acquisition")
-	}
-}
-
 func (s *relaySessionTestSource) ID() string {
 	if s.id != "" {
 		return s.id

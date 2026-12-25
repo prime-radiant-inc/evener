@@ -200,18 +200,18 @@ struct ThreadOvertakenReadTests {
         #expect(handle.store.unplacedWarnings.count == 1)
     }
 
-    /// The answer replaces the live rows, so what the updates did to them is
-    /// done again: once.
+    /// The answer replaces an invalid history and the text streamed over it,
+    /// so the updates that overtook it bring both back: the text once.
     @Test func textStreamedBeforeAnOlderAnswerIsShownOnce() async throws {
         let handle = try await opened()
         defer { handle.release() }
         let begun = K.streamOverlay("t1", "r1", 1, "a")
-        receive(K.resync())
+        receive(K.updated(rows(1), epoch: 1, length: 2))
         let read = try await heldRead(2)
-        receive(K.updated(rows(1), length: 2), K.upserted(begun), K.delta(begun.key, "b"))
-        try answerWithChanges(read, [], length: 1)
+        receive(K.upserted(begun), K.delta(begun.key, "b"), K.updated(rows(2), epoch: 1, length: 3))
+        try answer(read, rows(0, 1), length: 2, epoch: 1)
         #expect(text(handle.store, of: begun.key) == "ab")
-        #expect(shown(handle.store).contains(rows(1)[0].id))
+        #expect(shown(handle.store).contains(rows(2)[0].id))
     }
 
     /// What is shown is newer than the answer and stays, so the updates are

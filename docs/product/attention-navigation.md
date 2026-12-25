@@ -146,8 +146,9 @@ or it has not loaded; the rail and the phone Board both keep such a Live row
 at the end of Idle rather than dropping it
 ([`railLiveBands`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)).
 A host out of reach says nothing about its sessions, so the hub keeps the state
-that the host last reported and marks the rows offline. They count for nobody's
-attention until the host is back, because nobody can answer them.
+that the host last reported and marks the rows offline. Until the host is back
+they count for nobody's attention, in their project's dot and count too, and
+offer no Rename or Shut down, because nobody can reach them.
 
 Live is grouped by attention in every Organize-by mode; hosts group the
 Hosts/Projects section below it. Live rows use the three-line reading target
@@ -306,10 +307,9 @@ in the composer, at every web width. A sendable draft restores Send, with
 Stop still reachable through the session menu. "Sendable" is the composer's
 full content rule — text, attachments, selected skills and commands all count
 ([`hasContent`](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.tsx)),
-so an image-only or selection-only draft keeps Send in the slot. The phone
-states the same rule its own way in
-[`composerShowsStop`](../../mobile-native/src/session/composerSlot.ts), where
-the screen owns the whole-draft test.
+so an image-only or selection-only draft keeps Send in the slot. The
+iPhone app decides its own slot in
+[`ComposerBar`](../../ios/Packages/EvenerUI/Sources/EvenerUI/Composer/ComposerBar.swift).
 
 Only a Send-to-Stop swap needs protection, and the web gives it a brief
 activation delay: when the slot flips from Send to Stop in one session, the
@@ -349,11 +349,10 @@ window is invalidated are all vetoes
 At activation the decision is re-read synchronously against live state, so a
 button captured before the model advanced submits nothing. Not-latest and
 not-failed hide the action; the pending answers keep it visible but disabled.
-Service availability is a client-specific gate, not a shared one: the native
-client derives its Retry availability from whether the service can send
-(`serviceReady: canSend` in
-[`errorAction.ts`](../../mobile-native/src/session/errorAction.ts)), so a
-session with no service offers no Retry, while the browser reports the
+Service availability is a client-specific gate, not a shared one: the iPhone
+app passes whether its connection is up (`serviceReady` in
+[`SessionScope.retryEligibility`](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/SessionScope.swift)),
+so a disconnected session offers no Retry, while the browser reports the
 service as ready and lets submission surface any connection failure itself.
 
 At most one pending continuation exists per presser: the shared submission
@@ -419,10 +418,7 @@ rules in [session activity](session-activity.md), and a reply already read on
 another device still counts as unseen here - it opens at its start when
 "Open at unread replies" is on.
 
-The phone's Display page owns the same open-at-unread-replies preference
-([`openAtUnreadReplies`](../../mobile-native/src/display/displayPreferences.ts)),
-on by default there: with it, a reply that finished since the reader last
-reached the end opens at that reply's start, past the reader's own message,
-its time marker and its attachments; a pending question or approval still
-wins. The web's default is off, because the web reader already has the jump
+The iPhone app has the same open-at-unread preference
+([`openAtUnread`](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/AppSettings.swift)),
+on by default there; a pending question or approval still wins. The web's default is off, because the web reader already has the jump
 pill at the live end.

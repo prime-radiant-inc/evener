@@ -224,8 +224,7 @@ export function waiting(screen) {
 export const isOwn = ({ state, origin }) => origin.kind !== "queue" && state !== "steering" && state !== "queued";
 
 // The control that opens the messages the list only counts.
-export const isMoreQueued = (el) => el.type === "Pressable" && keyAbove(el, (k) => k === "ghost:moreQueued") !== null;
-export const moreQueued = (screen) => find(transcript(screen), isMoreQueued);
+export const moreQueued = (screen) => find(transcript(screen), (el) => el.type === "Pressable" && keyAbove(el, (k) => k === "ghost:moreQueued") !== null);
 
 function pending(ghost, screen, onScreen) {
   const offered = [...new Set([...ghost.buttons, ...ghost.menu])];

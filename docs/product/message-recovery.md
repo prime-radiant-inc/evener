@@ -205,6 +205,9 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   a [refusal that speaks only for its own press](friction.md#c02-uncertain-session-creation)
   keeps the id. An id is not given up because the hub or the list of hosts has not
   yet said whether it is supported.
+- A hub that restarted in the middle of a start answers the repeated request with
+  the one session it is about; see
+  [below](#a-start-that-a-hub-restart-cut-off).
 - A session that was made removes the record and its attachments, also when the
   answer comes after the person left the form. The answer then opens nothing.
   Emptying the form removes them too. What the person typed while Start was
@@ -235,6 +238,38 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   read is repeated.
 - Signing the browser out keeps the record, as it keeps composer drafts. Records
   belong to the page's origin, so a hub at another address does not see them.
+
+### A start that a hub restart cut off
+
+The hub picks the ID of a new session and records it before it launches the
+session program, which takes that ID (`serve --session-id`). The same request
+asked again, from any client or a scheduled job, therefore settles by looking for
+that session:
+
+- A program serves the session, or the session is saved: the answer is that
+  session, and its first message is delivered once.
+- Nothing is saved under the ID: no session was started, and the request starts it
+  now under the same ID. Files that a program left before it saved the session do
+  not count as one.
+- The earlier program is still coming up: it holds the session's lock, so a second
+  program ends by itself. The hub waits for the first one and answers with its
+  session. If the request cannot be launched again, for example because the
+  provider's key cannot be read, the start stays unconfirmed for as long as the
+  earlier launch may take, one minute by default. After that it is refused.
+- A program that ended without saving the session is a refused start with the
+  program's own error. The person's text stays, and Start starts anew. A scheduled
+  job ends its slot as `failed` with that error.
+- What cannot be read now, for example after a disk error, stays unconfirmed, and
+  the next try looks again.
+
+Two launches name no session. A program from an earlier version does not know the
+option, and the hub starts it all the same. An external harness can hold a
+conversation of its own before Evener has saved the session, so a missing session
+would not show that nothing was started. When such a launch ends with an error after
+the program ran, or the hub ends during it, nothing can show whether the session was
+started. The answer then asks the person to look for it in the session list and to
+start it again if it is not there. The hub does not start a second one by itself. A
+launch that is still under way is always waited for.
 
 ## Editing a message in the daemon's queue
 
@@ -372,7 +407,7 @@ that waits there counts in every tab, whichever tab wrote it.
   connection is away.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
-  releases it. In the browser and on Android, a queued message that the session
+  releases it. In the browser, a queued message that the session
   accepted and does not show yet still counts as waiting.
 - Every client shows the session's queue in the session's order, whichever
   client wrote each message. In the browser, a message the session has already
@@ -381,30 +416,39 @@ that waits there counts in every tab, whichever tab wrote it.
   stands before the first message this client wrote after it, and behind the
   whole queue when there is none.
 - While a turn runs, the steers the session has accepted stand above its queue in
-  the browser and on Android, in the session's order: that turn takes them, also
+  the browser, in the session's order: that turn takes them, also
   when a queued message was accepted first. The other messages keep their places.
   In a session of another harness, which takes steers only between turns, the
   browser keeps the order of acceptance.
 - The daemon's history names a message that starts to run before its queue lets
-  go of it. The browser and Android leave such an entry out of the waiting
-  messages, and Android out of the Queue chip's count too, by the client mutation
-  ID and never by the text. An entry without an ID stays, and a message that
+  go of it. The browser leaves such an entry out of the waiting messages, by the
+  client mutation ID and never by the text. An entry without an ID stays, and a message that
   returns to the queue shows again.
 - The session also lists the other input it accepted and still holds, such as
   steers a Stop parked, in the order it accepted them, also when no daemon runs
   it. The browser shows those messages in that order, whichever client wrote
-  them, and so does Android within its steers, which it shows first, and within
-  the messages that start a turn. The session's order wins over the time a client
+  them. The session's order wins over the time a client
   wrote a message; that time only places a message the session has not accepted
   yet. A daemon that lists them by their ids gives no such order: there a client
   shows its own messages by when they were written, and those of other clients
   after them.
+- The iPhone shows the session's queue and behind it its own messages, then those
+  of other clients. A message the session accepted stands ahead of every one it
+  accepted later, whichever client wrote them, and one it has not accepted keeps
+  its place. While a turn runs, what that turn takes stands ahead of the queue:
+  its own message, the accepted steers and the messages they took. A steer the
+  session has accepted and does not list yet comes behind the ones it lists. A
+  list in the order of its ids gives no order among the messages here either.
+- On the iPhone, a queue frame with a lower revision than the queue it holds
+  for the same conversation takes no message off the screen: a read overtook the
+  frame. The same holds for a frame about inputs that ended. A frame without a
+  revision, or with the revision held, is taken, and a read always replaces both.
 - An uncertain message that the browser reopens by itself after a history check
   keeps its place in that order. The messages behind it wait, however often the
   check repeats. A **Retry** that a person presses moves the message to the end.
 - A message that Stop held before it left never counts: no turn can come of it.
 - A Send on a session that needs a resume still resumes it when it is queued
-  behind waiting messages. So does a review sent from a document on Android.
+  behind waiting messages.
 
 ## One message in several tabs
 
@@ -438,7 +482,7 @@ tab keeps showing the message as on its way until it has it.
 
 Stop ends whatever its session runs; its request names no turn. A Stop that goes
 out again therefore must not reach a turn that began after the press. The
-browser, the iPhone and the Android app keep in memory which turn ran when the
+browser and the iPhone keep in memory which turn ran when the
 person pressed Stop, and compare it with the next live read:
 
 - The same turn runs: the Stop goes out again under its own id.
@@ -468,7 +512,7 @@ client's later messages until its outcome is known. When its session's daemon
 has died, no daemon can answer, and the hub starts none for a session a person
 stopped, so only one of those messages would start one.
 
-- The browser, the iPhone and the Android client settle a Stop that has an unsent
+- The browser and the iPhone settle a Stop that has an unsent
   message behind it when a read establishes that no daemon runs the session: its
   status is `notLoaded` and its
   [serving facts](history-content.md#serving-facts-and-status-comparison) name
@@ -506,7 +550,7 @@ stopped, so only one of those messages would start one.
 
 A message can be on its way when the hub or the session's daemon goes. Its
 outcome is then unknown, and while no daemon runs the session no later read can
-tell: only a request starts one. The browser, the iPhone and the Android client
+tell: only a request starts one. The browser and the iPhone
 therefore send the original again when a read establishes, as for a Stop, that no
 daemon runs the session. A note save goes the same way. A Stop does not: it waits
 as [described above](#a-stop-whose-session-has-no-daemon).
@@ -538,15 +582,14 @@ as [described above](#a-stop-whose-session-has-no-daemon).
 ## A Clear among a client's messages
 
 The browser and the iPhone send a Clear from the same durable line as the
-messages, so the messages behind it wait for its outcome. The Android client asks
-for it directly, and nothing queues behind it.
+messages, so the messages behind it wait for its outcome.
 
 - A session that runs a turn, holds a queue or waits for an answer does not
   offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
   not to be retried. It leaves the line as a refused control and the messages
   behind it go out, also the answer that the session waits for. The refusal
   carries the daemon's reason, whether the hub or the daemon meets the work, and
-  every client shows it; the Android client puts `/clear` back into the composer.
+  every client shows it.
   The person presses Clear again when it is offered.
 - While the session is still being resumed there is no refusal: the Clear is
   offered until a daemon answers it. A session whose daemon is on its way out
@@ -583,8 +626,7 @@ for it directly, and nothing queues behind it.
 - When the answer to a Clear is lost behind the send, the hub offers that Clear
   once more itself. If that fails too, it reports the outcome as unknown, to be
   retried automatically, whatever stopped the second offer. The browser and the
-  iPhone keep the Clear in line and offer it again. Android shows it as not
-  confirmed, and the person looks at the session.
+  iPhone keep the Clear in line and offer it again.
 - A Clear whose session the hub cannot read is refused too, because the person
   may have gone on by the time a retry would empty the session. A daemon on its
   way out refuses the read only until the next offer resumes the session, so
@@ -617,13 +659,6 @@ stopped by then, the message resumes it like any other.
 A message is delivery-uncertain only once its request was on the way to that
 machine and no answer came back.
 
-The Android client also reads a session that no screen holds again while a
-message for it waits, after 1 second and then doubling to every 30 seconds. The
-message therefore goes out when the machine returns, not when someone opens the
-session. These timed looks take only the sessions it could not read and those
-with an uncertain message, so one machine that is away never makes the client
-resume another session, whose resume was refused, again and again.
-
 ## While a stopped session cannot start
 
 A message for a stopped session resumes it. The resume can fail for a reason
@@ -646,7 +681,7 @@ messages behind it, until the session starts.
   start no daemon of their own when it fails.
 - The cause may never pass, for example when the session's working directory is
   gone. The person can take the message back between two attempts: the browser
-  and the Android client keep its Edit and Remove, and the iPhone offers Discard
+  keeps its Edit and Remove, and the iPhone offers Discard
   on touch and hold.
 - Every client that has the session open hears that a daemon serves it again, and
   reads it anew. It does not matter who started the daemon, or whether the
@@ -685,6 +720,28 @@ the browser's (`MutationStorageError` in
 [mutationOutboxIndexedDB.ts](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
 keeps the browser's error as its cause). A refused send keeps its draft. A hub's
 refusal keeps the hub's own text.
+
+One rule settles a receipt in the outboxes of the browser and the iPhone
+(`retainsAcceptedCopy` and `settlementRetiresRecovery` in the AppWire package).
+A `pending` receipt keeps an accepted copy of an input-bearing turn and of a note
+save until authoritative state describes it, a receipt-only control keeps none,
+and a recovery row a composer has edited outlives settlement. A session that a
+Clear replaced will never describe a turn it accepted, so the copy retires once a
+Clear's receipt, an authoritative read or a saved read without a daemon names
+the replacement. The iPhone settles again on a resync while it holds accepted
+copies, because another client's Clear reaches it that way.
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
+A message that the session lists as ended (`failureRecording`) is described too:
+it did not run, so its copy retires at once and holds back no later message.
+
+The browser retries failed empty-source cleanup on its existing serialized
+queue, starting after 250 ms and doubling to a 5-second cap. It cancels retries
+when the source is disposed, replaced, edited, or cleanup succeeds. Command
+execution stays separate from cleanup, but it cannot promise exactly-once external
+RPC effects if the process or storage is lost before any successful local
+completion evidence can persist.
 
 ### Browser seat and selection ownership
 
@@ -786,274 +843,6 @@ build opens to a blank screen, dismiss Evener in the App Switcher and reopen it.
 Open the same hub to inspect the messages and attachments, then return to the
 current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
 
-## Android development client
-
-The following SQLite and native screen contracts apply to the deferred Android
-client.
-
-The transcript ghosts and Queue sheet share the same eligible local messages,
-including offline waiting messages and messages held by Stop. Edit appends to
-current work; Remove deletes only the selected durable identity. Local Edit
-waits for a loaded, saved, non-submitting draft and completed image encoding.
-Remove does not require an empty or ready composer. Queue-sheet Edit closes the
-sheet before returning to the composer. The three-row transcript limit and More
-count include local queue entries, not delivery-uncertain recovery. A message
-behind a delivery-uncertain one says that it waits for the person to check or
-discard that one, not that it is sending.
-
-When a read finds that the session is gone, because it was deleted or the hub
-knows neither a daemon nor saved history for it, no later read can send or
-settle what the phone still has for it. Every such message then waits with the
-refused ones, whether it was unsent, sent without an answer, or accepted and not
-yet recorded. The row says that the session is gone and offers Discard, and Edit
-for a message without attachments. A message a Stop held stays as it is.
-
-A message leaves the phone only after a read of its session on the current
-connection. A read that finds the session replaced by another client's Clear
-counts like any other, so the next message goes to the replacement. A message
-written before the Clear names the replaced session; the daemon refuses it, and
-its row offers the text back, as [unconfirmed](#a-refusal-after-a-lost-answer) when
-it had already gone out without an answer. The device that pressed Clear shows the
-Clear's own answer at once and then reads the replacement, which brings its title
-and lets messages leave. When the phone's storage fails while such a read is
-being taken in, the client reads the session again by itself, at growing
-intervals, until messages can leave.
-
-A read that catches the Android client up on the session already open takes no
-action away. A model change, a rename or another direct action pressed meanwhile
-goes out at once, by the capabilities of the last read and of every status since;
-one that a status has withdrawn is refused. The client refuses direct actions,
-sending nothing, while another session opens or while it reads a replacement the
-hub has named for this one. An action pressed before the phone hears of a Clear
-[can still reach the replacement](friction.md#c15-session-actions-after-a-clear-elsewhere).
-The client refuses direct actions too after a read that says the session is gone, or whose answer
-it cannot take in, until a later read succeeds.
-
-A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
-with the message's text and Discard. As in the browser, the row goes by itself
-once the conversation shows that the message ran or was taken out of the queue,
-whether that evidence or the refusal reaches the phone first. While the message
-still waits in the queue the row stays. The evidence is the submission the queue
-names for the message, which the phone keeps with the steer. A row without one,
-because the queue named none or an older build wrote it, stays until it is
-discarded.
-
-The native screen passes the complete composition through online, offline and
-command submission: text, image bytes and names, selections, mentions and exact
-recovery source IDs. Image-only and selection-only work can be sent. Existing
-slash-command attachment routing is unchanged. When the leading built-in
-invocation is itself a selected skill or command mention, the complete
-composition routes as a message. A selection elsewhere in the composition does
-not change a leading `/queue` or other built-in command route.
-Accepted daemon queue editing
-remains text-only; delivery-uncertain Discard and rejected recovery keep their
-separate controls and restrictions.
-
-Drafts and mutations live in separate SQLite databases. An Edit first claims the
-source as durable editing recovery, then saves its ID beside the draft. Reopening
-the screen reacquires any unowned editing sources, including a claim interrupted
-before draft save. A source is hidden only when saved draft ownership represents
-that exact ID. If the initial append save fails, the prior draft has no source ID,
-so the retained source stays visible and recoverable. If a later typing save fails,
-the last saved draft still owns its source IDs; those sources stay hidden from
-Discard while Retry saving preserves the captured composition. Restored image
-capacity can also complete a pending append. Recovery never sends automatically.
-
-When the phone's storage refuses to save or to read a draft, of a session or of
-the New session form, what was typed stays on screen beside a message that says
-so, and Send or Start waits. The app tries again by itself: after 1, 2, 4, 8 and
-16 seconds, then every 30, and at once when it leaves or returns to the front.
-The first try that storage accepts saves what is on screen, takes the message
-away and allows sending again. A draft that could not be read is read then; it
-takes no input before that, so nothing typed can overwrite what was saved. The
-tries end when the draft is saved, moves to another session or goes with its
-hub. **Retry saving** and **Retry loading draft** do the same without the wait.
-
-Other small records on the phone wait out the same pauses (`useStorageRetry.ts`),
-and their warning goes with the first try that storage accepts. When the place to
-reopen after a restart cannot be saved, each try saves the screen and the hub in
-front at that moment, never the ones the first try refused.
-
-The unsaved shortcut changes of the hub settings are read again the same way, with
-or without a connection, and the unsaved detail-level changes while there is one.
-On a connection, the hub's values follow the first read that works, without **Check current shortcuts**. Changes
-stay closed until then, so no read replaces a newer edit, and what was typed in
-the shortcut editor stays there. A saved change that was read but makes no sense
-still waits for **Discard unreadable draft**.
-
-A session screen whose saved messages could not be opened or read tries again the
-same way. What the person asked for is not repeated by itself: a refused send
-keeps its draft, and a refused Discard keeps its message, until they press again.
-
-A Stop, a message or a Discard that the phone's storage refuses is reported in the
-app's words, never the database driver's (`mutationFailure`). The report stays
-while storage refuses. After the same pauses the app checks whether storage accepts
-a write, with a row it adds and removes in one transaction
-(`usePhoneStorageNotice.ts`), and takes the report away when it does. The request
-is not made again; its control can be pressed again at any time. In a session that
-was opened while the saved messages could not be, that press opens them again and
-asks for the read of the session that lets the request go.
-
-Replacing a recovered draft with a goal command parks the previous composition —
-its text, images and recovery source IDs — in the native draft record instead of
-re-appending it, so reconciliation leaves the goal composition alone and `/goal`
-still routes as a built-in command. The park appears as a draft ghost: Edit
-restores it whole once the composer is empty, and Discard clears it and releases
-its source IDs. Inserting an image reconciles mentions against the resulting
-text: a label the insertion splits loses its mention and canonical selection,
-while a label before or after the insertion keeps its shifted offset.
-
-An identity-changing resume never carries the composer draft or its recovery
-ownership to the resumed ref. Its text, image bytes, skill and command
-selections, editing recovery source IDs, `unconfirmed` composition, capture
-token, and recovery resend acknowledgements all stay with the retired session.
-The replacement screen opens on the resumed ref with no retained draft and
-cannot restore the retired composition. Only the admitted message rows the
-resume is answering move; a resumed destination that already holds work is left
-untouched.
-
-Browser and native outboxes share one receipt-settlement rule from the AppWire
-package (`retainsAcceptedCopy`, `settlementRetiresRecovery`): a `pending` receipt
-keeps an accepted copy of an input-bearing turn and of a note save until
-authoritative state describes it, a receipt-only control keeps none, and a
-recovery row a composer has edited outlives settlement. A session that a Clear
-replaced will never describe a turn it accepted, so the copy retires once a
-Clear's receipt, an authoritative read or a saved read without a daemon names
-the replacement. The iPhone settles again on a resync while it holds accepted
-copies, because another client's Clear reaches it that way.
-Each authoritative read of an open conversation on the iPhone also retires the
-copies accepted before that read started which it does not name. A read of only
-the changed rows counts the rows the phone holds as named.
-A message that the session lists as ended (`failureRecording`) is described too:
-it did not run, so its copy retires at once and holds back no later message.
-
-An ordinary native submit stores its full `unconfirmed` composition with a local
-capture token. If enqueue commits but draft confirmation fails, or the app dies
-between the two, that token also remains on the local mutation row, tying the row
-to that uncertainty copy. A row with the token proves that the outbox owns the
-submission, so the draft lets its copy go: when the session opens, even offline,
-and at the latest before the row settles, whether or not a screen has the session
-open. The draft is found by the token, since a resume can move the row to another
-session while the draft stays. The draft write comes first. If draft storage
-refuses to read or write (full, busy, locked, I/O error), the row does not
-settle: it waits for a later reply or history read, which settles both. A saved
-draft that was read but makes no sense never will, so there the row settles, the
-session's later messages go out, and the draft's copy stays. A death between the two writes
-leaves a row that settles again. A resent recovery's copy waits for its own
-receipt, described below, and does not hold its row.
-
-Before Edit or Remove, the native coordinator proves the exact queued row and current
-target identity. A retained editing row must also match the current thread and
-instance identity before it is cleared or appended. The coordinator clears only
-an `unconfirmed` record with the same token, then uses the existing guarded
-Edit/Remove or appends the retained source to the latest draft. The token proves
-local ownership, not daemon admission. Missing or different tokens, including
-older records without token metadata, stay manual and do not block an unrelated
-valid action. If persisting a matching clear fails, the action is blocked and the
-row remains its owner. Remove does not require an otherwise ready composer. The
-built-in completion marker remains evidence of a successful non-message command,
-not message admission.
-
-```mermaid
-flowchart LR
-  Capture[Store uncertain composition with local token] --> Row[Durable local row carries token]
-  Row -->|Session opens, or row is about to settle| Release[Persist clear for matching token only]
-  Release --> Settle[Row may settle]
-  Row --> Proof[Prove exact row and current target identity]
-  Proof --> Clear[Persist clear for matching token only]
-  Clear --> Action[Existing guarded Edit or Remove]
-  Action --> Owner[Retained recovery or removed row]
-```
-
-```mermaid
-flowchart LR
-  Source[Retained editing source] --> Capture[Draft captures source IDs]
-  Capture -->|Explicit Send| Receipt[Mutation transaction consumes exact sources and records receipt]
-  Receipt --> Confirm[Draft confirms captured work and persists acknowledgment marker]
-  Confirm --> Ack[Mutation store acknowledges receipt]
-  Ack --> Clear[Draft removes acknowledgment marker]
-```
-
-`queuedMessageControls.ts` reconciles these checkpoints after admission, reopen
-and storage repair. Receipt proof must match the captured IDs; a missing outbox
-row alone proves nothing. Unconsumed captured work returns beside newer typing
-for an explicit Send. Failed acknowledgment exposes Retry without sending again.
-
-Native built-in commands use a separate completion checkpoint. A successful
-non-message command such as `/compact`, `/goal`, `/model`, `/clear`, `/aside`,
-reasoning, shutdown, interrupt, a local command, or an argless queue drain clears
-the edited command and records its exact recovered source IDs before cleanup.
-Cleanup deletes only those IDs and never invokes the command again. Until cleanup
-finishes, the completion marker keeps those rows out of Discard and prevents
-automatic restoration. A cleanup failure stays visible with Retry; newer draft
-text remains usable and is not cleared. A failed command keeps the command and
-its recovered sources. `/steer` and `/queue` carry real message input through the
-ordinary outbox and settle recovery only on the matching resend receipt. Clearing
-the goal with `clear=true` sends `/goal` without consuming the unrelated current
-draft or its recovery ownership.
-
-The browser retries failed empty-source cleanup on its existing serialized
-queue, starting after 250 ms and doubling to a 5-second cap. It cancels retries
-when the source is disposed, replaced, edited, or cleanup succeeds. Native cleanup
-runs again by itself after the drafts' pauses when the phone's storage refused it,
-and at once with the screen's Retry. Both clients keep command
-execution separate from cleanup, but neither can promise exactly-once external
-RPC effects if the process or storage is lost before any successful local
-completion evidence can persist.
-
-For offline screen recreation, `screens.tsx` stores only the last observed
-matching-ref, connected/open `{threadId, instanceId}` in existing device Storage
-under `queued-message-identity:v1:` plus the composite hub/ref key. Reads, writes
-and null-client registration belong to effects. A current matching conversation
-supersedes this cache. The cache is local Edit/Remove authority only: it does not
-restore a conversation, enable Send, acquire transport or grant capabilities.
-Failed storage is tried again by itself after the drafts' pauses, and its message
-stays until a try works; Retry does the same without the wait. An invalid record
-stays visible until Retry finds a valid one. A failed write is not durable
-success. No selected outbox row supplies this identity.
-
-Older native records may retain wire image bytes but lack their original composer
-image-reference associations. Edit preserves their stored prose, including literal
-and gapped `[image N]` references, and assigns attachments noncolliding markers.
-The existing toast asks the user to check references before sending. It cannot
-reconstruct an association that was never stored.
-
-[C06 rejected-image recovery](friction.md#c06-rejected-image-message-recovery)
-remains deferred. These controls do not establish the cause of a reported
-screenshot duplicate; only a reproduced identity/projection case can establish
-that cause.
-
-### A refusal after a lost answer
-
-A message whose answer is lost goes out again under its own id. When that attempt
-is refused for good, the refusal speaks for the earlier one only if the daemon
-recorded it in its journal. After any other refusal the earlier attempt may have
-arrived, for example in a conversation that another client has cleared since, or
-at a daemon that then began a Clear. The Android client therefore shows such a
-message as not confirmed, not as refused:
-
-- **Check** reads the session again and shows its end. The row goes by itself with
-  the first read that names the message, and no read sends it again.
-- **Discard** drops it, and Edit, for a message without attachments, brings its
-  text back. What is sent then is a new message.
-- A message whose only attempt was refused was not sent, and its row says so with
-  the reason, also when the message was parked while that attempt was out. An
-  attempt that a busy hub turned away does not count.
-- A refused Stop keeps its reason, because pressing Stop again runs nothing twice.
-- A promotion that was refused, or that the refusal leaves not confirmed, shows no
-  row of its own while the queue still holds its message: the promotion took
-  nothing, and the queue row alone shows the message. On a connection that is up,
-  a running daemon's own answer proves this, and so does the saved journal when
-  the hub establishes that no daemon runs the session. Beside a queue that can be
-  out of date, such as saved history that stands in for a failed live read, the
-  row stays. It also comes back when the message leaves the queue, until the
-  session shows that the message ran or was removed. The record holds no other
-  message back in the meantime.
-
-The recovery row keeps this in the state it already has: `blockedUnknown` when an
-earlier attempt is open, `submitting` otherwise (`transferToRecovery` in
-`mutationOutboxStorage.ts`).
-
 ## Owners and checks
 
 - Shared policy and composition: `appwire-client/typescript/state/mutation` and
@@ -1079,29 +868,11 @@ earlier attempt is open, `submitting` otherwise (`transferToRecovery` in
 - End-to-end component checks: `composer/Composer.queuedMessages.test.tsx`, using
   the real composer, stores and IndexedDB adapter with external transport and
   browser-platform seams.
-- Native integration and cached local identity: `mobile-native/src/screens.tsx`.
-- Native conversation store: `conversation/state/conversation.ts`; its durable
-  pending-row binding is `conversation/state/pendingMutations.ts` and its deferred
-  reread after a mutation settles is `conversation/state/trailingReread.ts`.
-  The screen's composer draft, handoff retry and staged images are
-  `session/useComposerDraft.ts`.
-- Native mutation authority: `nativeMutationRuntime.ts` and
-  `mutationOutboxStorage.ts`; draft ownership and bytes: `draftDocument.ts` and
-  `draftRepository.ts`; separate-store coordination: `queuedMessageControls.ts`;
-  successful non-message built-ins use `submitBuiltinCommand` and durable
-  completion markers, while `/steer` and `/queue` retain receipt settlement.
-- Native acquisition and projections: `useNativeMutationRecovery.ts`,
-  `MutationRecoveryPanel.tsx` and `session/ghosts.ts`; surfaces:
-  `session/GhostRows.tsx` and `QueueSheet.tsx`.
-- Native checks: `queuedMessageControls.render.test.tsx` renders the production
-  screen and persisted component journeys; `useNativeMutationRecovery.render.test.tsx`
-  checks effect-only acquisition/registration. Other native paths in this list
-  are relative to `mobile-native/src/`.
 
 Paths beginning with `composer/` are under
 `cmd/evener-hub/frontend/src/panes/session/`. Browser recovery consolidates one
-durable owner; native drafts retain exact source IDs across separate stores.
+durable owner.
 
-See [S03 and S11](subsystems.md), the [native guide](../../mobile-native/README.md),
+See [S03 and S11](subsystems.md), the [iPhone app guide](../../ios/README.md),
 the [web guide](../web-ui/README.md) and the historical
 [Stop/outbox design](../design/stop-cancellation-outbox.md).

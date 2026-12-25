@@ -116,14 +116,15 @@ type ReadIdentity = Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation
 // Carry only active identity, never recovery state a successful read resolved.
 function retainedReadIdentity(
   identity: ReadIdentity | undefined,
-  held: Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation" | "length" | "readLength">,
-): ReadIdentity & Pick<HistoryState, "readLength"> {
+  held: Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation" | "length" | "readLength" | "wholeLength">,
+): ReadIdentity & Pick<HistoryState, "readLength" | "wholeLength"> {
   return {
     bootGeneration: identity?.bootGeneration ?? held.bootGeneration,
     epoch: identity?.epoch ?? held.epoch,
     incarnation: identity?.incarnation ?? held.incarnation,
     length: identity?.length ?? held.length,
     ...(identity === undefined && held.readLength !== undefined ? { readLength: held.readLength } : {}),
+    ...(identity === undefined && held.wholeLength !== undefined ? { wholeLength: held.wholeLength } : {}),
   };
 }
 
@@ -2160,12 +2161,19 @@ export function hydrateThread(
 /** A read that could not tell what waits (`waitingInputUnknown`) leaves the
  * waiting input `held` shows for the same thread as it was. A read that could
  * keeps the starts `held` knows to be due while all of them still wait: a turn
- * that began since would have taken the first. */
+ * that began since would have taken the first.
+ * A read that does not know when the thread started or was last written leaves
+ * the times `held` knows. */
 export function withHeldWaitingInput<F extends Omit<ThreadModel, "turns">>(
-  fresh: F,
+  read: F,
   held: ThreadModel | null | undefined,
 ): F {
-  if (held?.threadId !== fresh.threadId) return fresh;
+  if (held?.threadId !== read.threadId) return read;
+  const fresh = {
+    ...read,
+    createdAt: read.createdAt ?? held.createdAt,
+    updatedAt: read.updatedAt ?? held.updatedAt,
+  };
   if (!fresh.waitingInputUnknown) {
     const { startsDue } = held;
     const waits = (id: string) =>

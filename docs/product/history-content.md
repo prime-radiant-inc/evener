@@ -163,7 +163,9 @@ client may lie between the held history and the next `history/updated`. The
 iPhone app shows such an update's rows at once, but its `heldSnapshot`, also in
 its saved copy, stays where it was until a read issued after the resync applies.
 It never covers a gap. Any other update follows on what the app holds and
-advances the snapshot.
+advances the snapshot. The web client reads at once after a resync, and keeps
+its `heldSnapshot` in the same way when
+[that read is lost](browser-data-flows.md#from-recorded-history-to-pixels).
 
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,
@@ -191,17 +193,7 @@ changes to the older pages the iPhone holds. They stay on screen while the phone
 reads them again and merges what changed in place, and the reread stays owed
 until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
 cut before the missed frames names those changes, and a full read for message
-reconciliation does not stand in for it. The Android app always reads fragments.
-After such a read it asks for the rows it holds as unfinished above the window
-by their positions, 64 to a request, and updates them in place in the
-background. That works after an absence of any length. Where the hub or the
-session's daemon cannot name rows by position, the app pages up to them, with at
-most ten requests after one read, and the next read goes on where the pages
-ended. A request that fails shows nothing and is made again after the next read.
-While a gap is open, the Android app shows live updates at once but keeps asking
-from the last length up to which nothing was missing. A gap opens with a resync,
-an update that it cannot place, or a reconnect, and only a read that succeeds
-closes it.
+reconciliation does not stand in for it.
 A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
@@ -276,8 +268,9 @@ Its marker then names the replacement, so the hub reads that session's record
 before it tells subscribers to read again. Subscriptions belong to the ref or
 thread a client named, not to the session that answers. Whatever the hub itself
 tells the readers of a conversation, such as a resync or a new name, reaches both.
-A new name for a replacement that was cleared in turn is news to the readers of
-that session alone.
+A new name comes under the address each reader opened, because a client finds what
+it has open by that address. A new name for a replacement that was cleared in turn
+is news to the readers of that session alone.
 
 A daemon from before `workspace_ref` drops the record when it resumes a
 replacement and saves it. The conversation then returns to the newest session
@@ -581,7 +574,7 @@ retired together.
 A client holds an unbroken run of rows down from the live end and one cursor
 for what is older. A latest-window read that merges into held rows returns a
 cursor of its own, for the rows below its window. One rule decides which of
-the two continues, on the web and in the Expo app
+the two continues
 ([`olderFrontier.ts`](../../appwire-client/typescript/olderFrontier.ts)):
 
 - The held cursor, or the held end of history, continues while held rows reach
@@ -611,17 +604,8 @@ window stay on screen, also in the browser cache. When the thread advertises
 the cursor past them. Any other hub pages down through them, and each row merges
 into the copy already held.
 
-In the Expo app a pull that fails outlives its screen. The reopened conversation
-loads pages until it has asked from the row the pull stood at, or from an older
-one, also when the hub has replaced the cursor since, and then stops. The error
-a failed page leaves goes once a page loads.
-
 When a page or a read comes from the saved index as a fallback, the live cursor
-is kept for the live view's return. In the Expo app a saved view pages by
-position on a hub that advertises `pageBefore`. On any other hub, as for a
-session on another machine, it pages by the saved index's own cursor, and a
-page without one ends it. A refused saved cursor re-reads like a live one, and
-the scroll goes on in whichever view that read brings.
+is kept for the live view's return.
 
 ## Browser transcript cache
 
@@ -717,7 +701,14 @@ Reading a body never writes it back. Conversation has no time-based expiry.
 A quota denial can trigger early reclamation of whole cold sessions and a
 pause in optional writes.
 If an outline write hits quota, its repair waits for that cleanup pass. The
-live transcript remains usable while storage recovers.
+live transcript remains usable while storage recovers. Rows already released
+to the refused copy load from the hub, as after Clear. A pane reading its own
+older page adopts them once they reach past that page. If the hub cannot be
+reached, the pane still offers the older rows and loads them on reconnect.
+Repair repeats at growing intervals until a write lands, also for a session in
+the background. It replays the changes since the last committed cut, or
+replaces the outline if cleanup removed it. Local paging then resumes, and the
+shared tail continues from the oldest row on disk.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
 On reconnect, an intact in-memory history supplies the snapshot immediately.
@@ -838,10 +829,12 @@ shared planner; a preview replay cannot shorten complete text.
 
 The iPhone app's [transcript](../../ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/TranscriptPresentation.swift)
 reads the omitted bodies of the rows on screen, at most 32 in one request and
-one request at a time per session. After a failed read, an open row asks again:
+one request at a time per session. After a failed read, every one of these rows
+asks again, also a folded thought and a long reply that shows its first part:
 after pauses that grow from 1 to 30 seconds, and at once when a new connection
-can read bodies. Closing the row or the conversation ends that. Other rows ask
-again on their next demand. A body the hub reports missing is not asked for
+can read bodies. That ends when the row leaves the screen, a closed row needs no
+body any more, or the conversation closes. A request that waited behind a failed
+one still goes out. A body the hub reports missing is not asked for
 again unless the row gets a newer version, and the other rows of that request
 still get theirs.
 

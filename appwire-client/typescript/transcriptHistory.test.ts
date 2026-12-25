@@ -33,6 +33,7 @@ import {
   pruneBackgroundHistoryBodies,
   splitWireTurns,
   withDisplay,
+  withHeldWaitingInput,
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";
 import { itemIsIdentityOnly, markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
@@ -2833,6 +2834,50 @@ test("hydrateThread treats Go's zero created/updated stamps as absent rather tha
 
   expect(model.createdAt).toBeUndefined();
   expect(model.updatedAt).toBeUndefined();
+});
+
+describe.each([
+  {
+    name: "a merged response",
+    read: (held: ThreadModel, thread: Thread) => applyReadResponse(held, { thread }, 2000),
+  },
+  {
+    name: "a merged model",
+    read: (held: ThreadModel, thread: Thread) =>
+      applyReadModel(held, hydrateThread({ thread }, thread.evener.ref, 2000)),
+  },
+  {
+    name: "a replacing model",
+    read: (held: ThreadModel, thread: Thread) =>
+      withHeldWaitingInput(hydrateThread({ thread }, thread.evener.ref, 2000), held),
+  },
+])("the thread's times after $name", ({ read }) => {
+  const known = { createdAt: 1_784_829_766, updatedAt: 1_784_872_877 };
+  const unknown = { createdAt: 0, updatedAt: 0 };
+  const later = { createdAt: 1_784_829_000, updatedAt: 1_784_880_000 };
+  const instants = ({ createdAt, updatedAt }: typeof known) => ({
+    createdAt: new Date(createdAt * 1000).toISOString(),
+    updatedAt: new Date(updatedAt * 1000).toISOString(),
+  });
+
+  test("a read that does not know them keeps the held ones, and one that does replaces them", () => {
+    const kept = read(testHydrate(known), testThread(unknown));
+    expect(kept).toMatchObject(instants(known));
+    expect(read(kept, testThread(later))).toMatchObject(instants(later));
+  });
+
+  test("unknown times stay unknown until a read knows them", () => {
+    const still = read(testHydrate(unknown), testThread(unknown));
+    expect(still.createdAt).toBeUndefined();
+    expect(still.updatedAt).toBeUndefined();
+    expect(read(still, testThread(known))).toMatchObject(instants(known));
+  });
+
+  test("another thread at the same ref does not take them over", () => {
+    const next = read(testHydrate(known), testThread({ ...unknown, id: "thr_next" }));
+    expect(next.createdAt).toBeUndefined();
+    expect(next.updatedAt).toBeUndefined();
+  });
 });
 
 test("hydrateThread preserves clientMutationId on authoritative transcript items", () => {
