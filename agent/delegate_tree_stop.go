@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -45,7 +46,9 @@ type delegateStopState struct {
 	// acknowledgment failure. The drain parks on progress meanwhile, so one
 	// arm per failure keeps repeated store errors from stacking timers.
 	retryArmed bool
-	driver     *delegateStopDriver
+	// failureWarned marks a stop whose driver's failure has had its one warning.
+	failureWarned bool
+	driver        *delegateStopDriver
 }
 
 type delegateStopDriver struct {
@@ -53,6 +56,8 @@ type delegateStopDriver struct {
 	err    error
 	ctx    context.Context
 	cancel context.CancelFunc
+	// retryDelay is the pause before the driver that follows this one's failure.
+	retryDelay time.Duration
 }
 
 // newDelegateStopDriver mints a driver whose drain is bounded by a context the
@@ -61,7 +66,7 @@ type delegateStopDriver struct {
 // process: nothing else signals a stop whose evidence can never advance again.
 func newDelegateStopDriver() *delegateStopDriver {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &delegateStopDriver{done: make(chan struct{}), ctx: ctx, cancel: cancel}
+	return &delegateStopDriver{done: make(chan struct{}), ctx: ctx, cancel: cancel, retryDelay: jobNotificationRetryInitialDelay}
 }
 
 // abandon cancels the drain context so the driver exits even when it is parked
@@ -1108,6 +1113,14 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 			return err
 		}
 		plans, err := c.Reconcile(evidence)
+		// A pass that ends before it runs its deliveries gives their claims back:
+		// a claimed delivery is never planned again, neither by a later pass nor
+		// by the store.
+		giveClaimsBack := func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.dropDeliveryPlanClaimsLocked(plans)
+		}
 		if plans.retirementRelease != nil {
 			retirementReleases = append(retirementReleases, plans.retirementRelease)
 		}
@@ -1124,6 +1137,7 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 			if root != nil {
 				root.publishDrainWarnings(pubCtx, warningsOnly, plans.warnings)
 			}
+			giveClaimsBack()
 			return err
 		}
 		// Publication comes before any plan runs. A warning this pass settled
@@ -1137,6 +1151,7 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 		plans.warnings = nil
 		for _, plan := range plans.shellRepairs {
 			if err := executeDelegateShellRepair(plan, c.now()); err != nil {
+				giveClaimsBack()
 				return err
 			}
 		}
@@ -1145,17 +1160,14 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 				if errors.Is(err, errDelegateStaleLease) {
 					continue
 				}
+				giveClaimsBack()
 				return err
 			}
 		}
 		if warningsOnly {
-			// The plans withheld here own delivery claims, and a claimed
-			// delivery is never re-planned. Give the claims back so each
-			// subtree's reconciliation, or a later store re-plan, can pick
-			// the deliveries up.
-			c.mu.Lock()
-			c.dropDeliveryPlanClaimsLocked(plans)
-			c.mu.Unlock()
+			// Each subtree's reconciliation, or a later store re-plan, picks the
+			// deliveries withheld here up.
+			giveClaimsBack()
 		} else if root != nil {
 			rootPlans := plans
 			rootPlans.attention = nil
@@ -1177,9 +1189,15 @@ func (c *delegateTreeController) drainStopAbandonable(ctx context.Context, stop 
 	}
 }
 
+// runStopReconcileDriver drains stop with driver and publishes how that ended.
+// A stop the driver leaves unfinished gets its next driver after a pause, so
+// whoever waits for this one never waits through the pause.
 func (c *delegateTreeController) runStopReconcileDriver(stop *delegateStopState, driver *delegateStopDriver, root *Session, release func()) {
 	err := c.drainStopAbandonable(driver.ctx, stop, root, driver.ctx.Done(), false)
-	c.publishStopDriverDone(driver, release, err)
+	if c.publishStopDriverDone(stop, driver, root, release, err) {
+		// The one warning about this stop: the retries stay silent.
+		root.emit(warningDataFromError("delegate stop incomplete", err))
+	}
 }
 
 // publishStopDriverDone releases the handoff's retirement admission and
@@ -1188,12 +1206,57 @@ func (c *delegateTreeController) runStopReconcileDriver(stop *delegateStopState,
 // the publication: it either meets the lease and is refused before admission
 // closes, or observes done closed and the lease gone. Done stays the barrier
 // callers use to observe the settled stop.
-func (c *delegateTreeController) publishStopDriverDone(driver *delegateStopDriver, release func(), err error) {
+//
+// A driver that leaves its stop unfinished has the next one scheduled by the
+// time done is closed. The result reports whether this failure is the stop's
+// first, which is the one to warn about.
+func (c *delegateTreeController) publishStopDriverDone(stop *delegateStopState, driver *delegateStopDriver, root *Session, release func(), err error) (warn bool) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	driver.err = err
 	release()
 	close(driver.done)
-	c.mu.Unlock()
+	if err == nil || driver.ctx.Err() != nil || !c.stopDriverOwedLocked(stop, driver) {
+		return false
+	}
+	if delegateJournalCanRecover(err) {
+		c.scheduleStopDriver(stop, driver, root, driver.retryDelay)
+	}
+	warn = !stop.failureWarned
+	stop.failureWarned = true
+	return warn
+}
+
+// scheduleStopDriver gives stop a new driver after delay in the place of
+// failed, unless a close, the stop's completion or another driver comes first.
+func (c *delegateTreeController) scheduleStopDriver(stop *delegateStopState, failed *delegateStopDriver, root *Session, delay time.Duration) {
+	nextDelay := min(delay*2, jobNotificationRetryMaxDelay)
+	root.sclock().AfterFunc(delay, func() {
+		release, retirementErr := c.beginRetirementMutation()
+		c.mu.Lock()
+		if owed := c.stopDriverOwedLocked(stop, failed); !owed || retirementErr != nil {
+			c.mu.Unlock()
+			if retirementErr == nil {
+				release()
+			} else if owed {
+				// A retirement that looks at this tree finds the stop pending and
+				// opens admission again.
+				c.scheduleStopDriver(stop, failed, root, nextDelay)
+			}
+			return
+		}
+		driver, _ := c.ensureStopDriverLocked(stop)
+		driver.retryDelay = nextDelay
+		c.mu.Unlock()
+		go c.runStopReconcileDriver(stop, driver, root, release)
+	})
+}
+
+// stopDriverOwedLocked reports whether stop waits for a driver to follow
+// failed: it is pending, no close has taken it over and no other driver has
+// started. The caller holds c.mu.
+func (c *delegateTreeController) stopDriverOwedLocked(stop *delegateStopState, failed *delegateStopDriver) bool {
+	return !c.closing && c.stop == stop && stop.driver == failed
 }
 
 func (c *delegateTreeController) joinOrDrainStopForClose(ctx context.Context, stop *delegateStopState) error {
