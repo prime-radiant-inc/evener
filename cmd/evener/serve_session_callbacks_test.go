@@ -223,10 +223,10 @@ func TestServeTurnCallbacksActOnTheLiveSessionsQueue(t *testing.T) {
 			Ref: ref, ClientMutationID: "queue-second", ExpectedInstanceID: id,
 			Input: append(text("queued second"), appwire.InputItem{Type: "image", MediaType: "image/png", Data: []byte("png")}),
 		})
-		firstID, secondID := first.Receipt.QueueEntryIDs[0], second.Receipt.QueueEntryIDs[0]
 		if first.Receipt.InstanceID != id || len(first.Receipt.QueueEntryIDs) != 1 || len(second.Receipt.QueueEntryIDs) != 1 {
 			t.Fatalf("queue receipts = %+v, %+v, want one entry each on session %s", first.Receipt, second.Receipt, id)
 		}
+		firstID, secondID := first.Receipt.QueueEntryIDs[0], second.Receipt.QueueEntryIDs[0]
 		if q := queue(); !slices.Equal(q.IDs, []string{firstID, secondID}) || !slices.Equal(q.Texts, []string{"queued first", "queued second"}) || !slices.Equal(q.ImageCounts, []int{0, 1}) {
 			t.Fatalf("queue = %+v, want both entries in order with the image on the second", q)
 		}
