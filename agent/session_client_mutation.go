@@ -170,8 +170,8 @@ type clientMutationRecord struct {
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
 	// reservationReleased is process-local: it marks an in-flight record that
-	// nobody carries out, which holds none of its StableQueueEntryIDs until a
-	// retry takes it over.
+	// nobody carries out. Until a retry takes it over, it holds none of its
+	// StableQueueEntryIDs and does not keep the daemon from retiring.
 	reservationReleased bool
 }
 
@@ -2388,14 +2388,14 @@ func (s *clientMutationStore) executeAtomic(
 	}, nil
 }
 
-// settleAbandonedReservationsLocked decides, as a restart would, the queued
-// messages of a command that ended without its effect. Its sender may never
-// retry it, and the messages must not wait for that. Every command that holds
-// some runs under s.mu from its reservation to its effect, so an in-flight one
+// settleAbandonedReservationsLocked decides, as a restart would, a command that
+// ended without its effect. Its sender may never retry it, and neither the
+// messages it holds nor an idle daemon must wait for that. A command without an
+// owner runs under s.mu from its reservation to its effect, so an in-flight one
 // is abandoned.
 func (s *clientMutationStore) settleAbandonedReservationsLocked() {
 	next := cloneClientMutationSnapshot(s.state)
-	if err := settleDeadQueueReservations(&next, s.sessionID); err == nil {
+	if err := settleDeadReservations(&next, s.sessionID, s.owners); err == nil {
 		s.commitStateLocked(next)
 	}
 }
@@ -2463,6 +2463,7 @@ func (s *clientMutationStore) reservePrepared(
 			}
 		}
 	}
+	record.reservationReleased = false
 	record.AttemptGeneration++
 	next.Journal[request.ClientMutationID] = record
 	next = cloneClientMutationSnapshot(next)

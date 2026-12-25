@@ -326,6 +326,7 @@ func TestClientMutationPersist_FullSnapshotRoundTrip(t *testing.T) {
 			QueueEntryIDs:    []string{"queue-11", "queue-12"},
 			ProjectionState:  appwire.MutationProjectionPending,
 		}
+		record.OperationState = clientMutationOperationApplied
 		record.ExecutionState = "queued"
 		record.ProjectionState = appwire.MutationProjectionPending
 		return nil
