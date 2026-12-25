@@ -951,7 +951,9 @@ the last compaction marker that did land and brings back the pre-compaction
 history; the fold's replay tail and merged-back turns are re-appended only
 after their marker lands. A served session fails closed — one diagnostic,
 every later input refused — only when the transcript cannot record what it
-announces (a COMMUNICATE message or a turn completion was not recorded);
+announces (a COMMUNICATE message or a turn completion was not recorded) or what
+the turn of a client's message or of an active goal needs to go on (the model's
+reply);
 ordinary append failures keep the session running with a warning. The results of
 a tool round are kept when the disk refuses them and written once, in the turn
 that ran the round and before any later entry: results the disk still refuses
@@ -963,12 +965,18 @@ its recovery: it retries with backoff while it stays open, reopening a poisoned
 writer, and admits input again once the transcript takes entries and holds the
 completion the stopped turn owes, with the status that turn ended with. Every
 later entry therefore follows that completion, and history never misses what a
-client was shown. Messages accepted during the stop wait in the mutation journal
-and run when it ends; an active goal continues after a turn that had completed.
-The session runs nothing meanwhile, so it reports a resting state, never
-`active`. Closing it makes one last attempt to record an owed completion. A
-poisoned writer refuses that one, and the next restore ends the turn. A transcript
-that could not be created has nothing to retry and needs a restart. The retained
+client was shown. A turn the stop cut short before it ended [goes
+on](lifecycles.md#turn) by itself, however long the stop lasted. Messages
+accepted during the stop wait in the mutation journal and run when it ends,
+behind that turn; an active goal continues. The session runs nothing meanwhile,
+so it reports a resting state, never `active`. Closing it makes one last attempt
+to record an owed completion. A poisoned writer refuses that one, and the next
+restore ends the turn. A turn cut short goes on when the session is opened
+again. A transcript with a damaged entry in the middle is left as it is,
+and the session stays stopped beside it. A transcript that
+could not be created when the session started is created at its first input, or
+by the same retry; what the session recorded until then goes into it, and its
+thread's history starts with the first entry. The retained
 tail after compaction is preserved verbatim — a byte-identical suffix of the
 pre-compaction history, not trimmed to a fit guarantee — so an occasional first
 request after compaction can fail with a context-window error the user retries;

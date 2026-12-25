@@ -794,9 +794,10 @@ type Session struct {
 	failedClosed failClosedState
 	// disk is the wait for a disk that refused a write (session_disk_wait.go).
 	disk diskWait
-	// transcriptCreateErr is why the session's transcript could not be
-	// created, nil when it was (or none was wanted). Set once at construction.
-	transcriptCreateErr error
+	// missingTranscript is the header of the transcript that could not be created
+	// at launch, nil once the session has one (or when none was wanted); guarded
+	// by mu. See createMissingTranscript.
+	missingTranscript *transcript.Header
 	// userInputEntry is the 1-based entry index of the latest USER_INPUT
 	// entry the session recorded, 0 before one is; guarded by mu.
 	userInputEntry int
@@ -808,8 +809,7 @@ type Session struct {
 	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
 	// cutOffRounds holds the last round of each execution pending client work
-	// will run again, when the round has calls without a recorded result;
-	// guarded by mu. See recordCutOffResults.
+	// will run again; guarded by mu. See resumeCutOffRound.
 	cutOffRounds map[string]*recordedRound
 	// recordedExecutions holds the TurnID of every execution turn this
 	// session's transcript records, so one that runs again reopens; guarded
@@ -4275,6 +4275,9 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 		return transcript.Record{}, nil
 	}
 	if err := s.recordOwedResultsLocked(); err != nil {
+		if refused, ok := errors.AsType[refusedEntryError](err); ok {
+			err = refusedEntryError{error: refused, entry: t}
+		}
 		return transcript.Record{}, err
 	}
 	return s.appendTranscriptLocked(t, door, place)
@@ -4289,6 +4292,9 @@ func (s *Session) appendTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	if err != nil && writer.Poisoned() {
 		// The writer refuses everything from here: a served session stops.
 		_ = s.failClosed(errTranscriptRefusesRecords())
+	}
+	if err != nil && !rec.Recorded && !writer.Closed() && !errors.Is(err, transcript.ErrUnencodable) {
+		err = refusedEntryError{error: err, entry: t}
 	}
 	if door == transcript.DoorSynced && rec.Recorded && err == nil {
 		s.diskTookEntry()
@@ -4439,12 +4445,15 @@ func (s *Session) closeAttachedTranscript() error {
 }
 
 // holdTurnUntilTranscriptReady queues t and reports true when the session has
-// not yet reached attachTranscript. The caller snapshots the attached writer
-// under the same session lock after this readiness check.
+// not yet reached attachTranscript, or is served and waits to create the
+// transcript it lacks: it runs no turn meanwhile, so what it queues is little.
+// The caller snapshots the attached writer under the same session lock after
+// this readiness check.
 func (s *Session) holdTurnUntilTranscriptReady(t schema.Turn) bool {
+	served := s.servedByDaemon()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.transcriptReady {
+	if s.transcriptReady && (s.missingTranscript == nil || !served) {
 		return false
 	}
 	s.pendingTranscriptTurns = append(s.pendingTranscriptTurns, t)
@@ -4460,12 +4469,27 @@ func (s *Session) holdTurnUntilTranscriptReady(t schema.Turn) bool {
 func (s *Session) attachTranscript(w *transcript.Writer, existing *transcript.Entries) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
+	// Buffered, not emitted directly (kata et0x): construction always attaches
+	// before its caller's emitSessionStartEnvelope, so SESSION_START has not
+	// fired yet — same reasoning as the NewSession transcript-create-failed
+	// warning above it in the buffer's doc comment.
+	s.attachTranscriptLocked(w, existing, func(warning events.WarningData) {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, warning)
+	})
+}
+
+// attachTranscriptLocked is attachTranscript with attentionMu held. It tells
+// warn about every write that failed. What was recorded before a transcript that
+// could not be created stays held for the one createMissingTranscript creates.
+func (s *Session) attachTranscriptLocked(w *transcript.Writer, existing *transcript.Entries, warn func(events.WarningData)) {
 	s.mu.Lock()
 	s.setTranscriptLocked(w)
 	s.seedExecutionFrontier(existing)
 	s.transcriptReady = true
-	held := s.pendingTranscriptTurns
-	s.pendingTranscriptTurns = nil
+	var held []schema.Turn
+	if s.missingTranscript == nil {
+		held, s.pendingTranscriptTurns = s.pendingTranscriptTurns, nil
+	}
 	s.mu.Unlock()
 	s.registerTranscriptFrontier()
 	for _, t := range held {
@@ -4474,20 +4498,43 @@ func (s *Session) attachTranscript(w *transcript.Writer, existing *transcript.En
 		s.noteRecordedLocked(rec)
 		s.mu.Unlock()
 		if err != nil {
-			// Buffered, not emitted directly (kata et0x): attachTranscript always
-			// runs before its caller's emitSessionStartEnvelope, so SESSION_START
-			// has not fired yet — same reasoning as the NewSession transcript-
-			// create-failed warning above it in the buffer's doc comment.
-			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+			warn(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 		}
 	}
 	s.publishTranscriptLocked(w.RecordedLength())
 	// A replayed append whose whole line landed but did not sync returned nil
-	// and queued its diagnostic on the writer; buffer it the same way, since
-	// SESSION_START has not fired yet.
-	s.drainTranscriptWarnings(func(warning events.WarningData) {
-		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, warning)
-	})
+	// and queued its diagnostic on the writer.
+	s.drainTranscriptWarnings(warn)
+}
+
+// createMissingTranscript creates the transcript that could not be created at
+// launch, as launch would have, with what the session recorded since. It does
+// nothing for a session that lacks none.
+func (s *Session) createMissingTranscript() error {
+	var warnings []events.WarningData
+	err := func() error {
+		s.attentionMu.Lock()
+		defer s.attentionMu.Unlock()
+		s.mu.Lock()
+		hdr := s.missingTranscript
+		s.mu.Unlock()
+		if hdr == nil {
+			return nil
+		}
+		w, err := s.createNewTranscript(*hdr)
+		if err != nil {
+			return fmt.Errorf("create transcript: %w", err)
+		}
+		s.mu.Lock()
+		s.missingTranscript = nil
+		s.mu.Unlock()
+		s.attachTranscriptLocked(w, nil, func(w events.WarningData) { warnings = append(warnings, w) })
+		return nil
+	}()
+	for _, warning := range warnings {
+		s.emit(warning)
+	}
+	return err
 }
 
 // sclock returns the session's injected clock. Production always sets s.clock
@@ -4591,18 +4638,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		return s.appendTurnAfterTranscriptWriteLocked(
 			t,
 			func() error { return s.writeTranscriptDeferredLocked(t) },
-			func() {
-				s.history = append(s.history, t)
-				s.proseBeforeTurn = s.runProse
-				if t.Message.Text() != "" {
-					s.runProse = true
-				}
-				// The round's entry is recorded: the next model call is a new
-				// round (a pause_turn continuation, a bare-text retry, the next
-				// tool round).
-				s.roundID = ""
-				s.noteAgentMessageLocked(lastAgentText(t.Message))
-			},
+			func() { s.adoptReplyLocked(t) },
 		)
 	}()
 	s.surfaceTranscriptWarnings()
@@ -4610,6 +4646,20 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 	}
 	return err
+}
+
+// adoptReplyLocked adds the model's recorded reply t to the live history.
+// Callers hold s.mu.
+func (s *Session) adoptReplyLocked(t schema.Turn) {
+	s.history = append(s.history, t)
+	s.proseBeforeTurn = s.runProse
+	if t.Message.Text() != "" {
+		s.runProse = true
+	}
+	// The round's entry is recorded: the next model call is a new round (a
+	// pause_turn continuation, a bare-text retry, the next tool round).
+	s.roundID = ""
+	s.noteAgentMessageLocked(lastAgentText(t.Message))
 }
 
 // maybeAutoSave persists the session metadata if StateDir is configured.
