@@ -1292,15 +1292,26 @@ func TestHubRelayInitiatingRequestCancellationStopsInitialSubscribeAndAllowsFres
 	case <-time.After(time.Second):
 		t.Fatal("canceled initial SubscribeThread did not return")
 	}
+	canceled := 0
 	for range 2 {
 		select {
 		case err := <-startResults:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("shared initialization result=%v, want context canceled", err)
+			if errors.Is(err, context.Canceled) {
+				canceled++
+			} else if err != nil {
+				t.Fatalf("the request that waited failed: %v", err)
 			}
 		case <-time.After(time.Second):
-			t.Fatal("initializer and waiter did not receive shared cancellation")
+			t.Fatal("initializer and waiter did not return")
 		}
+	}
+	if canceled != 1 {
+		t.Fatalf("%d requests report the cancellation, want only the canceled one", canceled)
+	}
+	select {
+	case <-registrations:
+	case <-time.After(time.Second):
+		t.Fatal("the request that waited did not register on the fresh relay")
 	}
 	select {
 	case <-registrations:

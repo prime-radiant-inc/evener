@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,7 +128,9 @@ func resolveRelayStartTarget(source appsource.Source, params appwire.ThreadReadP
 
 // claimRelayHandle installs the placeholder handle for the target's relay key,
 // or, when a relay for the key already exists, waits for it and registers this
-// subscriber on it (registered reports that case).
+// subscriber on it (registered reports that case). A handle that ended without
+// an error ended with the request that started it, so one that waited begins
+// anew; only a failure of the source answers everybody.
 func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget) (claim relayClaim, registered bool, err error) {
 	relayKey, threadID, subscribeParams := target.relayKey, target.threadID, target.subscribeParams
 
@@ -167,7 +170,6 @@ func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget
 				r.mu.Lock()
 				if r.relayed[relayKey] == relayHandle && !relayHandle.established {
 					delete(r.relayed, relayKey)
-					relayHandle.err = ctx.Err()
 					cancel = relayHandle.cancel
 				}
 				r.mu.Unlock()
@@ -242,17 +244,23 @@ func (r *hubRelay) publishRelay(ctx context.Context, target relayStartTarget, cl
 	source, relayKey, threadID, subscribeParams := target.source, target.relayKey, target.threadID, target.subscribeParams
 	relayCtx, relayHandle, cancelRelay, stopInitialCancellation := claim.relayCtx, claim.relayHandle, claim.cancelRelay, claim.stopInitialCancellation
 
-	r.mu.Lock()
-	active := r.relayed[relayKey] == relayHandle && relayCtx.Err() == nil
-	err := relayHandle.err
-	if !active {
-		if err == nil {
-			err = context.Canceled
+	// withdrawLocked ends the handle for this request alone. It releases r.mu.
+	// The handle leaves the registry before ready closes, so that one who
+	// waited cannot find it there again. An error that something else ended the
+	// handle with stays.
+	withdrawLocked := func(err error) error {
+		if r.relayed[relayKey] == relayHandle {
+			delete(r.relayed, relayKey)
 		}
-		r.finishHandleLocked(relayHandle, err)
+		r.finishHandleLocked(relayHandle, relayHandle.err)
+		err = cmp.Or(relayHandle.err, err, ctx.Err(), context.Canceled)
 		r.mu.Unlock()
 		cancelRelay()
-		return nil, err
+		return err
+	}
+	r.mu.Lock()
+	if r.relayed[relayKey] != relayHandle || relayCtx.Err() != nil {
+		return nil, withdrawLocked(nil)
 	}
 	r.mu.Unlock()
 	var notifications <-chan appwire.Notification
@@ -260,47 +268,24 @@ func (r *hubRelay) publishRelay(ctx context.Context, target relayStartTarget, cl
 		return nil, err
 	}
 	appserver.MarkSlowRead(ctx, "subscribe", appwire.Ref{})
-	notifications, err = source.SubscribeThread(relayCtx, subscribeParams)
+	notifications, err := source.SubscribeThread(relayCtx, subscribeParams)
 	appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	if fenceErr := deletionFenceError(r.cfg, subscribeParams.Ref, threadID, ""); fenceErr != nil {
 		err = fenceErr
 	}
-	if err != nil {
-		cancelRelay()
-		r.mu.Lock()
-		if r.relayed[relayKey] == relayHandle {
-			delete(r.relayed, relayKey)
-		}
-		if relayHandle.err != nil {
-			err = relayHandle.err
-		}
-		r.finishHandleLocked(relayHandle, err)
-		r.mu.Unlock()
-		return nil, err
-	}
 	r.mu.Lock()
 	if r.relayed[relayKey] != relayHandle || relayCtx.Err() != nil || ctx.Err() != nil {
-		err = relayHandle.err
-		if err == nil {
-			err = ctx.Err()
-			if err == nil {
-				err = context.Canceled
-			}
-		}
-		if r.relayed[relayKey] == relayHandle {
-			delete(r.relayed, relayKey)
-		}
+		return nil, withdrawLocked(nil)
+	}
+	if err != nil {
+		delete(r.relayed, relayKey)
 		r.finishHandleLocked(relayHandle, err)
 		r.mu.Unlock()
 		cancelRelay()
 		return nil, err
 	}
 	if err = r.registerSubscription(ctx, relayKey, subscribeParams.ReplaceSubscription); err != nil {
-		delete(r.relayed, relayKey)
-		r.finishHandleLocked(relayHandle, err)
-		r.mu.Unlock()
-		cancelRelay()
-		return nil, err
+		return nil, withdrawLocked(err)
 	}
 	relayHandle.established = true
 	stopInitialCancellation()

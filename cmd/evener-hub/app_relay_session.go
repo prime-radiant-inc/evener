@@ -296,6 +296,11 @@ func (r *hubRelay) acquireRelaySession(
 			r.mu.Lock()
 			if r.canonical[canonicalRef] != existing || existing.err != nil {
 				err := existing.err
+				if existing.established {
+					// It was ready and has ended since, with the request
+					// that needed it.
+					err = nil
+				}
 				r.mu.Unlock()
 				if err != nil {
 					return nil, nil, nil, nil, err
