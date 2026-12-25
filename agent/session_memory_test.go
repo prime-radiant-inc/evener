@@ -1733,7 +1733,9 @@ func TestMemoryDelegatesReadButNeverSave(t *testing.T) {
 		c := llm.NewClient()
 		c.Register(&fakeAdapter{name: "openai"})
 		meta := schema.SessionMeta{
-			ID:         "restored-delegate",
+			// Unpersisted sessions of one process share a state root, and each
+			// removes its own work dir when it closes.
+			ID:         identifier.MustNewSessionID(),
 			ProfileID:  "openai",
 			Model:      "gpt-5.2",
 			IsSubagent: true,
