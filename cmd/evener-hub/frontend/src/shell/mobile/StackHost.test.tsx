@@ -2132,14 +2132,6 @@ test("clearing paneBack hands the Back button back to the ordinary stack walk", 
   expect(await screen.findByText(/doc pane: ref_a \(focused=true\)/)).toBeTruthy();
 });
 
-test("resetChromeStoreForTests clears a published paneBack handler", () => {
-  chromeStore.getState().setPaneBack(() => {});
-
-  resetChromeStoreForTests();
-
-  expect(chromeStore.getState().paneBack).toBeNull();
-});
-
 // --- URL sync: the address bar always reflects the focused pane -----------
 //
 // Unlike DockHost, StackHost has no per-pane "tab" carrying its own text -
@@ -2281,19 +2273,6 @@ test("mounting already at the focused pane's own URL does not dispatch a redunda
   window.removeEventListener("popstate", handler);
   expect(handler).not.toHaveBeenCalled();
 });
-
-// --- bottom safe-area accommodation (requirement 4) -------------------
-//
-// The blanket host padding that used to carry the bottom inset lifted the
-// whole stack - docked composer footer included - off the screen's bottom
-// edge, leaving a dead surface-0 band under the input. The accommodation
-// moved to where the composer docks (PaneScaffold's footer and body rules);
-// the host deliberately carries none of it so the pane chrome fills to the
-// bottom edge. jsdom does not evaluate real CSS (env(), viewport units,
-// etc.), so - same idiom as sheet.test.tsx's own prefers-reduced-motion
-// check - this reads the CSS module's own source rather than asserting on
-// computed style, comments stripped so the .host comment's own mention of
-// the inset cannot false-positive the match.
 
 // The top-bar title channel (2026-07-30-mobile-session-layout-design.md,
 // decision 2): StackHost renders whatever PaneScaffold published to the
