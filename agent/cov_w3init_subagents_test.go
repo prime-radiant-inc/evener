@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -53,9 +56,10 @@ func TestW3Init_DelegateCreate_SkillResolveSkipped(t *testing.T) {
 
 // w3init_stopHookSession builds a subagent whose session carries a SubagentStop
 // command hook emitting the given JSON, so runSubagentStopHook can be exercised.
-func w3init_stopHookSession(t *testing.T, hookJSON string) *subagent {
+func w3init_stopHookSession(t *testing.T, hookJSON string) (*subagent, *fakeAdapter) {
 	t.Helper()
-	subSess := newSession(t, withSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") }))
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("continued") })
+	subSess := newSession(t, withAdapter(adapter))
 	runner := hooks.NewRunner(nil, "")
 	runner.Add(plugin.HookSubagentStop, plugin.RegisteredHook{
 		Matcher: "*",
@@ -64,32 +68,54 @@ func w3init_stopHookSession(t *testing.T, hookJSON string) *subagent {
 		Timeout: 5,
 	})
 	subSess.hookRunner = runner
-	return &subagent{id: subSess.id, sess: subSess, status: SubagentRunning}
+	return &subagent{id: subSess.id, sess: subSess, status: SubagentRunning}, adapter
 }
 
-// TestW3Init_RunSubagentStopHook_BlockedWithContext covers the blocked path: the
-// hook delivers model context and a user message, then blocks completion with a
-// reason, driving a follow-up input turn.
-func TestW3Init_RunSubagentStopHook_BlockedWithContext(t *testing.T) {
+// A block starts one follow-up turn whose input is the hook's reason, or a
+// default when it gave none, with the hook's model context beside it. The run's
+// result is that turn's reply.
+func TestW3Init_RunSubagentStopHook_BlockedContinues(t *testing.T) {
 	t.Parallel()
-	hookJSON := `{"decision":"block","reason":"address the feedback","hookSpecificOutput":{"additionalContext":"model context note"},"systemMessage":"user visible note"}`
-	sub := w3init_stopHookSession(t, hookJSON)
-
-	_, err := sub.runSubagentStopHook(context.Background(), "done", nil, nil)
-	if err != nil {
-		t.Fatalf("runSubagentStopHook: %v", err)
-	}
-}
-
-// TestW3Init_RunSubagentStopHook_BlockedDefaultReason covers the blocked path with
-// an empty reason, which falls back to the default block-reason message.
-func TestW3Init_RunSubagentStopHook_BlockedDefaultReason(t *testing.T) {
-	t.Parallel()
-	hookJSON := `{"decision":"block"}`
-	sub := w3init_stopHookSession(t, hookJSON)
-
-	_, err := sub.runSubagentStopHook(context.Background(), "done", nil, nil)
-	if err != nil {
-		t.Fatalf("runSubagentStopHook: %v", err)
+	for _, tc := range []struct {
+		name, hookJSON string
+		wantInput      []string
+	}{
+		{
+			name:      "reason and context",
+			hookJSON:  `{"decision":"block","reason":"address the feedback","hookSpecificOutput":{"additionalContext":"model context note"},"systemMessage":"user visible note"}`,
+			wantInput: []string{"address the feedback", "model context note"},
+		},
+		{name: "no reason", hookJSON: `{"decision":"block"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sub, adapter := w3init_stopHookSession(t, tc.hookJSON)
+			out, err := sub.runSubagentStopHook(context.Background(), "done", nil, nil)
+			if err != nil || out != "continued" {
+				t.Fatalf("runSubagentStopHook = (%q, %v), want the follow-up turn's reply", out, err)
+			}
+			requests := adapter.Requests()
+			if len(requests) != 1 {
+				t.Fatalf("follow-up requests = %d, want 1", len(requests))
+			}
+			var input strings.Builder
+			for _, msg := range requests[0].Messages {
+				if msg.Role == llm.RoleUser {
+					input.WriteString(msg.Text())
+				}
+			}
+			for _, want := range tc.wantInput {
+				if !strings.Contains(input.String(), want) {
+					t.Errorf("follow-up input %q lacks %q", input.String(), want)
+				}
+			}
+			sub.sess.mu.Lock()
+			turns := slices.Clone(sub.sess.history)
+			sub.sess.mu.Unlock()
+			i := slices.IndexFunc(turns, func(turn schema.Turn) bool { return turn.Kind == schema.TurnUserInput })
+			if i < 0 || strings.TrimSpace(turns[i].Message.Text()) == "" {
+				t.Error("follow-up turn has no input")
+			}
+		})
 	}
 }

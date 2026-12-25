@@ -434,15 +434,15 @@ contract:
   managed host can start or restart the regular hub.
 - Every check except attach is its own opt-in because it writes to the host.
   Isolation differs by check:
-  - Deploy, container, push and UI run a private hub from a run-unique directory
+  - Deploy, container and push run a private hub from a run-unique directory
     they create on the host and remove when they finish. Deploy, and the
     container pipeline check against an external host, remove it only after
     proving shutdown: an unproved shutdown fails the check and leaves the
-    directory. Push and UI stop the listener and remove the directory in separate
+    directory. Push stops the listener and removes the directory in separate
     cleanups, so an unproved shutdown does not retain it.
   - Deploy hashes the host's real install (`~/.local/bin/evener`) before and
-    after and fails if it changed. Push and UI hash that install and the real
-    `~/.config/evener/credentials.toml` and fail if either appeared or changed. A
+    after and fails if it changed. Push hashes that install and the real
+    `~/.config/evener/credentials.toml` and fails if either appeared or changed. A
     failed hash probe cannot establish absence.
   - The session check runs no private hub. It starts a session on the host's own
     hub, so it uses the host's real provider configuration, credentials and state
@@ -459,6 +459,7 @@ contract:
 | --- | --- | --- |
 | none (also needs `EVENER_SSH_E2E_REMOTE_DIR`) | `TestHostAddAttachForwardedDiscoveryE2E` | Add, attach, and a spawn-form discovery call go through `evener/host/request` and are answered only by the attached remote hub. |
 | `EVENER_SSH_E2E_DEPLOY=1` | `TestHostDeployNoEvenerE2E` | A host with no `evener` is given one by the controller (`-build-source` and `-deploy-binary`), attaches, and reports the controller's `buildinfo.Version()`; forwarded slash catalogs follow project switches without leaking entries. |
+| `EVENER_SSH_E2E_DEPLOY=1` | `TestE2E_PeerMessagesCrossHosts` | A session on the controller lists and messages one on a localhost SSH host, whose session lists its sender and replies. Never uses `EVENER_SSH_E2E_HOST`. |
 | `EVENER_SSH_E2E_DEPLOY=1` and `EVENER_SSH_E2E_CONTAINER=1` | `TestHostDeployPipelineContainerE2E` | The add, attach, plan, deploy, restart, operations wire path against a Docker container host: operation lifecycle, single-use confirmation token, host-side process replacement, and `launch-check` reporting the controller's build. |
 | the same two | `TestHostCompatibleConnectContainerE2E` | Connecting a remote hub with a different build stamp and the same AppWire protocol deploys nothing and leaves the remote binary and process untouched. Never uses `EVENER_SSH_E2E_HOST`. |
 | `EVENER_SSH_E2E_PUSH=1` | `TestHostPushCredentialsDisposableHostE2E` | The controller's credentials store reaches the host's own store through `evener/auth/apiKey/conditionalSet`. |
@@ -1162,7 +1163,8 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 passing, so every required check is an aggregate that always runs: `web`,
 `static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
 only when the `changes` job named it, and a
-cancelled run or a skip in a merge group still fails them. Matrix cells are
+cancelled run or a skip in a merge group still fails them, except that of
+`timing-budget`, which no merge group runs. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
 
@@ -1361,8 +1363,8 @@ When the ratchet fails, the fix is the test, not the number. Re-measuring,
 re-blessing or widening a budget to clear a failing run records the load
 dependence instead of removing it: restructure the test so it no longer
 depends on elapsed time. A uniformly slow host is not a regression — the
-failure limits scale by the run's own medians (see [Scaling by the Run's
-Speed](#scaling-by-the-runs-speed)) — but a package or test genuinely over
+failure limits scale by how slow the runner was (see [Scaling by the Runner's
+Speed](#scaling-by-the-runners-speed)) — but a package or test genuinely over
 its budget gets faster, never re-blessed.
 
 In CI the check is a job of its own, `timing-budget`, over the rows the parts
@@ -1411,20 +1413,32 @@ its shard processes' CPU into one `CPU` row; its `SUM` row is the shard phase's
 wall time. A Go package that ran tests and has no `CPU` row is a broken
 measurement, nonzero in every mode, never judged by its wall time instead.
 
-### Scaling by the Run's Speed
+### Scaling by the Runner's Speed
 
 Runners differ: on one commit an EPYC 9V45 runner ran the root lane about 25%
 faster than a Xeon 8370C or EPYC 7763, in CPU and wall time alike. Failure
-limits therefore scale by the run's slowdown, the median measured/budget ratio
-over at least three packages budgeted at 5s or more, when above 1, so a
-uniformly slow runner does not fail the gate while one package far above its
-peers still does. Each measure has its own median: the CPU median scales the
-CPU limit, and the wall median scales the wall backstop, the wall rule for
-rows without CPU, and the named per-test ceilings, which are wall times.
-CI judges the root module's rows, the other modules' and the frontend's apart,
-each with its own medians. The parts of a lane run on different runners, so a
-part whose runner alone is slow is scaled only as far as it moves its module's
-median.
+limits therefore scale by the runner's slowdown, the median measured/budget
+ratio of the other packages it measured, when above 1, so a uniformly slow
+runner does not fail the gate while one package far above its neighbours still
+does. A package's own ratio stays out of its median, or one that got more
+expensive would raise its own limit. Each measure has its own median: the CPU
+median scales the CPU limit, and the wall median scales the wall backstop, the
+wall rule for rows without CPU, and the named per-test ceilings, which are wall
+times.
+
+The parts of a lane run on different runners, so the check gets one rows file
+per part and judges each by its own medians. A slow runner excuses only what it
+measured, and a package split over several parts is held to its budget by the
+sum of its shares, each scaled by its own runner. Only a package that the part
+measured whole and that is budgeted above the 2s floor counts toward a median:
+the floor says nothing about what a package costs. With fewer than three such
+neighbours a package is held to the plain limits, because one or two ratios
+cannot tell a slow runner from a package that got more expensive. The parts that
+run a single package (`root-hub-*`, `root-cli`, `root-repo`, `root-index`,
+`agent-*`) and the frontend's are always in that case. So are the CPU limits of
+`root-internal`, where only `internal/apptranscript` and `internal/plugins` are
+budgeted above the floor; its wall limits do scale.
+
 Warnings stay on the raw ratio. Across five runs of one commit on three CPU
 models, a package's CPU after scaling varied by at most 1.14x run to run
 (`internal/plugins`, which drives real git, 1.27x), its wall time by up to
@@ -1556,11 +1570,15 @@ whole budget. A part that writes no file fails rather than leaving its packages
 unbudgeted. A breach is in the uploaded rows, so re-running `timing-budget` alone
 repeats it; re-run the part that measured the package.
 
-The budget blocks a pull request's run and a push to main. A merge-group run
-checks with the warn-only policy (`--local`): it reports a breach without
-failing the job, and still fails on a broken measurement. Each member's
-pull-request run already enforced the budget on that change, and a wall-time
-breach in the group would remove every member from the queue.
+The budget blocks a pull request's run and a push to main. A merge group skips
+`timing-budget`, and `web` and `tests` accept that skip there and nowhere else: a
+breach, most often the runner's load, would remove every member from the queue.
+A slowdown is caught by the pull request's own run before the queue. One that
+only the merged result shows, or that a pull request's run skipped the lanes to
+measure, is caught after the merge by main's run of the same commit, which turns
+red. A broken measurement (a package that ran tests but has no CPU row, an
+unreadable web report) is caught on the pull request and on main too, and not in
+the merge group.
 
 The frontend's row is one number for the whole suite, so it cannot say which
 test file grew. Each vitest part of `web-unit` keeps the JSON report the number was
@@ -1599,23 +1617,6 @@ chrome) remains manual on-device verification.
 A test that does not execute is worse than a missing test: it reports the coverage
 without providing it, and the suite stays green either way. Several shapes in
 this repo produce one, and none announces itself.
-
-**Registered `check*` functions.** `internal/launchconfig` drives its behavioral
-contracts through a fuzz entry point that replays one check selected by the fuzz
-input, `FuzzLaunchConfigBehaviorProgram`. A `check*(t *testing.T)` function in
-that package runs **only** if it appears in the target's `checks :=
-[]func(*testing.T){…}` seed table. Write one, forget the table entry, and `go
-test` passes without ever calling it.
-
-The reachability proxy is `golangci-lint run ./path/to/pkg/`, whose `unused`
-linter reports the unregistered check as a dead function:
-
-```
-api_log_test.go:33:6: func checkMerge_APILog is unused (unused)
-```
-
-`go vet` does **not** catch this. Run the linter after adding a check, and state
-which table each new check is registered in when handing work off.
 
 **A shell test that redirects `TMPDIR`.** macOS `mktemp -t` resolves against the
 per-user temp path (`confstr(_CS_DARWIN_USER_TEMP_DIR)`) and ignores `TMPDIR`, so a

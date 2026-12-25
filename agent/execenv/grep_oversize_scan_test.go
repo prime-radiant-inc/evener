@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/searchresult"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // neverEndingSeeker is an injectable large-file source for the streaming
@@ -53,13 +54,7 @@ func TestGrepStreamScanStopsWhenCanceledMidScan(t *testing.T) {
 	}()
 
 	// Let the scan deliver a few windows, then cancel it.
-	deadline := time.Now().Add(5 * time.Second)
-	for src.reads.Load() < 3 {
-		if time.Now().After(deadline) {
-			t.Fatal("streaming scan never read its first windows")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "the streaming scan to read its first windows", func() bool { return src.reads.Load() >= 3 })
 	cancel()
 	select {
 	case err := <-done:
@@ -68,11 +63,6 @@ func TestGrepStreamScanStopsWhenCanceledMidScan(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("canceled scan kept scanning: feedLargeFile never returned")
-	}
-	frozen := src.reads.Load()
-	time.Sleep(20 * time.Millisecond)
-	if got := src.reads.Load(); got > frozen+1 {
-		t.Fatalf("scan read %d more windows after cancellation (stopped at %d), want it stopped", got-frozen, frozen)
 	}
 }
 
@@ -95,11 +85,25 @@ func TestGrepStreamScanRefusesACanceledSearch(t *testing.T) {
 	}
 }
 
+// cancelAfterChecksContext cancels itself once it has been asked checks times
+// whether it is still live.
+type cancelAfterChecksContext struct {
+	context.Context
+	cancel context.CancelFunc
+	checks atomic.Int64
+}
+
+func (c *cancelAfterChecksContext) Err() error {
+	if c.checks.Add(-1) == 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
 // The sandboxed named-file path must hand a cancellation that lands during
 // the streaming scan back as the search's error, not convert it into
-// successful empty output (#4574 round 5, medium 2). The one-byte window over
-// a megabyte of file keeps the scan running long past the cancellation, so
-// the mid-scan landing is deterministic.
+// successful empty output. With one-byte windows the scan asks once a byte, so
+// the ten-thousandth check falls inside it.
 func TestSandboxedGrepStreamSearchReturnsTheCancellationError(t *testing.T) {
 	// Not parallel: stubGrepMaxFileBytes and stubGrepStreamWindowBytes swap
 	// the package's cap and window.
@@ -111,22 +115,18 @@ func TestSandboxedGrepStreamSearchReturnsTheCancellationError(t *testing.T) {
 	stubGrepMaxFileBytes(t, 64)
 	stubGrepStreamWindowBytes(t, 1)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	inner, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := env.Grep(ctx, "needle", big, "", false, 100, "content")
-		done <- err
-	}()
-	time.Sleep(10 * time.Millisecond)
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("canceled sandboxed stream search = %v, want context.Canceled", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("canceled sandboxed stream search never returned")
+	ctx := &cancelAfterChecksContext{Context: inner, cancel: cancel}
+	ctx.checks.Store(10_000)
+	// Below Grep, whose timeout context would answer for this one.
+	sfs := env.sandbox()
+	defer sfs.release()
+	if _, err := sfs.grepNativeStructured(ctx, "needle", big, "", false, 100, "content", 0, nil, env.ignoreMatcherCacheFor(), env.RootDir); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled sandboxed stream search = %v, want context.Canceled", err)
+	}
+	if left := ctx.checks.Load(); left > 0 || left < -100 {
+		t.Fatalf("the search made %d more checks after its cancellation, want it to stop there", -left)
 	}
 }
 

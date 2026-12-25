@@ -367,15 +367,6 @@ func TestRoster_FindMissing(t *testing.T) {
 	}
 }
 
-func TestRoster_DefaultRunDir(t *testing.T) {
-	t.Setenv("HOME", "/tmp/fakehome")
-	t.Setenv("XDG_STATE_HOME", "")
-	want := filepath.Join("/tmp/fakehome", ".local", "state", "evener", "run") //nolint:gocritic // filepathJoin: base is a full home path; mirrors rendezvous.DefaultDir
-	if got, err := rendezvous.DefaultDir(); err != nil || got != want {
-		t.Fatalf("DefaultDir: got %q, %v want %q", got, err, want)
-	}
-}
-
 func TestRoster_Watch_PicksUpNewFile(t *testing.T) {
 	dir := t.TempDir()
 	r := NewRoster(dir, fakeProber{sessionID: "02wMz5Txv1C3Hut0M8GCeB"})
@@ -761,14 +752,52 @@ func TestRosterRefreshCarriesEscalationCardsAndFiresOnAReplacedCard(t *testing.T
 	}
 }
 
-// Every roster hand-off goes through CloneLiveEntry, so a caller that edits a
-// card it was handed must not reach the roster's copy.
-func TestCloneLiveEntryOwnsPendingEscalations(t *testing.T) {
-	original := LiveEntry{PendingEscalations: []appwire.SandboxEscalationRequested{{EscalationID: "esc_1", DeniedPath: "/srv/docs/a.md"}}}
+// Every roster hand-off goes through CloneLiveEntry, so a caller that edits what
+// it was handed must not reach the roster's copy, through any field.
+func TestCloneLiveEntrySharesNoMemory(t *testing.T) {
+	var original LiveEntry
+	fillNonZero(reflect.ValueOf(&original).Elem())
 	clone := CloneLiveEntry(original)
-	original.PendingEscalations[0].DeniedPath = "mutated"
-	if clone.PendingEscalations[0].DeniedPath != "/srv/docs/a.md" {
-		t.Fatalf("clone card changed through the original: %+v", clone.PendingEscalations)
+	if !reflect.DeepEqual(clone, original) {
+		t.Fatalf("clone = %+v, want %+v", clone, original)
+	}
+	requireNoSharedMemory(t, "LiveEntry", reflect.ValueOf(original), reflect.ValueOf(clone))
+}
+
+// requireNoSharedMemory walks two equal values and reports each pointer, slice or
+// map that both refer to. A nil one hides whether it would be shared, so it fails
+// too.
+func requireNoSharedMemory(t *testing.T, path string, a, b reflect.Value) {
+	t.Helper()
+	switch a.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map:
+		if a.IsNil() || b.IsNil() {
+			t.Errorf("%s is empty, so the clone was not tested", path)
+			return
+		}
+		if a.Pointer() == b.Pointer() {
+			t.Errorf("%s is shared with the clone", path)
+			return
+		}
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		if a.Type() == reflect.TypeFor[time.Time]() {
+			return
+		}
+		for i := range a.NumField() {
+			requireNoSharedMemory(t, path+"."+a.Type().Field(i).Name, a.Field(i), b.Field(i))
+		}
+	case reflect.Pointer:
+		requireNoSharedMemory(t, path, a.Elem(), b.Elem())
+	case reflect.Slice:
+		requireNoSharedMemory(t, path+"[]", a.Index(0), b.Index(0))
+	case reflect.Map:
+		for _, key := range a.MapKeys() {
+			requireNoSharedMemory(t, path+"[]", a.MapIndex(key), b.MapIndex(key))
+		}
+	case reflect.Interface, reflect.Func, reflect.Chan:
+		t.Errorf("%s has kind %s, which this walk cannot compare", path, a.Kind())
 	}
 }
 
@@ -2683,38 +2712,27 @@ func TestRosterSubagentStateEmptyID(t *testing.T) {
 	}
 }
 
-// TestSnapshotSkipsThePerPIDProjection pins the cost separation between the two
-// snapshot shapes. Navigation calls Snapshot and never reads a per-PID
-// projection, so Snapshot must not build one; the ownership question needs every
-// process before the per-session dedup, which only OwnershipSnapshot carries.
-//
-// The assertion is on allocations, not time: the projection deep-copies every
-// entry, so a Snapshot that built it would allocate markedly more than one that
-// does not. Both are measured over an entry carrying real child, job and watch
-// state, which is the state a navigation snapshot pays to copy.
-func TestSnapshotSkipsThePerPIDProjection(t *testing.T) {
-	// Not parallel: testing.AllocsPerRun pins GOMAXPROCS to 1.
-	entry := LiveEntry{
-		Entry:              rendezvous.Entry{PID: 4242, ThreadID: "thread", SessionID: "thread"},
-		SessionID:          "thread",
-		Status:             "active",
-		RunningSubagentIDs: []string{"child-a", "child-b"},
+// TestOwnershipSnapshotCarriesEveryConfirmedProcess pins the per-PID projection
+// the ownership question needs: two processes serving one session are both in
+// Confirmed, while the navigation listing keeps one row for the session.
+func TestOwnershipSnapshotCarriesEveryConfirmedProcess(t *testing.T) {
+	process := func(pid int) LiveEntry {
+		return LiveEntry{
+			Entry:     rendezvous.Entry{PID: pid, ThreadID: "thread", SessionID: "thread"},
+			SessionID: "thread",
+			Status:    "active",
+		}
 	}
-	roster := NewRosterWithEntries(entry)
-	if got := len(roster.OwnershipSnapshot().Confirmed); got != 1 {
-		t.Fatalf("ownership snapshot carries %d confirmed processes, want 1", got)
+	snapshot := NewRosterWithEntries(process(4242), process(4243)).OwnershipSnapshot()
+	var pids []int
+	for _, entry := range snapshot.Confirmed {
+		pids = append(pids, entry.PID)
 	}
-	// Snapshot has no per-PID projection to reach for: the shape carries only
-	// the navigation answers. The compile-time absence is the strong claim this
-	// allocation check backs up.
-	navAllocs := testing.AllocsPerRun(50, func() { _ = roster.Snapshot() })
-	ownAllocs := testing.AllocsPerRun(50, func() { _ = roster.OwnershipSnapshot() })
-	// Navigation must be strictly cheaper, which is only true while it builds no
-	// per-PID projection. The measured gap on this fixture is small because the
-	// entry carries little copied state, so the assertion is the direction, not a
-	// hand-picked margin: a Snapshot that also built the projection would land on
-	// the same count as the ownership call.
-	if navAllocs >= ownAllocs {
-		t.Fatalf("navigation snapshot allocated %.0f, ownership snapshot %.0f: navigation is still paying for the per-PID projection", navAllocs, ownAllocs)
+	slices.Sort(pids)
+	if !slices.Equal(pids, []int{4242, 4243}) {
+		t.Fatalf("ownership snapshot confirms processes %v, want 4242 and 4243", pids)
+	}
+	if got := len(snapshot.Live); got != 1 {
+		t.Fatalf("navigation listing carries %d rows for one session, want 1", got)
 	}
 }

@@ -439,7 +439,7 @@ func TestEnsureProtocolMismatchReachesTheDeployPath(t *testing.T) {
 				if call == 0 {
 					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			},
 			nil,
 		)
@@ -501,7 +501,7 @@ func TestEnsureUnfilteredOlderProtocolReachesDeployPath(t *testing.T) {
 				if call == 0 {
 					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			},
 			nil,
 		)
@@ -535,7 +535,7 @@ func TestEnsureMissingAPILogFlagIsDeployable(t *testing.T) {
 		built := false
 		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(int) ([]byte, error) {
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"dev","launch_flags":[]}`), nil
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"` + appwire.ProtocolVersion + `","version":"dev","launch_flags":[]}`), nil
 			},
 			nil,
 		)
@@ -567,9 +567,9 @@ func TestEnsureMissingAPILogFlagIsDeployable(t *testing.T) {
 		fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 			func(call int) ([]byte, error) {
 				if call == 0 {
-					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"dev","launch_flags":[]}`), nil
+					return []byte(`{"hub_endpoint_schema":1,"protocol":"` + appwire.ProtocolVersion + `","version":"dev","launch_flags":[]}`), nil
 				}
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"dev","launch_flags":["api-log"]}`), nil
+				return launchContract("dev"), nil
 			},
 			nil,
 		)
@@ -634,7 +634,7 @@ func TestEnsureUnsupportedHost(t *testing.T) {
 
 func TestEnsurePreflightDecodeFailure(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
-	fr := &fakeRunner{runFn: cannedRun(map[remoteOp][]byte{opLaunchCheck: []byte("not json"), opHealth: nil, opListenerProbe: []byte(noListenerMarker)}), startFn: goodStartFn(t)}
+	fr := &fakeRunner{runFn: cannedRun(map[remoteOp][]byte{opLaunchCheck: []byte("not json")}), startFn: goodStartFn(t)}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{})
 	if ch, err := m.Ensure(t.Context(), "alpha"); err != nil || ch == nil {
 		t.Fatalf("live handshake lost to disk metadata: channel=%v err=%v", ch, err)
@@ -1974,7 +1974,7 @@ func TestEnsureBoundsSelectedEndpoint(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 	probing := make(chan struct{}, 4)
 	canned := cannedRun(map[remoteOp][]byte{
-		opLaunchCheck: []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`),
+		opLaunchCheck: launchContract("oldsha"),
 	})
 	fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		if classifyRemote(argv) != opHubEndpoint {

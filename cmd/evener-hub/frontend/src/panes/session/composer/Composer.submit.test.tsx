@@ -22,7 +22,7 @@ import {
   threadsStore,
 } from "../../../stores/threads";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts, resetToastStoreForTests, subscribe } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { hoverForTooltip } from "../../../widgets/tooltip/tooltipTestUtils";
 import { createTestComposerSource } from "../testing/composerSource";
@@ -161,7 +161,7 @@ test("the unchanged submitted payload clears as soon as its local outbox commit 
   await user.click(submitButton());
 
   await waitFor(() => expect(editor.textContent).toBe(""));
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_a")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 test("text edited while the local outbox commit is pending survives that commit", async () => {
@@ -230,7 +230,7 @@ test("a lost response never restores submitted content over a newer composer dra
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((call) => call.method === "turn/start")).toBe(true);
   expect(editor.textContent).toBe("nd");
-  expect(screen.queryByText(/reload before retrying/i)).toBeNull();
+  expect(toastKinds()).toEqual([]);
 });
 
 test("active session with queue capability: Send routes to turn/queue", async () => {
@@ -833,7 +833,7 @@ test("a successful classic steer also clears the textarea and its draft (contrac
   await user.click(steerButton());
 
   await waitFor(() => expect(editor.textContent).toBe(""));
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_a")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 test("clicking steer with a non-empty queue routes to drain-as-steer, carrying the composer text", async () => {
@@ -1308,7 +1308,7 @@ test("Shift+Enter on an idle session, where no Steer button renders at all, stil
   expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(0);
 });
 
-test("an indefinitely pending steer never emits a timeout warning or reload instruction", async () => {
+test("an indefinitely pending steer never raises a toast or an alert", async ({ onTestFinished }) => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
     status: { type: "active" },
@@ -1322,15 +1322,23 @@ test("an indefinitely pending steer never emits a timeout warning or reload inst
   fake.on("turn/steer", () => new Promise<never>(() => undefined));
 
   await user.type(textarea(), "ps");
-  await user.click(steerButton());
+  // A toast dismisses itself long before the minute is up, so record each one
+  // as it is raised, and fake the clock before the press can arm a timer.
+  const raised = new Set<string>();
+  onTestFinished(
+    subscribe(() => {
+      for (const toast of getToasts()) raised.add(toast.kind);
+    }),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  fireEvent.click(steerButton());
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((call) => call.method === "turn/steer")).toBe(true);
 
-  vi.useFakeTimers();
   await act(() => vi.advanceTimersByTimeAsync(60_000));
 
-  expect(screen.queryByText(/accepted.*view didn't update/i)).toBeNull();
-  expect(screen.queryByText(/reload/i)).toBeNull();
+  expect([...raised]).toEqual([]);
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("an explicit rejection returns to the sole Composer textarea", async () => {
@@ -1352,8 +1360,6 @@ test("an explicit rejection returns to the sole Composer textarea", async () => 
 
   await waitFor(() => expect(editor.textContent).toBe("rd"));
   expect(screen.getAllByRole("textbox")).toEqual([editor]);
-  expect(screen.queryByText("Recovery drafts")).toBeNull();
-  expect(screen.queryByRole("textbox", { name: "Recovered message" })).toBeNull();
 });
 
 test.each(["", "  ", "occupied draft"])(

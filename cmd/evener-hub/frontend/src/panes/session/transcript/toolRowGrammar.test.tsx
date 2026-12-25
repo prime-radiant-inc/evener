@@ -310,7 +310,9 @@ test("trailing affordances render after the summary text", () => {
       trailing={<button type="button">Open beside</button>}
     />,
   );
-  expect(screen.getByRole("button", { name: "Open beside" })).toBeTruthy();
+  const summary = screen.getByText("Read a.ts");
+  const affordance = screen.getByRole("button", { name: "Open beside" });
+  expect(summary.compareDocumentPosition(affordance) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test("every tool renderer's row comes from ToolRow - ToolCallItem renders exactly one per call", () => {
@@ -420,8 +422,7 @@ test("a clean call with nothing to open leads with its summary - no chevron, no 
 // grammar): inside the intent when there is one, otherwise inside the
 // summary. On the intent line it is further GLUED to the intent's final word
 // inside an atomic .intentTail unit, so a line that fills exactly moves word
-// and glyph together - the arrow can never wrap to a line by itself (the
-// layoutguard case toolrow-chevron-nowrap pins the geometry).
+// and glyph together - the arrow can never wrap to a line by itself.
 test("the chevron rides inline at the end of the intent text, glued to its final word", () => {
   registerToolRenderer({ match: "trg_chev_inline", summary: () => "Ran ls", body: () => <div>more</div> });
   render(

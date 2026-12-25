@@ -167,6 +167,7 @@ func FuzzArResultSizeNote(f *testing.F) {
 		"short\n" + strings.Repeat("w", resultLineMaxRunes+1) + "\nshort",
 		"  \n\t\n   \n", // all-blank lines
 		"héllo\n世界\n" + strings.Repeat("é", resultLineMaxRunes+2),
+		strings.Repeat("é", resultLineMaxRunes), // at the rune limit, over it in bytes
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -189,8 +190,14 @@ func FuzzArResultSizeNote(f *testing.F) {
 		}
 
 		// TRUNCATION-FLAG HONESTY — recompute the predicate independently.
-		n := len(nonEmptyLines(body))
-		wantTrunc := n > resultBodyWholeMax || anyLineWiderThan(body, resultLineMaxRunes)
+		n, widest := 0, 0
+		for _, line := range strings.Split(body, "\n") {
+			if strings.TrimSpace(line) != "" {
+				n++
+				widest = max(widest, utf8.RuneCountInString(line))
+			}
+		}
+		wantTrunc := n > resultBodyWholeMax || widest > resultLineMaxRunes
 		gotTrunc := strings.HasSuffix(note, "[truncated]")
 		if gotTrunc != wantTrunc {
 			t.Fatalf("resultSizeNote truncation flag = %v, want %v (n=%d, note=%q)", gotTrunc, wantTrunc, n, note)

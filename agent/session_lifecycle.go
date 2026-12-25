@@ -1671,9 +1671,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.totalRounds++
 		s.mu.Unlock()
 
-		if sessionLifecycleFault(ctx, "round_cancel") != nil {
-			cancel()
-		}
 		select {
 		case <-ctx.Done():
 			s.emit(errorDataFromError(ctx.Err()))
@@ -1895,7 +1892,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// "presented in a settled call of this turn".
 		s.promoteStagedAttentionCoverage(req)
 
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_log")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
 		}
 
@@ -1909,7 +1906,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// reaches the model before the next round's model call.
 		s.maybeNudgeSelfCompact(len(sys))
 
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_usage")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
 		}
 
@@ -2003,7 +2000,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
 			bareStop.ModelContext = nil
 		}
-		if abortErr := errors.Join(s.emitAssistantResponse(ctx, resp, modelResp, txt, skipHistory, attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), sessionLifecycleFault(ctx, "emit_assistant"), stopErr); abortErr != nil {
+		if abortErr := errors.Join(s.emitAssistantResponse(ctx, resp, modelResp, txt, skipHistory, attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
 			return "", progressed, abortErr
 		}
 		if googleTerminalSettlement {
@@ -2062,7 +2059,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				return reply, progressed, err
 			}
 			yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &toolSigs, &toolSigFailed)
-			steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))
 			if steerErr != nil {
 				return "", progressed, steerErr
 			}
@@ -2116,10 +2112,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		tracker.consecutiveEmpty = 0
 		tracker.consecutiveBareText = 0
 
-		if sessionLifecycleFault(ctx, "abort_before_tools_cancel") != nil {
-			cancel()
-		}
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_before_tools")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			if ctx.Err() != nil && !s.isClosingOrClosed() {
 				s.appendCanceledToolResults(calls, nil, abortErr)
 			}
@@ -2168,7 +2161,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// --- Phase: Persistence ---
 		tPhaseStart = s.sclock().Now()
 
-		if persistErr := errors.Join(s.persistToolResults(ctx, calls, results), sessionLifecycleFault(ctx, "persist_tools")); persistErr != nil {
+		if persistErr := s.persistToolResults(ctx, calls, results); persistErr != nil {
 			return "", progressed, persistErr
 		}
 
@@ -2222,7 +2215,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		tPhaseStart = s.sclock().Now()
 
 		// Notify the context strategy that a tool round completed.
-		if afterErr := errors.Join(s.notifyStrategyAfterAction(ctx), sessionLifecycleFault(ctx, "after_action")); afterErr != nil {
+		if afterErr := s.notifyStrategyAfterAction(ctx); afterErr != nil {
 			return "", progressed, afterErr
 		}
 
@@ -2239,7 +2232,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		})
 
 		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed)
-		steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))
 		if steerErr != nil {
 			return "", progressed, steerErr
 		}

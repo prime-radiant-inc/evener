@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -111,6 +112,23 @@ func dialBrowserRPC(t *testing.T, hubURL string, cookie *http.Cookie) *appwire.C
 	return client
 }
 
+// requireRevoked signs out id as operator and waits for that sign-in's socket to
+// close.
+func requireRevoked(t *testing.T, operator, revoked *appwire.Client, id string) {
+	t.Helper()
+	if err := operator.Request(t.Context(), appwire.MethodEvenerSignInRevoke, appwire.SignInRevokeParams{ID: id}, &appwire.EmptyResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	budget := time.After(testwait.Budget(t))
+	for open := true; open; {
+		select {
+		case _, open = <-revoked.Notifications():
+		case <-budget:
+			t.Fatal("the revoked sign-in's socket stayed open")
+		}
+	}
+}
+
 func listSignIns(t *testing.T, client *appwire.Client) []appwire.SignInEntry {
 	t.Helper()
 	var resp appwire.SignInListResponse
@@ -144,18 +162,7 @@ func TestRevokingABrowserClosesItsOpenConnection(t *testing.T) {
 	if len(entries) != 2 || !entries[0].Current || entries[1].Current {
 		t.Fatalf("sign-ins = %+v, want the operator's browser marked and one other", entries)
 	}
-	if err := operator.Request(t.Context(), appwire.MethodEvenerSignInRevoke, appwire.SignInRevokeParams{ID: entries[1].ID}, &appwire.EmptyResponse{}); err != nil {
-		t.Fatal(err)
-	}
-
-	budget := time.After(testwait.Budget(t))
-	for open := true; open; {
-		select {
-		case _, open = <-lost.Notifications():
-		case <-budget:
-			t.Fatal("the revoked browser's socket stayed open")
-		}
-	}
+	requireRevoked(t, operator, lost, entries[1].ID)
 	if status, _ := browserGet(t, client, hubURL+"/api/debug/subscriptions", lostCookie); status != http.StatusUnauthorized {
 		t.Fatalf("revoked browser: status %d, want 401", status)
 	}
@@ -190,20 +197,26 @@ func TestBrowserSignInSurvivesHubRestart(t *testing.T) {
 	stop()
 
 	report, stop = startPublicationHub(t, path, state, io.Discard)
-	defer stop()
 	if status, _ := browserGet(t, client, report.Running.LocalURL+"/api/debug/subscriptions", nil); status != http.StatusOK {
 		t.Fatalf("signed-in browser after a hub restart: status %d, want 200", status)
 	}
 	openBrowserSocket(t, report.Running.LocalURL, cookie)
+	// A running hub creates and removes files under its state root.
+	stop()
 
 	// The secret authorizes a browser. Nothing under the state root may hold it.
+	// The hub is running, so SQLite may delete a side file after the walk lists
+	// it; a file that is gone holds nothing.
 	err = filepath.WalkDir(state, func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
+		if err == nil && entry.Type().IsRegular() {
+			var data []byte
+			data, err = os.ReadFile(name)
+			if bytes.Contains(data, []byte(cookie.Value)) {
+				t.Errorf("%s holds the browser's secret", name)
+			}
 		}
-		data, err := os.ReadFile(name)
-		if err == nil && bytes.Contains(data, []byte(cookie.Value)) {
-			t.Errorf("%s holds the browser's secret", name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
 		}
 		return err
 	})

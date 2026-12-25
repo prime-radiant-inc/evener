@@ -2,11 +2,14 @@ package contextmgr
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // TestElicitNote_ListsLoadedSkills proves the typed loaded-skill metadata from
@@ -66,5 +69,47 @@ func TestElicitNote_NoLoadedSkillsOmitsSelectionProtocol(t *testing.T) {
 
 	if _, err := cm.ElicitNote(context.Background(), nil, nil); err != nil {
 		t.Fatalf("ElicitNote: %v", err)
+	}
+}
+
+// With no model to ask, ElicitNote reports it without calling a provider.
+func TestElicitNote_NoModelFailsWithoutACall(t *testing.T) {
+	calls := 0
+	client := llm.NewClient()
+	client.Register(&stubSummarizeAdapter{
+		name: "openai",
+		respFn: func(llm.Request) (llm.Response, error) {
+			calls++
+			return llm.Response{Message: llm.Assistant("- note")}, nil
+		},
+	})
+	// A record with no model id: the degenerate profile that routes nowhere.
+	profile := provider.FromResolved(registry.Resolved{Instance: "openai"}, nil)
+	cm := NewManager(profile, client, newAuxCaller(client))
+
+	if _, err := cm.ElicitNote(context.Background(), []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("remember"))}, nil); err == nil {
+		t.Fatal("ElicitNote succeeded with no model")
+	}
+	if calls != 0 {
+		t.Fatalf("provider calls = %d, want 0", calls)
+	}
+}
+
+// A provider failure on the only route is the elicitation's failure, not an
+// empty note.
+func TestElicitNote_ProviderFailureIsReturned(t *testing.T) {
+	providerErr := errors.New("provider unavailable")
+	client := llm.NewClient()
+	client.Register(&stubSummarizeAdapter{
+		name: "openai",
+		respFn: func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, providerErr
+		},
+	})
+	cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), client, newAuxCaller(client))
+
+	note, err := cm.ElicitNote(context.Background(), []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("remember"))}, nil)
+	if !errors.Is(err, providerErr) || note != "" {
+		t.Fatalf("ElicitNote = %q, %v, want the provider's error and no note", note, err)
 	}
 }

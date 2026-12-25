@@ -1,7 +1,7 @@
 import type { ItemModel, ThreadCapabilities, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createElement, createRef } from "react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { conversationPaneLifetime } from "../../../../shell/paneLifetime";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../../widgets/virtuallist";
@@ -211,6 +211,9 @@ function nestedScroller(port: HTMLElement, metrics: ScrollMetrics): HTMLElement 
   const inner = document.createElement("div");
   inner.style.overflowY = "auto";
   port.appendChild(inner);
+  // An element outside the document has no computed style.
+  document.body.append(port);
+  onTestFinished(() => port.remove());
   definePort(inner, metrics);
   return inner;
 }
@@ -3838,22 +3841,34 @@ describe("near-top triggers loadOlder", () => {
     expect(loadOlder).toHaveBeenCalled();
   });
 
-  // A rejected loadOlder must not escape as an unhandled rejection -
-  // useTranscript.ts's own loadOlder has no catch of its own, so this
-  // hook's near-top handler adds one (see the .catch(() => {}) at its call
-  // site, matching Session.tsx's own ensureThread(ref).catch(() => {})
-  // precedent for the identical shape of gap). A dedicated unit test for
-  // this was attempted (a plain expect(loadOlder).toHaveBeenCalled() can't
-  // tell a caught rejection apart from an uncaught one, so it was written
-  // against Node's own unhandledRejection event instead) but abandoned:
-  // vitest's own runner intercepts process-level unhandledRejection
-  // dispatch in a way a per-test process.on listener couldn't reliably
-  // observe here, so it passed identically whether or not the .catch was
-  // actually present - unable to discriminate the bug from the fix, kept
-  // out rather than left in as a misleading pass. The full-suite exit code
-  // DOES catch this class of regression (confirmed empirically: a
-  // genuinely uncaught rejection exits 1 even though the individual test
-  // that triggered it "passes") - see this task's own report.
+  // Vitest fails the run on an unhandled rejection, which is what a rejected
+  // page becomes if the hook does not catch it. loadOlder is a plain function
+  // because vi.fn handles the promises it returns.
+  test("a page that fails to load leaves near-top paging working", async () => {
+    const { ref, el } = makeListHandle();
+    const { measure, set } = makeMeasure(SCROLLED_AWAY);
+    let calls = 0;
+    const loadOlder = async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("offline");
+    };
+    renderHook(() =>
+      useTranscriptScroll({
+        ref: "ref_a",
+        model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+        listRef: ref,
+        loadOlder,
+        measure,
+      }),
+    );
+
+    wheelUpAndScroll(el, set, 800, 50);
+    expect(calls).toBe(1);
+    await act(async () => {});
+    wheelUpAndScroll(el, set, 800, 50);
+    expect(calls).toBe(2);
+  });
+
   test("a scroll event NOT near the top does not call loadOlder", () => {
     const { ref, el } = makeListHandle();
     const { measure, set } = makeMeasure(SCROLLED_AWAY);
