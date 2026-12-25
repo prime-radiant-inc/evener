@@ -177,7 +177,7 @@ func TestStreamTransportMarshalNeverEmitsNewline(t *testing.T) {
 		json.RawMessage("{\"a\":\r\n1}"),
 		json.RawMessage(`{"a":"plain"}`),
 	} {
-		data, err := marshalWSMessage(ResponseMessage(NewIntID(1), result))
+		data, err := json.Marshal(ResponseMessage(NewIntID(1), result))
 		if err != nil {
 			t.Fatalf("marshal(%q): %v", result, err)
 		}
@@ -188,7 +188,7 @@ func TestStreamTransportMarshalNeverEmitsNewline(t *testing.T) {
 
 	// A raw newline inside a string literal reaches the wire only if marshaling
 	// lets it through, so it must be an error rather than a split frame.
-	if _, err := marshalWSMessage(ResponseMessage(NewIntID(1), json.RawMessage("{\"a\":\"x\ny\"}"))); err == nil {
+	if _, err := json.Marshal(ResponseMessage(NewIntID(1), json.RawMessage("{\"a\":\"x\ny\"}"))); err == nil {
 		t.Fatal("marshal accepted a raw newline inside a string literal")
 	}
 }
@@ -350,7 +350,7 @@ func (m *memoryStream) Close() error                { return nil }
 // next frame readable.
 func TestStreamTransportNonTerminalRejectionsLeaveStreamUsable(t *testing.T) {
 	const limit = 64
-	valid, err := marshalWSMessage(ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
+	valid, err := json.Marshal(ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -568,7 +568,7 @@ func TestStreamTransportRealCloseLatchReportsCancellation(t *testing.T) {
 func TestStreamTransportMultiChunkFrame(t *testing.T) {
 	const limit = 8192
 	payload := string(bytes.Repeat([]byte("x"), limit-256))
-	frame, err := marshalWSMessage(ResponseMessage(NewIntID(1), json.RawMessage(`{"pad":"`+payload+`"}`)))
+	frame, err := json.Marshal(ResponseMessage(NewIntID(1), json.RawMessage(`{"pad":"`+payload+`"}`)))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -679,7 +679,7 @@ func TestStreamTransportCloseAdmitsNoFurtherWrites(t *testing.T) {
 func TestStreamTransportCloseLatchesClosedState(t *testing.T) {
 	var frames []byte
 	for id := range 2 {
-		frame, err := marshalWSMessage(ResponseMessage(NewIntID(int64(id+1)), json.RawMessage(`{"ok":true}`)))
+		frame, err := json.Marshal(ResponseMessage(NewIntID(int64(id+1)), json.RawMessage(`{"ok":true}`)))
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
@@ -821,7 +821,7 @@ func TestStreamTransportCanceledSendLeavesStreamUsable(t *testing.T) {
 		t.Fatalf("Send err = %v, want context.Canceled", err)
 	}
 
-	frame, err := marshalWSMessage(ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
+	frame, err := json.Marshal(ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`)))
 	if err != nil {
 		t.Fatalf("marshal probe frame: %v", err)
 	}
@@ -1431,8 +1431,8 @@ func TestSharedStreamTransportSlowProgressingLargeFrameCompletes(t *testing.T) {
 			t.Fatalf("Write call count = %d, want >= 3 chunked writes for 600 KiB frame", writes)
 		}
 		var got Message
-		if err := decodeFrame(&got, bytes.TrimSuffix(written, []byte{'\n'})); err != nil {
-			t.Fatalf("decodeFrame concatenated chunks: %v", err)
+		if err := got.UnmarshalJSON(bytes.TrimSuffix(written, []byte{'\n'})); err != nil {
+			t.Fatalf("UnmarshalJSON of concatenated chunks: %v", err)
 		}
 		if got.Response == nil {
 			t.Fatalf("decoded message has nil Response")

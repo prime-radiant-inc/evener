@@ -250,19 +250,12 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 			}
 
-			resp := map[string]any{
-				"accepted": accepted,
-				"next":     next,
-				"inbox":    inbox,
-			}
+			resp, state := communicateVerdict(next, accepted, inbox)
 			if update != nil {
 				resp["delivery"] = update.Status
 				if update.Reason != "" {
 					resp["reason"] = update.Reason
 				}
-			}
-			if awaitAnswer {
-				resp["await_answer"] = true
 			}
 			if endTurn && deps.runningJobIDs != nil {
 				if ids := deps.runningJobIDs(); len(ids) > 0 {
@@ -274,13 +267,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			// Durable acceptance evidence belongs in typed state, not display
 			// output: the registry may truncate the latter before transcript
 			// persistence. The result remains linked to this call by ToolCallID.
-			state := communicateEndState{
-				Accepted: &accepted, EndTurn: &endTurn,
-				BoundaryPending: accepted && endTurn && !awaitAnswer && deps.communicateStopPending != nil && deps.communicateStopPending(),
-			}
-			if awaitAnswer {
-				state.AwaitAnswer = &accepted
-			}
+			state.BoundaryPending = accepted && endTurn && !awaitAnswer && deps.communicateStopPending != nil && deps.communicateStopPending()
 			return tool.StateResult{Output: output, State: state, SchemaDisclosures: inboxSchemaSpans(output, inbox, inboxKeys)}, nil
 		},
 	}); err != nil {
@@ -298,6 +285,19 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 		reg.Remove(tool.DefaultResultToolName)
 	}
 	return nil
+}
+
+// communicateVerdict is what the call of a delivered message answers the model,
+// and the typed state its recorded result carries.
+func communicateVerdict(next string, accepted bool, inbox []string) (map[string]any, communicateEndState) {
+	response := map[string]any{"accepted": accepted, "next": next, "inbox": inbox}
+	endTurn := next != tool.CommunicateNextSendAndContinue
+	state := communicateEndState{Accepted: &accepted, EndTurn: &endTurn}
+	if next == tool.CommunicateNextSendAndAwaitAnswer {
+		response["await_answer"] = true
+		state.AwaitAnswer = &accepted
+	}
+	return response, state
 }
 
 // Client-authored steering stays queued for the next wake. Daemon entries

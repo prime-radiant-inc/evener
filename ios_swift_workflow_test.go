@@ -295,8 +295,8 @@ func TestIOSQualificationCoversEveryLane(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
 	}
-	if len(qualification.Steps) != 1 || qualification.Steps[0].Env["RESULTS"] != "${{ toJSON(needs) }}" {
-		t.Fatalf("qualification's steps = %+v, want one that reads every lane's result", qualification.Steps)
+	if len(qualification.Steps) == 0 || qualification.Steps[0].Env["RESULTS"] != "${{ toJSON(needs) }}" {
+		t.Fatalf("qualification's steps = %+v, want the first to read every lane's result", qualification.Steps)
 	}
 	passes := func(changes, skip string, results map[string]string) bool {
 		needs := map[string]any{"changes": map[string]any{"result": changes, "outputs": map[string]string{"skip": skip}}}
@@ -308,6 +308,7 @@ func TestIOSQualificationCoversEveryLane(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("bash", "-e", "-c", qualification.Steps[0].Run)
+		cmd.Dir = t.TempDir()
 		cmd.Env = append(os.Environ(), "RESULTS="+string(data), "REQUIRE_LANES="+workflow.Env["REQUIRE_LANES"])
 		return cmd.Run() == nil
 	}
@@ -328,6 +329,137 @@ func TestIOSQualificationCoversEveryLane(t *testing.T) {
 				t.Errorf("qualification passes = %t, want %t", got, c.want)
 			}
 		})
+	}
+}
+
+// Kit, archive and simulator are skipped as passed only if a run that no fork
+// controls passed all three on the same files. A push to main has no skip list
+// to add to, so it never skips them and leaves no record.
+func TestIOSLanesPassedOnTheSameFilesAreSkipped(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skipf("jq not installed: %v", err)
+	}
+	jobs := readWorkflow(t, iosSwiftWorkflowPath).Jobs
+	var passed githubActionStep
+	for id, condition := range map[string]string{
+		"lanes":  "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
+		"passed": "steps.lanes.outputs.skip",
+	} {
+		i := slices.IndexFunc(jobs["changes"].Steps, func(step githubActionStep) bool { return step.ID == id })
+		if i < 0 || jobs["changes"].Steps[i].If != condition {
+			t.Fatalf("changes' steps = %+v, want %s to run if %s", jobs["changes"].Steps, id, condition)
+		}
+		if id == "passed" {
+			passed = jobs["changes"].Steps[i]
+		}
+	}
+	if want := "${{ steps.lanes.outputs.kit-reads }}"; passed.Env["KIT_READS"] != want {
+		t.Errorf("KIT_READS = %q, want %q", passed.Env["KIT_READS"], want)
+	}
+	record := jobs["qualification"].Steps[len(jobs["qualification"].Steps)-1]
+	if want := "${{ !cancelled() && needs.changes.outputs.key && needs.kit.result == 'success' && needs.archive.result == 'success' && needs.simulator.result == 'success' }}"; record.If != want {
+		t.Errorf("the pass is recorded if %q, want %q", record.If, want)
+	}
+	if want := "${{ needs.changes.outputs.key }}"; record.With["name"] != want {
+		t.Errorf("the pass is recorded as %v, want %s", record.With["name"], want)
+	}
+	// The key holds all of ios/ and what the kit reads outside it.
+	lists := readIOSLaneLists(t)
+	for _, entry := range slices.Concat(lists.AppSources, lists.Lanes["archive"], lists.Lanes["simulator"]) {
+		if entry != "app_sources" && !strings.HasPrefix(entry, "ios/") {
+			t.Errorf("archive or simulator reads %s, which the key does not cover", entry)
+		}
+	}
+	cmd := exec.Command("ios/scripts/ci-lanes.py", "--skip", "each")
+	cmd.Stdin = strings.NewReader("ios/README.md\x00")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, kitReads, _ := strings.Cut(string(out), "kit-reads<<END\n")
+	kitReads, _, _ = strings.Cut(kitReads, "\nEND\n")
+
+	repo, bin := t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(bin, "gh"), []byte(`#!/usr/bin/env bash
+set -euo pipefail
+[ "$3" = --jq ]
+case "$2" in
+  */actions/artifacts\?name=*) jq --arg name "${2#*=}" '.artifacts |= map(select(.name == $name))' <<<"$ANSWER" | jq -r "$4" ;;
+  */actions/runs/7) jq -n --arg event "$EVENT" '{event: $event}' | jq -r "$4" ;;
+  *) exit 1 ;;
+esac
+`), 0o755)
+	gittest.Run(t, repo, "init", "-q", "-b", "main")
+	run := func(kitReads, artifacts, event, attempt string) (key string, skipped []string, err error) {
+		t.Helper()
+		output := filepath.Join(t.TempDir(), "output")
+		cmd := exec.Command("bash", "-e", "-c", passed.Run)
+		cmd.Dir = repo
+		cmd.Env = append(gittest.Env(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), `SKIP=["distribution"]`,
+			"KIT_READS="+kitReads, `ANSWER={"artifacts":[`+artifacts+`]}`, "EVENT="+event, "GITHUB_RUN_ATTEMPT="+attempt,
+			"GITHUB_REPOSITORY=owner/repo", "GITHUB_OUTPUT="+output, "GITHUB_STEP_SUMMARY="+output+".md")
+		log, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Logf("the passed step: %v\n%s", err, log)
+		}
+		data, _ := os.ReadFile(output)
+		first, rest, _ := strings.Cut(string(data), "\n")
+		if rest != "" {
+			skipped = parseSkippedIOSLanes(t, rest)
+		}
+		return strings.TrimPrefix(first, "key="), skipped, err
+	}
+	change := func(path string) string {
+		t.Helper()
+		full := filepath.Join(repo, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, full, []byte(path), 0o644)
+		gittest.Run(t, repo, "add", "-A")
+		gittest.Run(t, repo, "commit", "-q", "-m", "change")
+		key, _, err := run(kitReads, "", "", "1")
+		if err != nil || key == "" {
+			t.Fatalf("key = %q, %v", key, err)
+		}
+		return key
+	}
+
+	key := change("README.md")
+	if got := change("cmd/evener-hub/main.go"); got != key {
+		t.Error("a file that none of the lanes reads changes the key")
+	}
+	artifact := func(name, head, expired string) string {
+		return `{"name":"` + name + `","expired":` + expired + `,"workflow_run":{"id":7,"repository_id":1,"head_repository_id":` + head + `}}`
+	}
+	own, three := artifact(key, "1", "false"), []string{"archive", "distribution", "kit", "simulator"}
+	for _, c := range []struct {
+		name, artifacts, event, attempt string
+		want                            []string
+	}{
+		{"nothing recorded", "", "pull_request", "1", nil},
+		{"a pull request's pass on the same files", own, "pull_request", "1", three},
+		{"a merge group's", own, "merge_group", "1", three},
+		{"a fork's artifact", artifact(key, "2", "false"), "pull_request", "1", nil},
+		{"one from a run for a fork's review", own, "pull_request_review", "1", nil},
+		{"an expired one", artifact(key, "1", "true"), "pull_request", "1", nil},
+		{"a pass on other files", artifact("ios-passed-0", "1", "false"), "pull_request", "1", nil},
+		{"all jobs run again", own, "pull_request", "2", nil},
+	} {
+		got, skipped, err := run(kitReads, c.artifacts, c.event, c.attempt)
+		if err != nil || got != key || !slices.Equal(skipped, c.want) {
+			t.Errorf("%s: skipped %v with key %q, %v, want %v with key %q", c.name, skipped, got, err, c.want, key)
+		}
+	}
+	if got, skipped, err := run("", own, "pull_request", "1"); err == nil || got != "" || skipped != nil {
+		t.Errorf("without the kit's list the step gives key %q and skips %v, %v", got, skipped, err)
+	}
+	for _, path := range []string{iosSwiftWorkflowPath, "agent/testdata/toolwire/new.json", "ios/App/New.swift", "ios/NewDirectory/New.swift"} {
+		if before, after := key, change(path); after == before {
+			t.Errorf("%s does not change the key", path)
+		} else {
+			key = after
+		}
 	}
 }
 

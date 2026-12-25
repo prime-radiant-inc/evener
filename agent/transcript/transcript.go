@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -469,11 +468,21 @@ type Writer struct {
 
 	// SyncInterval controls how often DoorBuffered and DoorDeferred Record calls invoke fsync.
 	// If 0, every Record fsyncs (default for tests).
-	// If >0, DoorBuffered and DoorDeferred only fsync when this duration has elapsed since the last sync.
+	// If >0, DoorBuffered and DoorDeferred only fsync when this duration has elapsed since the last sync,
+	// and a record they left unsynced is synced when it has, whether or not another one follows.
 	SyncInterval time.Duration
 
 	dirty    bool
 	lastSync time.Time
+	// syncTimer is the one pending background sync of a dirty writer, nil when
+	// none is due. syncRuns counts timers that may still run, so Close can wait
+	// for one that has already fired.
+	syncTimer *time.Timer
+	syncRuns  sync.WaitGroup
+	// lastSyncAttempt and syncFailures pace the background sync: failures in a
+	// row since the last success, each doubling the wait after the last attempt.
+	lastSyncAttempt time.Time
+	syncFailures    int
 
 	// poisoned records a write that stopped midway and could not be rolled
 	// back: the file's tail is the remains of a record rather than a record,
@@ -691,6 +700,16 @@ func (w *Writer) Header() Header {
 //     own closed check and the append — the race that let a DoorSynced write
 //     return nil (durable) for a write that recorded nothing.
 func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (records []Record, retained, err error) {
+	placed := make([]Placed, len(turns))
+	for i, turn := range turns {
+		placed[i] = Placed{Turn: turn, Place: place}
+	}
+	return w.appendPlaced(placed, door)
+}
+
+// appendPlaced is appendBatch for turns that each have their own placement. The
+// append stamps the turns it is given.
+func (w *Writer) appendPlaced(turns []Placed, door Door) (records []Record, retained, err error) {
 	if w == nil {
 		// A writer that never existed (a session with no state directory) is a
 		// nil no-op for every door, synced or not — there is nothing to record
@@ -699,6 +718,7 @@ func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (r
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.scheduleSyncLocked()
 	if w.closed.Load() {
 		if door == DoorSynced {
 			return nil, nil, ErrWriterClosed
@@ -708,7 +728,7 @@ func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (r
 	// The deferred door rolls back a failed write like the durable one — a line
 	// it cannot record is not left behind — but leaves its fsync to the
 	// interval gate, which is the whole point of the door.
-	return w.appendBatchLocked(turns, place, door != DoorBuffered, door == DoorDurable || door == DoorSynced, door != DoorSynced)
+	return w.appendBatchLocked(turns, door != DoorBuffered, door == DoorDurable || door == DoorSynced, door != DoorSynced)
 }
 
 // appendBatchLocked encodes every turn into one buffer, seeks to the end once,
@@ -718,7 +738,7 @@ func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (r
 // unsynced in the file — separately from err, a hard failure that recorded
 // nothing. records holds one Record per turn when the batch was recorded, and
 // is nil when it was not.
-func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollback, forceSync, queueRetained bool) (records []Record, retained, err error) {
+func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRetained bool) (records []Record, retained, err error) {
 	// The tail is held to the end of the append, rollback included; see
 	// appendTail.
 	w.tail.mu.Lock()
@@ -732,11 +752,8 @@ func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollbac
 	// Place every turn against a copy of the tail's turn state; the copy
 	// becomes the tail's state only if the batch is recorded.
 	placed := w.tail.turns
-	if place != PlaceVerbatim {
-		turns = slices.Clone(turns) // placement stamps each turn
-	}
 	for i := range turns {
-		skip, placeErr := placed.place(&turns[i], place)
+		skip, placeErr := placed.place(&turns[i].Turn, turns[i].Place)
 		if placeErr != nil {
 			return nil, nil, placeErr
 		}
@@ -767,10 +784,10 @@ func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollbac
 	batch := make([]Record, len(turns))
 	for i, turn := range turns {
 		start := w.entryBuf.Len()
-		if encErr := enc.Encode(Entry{Kind: "entry", Seq: firstSeq + i, Turn: turn, MachineryFlagged: true}); encErr != nil {
+		if encErr := enc.Encode(Entry{Kind: "entry", Seq: firstSeq + i, Turn: turn.Turn, MachineryFlagged: true}); encErr != nil {
 			return nil, nil, fmt.Errorf("marshal transcript entry: %w", encErr)
 		}
-		batch[i] = Record{Recorded: true, Seq: firstSeq + i, Length: int64(w.entryBuf.Len() - start), Turn: turn}
+		batch[i] = Record{Recorded: true, Seq: firstSeq + i, Length: int64(w.entryBuf.Len() - start), Turn: turn.Turn}
 	}
 	data := w.entryBuf.Bytes()
 	if w.entryBuf.Cap() >= maxRetainedEntryBuf {
@@ -803,11 +820,8 @@ func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollbac
 	} else {
 		w.dirty = true
 		if forceSync || w.SyncInterval == 0 || time.Since(w.lastSync) >= w.SyncInterval {
-			if syncErr := w.file.Sync(); syncErr != nil {
+			if syncErr := w.syncLocked(); syncErr != nil {
 				operation, failure = "sync transcript entry", syncErr
-			} else {
-				w.lastSync = time.Now()
-				w.dirty = false
 			}
 		}
 	}
@@ -893,14 +907,7 @@ func (w *Writer) commitBatchLocked(batch []Record, placed turnPlacement) {
 		w.tail.recordedLength += rec.Length
 		w.failures.Observe(rec.Turn)
 		if w.tail.onRecorded != nil {
-			if w.tail.holdRecorded {
-				// A captured commit boundary holds this entry's notification:
-				// the line is a record, but the transaction that wrote it may
-				// still take it back out, so no consumer may act on it yet.
-				w.tail.heldRecords = append(w.tail.heldRecords, *rec)
-			} else {
-				w.tail.onRecorded(*rec)
-			}
+			w.tail.onRecorded(*rec)
 		}
 	}
 }
@@ -914,15 +921,81 @@ func (w *Writer) EstablishDurability() error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.scheduleSyncLocked()
 	if w.closed.Load() {
 		return errors.New("transcript writer is closed")
 	}
-	if err := w.file.Sync(); err != nil {
+	if err := w.syncLocked(); err != nil {
 		return fmt.Errorf("sync transcript durability barrier: %w", err)
 	}
-	w.lastSync = time.Now()
+	return nil
+}
+
+// syncLocked fsyncs the file and settles the writer's debt. A failure leaves
+// the debt as it was. Callers hold w.mu.
+func (w *Writer) syncLocked() error {
+	err := w.file.Sync()
+	w.lastSyncAttempt = time.Now()
+	if err != nil {
+		w.syncFailures++
+		return err
+	}
+	w.lastSync = w.lastSyncAttempt
+	w.syncFailures = 0
 	w.dirty = false
 	return nil
+}
+
+// maxSyncBackoffShift caps the background sync's wait at 32 intervals.
+const maxSyncBackoffShift = 5
+
+// scheduleSyncLocked makes the pending background sync match the writer's debt:
+// one timer while records are unsynced, none for a writer that is clean,
+// closed, or syncs every record itself. A poisoned writer keeps its timer: the
+// whole records before the broken line are still owed their sync. Every
+// operation that can change the debt ends with it. Callers hold w.mu.
+func (w *Writer) scheduleSyncLocked() {
+	if !w.dirty || w.closed.Load() || w.SyncInterval <= 0 {
+		w.cancelSyncLocked()
+		return
+	}
+	if w.syncTimer != nil {
+		return
+	}
+	last := w.lastSync
+	if w.syncFailures > 0 {
+		last = w.lastSyncAttempt
+	}
+	wait := w.SyncInterval<<min(w.syncFailures, maxSyncBackoffShift) - time.Since(last)
+	w.syncRuns.Add(1)
+	var timer *time.Timer
+	timer = time.AfterFunc(wait, func() {
+		defer w.syncRuns.Done()
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.syncTimer != timer {
+			return // cancelled after it fired
+		}
+		w.syncTimer = nil
+		defer w.scheduleSyncLocked()
+		// Only the first failure in a row is news: the caller that met an
+		// earlier one was told, and one warning per attempt would bury it.
+		if err := w.syncLocked(); err != nil && w.syncFailures == 1 {
+			w.queueWarningLocked(fmt.Errorf("sync transcript entries: %w", err))
+		}
+	})
+	w.syncTimer = timer
+}
+
+// cancelSyncLocked drops the pending background sync. Callers hold w.mu.
+func (w *Writer) cancelSyncLocked() {
+	if w.syncTimer == nil {
+		return
+	}
+	if w.syncTimer.Stop() {
+		w.syncRuns.Done()
+	}
+	w.syncTimer = nil
 }
 
 // Poisoned reports whether this writer has stopped accepting appends after an
@@ -1010,8 +1083,9 @@ func (w *Writer) DrainWarnings() []error {
 }
 
 // queueWarningLocked records the diagnostic of an append whose whole line
-// landed but did not sync. The append itself returned nil — the entry is a
-// record — so DrainWarnings is the only channel the sync failure has.
+// landed but did not sync, or of the background sync it was left to. The append
+// itself returned nil — the entry is a record — so DrainWarnings is the only
+// channel the sync failure has.
 func (w *Writer) queueWarningLocked(err error) {
 	w.retainedWarnings = append(w.retainedWarnings, err)
 	w.pendingWarnings.Store(int32(len(w.retainedWarnings)))
@@ -1079,7 +1153,9 @@ func (w *Writer) Close() error {
 	// Acquire mu so any in-flight Record finishes before we close.
 	w.mu.Lock()
 	w.closed.Store(true)
+	w.cancelSyncLocked()
 	w.mu.Unlock()
+	w.syncRuns.Wait() // a timer that already fired finds itself cancelled
 
 	var closeErr error
 	w.closeOnce.Do(func() {
@@ -1165,7 +1241,7 @@ func resumeWriterScan(fs afero.Fs, open func() (afero.File, error), expectedSess
 	// the scan or wholly after it: never a crash tail to truncate.
 	tail.mu.Lock()
 	defer tail.mu.Unlock()
-	header, entries, stored, nextSeq, recordedLength, _, err := scanForResumeCounting(f, expectedSessionID, wantRanges, supersede)
+	header, entries, stored, nextSeq, recordedLength, _, err := scanForResumeCounting(f, tail.recordedLength, expectedSessionID, wantRanges, supersede)
 	if err != nil {
 		_ = f.Close() // cleanup on error path; the scan error is what matters
 		tail.release()
@@ -1199,7 +1275,11 @@ type resumeDecodeStats struct {
 // sequence number, the recorded length, and the decode work it did. See
 // resumeDecodeStats. When wantRanges is set it also returns each entry's byte
 // range in entry order; otherwise that slice is nil.
-func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bool, supersede func(*Entry)) (Header, *Entries, []schema.TurnStored, int, int64, resumeDecodeStats, error) {
+//
+// recorded is the length a writer still open on the file has recorded, 0 when
+// there is none. The lines within it are records whatever follows them; behind
+// it, a compaction commit that a torn line cut short is truncated with that line.
+func scanForResumeCounting(f afero.File, recorded int64, expectedSessionID string, wantRanges bool, supersede func(*Entry)) (Header, *Entries, []schema.TurnStored, int, int64, resumeDecodeStats, error) {
 	// Validate complete v2 records while finding the next sequence and the byte
 	// boundary before any crash tail. The shared framer drains an arbitrarily
 	// large unterminated tail without retaining the file in memory.
@@ -1210,10 +1290,20 @@ func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bo
 	// reader of the file sees -- entries in file order, the first file-order
 	// error, and the truncation below -- and the pool reports both, so moving
 	// the decode off this goroutine changes only how long it takes.
+	info, err := f.Stat()
+	if err != nil {
+		return Header{}, nil, nil, 0, 0, resumeDecodeStats{}, fmt.Errorf("read transcript for resume: %w", err)
+	}
+	size := info.Size()
+	settled, torn, err := readSettledEnd(f, size)
+	if err != nil {
+		return Header{}, nil, nil, 0, 0, resumeDecodeStats{}, fmt.Errorf("read transcript for resume: %w", err)
+	}
+	settled = min(max(settled, recorded), torn)
+	hasPartialTail := torn < size
 	decode := newResumeDecoder(resumeDecodeWorkerCount(runtime.GOMAXPROCS(0)), supersede)
-	reader := bufio.NewReaderSize(f, 64*1024)
+	reader := bufio.NewReaderSize(io.LimitReader(f, settled), 64*1024)
 	var validLen int64
-	hasPartialTail := false
 	headerRead := false
 	var header Header
 	var stats resumeDecodeStats
@@ -1237,7 +1327,6 @@ func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bo
 			return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("read transcript for resume: %w", readErr)
 		}
 		if !complete {
-			hasPartialTail = bytesRead > 0
 			break
 		}
 		validLen += bytesRead

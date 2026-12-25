@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -1861,5 +1862,50 @@ func TestToolRegistry_SizeCapMeasuresReplayedArguments(t *testing.T) {
 		if ran := runs == i+1; ran != (i == 0) {
 			t.Fatalf("call %d executed = %v, want %v", i, ran, i == 0)
 		}
+	}
+}
+
+func TestRegistryRestrict(t *testing.T) {
+	registerAll := func(t *testing.T, names ...string) *Registry {
+		t.Helper()
+		reg := NewRegistry()
+		for _, name := range names {
+			if err := reg.Register(RegisteredTool{
+				Definition: llm.ToolDefinition{Name: name, Description: name},
+				Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+					return "ok", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return reg
+	}
+	for _, tc := range []struct {
+		name       string
+		registered []string
+		allowed    []string
+		resultTool string
+		want       []string
+	}{
+		{"keeps the allowed tools and communicate", []string{"read_file", "write_file", "grep", "shell", "communicate"}, []string{"read_file", "grep"}, "", []string{"communicate", "grep", "read_file"}},
+		{"an empty allowlist keeps only communicate", []string{"read_file", "shell", "communicate"}, nil, "", []string{"communicate"}},
+		{"communicate already allowed", []string{"shell", "communicate"}, []string{"shell", "communicate"}, "", []string{"communicate", "shell"}},
+		{"a named result tool is kept in place of communicate", []string{"read_file", "report_done", "communicate"}, []string{"read_file"}, "report_done", []string{"read_file", "report_done"}},
+		{"an allowed name that is not registered adds nothing", []string{"shell", "communicate"}, []string{"grep"}, "", []string{"communicate"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := registerAll(t, tc.registered...)
+			allowed := map[string]bool{}
+			for _, name := range tc.allowed {
+				allowed[name] = true
+			}
+
+			reg.Restrict(allowed, tc.resultTool)
+
+			if got := slices.Sorted(maps.Keys(reg.RegisteredNames())); !slices.Equal(got, tc.want) {
+				t.Errorf("tools after Restrict = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
