@@ -48,6 +48,7 @@ type Proc struct {
 	Ending     bool   // it runs no more, but the kernel is still taking it down
 	Exited     bool
 	Crashed    bool // by CrashAt
+	Fell       time.Time // when it ran for the last time, once it has ended
 	WaitStatus uint32
 	reaped     bool
 
@@ -506,6 +507,7 @@ func (k *Kernel) end(p *Proc, status uint32, why string) {
 	}
 	p.Why = fmt.Sprintf("%s (%s)", why, statusText(status))
 	p.WaitStatus = status
+	p.Fell = time.Now()
 	k.stopImage(p)
 	var takes time.Duration
 	if k.Teardown != nil {

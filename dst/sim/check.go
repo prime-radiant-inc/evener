@@ -128,6 +128,12 @@ func (r *Runner) chats() []*Chat {
 	return out
 }
 
+// justAsked reports whether the model was asked something a moment ago.
+func (r *Runner) justAsked() bool {
+	calls := r.W.Provider.Calls
+	return len(calls) > 0 && time.Duration(calls[len(calls)-1].At)*time.Microsecond > r.W.Now()-5*time.Second
+}
+
 // look opens every conversation in every client and in one of each kind that
 // has never been used, and compares what they show.
 func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*ViewState) {
@@ -154,6 +160,12 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 		out[c.Slot] = map[string]*PaneState{}
 		fresh := map[string]*PaneState{}
 		views := r.OpenEverywhere(c)
+		if r.justAsked() { // a timer ran out, say
+			r.quiet(5*time.Second, time.Minute)
+			for _, x := range w.Clients {
+				views[x.ID] = x.Look()
+			}
+		}
 		var rec *Record
 		if c.File != "" {
 			rec, _ = r.record(c)
@@ -887,7 +899,7 @@ func (r *Runner) watchProcesses() {
 		}
 		for _, c := range r.Chats {
 			if c.Daemon == p && c.ID != "" {
-				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died", c})
+				r.Ends = append(r.Ends, End{c.ID, p.Fell.Sub(r.W.Start).Microseconds(), "died", c})
 			}
 		}
 	}
