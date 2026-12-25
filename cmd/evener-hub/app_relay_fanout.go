@@ -335,6 +335,9 @@ func (r *hubRelay) startAcknowledgedFanout(
 				targets, wait := lookupTargets(pending.routingKey, pending.routing)
 				if wait {
 					kept = append(kept, pending)
+					if observe := observeHubRelayPendingKept.Load(); observe != nil {
+						(*observe)()
+					}
 					continue
 				}
 				publishDelivery(pending.delivery, targets)
