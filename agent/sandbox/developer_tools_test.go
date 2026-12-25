@@ -234,6 +234,9 @@ func (s stubProbeSystem) output(_ context.Context, name string, _ ...string) ([]
 	}
 	return nil, errors.New("no")
 }
+func (s stubProbeSystem) outputEnv(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
+	return s.output(ctx, name, args...)
+}
 
 // TestProbeDeveloperToolRootsHandlesAMissingToolchain: xcode-select failing, or
 // naming a directory that does not exist, must contribute nothing rather than

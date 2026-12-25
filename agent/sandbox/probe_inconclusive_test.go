@@ -52,6 +52,9 @@ func (checkScriptSystem) combinedOutput(context.Context, string, ...string) ([]b
 func (s checkScriptSystem) output(context.Context, string, ...string) ([]byte, error) {
 	return []byte("6.8.0"), s.kernelErr
 }
+func (s checkScriptSystem) outputEnv(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
+	return s.output(ctx, name, args...)
+}
 
 func linuxBwrapProbeSystem(home string, runs *int, results ...error) checkScriptSystem {
 	return checkScriptSystem{osName: "linux", home: home, bwrapFound: true, runs: runs, results: results}

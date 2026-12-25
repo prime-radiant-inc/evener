@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/identifier"
@@ -128,10 +129,11 @@ func TestGoRootRefusesSharedTrees(t *testing.T) {
 type goRootProbeSystem struct {
 	stubProbeSystem
 	goBin             string
-	noGoOnProcessPath bool // this process's PATH holds no go
-	goEnvErr          error
-	outsideModule     string // GOROOT as answered from a directory with no go.mod
-	insideModule      string // GOROOT as answered from inside the evener module
+	noGoOnProcessPath bool      // this process's PATH holds no go
+	goEnvErr          error     //
+	goEnv             *[]string // receives the environment the probe hands go, when set
+	outsideModule     string    // GOROOT as answered from a directory with no go.mod
+	insideModule      string    // GOROOT as answered from inside the evener module
 	goBinaryPresent   bool
 }
 
@@ -159,6 +161,15 @@ func (s goRootProbeSystem) output(ctx context.Context, name string, args ...stri
 
 func (s goRootProbeSystem) nonDirectoryFile(path string) bool {
 	return s.goBinaryPresent && (path == filepath.Join(s.outsideModule, "bin", "go") || path == filepath.Join(s.insideModule, "bin", "go"))
+}
+
+// outputEnv hands the probe's environment to the slice goEnv names, then answers
+// as output.
+func (s goRootProbeSystem) outputEnv(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	if s.goEnv != nil {
+		*s.goEnv = env
+	}
+	return s.output(ctx, name, args...)
 }
 
 // TestProbeGoRootNamesTheToolchainOnPath: the probe asks the go on PATH for its
@@ -204,6 +215,43 @@ func TestProbeGoRootContributesNothing(t *testing.T) {
 				t.Errorf("probeGoRoot = %q, want nothing", got)
 			}
 		})
+	}
+}
+
+// TestProbeGoRootRunsGoWithoutAConfigDirectory: go records telemetry under the
+// user's configuration directory, from a child that outlives the command, so a
+// caller that redirected that directory and removes it afterwards races the
+// writer. The probe hands go no such directory and passes everything else
+// through.
+func TestProbeGoRootRunsGoWithoutAConfigDirectory(t *testing.T) {
+	t.Parallel()
+	onPath, _ := goRootDirs(t)
+	var goEnv []string
+	system := goRootProbeSystem{
+		goBin:           filepath.Join(onPath, "bin", "go"),
+		goEnv:           &goEnv,
+		outsideModule:   onPath,
+		goBinaryPresent: true,
+	}
+	system.env = map[string]string{
+		"HOME":            "/Users/tester/session-home",
+		"XDG_CONFIG_HOME": "/Users/tester/session-config",
+		"GOROOT":          onPath,
+		"PATH":            "/usr/bin:/bin",
+	}
+	if got := probeGoRoot(system); got != onPath {
+		t.Fatalf("probeGoRoot = %q, want %q", got, onPath)
+	}
+	if len(goEnv) == 0 {
+		t.Fatal("the probe handed go no environment")
+	}
+	for _, kv := range goEnv {
+		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+			t.Errorf("the probe handed go the caller's configuration directory: %s", kv)
+		}
+	}
+	if !slices.Contains(goEnv, "GOROOT="+onPath) {
+		t.Errorf("the probe dropped the rest of the environment: %v", goEnv)
 	}
 }
 

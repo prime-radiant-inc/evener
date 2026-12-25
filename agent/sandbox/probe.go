@@ -411,6 +411,7 @@ type probeSystem interface {
 	run(context.Context, string, ...string) error
 	combinedOutput(context.Context, string, ...string) ([]byte, error)
 	output(context.Context, string, ...string) ([]byte, error)
+	outputEnv(context.Context, []string, string, ...string) ([]byte, error)
 }
 
 type hostProbeSystem struct{}
@@ -489,7 +490,15 @@ func (hostProbeSystem) combinedOutput(ctx context.Context, name string, args ...
 }
 
 func (hostProbeSystem) output(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).Output()
+	return hostProbeSystem{}.outputEnv(ctx, nil, name, args...)
+}
+
+// outputEnv runs the command with env as its whole environment; nil leaves it
+// inheriting this process's.
+func (hostProbeSystem) outputEnv(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = env
+	return cmd.Output()
 }
 
 // probeCommandTimeout bounds each capability-probe subprocess.
@@ -1201,7 +1210,10 @@ func probeGoRoot(system probeSystem) string {
 	// Ask from a directory with no go.mod. Inside a module whose go.mod wants a
 	// newer Go, the go command switches to the toolchain it downloaded into its
 	// module cache and reports that toolchain's root, not the one it runs from.
-	out, err := system.output(ctx, goBin, "env", "-C", "/", "GOROOT")
+	// go also records telemetry under the user's configuration directory, from
+	// a child that outlives the command, so it is handed no such directory: a
+	// caller may have redirected it somewhere it is about to remove.
+	out, err := system.outputEnv(ctx, goProbeEnv(system.environ()), goBin, "env", "-C", "/", "GOROOT")
 	if err != nil {
 		return ""
 	}
@@ -1210,6 +1222,21 @@ func probeGoRoot(system probeSystem) string {
 		return ""
 	}
 	return root
+}
+
+// goProbeEnv is this process's environment without the variables that locate the
+// user's configuration directory: Go reads telemetry and its env file from
+// there, and neither decides where the go binary's own toolchain lives. A GOROOT
+// set with `go env -w` is therefore not seen; the binary's location answers.
+func goProbeEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // goPathEntries returns the GOPATH entries the go command uses on this host: the
