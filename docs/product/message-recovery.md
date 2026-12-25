@@ -104,7 +104,11 @@ identity and attempt evidence as the wire's one retained evidence row, so a
 late receipt or refusal still reconciles through it, whichever generation the
 authoritative feed names; repeated requeues bound retention to that one
 evidence row beside the live successor, and the wire's settlement or removal
-retires it with the rest.
+retires it with the rest. The live successor always owns the row and its
+controls, whether a press or an automatic history check requeued the message
+and wherever the evidence row sorts. When a daemon stops before it settles such
+a message, its saved session cannot prove the outcome: Retry stays disabled,
+and **Edit message** and **Remove from queue** let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
