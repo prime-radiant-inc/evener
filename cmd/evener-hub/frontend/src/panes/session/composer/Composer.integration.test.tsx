@@ -1626,7 +1626,7 @@ test("a successful strip-triggered drain clears the composer's own text and draf
   await user.click(drainButton());
 
   await waitFor(() => expect((textarea() as HTMLDivElement).textContent).toBe(""));
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_a")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 // Mirrors this file's own "text typed while a send is still in flight

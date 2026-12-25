@@ -1176,7 +1176,7 @@ test("a built-in invocation (/goal) runs the RPC instead of sending, and clears 
   await waitFor(() => expect(editor.textContent).toBe(""));
   expect(goalCall).toEqual({ ref: "ref_builtin_goal", objective: "fix the login bug" });
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_builtin_goal")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_builtin_goal")).toEqual({ text: "", skillNames: [] }));
 });
 
 test("a successful /goal response fallback shows the goal row without rehydration", async () => {

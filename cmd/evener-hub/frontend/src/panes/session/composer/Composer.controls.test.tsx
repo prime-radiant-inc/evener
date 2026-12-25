@@ -40,7 +40,6 @@ import {
   mountComposer,
   mountComposerWithHandle,
   PAST_THREAD_CAPABILITIES,
-  pendingAskTurns,
   readResponse,
   steerButton,
   stopButton,
@@ -1426,79 +1425,6 @@ test("Send keeps its label while a turn runs", async () => {
   act(() => replaceEditorText(textarea(), "draft"));
   expect(idleLabel).not.toBe("");
   expect(submitButton().textContent).toBe(idleLabel);
-});
-
-// cezn: Send and Steer sit side by side while a turn runs, and Send's own
-// label never changes whether it fires now or queues - only the tooltip
-// above disambiguates, and it needs a 300ms hover nobody mid-flow gives it.
-// This caption says the same thing the tooltip does, WITHOUT a hover -
-// always on screen the instant the control row itself is, non-color
-// (plain caption text), and it never touches the Send/Steer labels
-// themselves (additive only, per Composer.tsx's own top-of-file reasoning
-// for keeping one label).
-test("the timing caption is absent when a turn is busy and queueing is available", async () => {
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
-  });
-  expect(screen.queryByText(/send queues until the agent stops/i)).toBeNull();
-});
-
-// Idle Send is unambiguous (there's no Steer beside it, and no timing
-// question to answer), so the caption would be noise there - it only earns
-// its place while the ambiguity it resolves actually exists.
-test("the timing caption is absent when nothing is running", async () => {
-  await mountComposer("ref_a", { status: { type: "idle" } });
-  expect(screen.queryByText(/queues until the agent stops/i)).toBeNull();
-});
-
-// A turn can be busy (Stop/Steer showing) while the source has explicitly
-// advertised no queue capability - deriveSendQueueAvailability's own
-// both-false branch. Send is disabled there (canCompose is false), so a
-// caption claiming it queues would be a lie; this pins the caption to
-// availability.canQueue, not to `busy` alone.
-// status can read "active" before turn/started has populated activeTurnId
-// (a hydrate cut inside that window, or a session holding queued work) -
-// Stop/Steer follow the status there (isTurnActive), and the caption stays
-// absent all the same.
-test("the timing caption is absent while status reads active but no turn has actually started yet", async () => {
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 } },
-  });
-  expect(screen.queryByText(/queues until the agent stops/i)).toBeNull();
-});
-
-test("the timing caption is absent when busy but the source advertises no queue capability", async () => {
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    evener: {
-      ref: "ref_a",
-      capabilities: { ...FULL_CAPABILITIES, queue: false },
-      queue: { revision: 0 },
-      activeTurnId: "turn_1",
-    },
-  });
-  expect(screen.queryByText(/queues until the agent stops/i)).toBeNull();
-});
-
-// The timing caption has been removed entirely (kata mx43), but this test
-// verifies the removal is complete by confirming it does not appear even in
-// scenarios where it previously would have shown.
-test("the timing caption is absent while an ask_user question is pending, even though the turn is busy and queueing is available", async () => {
-  await mountComposer("ref_a", {
-    status: { type: "active" },
-    // askPending: see the comment on the other pendingAskTurns() call site above.
-    evener: {
-      ref: "ref_a",
-      capabilities: FULL_CAPABILITIES,
-      queue: { revision: 0 },
-      activeTurnId: "turn_1",
-      askPending: true,
-    },
-    ...pendingAskTurns(),
-  });
-  expect(screen.queryByText(/queues until the agent stops/i)).toBeNull();
 });
 
 // --- send / queue routing ---------------------------------------------------

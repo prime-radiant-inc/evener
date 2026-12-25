@@ -691,18 +691,14 @@ test("an unsupported Copilot model roster blocks setup completion", async () => 
   });
   vi.useRealTimers();
 
-  await waitFor(() => expect(document.querySelector('form#provider-connection-form button[type="submit"]')).toBeNull());
-  // Copilot keeps no unverified completion action. If one is offered,
-  // activating it must not connect the provider either.
-  const unverified = await screen.findByRole("button", { name: "Continue without verification" }).catch(() => null);
-  if (unverified) {
-    await waitFor(() => expect((unverified as HTMLButtonElement).disabled).toBe(false));
-    await user.click(unverified);
-  }
+  // The check has answered once its submit action is gone.
+  await waitFor(() => {
+    expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
+    expect(document.querySelector('button[type="submit"][form="provider-connection-form"]')).toBeNull();
+  });
+  // Copilot keeps no unverified completion action.
+  expect(screen.queryByRole("button", { name: "Continue without verification" })).toBeNull();
   expect(connected).not.toHaveBeenCalled();
-  expect(unverified).toBeNull();
-
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
   expect(document.querySelector('[role="status"][data-state="success"]')).toBeNull();
 });
 

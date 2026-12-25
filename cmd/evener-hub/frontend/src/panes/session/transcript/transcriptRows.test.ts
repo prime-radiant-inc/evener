@@ -586,6 +586,20 @@ describe("transcriptRowsForProjection action groups", () => {
     expect(footer.showTurnSeparator).toBe(true);
   });
 
+  test("a hidden-steering turn does not split the action group around it", () => {
+    const model = threadWith([
+      turn("turn_1", [readCall("call_1", "turn_1")]),
+      turn("turn_hidden", [item("steer_hidden", "steering", { steeringKind: "notification", text: "tick" })]),
+      turn("turn_2", [readCall("call_2", "turn_2")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("chat")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected one action group");
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1", "call_2"]);
+  });
+
   test("a growing turn rechecks a notification only when the item changes", () => {
     let reads = 0;
     const completed = notificationWireItem("job-shell-completed");

@@ -1358,8 +1358,8 @@ When the ratchet fails, the fix is the test, not the number. Re-measuring,
 re-blessing or widening a budget to clear a failing run records the load
 dependence instead of removing it: restructure the test so it no longer
 depends on elapsed time. A uniformly slow host is not a regression — the
-failure limits scale by the run's own medians (see [Scaling by the Run's
-Speed](#scaling-by-the-runs-speed)) — but a package or test genuinely over
+failure limits scale by how slow the runner was (see [Scaling by the Runner's
+Speed](#scaling-by-the-runners-speed)) — but a package or test genuinely over
 its budget gets faster, never re-blessed.
 
 In CI the check is a job of its own, `timing-budget`, over the rows the parts
@@ -1408,20 +1408,30 @@ its shard processes' CPU into one `CPU` row; its `SUM` row is the shard phase's
 wall time. A Go package that ran tests and has no `CPU` row is a broken
 measurement, nonzero in every mode, never judged by its wall time instead.
 
-### Scaling by the Run's Speed
+### Scaling by the Runner's Speed
 
 Runners differ: on one commit an EPYC 9V45 runner ran the root lane about 25%
 faster than a Xeon 8370C or EPYC 7763, in CPU and wall time alike. Failure
-limits therefore scale by the run's slowdown, the median measured/budget ratio
-over at least three packages budgeted at 5s or more, when above 1, so a
-uniformly slow runner does not fail the gate while one package far above its
-peers still does. Each measure has its own median: the CPU median scales the
-CPU limit, and the wall median scales the wall backstop, the wall rule for
-rows without CPU, and the named per-test ceilings, which are wall times.
-CI judges the root module's rows, the other modules' and the frontend's apart,
-each with its own medians. The parts of a lane run on different runners, so a
-part whose runner alone is slow is scaled only as far as it moves its module's
-median.
+limits therefore scale by the runner's slowdown, the median measured/budget
+ratio of the other packages it measured, when above 1, so a uniformly slow
+runner does not fail the gate while one package far above its neighbours still
+does. A package's own ratio stays out of its median, or one that got more
+expensive would raise its own limit. Each measure has its own median: the CPU
+median scales the CPU limit, and the wall median scales the wall backstop, the
+wall rule for rows without CPU, and the named per-test ceilings, which are wall
+times.
+
+The parts of a lane run on different runners, so the check gets one rows file
+per part and judges each by its own medians. A slow runner excuses only what it
+measured, and a package split over several parts is held to its budget by the
+sum of its shares, each scaled by its own runner. Only a package that the part
+measured whole and that is budgeted above the 2s floor counts toward a median:
+the floor says nothing about what a package costs. With fewer than three such
+neighbours a package is held to the plain limits, because one or two ratios
+cannot tell a slow runner from a package that got more expensive. The parts that
+run a single package (`root-hub-*`, `root-cli`, `root-repo`, `root-index`,
+`agent-*`) and the frontend's are always in that case.
+
 Warnings stay on the raw ratio. Across five runs of one commit on three CPU
 models, a package's CPU after scaling varied by at most 1.14x run to run
 (`internal/plugins`, which drives real git, 1.27x), its wall time by up to
