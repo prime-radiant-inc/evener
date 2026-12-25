@@ -165,31 +165,39 @@ const required = ['receipt','daily','configuration','extensions'].flatMap(scenar
 async function fixture(t) {
  return candidateFixture(t, required);
 }
-test('validates all 24 rows and rejects a native requirement',async t=>{const f=await fixture(t);assert.equal((await artifacts.validateCandidate(f.root,required,{sourceRoot:f.repo})).rows.length,24);await assert.rejects(artifacts.validateCandidate(f.root,[{scenario:'receipt',surface:'native',checkpoint:'entry'}],{sourceRoot:f.repo}));});
+test('validates all 24 rows and rejects a native requirement',async t=>{const f=await fixture(t);assert.equal((await artifacts.validateCandidate(f.root,required,{sourceRoot:f.repo})).rows.length,24);await assert.rejects(artifacts.validateCandidate(f.root,[{scenario:'receipt',surface:'native',checkpoint:'entry'}],{sourceRoot:f.repo}),{code:'unsupported-row'});});
+// Each mutation names the check that must refuse it, so another check cannot
+// stand in for it.
 const mutations={
- 'missing row':async f=>f.manifest.rows.pop(),
- 'missing image':async f=>rm(join(f.root,f.manifest.rows[0].file)),
- 'missing text':async f=>rm(join(f.root,f.manifest.rows[0].text.file)),
- 'failed assertion':async f=>f.manifest.rows[0].assertions[0].passed=false,
- 'empty assertions':async f=>f.manifest.rows[0].assertions=[],
- 'failed scenario':async f=>f.manifest.rows[0].result='failed',
- 'zero bytes':async f=>writeFile(join(f.root,f.manifest.rows[0].file),''),
- 'invalid PNG with matching hash':async f=>{const b=Buffer.from('not PNG');await writeFile(join(f.root,f.manifest.rows[0].file),b);f.manifest.rows[0].sha256=hash(b);},
- 'truncated PNG with matching hash':async f=>{const b=(await readFile(join(f.root,f.manifest.rows[0].file))).subarray(0,40);await writeFile(join(f.root,f.manifest.rows[0].file),b);f.manifest.rows[0].sha256=hash(b);},
- 'wrong dimensions':async f=>f.manifest.rows[0].dimensions.width=1,
- 'wrong hash':async f=>f.manifest.rows[0].sha256='0'.repeat(64),
- 'wrong text hash':async f=>f.manifest.rows[0].text.sha256='0'.repeat(64),
- 'duplicate IDs':async f=>f.manifest.rows.push(f.manifest.rows[0]),
- 'stale dirty source':async f=>writeFile(join(f.repo,'go.mod'),'module changed\n'),
- 'extra asset':async f=>writeFile(join(f.root,'extra.txt'),'extra'),
- 'traversal':async f=>f.manifest.rows[0].file='../escape.png',
- 'symlink':async f=>{const p=join(f.root,f.manifest.rows[0].file);await rm(p);await symlink(join(f.repo,'docs/assets/tutorials/approved.png'),p);},
- 'manifest canary':async f=>f.manifest.note='credential-canary-123',
- 'transcript canary':async f=>{const s='credential-canary-123';await writeFile(join(f.root,f.manifest.rows[0].text.file),s);f.manifest.rows[0].text.sha256=hash(s);},
- 'private path':async f=>f.manifest.note='/Users/private/home',
- 'false completeness':async f=>f.manifest.complete=false,
+ 'missing row':['coverage',f=>f.manifest.rows.pop()],
+ 'missing image':['ENOENT',f=>rm(join(f.root,f.manifest.rows[0].file))],
+ 'missing text':['ENOENT',f=>rm(join(f.root,f.manifest.rows[0].text.file))],
+ 'failed assertion':['failed-evidence',f=>f.manifest.rows[0].assertions[0].passed=false],
+ 'empty assertions':['failed-evidence',f=>f.manifest.rows[0].assertions=[]],
+ 'failed scenario':['failed-evidence',f=>f.manifest.rows[0].result='failed'],
+ 'invalid PNG with matching hash':['invalid-image',async f=>{const b=Buffer.from('not PNG');await writeFile(join(f.root,f.manifest.rows[0].file),b);f.manifest.rows[0].sha256=hash(b);}],
+ 'truncated PNG with matching hash':['invalid-image',async f=>{const b=(await readFile(join(f.root,f.manifest.rows[0].file))).subarray(0,40);await writeFile(join(f.root,f.manifest.rows[0].file),b);f.manifest.rows[0].sha256=hash(b);}],
+ 'wrong dimensions':['image-dimensions',f=>f.manifest.rows[0].dimensions.width=1],
+ 'wrong hash':['image-hash',f=>f.manifest.rows[0].sha256='0'.repeat(64)],
+ 'wrong text hash':['text-hash',f=>f.manifest.rows[0].text.sha256='0'.repeat(64)],
+ 'duplicate IDs':['duplicate-checkpoint',f=>f.manifest.rows.push(f.manifest.rows[0])],
+ 'stale dirty source':['stale-source',f=>writeFile(join(f.repo,'go.mod'),'module changed\n')],
+ 'extra asset':['undeclared-file',f=>writeFile(join(f.root,'extra.txt'),'extra')],
+ 'traversal':['noncanonical-path',f=>f.manifest.rows[0].file='../escape.png'],
+ 'symlink':['symlink',async f=>{const p=join(f.root,f.manifest.rows[0].file);await rm(p);await symlink(join(f.repo,'docs/assets/tutorials/approved.png'),p);}],
+ 'manifest canary':['private-data',f=>f.manifest.note='credential-canary-123'],
+ 'transcript canary':['private-data',async f=>{const s='credential-canary-123';await writeFile(join(f.root,f.manifest.rows[0].text.file),s);f.manifest.rows[0].text.sha256=hash(s);}],
+ 'private path':['private-data',f=>f.manifest.note='/Users/private/home'],
+ 'false completeness':['completeness',f=>f.manifest.complete=false],
+ 'wrong representation':['representation',f=>f.manifest.rows[0].representation='web-screenshot'],
+ 'native mislabeled as verified':['coverage',f=>f.manifest.rows[0].surface='native'],
+ 'native deferral missing':['native-deferral',f=>f.manifest.deferredSurfaces=[]],
+ 'invalid revision':['invalid-provenance',f=>f.manifest.sourceRevision='unknown'],
+ 'invalid digest':['invalid-provenance',f=>f.manifest.sourceTreeDigest=''],
+ 'array revision':['invalid-provenance',f=>f.manifest.sourceRevision=[f.manifest.sourceRevision]],
+ 'array digest':['invalid-provenance',f=>f.manifest.sourceTreeDigest=[f.manifest.sourceTreeDigest]],
 };
-for(const [name,mutate] of Object.entries(mutations)) test(`rejects ${name}`,async t=>{const f=await fixture(t);await mutate(f);await f.save();await assert.rejects(artifacts.validateCandidate(f.root,required,{sourceRoot:f.repo}));});
+for(const [name,[code,mutate]] of Object.entries(mutations)) test(`rejects ${name}`,async t=>{const f=await fixture(t);await mutate(f);await f.save();await assert.rejects(artifacts.validateCandidate(f.root,required,{sourceRoot:f.repo}),{code});});
 test('source digest includes dirty and untracked active source but excludes deferred native',async t=>{const f=await fixture(t);const before=await artifacts.sourceTreeDigest(f.repo);await mkdir(join(f.repo,'agent'));await writeFile(join(f.repo,'agent/new.go'),'package agent');assert.notEqual(await artifacts.sourceTreeDigest(f.repo),before);const active=await artifacts.sourceTreeDigest(f.repo);await mkdir(join(f.repo,'mobile-native'));await writeFile(join(f.repo,'mobile-native/a.ts'),'native');assert.equal(await artifacts.sourceTreeDigest(f.repo),active);});
 test('source digest covers runtime dependencies outside agent',async t=>{const f=await fixture(t);const before=await artifacts.sourceTreeDigest(f.repo);await mkdir(join(f.repo,'llm'));await writeFile(join(f.repo,'llm/provider.go'),'package llm');assert.notEqual(await artifacts.sourceTreeDigest(f.repo),before);});
 test('cancelled generation cannot mark a collected candidate complete',async t=>{
@@ -212,7 +220,7 @@ test('subset coverage stays incomplete and cannot satisfy the full requirement',
  for(const row of f.manifest.rows.slice(3)){await rm(join(f.root,row.file));if(row.text)await rm(join(f.root,row.text.file));}
  f.manifest.rows=f.manifest.rows.slice(0,3);f.manifest.coverage=subset;f.manifest.complete=false;await f.save();
  assert.equal((await artifacts.validateCandidate(f.root,subset,{sourceRoot:f.repo})).complete,false);
- await assert.rejects(artifacts.validateCandidate(f.root,required,{sourceRoot:f.repo}));
+ await assert.rejects(artifacts.validateCandidate(f.root,required,{sourceRoot:f.repo}),{code:'coverage'});
 });
 test('refuses unsafe output and preserves approved bytes through success, failure and interruption',async t=>{
  const f=await fixture(t);const publicationFile=join(f.repo,'docs-site/publication.json');const before=await readFile(publicationFile);const image=join(f.repo,'docs/assets/tutorials/approved.png');const imageHash=hash(await readFile(image));
