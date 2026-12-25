@@ -1171,7 +1171,10 @@ type Session struct {
 	notifyWakeHolds    int
 	notifyWakeDeferred bool
 	notifyFunc         func()
-	jobNotifyRetry     backoffTimer
+	// notifyWakeRefused is true while a notification wake the entry gate
+	// refused has not been followed by a notification turn. Guarded by mu.
+	notifyWakeRefused bool
+	jobNotifyRetry    backoffTimer
 	// jobNotifyCallbacks counts in-flight scheduled notification retry
 	// callbacks, including callbacks begun before retirement controller
 	// attachment. Guarded by pendingJobNotifsMu.
