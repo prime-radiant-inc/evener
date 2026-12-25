@@ -242,9 +242,10 @@ func listLines(list []Listed) []string {
 func diffRows(a, b []Row) string {
 	partial, texts := map[string]bool{}, map[string]string{}
 	for _, x := range append(slices.Clone(a), b...) {
-		// Of a message over 16 KiB, a list of rows holds only the beginning.
+		// Of a message over 16 KiB, a list of rows holds only the beginning,
+		// and of a notification that long only its headings.
 		y, both := texts[x.Key]
-		if x.Partial || both && max(len(x.Text), len(y)) > 16<<10 && (strings.HasPrefix(x.Text, y) || strings.HasPrefix(y, x.Text)) {
+		if x.Partial || both && x.Kind == "steering" && max(len(x.Text), len(y)) > 16<<10 || both && max(len(x.Text), len(y)) > 16<<10 && (strings.HasPrefix(x.Text, y) || strings.HasPrefix(y, x.Text)) {
 			partial[x.Key] = true
 		}
 		texts[x.Key] = x.Text
@@ -257,6 +258,9 @@ func rowLines(rows []Row, partial map[string]bool) []string {
 	for _, x := range rows {
 		if partial[x.Key] {
 			x.Output, x.Text = "", x.Text[:min(len(x.Text), 200)]
+			if x.Kind == "steering" {
+				x.Text = ""
+			}
 		}
 		if x.Kind == "seenDivider" { // where this reader stopped reading
 			continue
