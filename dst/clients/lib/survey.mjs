@@ -8,6 +8,8 @@ const PATIENCE = 16_000;
 const LULL = 200;
 const AGAIN = 2_500;
 const LULLS = 10;
+// Many answers can come one after the other over a slow connection. As long as some do, the wait begins again.
+const QUEUES = 20;
 // A client on which this many things never finish loading is not worth more of the simulation's time.
 const TOO_LATE = 6;
 
@@ -51,7 +53,16 @@ export class Survey {
     const { realm } = this;
     if (this.over) return void (await realm.until(() => true));
     await realm.until(() => false, BEAT);
-    for (let i = 0; await realm.until(() => this.loading().length === 0, PATIENCE); i++) {
+    const quiet = async () => {
+      for (let i = 0; i < QUEUES; i++) {
+        const before = this.loading().map(([key]) => key);
+        if (await realm.until(() => this.loading().length === 0, PATIENCE)) return true;
+        const now = new Set(this.loading().map(([key]) => key));
+        if (before.every((key) => now.has(key))) return false;
+      }
+      return false;
+    };
+    for (let i = 0; await quiet(); i++) {
       if (i === LULLS || !(await realm.until(() => this.loading().length > 0, LULL))) return;
     }
     for (const [key, what] of this.loading()) {

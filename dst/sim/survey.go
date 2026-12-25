@@ -66,7 +66,7 @@ func (r *Runner) surveyOnce(chat *Chat, whole bool) map[string]map[string][]stri
 			ended[c] = taken
 		}
 	}
-	for range 120 {
+	for range 600 { // over a slow connection a long list of jobs takes minutes to open
 		if !slices.ContainsFunc(asked, func(c *Client) bool { return !ended[c] }) || w.stopped() {
 			break
 		}
