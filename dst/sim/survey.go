@@ -79,11 +79,18 @@ var contextUse = regexp.MustCompile(`(Context: )[\d.]+K?( of [\d.]+K? tokens use
 // Nobody else knows of them, and they stand below everything that was said.
 var ownRow = regexp.MustCompile(`^li\[kind=(blocked|canceled|control-failure|orphaned|recovery|refused|refused-stop)\]`)
 
+// ownNotice is what a phone says of the last thing that its person tried in
+// vain. That the outcome is not known is no such notice: it has to end.
+var ownNotice = regexp.MustCompile(`^action-error:(not-sent|refused) `)
+
 func readable(lines []string) []string {
 	var out []string
 	for _, l := range lines {
 		if ownRow.MatchString(l) {
 			break
+		}
+		if ownNotice.MatchString(l) {
+			continue
 		}
 		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}"))
 	}
