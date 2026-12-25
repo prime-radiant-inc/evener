@@ -568,12 +568,17 @@ whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
 an established empty source. Current job sources need no repeated probe; invalidated
 unchanged sources revalidate their file evidence without replaying records.
-Cold sources are never created or scanned merely for a badge. Source replacement
-or shrinkage retires establishment rather than rebuilding replacement history.
+A descendant admitted after an established source above it was opened is new:
+its journal holds nothing older, so a summary folds it from its start within the
+same budget, and an open client counts a subagent started while it watches.
+Every other cold source, such as a descendant that predates that source, is
+never created or scanned merely for a badge. Source replacement or shrinkage
+retires establishment rather than rebuilding replacement history.
 Establishing retained child ancestry may advance the root delegate journal in
 bounded steps. Optional summary `refreshPending` identifies bounded recovery of
-established source evidence; its absence means no such demand. Cold unknown
-counts and retained registrations with unproved armed state do not set it.
+established source evidence or of a new descendant's journal; its absence means
+no such demand. Other cold unknown counts and retained registrations with
+unproved armed state do not set it.
 Footer and sidebar badges show a dash for unknown counts and name that state
 explicitly for assistive technology. Unknown evidence does not imply that a read
 is pending; collection views show their own loading progress.
