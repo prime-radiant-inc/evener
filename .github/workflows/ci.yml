@@ -33,7 +33,7 @@ env:
   # A fetch from GitHub normally takes seconds, but now and then one crawls for
   # minutes, and a merge waits for its slowest job. Git gives up on a fetch that
   # stays under 1 MB/s for 15 s, and actions/checkout then tries again, up to
-  # three times in all. On some machines every try crawls, so each job then
+  # three times in all. On some machines every try crawls, so a lane then
   # fetches once more without the limit.
   GIT_HTTP_LOW_SPEED_LIMIT: 1000000
   GIT_HTTP_LOW_SPEED_TIME: 15
@@ -72,15 +72,7 @@ jobs:
     steps:
       # The pull request's merge commit and its first parent, the base it
       # merges onto: HEAD^1...HEAD is exactly what the merge changes.
-      - id: checkout
-        uses: actions/checkout@v7
-        continue-on-error: true
-        with:
-          fetch-depth: 2
-      - if: ${{ steps.checkout.outcome == 'failure' }}
-        uses: actions/checkout@v7
-        env:
-          GIT_HTTP_LOW_SPEED_LIMIT: 0
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
@@ -655,20 +647,16 @@ jobs:
       # go-cache-save deletes this kind's superseded entry before saving (#7025).
       actions: write
     steps:
+      # The base revision is read in a detached worktree, which takes the full
+      # history: too much to finish on a crawling machine. A merge group compares
+      # nothing and needs only its own commit.
       - id: checkout
         uses: actions/checkout@v7
-        continue-on-error: true
+        continue-on-error: ${{ github.event_name == 'merge_group' }}
         with:
-          # The base revision is read in a detached worktree.
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'merge_group' && 1 || 0 }}
           persist-credentials: false
-      - if: ${{ steps.checkout.outcome == 'failure' }}
-        uses: actions/checkout@v7
-        env:
-          GIT_HTTP_LOW_SPEED_LIMIT: 0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         with:
