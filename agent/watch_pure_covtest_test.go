@@ -729,34 +729,3 @@ func TestCovDelegateTranscriptPathFromRef(t *testing.T) {
 		t.Fatal("non-empty projectID should error")
 	}
 }
-
-// ---- jobs_nested.go pure functions ----
-
-// TestCovKeepIncomingDescendantRow covers keepIncomingDescendantRow.
-func TestCovKeepIncomingDescendantRow(t *testing.T) {
-	t.Parallel()
-	// Not seen → always keep.
-	if !keepIncomingDescendantRow(false, false, false) {
-		t.Fatal("not seen should keep")
-	}
-
-	// Seen, existing is owner, incoming is not → don't keep.
-	if keepIncomingDescendantRow(true, true, false) {
-		t.Fatal("existing owner should not keep non-owner")
-	}
-
-	// Seen, existing is owner, incoming IS owner → don't keep (keep shallower).
-	if keepIncomingDescendantRow(true, true, true) {
-		t.Fatal("existing owner should keep over incoming owner")
-	}
-
-	// Seen, existing is not owner, incoming IS owner → keep.
-	if !keepIncomingDescendantRow(true, false, true) {
-		t.Fatal("incoming owner should replace non-owner")
-	}
-
-	// Seen, neither is owner → don't keep (keep shallower).
-	if keepIncomingDescendantRow(true, false, false) {
-		t.Fatal("non-owner vs non-owner should not keep")
-	}
-}

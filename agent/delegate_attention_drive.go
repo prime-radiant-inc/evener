@@ -226,17 +226,22 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 		// ready bindings — its cleanup would no-op and leave the delegate
 		// running in the controller's live state forever, ineligible for every
 		// later start. The launch refused after the commit, so the generation
-		// is failed the way any unlaunched start is, quiescence report
+		// is failed the way a finished run is settled, quiescence report
 		// included, or the delegate stays refused as still finalizing.
-		plans, finishErr := s.delegateController.FinishGeneration(started.lease, delegatePermanentStartFailure(launchErr, "launch_failed"))
-		if executeErr := s.executeDelegateMutationPlans(plans); finishErr == nil {
-			finishErr = executeErr
+		failed := subagentFinalize{
+			finish:    delegatePermanentStartFailure(launchErr, "launch_failed"),
+			lease:     started.lease,
+			stableRun: true,
 		}
-		s.releaseFinishedGeneration(started.lease, sub.sess)
+		failed.finish.endedAt = sub.sess.sclock().Now()
+		finishErr := sub.settleRun(failed)
 		s.emit(warningDataFromError("launch delegate attention", errors.Join(launchErr, finishErr)))
 		// The run never started, so no request presented the trigger. Drop the
 		// latch and leave the row durably queued for the next drive.
 		sub.sess.clearAcceptedDelegateTrigger()
+		if s.delegateController.finalizationRetryOwed(started.lease, finishErr) {
+			sub.scheduleFinalizationRetry(failed, jobNotificationRetryInitialDelay)
+		}
 		s.delegateController.retryDelegateAttentionLater()
 	}
 	return true

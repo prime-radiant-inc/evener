@@ -712,10 +712,11 @@ queued send). Shipped `79cdb7b30`.
 Verdict **CHANGED.** The banner survives but is deliberately off the colour
 allowlist — `shell/ConnectionBanner.module.css` says "same understated treatment
 either state, not a loud color", declining the mockup's amber-while-reconnecting
-rule. **Queued send does not exist:** `appwire-client/typescript/client.ts:request` rejects
-immediately whenever the connection is not ready, so a send while disconnected
-simply fails. The comment there points at a server-side auto-resume layer as the
-replacement resilience strategy. `TurnFailureEndCap` (mockup 15's Alt C idea) is
+rule. Queued send is live in the durable outbox: a message sent while the hub is
+away waits there and
+[goes out after the reconnect](../product/message-recovery.md#the-order-of-a-clients-own-messages).
+`appwire-client/typescript/client.ts:request` itself rejects whenever the
+connection is not ready. `TurnFailureEndCap` (mockup 15's Alt C idea) is
 live and matches well.
 
 **16 · Blocking needs-you** — chose A (amber container + blue button) + C
