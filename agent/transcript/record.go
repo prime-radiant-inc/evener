@@ -11,8 +11,8 @@ import (
 type Door int
 
 const (
-	// DoorBuffered fsyncs at most once per SyncInterval without rolling back
-	// failed writes.
+	// DoorBuffered fsyncs at most once per SyncInterval, at its end when nothing
+	// more is written, without rolling back failed writes.
 	DoorBuffered Door = iota
 	// DoorDurable fsyncs unconditionally and rolls the line back on failure; a
 	// whole line that landed and could not be removed is recorded (returns nil)
@@ -28,8 +28,8 @@ const (
 	// left to the SyncInterval gate, so a busy session pays at most one sync
 	// per interval rather than one per append. A power crash can drop what
 	// the interval still covers; a process crash drops nothing handed to the
-	// OS. The next sync — a later append past the interval, a turn
-	// completion, Close, or retirement — settles the debt.
+	// OS. The next sync — the end of the interval, a later append past it, a
+	// turn completion, Close, or retirement — settles the debt.
 	DoorDeferred
 )
 
@@ -256,6 +256,7 @@ func (w *Writer) RetractToBoundary(b CommitBoundary) (removed bool, err error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.scheduleSyncLocked()
 	w.tail.mu.Lock()
 	defer w.tail.mu.Unlock()
 	// Every exit that does not take the lines out fires the held notifications

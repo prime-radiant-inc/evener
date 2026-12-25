@@ -856,6 +856,10 @@ line is a record every reader finds. There is no per-outcome rule set and no
 poisoned-transcript dead end: the writer settles every rollback outcome
 itself, and reopening the transcript rebuilds the writer from the complete
 records the file still holds, truncating a torn tail a crash may have left. A
+record whose sync waits for the writer's interval is synced when the interval
+ends, although nothing follows it: a tool that runs for minutes does not leave
+the answer before it exposed to a power loss. A disk that refuses that sync is
+reported once and asked again, at a growing distance, until the debt is settled. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
 history; the fold's replay tail and merged-back turns are re-appended only
