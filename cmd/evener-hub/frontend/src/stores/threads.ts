@@ -82,6 +82,7 @@ import {
   wireThreadSubscriptions,
   withDisplay,
   withOlderFrontier,
+  withoutEphemeralFlushRows,
 } from "@evener/appwire-client";
 import {
   COMPOSER_METHODS,
@@ -10113,6 +10114,14 @@ function installOutlineCacheHooks(): void {
       if (model === current && readLength === session.untrimmedReadLength) {
         session.untrimmedReadLength = undefined;
         if (turns !== history.turns) session.tailTrims.set(history.turns, turns);
+      }
+      // A committed batch need not name every row this trim drops: another tab
+      // can save a row first, and this tab's own write of it is then refused.
+      // Readers joined to the tail take its rows before it rolls past them.
+      if (model === current && turns !== history.turns && session.readers.size) {
+        const recorded = withoutEphemeralFlushRows(history.turns);
+        const items = recorded.flatMap((turn) => turn.items);
+        for (const reader of session.readers) reader({ items, turns: recorded });
       }
       if (turns !== history.turns) return withDisplay(advanced ?? model, { ...history, turns }, model.overlay ?? {});
       return advanced;
