@@ -624,8 +624,8 @@ required aggregate job passes only when every part does:
 | | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
-| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/4` to `hub-4/4`, `cli`, `repo`, `index`, `internal`, `rest` |
-| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/3` to `3/3`, `subpackages` |
+| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index`, `internal`, `rest` |
+| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
 The native gate runs as `make test-native-checks` and two shards of `make
