@@ -104,7 +104,7 @@ func (f fakeSource) SubscribeThread(context.Context, appwire.ThreadReadParams) (
 	return nil, nil
 }
 
-func fuzzScenarioRegistryRoutesByRefSource(t *testing.T) {
+func TestRegistryRoutesByRefSource(t *testing.T) {
 	reg := NewRegistry()
 	reg.Add(fakeSource{id: "local"})
 	src, err := reg.SourceForRef("local:th_1")
@@ -116,14 +116,14 @@ func fuzzScenarioRegistryRoutesByRefSource(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRegistryRejectsMissingSource(t *testing.T) {
+func TestRegistryRejectsMissingSource(t *testing.T) {
 	reg := NewRegistry()
 	if _, err := reg.SourceForRef("remote:th_1"); err == nil {
 		t.Fatal("expected missing source error")
 	}
 }
 
-func fuzzScenarioRegistryAllReturnsSourcesInIDOrder(t *testing.T) {
+func TestRegistryAllReturnsSourcesInIDOrder(t *testing.T) {
 	reg := NewRegistry()
 	// Insert in non-lexicographic order; "evener" sorts between "daemon" and "local",
 	// so all three positions must be correct — a random permutation matches in only 1/6 runs.
@@ -140,7 +140,7 @@ func fuzzScenarioRegistryAllReturnsSourcesInIDOrder(t *testing.T) {
 	}
 }
 
-func fuzzScenarioRegistryRemove(t *testing.T) {
+func TestRegistryRemove(t *testing.T) {
 	r := NewRegistry()
 	src := fakeSource{id: "local"}
 	r.Add(src)

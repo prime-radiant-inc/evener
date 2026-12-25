@@ -13,19 +13,12 @@ import (
 )
 
 var (
-	installAcquireLock   = acquireLock
-	installEnsureFetched = func(m *Manager, ctx context.Context, marketplace string) (MarketplaceRef, error) {
-		return m.ensureFetched(ctx, marketplace)
-	}
-	installParseCatalog     = ParseCatalog
-	installFetchSource      = fetchPluginSource
+	installAcquireLock      = acquireLock
 	installRemoveAll        = os.RemoveAll
 	installMkdirAll         = os.MkdirAll
 	installRename           = os.Rename
 	installManifestFallback = ensureManifestFallback
 	installValidateDir      = validatePluginDir
-	installManifestVersion  = pluginManifestVersion
-	installLoadRegistry     = LoadRegistry
 	installSaveRegistry     = SaveRegistry
 )
 
@@ -41,7 +34,7 @@ func (m *Manager) loadRegistry() (Registry, error) {
 	if err != nil {
 		return Registry{}, err
 	}
-	reg, err := installLoadRegistry(path)
+	reg, err := LoadRegistry(path)
 	if err != nil {
 		return Registry{}, m.storeFileFailed(err, "reading %s", registryFileName)
 	}
@@ -71,11 +64,11 @@ func (m *Manager) saveRegistry(reg Registry) error {
 // fetching a seeded-but-unfetched marketplace first. Callers (Install/Upgrade)
 // already hold m.lockPath(), which ensureFetched requires.
 func (m *Manager) catalogPlugin(ctx context.Context, marketplace, plugin string) (MarketplaceRef, CatalogPlugin, error) {
-	ref, err := installEnsureFetched(m, ctx, marketplace)
+	ref, err := m.ensureFetched(ctx, marketplace)
 	if err != nil {
 		return MarketplaceRef{}, CatalogPlugin{}, err
 	}
-	cat, err := installParseCatalog(m.catalogRoot(ref))
+	cat, err := ParseCatalog(m.catalogRoot(ref))
 	if err != nil {
 		return MarketplaceRef{}, CatalogPlugin{}, m.storeFileFailed(err, "reading marketplace.json for %s", marketplace)
 	}
@@ -124,7 +117,7 @@ func (m *Manager) stagePlugin(ctx context.Context, marketplace, plugin string, r
 		return "", "", nil, false, err
 	}
 	staging := filepath.Join(owned, "payload")
-	sha, err = installFetchSource(ctx, src, ref.InstallLocation, staging)
+	sha, err = fetchPluginSource(ctx, src, ref.InstallLocation, staging)
 	if err != nil {
 		_ = installRemoveAll(owned)
 		return "", "", nil, false, err
@@ -233,7 +226,7 @@ func (m *Manager) Install(ctx context.Context, plugin, marketplace string) (Inst
 	now := m.now().UTC()
 	entry := InstallEntry{
 		InstallPath:  dir,
-		Version:      computeVersion(installManifestVersion(dir), cp.Source.Ref, sha),
+		Version:      computeVersion(pluginManifestVersion(dir), cp.Source.Ref, sha),
 		GitCommitSha: sha,
 		InstalledAt:  now,
 		LastUpdated:  now,
@@ -343,7 +336,7 @@ func (m *Manager) upgradeLocked(ctx context.Context, plugin, marketplace string,
 
 	prev.InstallPath = final
 	prev.GitCommitSha = sha
-	prev.Version = computeVersion(installManifestVersion(final), cp.Source.Ref, sha)
+	prev.Version = computeVersion(pluginManifestVersion(final), cp.Source.Ref, sha)
 	prev.LastUpdated = m.now().UTC()
 	prev.Source = cp.Source
 	prev.Note = note
