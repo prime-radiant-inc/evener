@@ -20,11 +20,12 @@ func TestMainWithDepsStopsProfilesBeforeAFailingExit(t *testing.T) {
 		args  []string
 		setup func(*mainDeps)
 		want  []string
+		code  int
 	}{
-		{name: "run fails", args: append(slices.Clone(both), "prompt"), want: []string{"trace", "cpu"}},
-		{name: "no prompt", args: both, want: []string{"trace", "cpu"}},
-		{name: "invalid timeout", args: append(slices.Clone(both), "--timeout", "-1s", "prompt"), want: []string{"trace", "cpu"}},
-		{name: "trace does not start", args: append(slices.Clone(both), "prompt"), want: []string{"cpu"},
+		{name: "run fails", args: append(slices.Clone(both), "prompt"), want: []string{"trace", "cpu"}, code: 1},
+		{name: "no prompt", args: both, want: []string{"trace", "cpu"}, code: 1},
+		{name: "invalid timeout", args: append(slices.Clone(both), "--timeout", "-1s", "prompt"), want: []string{"trace", "cpu"}, code: 2},
+		{name: "trace does not start", args: append(slices.Clone(both), "prompt"), want: []string{"cpu"}, code: 1,
 			setup: func(d *mainDeps) {
 				d.startTrace = func(string) (func(), error) { return nil, errors.New("trace start failed") }
 			}},
@@ -32,7 +33,7 @@ func TestMainWithDepsStopsProfilesBeforeAFailingExit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stopped, stoppedAtExit []string
-			exits := 0
+			var exits []int
 			starter := func(name string) func(string) (func(), error) {
 				return func(string) (func(), error) {
 					return func() { stopped = append(stopped, name) }, nil
@@ -48,8 +49,8 @@ func TestMainWithDepsStopsProfilesBeforeAFailingExit(t *testing.T) {
 				return context.WithCancel(ctx)
 			}
 			deps.run = func(context.Context, runConfig) error { return errors.New("run failed") }
-			deps.exit = func(int) {
-				exits++
+			deps.exit = func(code int) {
+				exits = append(exits, code)
 				stoppedAtExit = slices.Clone(stopped)
 			}
 			if tt.setup != nil {
@@ -58,8 +59,8 @@ func TestMainWithDepsStopsProfilesBeforeAFailingExit(t *testing.T) {
 
 			mainWithDeps(deps)
 
-			if exits != 1 {
-				t.Fatalf("exited %d times, want 1", exits)
+			if !slices.Equal(exits, []int{tt.code}) {
+				t.Fatalf("exit codes = %v, want one exit with %d", exits, tt.code)
 			}
 			if !slices.Equal(stoppedAtExit, tt.want) {
 				t.Fatalf("stopped before exit: %v, want %v", stoppedAtExit, tt.want)
