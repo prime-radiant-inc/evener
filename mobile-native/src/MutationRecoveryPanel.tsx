@@ -38,6 +38,9 @@ export interface NativeMutationRecoveryRow {
 	intentSequence: number;
 	status: NativeMutationRecoveryStatus;
 	reason?: string;
+	/** Whether an earlier attempt of the refused message may still have reached
+	 * the session. */
+	unconfirmed?: true;
 	/** The text a restore writes into the composer. */
 	text: string;
 	/** The queued messages a refused steer from the queue was for. It sends
@@ -164,6 +167,10 @@ export function projectNativeMutationRecovery(
 			intentSequence: record.intentSequence,
 			status: record.recoveryKind,
 			...(record.recoveryReason === undefined ? {} : { reason: record.recoveryReason }),
+			// Pressing Stop again runs nothing twice, so a refused Stop keeps its reason.
+			...(record.recoveryKind === "rejected" && record.state === "blockedUnknown" && record.method !== "turn/interrupt"
+				? { unconfirmed: true as const }
+				: {}),
 			text,
 			...(queuedText === undefined ? {} : { queuedText }),
 			carriesAttachments,

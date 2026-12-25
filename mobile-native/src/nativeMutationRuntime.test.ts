@@ -21,9 +21,12 @@ import {
 	type NativeMutationRequest,
 } from "./nativeMutationRuntime";
 import { MutationNotSentError } from "./conversation/state/conversationMutation";
+import { projectNativeMutationRecovery } from "./MutationRecoveryPanel";
+import { ghosts } from "./session/ghosts";
 
 const expoSQLite = vi.hoisted(() => ({ openDatabaseSync: vi.fn() }));
 vi.mock("expo-sqlite", () => expoSQLite);
+vi.mock("react-native", async () => (await import("./renderNative.testkit")).nativeModuleMock());
 let database: SqliteDoubleDatabase | undefined;
 
 function openDatabase(): SqliteSync {
@@ -563,6 +566,108 @@ test("a refused retry after a lost response keeps the row's uncertain treatment"
 	await vi.waitFor(() => expect(client.calls).toHaveLength(3));
 	await vi.waitFor(async () => {
 		expect(await runtime.storage.getOutbox("mutation-1")).toBeUndefined();
+	});
+	await runtime.stop();
+});
+
+type WireAnswer = "lost" | "busy" | "undecided" | "journaled" | "shape";
+
+/** What the hub answers an attempt with, or a connection that loses it. */
+function answerWith(answer: WireAnswer, params: unknown): never {
+	if (answer === "lost") throw new Error("connection reset mid-request");
+	if (answer === "shape") throw new WireError("invalid", -32602, { evenerErrorInfo: "invalidParams" });
+	throw new WireError("refused", -32009, {
+		evenerErrorInfo: "conflict",
+		clientMutationId: (params as { clientMutationId: string }).clientMutationId,
+		mutationOutcome: "notAccepted",
+		retryDisposition: answer === "busy" ? "automatic" : "none",
+		...(answer === "journaled" ? { cause: "journaledRejection" } : {}),
+	});
+}
+
+/** Sends one message whose attempts get these answers, a read before each. */
+async function sendAnswered(answers: readonly WireAnswer[]) {
+	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => "mutation-1" });
+	const client = new FakeClient("ready");
+	const left = [...answers];
+	client.on("turn/start", (params) => answerWith(left.shift() as WireAnswer, params));
+	await registerAndStart(runtime, client);
+	await runtime.submit(request("send"));
+	const read = async (options?: Parameters<typeof readResponse>[1]) => {
+		const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+		await runtime.reconcileAuthoritativeRead(lease!, readResponse("ref-1", options));
+	};
+	for (let sent = 1; sent <= answers.length; sent += 1) {
+		await read();
+		await vi.waitFor(() => expect(client.calls).toHaveLength(sent));
+	}
+	const targetKey = nativeMutationTargetKey("hub-1", "ref-1");
+	const shown = async () =>
+		ghosts(null, [], null, projectNativeMutationRecovery(targetKey, await runtime.read(targetKey)), true);
+	await vi.waitFor(async () => expect(await shown()).toHaveLength(1));
+	return { runtime, client, read, shown };
+}
+
+test.each<{ name: string; answers: WireAnswer[]; state: "unconfirmed" | "refused" }>([
+	{ name: "a first attempt refused without the journal", answers: ["undecided"], state: "refused" },
+	{ name: "a first attempt refused on its shape", answers: ["shape"], state: "refused" },
+	{ name: "a refusal after one that never went in", answers: ["busy", "undecided"], state: "refused" },
+	{ name: "a journaled refusal after a lost answer", answers: ["lost", "journaled"], state: "refused" },
+	{ name: "a refusal without the journal after a lost answer", answers: ["lost", "undecided"], state: "unconfirmed" },
+	{ name: "a refused shape after a lost answer", answers: ["lost", "shape"], state: "unconfirmed" },
+	{ name: "a lost answer, a busy hub and a refusal", answers: ["lost", "busy", "undecided"], state: "unconfirmed" },
+])("a refused message says it was not sent only when no attempt is open: $name", async ({ answers, state }) => {
+	const { runtime, shown } = await sendAnswered(answers);
+	const [ghost] = await shown();
+	expect(ghost).toMatchObject(
+		state === "refused"
+			? { state, buttons: ["edit", "discard"], menu: [] }
+			: { state, buttons: ["check", "discard"], menu: ["edit"] },
+	);
+	await runtime.stop();
+});
+
+test("an unconfirmed refusal stays through a read that does not name it and goes with one that does", async () => {
+	const { runtime, client, read, shown } = await sendAnswered(["lost", "undecided"]);
+	await read();
+	expect((await shown())[0]?.state).toBe("unconfirmed");
+	await read({ ids: ["mutation-1"] });
+	expect(await shown()).toEqual([]);
+	// Neither read sent the message again.
+	expect(client.calls).toHaveLength(2);
+	await runtime.stop();
+});
+
+test("a message parked while its only attempt is out and then refused was not sent", async () => {
+	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => "mutation-1" });
+	const client = new FakeClient("ready");
+	let refuse: () => void = () => undefined;
+	client.on(
+		"turn/start",
+		(params) =>
+			new Promise<never>((_, reject) => {
+				refuse = () => {
+					try {
+						answerWith("undecided", params);
+					} catch (error) {
+						reject(error);
+					}
+				};
+			}) as never,
+	);
+	await registerAndStart(runtime, client);
+	await runtime.submit(request("send"));
+	const targetKey = nativeMutationTargetKey("hub-1", "ref-1");
+	const opening = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await runtime.reconcileAuthoritativeRead(opening!, readResponse("ref-1"));
+	await vi.waitFor(() => expect(client.calls).toHaveLength(1));
+	const parking = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await runtime.reconcileAuthoritativeRead(parking!, readResponse("ref-1", { authoritative: false }));
+	expect(await runtime.storage.getOutbox("mutation-1")).toMatchObject({ state: "blockedUnknown" });
+	refuse();
+	await vi.waitFor(async () => {
+		const rows = projectNativeMutationRecovery(targetKey, await runtime.read(targetKey));
+		expect(ghosts(null, [], null, rows, true).map((ghost) => ghost.state)).toEqual(["refused"]);
 	});
 	await runtime.stop();
 });

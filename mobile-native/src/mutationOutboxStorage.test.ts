@@ -891,6 +891,17 @@ test("transferToRecovery moves a record out of the outbox and carries the daemon
 	expect(rawRow("mutation_recovery", record.clientMutationId)).toMatchObject({ recovery_reason: "turn is not active" });
 });
 
+test("a legacy attempted row without a count counts as an earlier attempt when its retry is refused", async () => {
+	const record = await storage.enqueueIntent(intent("sent before the count existed"));
+	await storage.markAttempted(record.clientMutationId);
+	database
+		.prepare("UPDATE mutation_outbox SET unresolved_attempts = 0 WHERE client_mutation_id = ?")
+		.run(record.clientMutationId);
+	await storage.markAttempted(record.clientMutationId);
+	await storage.transferToRecovery(record.clientMutationId, "rejected", "refused", { wireDeliveryUncertain: true });
+	expect(await storage.getRecovery(record.clientMutationId)).toMatchObject({ state: "blockedUnknown" });
+});
+
 test("transferToRecovery reports undefined for a record that is not in the outbox", async () => {
 	await expect(storage.transferToRecovery("missing", "orphaned")).resolves.toBeUndefined();
 });

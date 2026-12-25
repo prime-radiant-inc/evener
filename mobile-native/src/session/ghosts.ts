@@ -36,7 +36,7 @@ export type RecoveryGhostRow = Pick<
 	NativeMutationRecoveryRow,
 	"clientMutationId" | "status" | "reason" | "text" | "actions"
 > &
-	Partial<Pick<NativeMutationRecoveryRow, "carriesAttachments" | "queuedText">>;
+	Partial<Pick<NativeMutationRecoveryRow, "carriesAttachments" | "queuedText" | "unconfirmed">>;
 
 export type GhostOrigin =
 	| { kind: "queue"; entry: QueueEntryRef }
@@ -330,7 +330,7 @@ function pendingGhost(
 }
 
 function recoveryGhost(row: RecoveryGhostRow, confirmButtons: GhostAction[]): Ghost {
-	const refused = row.status === "rejected";
+	const refused = row.status === "rejected" && !row.unconfirmed;
 	const canEdit = row.actions.includes("restore");
 	const buttons: GhostAction[] = refused ? (canEdit ? ["edit", "discard"] : ["discard"]) : confirmButtons;
 	const refusal = row.queuedText === undefined ? CAPTIONS.refused : STEER_REFUSED;

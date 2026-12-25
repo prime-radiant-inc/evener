@@ -626,15 +626,22 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		);
 	}
 
+	// A rejected row's state says what is known of its delivery: "blockedUnknown"
+	// while an attempt before the refused one has no answer that the refusal
+	// settles, "submitting" otherwise. The refused attempt is itself counted, and
+	// a park while it was out says nothing about an earlier one.
 	async transferToRecovery(
 		clientMutationId: string,
 		recoveryKind: MutationRecoveryKind,
 		recoveryReason?: string,
+		options?: { wireDeliveryUncertain?: boolean },
 	): Promise<MutationRecoveryRecord<A> | undefined> {
 		return this.transaction("mutation_outbox_transfer_recovery", () => {
 			const record = this.get<MutationOutboxRecord<A>>(TABLES.outbox, clientMutationId);
 			if (!record) return undefined;
-			const recovery: MutationRecoveryRecord<A> = { ...record, recoveryKind, recoveryReason };
+			const earlierAttemptOpen = options?.wireDeliveryUncertain === true && (record.unresolvedAttempts ?? 0) > 1;
+			const state = recoveryKind !== "rejected" ? record.state : earlierAttemptOpen ? "blockedUnknown" : "submitting";
+			const recovery: MutationRecoveryRecord<A> = { ...record, state, recoveryKind, recoveryReason };
 			this.replace(TABLES.recovery, recovery);
 			this.delete(TABLES.outbox, clientMutationId);
 			return recovery;

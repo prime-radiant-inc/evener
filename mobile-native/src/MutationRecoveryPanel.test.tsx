@@ -27,6 +27,7 @@ import {
 	useRecoveryPanel,
 } from "./MutationRecoveryPanel";
 import { render, renderedText, renderHook, settle } from "./renderNative.testkit";
+import { ghosts } from "./session/ghosts";
 import type { SqliteSync } from "./sqliteSync";
 import { openSqliteSyncDouble } from "./sqliteSync.testkit";
 import type { NativeMutationRecoveryRuntime } from "./useNativeMutationRecovery";
@@ -150,6 +151,13 @@ it("carries restoreOffered from the record alone, and the row's actions agree wi
 	// ghost's canEdit, decided at render time, not a projection input.
 	expect(rows[0].restoreOffered).toBe(true);
 	expect(rows[0].actions).toEqual(["restore", "discard"]);
+});
+
+it("keeps a refused Stop refused, whatever became of its earlier attempt", () => {
+	const stop = recovery(TARGET_A, "stop", 1, "rejected", { method: "turn/interrupt", payload: {}, composerText: "" });
+	const message = recovery(TARGET_A, "message", 2, "rejected");
+	const rows = projectNativeMutationRecovery(TARGET_A, snapshot([stop, message]));
+	expect(ghosts(null, [], null, rows, true).map((ghost) => ghost.state)).toEqual(["refused", "unconfirmed"]);
 });
 
 it("offers an ordinary eligible rejected record restore and discard", () => {

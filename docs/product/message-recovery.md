@@ -391,6 +391,28 @@ Broader [C05 convergence](friction.md) and C06 rejected-image recovery remain
 deferred. These controls do not establish the cause of a reported screenshot
 duplicate; only a reproduced identity/projection case can establish that cause.
 
+### A refusal after a lost answer
+
+A message whose answer is lost goes out again under its own id. When that attempt
+is refused for good, the refusal speaks for the earlier one only if the daemon
+recorded it in its journal. After any other refusal the earlier attempt may have
+arrived, for example in a conversation that another client has cleared since, or
+at a daemon that then began a Clear. The Android client therefore shows such a
+message as not confirmed, not as refused:
+
+- **Check** reads the session again and shows its end. The row goes by itself with
+  the first read that names the message, and no read sends it again.
+- **Discard** drops it, and Edit, for a message without attachments, brings its
+  text back. What is sent then is a new message.
+- A message whose only attempt was refused was not sent, and its row says so with
+  the reason, also when the message was parked while that attempt was out. An
+  attempt that a busy hub or an absent machine turned away does not count.
+- A refused Stop keeps its reason, because pressing Stop again runs nothing twice.
+
+The recovery row keeps this in the state it already has: `blockedUnknown` when an
+earlier attempt is open, `submitting` otherwise (`transferToRecovery` in
+`mutationOutboxStorage.ts`).
+
 ## Owners and checks
 
 - Shared policy and composition: `appwire-client/typescript/state/mutation` and
