@@ -5,6 +5,7 @@ package sim
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,6 +54,24 @@ func (c *Client) asked(s *socket, data string) {
 	}
 }
 
+// heeded is a Stop that a daemon has carried out: when it was asked for, and
+// when the client heard that it is done.
+type heeded struct {
+	thread    string
+	asked, at int64
+}
+
+// heededAt returns when the client heard that a Stop was carried out, or a time
+// that never comes.
+func (r *Runner) heededAt(e End) int64 {
+	for _, h := range r.W.heeded {
+		if _, id, _ := strings.Cut(h.thread, ":"); id == e.Session && h.asked >= e.At-1e6 {
+			return h.at
+		}
+	}
+	return math.MaxInt64
+}
+
 // told notes when any client first heard that a conversation became busy.
 func (w *World) told(data []byte) {
 	var m struct {
@@ -98,6 +117,9 @@ func (c *Client) answered(s *socket, data []byte) {
 	from := s.asks[m.ID.String()]
 	delete(s.asks, m.ID.String())
 	if m.Error == nil {
+		if from.method == "turn/interrupt" {
+			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
+		}
 		return
 	}
 	e := m.Error

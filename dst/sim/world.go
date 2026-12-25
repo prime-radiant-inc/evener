@@ -52,7 +52,8 @@ type World struct {
 	troubles []*trouble
 	Asked    map[string]int // what clients asked the hub for, and how often
 	Refusals []Refusal
-	busy     map[string]bool    // conversations that run a turn, as last told to any client
+	busy     map[string]bool // conversations that run a turn, as last told to any client
+	heeded   []heeded
 	began    map[string][]int64 // when they became busy
 	at       []alarm
 	burst    struct {
