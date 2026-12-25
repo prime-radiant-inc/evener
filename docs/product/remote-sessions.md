@@ -61,6 +61,13 @@ resumes the session on its own host, the same as a local shut-down session.
 The host's hub owns that lifecycle; the controller does not spawn a daemon on
 the remote machine.
 
+## Acting on a session after Clear
+
+Clear gives a session a new conversation and keeps its reference. Sends,
+steers, Stop, approvals and helper stops reach a remote session by that
+reference, so they keep working after Clear, the same as on the hub that owns
+the session.
+
 ## Documents and downloads
 
 A remote session's document pane is read from the hub that owns the session.

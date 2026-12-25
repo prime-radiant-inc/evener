@@ -189,7 +189,7 @@ func (s *RemoteHubSource) StartTurn(ctx context.Context, params appwire.TurnStar
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
+	remote.ThreadID = params.ThreadID
 	var out appwire.TurnStartResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnStart, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnStartResponse{}, err
@@ -204,7 +204,7 @@ func (s *RemoteHubSource) SteerTurn(ctx context.Context, params appwire.TurnStee
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
+	remote.ThreadID = params.ThreadID
 	var out appwire.TurnSteerResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnSteer, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnSteerResponse{}, err
@@ -219,7 +219,7 @@ func (s *RemoteHubSource) ResolveSandboxEscalation(ctx context.Context, params a
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
+	remote.ThreadID = params.ThreadID
 	return s.call(ctx, appwire.MethodEvenerSandboxEscalationResolve, remote, nil)
 }
 
@@ -232,7 +232,7 @@ func (s *RemoteHubSource) StopDelegate(ctx context.Context, params appwire.Deleg
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
+	remote.ThreadID = params.ThreadID
 	var out appwire.DelegateStopResponse
 	err = s.call(ctx, appwire.MethodEvenerDelegateStop, remote, &out)
 	return out, err
@@ -248,11 +248,6 @@ func (s *RemoteHubSource) MutationStatus(ctx context.Context, params appwire.Mut
 	}
 	remote := params
 	remote.Ref = ref.String()
-	// Preserve the caller's ThreadID, empty included: the remote hub resolves a
-	// non-empty ThreadID in preference to the ref, and the translated ref's
-	// suffix is this hub's routing key — possibly the pre-Clear session once an
-	// identity replacement moved the live thread ID. An empty ThreadID lets the
-	// remote resolve the ref, which is stable-aware.
 	remote.ThreadID = params.ThreadID
 	var out appwire.MutationStatusResponse
 	err = s.call(ctx, appwire.MethodEvenerMutationStatus, remote, &out)
@@ -296,7 +291,7 @@ func (s *RemoteHubSource) InterruptTurn(ctx context.Context, params appwire.Turn
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
+	remote.ThreadID = params.ThreadID
 	var out appwire.TurnInterruptResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnInterrupt, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnInterruptResponse{}, err
