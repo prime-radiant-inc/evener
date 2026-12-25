@@ -1097,6 +1097,7 @@ func TestAuthenticator_DispatchedRefreshTimeoutPersistsChallengeAndFingerprint(t
 					_ = store.DeleteChallenge(endpoint)
 					startOnce.Do(func() { close(tokenStarted) })
 					<-r.Context().Done()
+					panic(http.ErrAbortHandler) // returning would send an empty 200
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
