@@ -220,9 +220,9 @@ func TestMintRunningTurnIDRefusesUnderAnInterruptFence(t *testing.T) {
 }
 
 // TestLoadClearsARunningTurnNoPendingExecutionOwns is the crash guard: an
-// ungraceful exit mid-turn must not brick every future turn/start. Without
-// it a record-less ActiveTurnID survives restart with nothing left that can
-// clear it, and AcceptClientMutationStart's "turn is already active" guard rejects every later turn forever.
+// ungraceful exit mid-turn must not brick every future turn. Without it a
+// record-less ActiveTurnID survives restart with nothing left that can clear
+// it, and everything that needs the slot waits forever.
 func TestLoadClearsARunningTurnNoPendingExecutionOwns(t *testing.T) {
 	t.Parallel()
 	const sessionID = "sess-crash"

@@ -125,14 +125,6 @@ id = "generic-api-key"
 
 # Cytoscape's atlas debug counters are property reads, not a credential.
 [[rules.allowlists]]
-description = "generated Mermaid vendor atlas counters"
-condition = "AND"
-regexTarget = "match"
-paths = ['''^mobile-native/src/generated/mermaidPage\.ts$''']
-regexes = ['''^p\.keyCount,v=p\.atlasCount;$''']
-
-# The same counters in the iPhone app's vendored mermaid build.
-[[rules.allowlists]]
 description = "iOS vendored Mermaid atlas counters"
 condition = "AND"
 regexTarget = "match"

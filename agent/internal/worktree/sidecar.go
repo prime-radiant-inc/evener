@@ -176,8 +176,8 @@ func UpdateSidecar(metaDir, name string, mutate func(*Sidecar)) error {
 // makes the new bytes durable before the rename so a crash cannot land the name
 // on a zero-length or partial inode. The containing directory is then fsynced
 // where the platform supports it, so the rename itself survives power loss
-// (mirroring writeFileDurably in agent/schema); a filesystem that cannot sync a
-// directory at all is tolerated, since the rename has already committed.
+// (as fsatomic.Write does); a filesystem that cannot sync a directory at all is
+// tolerated, since the rename has already committed.
 //
 // The temp is created with os.CreateTemp (a random, O_EXCL name, mode 0600):
 // its name cannot be pre-placed or symlinked, two concurrent updates never share

@@ -297,7 +297,7 @@ func (plan delegateShellRepairPlan) jobIDs() map[string]bool {
 	return ids
 }
 
-func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (err error) {
+func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) error {
 	if plan.storePath == "" {
 		return errors.New("delegate shell repair store path is empty")
 	}
@@ -308,11 +308,13 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("delegate shell repair store %s is not a regular file", plan.storePath)
 	}
-	store, err := jobstore.Open(plan.storePath)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, store.Close()) }()
+	// The journal's helper can have it open, and records of its own to add.
+	return jobstore.WithStore(plan.storePath, func(store *jobstore.Store) error {
+		return repairDelegateShells(store, plan, now)
+	})
+}
+
+func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, now time.Time) error {
 	planned := plan.jobIDs()
 	records, err := store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return planned[rec.JobID] })
 	if err != nil {
@@ -339,6 +341,16 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 
 	runningIDs := append([]string(nil), plan.runningJobIDs...)
 	slices.Sort(runningIDs)
+	copies := make(map[string]*jobstore.JobRecord)
+	for _, jobID := range runningIDs {
+		if record := records[jobID]; record != nil && record.ParentDelegateID != plan.delegateID {
+			copies[jobID] = record
+		}
+	}
+	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	if err != nil {
+		return err
+	}
 	events := make([]jobstore.Event, 0, len(runningIDs)*3+len(plan.pendingNotification))
 	clearedJobs := make(map[string]struct{})
 	seenRunning := make(map[string]struct{})
@@ -369,12 +381,17 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 		// Commit recovered output before recording its count, for the same reason
 		// the live reconciliation path does: a count this log cannot back is
 		// rejected forever once a later power loss drops the unflushed bytes.
-		if total, commitErr := jobstore.CommitOutput(outputPath); commitErr == nil {
+		if end, recorded := ownerEnds[jobID]; recorded {
+			finish = end
+		} else if total, commitErr := jobstore.CommitOutput(outputPath); commitErr == nil {
 			finish.OutputBytes = total
 		} else if !errors.Is(commitErr, os.ErrNotExist) {
 			return commitErr
 		}
 		events = append(events, finish)
+		if plan.ownerRests {
+			continue
+		}
 		notificationKind := jobstore.EventJobNotificationPending
 		if plan.suppressOwnerNotify {
 			notificationKind = jobstore.EventJobNotificationConsumed

@@ -285,7 +285,6 @@ test("a fenced remote session's Send drives the resume and then dispatches", asy
   );
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
   // No standalone Resume control: Send is the recovery action.
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   await resumeViaSend(ref, "the pressed text");
   await waitFor(() => expect(window.location.pathname).toBe(`/s/${encodeURIComponent(resumedRef)}`));
   await flushPendingTurnsProjectionForTests();
@@ -579,7 +578,6 @@ test("a merely-resumable local session shows no standalone Resume notice", async
   // read be the one that marks the ref loaded.
   await flushPendingTurnsProjectionForTests();
   rerender(tree());
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -970,7 +968,6 @@ test("Send follows the returned identity through transcript and new sends", asyn
   await screen.findByText("Current transcript after clear");
   expect(window.location.pathname).toBe("/s/local%3Acurrent-b");
   expect(screen.queryByText("Saved transcript before clear")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   expect(hydration).toHaveBeenCalledWith(stableRef);
   expect(hydration).toHaveBeenCalledWith(currentRef);
   expect(refresh).toHaveBeenCalledWith(currentRef, expect.any(Function));

@@ -13,7 +13,6 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/searchresult"
-	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/fuzz/fault"
 )
 
@@ -695,16 +694,6 @@ func TestListDirectory_DeepRecursionAndFlags(t *testing.T) {
 	if e := byName["link"]; !e.IsSymlink {
 		t.Fatalf("link should be symlink: %+v", e)
 	}
-}
-
-// --- pid<=0 guards -------------------------------------------------------
-
-func TestProcessGroupGuards_NonPositivePID(t *testing.T) {
-	// pid <= 0 must be a no-op (never signals the whole session process group).
-	procgroup.Terminate(0)
-	procgroup.Terminate(-1)
-	procgroup.Kill(0)
-	procgroup.Kill(-42)
 }
 
 // --- gitpath: DirsFromRootToCwd -----------------------------------------

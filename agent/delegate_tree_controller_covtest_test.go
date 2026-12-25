@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -82,8 +83,8 @@ func TestAuthorizeMutationLocked_NonexistentDelegate(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	err := c.authorizeMutationLocked(rootDelegateActor("root-session"), "nonexistent")
-	if err == nil {
-		t.Fatal("expected error for nonexistent delegate")
+	if !errors.Is(err, errDelegateNotControllable) {
+		t.Fatalf("err = %v, want errDelegateNotControllable", err)
 	}
 }
 
@@ -96,8 +97,8 @@ func TestAuthorizeMutationLocked_WrongOwner(t *testing.T) {
 	defer c.mu.Unlock()
 	// Use an actor from a different session.
 	err := c.authorizeMutationLocked(delegateActor{rootSessionID: "wrong-session"}, "dlg_target")
-	if err == nil {
-		t.Fatal("expected error for wrong owner")
+	if !errors.Is(err, errDelegateNotControllable) {
+		t.Fatalf("err = %v, want errDelegateNotControllable", err)
 	}
 }
 

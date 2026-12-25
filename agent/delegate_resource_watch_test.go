@@ -177,7 +177,6 @@ func TestDelegateWatch_ParentGrantIsNonTransitive(t *testing.T) {
 }
 
 func TestDelegateWatch_PreservesFiltersEveryAndCoalescing(t *testing.T) {
-	_ = requireDelegateWatchArgs(t)
 	jm := newStableWatchTestJobManager(t)
 	installWatchBelowValidation(t, jm, watchArgs{
 		Source: "dlg_source",
@@ -204,7 +203,6 @@ func TestDelegateWatch_PreservesFiltersEveryAndCoalescing(t *testing.T) {
 }
 
 func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
-	_ = requireDelegateWatchArgs(t)
 	jm := newStableWatchTestJobManager(t)
 	result, err := jm.configureWatch(watchArgs{
 		Source:            "dlg_source",
@@ -1107,8 +1105,7 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 	})
 }
 
-func TestDelegateWatch_TerminalFramePrecedesEndNotice(t *testing.T) {
-	_ = requireDelegateWatchArgs(t)
+func TestDelegateWatch_TerminalFrameIsDurableAsPendingSend(t *testing.T) {
 	jm := newStableWatchTestJobManager(t)
 	installWatchBelowValidation(t, jm, watchArgs{
 		Source: "dlg_source",
@@ -1131,7 +1128,6 @@ func TestDelegateWatch_TerminalFramePrecedesEndNotice(t *testing.T) {
 }
 
 func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
-	_ = requireDelegateWatchArgs(t)
 	stateDir := t.TempDir()
 	jm, err := newJobManagerNoSync(stateDir, "source-session", func(jobNotification) {})
 	if err != nil {
