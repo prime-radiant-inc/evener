@@ -10,10 +10,10 @@ import (
 
 // The pre-commit hook and its installer run for real here, inside a throwaway
 // git repo, through real `git commit`. Most cases put a stand-in `biome` in
-// each tree's node_modules/.bin: the hook's own job is routing staged files to
-// the tree that owns them, re-staging, refusing, and chaining, and a stand-in
+// the frontend's node_modules/.bin: the hook's own job is handing it the staged
+// files it governs, re-staging, refusing, and chaining, and a stand-in
 // that appends a marker line and records its cwd and arguments shows exactly
-// which files each tree's Biome was handed. TestPreCommitHookFormatsWithTheRealFrontendBiome
+// which files Biome was handed. TestPreCommitHookFormatsWithTheRealFrontendBiome
 // covers the real formatter when the frontend install is present.
 
 const stubBiome = `#!/bin/sh
@@ -77,27 +77,22 @@ func committedContent(t *testing.T, repo, path string) string {
 	return runIn(t, repo, "git", "show", "HEAD:"+path)
 }
 
-func TestPreCommitHookRoutesStagedFilesToTheirOwnTreesBiome(t *testing.T) {
+func TestPreCommitHookFormatsStagedFilesWithTheFrontendsBiome(t *testing.T) {
 	repo := hookRepo(t)
 	log := filepath.Join(t.TempDir(), "biome.log")
-	installStubBiome(t, repo, "mobile-native", log)
 	installStubBiome(t, repo, "cmd/evener-hub/frontend", log)
-	stageFile(t, repo, "mobile-native/src/a b.ts", "a\n")
-	stageFile(t, repo, "mobile-native/src/conversation/m.tsx", "m\n")
-	stageFile(t, repo, "cmd/evener-hub/frontend/src/w.ts", "w\n")
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/a b.tsx", "w\n")
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/notes.md", "notes\n")
 	stageFile(t, repo, "appwire-client/typescript/c.ts", "c\n")
 	stageFile(t, repo, "docs/outside.ts", "outside\n")
-	stageFile(t, repo, "mobile-native/src/notes.md", "notes\n")
 
 	runIn(t, repo, "git", "commit", "-q", "-m", "x")
 
 	for path, want := range map[string]string{
-		"mobile-native/src/a b.ts":             "a\n// formatted\n",
-		"mobile-native/src/conversation/m.tsx": "m\n// formatted\n",
-		"cmd/evener-hub/frontend/src/w.ts":     "w\n// formatted\n",
+		"cmd/evener-hub/frontend/src/a b.tsx":  "w\n// formatted\n",
+		"cmd/evener-hub/frontend/src/notes.md": "notes\n",
 		"appwire-client/typescript/c.ts":       "c\n// formatted\n",
 		"docs/outside.ts":                      "outside\n",
-		"mobile-native/src/notes.md":           "notes\n",
 	} {
 		if got := committedContent(t, repo, path); got != want {
 			t.Errorf("committed %s = %q, want %q", path, got, want)
@@ -107,28 +102,19 @@ func TestPreCommitHookRoutesStagedFilesToTheirOwnTreesBiome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(logged)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("want one Biome run per tree, got %d:\n%s", len(lines), logged)
+	runs := strings.Split(strings.TrimSpace(string(logged)), "\n")
+	if len(runs) != 1 {
+		t.Fatalf("want one Biome run, got %d:\n%s", len(runs), logged)
 	}
-	native, web := lines[0], lines[1]
-	if !strings.Contains(native, "/mobile-native format --write ") {
-		t.Errorf("mobile-native Biome not run from its own directory with format --write: %s", native)
+	if !strings.Contains(runs[0], "/cmd/evener-hub/frontend check --write --linter-enabled=false ") {
+		t.Errorf("frontend Biome not run from its own directory with check --write: %s", runs[0])
 	}
-	if !strings.Contains(web, "/cmd/evener-hub/frontend check --write --linter-enabled=false ") {
-		t.Errorf("frontend Biome not run from its own directory with check --write: %s", web)
-	}
-	for _, want := range []string{"mobile-native/src/a b.ts", "mobile-native/src/conversation/m.tsx"} {
-		if !strings.Contains(native, want) {
-			t.Errorf("mobile-native Biome was not handed %s: %s", want, native)
+	for _, want := range []string{"frontend/src/a b.tsx", "appwire-client/typescript/c.ts"} {
+		if !strings.Contains(runs[0], want) {
+			t.Errorf("frontend Biome was not handed %s: %s", want, runs[0])
 		}
 	}
-	for _, want := range []string{"frontend/src/w.ts", "appwire-client/typescript/c.ts"} {
-		if !strings.Contains(web, want) {
-			t.Errorf("frontend Biome was not handed %s: %s", want, web)
-		}
-	}
-	if strings.Contains(native+web, "outside.ts") || strings.Contains(native+web, "notes.md") {
+	if strings.Contains(runs[0], "outside.ts") || strings.Contains(runs[0], "notes.md") {
 		t.Errorf("Biome was handed a file outside the governed trees:\n%s", logged)
 	}
 }
@@ -136,13 +122,13 @@ func TestPreCommitHookRoutesStagedFilesToTheirOwnTreesBiome(t *testing.T) {
 func TestPreCommitHookFormatsNonASCIIAndGlobNamedFiles(t *testing.T) {
 	repo := hookRepo(t)
 	log := filepath.Join(t.TempDir(), "biome.log")
-	installStubBiome(t, repo, "mobile-native", log)
-	stageFile(t, repo, "mobile-native/src/café.ts", "a\n")
-	stageFile(t, repo, "mobile-native/src/[id]&x.ts", "b\n")
+	installStubBiome(t, repo, "cmd/evener-hub/frontend", log)
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/café.ts", "a\n")
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/[id]&x.ts", "b\n")
 
 	runIn(t, repo, "git", "commit", "-q", "-m", "x")
 
-	for _, path := range []string{"mobile-native/src/café.ts", "mobile-native/src/[id]&x.ts"} {
+	for _, path := range []string{"cmd/evener-hub/frontend/src/café.ts", "cmd/evener-hub/frontend/src/[id]&x.ts"} {
 		if got := committedContent(t, repo, path); !strings.HasSuffix(got, "// formatted\n") {
 			t.Errorf("committed %s = %q, want it formatted", path, got)
 		}
@@ -151,8 +137,8 @@ func TestPreCommitHookFormatsNonASCIIAndGlobNamedFiles(t *testing.T) {
 
 func TestPreCommitHookRefusesNamesItCannotRoute(t *testing.T) {
 	repo := hookRepo(t)
-	installStubBiome(t, repo, "mobile-native", filepath.Join(t.TempDir(), "biome.log"))
-	stageFile(t, repo, "mobile-native/src/a\\b.ts", "a\n")
+	installStubBiome(t, repo, "cmd/evener-hub/frontend", filepath.Join(t.TempDir(), "biome.log"))
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/a\\b.ts", "a\n")
 
 	output, err := runInErr(repo, "git", "commit", "-q", "-m", "x")
 
@@ -164,28 +150,28 @@ func TestPreCommitHookRefusesNamesItCannotRoute(t *testing.T) {
 func TestPreCommitHookAbortsAndRestagesNothingWhenBiomeFails(t *testing.T) {
 	repo := hookRepo(t)
 	log := filepath.Join(t.TempDir(), "biome.log")
-	installStubBiome(t, repo, "mobile-native", log)
+	installStubBiome(t, repo, "cmd/evener-hub/frontend", log)
 	failing := "#!/bin/sh\necho 'boom: syntax error' >&2\nfor arg in \"$@\"; do case \"$arg\" in /*) echo '// half formatted' >> \"$arg\";; esac; done\nexit 1\n"
-	writeTestFile(t, filepath.Join(repo, "mobile-native", "node_modules", ".bin", "biome"), []byte(failing), 0o755)
-	stageFile(t, repo, "mobile-native/src/a.ts", "a\n")
+	writeTestFile(t, filepath.Join(repo, "cmd", "evener-hub", "frontend", "node_modules", ".bin", "biome"), []byte(failing), 0o755)
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/a.ts", "a\n")
 
 	output, err := runInErr(repo, "git", "commit", "-q", "-m", "x")
 
-	if err == nil || !strings.Contains(output, "Biome failed in mobile-native") {
+	if err == nil || !strings.Contains(output, "Biome failed in cmd/evener-hub/frontend") {
 		t.Fatalf("want the commit refused with the Biome failure; err = %v, output = %s", err, output)
 	}
-	if staged := runIn(t, repo, "git", "show", ":mobile-native/src/a.ts"); staged != "a\n" {
+	if staged := runIn(t, repo, "git", "show", ":cmd/evener-hub/frontend/src/a.ts"); staged != "a\n" {
 		t.Errorf("index holds %q after a Biome failure, want the original staged content", staged)
 	}
 }
 
 func TestPreCommitHookLeavesMergeCommitsAlone(t *testing.T) {
 	repo := hookRepo(t)
-	installStubBiome(t, repo, "mobile-native", filepath.Join(t.TempDir(), "biome.log"))
+	installStubBiome(t, repo, "cmd/evener-hub/frontend", filepath.Join(t.TempDir(), "biome.log"))
 	stageFile(t, repo, "docs/base.md", "base\n")
 	runIn(t, repo, "git", "commit", "-q", "-m", "base")
 	runIn(t, repo, "git", "checkout", "-q", "-b", "other")
-	stageFile(t, repo, "mobile-native/src/brought.ts", "brought\n")
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/brought.ts", "brought\n")
 	stageFile(t, repo, "docs/base.md", "other\n")
 	runIn(t, repo, "git", "commit", "-q", "--no-verify", "-m", "other")
 	runIn(t, repo, "git", "checkout", "-q", "-")
@@ -198,7 +184,7 @@ func TestPreCommitHookLeavesMergeCommitsAlone(t *testing.T) {
 
 	runIn(t, repo, "git", "commit", "-q", "-m", "merge")
 
-	if got := committedContent(t, repo, "mobile-native/src/brought.ts"); got != "brought\n" {
+	if got := committedContent(t, repo, "cmd/evener-hub/frontend/src/brought.ts"); got != "brought\n" {
 		t.Errorf("merge commit rewrote a file it brought in: %q", got)
 	}
 }
@@ -212,14 +198,14 @@ func TestPreCommitHookIgnoresCommitsWithNoGovernedFiles(t *testing.T) {
 
 func TestPreCommitHookRefusesAMissingInstallWithTheFixCommand(t *testing.T) {
 	repo := hookRepo(t)
-	stageFile(t, repo, "mobile-native/src/a.ts", "a\n")
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/a.ts", "a\n")
 
 	output, err := runInErr(repo, "git", "commit", "-q", "-m", "x")
 
 	if err == nil {
 		t.Fatalf("commit succeeded without a Biome install; output = %s", output)
 	}
-	if !strings.Contains(output, "(cd mobile-native && npm ci)") {
+	if !strings.Contains(output, "(cd cmd/evener-hub/frontend && npm ci)") {
 		t.Errorf("output does not name the fix command: %s", output)
 	}
 	if _, err := runInErr(repo, "git", "rev-parse", "--verify", "-q", "HEAD"); err == nil {
@@ -230,20 +216,20 @@ func TestPreCommitHookRefusesAMissingInstallWithTheFixCommand(t *testing.T) {
 func TestPreCommitHookNeverSuggestsNpmCiThroughASymlink(t *testing.T) {
 	repo := hookRepo(t)
 	shared := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repo, "mobile-native"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, "cmd", "evener-hub", "frontend"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(shared, filepath.Join(repo, "mobile-native", "node_modules")); err != nil {
+	if err := os.Symlink(shared, filepath.Join(repo, "cmd", "evener-hub", "frontend", "node_modules")); err != nil {
 		t.Fatal(err)
 	}
-	stageFile(t, repo, "mobile-native/src/a.ts", "a\n")
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/a.ts", "a\n")
 
 	output, err := runInErr(repo, "git", "commit", "-q", "-m", "x")
 
 	if err == nil {
 		t.Fatalf("commit succeeded through a Biome-less symlinked install; output = %s", output)
 	}
-	if !strings.Contains(output, "never npm ci through it") || !strings.Contains(output, "rm mobile-native/node_modules") {
+	if !strings.Contains(output, "never npm ci through it") || !strings.Contains(output, "rm cmd/evener-hub/frontend/node_modules") {
 		t.Errorf("output does not warn about the symlink: %s", output)
 	}
 }
@@ -251,17 +237,17 @@ func TestPreCommitHookNeverSuggestsNpmCiThroughASymlink(t *testing.T) {
 func TestPreCommitHookRefusesFilesWithUnstagedEdits(t *testing.T) {
 	repo := hookRepo(t)
 	log := filepath.Join(t.TempDir(), "biome.log")
-	installStubBiome(t, repo, "mobile-native", log)
-	stageFile(t, repo, "mobile-native/src/a.ts", "staged\n")
-	stageFile(t, repo, "mobile-native/src/b.ts", "staged\n")
-	writeTestFile(t, filepath.Join(repo, "mobile-native", "src", "a.ts"), []byte("staged\nunstaged\n"), 0o644)
+	installStubBiome(t, repo, "cmd/evener-hub/frontend", log)
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/a.ts", "staged\n")
+	stageFile(t, repo, "cmd/evener-hub/frontend/src/b.ts", "staged\n")
+	writeTestFile(t, filepath.Join(repo, "cmd", "evener-hub", "frontend", "src", "a.ts"), []byte("staged\nunstaged\n"), 0o644)
 
 	output, err := runInErr(repo, "git", "commit", "-q", "-m", "x")
 
 	if err == nil {
 		t.Fatalf("commit succeeded with a partially staged file; output = %s", output)
 	}
-	if !strings.Contains(output, "mobile-native/src/a.ts") || !strings.Contains(output, "unstaged edits") {
+	if !strings.Contains(output, "cmd/evener-hub/frontend/src/a.ts") || !strings.Contains(output, "unstaged edits") {
 		t.Errorf("output does not name the partially staged file: %s", output)
 	}
 	if _, err := os.Stat(log); err == nil {

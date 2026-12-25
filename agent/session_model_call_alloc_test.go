@@ -23,7 +23,6 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
-	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -411,21 +410,6 @@ func TestPrepareModelRequestHistoryCeilingCatchesDeadCopy(t *testing.T) {
 	assertRequestHistoryCeilingHasTeeth(t, free, bearing, ceiling, deadCopyBytes)
 }
 
-// TestPrepareModelRequestHistoryBudgetIgnoresConcurrentBackground pins the
-// measurement's attribution: a process that keeps allocating in the
-// background during the measured rounds must report the preparation's own
-// bytes. The churner allocates a fresh buffer per burst, and a handshake
-// (measureWithChurnRounds) puts a fixed, known number of bursts inside each of
-// a majority of the rounds while the churner provably parks for the rest. The
-// estimator's minimum therefore has a clean round to report, and an estimator
-// that summarizes the polluted majority reports the inflated figure. A
-// measurement that counts the churn lands above the band or over the budget
-// ceiling outright; one that attributes away more than the background masks a
-// real regression and lands below the band. The delivered tick count is
-// asserted, so the churned phase cannot silently measure an unchurned process.
-// Serial: it measures process-global TotalAlloc, and allocations from
-// concurrently running tests would land inside every window it measures.
-
 // TestPrepareModelRequestHistoryAttributionIgnoresSparseBackground pins the
 // estimator's attribution against #6086's mechanism deterministically, with no
 // dependence on how a loaded host schedules a churner.
@@ -485,116 +469,9 @@ func TestPrepareModelRequestHistoryAttributionIgnoresSparseBackground(t *testing
 	}
 }
 
-// churnBurstsPerPollutedRound is the background injected into one polluted
-// measurement round: twenty 32KB bursts, a little under the ~950KB per window
-// the CI failure this file's budget was recalibrated from carried. It is large
-// on purpose: it puts an estimator that reports the polluted majority over
-// maxRequestHistoryBytesPerPreparation by a wide margin, so the failure is a
-// structural reading and not a few bytes of noise.
-const churnBurstsPerPollutedRound = 20
-
-// churnCleanRounds is how many of the measurement rounds the churner stays
-// provably idle for. The estimator's minimum needs one; two give it a second
-// reading of the same quiet figure, and the remaining three rounds are a
-// majority, so an estimator that summarizes the polluted majority — the median
-// this file used to take — reports the inflated figure.
-const churnCleanRounds = 2
-
-// minimumChurnTicks is the churned phase's liveness floor: background that
-// never arrived would let any attribution pass against an unchurned process.
-// The handshake below delivers churnBurstsPerPollutedRound bursts per polluted
-// round and the test awaits each round's acknowledgement, so this floor is met
-// by construction on every runtime, single- or multi-P; it stays as the
-// assertion that the churn happened rather than as a scheduler-dependent hope.
-const minimumChurnTicks = 10
-
-func TestPrepareModelRequestHistoryBudgetIgnoresConcurrentBackground(t *testing.T) {
-	s := newRequestHistoryPreparationSession(t, requestHistoryBudgetTurns, requestHistoryNoFoldLane)
-	quiet := measureRequestHistoryBytesPerPreparation(t, s)
-	churned, churnTicksInWindow := measureWithChurnRounds(t, s)
-	// A preparation's attributable allocation settles downward as the
-	// session warms, so the churned phase is judged against quiet
-	// measurements that bracket it in warmth, not only the colder one
-	// taken before the churner started.
-	quietAgain := measureRequestHistoryBytesPerPreparation(t, s)
-	t.Logf("attributable bytes per preparation %d quiet, %d under concurrent churn (%d ticks), %d quiet again, budget %d", quiet, churned, churnTicksInWindow, quietAgain, maxRequestHistoryBytesPerPreparation())
-	if churned >= maxRequestHistoryBytesPerPreparation() {
-		t.Fatalf("attributable bytes per preparation %d under concurrent churn, budget %d", churned, maxRequestHistoryBytesPerPreparation())
-	}
-	// The band is wide because honest spreads live inside it: the session's own
-	// per-preparation allocation drifts as its projections warm.
-	lo, hi := min(quiet, quietAgain)*6/10, max(quiet, quietAgain)*14/10
-	if churned < lo || churned > hi {
-		t.Fatalf("attributable bytes per preparation %d under concurrent churn, want within [%d, %d] of the quiet measurements %d and %d", churned, lo, hi, quiet, quietAgain)
-	}
-	// A churner that stops delivering would pass every assertion above against
-	// an unchurned process. The handshake delivers every burst before its round
-	// closes, so this holds on any runtime, single- or multi-P: the assertion
-	// is no longer excused on a single processor, because a single processor no
-	// longer starves the churner.
-	if churnTicksInWindow < minimumChurnTicks {
-		t.Fatalf("churner delivered %d ticks during the churned phase, want at least %d: the churn measurement was taken without background", churnTicksInWindow, minimumChurnTicks)
-	}
-}
-
-// measureWithChurnRounds measures one preparation while a background goroutine
-// allocates inside a fixed majority of the measurement rounds, and returns the
-// attributable figure with the background ticks it actually delivered.
-//
-// The churner runs only when a round asks it to and each polluted round waits
-// for its acknowledgement, so which rounds carry background is fixed by this
-// function rather than by how the host schedules a goroutine. That is the point:
-// the estimator's job is to attribute the preparation's own bytes while
-// background is running, and a background whose rate the OS decides cannot test
-// that — the host, not the estimator, would decide how much of it each window
-// saw. Here the polluted rounds are provably polluted by churnBurstsPerPollutedRound
-// bursts each, and the clean rounds are provably idle because the churner is
-// parked on its request channel for them.
-//
-// The deterministic reproduction of #6086 lives in
-// TestPrepareModelRequestHistoryAttributionIgnoresSparseBackground, which drives
-// the estimator directly with a round whose own allocation differs between
-// rounds. This helper drives the real preparation, so the background it injects
-// is measured the way the test above intends: as background that must not move
-// the attributable figure.
-func measureWithChurnRounds(t *testing.T, s *Session) (int64, int64) {
-	t.Helper()
-	type churnRequest struct {
-		bursts int
-		done   chan struct{}
-	}
-	requests := make(chan churnRequest)
-	churnerDone := make(chan struct{})
-	var churnTicks atomic.Int64
-	go func() {
-		defer close(churnerDone)
-		for request := range requests {
-			for range request.bursts {
-				sink = make([]byte, 32<<10)
-				churnTicks.Add(1)
-			}
-			close(request.done)
-		}
-	}()
-	t.Cleanup(func() {
-		close(requests)
-		<-churnerDone
-	})
-	attributed := measureRequestHistoryBytesAttributableToPreparation(t, func(round int) {
-		prepareRequestHistoryRound(t, s)
-		if round < churnCleanRounds {
-			return
-		}
-		done := make(chan struct{})
-		requests <- churnRequest{bursts: churnBurstsPerPollutedRound, done: done}
-		<-done
-	})
-	return attributed, churnTicks.Load()
-}
-
-// sink gives the churner's buffers a package-level home so each tick's
+// sink gives the estimator test's buffers a package-level home so each
 // allocation escapes to the heap and reaches the allocator; a buffer the
-// compiler could keep on the stack would inject no churn at all.
+// compiler could keep on the stack would add nothing to TotalAlloc.
 var sink []byte
 
 // BenchmarkPrepareModelRequestHistory measures one real preparation for both

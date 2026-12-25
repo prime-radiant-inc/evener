@@ -219,7 +219,7 @@ func TestSubagentCallWireFixtures(t *testing.T) {
 		}{
 			Note:  "One ASSISTANT entry announcing delegate, two delegate_sends, shell (with an intent) and task_list (without one), and the TOOL_RESULTS entry answering them, projected through apptranscript. The delegate and delegate_send calls ran for real (the delegate's id, its child session's id and the state directory fixed): the first send steered the running delegate, and the second, sent once it was idle, waited for and returned its reply (its run times fixed too). The shell and task_list outputs are hand-written text.",
 			Items: toolWireRelocated(t, items, func(encoded string) string { return subagentWireRunTimesFixed(t, relocate.Replace(encoded)) }),
-		}, "the mobile-native tests that read it")
+		}, "the AppWire package, frontend and iPhone tests that read it")
 	})
 }
 

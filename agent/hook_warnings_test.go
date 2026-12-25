@@ -296,3 +296,25 @@ func TestNewSession_MalformedPluginCommandFileSkippedWithDiagnostic(t *testing.T
 		t.Fatal("no warning for the plugin names the skipped file")
 	}
 }
+
+// A registered handler that declares no type is not one evener runs, so it is
+// reported once for its plugin and event like any other unsupported type.
+func TestUnsupportedHandlerTypeWarnings_UntypedHandlerWarns(t *testing.T) {
+	t.Parallel()
+	p := plugin.Instance{
+		Manifest: plugin.Manifest{Name: "untyped-plugin"},
+		Hooks: map[plugin.HookEvent][]plugin.RegisteredHook{
+			plugin.HookPreToolUse: {
+				{Matcher: "*", Type: "command", Command: "echo ok"},
+				{Matcher: "*"},
+			},
+		},
+	}
+	got := unsupportedHandlerTypeWarnings(p)
+	if len(got) != 1 {
+		t.Fatalf("warnings = %+v, want exactly the untyped handler", got)
+	}
+	if got[0].PluginName != "untyped-plugin" || got[0].EventName != string(plugin.HookPreToolUse) {
+		t.Fatalf("warning = %+v, want it attributed to the plugin and event", got[0])
+	}
+}

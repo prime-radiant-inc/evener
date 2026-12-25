@@ -30,12 +30,12 @@
 # script exits (like scripts/ops/agent-chrome.sh) — that is the point, so a
 # follow-up browser or REST call has something to attach to. Nothing here
 # needs, reads, or sets a real provider credential.
+# END-USAGE
 set -euo pipefail
 
 SCRIPT_NAME="e2e-ratelimited-provider"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/e2e-lib.sh"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-fixtures_dir="$repo_root/test/e2e/fake429"
 
 retry_after=8
 stop_dir=""
@@ -61,7 +61,7 @@ while [ $# -gt 0 ]; do
 		shift 2
 		;;
 	-h | --help)
-		sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+		sed -n '2,/^# END-USAGE/p' "${BASH_SOURCE[0]}" | grep -v '^# END-USAGE' | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*)
@@ -123,7 +123,7 @@ fake429_addr="127.0.0.1:$e2e_port"
 export EVENER_PROVIDERS_CONFIG="$HOME/.config/evener/providers.toml"
 
 echo "==> starting evener hub" >&2
-"$run/evener" hub -addr 127.0.0.1:0 -config "$fixtures_dir/hub.toml" -evener "$run/evener" >"$run/hub.log" 2>&1 &
+"$run/evener" hub -addr 127.0.0.1:0 -evener "$run/evener" >"$run/hub.log" 2>&1 &
 hub_pid=$!
 echo "$hub_pid" >"$run/hub.pid"
 

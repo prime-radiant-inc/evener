@@ -22,14 +22,15 @@ e2e-cover:
 # coverage_floor_script_test.go, which runs the real script on a small
 # workspace.
 ## The repo's one coverage report, one row per area: agent, hub, CLI and
-## server, llm, the small modules, web and the shared client.
+## server, llm, the small modules, web, the shared client and the iOS kit.
 ## proves: Statement coverage per area reached by the ordinary test track,
 ##   with the deterministic fuzz-seed replay added in a second column, and
-##   the frontend's vitest line coverage for web and the shared client.
+##   line coverage for web, the shared client and the iOS kit.
 ## trigger: Local/on-demand; a report, never a merge gate (heavier than make
 ##   test). AREA="agent llm" to narrow; CHECK=1 to compare with the floors in
 ##   scripts/coverage/coverage-floors.txt; BLESS=1 to raise them.
-## requires: Deterministic; no provider calls. The fuzz half replays
+## requires: Deterministic; no provider calls. The iOS kit row needs a Mac
+##   with Xcode. The fuzz half replays
 ##   committed seed corpora only (go test without -fuzz), never a search.
 ## fails-when: A row's tests failed, timed out or wrote no coverage: that
 ##   row prints no percentage. Under CHECK=1, also when a row falls below its

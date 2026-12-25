@@ -2,6 +2,7 @@ package appsource
 
 import (
 	"errors"
+	"net"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -17,4 +18,16 @@ func requireWireError(t *testing.T, err error, want int) appwire.WireError {
 		t.Fatalf("error = %v, want wire error code %d", err, want)
 	}
 	return wire
+}
+
+// fakeTimeoutError must satisfy net.Error so the transport-loss mapping sees
+// its Timeout method.
+var _ net.Error = fakeTimeoutError{}
+
+// internalTransportFailure builds the provenance-marked failure the client
+// returns when its read loop is gone, so the mapping tests exercise the
+// synthesized-transport branch rather than an intact InternalError.
+func internalTransportFailure(message string) appwire.TransportFailureError {
+	wire := appwire.WireError{Code: appwire.CodeInternalError, Message: message}
+	return appwire.TransportFailureError{WireError: wire}
 }

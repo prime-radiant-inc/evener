@@ -105,7 +105,7 @@ func (s *Session) idleForPromptExit() bool {
 	// turnInterrupted is the marker that survives the interrupt branch's own
 	// settle: that settle sets SessionIdle and clears the pending ask, so
 	// without this a turn killed mid-stream would read as an idle prompt.
-	idle := s.state != SessionProcessing && !s.closing && !s.turnInterrupted
+	idle := s.state != SessionProcessing && !s.closing && !s.turnInterrupted && s.requestedCompaction == nil
 	s.mu.Unlock()
 	if !idle {
 		return false

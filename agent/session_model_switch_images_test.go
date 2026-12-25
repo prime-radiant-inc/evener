@@ -182,64 +182,44 @@ func TestModelSwitchMarkerCarriesTheOrphanCount(t *testing.T) {
 	}
 }
 
-// TestSetModel_ImageBlindSwitchCountsOrphanedMedia drives the switch and
-// asserts the count the marker is built from, not the warning's wording.
-func TestSetModel_ImageBlindSwitchCountsOrphanedMedia(t *testing.T) {
+// The marker a switch records counts only the media the departing model saw and
+// the new one cannot: an image neither could see was already out of view.
+func TestSetModel_MarkerReportsNewlyOrphanedMedia(t *testing.T) {
 	t.Parallel()
-	profile := newAnthropicProfile("claude-opus-4-6")
-	if !profile.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: the Anthropic fixture row must see tool-result images")
-	}
-	sess := newSession(t,
-		withProfile(profile),
-		withAdapter(&fakeAdapter{name: "anthropic"}),
-		withAdapter(&fakeAdapter{name: "glm"}),
-		withConfig(SessionConfig{ResolveProfile: testResolver, testOnly: testConfig{skipGitSnapshot: true}}),
-	)
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
-
-	before := sess.currentProfile()
-	if err := sess.SetModel("", "glm/glm-4.6"); err != nil {
-		t.Fatalf("SetModel: %v", err)
-	}
-	after := sess.currentProfile()
-	if after.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: the target must be image-blind")
-	}
-	sess.mu.Lock()
-	history := append([]schema.Turn(nil), sess.history...)
-	sess.mu.Unlock()
-	if got := orphanedToolResultMediaCount(history, before, after); got != 1 {
-		t.Fatalf("switch orphan count = %d, want 1", got)
-	}
-}
-
-// TestSetModel_BlindToBlindSwitchReportsNoNewOrphans pins the transition
-// arithmetic: an image neither model could see was already out of view, so the
-// second switch must not claim it orphaned anything.
-func TestSetModel_BlindToBlindSwitchReportsNoNewOrphans(t *testing.T) {
-	t.Parallel()
-	profile := newOpenAICompatProfile("glm", "glm-4.6", 0)
-	if profile.SeesToolResultMedia("image/png") {
-		t.Fatal("test premise: the text-only chat fixture row must be image-blind")
-	}
-	sess := newSession(t,
-		withProfile(profile),
-		withAdapter(&fakeAdapter{name: "glm"}),
-		withAdapter(&fakeAdapter{name: "minimax"}),
-		withConfig(SessionConfig{ResolveProfile: testResolver, testOnly: testConfig{skipGitSnapshot: true}}),
-	)
-	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
-
-	before := sess.currentProfile()
-	if err := sess.SetModel("", "minimax/MiniMax-M2.7"); err != nil {
-		t.Fatalf("SetModel: %v", err)
-	}
-	sess.mu.Lock()
-	history := append([]schema.Turn(nil), sess.history...)
-	sess.mu.Unlock()
-	if got := orphanedToolResultMediaCount(history, before, sess.currentProfile()); got != 0 {
-		t.Fatalf("blind-to-blind orphan count = %d, want 0", got)
+	for _, tc := range []struct {
+		name        string
+		from        *provider.Profile
+		fromAdapter string
+		sees        bool
+		to          string
+		toAdapter   string
+		want        int
+	}{
+		{"seeing to blind", newAnthropicProfile("claude-opus-4-6"), "anthropic", true, "glm/glm-4.6", "glm", 1},
+		{"blind to blind", newOpenAICompatProfile("glm", "glm-4.6", 0), "glm", false, "minimax/MiniMax-M2.7", "minimax", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newSession(t,
+				withProfile(tc.from),
+				withAdapter(&fakeAdapter{name: tc.fromAdapter}),
+				withAdapter(&fakeAdapter{name: tc.toAdapter}),
+				withConfig(SessionConfig{ResolveProfile: testResolver, testOnly: testConfig{skipGitSnapshot: true}}),
+			)
+			sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+			before := sess.currentProfile()
+			if err := sess.SetModel("", tc.to); err != nil {
+				t.Fatalf("SetModel: %v", err)
+			}
+			after := sess.currentProfile()
+			if before.SeesToolResultMedia("image/png") != tc.sees || after.SeesToolResultMedia("image/png") {
+				t.Fatal("test premise: the profiles must see tool-result images as the row says")
+			}
+			want := buildModelSwitchMarkerText(modelSwitchMarkerParams{oldProfile: before, nextProfile: after, orphanedToolResultMedia: tc.want})
+			if got := lastMarkerTurn(t, sess).Message.Text(); got != want {
+				t.Fatalf("marker = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

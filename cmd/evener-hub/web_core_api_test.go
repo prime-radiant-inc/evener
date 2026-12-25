@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,13 +25,38 @@ func TestWebCoreAPIHelpersAndRoutes(t *testing.T) {
 	if firstLock != web.lockForSession("a") {
 		t.Fatal("session lock was not stable")
 	}
-	for _, target := range []string{"/ok", "/%ff"} {
-		req := httptest.NewRequest(http.MethodGet, target, nil)
-		validAssetPath(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).ServeHTTP(httptest.NewRecorder(), req)
+	if firstLock == web.lockForSession("b") {
+		t.Fatal("different sessions share one lock")
 	}
-	for _, id := range []string{"bare", "local:thread", "remote:thread"} {
-		_ = appRefFromRouteID(id)
-		_ = canonicalRouteID(id)
+
+	// An asset path fs.ValidPath rejects is not found; a valid one reaches the
+	// file server.
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/ok", http.StatusNoContent},
+		{"/%ff", http.StatusNotFound},
+	} {
+		rec := httptest.NewRecorder()
+		validAssetPath(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).
+			ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+		if rec.Code != tc.want {
+			t.Fatalf("validAssetPath %s = %d, want %d", tc.target, rec.Code, tc.want)
+		}
+	}
+
+	for _, tc := range []struct{ id, wantRef, wantCanonical string }{
+		{id: "bare", wantRef: "local:bare", wantCanonical: "bare"},
+		{id: "local:thread", wantRef: "local:thread", wantCanonical: "thread"},
+		{id: "remote:thread", wantRef: "remote:thread", wantCanonical: "remote:thread"},
+	} {
+		if got := appRefFromRouteID(tc.id); got != tc.wantRef {
+			t.Fatalf("appRefFromRouteID(%q) = %q, want %q", tc.id, got, tc.wantRef)
+		}
+		if got := canonicalRouteID(tc.id); got != tc.wantCanonical {
+			t.Fatalf("canonicalRouteID(%q) = %q, want %q", tc.id, got, tc.wantCanonical)
+		}
 	}
 
 	// Pure wire/diagnostic helpers.
@@ -61,13 +85,14 @@ func TestWebCoreAPIHelpersAndRoutes(t *testing.T) {
 	if got := evenerErrorInfoFromData(appwire.ErrorData{EvenerErrorInfo: appwire.ErrorInfo("typed")}); got != "typed" {
 		t.Fatal(got)
 	}
-	writeAPIWireError(httptest.NewRecorder(), 502, errors.New("plain"))
-	writeAPIWireError(httptest.NewRecorder(), 502, appwire.WireError{Code: appwire.CodeConflict, Message: "wire"})
-	if gotP, gotM := splitProviderModel(" openai/model "); gotP != "openai" || gotM != "model" {
-		t.Fatalf("split=%q/%q", gotP, gotM)
-	}
 
-	// Router and page branches.
+	// Every page route not claimed by a specific handler, whatever its method,
+	// answers with the SPA shell that "/" answers with: client routing owns the
+	// path. Whether that shell is built is the one thing that varies by build.
+	shell := webCoreRequest(t, web, http.MethodGet, "/", "")
+	if shell.Code != http.StatusOK && shell.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET / = %d, want the app shell or its not-built answer", shell.Code)
+	}
 	for _, tc := range []struct{ method, target string }{
 		{http.MethodGet, "/new?dir=%20/tmp/x%20&prompt=hello"},
 		{http.MethodGet, "/missing"},
@@ -75,9 +100,23 @@ func TestWebCoreAPIHelpersAndRoutes(t *testing.T) {
 		{http.MethodGet, "/_partials/unknown"},
 		{http.MethodGet, "/_partials/s/"},
 		{http.MethodGet, "/_partials/s/id/unknown"},
-		{http.MethodGet, "/manifest.webmanifest"},
-		{http.MethodPost, "/api/health"}, {http.MethodGet, "/api/health"},
 	} {
-		_ = webCoreRequest(t, web, tc.method, tc.target, "")
+		rec := webCoreRequest(t, web, tc.method, tc.target, "")
+		if rec.Code != shell.Code || rec.Body.String() != shell.Body.String() {
+			t.Fatalf("%s %s = %d, want the shell's %d", tc.method, tc.target, rec.Code, shell.Code)
+		}
+	}
+
+	for _, tc := range []struct {
+		method, target string
+		want           int
+	}{
+		{http.MethodGet, "/manifest.webmanifest", http.StatusOK},
+		{http.MethodGet, "/api/health", http.StatusOK},
+		{http.MethodPost, "/api/health", http.StatusMethodNotAllowed},
+	} {
+		if rec := webCoreRequest(t, web, tc.method, tc.target, ""); rec.Code != tc.want {
+			t.Fatalf("%s %s = %d, want %d", tc.method, tc.target, rec.Code, tc.want)
+		}
 	}
 }

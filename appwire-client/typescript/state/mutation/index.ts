@@ -98,7 +98,12 @@ export type {
   QueuedMessageStorage,
   WebQueuedMessageStorage,
 } from "./queuedMessages";
-export { canEditQueuedMessage, canRemoveQueuedMessage, matchesQueuedMessageSnapshot } from "./queuedMessages";
+export {
+  canEditQueuedMessage,
+  canRemoveQueuedMessage,
+  matchesQueuedMessageSnapshot,
+  neverLeftClient,
+} from "./queuedMessages";
 export type {
   ClientIdentity,
   ClientIdentityStorage,

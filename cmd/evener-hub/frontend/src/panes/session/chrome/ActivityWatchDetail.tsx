@@ -7,6 +7,7 @@ import {
   type ActivityWatchRow,
   findEntityView,
   formatClockTime,
+  sessionTitle,
   statedIntentOf,
   watchDeliveryInstants,
   watchFacts,
@@ -230,11 +231,7 @@ export function ActivityWatchDetail({
       </p>
       <p className={CLASS.watchFacts}>
         Notifies{" "}
-        {recipientName?.trim() ||
-          navigationName?.trim() ||
-          notifiedDelegateName ||
-          viewingDelegateName ||
-          watch.receiverRef}
+        {sessionTitle(recipientName, navigationName, notifiedDelegateName, viewingDelegateName) ?? watch.receiverRef}
       </p>
       {watchIsScheduled(watch) ? (
         <ActivityWatchTimeline watch={watch} now={now} />

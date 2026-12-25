@@ -171,6 +171,21 @@ func TestRemotePendingMutationActorNamespace(t *testing.T) {
 				}
 				check(t, out.Evener.PendingMutations[0])
 			})
+			t.Run("notification", func(t *testing.T) {
+				raw, err := json.Marshal(appwire.PendingMutationsChangedParams{ThreadID: "worker", Ref: "local:worker", PendingMutations: []appwire.PendingMutation{mutation()}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				translated, _, ok := s.translateNotification(appwire.Notification{Method: appwire.NotifyPendingMutationsChanged, Params: raw}, nil)
+				if !ok {
+					t.Fatal("notification rejected")
+				}
+				var out appwire.PendingMutationsChangedParams
+				if err := json.Unmarshal(translated.Params, &out); err != nil {
+					t.Fatal(err)
+				}
+				check(t, out.PendingMutations[0])
+			})
 			if saved.Actor.Kind != actorCase.kind || saved.Actor.ManagerRef != actorCase.saved {
 				t.Errorf("saved pending author mutated: %+v", saved.Actor)
 			}

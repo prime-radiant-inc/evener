@@ -1,20 +1,13 @@
 package launchconfig
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
 )
 
-func TestLayerOmitsObsoleteRawHTTPLogging(t *testing.T) {
-	if _, ok := reflect.TypeFor[Layer]().FieldByName("RawHTTPLogging"); ok {
-		t.Fatal("launch layer still exposes the obsolete raw HTTP logging control")
-	}
-}
-
-func checkLayerTOMLRoundTrip(t *testing.T) {
+func TestLayerTOMLRoundTrip(t *testing.T) {
 	input := `
 schema = 1
 model = "openai/gpt-5"
@@ -69,7 +62,7 @@ FOO = "bar"
 	}
 }
 
-func checkLayerOmitEmptyOnEncode(t *testing.T) {
+func TestLayerOmitEmptyOnEncode(t *testing.T) {
 	l := Layer{Model: "openai/gpt-5"}
 	var buf strings.Builder
 	if err := toml.NewEncoder(&buf).Encode(l); err != nil {

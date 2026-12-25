@@ -12,7 +12,7 @@ import { ConnectionClosedError, friendlyErrorMessage, RequestTimeoutError, WireE
 import { deferred } from "./testing/deferred";
 import { callsTo, FakeClient } from "./testing/fakeClient";
 import { completeSession } from "./testing/navigation";
-import type { ArchivedListParams, ArchivedListResponse } from "./types.gen";
+import type { ArchivedListParams, ArchivedListResponse, NavigationInvalidationTarget } from "./types.gen";
 
 const row = (ref: string) => completeSession({ ref, updated_at: "2026-09-01T00:00:00Z" });
 
@@ -503,6 +503,63 @@ describe("the list's revision", () => {
     await store.refresh("projects", "proj");
     await store.refresh("projects", "proj");
     expect(seen[1]).toEqual({ catalog: "projects", projectKey: "proj" });
+  });
+});
+
+describe("invalidated", () => {
+  const project = (projectKey: string): NavigationInvalidationTarget => ({ kind: "project", projectKey, revision: 1 });
+
+  beforeEach(async () => {
+    fake.on("evener/archived/list", (params) =>
+      params.cursor ? page(["local:b"], 2) : page(["local:a"], 2, "cursor-1"),
+    );
+    await store.refresh("projects", "p");
+    await store.refresh("archived_projects", "p");
+    await store.refresh(undefined, "q");
+  });
+  const staleLists = () => [
+    entry("projects", "p").stale === true,
+    entry("archived_projects", "p").stale === true,
+    entry(undefined, "q").stale === true,
+  ];
+
+  test.each<[string, NavigationInvalidationTarget, boolean[]]>([
+    ["a project, in every catalog that holds it", project("p"), [true, true, false]],
+    ["a list that names no catalog", project("q"), [false, false, true]],
+    ["every loaded project", { kind: "all_loaded_projects" }, [true, true, true]],
+    ["a project no list holds", project("other"), [false, false, false]],
+    ["a resource that is no project", { kind: "manifest", revision: 2 }, [false, false, false]],
+  ])("marks the lists its target names and reads nothing: %s", (_name, target, expected) => {
+    const reads = callsTo(fake, "evener/archived/list");
+    store.invalidated([target]);
+    expect(staleLists()).toEqual(expected);
+    expect(callsTo(fake, "evener/archived/list")).toBe(reads);
+  });
+
+  test("a refresh settles the mark it started with, and keeps one raised while it was out", async () => {
+    store.invalidated([project("p")]);
+    const owed = deferred<ArchivedListResponse>();
+    fake.on("evener/archived/list", () => owed.promise);
+    const refreshing = store.refresh("projects", "p");
+    expect(entry("projects", "p").stale).toBe(false);
+    store.invalidated([project("p")]);
+    owed.resolve(page(["local:a"], 1));
+    await refreshing;
+    expect(entry("projects", "p").stale).toBe(true);
+    await store.refresh("projects", "p");
+    expect(entry("projects", "p").stale).toBe(false);
+  });
+
+  test("a next page that overtakes a refresh leaves the list stale", async () => {
+    await store.loadMore("archived_projects", "p");
+    expect(entry("archived_projects", "p").stale).toBe(false);
+
+    store.invalidated([project("p")]);
+    const refreshing = store.refresh("projects", "p");
+    await store.loadMore("projects", "p");
+    await refreshing;
+    expect(entry("projects", "p").rows.map((r) => r.ref)).toEqual(["local:a", "local:b"]);
+    expect(entry("projects", "p").stale).toBe(true);
   });
 });
 
