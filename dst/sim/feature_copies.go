@@ -112,6 +112,11 @@ func (r *Runner) fork(c *Client, s Step) {
 	}
 	mode, back, _ := strings.Cut(s.Mode, " ")
 	n, _ := strconv.Atoi(back)
+	if slices.ContainsFunc(r.copies[r.refOf(from)], func(x *copying) bool {
+		return x.by == c && x.got == "" && !x.failed && (x.typed != nil || s.Text != "") && r.W.Now().Microseconds()-x.at < 10e6
+	}) {
+		return // whoever wants to write in the copy waits until it is there
+	}
 	asked := &copying{Step: s, from: from.Slot, by: c, at: r.W.Now().Microseconds()}
 	r.copies[r.refOf(from)] = append(r.copies[r.refOf(from)], asked)
 	params := map[string]any{"ref": r.refOf(from)}
