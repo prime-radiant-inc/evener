@@ -1,0 +1,18 @@
+{
+ "guards": "^stuck: web-[13]: row .*inProgress for ever",
+ "undo": "held-back-rows-are-lost.patch",
+ "seed": 4050029,
+ "lag": 800,
+ "slow": 151,
+ "think": 20000,
+ "uses": ["crowd", "mixed", "moment"],
+ "clients": [{"id": "web-1", "kind": "web"}, {"id": "web-3", "kind": "web", "profile": "p-web-1"}],
+ "steps": [
+  {"at": 0, "do": "version", "on": "hub", "text": "outline"},
+  {"at": 236, "do": "start", "on": "web-1", "chat": 1, "text": "m1 [run 1407] [say]"},
+  {"at": 5020, "do": "send", "on": "web-1", "chat": 1, "text": "m2 [job 244] [say]"},
+  {"at": 5020, "do": "send", "on": "web-1", "chat": 1, "text": "m3 [jobs 60 22855] [say]"},
+  {"at": 14781, "do": "open", "on": "web-3", "chat": 1},
+  {"at": 22780, "do": "send", "on": "web-1", "chat": 1, "text": "m4 [say]"}
+ ]
+}
