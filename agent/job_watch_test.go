@@ -78,21 +78,15 @@ func installWatchBelowValidation(t *testing.T, jm *jobManager, a watchArgs) {
 
 // waitForTestSignal waits for ch to close, failing with label if it does not.
 //
-// The guard's length comes from testwait.Budget, not a fixed 30s: when the test
-// binary's own deadline is nearer than that budget, a fixed guard would lose to
-// the deadline and the failure would arrive as a goroutine dump instead of this
-// labelled report. Budget keeps the guard short of the deadline, using the same
-// rule testwait.Until polls under, so the two waits cannot disagree about how
-// much of the binary's time a hang guard may spend.
+// The wait is testwait.Receive's: one budget shared with testwait.Until and
+// kept short of the test binary's own deadline, so a hang reports this label
+// instead of losing to the deadline and dying in the runtime's goroutine
+// dump.
 func waitForTestSignal(t *testing.T, ch <-chan struct{}, label string) {
 	t.Helper()
 	// TRIPWIRE: callers signal in-process with no real I/O; the guard only
 	// fires on a genuine hang.
-	select {
-	case <-ch:
-	case <-time.After(testwait.Budget(t)):
-		t.Fatalf("timed out waiting for %s", label)
-	}
+	testwait.Receive(t, label, ch)
 }
 
 // Regression for #6788. The guard must report its own label before the test

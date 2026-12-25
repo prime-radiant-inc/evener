@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // stalledAferoFile stands in for the off arm's #4611 hole: a directly-named
@@ -102,13 +103,9 @@ func TestReadFileCappedCtxObservesCancellation(t *testing.T) {
 		_, err := readFileCappedCtx(ctx, stalledAferoFS{}, "kmsg-shaped")
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("readFileCappedCtx(cancelled) = %v, want context.Canceled", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("readFileCappedCtx(cancelled) did not observe the cancellation")
+	err := testwait.Receive(t, "readFileCappedCtx(cancelled) to observe the cancellation", done)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("readFileCappedCtx(cancelled) = %v, want context.Canceled", err)
 	}
 }
 

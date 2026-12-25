@@ -336,11 +336,7 @@ func TestDenial_OutsideRootFIFONotOpenedForApproval(t *testing.T) {
 		t.Fatalf("open the FIFO to release the producer: %v", err)
 	}
 	defer reader.Close()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("the producer did not finish after a reader opened the FIFO")
-	}
+	testwait.Receive(t, "the producer to finish after a reader opens the FIFO", done)
 }
 
 // blockOnFIFOOpen blocks in open(2) until a reader connects, then writes one

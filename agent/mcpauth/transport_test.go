@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 const (
@@ -1645,13 +1647,13 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 	}
 	awaitResult := func(results <-chan getResult, what string) getResult {
 		t.Helper()
-		return awaitValue(t, results, what)
+		return testwait.Receive(t, what, results)
 	}
 
 	secondResult := sendGet()
-	awaitSignal(t, bReceived, "second stale-token request to reach server")
+	testwait.Receive(t, "the second stale-token request to reach the server", bReceived)
 	firstResult := sendGet()
-	first := awaitResult(firstResult, "first concurrent GET")
+	first := awaitResult(firstResult, "the first concurrent GET to return")
 	if first.err != nil {
 		t.Fatalf("first concurrent GET: %v", first.err)
 	}
@@ -1660,7 +1662,7 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 	}
 
 	closeReleaseB()
-	second := awaitResult(secondResult, "second concurrent GET")
+	second := awaitResult(secondResult, "the second concurrent GET to return")
 	if second.err != nil {
 		t.Fatalf("second concurrent GET: %v", second.err)
 	}
@@ -1864,7 +1866,7 @@ func TestAuthenticator_ColdConnectRefreshPendingAndReauth(t *testing.T) {
 			done <- getResult{resp: resp, err: getErr}
 		}()
 
-		awaitSignal(t, contended, "cold connector did not wait on active refresh_pending lock")
+		testwait.Receive(t, "the cold connector to wait on the active refresh_pending lock", contended)
 		rotated := record
 		rotated.AccessToken = transportTestRefreshed
 		rotated.RefreshToken = transportTestRotated
@@ -1874,7 +1876,7 @@ func TestAuthenticator_ColdConnectRefreshPendingAndReauth(t *testing.T) {
 		}
 		holderLock.Unlock()
 
-		res := awaitValue(t, done, "cold GET after lock release")
+		res := testwait.Receive(t, "the cold GET to return after the lock is released", done)
 		if res.err != nil {
 			t.Fatalf("GET after refresh_pending completed: %v", res.err)
 		}
@@ -2338,7 +2340,7 @@ func TestAuthenticator_ExpiredNewerCredentialAndRefreshGuard(t *testing.T) {
 			}
 			errCh <- callErr
 		}()
-		awaitSignal(t, inFlight, "in-flight stale T1 never reached /mcp")
+		testwait.Receive(t, "the in-flight stale T1 to reach /mcp", inFlight)
 		expiredAt := transportTestNow.Add(-time.Minute)
 		expiredT2 := rec
 		expiredT2.AccessToken = "expired-t2-token"

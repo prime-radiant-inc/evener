@@ -221,7 +221,13 @@ composer projection refresh) was an awaitable completion nobody was awaiting.
 Pick the first of these that fits:
 
 1. **Await the completion.** Block on the channel, callback, process exit or
-   milestone pipe that says the work is done.
+   milestone pipe that says the work is done. For a channel, wait with
+   `testwait.Receive(t, "what you are waiting for", ch)`: it returns the next
+   value and, when none arrives, fails the test naming the wait, within the
+   same shared budget `Until` uses. Call it from the test goroutine, never
+   from the goroutine that produces the value: the failure ends only the
+   goroutine that reports it, so a producer goroutine that fails the test
+   leaves the test goroutine still waiting.
 2. **Run the test under `testing/synctest`** when everything it waits on lives
    in the test process: goroutines, timers, tickers, in-memory pipes. Inside
    the bubble the clock is fake, so a `time.Sleep` or a timeout costs nothing

@@ -104,6 +104,36 @@ func TestUntilSeenFailsReportingTheLastObservedState(t *testing.T) {
 	}
 }
 
+func TestReceiveReturnsTheValueOnceItArrives(t *testing.T) {
+	t.Parallel()
+	ch := make(chan int, 1)
+	ch <- 7
+	if got := Receive(t, "a value that is already waiting", ch); got != 7 {
+		t.Fatalf("Receive = %d, want the one value the channel delivered", got)
+	}
+}
+
+func TestReceiveFailsNamingWhatItWaitedFor(t *testing.T) {
+	t.Parallel()
+	const what = "sentinel-wait-5d21"
+	r := &recorder{deadline: time.Now().Add(100 * time.Millisecond)}
+	runToEnd(func() { _ = Receive(r, what, make(chan int)) })
+	if r.failure == "" {
+		t.Fatal("a value that never arrives did not fail the test")
+	}
+	if !strings.Contains(r.failure, what) {
+		t.Fatalf("failure %q does not carry the caller's description %q", r.failure, what)
+	}
+}
+
+func TestReceiveReturnsOnceTheChannelCloses(t *testing.T) {
+	t.Parallel()
+	// A Done channel is closed rather than sent to, so closing must end the wait.
+	closed := make(chan struct{})
+	close(closed)
+	Receive(t, "a closed Done channel", closed)
+}
+
 // TestGiveUpStopsAtTheCeiling pins the ordinary bound: with plenty of test
 // time left, or none set, a wait that never succeeds fails after waitCeiling,
 // not at the far-off binary deadline.

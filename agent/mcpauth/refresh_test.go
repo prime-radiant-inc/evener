@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 const (
@@ -136,20 +138,20 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 			updated, err := refreshTestToken(context.Background(), firstManager, record, "", Config{})
 			firstResults <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitSignal(t, entered, "first refresh request")
+		testwait.Receive(t, "the first refresh request to reach the token endpoint", entered)
 		secondResults := make(chan tokenManagerRefreshResult, 1)
 		go func() {
 			updated, err := refreshTestToken(context.Background(), secondManager, record, "", Config{})
 			secondResults <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitSignal(t, contended, "second refresh lock contention")
+		testwait.Receive(t, "the second refresh to contend on the lock", contended)
 		close(release)
 
-		first := awaitValue(t, firstResults, "token refresh")
+		first := testwait.Receive(t, "the token refresh to return", firstResults)
 		if first.err != nil {
 			t.Fatalf("first Refresh: %v", first.err)
 		}
-		second := awaitValue(t, secondResults, "token refresh")
+		second := testwait.Receive(t, "the token refresh to return", secondResults)
 		if second.err != nil {
 			t.Fatalf("second Refresh: %v", second.err)
 		}
@@ -234,7 +236,7 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for token request")
 		}
-		result := awaitValue(t, results, "token refresh")
+		result := testwait.Receive(t, "the token refresh to return", results)
 		releaseHandler()
 		if result.err == nil {
 			t.Fatal("Refresh succeeded despite a hung token endpoint")
@@ -277,10 +279,10 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 			updated, err := refreshTestToken(callerCtx, manager, record, "", Config{})
 			results <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitSignal(t, seen, "token request")
+		testwait.Receive(t, "the token request to reach the token endpoint", seen)
 		cancel()
 		releaseHandler()
-		result := awaitValue(t, results, "token refresh")
+		result := testwait.Receive(t, "the token refresh to return", results)
 		if result.err != nil {
 			t.Fatalf("Refresh after caller cancellation: %v", result.err)
 		}
@@ -430,7 +432,7 @@ func TestTokenManager_RefreshValidatesSignInAcrossLock(t *testing.T) {
 				rec, refreshErr := refreshTestToken(context.Background(), manager, accountA, tc.failedAccessToken, Config{})
 				results <- tokenManagerRefreshResult{record: rec, err: refreshErr}
 			}()
-			awaitSignal(t, contended, "public Refresh lock contention")
+			testwait.Receive(t, "the public Refresh to contend on the lock", contended)
 
 			replacement := accountA
 			replacement.SignInID = tc.postSignInID
@@ -443,7 +445,7 @@ func TestTokenManager_RefreshValidatesSignInAcrossLock(t *testing.T) {
 			}
 			holder.Unlock()
 
-			res := awaitValue(t, results, "token refresh")
+			res := testwait.Receive(t, "the token refresh to return", results)
 			if gotReqs := len(server.Requests()); gotReqs != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0", gotReqs)
 			}
@@ -840,7 +842,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
-		obs := awaitValue(t, observed, "token endpoint observing the refresh")
+		obs := testwait.Receive(t, "the token endpoint to observe the refresh", observed)
 		if obs.err != nil {
 			t.Fatalf("observe pending record: %v", obs.err)
 		}
@@ -1133,14 +1135,14 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 			updated, _, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, record.SignInID, record.SignInGeneration, []string{"files:write"})
 			results <- pendingResult{record: updated, err: err}
 		}()
-		awaitSignal(t, contended, "pending scope update lock contention")
+		testwait.Receive(t, "the pending scope update to contend on the lock", contended)
 		if err := lock.Save(rotated); err != nil {
 			lock.Unlock()
 			t.Fatalf("save rotated record: %v", err)
 		}
 		lock.Unlock()
 
-		result := awaitValue(t, results, "AddPendingScopes")
+		result := testwait.Receive(t, "AddPendingScopes to return", results)
 		if result.err != nil {
 			t.Fatalf("AddPendingScopes: %v", result.err)
 		}
@@ -1511,7 +1513,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 				updated, refreshErr := refreshTestToken(context.Background(), manager, record, "", tc.cfg)
 				results <- tokenManagerRefreshResult{record: updated, err: refreshErr}
 			}()
-			awaitSignal(t, contended, "mismatch refresh lock contention")
+			testwait.Receive(t, "the mismatch refresh to contend on the lock", contended)
 			rotatedExpiry := tokenManagerTestNow.Add(time.Hour)
 			rotated := record
 			rotated.AccessToken = "rotated-access-token"
@@ -1522,7 +1524,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 				t.Fatalf("save rotated record: %v", err)
 			}
 			holder.Unlock()
-			result := awaitValue(t, results, "token refresh")
+			result := testwait.Receive(t, "the token refresh to return", results)
 			assertMismatch(t, result.err, record)
 			if requests := server.Requests(); len(requests) != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0 on configured client mismatch", len(requests))

@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func registrationTestMeta(server *oauthTestServer) AuthServerMeta {
@@ -348,9 +350,9 @@ func TestCIMDLocalFetchDoesNotBlockLogin(t *testing.T) {
 			resCh <- loginResult{resp: resp, err: err}
 		}()
 
-		awaitSignal(t, cimdStarted, "CIMD local fetch never connected to test server")
+		testwait.Receive(t, "the CIMD local fetch to connect to the test server", cimdStarted)
 
-		res := awaitValue(t, resCh, "BeginLogin proceeding past hung CIMD server")
+		res := testwait.Receive(t, "BeginLogin to proceed past the hung CIMD server", resCh)
 		if res.err != nil {
 			t.Fatalf("BeginLogin with hung CIMD server failed: %v", res.err)
 		}
