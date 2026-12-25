@@ -226,7 +226,9 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 	if json.Unmarshal(result, &m) != nil {
 		return
 	}
-	r.W.unsure = slices.DeleteFunc(r.W.unsure, func(x ask) bool { return x == from })
+	r.W.unsure = slices.DeleteFunc(r.W.unsure, func(x ask) bool {
+		return x == from || x.method == "thread/clear" && from.method == x.method && from.thread == x.thread && x.at <= from.at // asked again
+	})
 	asked, source := time.Duration(from.at)*time.Microsecond, r.chatOf(from.thread)
 	for _, c := range r.chats() {
 		if slices.Contains(m.Deleted, c.ID) {
