@@ -4,6 +4,8 @@ package sim
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -146,8 +148,18 @@ func (r *Runner) oneMore(chat *Chat, n int) bool {
 	return r.Sent[len(r.Sent)-1].Taken
 }
 
+// endless tells whether a goal was set that no work achieves. The daemon gives
+// it up when its judge says so, which with a slow model takes long.
+func (r *Runner) endless() bool {
+	return slices.ContainsFunc(r.Plan.Steps, func(s Step) bool { return s.Do == "goal" && strings.Contains(s.Text, "[achieve 0]") })
+}
+
 func (r *Runner) settled() {
-	if !r.quiet(20*time.Second, 5*time.Minute) && !r.W.stopped() {
+	limit := 5 * time.Minute
+	if r.endless() {
+		limit = time.Hour
+	}
+	if !r.quiet(20*time.Second, limit) && !r.W.stopped() {
 		r.W.fault("busy", "still working 5 minutes after the last disturbance")
 	}
 	r.files.look()
