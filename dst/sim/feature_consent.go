@@ -32,6 +32,11 @@ var _ = Register(&Feature{
 		if err := w.file("bin/bwrap", "#!simulated\n", 0o755); err != nil {
 			return err
 		}
+		if r.Plan.uses("machine") {
+			if err := os.MkdirAll(w.path(filepath.Join(farHost, "home/outside")), 0o755); err != nil {
+				return err
+			}
+		}
 		return os.Mkdir(w.path("home/outside"), 0o755)
 	},
 	ScriptWeight: 90,

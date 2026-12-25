@@ -12,6 +12,8 @@ async function compose(page, text, images, at) {
   if (images !== undefined && images.length > 0) {
     const input = form.querySelector("input[type=file]");
     if (input === null) return "no attachment control";
+    // What stood there is replaced: a picture puts its marker beside it.
+    if (text !== undefined && !(await page.type(editor, ""))) return "the composer is read-only";
     await page.files(input, images);
   }
   if (text !== undefined) {

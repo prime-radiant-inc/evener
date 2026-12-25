@@ -130,18 +130,20 @@ places to `DIR/marks.json`; `-results` then has their counts under `hits`, by po
 
 `dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
 them, and CI does so on pull requests; every one must end without a problem. When a
-defect is fixed, add its plan here, with times instead of counted disk writes, so that
-it still means the same after the code has changed. `dst/plans/open` holds plans of
+defect is fixed, add its plan here, with times or named moments (`when` with a `file`),
+or with the kind of `line` that a write holds, instead of counted disk writes, so that it
+still means the same after the code has changed. A plan with `guards` also fails when one of its steps came to nothing: a fault
+that struck nobody, a moment that never came. `undo` names the case in
+`dst/recall` whose patch brings the defect back, or a patch in `dst/plans/undo`, if there is one. `dst/plans/open` holds plans of
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
 
-A plan can name, under `undo`, a patch in `dst/plans/undo` that takes its repair out
-again. `dstrecall -plans dst/plans -clean PROGRAM -out DIR -clients web,expo` then
-builds the program without each of these repairs and says whether the plan reports it. One
-that stays silent guards nothing any more, because the code around it has changed: it was
-`never reached`, or `reached, not noticed`. The command ends with an error then. The
-nightly job is the place for it; every patch takes a build. The iPhone client is not
-built anew for a patch, so a plan for a repair in Swift names none.
+`dstrecall -plans dst/plans -clean PROGRAM -out DIR -clients web,expo` builds the program
+with each `undo` and says whether the plan reports it. One that stays silent guards nothing
+any more, because the code around it has changed: it was `never reached`, or `reached, not
+noticed`. The command ends with an error then. The nightly job is the place for it; every
+patch takes a build. The iPhone client is not built anew for a patch, so a plan for a
+repair in Swift names none.
 
 `dst/plans/open` holds the plans of defects that are not repaired yet; a run lists such a
 defect as known. With the repair, that entry goes and the plan moves up to `dst/plans`.
@@ -210,6 +212,7 @@ Everything between two programs passes through it.
 - `{"do":"upgrade","on":"hub","text":"outline"}` installs another program, which lacks what `text`
   names. Daemons that run go on as they were. `mode` says how the old hub ends, `for` how long it takes.
 - The novelty `protocol` changes the number of the protocol, so both ends must have it or neither.
+  A second machine that is too old for the hub is refused, until somebody updates it and presses Connect.
 
 The feature `past` puts conversations on the disk that older versions saved, before anything of this
 version has run there. The step is `found`:
@@ -220,6 +223,11 @@ version has run there. The step is `found`:
   ended (`endDone`, `endAsked`, `endCalled`, `endTorn`).
 - `mode` is any of `fold` (an old checkpoint), `jobs` (a job that ran, a helper of a retired kind),
   `steer` (a reminder no turn had taken) and `pin` (pinned in an index of the old form).
+
+The feature `copies` makes a second conversation of one: `{"do":"fork","chat":1,"n":2,"mode":"edit 0","text":"m5 [say]"}`.
+`n` is the number that the copy gets. `mode` is `aside` (all of it), or `edit k` or `defer k` (what comes before the
+k-th last message, which is then written anew, or not). `for` says after how long the person asks again if nothing
+has come of it. Such a request must not make another copy.
 
 ## Rules for checks
 

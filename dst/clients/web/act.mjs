@@ -4,9 +4,10 @@ import * as events from "../lib/events.mjs";
 import { draft, send } from "./compose.mjs";
 import * as manage from "./manage.mjs";
 import { button, editorText, enabled, find, findAll, labelOf, Page, propsAbove } from "./page.mjs";
-import { closed, composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
+import { closed, composerIn, composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
 import * as sessions from "./sessions.mjs";
 import { addressed, hideOverview, hideSessions, pagesShown, survey, visit } from "./screen.mjs";
+import { pendingRow } from "./view.mjs";
 
 export async function act(realm, action) {
   const page = new Page(realm);
@@ -40,11 +41,12 @@ const ACTIONS = {
   "remove-pending": (page, { key }) => pendingAction(page, key, /^(Remove from queue|Dismiss)$/),
   "retry-pending": (page, { key }) => pendingAction(page, key, "Retry"),
   "steer-pending": (page, { key }) => pendingAction(page, key, "Steer now"),
-  clear: (page) => send(page, { text: "/clear" }),
-  compact: (page) => send(page, { text: "/compact" }),
+  clear: (page) => command(page, "/clear"),
+  compact: (page) => command(page, "/compact"),
   ...manage.ACTIONS,
   ...sessions.ACTIONS,
   "load-older": loadOlder,
+  latest,
   press,
   visit: async (page, { page: name, more }) => {
     if (/^(overview|session) /.test(name) && !pagesShown(page.window).includes(name)) await uncover(page);
@@ -53,7 +55,17 @@ const ACTIONS = {
   notes,
   survey: async (page, { of }) => ended(await survey(page, of)),
 };
-const IN_SESSION = new Set(["send", "draft", "stop", "answer", "edit-pending", "remove-pending", "retry-pending", "steer-pending", "clear", "load-older", "notes", "compact", ...manage.IN_SESSION, ...sessions.IN_SESSION]);
+const IN_SESSION = new Set(["send", "draft", "stop", "answer", "edit-pending", "remove-pending", "retry-pending", "steer-pending", "clear", "load-older", "latest", "notes", "compact", ...manage.IN_SESSION, ...sessions.IN_SESSION]);
+
+// A person puts aside what stands in the composer while they type a command there.
+async function command(page, text) {
+  const form = composerIn(openPane(page));
+  const editor = form === null ? null : find(form, "[role=textbox]");
+  const held = editor === null ? "" : editorText(editor);
+  const result = await send(page, { text });
+  if (held !== "") await draft(page, { text: held });
+  return result;
+}
 
 // ---- moving around ----
 
@@ -140,7 +152,7 @@ async function loadOlder(page) {
   const pane = openPane(page);
   const list = pane === null ? null : find(pane, "[data-testid=transcript-virtual-list]");
   if (list === null) return refused("no transcript");
-  const retry = find(pane, "button", (el) => /older|retry/i.test(labelOf(el)) && el.closest("[data-testid=pending-row-stack]") === null);
+  const retry = find(pane, "[data-testid=load-older-retry]");
   if (retry !== null && enabled(retry)) {
     await page.click(retry);
     return taken;
@@ -163,6 +175,7 @@ async function loadOlder(page) {
 // list of labels, or { text } for a free answer.
 async function answer(page, { answers }) {
   const pane = openPane(page);
+  if (pane !== null && find(pane, "[data-ask-batch]") === null) await latest(page);
   const batch = pane === null ? null : find(pane, "[data-ask-batch]");
   if (batch === null) return refused("no question is pending");
   const { questions } = propsAbove(batch, (p) => p.batch?.questions !== undefined).batch;
@@ -202,9 +215,9 @@ async function answer(page, { answers }) {
 
 async function pendingAction(page, key, label, then) {
   const pane = openPane(page);
-  const stack = pane === null ? null : find(pane, "[data-testid=pending-row-stack]");
-  const row = stack === null ? null : [...stack.children].find((li) => propsAbove(li, (p) => p.item !== undefined && p.provisional !== undefined)?.item.id === key);
-  if (!row) return refused("no such pending row");
+  if (pane !== null && pendingRow(pane, key) === null) await latest(page);
+  const row = pane === null ? null : pendingRow(pane, key);
+  if (row === null) return refused("no such pending row");
   const control = button(row, label);
   if (control === null) return refused("the row does not offer it");
   if (!enabled(control)) return refused("the control is disabled");
@@ -212,9 +225,27 @@ async function pendingAction(page, key, label, then) {
   return then === undefined ? taken : then();
 }
 
-// Any other visible control, by test id or accessible name.
-async function press(page, { testid, label }) {
-  const el = testid === undefined ? button(page.document, label) : find(page.document, `[data-testid="${testid}"]`);
+// Goes back to the end of the conversation with the button that a reader who left it is offered. It stops first at a
+// turn that failed or an agent that waits.
+async function latest(page) {
+  const offer = () => {
+    const pane = openPane(page);
+    return pane === null ? null : find(pane, "[data-testid=new-content-pill]");
+  };
+  for (let presses = 0; offer() !== null; presses++) {
+    if (presses === 5) return refused("the end does not come");
+    const kind = offer().getAttribute("data-kind");
+    await page.click(offer());
+    await page.realm.until(() => offer()?.getAttribute("data-kind") !== kind, 1000);
+  }
+  return taken;
+}
+
+// Any other visible control, by test id or accessible name. With `strip` it is the one in the status strip over the page,
+// whose words a form or a message may have on a control of its own.
+async function press(page, { testid, label, strip }) {
+  const root = strip ? find(page.document, "[role=status][data-reason]") : page.document;
+  const el = root === null ? null : testid === undefined ? button(root, label) : find(root, `[data-testid="${testid}"]`);
   if (el === null) return refused("no such control");
   if (!enabled(el)) return refused("the control is disabled");
   await page.click(el);
@@ -261,6 +292,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
     const reason = await manage.chooseModel(page, find(doc, "[data-testid=spawn-model-trigger]"), model);
     if (reason !== null) return refused(reason);
   }
+  if (cardOf(doc) === null) return refused("the new-session form went away");
   if (images.length > 0) {
     const input = doc.querySelector("[data-pane-scaffold=spawn] input[type=file]");
     if (input === null) return refused("no attachment control");

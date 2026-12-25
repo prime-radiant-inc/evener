@@ -237,6 +237,7 @@ func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) *BadFiles {
 			how = " is slow for "
 		}
 		k.Trace.add(p, "disk", op+how+k.short(path))
+		b.Begin()
 	}
 	return b
 }
@@ -331,6 +332,7 @@ func (k *Kernel) diskFault(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr,
 	}
 	if p.On.Disk.Full {
 		k.Trace.add(p, "disk", "no space for "+k.short(k.target(p, nr, a)))
+		p.On.Disk.Short()
 		r, e := fail(syscall.ENOSPC)
 		return r, e, true
 	}

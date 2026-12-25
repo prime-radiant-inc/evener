@@ -39,6 +39,7 @@ type helper struct {
 	gaveUp   time.Time // when its last work ended with an error of its own
 	inline   bool      // the caller waits for the answer in the same call
 	stopped  bool
+	stopping bool            // somebody has it stopped, and that is not finished
 	busy     [][2]time.Time  // when it was at work; the last may have no end
 	reports  []string        // the ends of its work that its caller is to hear of, by the name of the notice
 	received map[string]bool // reports the caller has confirmed
@@ -176,7 +177,9 @@ func readHelpers(file string) map[string]*helper {
 			case "delegate_attention_held":
 				delete(h.notices, e.Held.ID)
 			case "delegate_subtree_stop_requested":
-				h.stopped = true
+				h.stopped, h.stopping = true, true
+			case "delegate_subtree_stop_completed":
+				h.stopping = false
 			}
 		}
 	})
@@ -224,7 +227,7 @@ func (r *Runner) checkWork(last bool) (open bool) {
 			continue // reported with the records
 		}
 		dir := strings.TrimSuffix(c.File, ".transcript.jsonl")
-		alive := c.Daemon != nil && !c.Daemon.Exited && !r.stopPressed(c) && !root.asking()
+		alive := c.Daemon != nil && !c.Daemon.Exited && !r.stopPressed(c) && !root.asking() && c.Gone != "cleared"
 		helpers := readHelpers(filepath.Join(dir, "delegates.jsonl"))
 		above := func(id string, is func(h *helper) bool) bool { // it, or somebody above it
 			for h := helpers[id]; h != nil; h = helpers[h.parent] {
@@ -263,7 +266,9 @@ func (r *Runner) checkWork(last bool) (open bool) {
 			there := func(m string) bool {
 				return slices.ContainsFunc(sessions[h.session].entries(), func(x Entry) bool { return slices.Contains(markersIn(x.Text), m) })
 			}
-			for _, d := range sessions[boss].sent(h.id, func(c SavedCall) bool { return c.Failed }) {
+			for _, d := range sessions[boss].sent(h.id, func(c SavedCall) bool {
+				return c.Failed && !strings.Contains(c.Text, "interrupted before recording output") // then nobody knows
+			}) {
 				if there(d) {
 					r.W.fault("disagree", fmt.Sprintf("message %s to %s was refused, but it is saved there", d, names[h.session]))
 				}
@@ -278,11 +283,15 @@ func (r *Runner) checkWork(last bool) (open bool) {
 				case n > 1:
 					r.W.fault("repeated", fmt.Sprintf("report %s of %s was delivered %d times", x, names[h.session], n))
 				case !calm[h.session] || !calm[boss]:
+				case !h.received[x] && helpers[h.parent] != nil && helpers[h.parent].gaveUp.UnixNano() >= c.Daemon.Start: // it rests until somebody asks it again
 				case !h.received[x]:
 					r.W.fault("stuck", fmt.Sprintf("report %s of %s waits to be delivered for ever", x, names[h.session]))
 				case n == 0:
 					r.W.fault("lost", fmt.Sprintf("report %s of %s counts as delivered, but %s never got it", x, names[h.session], names[boss]))
 				}
+			}
+			if h.stopping && alive && last {
+				r.W.fault("stuck", fmt.Sprintf("the stop of %s is never finished", names[h.session]))
 			}
 			if alive && !above(id, stopped) && r.unaccounted(h) && h.gaveUp.UnixNano() < c.Daemon.Start {
 				for _, x := range slices.Sorted(maps.Keys(h.notices)) {
@@ -335,7 +344,7 @@ func (r *Runner) checkWork(last bool) (open bool) {
 					r.W.fault("stuck", fmt.Sprintf("%s of %s runs for ever", id, names[session]))
 				} else if w.pending && !w.told && session != c.ID && w.began.UnixNano() < c.Daemon.Start {
 					r.W.known("helper's lost command", fmt.Sprintf("%s sleeps and has yet to be told that %s ended", names[session], id))
-				} else if w.pending && !w.told {
+				} else if w.pending && !w.told && c.Gone != "cleared" {
 					r.W.fault("stuck", fmt.Sprintf("%s was never told that %s ended", names[session], id))
 				}
 			}
@@ -351,10 +360,6 @@ func (r *Runner) stoppedWithHelpers(c *Chat) bool {
 		len(readHelpers(filepath.Join(strings.TrimSuffix(c.File, ".transcript.jsonl"), "delegates.jsonl"))) > 0
 }
 
-// gaveUp is the name of a defect: a journal that could not take back a line
-// takes no other one until its daemon starts again.
-const gaveUp = "a journal gives up"
-
 // checkCured looks for tools that still fail for want of a disk when that has
 // long been well again.
 func (r *Runner) checkCured(rec *Record, name string) {
@@ -369,7 +374,7 @@ func (r *Runner) checkCured(rec *Record, name string) {
 				(strings.Trim(c.Text, `"`) == "" || strings.Contains(c.Text, syscall.EIO.Error()) || strings.Contains(c.Text, syscall.ENOSPC.Error())):
 				if tool := calls[c.ID]; !failed[tool] {
 					failed[tool] = true
-					r.W.known(gaveUp, fmt.Sprintf("%s cannot use %s any more, although the disk is well again: %.200s", name, tool, c.Text))
+					r.W.fault("stuck", fmt.Sprintf("%s cannot use %s any more, although the disk is well again: %.200s", name, tool, c.Text))
 				}
 			}
 		}
@@ -396,6 +401,9 @@ func (r *Runner) checkInsistence() {
 			return
 		}
 		at, _ := time.Parse("2006/01/02 15:04:05", m[1])
+		if slices.ContainsFunc(all[m[2]].busy, func(b [2]time.Time) bool { return b[0].Truncate(time.Second).Equal(at) }) {
+			return // it began by itself at that moment
+		}
 		boss := all[all[m[2]].parent]
 		for _, b := range boss.busy {
 			if !at.Before(b[0].Truncate(time.Second)) && (b[1].IsZero() || !at.After(b[1])) {

@@ -2,7 +2,7 @@
 // rendered the transcript with for the rows the virtual list keeps off screen. Nothing is recomputed here.
 
 import { digestOf, promised, sha, shownAs } from "../lib/pictures.mjs";
-import { editorText, enabled, find, findAll, labelOf, propsAbove, propsBelow } from "./page.mjs";
+import { editorText, enabled, find, findAll, labelOf, propsAbove, propsBelow, stateAbove } from "./page.mjs";
 import { pagesShown } from "./screen.mjs";
 
 export const toastsOf = (doc) => findAll(doc, "section[aria-label=Notifications] > [data-kind]", (el) => el.getAttribute("data-motion") !== "closing");
@@ -145,9 +145,10 @@ function pane(root, ref) {
     ...(error ? { error } : {}),
     rows: list === null ? [] : rows(list, body),
     ...(thread === undefined ? {} : settings(thread)),
-    pending: pendingRows(root),
+    pending: pendingRows(root, list, ref),
     requests: requests(root, thread).map(({ choices, ...request }) => ({ ...request, choices: choices.filter((c) => enabled(c.el)).map((c) => labelOf(c.el)) })),
     questions: questions(root),
+    ...(model?.askPending === true && find(root, "[data-ask-batch]") === null ? { askOffScreen: true } : {}),
     draft: { text: editor === null ? "" : editorText(editor), images: stagedImages(find(root, "[data-testid=pane-footer]")) },
     canSend: submit !== null && enabled(submit),
     canSteer: steer !== null && enabled(steer),
@@ -228,9 +229,45 @@ const picturesOf = (item, realm, onScreen = true) => (item?.images ?? []).map(({
 const WAITS = /\bnext turn\b/i;
 const PENDING_STATES = { queued: "queued", waiting: "waiting", blocked: "uncertain", canceled: "canceled", refused: "failed", "refused-stop": "failed", "control-failure": "failed", orphaned: "orphaned" };
 
-function pendingRows(root) {
+// The waiting messages that the page keeps for the last row of its list, which is drawn only while the end is in sight.
+// The one that is being edited is in the composer instead.
+const isWaiting = (m) => typeof m === "object" && m !== null && Array.isArray(m.queueEntryIds) && typeof m.displayText === "string" && typeof m.state === "string";
+const typeOf = (v) => Object.prototype.toString.call(v).slice(8, -1);
+function waiting(list, ref) {
+  const all = list === null ? null : stateAbove(list, (v) => Array.isArray(v) && v.length > 0 && v.every(isWaiting));
+  if (all === null) return [];
+  const memo = stateAbove(list, (v) => Array.isArray(v) && typeOf(v[0]) === "Set" && Array.isArray(v[1]) && v[1].length === 2 && typeOf(v[1][0]) === "Map" && v[1][1] === ref);
+  const edited = memo?.[0] ?? new Set();
+  return all.filter((m) => !(m.recovery ? edited.has(m.recovery.clientMutationId) : m.recoveryKind !== undefined && edited.has(m.id)));
+}
+const idsOf = (m) => [m.id, m.displayId, m.outbox?.clientMutationId, m.optimistic?.clientMutationId, m.recovery?.clientMutationId, m.queueEntryId, ...m.queueEntryIds, m.queueIndex === undefined ? undefined : `queue_${m.queueIndex}`].filter((id) => id !== undefined);
+// The row in the list of the waiting message with this key, if it is drawn.
+export function pendingRow(root, key) {
   const stack = find(root, "[data-testid=pending-row-stack]");
-  if (stack === null) return [];
+  if (stack === null) return null;
+  const ids = waiting(find(root, "[data-testid=transcript-virtual-list]"), root.getAttribute("data-pane-scaffold-root").slice(8)).map(idsOf).find((x) => x.includes(key)) ?? [key];
+  return [...stack.children].find((li) => ids.includes(propsAbove(li, (p) => p.item !== undefined && p.provisional !== undefined)?.item.id)) ?? null;
+}
+const KEPT_STATES = { waiting: "waiting", sending: "sending", queued: "queued", held: "held", delivering: "sending", uncertain: "uncertain", canceled: "canceled", refused: "failed", orphaned: "orphaned" };
+
+function pendingRows(root, list, ref) {
+  const stack = find(root, "[data-testid=pending-row-stack]");
+  const drawn = stack === null ? [] : drawnRows(root, stack);
+  const kept = waiting(list, ref).filter((m) => !idsOf(m).some((id) => drawn.some((row) => row.key === id)));
+  const working = bodyOf(list)?.model?.status?.type === "active";
+  return [
+    ...drawn,
+    ...kept.map((m) => ({
+      key: m.id,
+      text: m.displayText,
+      images: picturesOf(m, root._realm, false),
+      state: KEPT_STATES[m.state] ?? (working ? "sending" : "held"),
+      controls: [],
+      offScreen: true,
+    })),
+  ];
+}
+function drawnRows(root, stack) {
   return [...stack.children].map((li) => {
     const kind = li.getAttribute("data-kind");
     const props = propsAbove(li, (p) => p.item !== undefined && p.provisional !== undefined);

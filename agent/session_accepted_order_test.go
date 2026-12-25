@@ -481,8 +481,7 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 	t.Run("the reply to a question", func(t *testing.T) {
 		t.Parallel()
 		reply := sysmsg.AnswersMarker + "\nyes"
-		var sess *Session
-		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+		sess := newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
 		})
 		asked := false

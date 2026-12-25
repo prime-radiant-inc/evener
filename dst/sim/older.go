@@ -55,6 +55,7 @@ var novelties = map[string]novelty{
 	"waiting": {facts: []string{"awaitingAnswer", "awaitingAnswerTurnId"}, status: []string{"awaitingAnswer"}, rows: []string{"awaiting_answer"}},
 	"facts": {facts: []string{"pendingQuestion", "failure", "activity", "lastTurnEndedAt", "lastMessage", "subagents", "access", "defaultReasoningEffort"},
 		rows: []string{"wake_pending", "approval_pending", "question", "failure", "last_message", "turn_ended_at"}},
+	"forks":     {hub: true, features: []string{"threadForkIdempotency"}, strict: params("clientMutationId", "thread/fork")},
 	"meters":    {status: []string{"meters", "endedTurnId", "failedToolCalls", "askPending"}},
 	"consumed":  {anywhere: []string{"consumedClientMutationIds"}},
 	"retiring":  {methods: []string{"evener/daemon/status", "evener/daemon/retire", "evener/daemon/idle-timeout/set"}},
@@ -100,13 +101,15 @@ func (v *versions) started(p *kernel.Proc) {
 	case len(p.Argv) > 1 && base(p.Exe) == "evener":
 		lacks = v.installed[where]
 		if where == farHost { // nobody updates the second machine alone
-			lacks = slices.DeleteFunc(union(lacks, v.hub()), func(n string) bool { return n == protocol })
+			lacks = union(lacks, v.hub())
 		}
 		if v.isHub(p) {
 			v.meet(p, where, lacks)
 		} else if h := v.hubAt(where); h != nil {
 			lacks = v.running[h]
 		}
+	case p.Label == "peer": // whoever writes a program writes it for the hub that there is
+		lacks = slices.DeleteFunc(slices.Clone(v.hub()), func(n string) bool { return n != protocol })
 	case slices.ContainsFunc(w.Clients, func(c *Client) bool { return c.ID == p.Label }):
 		own, updated := v.installed[p.Label]
 		if lacks = own; !updated {
@@ -234,6 +237,40 @@ func (v *versions) edit(p *kernel.Proc, path string, data []byte) {
 	}
 }
 
+// farOlder reports whether the second machine has an older protocol than the
+// first machine's hub: the program installed there, or the hub that runs, which
+// was started while the first machine was older still.
+func (v *versions) farOlder() bool {
+	if v == nil || v.r.W.Far == nil || slices.Contains(v.hub(), protocol) {
+		return false
+	}
+	h := v.hubAt(farHost)
+	return slices.Contains(v.installed[farHost], protocol) || h != nil && slices.Contains(v.running[h], protocol)
+}
+
+// ask gives the second machine's program a protocol that it does not have, if
+// it is older than the first machine's hub, which asks for its own.
+func (v *versions) ask(args []string) []string {
+	if len(args) < 2 || args[1] != "launch-check" || !v.farOlder() {
+		return args
+	}
+	out := slices.Clone(args)
+	for i, x := range out {
+		if x == appwire.ProtocolVersion {
+			out[i] = newerProtocol
+		}
+	}
+	return out
+}
+
+// say puts the numbers of the older program into what it answers to ask.
+func (v *versions) say(command string, data []byte) []byte {
+	if !strings.Contains(command, "launch-check") || !v.farOlder() {
+		return data
+	}
+	return []byte(strings.NewReplacer(newerProtocol, appwire.ProtocolVersion, appwire.ProtocolVersion, olderProtocol).Replace(string(data)))
+}
+
 // speaker is the program at the end of a connection: a process that only
 // passes on what the first machine's hub says is that hub.
 func (v *versions) speaker(p *kernel.Proc) []string {
@@ -288,7 +325,7 @@ func (v *versions) pass(c *kernel.Conn, data []byte) []byte {
 					v.r.W.K.Trace.Note(c.Owner().Label+" "+c.Peer().Label, "older", x)
 				}
 			}
-			if old := slices.Contains(server, protocol); old != slices.Contains(client, protocol) && !v.r.W.remote(c.Owner()) && !v.r.W.remote(c.Peer()) {
+			if old := slices.Contains(server, protocol); old != slices.Contains(client, protocol) {
 				t.number = map[bool]int{false: -1, true: 1}[old]
 			}
 			c.Back().Tag = &half{talk: t}

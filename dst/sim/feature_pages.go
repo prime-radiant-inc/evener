@@ -39,14 +39,16 @@ var _ = Register(&Feature{
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"visit": func(r *Runner, c *Client, s Step) {
-			r.act(c, map[string]any{"do": "visit", "page": s.Mode, "more": s.N})
-			r.unfolded[c] = nil
-			if s.N > 0 {
-				r.unfolded[c] = map[string]bool{s.Mode: true}
+			if _, why := r.act(c, map[string]any{"do": "visit", "page": s.Mode, "more": s.N}); why == "" || why == "pending" {
+				r.more[c] = unfolded{s.N, c.Boot}
 			}
 		},
 	},
 })
+
+// unfolded is how much of a page somebody unfolded, and in which start of the
+// client.
+type unfolded struct{ n, boot int }
 
 // pagesOf are the pages people look at, those of a conversation first.
 var pagesOf = map[string][2][]string{
@@ -82,7 +84,7 @@ func (g *generator) visit(c int) (Step, bool) {
 }
 
 // checkPages compares each page that stands open with the same page opened a
-// moment ago by a client that was never used.
+// moment ago by a client that was never used, with as much of it unfolded.
 func (r *Runner) checkPages() {
 	w := r.W
 	for _, c := range slices.Clone(w.Clients) {
@@ -96,26 +98,22 @@ func (r *Runner) checkPages() {
 				r.act(fresh, map[string]any{"do": "open", "session": r.refOf(chat)})
 				w.Run(3*time.Second, nil)
 			}
-			r.act(fresh, map[string]any{"do": "visit", "page": page})
+			more := r.more[c]
+			if more.boot != c.Boot { // a page that is loaded anew comes back folded
+				more.n = 0
+			}
+			r.act(fresh, map[string]any{"do": "visit", "page": page, "more": more.n})
 			w.Run(5*time.Second, nil)
 			region := "page " + page
 			want, own := r.standing(fresh, region), r.standing(c, region)
 			if want == nil || own == nil {
 				continue
 			}
-			if r.unfolded[c][page] { // what the person unfolded there is folded on a new client
-				own = among(own, want)
-			}
 			if d := diff(want, own); d != "" {
 				w.fault("disagree", fmt.Sprintf("%s has %q open, and a fresh client says otherwise: %s", c.ID, page, d))
 			}
 		}
 	}
-}
-
-// among leaves out the lines of own that do not occur in want.
-func among(own, want []string) []string {
-	return slices.DeleteFunc(slices.Clone(own), func(line string) bool { return !slices.Contains(want, line) })
 }
 
 // standing reads a page of a client as it stands, without touching it.

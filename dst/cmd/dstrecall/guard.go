@@ -22,7 +22,7 @@ const (
 	notCompiled = "did not build"
 )
 
-// guard undoes, for every plan that names a patch, the repair which the plan
+// guard undoes, for every plan that says how, the repair which the plan
 // guards, and says whether the plan notices. A plan that stays silent then
 // would stay silent as well when the defect came back.
 func (o *options) guard() error {
@@ -52,7 +52,11 @@ func (o *options) guard() error {
 	silent, all := 0, 0
 	for _, patch := range slices.Sorted(maps.Keys(byPatch)) {
 		plans := byPatch[patch]
-		p := o.build(strings.TrimSuffix(patch, ".patch"), filepath.Join(o.plans, "undo", patch))
+		name, file := patch, filepath.Join(o.cases, patch, "undo.patch")
+		if n, beside := strings.CutSuffix(patch, ".patch"); beside {
+			name, file = n, filepath.Join(o.plans, "undo", patch)
+		}
+		p := o.build(name, file)
 		became := map[string]string{}
 		if p.err == "" {
 			if became, err = o.replay(p, plans); err != nil {

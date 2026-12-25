@@ -5,7 +5,6 @@ package sim
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
@@ -143,7 +142,7 @@ func setupFar(r *Runner) error {
 }
 
 func readyFar(r *Runner) {
-	if w := r.W; !w.stopped() && !w.Run(time.Minute, w.Far.attached) {
+	if w := r.W; !w.stopped() && !r.versions.farOlder() && !w.Run(time.Minute, w.Far.attached) {
 		w.fault("unreachable", "the hub did not attach to the other machine within a minute of its start")
 	}
 	r.disturb(detached) // the clients learn a moment later that it is over
@@ -169,16 +168,6 @@ func watchLink(r *Runner) {
 	look()
 }
 
-// apart reports whether a request for a conversation of the other machine was
-// made while the machines had no channel, or just after. The person could not
-// see then what others did.
-func (r *Runner) apart(x Refusal) bool {
-	asked := time.Duration(x.Asked) * time.Microsecond
-	return strings.HasPrefix(x.Thread, farHost+":") && slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
-		return t.what == detached && t.from < asked && asked-5*time.Second < t.to
-	})
-}
-
 // backWithin is how long a hub may take to attach again once nothing is in the
 // way: ssh notices a dead connection after a minute, and the longest pause
 // between two attempts is half a minute.
@@ -190,6 +179,7 @@ func settleFar(r *Runner) {
 		w.fault("start", "the hub of the other machine did not come back within 30 s")
 		return
 	}
+	r.updateFar()
 	from := w.Now()
 	if !w.Run(backWithin, w.Far.attached) {
 		w.fault("unreachable", fmt.Sprintf("%v after everything was repaired the hub has not attached to the other machine again", backWithin))

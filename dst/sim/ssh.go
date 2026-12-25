@@ -233,9 +233,9 @@ func (w *World) ssh(p *kernel.Proc) int {
 				ended <- complain("client_loop: send disconnect: Connection reset by peer")
 				return
 			case kind == frameOut:
-				_, _ = os.Stdout.Write(body)
+				_, _ = os.Stdout.Write(w.heard(o.command, body))
 			case kind == frameErr:
-				_, _ = os.Stderr.Write(body)
+				_, _ = os.Stderr.Write(w.heard(o.command, body))
 			case kind == frameOver:
 				_ = os.Stdout.Close()
 			case kind == frameExit:
@@ -362,4 +362,12 @@ func (f *framed) command(text string) {
 	if f.send(frameExit, []byte{byte(code)}) == nil {
 		<-lost // the client hangs up
 	}
+}
+
+// heard is what arrives of the output of a command.
+func (w *World) heard(command string, data []byte) []byte {
+	if w.Says != nil {
+		return w.Says(command, data)
+	}
+	return data
 }

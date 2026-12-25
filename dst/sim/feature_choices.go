@@ -125,7 +125,7 @@ func (g *generator) goal() string {
 	}
 	g.marker++
 	turns := g.r.in(1, 3)
-	if g.r.one(10) { // until the daemon gives it up, which takes long
+	if g.r.one(10) && g.p.Think < 3000 { // until the daemon gives it up, which takes long
 		turns = 0
 	}
 	return fmt.Sprintf("g%d %s[achieve %d]", g.marker, g.r.pick("[run 20] ", "[job 500] ", "[run 900] ", ""), turns)
@@ -179,6 +179,7 @@ type final struct {
 		Model  string `json:"modelProvider"`
 		Evener struct {
 			Effort string `json:"reasoningEffort"`
+			Asks   bool   `json:"askPending"`
 			Goal   *struct {
 				Objective string `json:"objective"`
 				Status    string `json:"status"`
@@ -193,6 +194,10 @@ type final struct {
 func (r *Runner) checkFallbacks() {
 	if !strings.Contains(r.Plan.Settings, "model_fallbacks") {
 		return
+	}
+	past := map[string]bool{} // a session keeps the list that it was started with
+	for _, c := range r.chats() {
+		past[c.ID] = c.past || c.Host != "" // only the first machine has such a list
 	}
 	for i, x := range r.W.Provider.Calls {
 		if slices.ContainsFunc(r.W.Decided, func(d *Decision) bool { // from then on the list may be shorter
@@ -220,7 +225,10 @@ func (r *Runner) checkChoices(e *Evidence) {
 	w := r.W
 	r.checkFallbacks()
 	for _, chat := range r.chats() {
-		if chat.ID == "" || chat.Gone != "" || !slices.ContainsFunc(w.Decided, func(d *Decision) bool { return d.Of == chat.ID }) {
+		if c := r.chatOf(r.refOf(chat)); c != nil && c != chat { // its address leads to what replaced it
+			continue
+		}
+		if chat.ID == "" || chat.undone || chat.Gone == "deleted" || !slices.ContainsFunc(w.Decided, func(d *Decision) bool { return d.Of == chat.ID }) {
 			continue
 		}
 		var now final
@@ -239,7 +247,7 @@ func (r *Runner) checkChoices(e *Evidence) {
 		goal := ""
 		if g := now.Thread.Evener.Goal; g != nil {
 			goal = g.Objective
-			if g.Status == "active" && chat.Daemon != nil && !chat.Daemon.Exited && !r.stoppedChat(chat) && !(e.Records[chat.Slot] != nil && e.Records[chat.Slot].asking()) {
+			if g.Status == "active" && !now.Thread.Evener.Asks && chat.Daemon != nil && !chat.Daemon.Exited && !r.stoppedChat(chat) {
 				w.fault("stuck", fmt.Sprintf("chat %d has the goal %q, but nobody works at it", chat.Slot, goal))
 			}
 		}

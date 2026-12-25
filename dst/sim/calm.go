@@ -41,7 +41,7 @@ func (r *Runner) calm(at, before, after time.Duration) bool {
 	return !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.within(at-before, at+after) })
 }
 
-func (t *trouble) within(from, to time.Duration) bool { return t.to > from && t.from < to }
+func (t *trouble) within(from, to time.Duration) bool { return t.to > from && t.from <= to }
 
 // calmFor is calm without the troubles that only other clients had.
 func (r *Runner) calmFor(c *Client, at, before, after time.Duration) bool {
@@ -102,6 +102,9 @@ func (r *Runner) turnedDown(x turndown) {
 	if c == nil || !c.Running() || !c.joined {
 		return
 	}
+	if r.vanished > 0 && r.W.Now()-r.vanished < 2*time.Minute { // the client may not know yet that its connection is gone
+		return
+	}
 	if r.versions != nil && r.versions.parted(c) { // it says that something must be updated first
 		return
 	}
@@ -140,12 +143,16 @@ func (r *Runner) checkRefusals(kept map[string]string) {
 		if strings.HasPrefix(how, "in the draft") && slices.ContainsFunc(r.wanted, func(x wanted) bool { return x.marker == s.Marker }) {
 			continue // a client puts it there before it asks for it
 		}
-		excused := slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
-			return (slices.Contains(strings.Fields(x.Marker), s.Marker) || x.Client == s.Client && x.Asked >= s.At && x.Asked < s.At+5e6) &&
-				(x.queueMoved() || x.Method == "turn/start" && x.Info == "conflict" && (r.together(x) || r.woke(x)))
-		})
 		at := time.Duration(s.At) * time.Microsecond
-		if !excused && r.deliverable(r.client(s.Client), at, at+5*time.Second) {
+		if slices.ContainsFunc(r.chats(), func(c *Chat) bool { // it was meant for what the client still showed
+			return c.Gone == "cleared" && c.Of == s.Chat && at > c.Born-3*time.Second && at < c.Born+5*time.Second
+		}) {
+			continue
+		}
+		if c := r.Chats[s.Chat]; c != nil && c.undone { // sent to the conversation that a crash took back
+			continue
+		}
+		if r.deliverable(r.client(s.Client), at, at+5*time.Second) {
 			r.W.fault("refused", fmt.Sprintf("message %s of %s for chat %d was given back to the person: %s", s.Marker, s.Client, s.Chat, how))
 		}
 	}

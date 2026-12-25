@@ -132,9 +132,10 @@ type Kernel struct {
 // Disk holds the file system faults in force.
 type Disk struct {
 	Full      bool
+	Short     func()        // called when there is no room for a write
 	FullAfter int64         // bytes left before Full; ignored when negative
 	SyncDelay time.Duration // how long fsync takes
-	Bad       []BadFiles
+	Bad       []*BadFiles
 	Written   int64
 }
 
@@ -149,12 +150,13 @@ type BadFiles struct {
 	Op    string        // read, write, sync or replace (rename and unlink)
 	Errno syscall.Errno // 0 for files that are only slow
 	After time.Duration // how long the disk takes, or tries before it gives up
+	Begin func()        // called whenever it strikes
 }
 
 func (d *Disk) bad(op, path string) *BadFiles {
-	for i, b := range d.Bad {
+	for _, b := range d.Bad {
 		if b.Op == op && within(path, b.Match) {
-			return &d.Bad[i]
+			return b
 		}
 	}
 	return nil
@@ -449,6 +451,7 @@ func (p *Proc) CrashAtFile(match string, n int, at CrashPoint) {
 type Hold struct {
 	Op    int           // which call, from 1
 	File  string        // count only calls on files whose path contains this
+	Line  string        // and only writes that contain this
 	Quiet time.Duration // begin to count after the process has made no call for this long
 	After bool          // the call takes effect at once, but returns late
 	For   time.Duration
@@ -464,7 +467,7 @@ func (p *Proc) HoldAt(h *Hold) { p.hold = h }
 func (k *Kernel) holdDue(p *Proc, nr uintptr, a [6]uintptr) *Hold {
 	h, last := p.hold, p.lastOp
 	p.lastOp = time.Now()
-	if h == nil || h.File != "" && !within(k.short(k.target(p, nr, a)), h.File) {
+	if h == nil || h.File != "" && !within(k.short(k.target(p, nr, a)), h.File) || !writes(nr, a, h.Line) {
 		return nil
 	}
 	if h.Quiet > 0 {

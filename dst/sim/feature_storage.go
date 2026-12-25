@@ -21,7 +21,7 @@ var _ = Register(&Feature{
 			}
 			r, id, chat := g.r, g.p.Clients[c].ID, g.open[c]
 			fails := Step{Do: "storage", On: id, Mode: r.pick("quota", "quota", "abort-next-tx", "open"), For: int64(r.in(3000, 60000))}
-			if fails.Mode == "open" && g.p.Clients[c].Kind == "ios" { // its database is open as long as the app runs
+			if fails.Mode == "open" && g.p.Clients[c].Kind == "ios" { // its database is in the app and is always open
 				fails.Mode = "quota"
 			}
 			g.add(fails)
@@ -35,16 +35,7 @@ var _ = Register(&Feature{
 			}
 			return s, true
 		}},
-		{60, func(g *generator, c int) (Step, bool) {
-			s := Step{Do: "storage", On: g.p.Clients[c].ID, Mode: g.r.pick("quota", "abort-next-tx", "open", "slow"), For: g.hold()}
-			if g.p.Clients[c].Kind == "ios" { // its database is in the app and has no queue
-				s.Mode = g.r.pick("quota", "abort-next-tx")
-			}
-			if s.Mode == "slow" {
-				s.N = g.r.in(20, 20000)
-			}
-			return s, true
-		}},
+		{60, func(g *generator, c int) (Step, bool) { return g.storageFails(c), true }},
 		{40, func(g *generator, c int) (Step, bool) { // it fails in the middle of something
 			if g.open[c] == 0 {
 				return Step{}, false
@@ -84,14 +75,7 @@ var _ = Register(&Feature{
 			if g.p.Clients[c].Kind != "expo" {
 				return Step{}, false
 			}
-			r, id, away := g.r, g.p.Clients[c].ID, int64(g.r.in(1, 1500))
-			s := Step{Do: "hide", On: id, Mode: "hidden", For: away}
-			if r.one(50) {
-				s = Step{Do: "reload", On: id, Mode: r.pick("close", "crash"), For: away}
-			}
-			g.add(s)
-			g.at += max(0, away+int64(r.in(-400, 100)))
-			return Step{Do: "storage", On: id, Mode: "locked", For: int64(r.in(500, 20000))}, true
+			return g.locked(c), true
 		}},
 	},
 	Settle: func(r *Runner) { // the phone asks the person to save a draft or to bring back a message again
@@ -111,7 +95,7 @@ var _ = Register(&Feature{
 			r.act(c, map[string]any{"do": "draft", "text": text})
 		},
 		"storage": func(r *Runner, c *Client, s Step) {
-			if c == nil {
+			if c == nil || c.Host.Kind == "ios" && s.Mode != "quota" && s.Mode != "abort-next-tx" { // its host has no other faults
 				return
 			}
 			ms, after := 0, s.N
@@ -127,3 +111,32 @@ var _ = Register(&Feature{
 		},
 	},
 })
+
+// storageFails lets the storage of a client fail for a while.
+func (g *generator) storageFails(c int) Step {
+	kind := g.p.Clients[c].Kind
+	if kind == "expo" && g.r.one(40) {
+		return g.locked(c)
+	}
+	s := Step{Do: "storage", On: g.p.Clients[c].ID, Mode: g.r.pick("quota", "abort-next-tx", "open", "slow"), For: g.hold()}
+	if kind == "ios" { // its database is in the app and has no queue
+		s.Mode = g.r.pick("quota", "abort-next-tx")
+	}
+	if s.Mode == "slow" {
+		s.N = g.r.in(20, 20000)
+	}
+	return s
+}
+
+// locked lets a phone keep its key store shut as the app comes back and needs
+// the token.
+func (g *generator) locked(c int) Step {
+	r, id, away := g.r, g.p.Clients[c].ID, int64(g.r.in(1, 1500))
+	s := Step{Do: "hide", On: id, Mode: "hidden", For: away}
+	if r.one(50) {
+		s = Step{Do: "reload", On: id, Mode: r.pick("close", "crash"), For: away}
+	}
+	g.add(s)
+	g.at += max(0, away+int64(r.in(-400, 100)))
+	return Step{Do: "storage", On: id, Mode: "locked", For: int64(r.in(500, 20000))}
+}

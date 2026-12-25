@@ -25,7 +25,7 @@ type Plan struct {
 	Uses     []string     `json:"uses,omitempty"`     // features, see Feature
 	Settings string       `json:"settings,omitempty"` // how the owner has set up sessions, as a launch.toml
 	Guards   string       `json:"guards,omitempty"`   // the problems that the plan is kept for, as a regular expression; other ones do not make it fail
-	Undo     string       `json:"undo,omitempty"`     // the patch, in undo/ beside the plan, that takes the repair out which the plan guards; dstrecall -plans uses it
+	Undo     string       `json:"undo,omitempty"`     // what brings back the defect that the plan is kept for: a case in dst/recall, or a .patch in undo/ beside the plan. dstrecall -plans uses it
 	Wake     bool         `json:"wake,omitempty"`     // at the end, the person goes on in every conversation whose daemon died
 }
 
@@ -52,6 +52,7 @@ type Step struct {
 	Host string `json:"host,omitempty"` // the machine a new conversation runs on; "" is the hub's own
 	Text string `json:"text,omitempty"`
 	Mode string `json:"mode,omitempty"`
+	Line string `json:"line,omitempty"` // of a write that is to fail: what stands in it
 	N    int    `json:"n,omitempty"`
 	For  int64  `json:"for,omitempty"` // how long a fault lasts, in ms
 	When *When  `json:"when,omitempty"`
@@ -84,6 +85,7 @@ type When struct {
 	On    string `json:"on"` // hub, the daemon of the step's conversation, or a client
 	Op    int    `json:"op"` // the write to stop in; for a client, how many messages reach it first
 	File  string `json:"file,omitempty"`
+	Line  string `json:"line,omitempty"`  // count only writes in which this stands
 	Quiet int64  `json:"quiet,omitempty"` // count only after it has been idle for so many ms
 	Owed  int    `json:"owed,omitempty"`  // count only from when so many helpers of the conversation are still to be told something. With op 0 the step comes For ms after that, and nothing is held
 	From  string `json:"from,omitempty"`  // count only from the next: "said" last word of the model in a turn, "helper" the same of a helper, "called" the model wants tools, there or in a helper, "exit" end of a command. With op 0 the step comes For ms after that, and nothing is held
@@ -350,6 +352,10 @@ func (g *generator) brink(from string) *When {
 		w.File, w.Op, w.After = file, calls*(save-1)+1, false
 		if g.r.one(50) { // it is on the disk, but not in the daemon's own books
 			w.Op, w.After, w.Locks = calls*save, true, g.r.in(1, 1<<g.r.in(1, 5))
+		} else if g.r.one(50) {
+			if w.Line = g.lineOf(file); w.Line != "" {
+				w.Op, w.After = 1, g.r.one(50)
+			}
 		}
 	}
 	return w
@@ -582,7 +588,7 @@ func (g *generator) fault() {
 		return
 	}
 	c, hold := g.p.Clients[i].ID, g.hold
-	switch r.weighted([]int{16, 10, 6, 14, 10, 6, 10, 8, 8, 4, 4, 3, 5}) {
+	switch r.weighted([]int{16, 10, 6, 14, 10, 6, 10, 8, 8, 4, 4, 3, 5, 10, 8}) {
 	case 0:
 		g.add(Step{Do: "kill", On: "hub", For: hold()})
 	case 1: // crash inside one of the next writes
@@ -609,5 +615,9 @@ func (g *generator) fault() {
 		g.add(Step{Do: "slowdisk", For: hold(), N: r.in(5, 500)})
 	case 12:
 		g.add(Step{Do: "hide", On: c, Mode: r.pick("hidden", "frozen", "offline"), For: hold()})
+	case 13: // a machine that slept or changed networks: nobody tells the client
+		g.add(Step{Do: "vanish", On: c})
+	case 14:
+		g.add(g.storageFails(i))
 	}
 }
