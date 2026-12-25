@@ -632,6 +632,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			w.kickInput()
 			return response, nil
 		})
+		srv.SetSessionMessageFunc(w.acceptPeerMessage)
 		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {
 			store, err := loadHeadless(clientMutationID)
 			if err != nil {

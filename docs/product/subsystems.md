@@ -620,7 +620,8 @@ carry no authority. The hub's `peer_messaging` setting turns this on or off for
 every session at once. The hub enforces the current setting on each request, so
 a session launched under the other setting is still refused; the launch flag
 only decides whether the argument is offered. See
-[peer listing](session-activity.md).
+[peer listing](session-activity.md) and
+[messages from other sessions](session-input.md#messages-from-other-sessions).
 
 S14 [tool disclosure](../developing-evener/system-prompting.md#tool-surface-design-progressive-disclosure-and-kv-cache-invariance)
 follows the model's context: a pending or retained definition suppresses another

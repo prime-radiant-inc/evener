@@ -346,6 +346,32 @@ func (w *acpWorker) cancelQueued(p appwire.TurnCancelQueuedParams) (appwire.Turn
 	return response, nil
 }
 
+// acceptPeerMessage admits another session's message on the same terms as the
+// user's input: a stopping or dead harness takes nothing new.
+func (w *acpWorker) acceptPeerMessage(m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+	w.prepareExternalSessionStart()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.inputGateLocked(m.ID); err != nil {
+		return "", err
+	}
+	journal, err := w.ensureInputLocked()
+	if err != nil {
+		return "", agent.NormalizeClientMutationError(m.ID, err)
+	}
+	delivery, err := journal.AcceptPeerMessage(m, w.askPendingLocked())
+	if err != nil {
+		return "", w.admissionErrorLocked(m.ID, err)
+	}
+	w.afterInputLocked(nil)
+	return delivery, nil
+}
+
+// askPendingLocked reports whether a question to the user is waiting.
+func (w *acpWorker) askPendingLocked() bool {
+	return w.fullHost != nil && w.fullHost.session.HasPendingAsk()
+}
+
 // daemonSteer queues daemon-authored steering (task reminders) through the
 // shared input journal, then wakes a carrier when the worker is idle.
 func (w *acpWorker) daemonSteer(text, kind string) error {
@@ -505,7 +531,7 @@ func (w *acpWorker) startNextLocked() {
 	if w.active != nil || w.dead || w.shuttingDown.Load() || w.ctx.Err() != nil || w.child == nil || w.input == nil {
 		return
 	}
-	claim, ok, err := w.input.ClaimNextTurn()
+	claim, ok, err := w.input.ClaimNextTurn(w.askPendingLocked())
 	if err != nil {
 		normalized := agent.NormalizeClientMutationError("", err)
 		if acpPersistenceError(normalized) && !w.unavailableLocked() {
@@ -568,6 +594,7 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 	}
 	var sessionStartStopReason string
 	if w.fullHost != nil {
+		w.fullHost.session.BeginExternalTurn(claim)
 		if acpClaimResolvesAsk(claim) {
 			w.fullHost.session.ClearExternalPendingAsk()
 			if srv := w.srv.Load(); srv != nil {

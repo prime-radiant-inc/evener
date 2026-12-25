@@ -13,6 +13,7 @@
 // the earlier results under earlier_results.
 
 import type { ItemModel } from "./model";
+import { isValidTranscriptRef } from "./steeringNotifications";
 import { composeStepWords, type StepWords, summaryOf, withDetail } from "./stepWords";
 import { nonblank, parseArgs, str } from "./toolCallText";
 import { asJsonObject } from "./watchRows";
@@ -141,14 +142,17 @@ export function delegateSendFooter(output: string): DelegateSendFooterInfo | und
   return { text: footer, index, status, runningInBackground, waitIgnoredReason };
 }
 
-/** The parts of a delegate_send step its exchange reads: its result's raw
- * state and printed output. */
-export type DelegateSendResult = Pick<ItemModel, "raw" | "output">;
+/** The parts of a delegate_send step its exchange reads: its target and its
+ * result's raw state and printed output. */
+export type DelegateSendResult = Pick<ItemModel, "raw" | "output"> & Partial<Pick<ItemModel, "argumentsJSON">>;
 
 /** The delegate's reply to a send that waited for one: the raw state's
  * output, else what the tool printed above its footer (all of it when there
- * is no footer). Undefined when the send got none, as a steer doesn't. */
+ * is no footer). Undefined when the send got none, as a steer doesn't, and for
+ * a message to another session: its output is a receipt, and any reply arrives
+ * later as that session's own message. */
 export function delegateSendResponse(step: DelegateSendResult): string | undefined {
+  if (isValidTranscriptRef(delegateSendTarget(step))) return undefined;
   if (isDelegateSendResult(step.raw)) {
     const rawOutput = step.raw.output;
     if (rawOutput !== undefined && rawOutput.trim() !== "") return rawOutput;
@@ -214,13 +218,14 @@ export function delegateSendWaitIgnoredReason(step: DelegateSendResult): string 
 /** Who a send addressed: `to`, the live argument, or `target`, the retired
  * job_send_message alias's (agent/transcript_render.go's historical rendering
  * path still reads it this way); "" when the call names neither. */
-export function delegateSendTarget(step: Pick<DelegateSendStep, "argumentsJSON">): string {
+export function delegateSendTarget(step: Partial<Pick<DelegateSendStep, "argumentsJSON">>): string {
   const args = parseArgs(step.argumentsJSON);
   return str(args, "to") ?? str(args, "target") ?? "";
 }
 
 function sentTo(step: Pick<DelegateSendStep, "argumentsJSON">): StepWords {
   const target = delegateSendTarget(step);
+  if (isValidTranscriptRef(target)) return { verb: "Sent a message to session", target };
   return target === "" ? { verb: "Sent a message to a delegate" } : { verb: "Sent a message to delegate", target };
 }
 
@@ -229,14 +234,27 @@ function sentTo(step: Pick<DelegateSendStep, "argumentsJSON">): StepWords {
  * delivered"), or "running" when the footer names no status but says the
  * delegate runs in the background. The footer's other fields (the
  * delegate_id echo, the action, started_job_id) are noise on one line and
- * stay out of it. */
+ * stay out of it. A message to another session gives its receipt's delivery
+ * when the session has not been free to read it. */
 export function delegateSendWords(step: DelegateSendStep): StepWords {
+  if (isValidTranscriptRef(delegateSendTarget(step))) return withDetail(sentTo(step), heldDelivery(step.output));
   const footer = delegateSendFooter(step.output ?? "");
   const status = footer?.status ?? (footer?.runningInBackground ? "running" : undefined);
   return withDetail(sentTo(step), status?.replaceAll("_", " "));
 }
 
 export const delegateSendSummary = summaryOf(delegateSendWords);
+
+function heldDelivery(output: string | undefined): string | undefined {
+  switch (parseArgs(output).delivery) {
+    case "waiting_for_user":
+      return "waiting for its user's answer";
+    case "stopped_by_user":
+      return "waiting because its user stopped it";
+    default:
+      return undefined;
+  }
+}
 
 /** The line before its status: "Sent a message to delegate dlg_x". The web
  * sets the open-transcript control right after it. */

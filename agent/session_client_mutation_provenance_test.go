@@ -14,7 +14,7 @@ func TestHeadlessSteeringTurnCarriesInheritedConversationInputIDs(t *testing.T) 
 	store := newDaemonSteeringStore(t)
 	actor := schema.SessionActor{Kind: "human"}
 	acceptHeadlessStart(t, store, "start", "first", false)
-	first, ok, err := store.ClaimNextTurn()
+	first, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("start claim = %+v ok=%t err=%v", first, ok, err)
 	}
@@ -38,7 +38,7 @@ func TestHeadlessSteeringTurnCarriesInheritedConversationInputIDs(t *testing.T) 
 	if err := store.CompleteTurn(first, "terminal"); err != nil {
 		t.Fatal(err)
 	}
-	carrier, ok, err := store.ClaimNextTurn()
+	carrier, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || carrier.Kind != HeadlessInputSteering || len(carrier.Steering) != 1 {
 		t.Fatalf("drain carrier = %+v ok=%t err=%v", carrier, ok, err)
 	}
@@ -61,7 +61,7 @@ func TestHeadlessConversationProvenanceRetiresCanceledQueueInput(t *testing.T) {
 	store := newDaemonSteeringStore(t)
 	actor := schema.SessionActor{Kind: "human"}
 	acceptHeadlessStart(t, store, "start", "first", false)
-	first, ok, err := store.ClaimNextTurn()
+	first, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("start claim = %+v ok=%t err=%v", first, ok, err)
 	}
@@ -103,7 +103,7 @@ func TestHeadlessDaemonSteerReplacesSupersededTaskReminders(t *testing.T) {
 		events.SteeringKindCurrentTask, events.SteeringKindTasksDone); err != nil {
 		t.Fatal(err)
 	}
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}

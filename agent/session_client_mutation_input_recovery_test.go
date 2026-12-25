@@ -19,7 +19,7 @@ func TestHeadlessRecoveryRecordedSteeringCarrierIsFinalized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("steer: %v", err)
 	}
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || claim.Kind != HeadlessInputSteering {
 		t.Fatalf("carrier claim = %+v ok=%t err=%v", claim, ok, err)
 	}
@@ -47,7 +47,7 @@ func TestHeadlessRecoveryRecordedSteeringCarrierIsFinalized(t *testing.T) {
 	if len(pending) != 0 {
 		t.Fatalf("pending after recovery = %+v, want the recorded steer finalized", pending)
 	}
-	if _, ok, err := reopened.ClaimNextTurn(); err != nil || ok {
+	if _, ok, err := reopened.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("ClaimNextTurn after recovery ok=%t err=%v, want none", ok, err)
 	}
 }
@@ -63,7 +63,7 @@ func TestHeadlessRecoveryReturnsUnrecordedClaimedQueueToHead(t *testing.T) {
 	}, actor); err != nil {
 		t.Fatalf("queue: %v", err)
 	}
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || claim.Kind != HeadlessInputQueue {
 		t.Fatalf("queue claim = %+v ok=%t err=%v", claim, ok, err)
 	}
@@ -84,7 +84,7 @@ func TestHeadlessRecoveryReturnsUnrecordedClaimedQueueToHead(t *testing.T) {
 		pending[0].ExecutionState != "accepted" {
 		t.Fatalf("queue after recovery = %+v pending=%+v, want the claim back at the head", queue, pending)
 	}
-	again, ok, err := reopened.ClaimNextTurn()
+	again, ok, err := reopened.ClaimNextTurn(false)
 	if err != nil || !ok || again.ClientMutationID != "queue-crash" || again.TurnID != claim.TurnID {
 		t.Fatalf("claim after recovery = %+v ok=%t err=%v, want queue-crash on %s", again, ok, err, claim.TurnID)
 	}
@@ -96,7 +96,7 @@ func TestHeadlessRecoverySettlesUnconfirmedStart(t *testing.T) {
 	actor := schema.SessionActor{Kind: "human"}
 
 	dispatched := acceptHeadlessStart(t, store, "start-dispatched", "was running", false)
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim start = %+v ok=%t err=%v", claim, ok, err)
 	}
@@ -151,7 +151,7 @@ func TestHeadlessRecoveryPreDispatchStartSettlesInterrupted(t *testing.T) {
 	actor := schema.SessionActor{Kind: "human"}
 
 	predispatch := acceptHeadlessStart(t, store, "start-predispatch", "never recorded", false)
-	preClaim, ok, err := store.ClaimNextTurn()
+	preClaim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || preClaim.TurnID != predispatch.Turn.ID {
 		t.Fatalf("claim predispatch = %+v ok=%t err=%v", preClaim, ok, err)
 	}
@@ -192,7 +192,7 @@ func TestHeadlessRecoveryCompletedTranscriptFinalizesWithoutOutcome(t *testing.T
 	t.Parallel()
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	start := acceptHeadlessStart(t, store, "start-done", "finished", false)
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}
@@ -239,7 +239,7 @@ func TestHeadlessRecoveryCompletedTranscriptFinalizesWithoutOutcome(t *testing.T
 	}, schema.SessionActor{Kind: "human"}); err != nil {
 		t.Fatalf("queue after recovery: %v", err)
 	}
-	if _, ok, err := reopened.ClaimNextTurn(); err != nil || !ok {
+	if _, ok, err := reopened.ClaimNextTurn(false); err != nil || !ok {
 		t.Fatalf("ClaimNextTurn after recovery ok=%t err=%v, want the fresh queue entry", ok, err)
 	}
 }

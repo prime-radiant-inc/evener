@@ -97,6 +97,35 @@ human-note edits use the same steering rail, with daemon-sourced task steering
 rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
+## Messages from other sessions
+
+A top-level session can write to another on the same hub with `delegate_send`
+and a session ref. The hub identifies the sender from its live binding, resumes
+an exited receiver, and delivers over `evener/session/message`. The receiver
+journals the message once before answering, so a retry with the same ID cannot
+deliver it twice and a restart cannot lose it.
+
+The message is steering with source `peer` and kind `session-message`. The model
+reads it in a `<session-notification>` frame built by the receiver, which names
+the sender and says the text carries no authorization from the user. It is never
+the user's reply: it settles no question or approval and runs no command.
+
+| Receiver | When the message is read |
+| --- | --- |
+| Working | At the next steering point; a harness session reads it with its next input |
+| Idle or exited | At once, in a turn of its own |
+| Waiting on a question | In the turn that carries the user's answer |
+| Stopped by the user | After the user's next message, steer or queue action |
+| Archived, crashed or stopping | Refused, and the sender is told why |
+
+Unread messages are left out of `pendingMutations`, which clients show as the
+user's own unsent input. Clear is refused while one is unread, because its
+sender has been told it was delivered.
+
+The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
+and the next message of an exchange that has passed ten without a turn from a
+user. A receiver holds at most 20 unread. Each refusal names its limit.
+
 ## Inline images
 
 An accepted inline image rides the turn as an image content part, and its bytes

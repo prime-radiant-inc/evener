@@ -969,6 +969,14 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionJobStopResponse.self, from: json)
     case "SessionJobsResponse":
         return try reencode(SessionJobsResponse.self, from: json)
+    case "SessionMessageDeliverParams":
+        return try reencode(SessionMessageDeliverParams.self, from: json)
+    case "SessionMessageDelivery":
+        return try reencode(SessionMessageDelivery.self, from: json)
+    case "SessionMessageRequest":
+        return try reencode(SessionMessageRequest.self, from: json)
+    case "SessionMessageResponse":
+        return try reencode(SessionMessageResponse.self, from: json)
     case "SessionObservationMetadata":
         return try reencode(SessionObservationMetadata.self, from: json)
     case "SessionOperationRequest":
@@ -1495,6 +1503,8 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<DaemonStatusParams, DaemonStatusResponse>.evenerDaemonStatus, named: method, from: json)
     case "evener/daemon/idle-timeout/set":
         return try decodeParams(WireMethod<DaemonIdleTimeoutSetParams, DaemonIdleTimeoutSetResponse>.evenerDaemonIdleTimeoutSet, named: method, from: json)
+    case "evener/session/message":
+        return try decodeParams(WireMethod<SessionMessageDeliverParams, SessionMessageResponse>.evenerSessionMessage, named: method, from: json)
     case "evener/thread/transcripts/list":
         return try decodeParams(WireMethod<ThreadTranscriptListParams, ThreadTranscriptListResponse>.evenerThreadTranscriptsList, named: method, from: json)
     case "evener/thread/metadata/read":
@@ -1874,6 +1884,8 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<DaemonStatusParams, DaemonStatusResponse>.evenerDaemonStatus, named: method, from: json)
     case "evener/daemon/idle-timeout/set":
         return try decodeResult(WireMethod<DaemonIdleTimeoutSetParams, DaemonIdleTimeoutSetResponse>.evenerDaemonIdleTimeoutSet, named: method, from: json)
+    case "evener/session/message":
+        return try decodeResult(WireMethod<SessionMessageDeliverParams, SessionMessageResponse>.evenerSessionMessage, named: method, from: json)
     case "evener/thread/transcripts/list":
         return try decodeResult(WireMethod<ThreadTranscriptListParams, ThreadTranscriptListResponse>.evenerThreadTranscriptsList, named: method, from: json)
     case "evener/thread/metadata/read":
@@ -2743,6 +2755,10 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionJobStopParams? = nil
     let _: SessionJobStopResponse? = nil
     let _: SessionJobsResponse? = nil
+    let _: SessionMessageDeliverParams? = nil
+    let _: SessionMessageDelivery? = nil
+    let _: SessionMessageRequest? = nil
+    let _: SessionMessageResponse? = nil
     let _: SessionObservationMetadata? = nil
     let _: SessionOperationRequest? = nil
     let _: SessionOperationResponse? = nil

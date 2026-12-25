@@ -15,6 +15,9 @@ import (
 type peersHubClient struct {
 	requests []appwire.SessionPeersRequest
 	peers    []appwire.SessionPeer
+	messages []appwire.SessionMessageRequest
+	// sendErrs answers each message in turn; past its end, messages are accepted.
+	sendErrs []error
 }
 
 func (c *peersHubClient) State(context.Context) (appwire.ManagerView, error) {
@@ -26,6 +29,13 @@ func (c *peersHubClient) Watch(context.Context, appwire.SessionWatchRequest) (<-
 }
 
 func (c *peersHubClient) Invoke(_ context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	if m := request.Message; m != nil {
+		c.messages = append(c.messages, *m)
+		if n := len(c.messages); n <= len(c.sendErrs) {
+			return appwire.SessionOperationResponse{}, c.sendErrs[n-1]
+		}
+		return appwire.SessionOperationResponse{Message: &appwire.SessionMessageResponse{Delivery: appwire.SessionMessageWoken, MessageID: m.ClientMutationID}}, nil
+	}
 	if request.Peers == nil {
 		return appwire.SessionOperationResponse{}, appwire.InvalidRequest("unexpected operation")
 	}

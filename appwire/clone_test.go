@@ -380,6 +380,8 @@ func TestCloneThreadOwnsObservationEvidence(t *testing.T) {
 				WatchKeys: []provenance.WatchKey{{WatchID: "w", WatchGeneration: "1"}},
 				Chain:     []provenance.Entry{{Kind: "watch", WatchID: "w", WatchGeneration: "1", DeliveryID: "delivery"}},
 				FireKeys:  []provenance.FireKey{{WatchID: "w", WatchGeneration: "1", DeliveryID: "delivery"}},
+
+				SessionMessageIDs: []string{"message"},
 			},
 		},
 	}}}}}
@@ -400,6 +402,7 @@ func TestCloneThreadOwnsObservationEvidence(t *testing.T) {
 	observation.Causal.WatchKeys[0] = provenance.WatchKey{WatchID: "other", WatchGeneration: "9"}
 	observation.Causal.Chain[0].DeliveryID = "other"
 	observation.Causal.FireKeys[0].DeliveryID = "other"
+	observation.Causal.SessionMessageIDs[0] = "other"
 	held := original.Turns[0].Items[0].Observation
 	if held.ResolvedAskCalls[0].CallID != "call-1" {
 		t.Fatalf("a cloned call pair changed the original: %+v", held.ResolvedAskCalls)
@@ -418,6 +421,9 @@ func TestCloneThreadOwnsObservationEvidence(t *testing.T) {
 	}
 	if held.Causal.FireKeys[0].DeliveryID != "delivery" {
 		t.Fatalf("a cloned causal fire key changed the original: %+v", held.Causal.FireKeys)
+	}
+	if held.Causal.SessionMessageIDs[0] != "message" {
+		t.Fatalf("a cloned session message ID changed the original: %v", held.Causal.SessionMessageIDs)
 	}
 	if CloneSessionObservationMetadata(nil) != nil {
 		t.Fatal("a nil observation cloned to a non-nil one")

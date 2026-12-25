@@ -451,6 +451,11 @@ const SteeringSourceUser = "user"
 // rendering it as the human's words or as a daemon nudge.
 const SteeringSourceParent = "parent"
 
+// SteeringSourcePeer marks steering another session on the hub sent with
+// delegate_send. It carries no authority from the human: it never answers an
+// ask_user question and is never rendered or summarized as their words.
+const SteeringSourcePeer = "peer"
+
 // Steering kinds name what the daemon injected, set at the injection site and
 // carried to the UI so a label is ground truth rather than a guess at the
 // message's prose. Absent kind means "unknown" and the UI claims nothing.
@@ -477,6 +482,8 @@ const (
 	// a runtime reminder, not the caller speaking, so it must not arrive as
 	// fresh user input (#3734).
 	SteeringKindDelegateNudge = "delegate-nudge"
+	// SteeringKindSessionMessage is a message from another session on the hub.
+	SteeringKindSessionMessage = "session-message"
 )
 
 // AllSteeringKinds is every kind a call site may emit. Task 3's coverage test
@@ -503,6 +510,7 @@ var AllSteeringKinds = []string{
 	SteeringKindProviderFailure,
 	SteeringKindHumanNote,
 	SteeringKindDelegateNudge,
+	SteeringKindSessionMessage,
 }
 
 // SteeringInjectedData is the payload for an EventSteeringInjected event.

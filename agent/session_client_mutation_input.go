@@ -606,7 +606,7 @@ func (s *HeadlessClientMutationStore) ConversationProvenance() *appwire.Conversa
 		}
 	}
 	for id, pending := range snapshot.PendingExecutions {
-		if len(pending.Input) > 0 && len(snapshot.Journal[id].ConversationInputIDs) == 0 {
+		if pending.Method != clientMutationMethodSessionMessage && len(pending.Input) > 0 && len(snapshot.Journal[id].ConversationInputIDs) == 0 {
 			state.Authoritative = false
 		}
 	}

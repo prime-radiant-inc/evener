@@ -2641,6 +2641,14 @@ func (s *clientMutationStore) steeringHeld() bool {
 	return s.state.SteeringHeld
 }
 
+// stoppedByUser reports whether a Stop is waiting on the user. It holds the
+// queue at once, and steering only when it finalizes with some pending.
+func (s *clientMutationStore) stoppedByUser() bool {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.state.QueueHeld || s.state.SteeringHeld
+}
+
 // read runs read over the committed generation without cloning it. The answer
 // must be a question about the generation and nothing else: read is called
 // under stateMu.RLock, so it may not take another lock or retain a reference it

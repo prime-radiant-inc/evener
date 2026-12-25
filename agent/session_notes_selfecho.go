@@ -252,6 +252,15 @@ func steeringOriginFromJournal(journal map[string]clientMutationRecord, id strin
 	return steeringOrigin{kind: record.SteeringKind, method: record.Method}
 }
 
+// source names who a journaled steering entry speaks for. Another session's
+// message is journaled beside the user's steering but never speaks for them.
+func (o steeringOrigin) source() string {
+	if o.method == clientMutationMethodSessionMessage {
+		return events.SteeringSourcePeer
+	}
+	return events.SteeringSourceUser
+}
+
 // isHumanNoteSteer reports whether steering text came from a shared-notes update.
 // A recorded kind decides. Otherwise the persisted mutation method decides:
 // notes/human/set is the note write, and any other named method (turn/steer, a

@@ -187,7 +187,7 @@ func (s *Session) conversationSnapshot(journal clientMutationSnapshot) *appwire.
 		}
 	}
 	for id, pending := range journal.PendingExecutions {
-		if len(pending.Input) > 0 && len(journal.Journal[id].ConversationInputIDs) == 0 {
+		if pending.Method != clientMutationMethodSessionMessage && len(pending.Input) > 0 && len(journal.Journal[id].ConversationInputIDs) == 0 {
 			state.Authoritative = false
 		}
 	}

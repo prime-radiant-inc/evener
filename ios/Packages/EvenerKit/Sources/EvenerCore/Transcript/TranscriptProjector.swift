@@ -77,10 +77,11 @@ private func isToolRepairNotice(_ item: ItemModel) -> Bool {
     item.type == "systemMessage" && item.eventKind == .toolRepair
 }
 
-/// A steer the daemon sent: never the person's own (source "user") and not
-/// the parent agent's message (source "parent").
+/// A steer the daemon sent: never the person's own (source "user"), the
+/// parent agent's message (source "parent") or another session's (source "peer").
 func isDaemonSteer(_ item: ItemModel) -> Bool {
     item.type == "steering" && item.source != "user" && !isParentSteer(item.source)
+        && item.source != SteeringSource.peer
 }
 
 /// The steer a session records when the person stops a turn

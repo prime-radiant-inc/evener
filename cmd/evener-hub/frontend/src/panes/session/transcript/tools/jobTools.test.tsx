@@ -920,6 +920,17 @@ test("delegate_send: openTranscriptInline falls back to the full summary when th
   expect(d.openTranscriptInline?.(it)).toBeUndefined();
 });
 
+test("delegate_send: a message to another session opens that session", () => {
+  const d = toolRendererFor("delegate_send");
+  const it = item({
+    toolName: "delegate_send",
+    argumentsJSON: JSON.stringify({ to: "local:other", content: "Touching it?" }),
+    output: '{"delivery":"woken"}',
+  });
+  expect(d.openTranscriptRef?.(it)).toBe("local:other");
+  expect(d.summary(it).startsWith(d.openTranscriptInline?.(it) ?? "missing")).toBe(true);
+});
+
 test("delegate_send: openTranscriptRef reads transcript_ref from valid raw state", () => {
   const d = toolRendererFor("delegate_send");
   const it = item({

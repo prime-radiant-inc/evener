@@ -139,7 +139,7 @@ func TestACPWorkerInterruptCompletesAfterCanceledRequestContext(t *testing.T) {
 	}, acpHumanActor(), false); err != nil {
 		t.Fatalf("AcceptTurnStart: %v", err)
 	}
-	claim, ok, err := w.input.ClaimNextTurn()
+	claim, ok, err := w.input.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v", claim, ok, err)
 	}
