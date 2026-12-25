@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -22,14 +23,15 @@ type unsettledDelegate struct {
 	s          *Session
 	clock      *agenttest.FakeClock
 	delegateID string
+	child      *Session
 	// full keeps the journal refusing; refused counts the refusals.
 	full    atomic.Bool
 	refused atomic.Int32
 }
 
 // newUnsettledDelegate runs a delegate to its end against a journal that
-// refuses every batch holding an event of kind.
-func newUnsettledDelegate(t *testing.T, kind delegatestore.EventKind) *unsettledDelegate {
+// refuses every batch holding an event of one of kinds.
+func newUnsettledDelegate(t *testing.T, kinds ...delegatestore.EventKind) *unsettledDelegate {
 	t.Helper()
 	u := &unsettledDelegate{clock: agenttest.NewFakeClock()}
 	client := llm.NewClient()
@@ -58,7 +60,7 @@ func newUnsettledDelegate(t *testing.T, kind delegatestore.EventKind) *unsettled
 	u.full.Store(true)
 	s.delegateController.mu.Lock()
 	s.delegateController.appendFault = func(events []delegatestore.Event) error {
-		if u.full.Load() && slices.ContainsFunc(events, func(e delegatestore.Event) bool { return e.Kind == kind }) {
+		if u.full.Load() && slices.ContainsFunc(events, func(e delegatestore.Event) bool { return slices.Contains(kinds, e.Kind) }) {
 			u.refused.Add(1)
 			return syscall.ENOSPC
 		}
@@ -72,6 +74,7 @@ func newUnsettledDelegate(t *testing.T, kind delegatestore.EventKind) *unsettled
 	}
 	u.delegateID = receipt.DelegateID
 	child := <-ended
+	u.child = child.sess
 	child.mu.Lock()
 	done := child.done
 	child.mu.Unlock()
@@ -152,6 +155,64 @@ func TestDelegateFinalizationRetrySettlesOnceTheJournalTakesIt(t *testing.T) {
 			assertStartAdmitted(t, u.s.delegateController, u.delegateID, "after the retry settled its predecessor")
 		})
 	}
+}
+
+// However long the journal refuses the result, the run's end warns once, and
+// with the refusal itself.
+func TestDelegateFinalizationRetryWarnsOnceWithTheRefusal(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []delegatestore.EventKind{
+		delegatestore.EventDelegateTerminalPrepared,
+		delegatestore.EventDelegateRunFinished,
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			u := newUnsettledDelegate(t, kind)
+			for range 3 {
+				u.retry()
+			}
+			warnings := drainWarningEvents(u.child.Events())
+			if len(warnings) != 1 || !strings.Contains(warnings[0].Message, syscall.ENOSPC.Error()) {
+				t.Fatalf("warnings = %+v, want one that carries %q", warnings, syscall.ENOSPC)
+			}
+		})
+	}
+}
+
+// Attention the run left waits for the finish: while the journal refuses that,
+// no retry tries to wake the delegate for it, and the retry that settles does.
+func TestDelegateFinalizationRetryArmsRemainingAttentionOnceSettled(t *testing.T) {
+	t.Parallel()
+	u := newUnsettledDelegate(t, delegatestore.EventDelegateTerminalPrepared, delegatestore.EventDelegateAttentionQueued)
+	// The attention reached the journal before the disk filled up; its wake did
+	// not.
+	const attentionID = "attention:waiting"
+	u.full.Store(false)
+	if appended, err := u.child.appendDelegateNotificationDurably(attentionID, "inspect"); err != nil || !appended {
+		t.Fatalf("append attention = %t, %v", appended, err)
+	}
+	u.full.Store(true)
+	drainWarningEvents(u.child.Events())
+	for range 3 {
+		before := u.refused.Load()
+		u.retry()
+		if got := u.refused.Load() - before; got != 1 {
+			t.Fatalf("refused batches in one longest retry delay = %d, want the finish alone", got)
+		}
+	}
+	if got := drainWarningEvents(u.child.Events()); len(got) != 0 {
+		t.Fatalf("warnings over three retries = %+v, want none", got)
+	}
+
+	u.full.Store(false)
+	u.retry()
+	c := u.s.delegateController
+	testwait.Until(t, "the remaining attention's wake", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, resolved := c.durable[u.delegateID].ResolvedAttention[attentionID]
+		return resolved || c.delegateAttentionCommittedLocked(u.delegateID, attentionID)
+	})
 }
 
 func TestDelegateFinalizationRetryYieldsToAStop(t *testing.T) {

@@ -2679,6 +2679,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	var restoreParentDriveNotify func()
 	var finish delegateFinish
 	var noActionClaim *delegateSettlementClaim
+	var settlementErr error
 	iteration := 0
 	for {
 		iteration++
@@ -2939,6 +2940,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		if executeErr := a.sess.executeDelegateMutationPlans(plans); settleErr == nil {
 			settleErr = executeErr
 		}
+		settlementErr = settleErr
 		// A journal that cannot take the result yet is not the run's failure:
 		// the finish keeps the run's own outcome for the retry.
 		if settleErr != nil && !a.sess.delegateController.finalizationRetryOwed(lease, settleErr) {
@@ -2959,6 +2961,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 		lease:                    lease,
 		stableRun:                stableRun,
 		attentionRun:             attentionRun,
+		settlementErr:            settlementErr,
 		noActionClaim:            noActionClaim,
 		restoreParentDriveNotify: restoreParentDriveNotify,
 		inputProvenance:          inputProvenance,
@@ -2982,7 +2985,10 @@ type subagentFinalize struct {
 	// attentionUnpresented marks a run that consumed its attention row but never
 	// reached the model (a hook stopped it), so the row is still unpresented
 	// even though the run settled cleanly.
-	attentionUnpresented     bool
+	attentionUnpresented bool
+	// settlementErr is why the settlement ahead of the finish failed, when it
+	// did.
+	settlementErr            error
 	noActionClaim            *delegateSettlementClaim
 	restoreParentDriveNotify func()
 	inputProvenance          *provenance.Causal
@@ -3034,11 +3040,20 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 		// has no plan to register it from.
 		f.finish.cause = delegateCause{sessionID: a.sess.id, lineage: a.runProvenance}
 	}
+	retryOwed := false
 	if finishErr := a.settleRun(f); finishErr != nil {
-		a.sess.emit(warningDataFromError("delegate generation settlement incomplete", finishErr))
-		if a.sess.delegateController.finalizationRetryOwed(f.lease, finishErr) {
-			a.scheduleFinalizationRetry(f, jobNotificationRetryInitialDelay)
+		if f.settlementErr != nil && errors.Is(finishErr, errDelegateTargetBusy) {
+			// The finish met only the latch that the failed settlement set.
+			finishErr = f.settlementErr
 		}
+		// The one warning about this run's end: the retries stay silent.
+		a.sess.emit(warningDataFromError("delegate generation settlement incomplete", finishErr))
+		retryOwed = a.sess.delegateController.finalizationRetryOwed(f.lease, finishErr)
+	}
+	if retryOwed {
+		a.scheduleFinalizationRetry(f, jobNotificationRetryInitialDelay)
+	} else {
+		a.rearmRemainingAttention(f)
 	}
 	if done != nil {
 		close(done)
@@ -3071,8 +3086,8 @@ func (a *subagent) scheduleRunIdleRelease(f subagentFinalize) {
 }
 
 // settleRun is the finalize tail's part that a finalization retry repeats: the
-// generation's finish, its trigger and announcements, and the remaining-attention
-// re-arm. It returns why the generation is not settled.
+// generation's finish, its trigger and its announcements. It returns why the
+// generation is not settled.
 func (a *subagent) settleRun(f subagentFinalize) error {
 	// The finished generation's announcements (its idle snapshot, and its
 	// result to the parent and any waiting send) wait until the tail's end:
@@ -3146,27 +3161,36 @@ func (a *subagent) settleRun(f subagentFinalize) error {
 		}
 		a.announceFinishedGeneration(f.lease, announcements)
 	}
-	// Remaining attention is re-armed only once the finished generation is
-	// announced and released: a successor generation must not start ahead
-	// of its predecessor's result. With none remaining, the generation may
-	// have consumed attention it presented (finishAttentionTurn), which no
-	// attention reservation reported, so it lowers the controller's lingering
-	// needs-attention projection itself instead of leaving it for a parent
-	// drive that may never come.
-	if f.stableRun {
-		if pending, pendingErr := a.sess.pendingDelegateAttentionIDs(); pendingErr != nil {
-			a.sess.emit(warningDataFromError("inspect remaining delegate attention", pendingErr))
-		} else if len(pending) != 0 {
-			// pendingDelegateAttentionIDs returns only UNHELD rows, so a row a
-			// user or hook stop just held is not re-armed here: the stop's quiet
-			// stands until a fresh wake or an explicit send clears it. Every row
-			// the stop never touched still presents through the ordinary arm.
-			if armErr := a.sess.armDelegateAttention(pending[0]); armErr != nil {
-				a.sess.emit(warningDataFromError("rearm remaining delegate attention", armErr))
-			}
-		}
-	}
 	return finishErr
+}
+
+// rearmRemainingAttention arms the attention a finished generation left, once
+// that generation is announced and released: a successor generation must not
+// start ahead of its predecessor's result, and a finish the journal still owes
+// keeps every one of them out. With none remaining, the generation may have
+// consumed attention it presented (finishAttentionTurn), which no attention
+// reservation reported, so it lowers the controller's lingering needs-attention
+// projection itself instead of leaving it for a parent drive that may never
+// come.
+func (a *subagent) rearmRemainingAttention(f subagentFinalize) {
+	if !f.stableRun {
+		return
+	}
+	pending, err := a.sess.pendingDelegateAttentionIDs()
+	if err != nil {
+		a.sess.emit(warningDataFromError("inspect remaining delegate attention", err))
+		return
+	}
+	if len(pending) == 0 {
+		return
+	}
+	// pendingDelegateAttentionIDs returns only UNHELD rows, so a row a user or
+	// hook stop just held is not re-armed here: the stop's quiet stands until a
+	// fresh wake or an explicit send clears it. Every row the stop never touched
+	// still presents through the ordinary arm.
+	if err := a.sess.armDelegateAttention(pending[0]); err != nil {
+		a.sess.emit(warningDataFromError("rearm remaining delegate attention", err))
+	}
 }
 
 // scheduleFinalizationRetry settles a finished generation the journal could not
@@ -3189,6 +3213,7 @@ func (a *subagent) scheduleFinalizationRetry(f subagentFinalize, delay time.Dura
 			a.scheduleFinalizationRetry(f, min(delay*2, jobNotificationRetryMaxDelay))
 			return
 		}
+		a.rearmRemainingAttention(f)
 		a.scheduleRunIdleRelease(f)
 	})
 }
