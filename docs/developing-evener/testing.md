@@ -1205,7 +1205,10 @@ The rules that keep the budget:
   takes the newest entry of a prefix, so the predecessor is dead weight the
   moment the new entry saves; a save that fails after the delete costs that
   kind one cold run, while leaving the predecessor costs whichever entry the
-  eviction picks. The delete names entries by kind, runner image and arch but
+  eviction picks. No entry of the kind exists between the delete and the save,
+  so a job that finds no build cache waits ten seconds and looks once more
+  (`TestMissingBuildCacheIsLookedForOnceMore`).
+  The delete names entries by kind, runner image and arch but
   leaves out the Go version, although the restore and save keys carry it: a
   toolchain bump makes the previous version's entries dead weight no restore
   can pick, and the first save of the new version has to retire them or two
