@@ -321,6 +321,16 @@ wake's claim asks — a claimable queue head, or user steering that is neither
 parked nor held and has a carrier turn to claim — so a Stop's parking still
 holds, and an idle iteration that finds nothing runs no turn.
 
+A disk that refuses a claimed message does not lose it, whether the transcript
+refuses its entry or the journal its claim. The message goes back where it was
+claimed from and stays visible there. It is tried once more at once, and after
+that the probe and the wakes leave accepted messages alone until the session's
+[one wait for the disk](../../agent/session_disk_wait.go) ends. That wait grows
+from a quarter of a second to five seconds until the transcript takes an entry.
+The message then runs once, ahead of those accepted after it, without a client
+or a restart. A steer the disk refused is parked instead and waits for the next
+wake.
+
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection
 appends a separate JSON-escaped data content part on a message copy. It changes
