@@ -2,12 +2,15 @@ package hub
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -162,10 +165,35 @@ func TestRemoveFlatProjectSessionArtifactsRemovesFlatFiles(t *testing.T) {
 	}
 }
 
-func TestOwnershipSkipOfALiveOwner(t *testing.T) {
-	skip := ownershipSkip("s1", &projectDeletionOwnershipError{ThreadID: "s1", Live: true})
-	if skip.ID != "s1" || skip.Kind != appwire.SkipKindLive {
-		t.Fatalf("skip = %+v, want s1 skipped as live", skip)
+// A session a live daemon owns, or whose API log another process holds, is
+// skipped as live whatever ownership error rode along; any other ownership
+// failure is not a live skip.
+func TestOwnershipSkipClassifiesLiveOwners(t *testing.T) {
+	t.Parallel()
+	probeFailed := errors.New("ownership probe failed")
+	for _, tc := range []struct {
+		name     string
+		err      projectDeletionOwnershipError
+		wantLive bool
+	}{
+		{name: "live owner", err: projectDeletionOwnershipError{ThreadID: "s1", Live: true}, wantLive: true},
+		{name: "live owner with a probe error", err: projectDeletionOwnershipError{ThreadID: "s1", Live: true, Err: probeFailed}, wantLive: true},
+		{name: "API log held", err: projectDeletionOwnershipError{ThreadID: "s1", Err: fmt.Errorf("open: %w", llm.ErrAPILogTargetLocked)}, wantLive: true},
+		{name: "other failure", err: projectDeletionOwnershipError{ThreadID: "s1", Err: probeFailed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			skip := ownershipSkip("s1", &tc.err)
+			if skip.ID != "s1" {
+				t.Fatalf("skip = %+v, want session s1", skip)
+			}
+			if live := skip.Kind == appwire.SkipKindLive; live != tc.wantLive {
+				t.Fatalf("skip = %+v, live = %v, want %v", skip, live, tc.wantLive)
+			}
+			if !tc.wantLive && !strings.Contains(skip.Reason, probeFailed.Error()) {
+				t.Fatalf("skip = %+v, want the ownership failure as its reason", skip)
+			}
+		})
 	}
 }
 
@@ -177,12 +205,37 @@ func TestScrubSessionDecisionsNoStores(t *testing.T) {
 	}
 }
 
-func TestScrubSessionDecisionsArchiveError(t *testing.T) {
-	dir := t.TempDir()
-	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(dir, "index.db")))
-	s := &WebServer{cfg: hubcore.WebConfig{Archive: archive}}
-	errs := s.scrubSessionDecisions("s1")
-	if len(errs) != 0 {
-		t.Fatalf("expected no errors, got %v", errs)
+// A scrub that cannot clear one of the hub's stores reports it instead of
+// claiming the session's traces are gone. A database path under a regular file
+// cannot be opened, and a closed search index cannot be written.
+func TestScrubSessionDecisionsReportsEachStoreItCannotClear(t *testing.T) {
+	t.Parallel()
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unreachable := filepath.Join(blocker, "index.db")
+	search, err := hubcore.OpenMessageSearch(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := search.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  hubcore.WebConfig
+	}{
+		{name: "archive", cfg: hubcore.WebConfig{Archive: closeOnCleanup(t, hubcore.NewArchiveStore(unreachable))}},
+		{name: "favorite", cfg: hubcore.WebConfig{Favorite: closeOnCleanup(t, hubcore.NewFavoriteStore(unreachable))}},
+		{name: "seen marker", cfg: hubcore.WebConfig{SessionSeen: closeOnCleanup(t, hubcore.NewSessionSeenStore(unreachable))}},
+		{name: "message search", cfg: hubcore.WebConfig{MessageSearch: search}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &WebServer{cfg: tc.cfg}
+			if errs := s.scrubSessionDecisions("s1"); len(errs) == 0 {
+				t.Fatal("scrubbing a store that cannot be cleared reported no error")
+			}
+		})
 	}
 }

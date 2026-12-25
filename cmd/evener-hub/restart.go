@@ -2,19 +2,16 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/componentlog"
-	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
@@ -71,7 +68,7 @@ func runHubRestart(args []string, stderr io.Writer, deps mainDeps) error {
 		}
 	}
 	endpointOpts := endpointOptions{configPath: opts.configPath, configExplicit: opts.configExplicit}
-	report, err := resolveHubEndpoint(ctx, endpointOpts, deps)
+	report, err := waitHubEndpoint(ctx, endpointOpts, deps)
 	if err != nil {
 		log.Info(fmt.Sprintf("endpoint: %v", err))
 		return err
@@ -105,11 +102,8 @@ func runHubRestart(args []string, stderr io.Writer, deps mainDeps) error {
 		log.Info(fmt.Sprintf("%v", err))
 		return err
 	}
-	baseline, err := readHubStartedAt(ctx, origin)
-	if err != nil {
-		log.Info(fmt.Sprintf("health: %v", err))
-		return err
-	}
+	// Discovery verified this start time against the live process.
+	baseline := report.Running.StartedAt
 
 	client, err := dialHubControl(ctx, origin, token, *report.Running)
 	if err != nil {
@@ -185,38 +179,8 @@ func dialHubControl(ctx context.Context, origin hubendpoint.Origin, token string
 	return client, nil
 }
 
-// readHubStartedAt probes the auth-exempt health endpoint. It deliberately
-// sends no credential: there is nothing to authenticate, and a misconfigured
-// address must never receive the hub token.
-var restartHealthClient = &http.Client{
-	Transport: &http.Transport{Proxy: nil},
-	CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
-}
-
-func readHubStartedAt(ctx context.Context, origin hubendpoint.Origin) (time.Time, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.String()+"/api/health", nil)
-	if err != nil {
-		return time.Time{}, err
-	}
-	resp, err := restartHealthClient.Do(req)
-	if err != nil {
-		return time.Time{}, err
-	}
-	defer resp.Body.Close() //nolint:errcheck // read-only health probe
-	if resp.StatusCode != http.StatusOK {
-		return time.Time{}, fmt.Errorf("health: %s", resp.Status)
-	}
-	var health hubapi.HealthResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health); err != nil {
-		return time.Time{}, err
-	}
-	return health.StartedAt, nil
-}
-
 func waitForNewIncarnation(ctx context.Context, opts endpointOptions, deps mainDeps, selected hubendpoint.Report, configIdentity restartConfigIdentity, previous time.Time) error {
-	ticker := time.NewTicker(250 * time.Millisecond)
+	ticker := time.NewTicker(hubEndpointPollInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -238,12 +202,7 @@ func waitForNewIncarnation(ctx context.Context, opts endpointOptions, deps mainD
 			if !configIdentity.matchesConfirmation(report.Running.ConfigPath) || report.Running.HubStateRoot != selected.HubStateRoot {
 				return hubendpoint.ErrIdentityMismatch
 			}
-			origin, err := attachOrigin(report.Running.LoopbackURL)
-			if err != nil {
-				return err
-			}
-			next, err := readHubStartedAt(ctx, origin)
-			if err == nil && !next.IsZero() && next.Equal(report.Running.StartedAt) && !next.Equal(previous) {
+			if !report.Running.StartedAt.Equal(previous) {
 				return nil
 			}
 		}

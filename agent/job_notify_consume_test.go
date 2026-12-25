@@ -569,3 +569,146 @@ func TestBackgroundShellReplyWithTerminalStatusLeavesNotificationPending(t *test
 		t.Fatalf("terminal_notification_state = %q after a background reply, want %q", rec.NotifyState, jobstore.NotifyPending)
 	}
 }
+
+// A durable notification whose job record is not in the store is dropped: it is
+// neither delivered, retried, nor acknowledged as injected.
+func TestFilterDeliverableJobNotificationsDropsAJobTheStoreDoesNotHold(t *testing.T) {
+	t.Parallel()
+	store, err := jobstore.OpenNoSync(filepath.Join(t.TempDir(), "jobs.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	s := &Session{jobManager: &jobManager{store: store}}
+
+	survivors, retry, injected := s.filterDeliverableJobNotifications([]jobNotification{{JobID: "absent"}})
+	if len(survivors) != 0 || len(retry) != 0 || len(injected) != 0 {
+		t.Fatalf("absent record filtering = (%d,%d,%d), want (0,0,0)", len(survivors), len(retry), len(injected))
+	}
+}
+
+// When the job store cannot be read, the notification is kept for retry rather
+// than dropped.
+func TestFilterDeliverableJobNotificationsRetriesWhenTheStoreCannotBeRead(t *testing.T) {
+	t.Parallel()
+	store, err := jobstore.OpenNoSync(filepath.Join(t.TempDir(), "jobs.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := &Session{jobManager: &jobManager{store: store}}
+
+	survivors, retry, injected := s.filterDeliverableJobNotifications([]jobNotification{{JobID: "closed"}})
+	if len(survivors) != 0 || len(retry) != 1 || len(injected) != 0 {
+		t.Fatalf("closed-store filtering = (%d,%d,%d), want (0,1,0)", len(survivors), len(retry), len(injected))
+	}
+}
+
+// With no job manager to consult, a durable notification is retried and a watch
+// notification, which needs no job record, is delivered.
+func TestFilterDeliverableJobNotificationsWithoutAJobManager(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	survivors, retry, injected := s.filterDeliverableJobNotifications([]jobNotification{{JobID: "missing"}})
+	if len(survivors) != 0 || len(retry) != 1 || len(injected) != 0 {
+		t.Fatalf("nil-manager filtering = (%d,%d,%d), want (0,1,0)", len(survivors), len(retry), len(injected))
+	}
+	survivors, retry, injected = s.filterDeliverableJobNotifications([]jobNotification{{Kind: jobNotificationKindWatch, Status: jobNotificationEventWatch}})
+	if len(survivors) != 1 || len(retry) != 0 || len(injected) != 0 {
+		t.Fatalf("watch-only filtering = (%d,%d,%d), want (1,0,0)", len(survivors), len(retry), len(injected))
+	}
+}
+
+// Only a completion notice for the job acknowledges its delivery. A watch
+// header or an unterminated one carries no durable identity, and an empty job id
+// matches nothing.
+func TestJobNotificationAlreadyInjectedReadsOnlyCompletionHeaders(t *testing.T) {
+	t.Parallel()
+	const needle = `job_id="x"`
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"completion header", `<job-notification status="completed" job_id="x"></job-notification>`, true},
+		{"watch event header", `<job-notification event="watch" job_id="x"></job-notification>`, false},
+		{"watch status header, never closed", `<job-notification status="watch" job_id="x">`, false},
+		{"another job", `<job-notification status="completed" job_id="y"></job-notification>`, false},
+		{"completion after a watch notice", `<job-notification event="watch" job_id="x"></job-notification><job-notification status="completed" job_id="x"></job-notification>`, true},
+		{"header never ends", `<job-notification status="completed" job_id="x"`, false},
+	} {
+		if got := durableJobNotificationAlreadyInjected(tc.text, needle); got != tc.want {
+			t.Errorf("%s: durableJobNotificationAlreadyInjected = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if (&Session{}).jobNotificationAlreadyInjected("") {
+		t.Fatal("an empty job id was treated as injected")
+	}
+}
+
+// Marking a delivery appends the delivered event for terminal notifications and
+// reports each failed append for retry. A failed forward to the parent is not a
+// failure of the delivery.
+func TestMarkJobNotificationsDeliveredReportsOnlyFailedAppends(t *testing.T) {
+	t.Parallel()
+	var appended []string
+	appendFails := true
+	jm := &jobManager{
+		appendEvent: func(ev jobstore.Event) error {
+			if appendFails {
+				return errors.New("append failed")
+			}
+			appended = append(appended, ev.JobID)
+			return nil
+		},
+		forward:     func(jobstore.Event) error { return errors.New("forward failed") },
+		parentJobID: "parent",
+		now:         func() time.Time { return time.Unix(1, 0) },
+	}
+	s := &Session{jobManager: jm}
+
+	if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{{notification: jobNotification{JobID: "nonterminal"}}}); len(failed) != 0 || len(appended) != 0 {
+		t.Fatalf("nonterminal mark = %d retries, appended %v, want neither", len(failed), appended)
+	}
+	terminal := []deliverableJobNotification{{notification: jobNotification{JobID: "job"}, terminalGen: "gen"}}
+	if failed := s.markJobNotificationsDelivered(terminal); len(failed) != 1 || failed[0].JobID != "job" {
+		t.Fatalf("append failure returned %+v, want the one notification for retry", failed)
+	}
+	appendFails = false
+	if failed := s.markJobNotificationsDelivered(terminal); len(failed) != 0 || len(appended) != 1 || appended[0] != "job" {
+		t.Fatalf("forward-only failure = %d retries, appended %v, want none retried and the job appended", len(failed), appended)
+	}
+}
+
+// A watch notification that reached the model but whose delivery cannot be
+// recorded warns once; one that is recorded stays silent.
+func TestSettleDeliveredWatchNotificationWarnsWhenTheRecordFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		appendErr error
+		warnings  int
+	}{
+		{"recorded", nil, 0},
+		{"record fails", errors.New("append failed"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t)
+			col := newChanCollector()
+			go col.drain(s)
+			jm := &jobManager{
+				appendEvent: func(jobstore.Event) error { return tc.appendErr },
+				now:         func() time.Time { return time.Unix(2, 0) },
+			}
+			s.settleDeliveredWatchNotification(context.Background(), deliverableJobNotification{watchJM: jm})
+			s.Close()
+			<-col.done
+			if got := len(col.warnings()); got != tc.warnings {
+				t.Fatalf("warnings = %d, want %d: %v", got, tc.warnings, col.messages())
+			}
+		})
+	}
+}

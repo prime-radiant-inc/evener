@@ -463,7 +463,7 @@ function SessionMenuRow({ session, actions }: { session: RailSession; actions: R
       canRename={session.rename === true}
       canShutdown={session.live && session.state !== "restartRequired"}
       stopped={SHUT_DOWN_STATUSES.has(session.state) || isConfirmedCrashedSession(session)}
-      treeNode={session}
+      session={session}
       overviewOpen={activitySidebarOpen}
       actions={{
         onOpenOverview: () => actions.onOpenOverview(session),

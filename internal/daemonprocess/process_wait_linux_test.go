@@ -3,7 +3,7 @@
 package daemonprocess
 
 import (
-	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"testing"
@@ -12,28 +12,36 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestWaitExitObservesCancellationUnderRepeatedEINTR pins the liveness property
-// the poll loop owes its caller: an interrupted poll must not restart the full
-// timeout unboundedly. A signal storm would otherwise keep waitExit inside one
-// poll attempt forever, never reaching its context check, and a cancelling
-// retirement would hold its session reservation past the deadline.
-func TestWaitExitObservesCancellationUnderRepeatedEINTR(t *testing.T) {
+// TestExitPollUntilSpendsOneBudgetAcrossRepeatedEINTR pins the liveness
+// property the poll loop owes its caller: every poll is interrupted, and the
+// loop still gives up once its deadline passes. A signal storm would otherwise
+// keep waitExit inside one attempt forever, never reaching its context check,
+// and a cancelling retirement would hold its session reservation past the
+// deadline.
+func TestExitPollUntilSpendsOneBudgetAcrossRepeatedEINTR(t *testing.T) {
 	t.Parallel()
-	p := &linuxProcess{fd: 1}
-	// Every poll is interrupted, and the deadline is treated as spent
-	// immediately, so the only way out is the caller's cancellation check.
-	poll := func([]unix.PollFd, int) (int, error) { return 0, unix.EINTR }
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	exited, err := p.exitPollUntil(poll, time.Now())
+	errPolledAgain := errors.New("polled again after the deadline")
+	deadline := time.Now().Add(20 * time.Millisecond)
+	polls, sawDeadline := 0, false
+	// The deadline can pass between the loop's own check and this call, so one
+	// late poll is allowed. A second one means the check was not repeated.
+	poll := func([]unix.PollFd, int) (int, error) {
+		if sawDeadline {
+			return 0, errPolledAgain
+		}
+		polls++
+		sawDeadline = !time.Now().Before(deadline)
+		return 0, unix.EINTR
+	}
+	exited, err := (&linuxProcess{fd: -1}).exitPollUntil(poll, deadline)
 	if err != nil {
 		t.Fatalf("exitPollUntil: %v", err)
 	}
 	if exited {
 		t.Fatal("an exhausted budget was reported as an exit")
 	}
-	if ctx.Err() == nil {
-		t.Fatal("test setup: context should be cancelled")
+	if polls == 0 {
+		t.Fatal("the process was never polled")
 	}
 }
 

@@ -12,7 +12,7 @@ afterEach(() => {
 
 test("the app entry captures a browser install offer before the Clients section mounts", async () => {
   document.body.innerHTML = '<div id="root"></div>';
-  // jsdom has no matchMedia; the entry's pinch veto asks it one question.
+  // The entry's pinch veto asks matchMedia one question.
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query }));
   // A fresh module registry so the entry's own import of installPrompt is the
   // instance this test reads, and so the listeners are not doubled by an

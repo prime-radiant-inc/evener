@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -146,5 +147,123 @@ func TestThreadListPastSearchFetchesTheMatchSequenceOnce(t *testing.T) {
 	}
 	if got, want := threadListIDsOf(response.Data), []string{ids[0], ids[1]}; !slices.Equal(got, want) {
 		t.Fatalf("thread list ids = %v, want the first matches in sequence order %v", got, want)
+	}
+}
+
+// pastIndexFixture saves one indexed session and returns its index, state
+// directory and id.
+func pastIndexFixture(t *testing.T) (*hubcore.PastIndex, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-0123456789")
+	id := "02wMz5Txv1C3Hut0M8GCeB"
+	meta := schema.SessionMeta{
+		ID: id, Name: "Past title", ProfileID: "openai", Model: "gpt-5",
+		CreatedAt: time.Unix(1_700_000_000, 0), UpdatedAt: time.Unix(1_700_000_100, 0),
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: filepath.Join(root, "work")}, TurnCount: 3,
+	}
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	return past, stateDir, id
+}
+
+func TestMergePastMetadataFillsOnlyWhatTheLiveRowLacks(t *testing.T) {
+	past, _, id := pastIndexFixture(t)
+	cfg := hubcore.WebConfig{Past: past}
+	ctx := context.Background()
+
+	live := appwire.Thread{ID: id, Preview: id, Path: ".", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}}
+	got, err := mergePastMetadataForList(ctx, cfg, "local", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Past title" || got.CWD == "" || got.Evener.Ref != "local:"+id {
+		t.Fatalf("thin live row merged to %+v, want the saved name, working directory and ref", got)
+	}
+
+	full := appwire.Thread{ID: id, SessionID: "keep", Preview: "kept preview", Name: "keep", ModelProvider: "keep", Path: "keep", CWD: "keep", Source: "local", Evener: appwire.EvenerThread{Ref: "local:" + id, Profile: "keep"}}
+	got, err = mergePastMetadataForList(ctx, cfg, "local", full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "keep" || got.CWD != "keep" || got.Preview != "kept preview" || got.Evener.Profile != "keep" {
+		t.Fatalf("a complete live row was overwritten: %+v", got)
+	}
+
+	got, err = mergePastMetadataForList(ctx, cfg, "local", appwire.Thread{SessionID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != id || got.Name != "Past title" {
+		t.Fatalf("row known only by session id merged to %+v, want the saved id and name", got)
+	}
+}
+
+func TestMergePastMetadataLeavesRowsWithoutALocalSavedSessionUntouched(t *testing.T) {
+	past, _, id := pastIndexFixture(t)
+	live := appwire.Thread{ID: id, Preview: id, Path: ".", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}}
+	for _, tc := range []struct {
+		name     string
+		cfg      hubcore.WebConfig
+		sourceID string
+		live     appwire.Thread
+	}{
+		{"no past index", hubcore.WebConfig{}, "local", live},
+		{"remote source", hubcore.WebConfig{Past: past}, "remote", live},
+		{"unknown id", hubcore.WebConfig{Past: past}, "local", appwire.Thread{ID: "missing"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := mergePastMetadataForList(context.Background(), tc.cfg, tc.sourceID, tc.live)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.live) {
+				t.Fatalf("merged = %+v, want the live row unchanged: %+v", got, tc.live)
+			}
+		})
+	}
+}
+
+func TestLiveThreadCanMergeLocalPastOnlyForLocalRows(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		thread appwire.Thread
+		want   bool
+	}{
+		{"no source information", appwire.Thread{}, true},
+		{"local source", appwire.Thread{Source: "local"}, true},
+		{"remote source", appwire.Thread{Source: "remote"}, false},
+		{"local ref", appwire.Thread{Evener: appwire.EvenerThread{Ref: "local:x"}}, true},
+		{"remote ref", appwire.Thread{Evener: appwire.EvenerThread{Ref: "remote:x"}}, false},
+		{"unparseable ref", appwire.Thread{Evener: appwire.EvenerThread{Ref: "bad"}}, false},
+		{"ref wins over source", appwire.Thread{Source: "remote", Evener: appwire.EvenerThread{Ref: "local:x"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := liveThreadCanMergeLocalPast(tc.thread); got != tc.want {
+				t.Fatalf("liveThreadCanMergeLocalPast = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHubThreadListMergesSavedTitleIntoALiveRowAndFiltersBySource(t *testing.T) {
+	past, _, id := pastIndexFixture(t)
+	cfg := hubcore.WebConfig{Past: past}
+	live := appwire.Thread{ID: id, Preview: id, Source: "local", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}}
+	registry := appsource.NewRegistry()
+	registry.Add(&scriptedAppSource{id: "local", thread: live})
+
+	resp, err := hubThreadList(context.Background(), cfg, registry, appwire.ThreadListParams{SearchTerm: "past", Statuses: []string{"idle"}, SourceIDs: []string{"local"}, Limit: 1})
+	if err != nil || len(resp.Data) != 1 || resp.Data[0].Name != "Past title" {
+		t.Fatalf("search for the saved title = %+v, %v, want the one live row carrying it", resp, err)
+	}
+	resp, err = hubThreadList(context.Background(), cfg, registry, appwire.ThreadListParams{SourceIDs: []string{"other"}})
+	if err != nil || len(resp.Data) != 0 {
+		t.Fatalf("list of an unrelated source = %+v, %v, want no rows", resp, err)
 	}
 }

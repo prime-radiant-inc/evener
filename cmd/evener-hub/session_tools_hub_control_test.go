@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,10 +107,18 @@ func TestManagerHumanControlsParity(t *testing.T) {
 			return len(s.Records)
 		}, true},
 	}
-	names := map[string]bool{}
+	tested := map[string]bool{}
+	for _, tc := range cases {
+		tested[tc.name] = true
+	}
+	for field := range reflect.TypeFor[appwire.SessionControlRequest]().Fields() {
+		action, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if action != "action" && !tested[action] {
+			t.Errorf("control action %q has no case", action)
+		}
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			names[tc.name] = true
 			fixture := func() *WebServer {
 				if tc.name == "delete" || tc.name == "rename" || tc.name == "fork" {
 					root := t.TempDir()
@@ -147,55 +156,16 @@ func TestManagerHumanControlsParity(t *testing.T) {
 			if tc.effect != nil {
 				beforeHuman, beforeManager = tc.effect(t, human), tc.effect(t, manager)
 			}
-			payload := func() any {
-				switch tc.name {
-				case "approval":
-					return tc.request.Approval
-				case "resume":
-					return tc.request.Resume
-				case "fork":
-					return tc.request.Fork
-				case "clear":
-					return tc.request.Clear
-				case "model":
-					return tc.request.Model
-				case "vision_model":
-					return tc.request.VisionModel
-				case "reasoning_effort":
-					return tc.request.ReasoningEffort
-				case "compact":
-					return tc.request.Compact
-				case "drain_queue":
-					return tc.request.DrainQueue
-				case "promote_queued":
-					return tc.request.PromoteQueued
-				case "cancel_queued":
-					return tc.request.CancelQueued
-				case "rename":
-					return tc.request.Rename
-				case "goal":
-					return tc.request.Goal
-				case "human_notes":
-					return tc.request.HumanNotes
-				case "remove_url":
-					return tc.request.RemoveURL
-				case "archive":
-					return tc.request.Archive
-				case "delete":
-					return tc.request.Delete
-				case "pin":
-					return tc.request.Pin
-				case "unpin":
-					return tc.request.Unpin
-				default:
-					return tc.request.Seen
-				}
-			}
-			raw, e := json.Marshal(payload())
+			// Each payload sits under its action's name in the encoded request.
+			encoded, e := json.Marshal(tc.request)
 			if e != nil {
 				t.Fatal(e)
 			}
-			_, humanErr := human.appRPC.Router().Dispatch(t.Context(), appwire.Request{ID: appwire.NewIntID(1), Method: tc.method, Params: raw})
+			var payloads map[string]json.RawMessage
+			if e := json.Unmarshal(encoded, &payloads); e != nil {
+				t.Fatal(e)
+			}
+			_, humanErr := human.appRPC.Router().Dispatch(t.Context(), appwire.Request{ID: appwire.NewIntID(1), Method: tc.method, Params: payloads[tc.name]})
 			owner := &sessionOperations{cfg: manager.cfg, sources: manager.sources, navigation: manager.navigation, resolve: manager.resolveTopLevelSessionRef}
 			_, managerErr := owner.Control(t.Context(), tc.request)
 			if (humanErr == nil) != tc.accepted || (managerErr == nil) != tc.accepted {
@@ -223,14 +193,6 @@ func TestManagerHumanControlsParity(t *testing.T) {
 				}
 			}
 		})
-	}
-	if len(names) != 20 {
-		t.Fatalf("behavior cases=%d, want 20", len(names))
-	}
-	for _, action := range []string{"approval", "resume", "fork", "clear", "model", "vision_model", "reasoning_effort", "compact", "drain_queue", "promote_queued", "cancel_queued", "rename", "goal", "human_notes", "remove_url", "archive", "delete", "pin", "unpin", "seen"} {
-		if !names[action] {
-			t.Fatalf("schema-advertised action %q has no real-owner behavior case", action)
-		}
 	}
 }
 func controlStoresSnapshot(t *testing.T, w *WebServer) any {

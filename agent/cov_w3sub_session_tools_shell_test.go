@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -51,31 +53,52 @@ func TestW3Sub_RegisterShellTools_StreamingNoJobManager(t *testing.T) {
 	}
 }
 
-// list_dir parses its optional offset and limit arguments before delegating to
-// the environment.
+// searchEnv lists entries and records the search it was asked for.
+type searchEnv struct {
+	captureEnv
+	entries  []execenv.DirEntry
+	listed   string
+	depth    int
+	searched []any
+}
+
+func (e *searchEnv) ListDirectory(path string, depth int) ([]execenv.DirEntry, error) {
+	e.listed, e.depth = path, depth
+	return e.entries, nil
+}
+
+func (e *searchEnv) Grep(_ context.Context, pattern, path, glob string, caseInsensitive bool, maxResults int, outputMode string, _ ...int) (string, error) {
+	e.searched = []any{pattern, path, glob, caseInsensitive, maxResults, outputMode}
+	return "matched", nil
+}
+
 func TestW3Sub_RegisterShellTools_ListDirOffsetLimit(t *testing.T) {
 	t.Parallel()
-	reg := w3sub_shellReg(t, nil)
-	// captureEnv.ListDirectory returns an error, which is fine: the offset/limit
-	// arg-parsing arms run first, and the error arm is exercised too.
-	res := w3sub_call(t, reg, &captureEnv{wd: "/work"}, "list_dir", map[string]any{
+	env := &searchEnv{wd: "/work"}
+	for i := range 10 {
+		env.entries = append(env.entries, execenv.DirEntry{Name: fmt.Sprintf("entry-%d", i), IsDir: true})
+	}
+	res := w3sub_call(t, w3sub_shellReg(t, nil), env, "list_dir", map[string]any{
 		"path": "/work", "depth": 2.0, "offset": 3.0, "limit": 5.0,
 	})
-	if !res.IsError {
-		t.Fatalf("expected the environment error to surface, got: %q", res.Output)
+	if res.IsError || env.listed != "/work" || env.depth != 2 {
+		t.Fatalf("list_dir = %q (error %t) over %s at depth %d", res.Output, res.IsError, env.listed, env.depth)
+	}
+	for i := range 10 {
+		if got, want := strings.Contains(res.Output, fmt.Sprintf("entry-%d/", i)), i >= 3 && i < 8; got != want {
+			t.Errorf("entry-%d listed = %t, want %t: %q", i, got, want, res.Output)
+		}
 	}
 }
 
-// grep parses its optional case_insensitive and max_results arguments before
-// delegating to the environment.
 func TestW3Sub_RegisterShellTools_GrepArgs(t *testing.T) {
 	t.Parallel()
-	reg := w3sub_shellReg(t, nil)
-	res := w3sub_call(t, reg, &captureEnv{wd: "/work"}, "grep", map[string]any{
+	env := &searchEnv{wd: "/work"}
+	res := w3sub_call(t, w3sub_shellReg(t, nil), env, "grep", map[string]any{
 		"pattern": "x", "path": "/work", "case_insensitive": true, "max_results": 5.0, "output_mode": "content",
 	})
-	if !res.IsError {
-		t.Fatalf("expected the environment error to surface, got: %q", res.Output)
+	if want := []any{"x", "/work", "", true, 5, "content"}; res.IsError || !reflect.DeepEqual(env.searched, want) {
+		t.Fatalf("grep = %q (error %t), searched %v, want %v", res.Output, res.IsError, env.searched, want)
 	}
 }
 

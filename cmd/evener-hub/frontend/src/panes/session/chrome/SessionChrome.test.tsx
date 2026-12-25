@@ -194,7 +194,7 @@ afterEach(() => {
   resetActivitySidebarStoreForTests();
   resetFocusedActivityScopeForTests();
   resetOutlineTranscriptSyncForTests();
-  // @ts-expect-error jsdom has no matchMedia by default; individual mobile
+  // @ts-expect-error no test's viewport outlives it; individual mobile
   // tests install the narrow viewport explicitly.
   delete window.matchMedia;
 });
