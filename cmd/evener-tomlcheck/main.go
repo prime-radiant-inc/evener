@@ -163,7 +163,7 @@ func isExcluded(rel string) bool {
 		}
 	}
 	// Dependencies may be nested below a tracked project directory (for
-	// example mobile-native/node_modules). They are generated/vendor content
+	// example cmd/evener-hub/frontend/node_modules). They are generated/vendor content
 	// and must not enter the repository's naming scan.
 	for seg := range strings.SplitSeq(rel, "/") {
 		if seg == "node_modules" {

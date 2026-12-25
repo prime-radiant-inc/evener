@@ -42,7 +42,10 @@ already running. One runtime adjustment applies to running compatible daemons:
 archiving a session sends `evener/daemon/idle-timeout/set` to shorten its
 compatible daemon's idle timeout to 1 minute (or keeps the hub default if
 already shorter — even overriding `daemon_idle_timeout = "0s"`), and
-unarchiving restores the hub's configured timeout. `0s` means "no timer", never
+unarchiving restores the hub's configured timeout. The decision belongs to the
+conversation: after a `/clear` it reaches the daemon that serves the replacement
+session, also when that daemon was started later. An older daemon of the replaced
+session that is still ending keeps its timeout. `0s` means "no timer", never
 "use the default": an omitted field and an explicit `0s` stay distinct.
 
 The snippets above illustrate the lifecycle flags only. In a reader's
@@ -125,7 +128,9 @@ list must not be read as a complete inventory of OS processes. Incompatible
 lifecycle and `CanRetire: false`. Compatible archived rows retain their live
 lifecycle (reflecting the shortened archive timeout) while showing
 `Archived: true` and `CanRetire: false`, because archived sessions retire
-automatically on their shortened timeout.
+automatically on their shortened timeout. The daemon of a cleared conversation
+is archived when that conversation is; a decision on the replacement session
+itself counts only while the conversation has none.
 
 Rows show status, name, exceptional state chips (archived, incompatible, stale
 probe, retiring), PID, uptime, and live retirement or blocker summary. Inline

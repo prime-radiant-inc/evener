@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -135,8 +136,31 @@ const archivedSessionIdleTimeout = time.Minute
 // any healthy daemon.
 var archivedDaemonNudgeTimeout = 5 * time.Second
 
-// nudgeResidentDaemonIdleTimeout pushes a session archive decision to that
-// session's resident daemon as a deadline change: archiving shortens the
+// archiveDecisionDaemon is the live daemon an archive decision on sessionID is
+// about. A row keeps the ID of the session that opened its conversation, so that
+// is the daemon serving the conversation, whichever session answers for it now.
+// One whose session was replaced since is not: it still claims the conversation
+// while it ends. A decision on a replacement's own ID is about the daemon that
+// serves that session.
+func archiveDecisionDaemon(cfg hubcore.WebConfig, sessionID string) (hubcore.LiveEntry, bool) {
+	for _, entry := range cfg.Roster.Listing() {
+		if entry.Crashed {
+			continue
+		}
+		served := cmp.Or(entry.SessionID, entry.Entry.SessionID, entry.ThreadID)
+		about := served == sessionID
+		if localSpawnWorkspaceRef(entry.Entry) == localAppRef(sessionID) {
+			about = cfg.Past == nil || cfg.Past.CurrentSession(served) == served
+		}
+		if about {
+			return hubcore.CloneLiveEntry(entry), true
+		}
+	}
+	return hubcore.LiveEntry{}, false
+}
+
+// nudgeResidentDaemonIdleTimeout pushes a session archive decision to its
+// resident daemon as a deadline change: archiving shortens the
 // daemon's automatic idle retirement to archivedSessionIdleTimeout (an idle
 // daemon stops within a minute; a busy one retires once its work settles), and
 // unarchiving restores the Hub's configured timeout. Deliberately silent and
@@ -152,7 +176,7 @@ func nudgeResidentDaemonIdleTimeout(ctx context.Context, cfg hubcore.WebConfig, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, archivedDaemonNudgeTimeout)
 	defer cancel()
-	entry, ok := liveDaemonForSession(cfg.Roster, sessionID)
+	entry, ok := archiveDecisionDaemon(cfg, sessionID)
 	if !ok || entry.Protocol != appwire.ProtocolVersion || entry.Endpoint == "" {
 		return
 	}

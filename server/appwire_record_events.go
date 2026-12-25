@@ -260,12 +260,18 @@ func (s *Server) RecordAppEvent(event events.SessionEvent) {
 		// A queued event from the previous turn can arrive before its start.
 		answered := s.processing && s.appActiveTurnID != "" && s.appPendingStableTurnID == "" && !s.appTurnEndStated &&
 			((s.appActiveAskPending && s.appEnvelope.PendingQuestion == nil) || (s.appActiveAwaitingAnswer && !s.appEnvelope.AwaitingAnswer))
-		if (answered || s.failureCountMovedLocked()) && !pendingRootStatus(pending, threadID) {
+		moved := ""
+		if answered || s.failureCountMovedLocked() {
+			moved = appwire.ThreadStatusActive
+		} else if s.metersMovedAtRestLocked() {
+			moved = appStatus(s.status.State, false)
+		}
+		if moved != "" && !pendingRootStatus(pending, threadID) {
 			pending = append(pending, pendingAppNotification{
 				threadID: threadID,
 				ref:      ref,
 				method:   appwire.NotifyThreadStatusChanged,
-				params:   appwire.ThreadStatusChangedParams{ThreadID: threadID, Ref: ref, Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
+				params:   appwire.ThreadStatusChangedParams{ThreadID: threadID, Ref: ref, Status: appwire.ThreadStatus{Type: moved}},
 			})
 		}
 		s.mu.Unlock()
@@ -278,7 +284,7 @@ func (s *Server) RecordAppEvent(event events.SessionEvent) {
 
 func (s *Server) appendOverlayNotifications(pending []pendingAppNotification, history *threadHistory, event events.SessionEvent, threadID, ref string) []pendingAppNotification {
 	for _, change := range history.overlayEvent(event) {
-		if change.AfterHistory != 0 && history.deferRoundEnd(change.AfterHistory, func() {
+		if change.AfterHistory != 0 && history.publishAfter(change.AfterHistory, func() {
 			s.commitHistoryNotification(threadID, history.bootGeneration, history.historyPublication, change.Method, stampAppNotificationTarget(change.Params, threadID, ref))
 		}) {
 			continue
@@ -347,6 +353,7 @@ func (s *Server) recordAppNotifications(rootThreadID string, pending []pendingAp
 		if item.threadID == rootThreadID {
 			params = s.stampCompactionOnStatusChange(item.method, params)
 			params = s.stampFailureCountOnStatusChange(item.method, params)
+			params = s.stampMetersOnStatusChange(item.method, params)
 			params = s.stampCapabilitiesOnStatusChange(item.method, params)
 			params = s.stampAskPendingOnStatusChange(item.method, params)
 			params = s.stampAwaitingAnswerOnStatusChange(item.method, params)
@@ -401,6 +408,9 @@ func (s *Server) stampActiveTurnOnStatusChange(method string, params any) any {
 // interrupted SESSION_END processing is still set, and this publishes the
 // settled status.
 func (s *Server) finishProcessing() {
+	// The settled status carries the finished turn's figures, also when the
+	// turn's last events are still on their way.
+	s.refreshFacets(facetMeters)
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		wasProcessing := s.processing

@@ -69,16 +69,7 @@ func TestE2E_VoiceReconnectRecoversDurableIntent(t *testing.T) {
 			if !request.Contains(original.Text) {
 				t.Fatal("recovered intent did not reach the actual manager request")
 			}
-			read := f.read(t)
-			count := 0
-			for _, turn := range read.Thread.Turns {
-				for _, item := range turn.Items {
-					if item.ClientMutationID == original.MutationID && item.Type == "userMessage" {
-						count++
-					}
-				}
-			}
-			if count != 1 {
+			if count := voiceRecoveryInputs(f.read(t), original); count != 1 {
 				t.Fatalf("recovery produced %d canonical user inputs for one intent", count)
 			}
 			select {
@@ -92,7 +83,73 @@ func TestE2E_VoiceReconnectRecoversDurableIntent(t *testing.T) {
 
 // The persisted boundary is the interleaving finishInput leaves when its idle
 // read wins, but a typed start reaches the daemon before the voice mutation.
-// Both requests below use the real daemon's ordinary admission and journal.
+// The voice start is accepted and waits behind the typed turn. The device hears
+// of its custody while that turn still runs, and the input runs once and is
+// answered, also when its receipt was lost and recovery asks again.
+func TestE2E_VoiceStartBehindRunningTurnRunsOnce(t *testing.T) {
+	for _, lostReceipt := range []bool{false, true} {
+		name := "live_receipt"
+		if lostReceipt {
+			name = "lost_receipt"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newVoiceCorrectionStack(t)
+			_ = f.device.conn.CloseNow()
+			original := voiceRecoveryPrepared(t, f, 1, "WAITING-VOICE-127")
+			f.admit(t, "TYPED-RUNNING-131", false)
+			typed := f.next(t)
+			if !typed.Contains("TYPED-RUNNING-131") || typed.Contains(original.Text) {
+				t.Fatal("typed input did not win the real admission race")
+			}
+			want := appwire.MutationDispositionApplied
+			if lostReceipt {
+				want = appwire.MutationDispositionReplayed
+				if _, err := f.journal.RecordAttempt(f.ctx, original.TurnID, f.instance, false); err != nil {
+					t.Fatal(err)
+				}
+				var lost appwire.TurnStartResponse
+				if err := f.client.Request(f.ctx, original.Method, original.Params, &lost); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ready := f.connect(t)
+			voiceJourneyAcknowledgeReady(t, f.device, ready, 2)
+			custody := voiceJourneyEvent(t, f.device, "intent")
+			if custody["turnId"] != original.TurnID || custody["custody"] != hubcore.VoiceIntentAccepted {
+				t.Fatalf("a waiting voice start was not reported as accepted: %v", custody)
+			}
+			stored, err := f.journal.Intent(f.ctx, original.TurnID)
+			if err != nil || stored.MutationID != original.MutationID || stored.Receipt == nil || stored.Receipt.Disposition != want {
+				t.Fatalf("the waiting start's own receipt did not settle the intent: %+v %v", stored, err)
+			}
+			select {
+			case <-typed.Cancelled():
+				t.Fatal("the waiting voice start cancelled the running turn")
+			default:
+			}
+			typed.RespondToolCall("communicate", communicateArgs("TYPED-FINISHED-137"))
+			request := f.next(t)
+			if !request.Contains(original.Text) {
+				t.Fatal("the waiting voice start did not run after the typed turn")
+			}
+			const reply = "WAITING-ANSWERED-139"
+			request.RespondToolCall("communicate", communicateArgs(reply))
+			start := voiceJourneyEvent(t, f.device, "speech_start")
+			f.speechRequest(t, f.openSpeaker(t), start, reply)
+			settled := f.waitRead(t, "waiting voice input answered", func(read appwire.ThreadReadResponse) bool {
+				return read.Thread.Evener.ActiveTurnID == ""
+			})
+			if count := voiceRecoveryInputs(settled, original); count != 1 || len(settled.Thread.Evener.PendingMutations) != 0 {
+				t.Fatalf("one voice start left %d user inputs and %d waiting ones", count, len(settled.Thread.Evener.PendingMutations))
+			}
+		})
+	}
+}
+
+// The daemon refuses the voice start for good and journals the refusal: the
+// utterance is worded as the reply to a question, and it meets a running turn
+// when no question is open. Both requests below use the real daemon's ordinary
+// admission and journal.
 func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
 	for _, lostRefusal := range []bool{false, true} {
 		name := "live_refusal"
@@ -106,7 +163,7 @@ func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
 			if idle.Thread.Evener.ActiveTurnID != "" {
 				t.Fatal("voice method selection did not observe an idle manager")
 			}
-			original := voiceRecoveryPrepared(t, f, 1, "REFUSED-VOICE-101")
+			original := voiceRecoveryPrepared(t, f, 1, "[answers]\nREFUSED-VOICE-101")
 			f.admit(t, "TYPED-WINNER-103", false)
 			typed := f.next(t)
 			if !typed.Contains("TYPED-WINNER-103") || typed.Contains(original.Text) {
@@ -135,7 +192,7 @@ func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
 			// The original identity MUST remain rejected even after idle. Recovery
 			// may not change its method or silently mint another identity for it.
 			voiceRecoveryRequireRefusal(t, f, original)
-			t.Log("real busy rejection remains journaled after the original manager becomes idle")
+			t.Log("the refusal remains journaled after the original manager becomes idle")
 			other := voiceRecoveryPrepared(t, f, 2, "OTHER-VOICE-109")
 			ready := f.connect(t)
 			voiceJourneyAcknowledgeReady(t, f.device, ready, 2)
@@ -175,6 +232,20 @@ func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+// voiceRecoveryInputs counts the recorded user inputs that carry the intent's
+// identity.
+func voiceRecoveryInputs(read appwire.ThreadReadResponse, intent hubcore.VoiceIntent) int {
+	count := 0
+	for _, turn := range read.Thread.Turns {
+		for _, item := range turn.Items {
+			if item.ClientMutationID == intent.MutationID && item.Type == "userMessage" {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func voiceRecoveryPrepared(t *testing.T, f *voiceCorrectionStack, sequence int64, text string) hubcore.VoiceIntent {

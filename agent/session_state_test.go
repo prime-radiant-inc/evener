@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -316,5 +320,33 @@ func TestClosingGuardsReportCancellation(t *testing.T) {
 	}
 	if err := open.errIfClosing(); err != nil {
 		t.Fatalf("errIfClosing on an open session = %v", err)
+	}
+}
+
+// A metadata save that fails during autosave surfaces as one warning event
+// instead of being dropped.
+func TestMaybeAutoSave_FailureEmitsWarning(t *testing.T) {
+	t.Parallel()
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	profile := NewOpenAIProfile("gpt-5")
+	s := &Session{
+		id:         "autosave",
+		stateDir:   blocker,
+		profile:    profile,
+		contextMgr: contextmgr.NewManager(profile, nil, newAuxCaller(nil)),
+		clock:      agenttest.NewFakeClock(),
+		events:     make(chan events.SessionEvent, 1),
+	}
+	s.maybeAutoSave()
+	select {
+	case ev := <-s.events:
+		if ev.Kind != events.EventWarning {
+			t.Fatalf("event kind = %v, want warning", ev.Kind)
+		}
+	default:
+		t.Fatal("failed autosave emitted no warning")
 	}
 }

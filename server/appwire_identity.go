@@ -182,6 +182,7 @@ func (s *Server) ReplaceAppIdentity(prepared PreparedAppIdentity, activate func(
 		s.appPendingStableTurnID = ""
 		s.appDeferredTerminalNotifications = nil
 		s.appPushedFailedToolCalls = nil
+		s.appPushedMeters = appwire.ThreadMeters{}
 		// The envelope describes the session that just stopped being this
 		// daemon's session, so it is replaced in the SAME commit as the identity
 		// it belongs to. Zeroing the whole struct rather than clearing named

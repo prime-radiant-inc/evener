@@ -37,10 +37,10 @@ Before adding or changing UI in `cmd/evener-hub/frontend/src`, read [docs/develo
 
 ## Frontend gates
 
-Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`, read [docs/developing-evener/frontend-gates.md](docs/developing-evener/frontend-gates.md) (covers Biome, `make test-web`, `make test-web-browser`, `npm run typecheck`, preflights, JS toolchain pinning, and `@evener/appwire-client` package imports) and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) before writing or modifying web tests.
+Before changing `cmd/evener-hub/frontend` or `appwire-client/typescript`, read [docs/developing-evener/frontend-gates.md](docs/developing-evener/frontend-gates.md) (covers Biome, `make test-web`, `make test-web-browser`, `npm run typecheck`, preflights, JS toolchain pinning, and `@evener/appwire-client` package imports) and [docs/developing-evener/web-testing.md](docs/developing-evener/web-testing.md) before writing or modifying web tests.
 
-- **Never run `npx biome` from the repository root.** Root `npx biome` resolves an unrelated `biome@0.3.3` package that ignores arguments and exits 0 while checking nothing. Run Biome from `cmd/evener-hub/frontend` for web and AppWire files, from `mobile-native` (`npm run lint` or `npm run format`) for native files, and run `make` gates from the repository root.
-- **Never run `npm ci` through a symlinked `node_modules`** in `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`. It wipes the shared install used by other worktrees; check `[ -L node_modules ]` first or rely on the Make preflights.
+- **Never run `npx biome` from the repository root.** Root `npx biome` resolves an unrelated `biome@0.3.3` package that ignores arguments and exits 0 while checking nothing. Run Biome from `cmd/evener-hub/frontend` for web and AppWire files, and run `make` gates from the repository root.
+- **Never run `npm ci` through a symlinked `node_modules`** in `cmd/evener-hub/frontend` or `appwire-client/typescript`. It wipes the shared install used by other worktrees; check `[ -L node_modules ]` first or rely on the Make preflights.
 
 ## Code conventions
 

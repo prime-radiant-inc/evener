@@ -322,7 +322,11 @@ type Server struct {
 	// appPushedFailedToolCalls is the failure count the root's last
 	// thread/status/changed carried, nil when none carried one: a running
 	// execution pushes the count when the envelope's moves past it.
-	appPushedFailedToolCalls  *int
+	appPushedFailedToolCalls *int
+	// appPushedMeters is the figures the root's last thread/status/changed
+	// carried, empty when none carried any: with no turn running, the envelope's
+	// are pushed when they move past these.
+	appPushedMeters           appwire.ThreadMeters
 	beforeAppProjectionCommit func()
 	// appDescendantTranscriptPathFunc resolves a descendant thread ID to its
 	// backing transcript file path, when the caller has one: the descendant's
@@ -879,6 +883,9 @@ func (s *Server) SetProcessing(processing bool) {
 // as the session's Session.SetExecutionStartedFunc, which runs before the
 // execution's first entry is recorded, so before any history/updated for it.
 func (s *Server) SetProcessingTurn(turnID string) {
+	// The active status carries when this turn began and what the one before it
+	// spent, whose own events may still be on their way.
+	s.refreshFacets(facetMeters)
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		s.processing = true

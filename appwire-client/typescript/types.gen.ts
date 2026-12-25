@@ -1457,6 +1457,11 @@ export interface FeatureSet {
   keybindingsSettings?: boolean;
   threadStartIdempotency?: boolean;
   /**
+   * ThreadForkIdempotency marks a hub that accepts clientMutationId on
+   * thread/fork and answers a repeated request with the fork it already made.
+   */
+  threadForkIdempotency?: boolean;
+  /**
    * FileInput marks a server that accepts {type:"file"} input items on
    * input-bearing mutations and start paths.
    */
@@ -3953,6 +3958,12 @@ export interface PendingMutation {
   projectionState: string;
 }
 
+export interface PendingMutationsChangedParams {
+  threadId: string;
+  ref: string;
+  pendingMutations: PendingMutation[];
+}
+
 export interface PendingQuestion {
   question: string;
   options?: string[];
@@ -6100,6 +6111,12 @@ export interface ThreadForceStopParams {
 
 export interface ThreadForkParams {
   ref: string;
+  /**
+   * ClientMutationID names this request so that asking again with the same
+   * parameters answers with the session the first request made. Only a server
+   * that announces FeatureSet.ThreadForkIdempotency accepts it.
+   */
+  clientMutationId?: string;
   editedInput?: string;
   label?: string;
   modelProvider?: string;
@@ -6499,6 +6516,18 @@ export interface ThreadMetadataReadParams {
   ref: string;
 }
 
+export interface ThreadMeters {
+  contextPressure?: number;
+  contextUsed?: number;
+  contextWindow?: number;
+  contextAssumed?: boolean;
+  compactionThreshold?: number;
+  usage?: EvenerUsage;
+  cost?: string;
+  workMillis?: number;
+  activeTurnStartedAt?: number;
+}
+
 export interface ThreadModelChangedParams {
   threadId: string;
   ref: string;
@@ -6888,6 +6917,17 @@ export interface ThreadStatusChangedParams {
    * vintage — the absent id never outlives the turn it would have named.
    */
   endedTurnId?: string;
+  /**
+   * Meters carries the thread's context, token, cost and work figures as a
+   * read returns them now, so a client that is already open shows the same
+   * ones. A turn's figures settle at its end, which is a status change; when
+   * they move with no turn running, the daemon repeats the resting status to
+   * carry them.
+   *
+   * ABSENT MEANS "NO UPDATE": an older daemon and a descendant's frame omit
+   * it. Present, it is complete, and a figure it omits is one a read omits.
+   */
+  meters?: ThreadMeters;
 }
 
 export interface ThreadTranscriptListParams {
@@ -7663,6 +7703,7 @@ export const NOTIFICATION_NAMES = [
   "thread/status/changed",
   "thread/queueChanged",
   "thread/conversation-provenance/changed",
+  "thread/pending-mutations/changed",
   "evener/thread/name/changed",
   "thread/model/changed",
   "thread/reasoning-effort/changed",
@@ -8330,6 +8371,7 @@ export interface NotificationTypes {
   "thread/status/changed": ThreadStatusChangedParams;
   "thread/queueChanged": ThreadQueueChangedParams;
   "thread/conversation-provenance/changed": ConversationProvenanceChangedParams;
+  "thread/pending-mutations/changed": PendingMutationsChangedParams;
   "evener/thread/name/changed": ThreadNameChangedParams;
   "thread/model/changed": ThreadModelChangedParams;
   "thread/reasoning-effort/changed": ThreadReasoningEffortChangedParams;
