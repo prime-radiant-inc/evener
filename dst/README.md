@@ -138,10 +138,10 @@ that struck nobody, a moment that never came. `undo` names the case in
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
 
-`dstrecall -plans dst/plans -clean PROGRAM -out DIR -clients web,expo` builds the program
+`make crash-sim-guards` (`dstrecall -plans dst/plans`) builds the program
 with each `undo` and says whether the plan reports it. One that stays silent guards nothing
 any more, because the code around it has changed: it was `never reached`, or `reached, not
-noticed`. The command ends with an error then. The nightly job is the place for it; every
+noticed`. The command ends with an error then. The nightly job runs it; every
 patch takes a build. The iPhone client is not built anew for a patch, so a plan for a
 repair in Swift names none.
 
