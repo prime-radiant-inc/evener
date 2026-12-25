@@ -345,7 +345,9 @@ func (c *Client) answered(s *socket, data []byte) {
 		if from.set != nil {
 			from.set.No = e.Data.Info != "sessionUnavailable" // a daemon that died may have done it before
 		}
-		c.w.unsure = slices.DeleteFunc(c.w.unsure, func(x ask) bool { return x == from })
+		if from.method != "evener/session/delete" { // it may fail when the session is gone already: its record tells
+			c.w.unsure = slices.DeleteFunc(c.w.unsure, func(x ask) bool { return x == from })
+		}
 		for _, b := range c.w.backs {
 			b.stays = b.stays || b.ask == from
 		}
