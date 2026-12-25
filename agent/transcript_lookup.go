@@ -196,7 +196,7 @@ func symlinkErrorDeep(path, root string) error {
 	for dir != root && dir != "" && dir != string(filepath.Separator) && dir != "." {
 		info, _ := os.Lstat(dir)
 		if info != nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("path %q traverses a symlink (%q): symlinks are not allowed on the transcript read path", path, dir)
+			return fmt.Errorf("path %q traverses a symlink (%q): symlinks are not allowed here", path, dir)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -207,7 +207,7 @@ func symlinkErrorDeep(path, root string) error {
 	// Lstat the final path itself.
 	info, _ := os.Lstat(path)
 	if info != nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("path %q is a symlink: symlinks are not allowed on the transcript read path", path)
+		return fmt.Errorf("path %q is a symlink: symlinks are not allowed here", path)
 	}
 	return nil
 }

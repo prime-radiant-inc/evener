@@ -66,7 +66,7 @@ func (s *Session) unlockDelegateLane(ctx context.Context, lane delegateLaneAdmis
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lane at %s is not present", id, lanePath)
 	}
 
-	sc, scErr := worktree.ReadSidecar(metaDir, id)
+	sc, scErr := lane.record, lane.recordErr
 	if scErr != nil {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s sidecar unreadable; cannot resolve its git control environment: %w", id, scErr)
 	}

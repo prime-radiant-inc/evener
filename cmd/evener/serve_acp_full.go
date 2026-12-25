@@ -299,6 +299,7 @@ type acpFullLaunchConfig struct {
 	codeMode           bool
 	toolMode           string
 	commitProvenance   string
+	worktreeDir        string
 	sandbox            string
 	sandboxNet         string
 	stateDirExplicit   bool
@@ -317,6 +318,7 @@ func (c acpFullLaunchConfig) forChild() acpFullLaunchConfig {
 		disableMemory:    c.disableMemory,
 		nonInteractive:   true,
 		commitProvenance: c.commitProvenance,
+		worktreeDir:      c.worktreeDir,
 		sandbox:          c.sandbox,
 		sandboxNet:       c.sandboxNet,
 		stateDirExplicit: c.stateDirExplicit,
@@ -419,6 +421,7 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		PluginDirs:           slices.Clone(opts.launch.pluginDirs),
 		PreloadTools:         slices.Clone(opts.launch.preloadTools),
 		CommitProvenance:     commitProv,
+		WorktreeDir:          opts.launch.worktreeDir,
 		SessionStartKind:     startKind,
 		ExternalUpdateMeta:   opts.updateMeta,
 		ExternalTaskStore:    opts.tasks,

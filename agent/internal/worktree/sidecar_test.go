@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -876,4 +878,58 @@ func TestUpdateSidecarToleratesStaleTemp(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Name != sc.Name {
 		t.Fatalf("stale temp leaked into the listing: %+v, %v", list, err)
 	}
+}
+
+func TestSwapSidecar(t *testing.T) {
+	t.Parallel()
+	dead := Sidecar{Name: "x", Branch: "x", WorktreeRemoved: true}
+	next := Sidecar{Name: "x", Branch: "x", CreatorSession: "adopter"}
+
+	t.Run("one of many concurrent swaps wins", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := WriteSidecarExcl(dir, "x", dead); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		won := make(chan Sidecar, 16)
+		for i := range cap(won) {
+			wg.Go(func() {
+				mine := next
+				mine.CreatorSession = strconv.Itoa(i)
+				switch err := SwapSidecar(dir, dead, &mine); {
+				case err == nil:
+					won <- mine
+				case !errors.Is(err, ErrSidecarChanged):
+					t.Errorf("swap: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if len(won) != 1 {
+			t.Fatalf("%d swaps won, want 1", len(won))
+		}
+		if got, err := ReadSidecar(dir, "x"); err != nil || got != <-won {
+			t.Errorf("record = %+v (err %v), want the winner's", got, err)
+		}
+	})
+	t.Run("delete", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := WriteSidecarExcl(dir, "x", next); err != nil {
+			t.Fatal(err)
+		}
+		if err := SwapSidecar(dir, dead, nil); !errors.Is(err, ErrSidecarChanged) {
+			t.Errorf("deleting a replaced record: %v", err)
+		}
+		if err := SwapSidecar(dir, next, nil); err != nil {
+			t.Errorf("deleting the record read: %v", err)
+		}
+		if err := SwapSidecar(dir, next, nil); !os.IsNotExist(err) {
+			t.Errorf("deleting a record already gone: %v", err)
+		}
+		if left, err := ListSidecars(dir); err != nil || len(left) != 0 {
+			t.Errorf("records left = %v (err %v)", left, err)
+		}
+	})
 }

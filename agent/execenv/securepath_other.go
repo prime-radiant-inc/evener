@@ -150,3 +150,19 @@ func (s *sandboxFS) grepConfinedNative(ctx context.Context, pattern, base, globF
 // grantFdRecheckRefuses has no fd-canonical recheck to run here: this platform
 // never builds a sandboxFS, so the card decision is unreachable.
 func (s *sandboxFS) grantFdRecheckRefuses(string, bool) bool { return false }
+
+// MakeEmptyDirBelow needs a no-follow open, which this platform lacks; no
+// sandbox runs here to ask for it.
+func MakeEmptyDirBelow(base, rel string) (dir string, made bool, err error) {
+	return "", false, errors.New("sandboxed directory creation is unsupported on this platform")
+}
+
+// CheckWorktreeRemovable and RemoveWorktree serve sandboxed sessions, which this
+// platform has none of.
+func (e *LocalExecutionEnvironment) CheckWorktreeRemovable(string) error {
+	return errSandboxUnsupported()
+}
+
+func (e *LocalExecutionEnvironment) RemoveWorktree(string, func(string) error) error {
+	return errSandboxUnsupported()
+}

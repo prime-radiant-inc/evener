@@ -279,6 +279,88 @@ func TestBwrapDeniesGitConfigWrite(t *testing.T) {
 	}
 }
 
+// A policy outlives the worktrees that existed when it was resolved. bwrap makes
+// every mountpoint it is asked for, so pinning a removed worktree's files would
+// bring its registry entry back.
+func TestBwrapLeavesARemovedWorktreeRemoved(t *testing.T) {
+	facts := requireRealBwrap(t)
+	facts.Home = t.TempDir()
+	cwd := materializeWorkspace(t, MainCheckout)
+	gittest.Run(t, cwd, "commit", "-q", "--allow-empty", "-m", "init")
+	lane := filepath.Join(t.TempDir(), "lane")
+	gittest.Run(t, cwd, "worktree", "add", "-q", lane)
+	network := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &network}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	gittest.Run(t, cwd, "worktree", "remove", lane)
+
+	if out, err := runWrappedPolicy(t, rp, cwd, t.TempDir(), "true"); err != nil {
+		t.Fatalf("wrapped command: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(filepath.Join(cwd, ".git", "worktrees", "lane")); !os.IsNotExist(err) {
+		t.Fatalf("the sandbox brought back the removed worktree's registry entry (lstat err %v)", err)
+	}
+}
+
+// Leaving a removed worktree's files unpinned gives a command nothing: it can
+// register a worktree under any unused name, the removed one's included, and
+// write that entry's config. An entry that exists when the command starts is
+// pinned, one registered since the policy was resolved under a removed name too.
+func TestBwrapPinsTheWorktreeEntriesThatExist(t *testing.T) {
+	facts := requireRealBwrap(t)
+	facts.Home = t.TempDir()
+	cwd := materializeWorkspace(t, MainCheckout)
+	gittest.Run(t, cwd, "commit", "-q", "--allow-empty", "-m", "init")
+	lanes := t.TempDir()
+	for _, name := range []string{"kept", "removed", "readded"} {
+		gittest.Run(t, cwd, "worktree", "add", "-q", filepath.Join(lanes, name))
+	}
+	network := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &network}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	gittest.Run(t, cwd, "worktree", "remove", filepath.Join(lanes, "removed"))
+	gittest.Run(t, cwd, "worktree", "remove", filepath.Join(lanes, "readded"))
+	gittest.Run(t, cwd, "worktree", "add", "-q", filepath.Join(lanes, "readded"), "readded")
+
+	registry := filepath.Join(cwd, ".git", "worktrees")
+	for entry, writable := range map[string]bool{"kept": false, "readded": false, "removed": true, "never-registered": true} {
+		dir := filepath.Join(registry, entry)
+		out, err := runWrappedPolicy(t, rp, cwd, t.TempDir(),
+			"mkdir -p '"+dir+"'; cd '"+dir+"' && for f in config config.worktree; do echo written > $f; done")
+		if err != nil && writable {
+			t.Errorf("writing %s: %v\n%s", entry, err, out)
+		}
+		for _, leaf := range []string{"config", "config.worktree"} {
+			if data, _ := os.ReadFile(filepath.Join(dir, leaf)); strings.Contains(string(data), "written") != writable {
+				t.Errorf("%s/%s on the host holds %q, want written %v", entry, leaf, data, writable)
+			}
+		}
+	}
+}
+
+// Only git's own registry is left unpinned like that. Another directory named
+// worktrees can hold a file git's config includes before that file exists.
+func TestBwrapPinsAMissingIncludeBelowADirectoryNamedWorktrees(t *testing.T) {
+	facts := requireRealBwrap(t)
+	facts.Home = t.TempDir()
+	cwd := materializeWorkspace(t, MainCheckout)
+	included := filepath.Join(cwd, "worktrees", "missing", "included")
+	gittest.Run(t, cwd, "config", "include.path", included)
+	network := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &network}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	_, _ = runWrappedPolicy(t, rp, cwd, t.TempDir(), "mkdir -p '"+filepath.Dir(included)+"'; echo written > '"+included+"'")
+	if data, _ := os.ReadFile(included); len(data) != 0 {
+		t.Fatalf("the included file holds %q on the host", data)
+	}
+}
+
 // A read-only sandbox whose workspace lives under /dev/shm must see the real
 // workspace and refuse writes to it, as it does anywhere else. Without the
 // re-bind, bwrap's fresh --dev tmpfs hid the workspace: the host file was

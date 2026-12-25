@@ -100,22 +100,24 @@ func TestWorktreeRemove_NotInGitRepo(t *testing.T) {
 	}
 }
 
-// TestWorktreeRemove_TargetLockInspectionErrorsWhenGitUnavailable covers
-// step 3's lockStateOf error branch for a non-current target.
+// TestWorktreeRemove_TargetLockInspectionErrorsWhenGitUnavailable covers a
+// remove that cannot read git's worktree list, which says whether the target is
+// locked and what else is inside it: it keeps the target.
 //
 // REAL git: the subject is the ABSENCE of a git binary; a scripted runner would
 // answer every command, leaving nothing missing to prove anything about.
 func TestWorktreeRemove_TargetLockInspectionErrorsWhenGitUnavailable(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	r.addManagedWorktreeFixture(t, "lane")
+	path := r.addManagedWorktreeFixture(t, "lane")
 	restore := hideGitInRepo(t, r.mainRoot)
-	defer restore()
 
 	_, err := r.removeOp(t, map[string]any{"name": "lane"})
-	if err == nil || !strings.Contains(err.Error(), "inspecting the target lock") {
-		t.Fatalf("remove with git hidden: err = %v, want the target-lock-inspection error", err)
+	restore()
+	if err == nil {
+		t.Fatal("remove succeeded with git hidden")
 	}
+	r.assertLaneManageable(t, "lane", path)
 }
 
 // TestWorktreeRemove_CrashResidueUnlockFailsOnPermissionDenied covers step

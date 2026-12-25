@@ -51,6 +51,15 @@ func (s *Session) deleteWorktreeSidecar(dir, name string) error {
 	return worktree.DeleteSidecar(dir, name)
 }
 
+// deleteJudgedSidecar deletes sc's record unless it has changed since sc was
+// read (worktree.ErrSidecarChanged).
+func (s *Session) deleteJudgedSidecar(dir string, sc worktree.Sidecar) error {
+	if hook := s.cfg.testOnly.worktree.deleteSidecar; hook != nil {
+		return hook(dir, sc.Name)
+	}
+	return worktree.SwapSidecar(dir, sc, nil)
+}
+
 func (s *Session) updateWorktreeSidecar(dir, name string, mutate func(*worktree.Sidecar)) error {
 	if hook := s.cfg.testOnly.worktree.updateSidecar; hook != nil {
 		return hook(dir, name, mutate)
@@ -60,7 +69,7 @@ func (s *Session) updateWorktreeSidecar(dir, name string, mutate func(*worktree.
 
 // worktreeState is the snapshot worktreeGuard.state() returns (spec §7): the
 // current env, the saved restore env, the resolved canonical Project, the
-// derived worktree root, and the managed worktree path the session currently
+// records root, and the managed worktree path the session currently
 // occupies (empty when none). env and restoreEnv are nil when the session env
 // is not a LocalExecutionEnvironment.
 type worktreeState struct {
@@ -68,7 +77,7 @@ type worktreeState struct {
 	restoreEnv      *execenv.LocalExecutionEnvironment
 	project         identifier.Project
 	mainRepoRoot    string
-	worktreeRoot    string
+	recordsRoot     string
 	currentWorktree string
 	currentManaged  bool
 	err             error

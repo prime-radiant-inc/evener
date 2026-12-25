@@ -64,11 +64,10 @@ func TestWorktreeControlEnvUsesControlPolicy(t *testing.T) {
 	s.env = laneEnv
 	s.mu.Unlock()
 
-	ctrl, err := s.worktreeControlEnv(main)
+	le, err := s.worktreeControlEnv(main)
 	if err != nil {
 		t.Fatalf("worktreeControlEnv: %v", err)
 	}
-	le := ctrl.(*execenv.LocalExecutionEnvironment)
 	if le.Sandbox == nil || !le.Sandbox.Enforced() {
 		t.Fatal("control env must be sandboxed")
 	}

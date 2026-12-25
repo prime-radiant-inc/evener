@@ -75,6 +75,7 @@ Duplicate inline MCP names produce a diagnostic, and the later definition wins.
 | `fast_cheap_model` | primary model |
 | `sandbox` (`off`, `read-only`, `workspace-write`, `restricted`) | `off` |
 | `sandbox_net` | `true` |
+| `worktree_dir` (where new managed worktrees go: an absolute path, used as `<dir>/<project id>`, or a directory inside the main checkout) | `<state root>/worktrees` |
 | `context_strategy` (`compact`, `session-log`, `ooda`) | `compact` |
 | `compact_at_percent` | `90` |
 | `provider_idle_timeout` | `10m` |

@@ -65,7 +65,7 @@ func createLaneExpectations(t *testing.T, r *wtRepo, name string) (path, sidecar
 	if err := st.resolutionError("create"); err != nil {
 		t.Fatalf("worktree state: %v", err)
 	}
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
+	projectDir := filepath.Join(st.recordsRoot, st.project.ID)
 	return filepath.Join(projectDir, filepath.FromSlash(name)), filepath.Join(metaDirForProject(projectDir), worktree.EncodeSidecarName(name)+".json")
 }
 
@@ -278,5 +278,70 @@ func TestWorktreeCreate_FenceWarningNamesTheRollbackOnceItHasStarted(t *testing.
 	}
 	if want := "create rollback for " + path; !strings.Contains(found[0], want) {
 		t.Errorf("fence warning %q does not say %q: the admission kept its operation label through the rollback", found[0], want)
+	}
+}
+
+// REAL git: a create whose `git worktree add` fails takes back only what that add
+// registered. A worktree that was at the path already stays, with its lock, its
+// branch and its uncommitted work.
+func TestFailedCreateKeepsAWorktreeItDidNotAdd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	inCheckout := filepath.Join(".evener", "worktrees")
+	occupy := func(t *testing.T, r *wtRepo) string {
+		res, err := r.s.worktreeCreate(ctx, "same", "")
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		r.writeUntracked(t, res.Path)
+		return res.Path
+	}
+	for name, setUp := range map[string]func(t *testing.T, r *wtRepo) (lane func() string, owner *wtRepo){
+		// Sessions with separate state directories do not see each other's records.
+		"another session's, added in the meantime": func(t *testing.T, r *wtRepo) (func() string, *wtRepo) {
+			other := r.launchIn(t, r.mainRoot)
+			other.stateDir = packageFixtureTempDir(t, "worktree-other-state-*")
+			other.s.stateDir, other.s.cfg.StateDir, other.s.cfg.WorktreeDir = other.stateDir, other.stateDir, inCheckout
+			var lane string
+			r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+				git := gitRunner(ctx, env)
+				return func(args ...string) (string, error) {
+					if lane == "" && len(args) > 1 && args[0] == "worktree" && args[1] == "add" {
+						lane = occupy(t, other)
+					}
+					return git(args...)
+				}
+			}
+			return func() string { return lane }, other
+		},
+		"its own, that lost its record": func(t *testing.T, r *wtRepo) (func() string, *wtRepo) {
+			lane := occupy(t, r)
+			wtGit(t, lane, "branch", "-m", "renamed")
+			if err := worktree.DeleteSidecar(r.metaDir(t, r.mainRoot), "same"); err != nil {
+				t.Fatalf("delete the record: %v", err)
+			}
+			return func() string { return lane }, r
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			r.s.cfg.WorktreeDir = inCheckout
+			lane, owner := setUp(t, r)
+
+			if res, err := r.s.worktreeCreate(ctx, "same", ""); err == nil {
+				t.Fatalf("created %s over a worktree", res.Path)
+			}
+
+			if entry := r.porcelainEntry(t, lane()); entry.LockReason != worktree.FormatSessionMarker(owner.s.id) {
+				t.Errorf("entry = %+v, want it locked by its owner", entry)
+			}
+			if out := wtGit(t, lane(), "status", "--porcelain"); out == "" {
+				t.Error("the uncommitted work is gone")
+			}
+			if _, err := worktree.ReadSidecar(r.metaDir(t, r.mainRoot), "same"); !os.IsNotExist(err) {
+				t.Errorf("the failed create left a record (err %v)", err)
+			}
+		})
 	}
 }

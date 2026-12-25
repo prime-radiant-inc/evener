@@ -4,7 +4,16 @@ Where managed worktrees live, what each `manage_worktree` operation refuses, whe
 
 ## Where they live
 
-Managed worktrees sit under Evener's session state directory, outside the project, so they do not show in `git status` and `git clean` does not touch them. A worktree separates checkouts and does not restrict writes: with full access, tools can still reach the main checkout and other worktrees. Only a sandbox enforces that boundary, and the choice of sandbox is the user's.
+By default, managed worktrees sit under Evener's state directory, outside the project. They do not show in `git status`, and `git clean` does not touch them.
+
+The `worktree_dir` setting puts new ones somewhere else. A relative value such as `.evener/worktrees`, or an absolute path into the main checkout, puts them inside it, where all sessions on the project share the directory:
+
+- They stay out of `git status`, because Evener keeps a `.gitignore` of its own in that directory.
+- `git clean -ffdx` in the main checkout deletes all of them, with the uncommitted work of every session and delegate in them.
+- `git clean -fdx` deletes the `.gitignore`, and then a plain `git clean -ffd` deletes the worktrees too.
+- Exclude the directory to clean such a checkout safely: `git clean -fdx -e .evener/worktrees`. `git worktree list` shows whether any worktree is inside the checkout.
+
+A worktree separates checkouts and does not restrict writes: with full access, tools can still reach the main checkout and other worktrees. Only a sandbox enforces that boundary, and the choice of sandbox is the user's.
 
 ## Operations
 
@@ -20,7 +29,9 @@ Managed worktrees sit under Evener's session state directory, outside the projec
 | `unlock` | `id` (`dlg_...`) | Releases your own delegate's lock. The delegate stays resumable and its files stay. |
 | `dispose` | `id`, `force`, `force_dirty`, `keep_branch` | Permanently ends a finished delegate and removes its worktree. Deletes the branch, refusing unmerged commits unless `force`; with `keep_branch`, keeps it, merged or not. Refuses uncommitted changes unless `force_dirty`. |
 
-`force` discards unmerged commits and `force_dirty` discards uncommitted changes, so both need the user's consent or proof that the work landed. Neither overrides a lock.
+`force` discards unmerged commits and `force_dirty` discards uncommitted changes, so both need the user's consent or proof that the work landed. Neither overrides a lock, or removes a worktree that has another worktree inside it: remove the inner one first.
+
+If the directory that holds the worktrees is missing, for example because the disk behind an absolute `worktree_dir` is not mounted, they count as out of reach and not as deleted: `create`, `remove` and `dispose` refuse, and `prune` skips them. Mount the disk. `force_dirty` gives up whatever they hold. A directory inside the main checkout is never out of reach: when it is missing, as after `git clean -ffdx`, its worktrees are deleted, and `remove`, `dispose` and `prune` clear the records of them.
 
 ## Delegate worktrees
 

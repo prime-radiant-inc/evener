@@ -84,14 +84,22 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		}
 	}()
 
-	// Step 3: worktree path under <worktreeRoot>/<Project.ID>/<name>.
-	worktreeRoot, err := s.worktreeRootForProject(s.currentStateDir(), project)
+	// Step 3: worktree path under <recordsRoot>/<Project.ID>/<name>.
+	recordsRoot, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 	if err != nil {
 		return worktreeCreateCoreResult{}, err
 	}
-	projectDir := filepath.Join(worktreeRoot, project.ID)
-	worktreePath := filepath.Join(projectDir, filepath.FromSlash(name))
-	metaDir := metaDirForProject(projectDir)
+	if _, err := worktreeCreationDir(recordsRoot, project, s.cfg.WorktreeDir); err != nil {
+		return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	owned := s.managedWorktreesFor(run, recordsRoot, project)
+	worktreePath := filepath.Join(owned.createDir, filepath.FromSlash(name))
+	metaDir := owned.metaDir
+	if s.cfg.WorktreeDir != "" && !owned.inCheckout {
+		if err := owned.requireCreateDirInReach(); err != nil {
+			return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
+		}
+	}
 
 	// Step 4: validate name (regex, pure — spec §8: "name fails validation ->
 	// error before any git call") BEFORE the git version preflight (spec §3
@@ -115,10 +123,19 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 
 	if branchExists(run, branch) {
 		msg := fmt.Sprintf("%s: branch %q already exists", errPrefix, branch)
-		if managedWorktreeExists(worktreePath) {
+		if managedWorktreeExists(owned.pathFor(name)) {
 			msg += "; use manage_worktree switch to enter its worktree"
 		}
 		return worktreeCreateCoreResult{}, errors.New(msg)
+	}
+	// This session's own worktree there would have the lock the add makes, which
+	// is what tells takeBackFailedAdd the two apart.
+	porcelain, err := readWorktreePorcelain(run)
+	if err != nil {
+		return worktreeCreateCoreResult{}, fmt.Errorf("%s: listing worktrees: %w", errPrefix, err)
+	}
+	if _, taken := porcelainEntryAt(porcelain, worktreePath); taken {
+		return worktreeCreateCoreResult{}, fmt.Errorf("%s: git already has a worktree at %s", errPrefix, worktreePath)
 	}
 
 	// merge_target is the branch checked out at the active root at creation
@@ -152,6 +169,7 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 	}
 	sc := worktree.Sidecar{
 		Name:           name,
+		Path:           canonicalOrClean(worktreePath), // as git registers it
 		Branch:         branch,
 		BaseSHA:        baseSHA,
 		MergeTarget:    mergeTarget,
@@ -179,6 +197,13 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: write sidecar: %w", errPrefix, werr)
 	}
 
+	if s.cfg.WorktreeDir != "" && owned.inCheckout {
+		if err := prepareCheckoutDir(controlEnv, owned, mr, worktreePath); err != nil {
+			_ = s.deleteWorktreeSidecar(metaDir, name)
+			return worktreeCreateCoreResult{}, fmt.Errorf("%s: prepare worktree_dir: %w", errPrefix, err)
+		}
+	}
+
 	// Step 6: MkdirAll the worktree parent (nested for slash names), then create
 	// AND lock in one atomic command (spec §3 step 6; §9 step 1; Decide gates
 	// the action).
@@ -199,12 +224,18 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		_ = s.deleteWorktreeSidecar(metaDir, name)
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: create worktree parent dir: %w", errPrefix, mkErr)
 	}
-	if _, addErr := run("worktree", "add", "--lock", "--reason", lockReason, "-b", branch, "--", worktreePath, baseSHA); addErr != nil {
-		// Step 6 crash-safety: a failed add (e.g. a refs/heads D/F conflict)
-		// must delete the just-written sidecar in the same call, or the name
-		// becomes uncreatable until a post-grace prune (spec §3 step 6).
+	discardLane, grantErr := grantWorktreeCreation(controlEnv, mr, owned, name)
+	if grantErr != nil {
 		_ = s.deleteWorktreeSidecar(metaDir, name)
-		return worktreeCreateCoreResult{}, fmt.Errorf("%s: git worktree add failed: %w", errPrefix, addErr)
+		return worktreeCreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, grantErr)
+	}
+	if _, addErr := run("worktree", "add", "--lock", "--reason", lockReason, "-b", branch, "--", worktreePath, baseSHA); addErr != nil {
+		addErr = fmt.Errorf("%s: git worktree add failed: %w", errPrefix, addErr)
+		if err := s.takeBackFailedAdd(mr, worktreePath, lockReason, branch, metaDir, name); err != nil {
+			return worktreeCreateCoreResult{}, errors.Join(addErr, fmt.Errorf("taking back the worktree %q: %w", name, err))
+		}
+		discardLane()
+		return worktreeCreateCoreResult{}, addErr
 	}
 
 	handedOff = true
@@ -218,6 +249,29 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 		Run:      run,
 		Done:     func() { endEnvironmentScratch(controlEnv) },
 	}, nil
+}
+
+// takeBackFailedAdd removes what a failed `git worktree add` left at lanePath. Git
+// undoes its own work, but not when it is killed, as it is when a create in a
+// sandbox is cancelled. So git is asked, on a context the cancellation did not
+// reach, whether it has the worktree. One without lockReason, which git records
+// before anything else, is another session's that was added first, and stays. The
+// record goes last: while a worktree is left, the record is what remove and prune
+// know it by, and without one the name can be used again.
+func (s *Session) takeBackFailedAdd(mainRoot, lanePath, lockReason, branch, metaDir, name string) error {
+	run, control, done, err := s.worktreeCleanupRun(mainRoot)
+	if err != nil {
+		return err
+	}
+	defer done()
+	porcelain, err := readWorktreePorcelain(run)
+	if err != nil {
+		return err
+	}
+	if entry, registered := porcelainEntryAt(porcelain, lanePath); registered && entry.LockReason == lockReason {
+		return s.rollbackFreshWorktree(run, control, lanePath, branch, metaDir, name)
+	}
+	return s.deleteWorktreeSidecar(metaDir, name)
 }
 
 // worktreeCreate performs the create operation (spec §3, all nine steps in
@@ -270,13 +324,13 @@ func (s *Session) worktreeCreate(ctx context.Context, name, baseRef string) (Wor
 		if createFenced {
 			s.relabelEnvWork(createAdmission, "create rollback for "+res.Path)
 		}
-		run, done, err := s.worktreeCleanupRun(res.MainRoot)
+		run, control, done, err := s.worktreeCleanupRun(res.MainRoot)
 		if err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("rolling back worktree %s after a failed create failed: %v", res.Path, err)})
 			return
 		}
 		defer done()
-		if rbErr := s.rollbackFreshWorktree(run, res.Path, res.Branch, res.MetaDir, name); rbErr != nil {
+		if rbErr := s.rollbackFreshWorktree(run, control, res.Path, res.Branch, res.MetaDir, name); rbErr != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("rolling back worktree %s after a failed create failed: %v", res.Path, rbErr)})
 		}
 	}()
@@ -351,20 +405,20 @@ func (s *Session) rollbackFreshDelegateWorktree(delegateID, branch, lanePath str
 	if project.ID == "" || project.CanonicalPath == "" {
 		return
 	}
-	worktreeRoot, err := s.worktreeRootForProject(s.currentStateDir(), project)
+	recordsRoot, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 	if err != nil {
 		return
 	}
 	// Best-effort: a control env the host cannot confine or a control policy it
 	// cannot satisfy skips the rollback rather than running it unscoped.
-	run, done, err := s.worktreeCleanupRun(project.CanonicalPath)
+	run, control, done, err := s.worktreeCleanupRun(project.CanonicalPath)
 	if err != nil {
 		return
 	}
 	defer done()
 	// Swallowed here, not at the core: this rollback runs on a delegate-create
 	// path whose own failure is the one worth reporting.
-	_ = s.rollbackFreshWorktree(run, lanePath, branch, metaDirForProject(filepath.Join(worktreeRoot, project.ID)), delegateID)
+	_ = s.rollbackFreshWorktree(run, control, lanePath, branch, metaDirForProject(filepath.Join(recordsRoot, project.ID)), delegateID)
 }
 
 // rollbackFreshWorktree takes back a just-created, still-empty managed
@@ -373,19 +427,24 @@ func (s *Session) rollbackFreshDelegateWorktree(delegateID, branch, lanePath str
 // rollbackFreshDelegateWorktree wraps for an isolation lane and worktreeCreate
 // uses on every failure after its core added the lane.
 //
-// Every step is attempted regardless of what the ones before it did: a lock
+// Every git step is attempted regardless of what the ones before it did: a lock
 // that would not come off must not stop the worktree removal that makes the
 // lock moot. What it could not take back is JOINED AND RETURNED rather than
 // swallowed — the caller decides. A returned error never displaces the failure
 // that triggered the rollback (rollbackFreshDelegateWorktree's rationale); the
 // point is that residue this leaves is reported somewhere rather than silent.
-func (s *Session) rollbackFreshWorktree(run worktree.GitRunner, lanePath, branch, metaDir, sidecarName string) error {
+func (s *Session) rollbackFreshWorktree(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lanePath, branch, metaDir, sidecarName string) error {
 	var errs []error
 	if _, err := run("worktree", "unlock", lanePath); err != nil {
 		errs = append(errs, fmt.Errorf("unlocking the lane: %w", err))
 	}
-	if _, err := run("worktree", "remove", "--force", "--", lanePath); err != nil {
-		errs = append(errs, fmt.Errorf("removing the lane: %w", err))
+	warning, err := removeFreshLane(run, control, lanePath)
+	if err != nil {
+		// The record is what lets a later remove or prune finish.
+		return errors.Join(append(errs, fmt.Errorf("removing the lane: %w", err))...)
+	}
+	if warning != "" {
+		errs = append(errs, errors.New(warning))
 	}
 	if _, err := run("branch", "-D", branch); err != nil {
 		errs = append(errs, fmt.Errorf("deleting branch %s: %w", branch, err))

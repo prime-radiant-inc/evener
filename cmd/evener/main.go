@@ -317,6 +317,7 @@ func mainWithDeps(deps mainDeps) {
 		sandboxMode:                 *flags.sandbox,
 		sandboxNet:                  *flags.sandboxNet,
 		commitProvenance:            *flags.commitProvenance,
+		worktreeDir:                 *flags.worktreeDir,
 		apiLog:                      *flags.apiLog,
 		preloadTools:                []string(flags.preloadTools),
 		codeMode:                    *flags.codeMode,

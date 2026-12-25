@@ -493,6 +493,12 @@ func TestFind_ProjectName_FallbacksAndOrdinaryDirectories(t *testing.T) {
 		t.Fatalf("projectName(.worktrees) = %q, want %q", got, "my-cool-repo")
 	}
 
+	m2b := schema.SessionMeta{}
+	m2b.EnvInfo.WorkingDir = "/home/jesse/git/my-cool-repo/.evener/worktrees/fix-foo"
+	if got := projectName(m2b); got != "my-cool-repo" {
+		t.Fatalf("projectName(.evener/worktrees) = %q, want %q", got, "my-cool-repo")
+	}
+
 	m3 := schema.SessionMeta{}
 	m3.EnvInfo.WorkingDir = "/home/jesse/git/my-cool-repo/.git/worktrees/fix-foo"
 	if got := projectName(m3); got != "my-cool-repo" {

@@ -936,6 +936,8 @@ type RestoreSessionConfig struct {
 	// CommitProvenance replaces the persisted mode when non-empty. Empty keeps
 	// the session's saved value, which may itself be empty (default on).
 	CommitProvenance string
+	// WorktreeDir replaces the persisted worktree_dir when non-empty.
+	WorktreeDir string
 	// PreloadTools lists extra canonical or provider-visible tool names
 	// preloaded in full on resume, merged with any saved PreloadTools.
 	// Empty preserves the saved list unchanged.
@@ -1200,6 +1202,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	if strings.TrimSpace(restoreCfg.CommitProvenance) != "" {
 		cfg.CommitProvenance = strings.TrimSpace(restoreCfg.CommitProvenance)
+	}
+	if restoreCfg.WorktreeDir != "" {
+		cfg.WorktreeDir = restoreCfg.WorktreeDir
 	}
 	cfg.LLMRetryPolicy = restoreCfg.LLMRetryPolicy
 	cfg.LLMSleep = restoreCfg.LLMSleep

@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -852,17 +854,26 @@ func (s *sandboxFS) rmNode(tool, abs string, recursive, force bool) error {
 	if err := s.recheckFdPolicy(tool, abs, dirFd, "", true); err != nil {
 		return err
 	}
-	if err := s.walkRemoveTreeFd(tool, abs, dirFd); err != nil {
+	if err := s.walkRemoveTreeFd(tool, abs, dirFd, false); err != nil {
 		return err
 	}
 	return ignoreAbsent(secureUnlinkat(parentFd, leaf, unix.AT_REMOVEDIR))
 }
 
-func (s *sandboxFS) walkRemoveTreeFd(tool, orig string, dirFd int) error {
+// walkRemoveTreeFd deletes everything in dirFd, following no link. The entries
+// named in last go after the others, in that order. With readOnlyToo, a directory
+// that denies its owner the deletion is no obstacle.
+func (s *sandboxFS) walkRemoveTreeFd(tool, orig string, dirFd int, readOnlyToo bool, last ...string) error {
+	if readOnlyToo {
+		grantOwnerAccess(dirFd)
+	}
 	ents, err := readDirEntries(dirFd)
 	if err != nil {
 		return err
 	}
+	slices.SortStableFunc(ents, func(a, b os.DirEntry) int {
+		return slices.Index(last, a.Name()) - slices.Index(last, b.Name())
+	})
 	for _, ent := range ents {
 		name := ent.Name()
 		var st unix.Stat_t
@@ -881,7 +892,7 @@ func (s *sandboxFS) walkRemoveTreeFd(tool, orig string, dirFd int) error {
 				}
 				return s.mapOpenErr(tool, orig, oerr)
 			}
-			rerr := s.walkRemoveTreeFd(tool, orig, childFd)
+			rerr := s.walkRemoveTreeFd(tool, orig, childFd, readOnlyToo)
 			_ = unix.Close(childFd)
 			if rerr != nil {
 				return rerr
@@ -893,6 +904,15 @@ func (s *sandboxFS) walkRemoveTreeFd(tool, orig string, dirFd int) error {
 		}
 	}
 	return nil
+}
+
+// grantOwnerAccess lets the owner of the open directory dirFd change what is in it.
+// On somebody else's directory it does nothing, and what needed the access fails.
+func grantOwnerAccess(dirFd int) {
+	var st unix.Stat_t
+	if unix.Fstat(dirFd, &st) == nil && st.Mode&unix.S_IRWXU != unix.S_IRWXU {
+		_ = unix.Fchmod(dirFd, uint32(statFileMode(st.Mode).Perm())|unix.S_IRWXU)
+	}
 }
 
 // link gives the file at oldAbs the second name newAbs, with the same
@@ -1498,4 +1518,42 @@ func (s *sandboxFS) ensureDirsBeneath(tool, orig string, rootFd int, relDir stri
 	}
 	closeCur()
 	return nil
+}
+
+// MakeEmptyDirBelow makes the empty directory rel beneath base and returns its
+// path with base resolved, for a sandbox to bind. It follows symlinks in base
+// only: any at or below rel refuses, as does a directory that already holds
+// files. made reports whether this call created the leaf.
+func MakeEmptyDirBelow(base, rel string) (dir string, made bool, err error) {
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return "", false, err
+	}
+	dir, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", false, err
+	}
+	fd := -1
+	for component := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		dir = filepath.Join(dir, component)
+		mkErr := os.Mkdir(dir, 0o755)
+		if mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+			return "", false, mkErr
+		}
+		made = mkErr == nil
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+		if fd, err = openAbsNoSymlinks(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0); err != nil {
+			return "", false, fmt.Errorf("open %q without following symlinks: %w", dir, err)
+		}
+	}
+	leaf := os.NewFile(uintptr(fd), dir)
+	defer func() { _ = leaf.Close() }()
+	if _, err := leaf.Readdirnames(1); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("directory is not empty")
+		}
+		return "", false, fmt.Errorf("%q: %w", dir, err)
+	}
+	return dir, made, nil
 }

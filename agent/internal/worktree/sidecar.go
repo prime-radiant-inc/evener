@@ -20,6 +20,7 @@ var sidecarWrite = func(f *os.File, raw []byte) (int, error) { return f.Write(ra
 // from what base, and (once removed) whether its branch was kept.
 type Sidecar struct {
 	Name            string `json:"name"`
+	Path            string `json:"path,omitempty"`
 	Branch          string `json:"branch"`
 	BaseSHA         string `json:"base_sha"`
 	MergeTarget     string `json:"merge_target,omitempty"`
@@ -43,6 +44,15 @@ func (sc Sidecar) BranchOrName() string {
 		return sc.Branch
 	}
 	return sc.Name
+}
+
+// LanePath is where the lane's worktree is. A record without a path belongs to a
+// worktree that sits beside the records, in recordsDir.
+func (sc Sidecar) LanePath(recordsDir string) string {
+	if sc.Path != "" {
+		return sc.Path
+	}
+	return filepath.Join(recordsDir, filepath.FromSlash(sc.Name))
 }
 
 // ReconcileGrace is the minimum sidecar file age (spec §5 sweep 2, judged by
@@ -244,6 +254,34 @@ func replaceSidecar(path string, raw []byte) error {
 // an error satisfying os.IsNotExist.
 func DeleteSidecar(metaDir, name string) error {
 	return os.Remove(sidecarPath(metaDir, name))
+}
+
+// ErrSidecarChanged means a sidecar no longer holds what its caller read.
+var ErrSidecarChanged = errors.New("worktree: sidecar changed since it was read")
+
+// SwapSidecar replaces judged, a sidecar read earlier, with next, or deletes it
+// when next is nil. Nothing occupies a removed worktree's name, so an adopt and
+// a prune can both act on its record: whichever swaps second gets
+// ErrSidecarChanged, or an error satisfying os.IsNotExist if the first deleted
+// it, and leaves the first one's result alone.
+func SwapSidecar(metaDir string, judged Sidecar, next *Sidecar) error {
+	unlock, err := lockSidecars(filepath.Join(metaDir, ".lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, err := ReadSidecar(metaDir, judged.Name)
+	if err != nil {
+		return err
+	}
+	if current != judged {
+		return ErrSidecarChanged
+	}
+	if next == nil {
+		return DeleteSidecar(metaDir, judged.Name)
+	}
+	raw, _ := json.MarshalIndent(*next, "", "  ")
+	return replaceSidecar(sidecarPath(metaDir, judged.Name), raw)
 }
 
 // ListSidecars reads every sidecar under metaDir. Entries that are not a

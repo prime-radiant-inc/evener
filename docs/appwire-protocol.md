@@ -3150,6 +3150,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `providerIdleTimeout` | string | yes |  |
 | `sandbox` | string | yes |  |
 | `commitProvenance` | string | yes |  |
+| `worktreeDir` | string | yes |  |
 | `sandboxNet` | \*bool | yes |  |
 | `maxRounds` | \*int | yes |  |
 | `maxSubagentDepth` | \*int | yes |  |

@@ -15,12 +15,14 @@ import (
 )
 
 // WorktreeLane is the occupied managed or path-entered worktree a replacement
-// session inherits from its predecessor. RestoreRoot is the pre-worktree home
-// the hub groups the lane under and exit/remove restores to; empty means init
-// resolves it from the lane's own repository. It is a config input, not a
-// persisted mirror of SessionMeta's three worktree fields.
+// session inherits from its predecessor. Dir is where in the worktree the
+// predecessor runs, and so where the caller builds the replacement. RestoreRoot is
+// the pre-worktree home the hub groups the lane under and exit/remove restores to;
+// empty means init resolves it from the lane's own repository. It is a config
+// input, not a persisted mirror of SessionMeta's three worktree fields.
 type WorktreeLane struct {
 	Path        string
+	Dir         string
 	Managed     bool
 	RestoreRoot string
 }
@@ -173,41 +175,17 @@ func porcelainEntryAt(porcelain []worktree.PorcelainEntry, path string) (worktre
 	return worktree.PorcelainEntry{}, false
 }
 
-// branchOfCheckout resolves the branch checked out in the worktree at path
-// from git's own worktree list — the only authoritative source once the
-// metadata sidecar is gone. A bare or detached worktree names no branch.
-func branchOfCheckout(porcelain []worktree.PorcelainEntry, path string) (string, bool) {
-	target := canonicalOrClean(path)
-	for _, e := range porcelain {
-		if canonicalOrClean(e.Path) == target && e.Branch != "" {
-			return strings.TrimPrefix(e.Branch, "refs/heads/"), true
-		}
-	}
-	return "", false
-}
-
 // worktreeControlRun builds a GitRunner over the control env rooted at
 // mainRepoRoot (spec §2 "Git control environment"), for lifecycle git calls
-// that must run outside the (possibly worktree-rooted) user-facing env.
-func (s *Session) worktreeControlRun(ctx context.Context, mainRepoRoot string) (worktree.GitRunner, func(), error) {
-	run, _, done, err := s.worktreeControlRunWithFiles(ctx, mainRepoRoot)
-	return run, done, err
-}
-
-// worktreeControlRunWithFiles is worktreeControlRun that also returns the
-// control environment's file layer, for an op that edits the worktree registry's
-// files itself and must do so under the control policy's write authority.
-func (s *Session) worktreeControlRunWithFiles(ctx context.Context, mainRepoRoot string) (worktree.GitRunner, execenv.FileMutator, func(), error) {
-	controlEnv, err := s.worktreeControlEnv(mainRepoRoot)
+// that must run outside the (possibly worktree-rooted) user-facing env. It also
+// returns that env, for an op that edits the worktree registry's files or removes
+// a lane itself and must do so under the control policy's write authority.
+func (s *Session) worktreeControlRun(ctx context.Context, mainRepoRoot string) (worktree.GitRunner, *execenv.LocalExecutionEnvironment, func(), error) {
+	control, err := s.worktreeControlEnv(mainRepoRoot)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	files, ok := controlEnv.(execenv.FileMutator)
-	if !ok {
-		endEnvironmentScratch(controlEnv)
-		return nil, nil, nil, errors.New("manage_worktree requires a file-mutating execution environment")
-	}
-	return s.newWorktreeGitRunner(ctx, controlEnv), files, func() { endEnvironmentScratch(controlEnv) }, nil
+	return s.newWorktreeGitRunner(ctx, control), control, func() { endEnvironmentScratch(control) }, nil
 }
 
 // worktreeCleanupRun is worktreeControlRun on a context of its own, bounded by
@@ -217,27 +195,18 @@ func (s *Session) worktreeControlRunWithFiles(ctx context.Context, mainRepoRoot 
 // inherit the request context, which the close that refused the swap has
 // already cancelled. The returned done cancels the context and disposes the
 // control environment; the caller runs it when the rollback is over.
-func (s *Session) worktreeCleanupRun(mainRepoRoot string) (worktree.GitRunner, func(), error) {
-	run, _, dispose, err := s.worktreeCleanupRunWithFiles(mainRepoRoot)
-	return run, dispose, err
-}
-
-// worktreeCleanupRunWithFiles is worktreeCleanupRun with the control
-// environment's file layer, for an undo that edits the worktree registry.
-func (s *Session) worktreeCleanupRunWithFiles(
-	mainRepoRoot string,
-) (worktree.GitRunner, execenv.FileMutator, func(), error) {
+func (s *Session) worktreeCleanupRun(mainRepoRoot string) (worktree.GitRunner, *execenv.LocalExecutionEnvironment, func(), error) {
 	s.closeCtxMu.RLock()
 	closeCtx := s.closeCtx
 	s.closeCtxMu.RUnlock()
 	budget := closePassBudget(closeCtx)
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
-	run, files, dispose, err := s.worktreeControlRunWithFiles(ctx, mainRepoRoot)
+	run, control, dispose, err := s.worktreeControlRun(ctx, mainRepoRoot)
 	if err != nil {
 		cancel()
 		return nil, nil, nil, err
 	}
-	return run, files, func() { cancel(); dispose() }, nil
+	return run, control, func() { cancel(); dispose() }, nil
 }
 
 // relPathUnderManagedDir canonicalizes projectDir (spec §5: "canonicalize
@@ -251,10 +220,7 @@ func (s *Session) worktreeCleanupRunWithFiles(
 // HasPrefix" rule — a bare string-prefix compare collides when one Project.ID
 // string prefixes another).
 func relPathUnderManagedDir(canonicalPath, projectDir string) (rel string, ok bool) {
-	canonicalProjectDir := filepath.Clean(projectDir)
-	if resolved, err := filepath.EvalSymlinks(projectDir); err == nil {
-		canonicalProjectDir = filepath.Clean(resolved)
-	}
+	canonicalProjectDir := canonicalOrClean(projectDir)
 	r, err := filepath.Rel(canonicalProjectDir, canonicalPath)
 	if err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 		return "", false
@@ -270,42 +236,28 @@ func isUnderManagedDir(canonicalPath, projectDir string) bool {
 	return ok
 }
 
-// canonicalOrClean resolves path's symlinks (spec §5 list step 2:
-// "canonicalize both sides... macOS /var → /private/var otherwise make
-// managed worktrees silently vanish") and falls back to filepath.Clean(path)
-// when EvalSymlinks fails — a directory git still has registered but that is
-// momentarily absent (the exact case list step 1 must tolerate, "prunable")
-// still compares correctly against a canonicalized projectDir, instead of
-// being dropped from enumeration just because it cannot be resolved.
+// canonicalOrClean resolves path's symlinks, so git's resolved spelling and a
+// recorded one compare equal (macOS /var and /private/var). A path whose last
+// components are gone, or are a link to nowhere, keeps their names under its
+// nearest parent that resolves: a deleted lane still compares equal to itself.
 func canonicalOrClean(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return filepath.Clean(resolved)
 	}
-	return filepath.Clean(path)
+	clean := filepath.Clean(path)
+	parent := filepath.Dir(clean)
+	if parent == clean {
+		return clean
+	}
+	return filepath.Join(canonicalOrClean(parent), filepath.Base(clean))
 }
 
-// managedEntry pairs a porcelain worktree entry with its name (the path
-// relative to projectDir, slash-separated regardless of OS — spec §6: names
-// may contain "/"), shared by list and prune sweep 1's enumeration of
-// registered managed worktrees (spec §5 list step 2 / prune sweep 1).
+// managedEntry pairs a porcelain worktree entry with its name (slash-separated
+// — names may contain "/") and its record, nil when it has none.
 type managedEntry struct {
 	worktree.PorcelainEntry
-	Name string
-}
-
-// managedPorcelainEntries filters porcelain to entries whose worktree path is
-// under projectDir (spec §5 list step 2 / prune sweep 1's "registered managed
-// worktrees"), pairing each with its derived name.
-func managedPorcelainEntries(porcelain []worktree.PorcelainEntry, projectDir string) []managedEntry {
-	var out []managedEntry
-	for _, e := range porcelain {
-		rel, ok := relPathUnderManagedDir(canonicalOrClean(e.Path), projectDir)
-		if !ok {
-			continue
-		}
-		out = append(out, managedEntry{PorcelainEntry: e, Name: filepath.ToSlash(rel)})
-	}
-	return out
+	Name   string
+	Record *worktree.Sidecar
 }
 
 // checkoutLocationOf finds which worktree currently has refs/heads/<branch>
@@ -379,11 +331,17 @@ var safeWorktreeGitArgs = []string{
 // preserved even when that output truncated — failing a completed `worktree
 // add` on a verbose post-checkout hook would strand the worktree and branch it
 // just created.
+//
+// A "-C <dir>" is answered from the registry (see worktreeGitArgs).
 func gitRunner(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 	return func(args ...string) (string, error) {
-		fullArgs := make([]string, 0, len(safeWorktreeGitArgs)+len(args))
+		located, err := worktreeGitArgs(env.WorkingDirectory(), args)
+		if err != nil {
+			return "", err
+		}
+		fullArgs := make([]string, 0, len(safeWorktreeGitArgs)+len(located))
 		fullArgs = append(fullArgs, safeWorktreeGitArgs...)
-		fullArgs = append(fullArgs, args...)
+		fullArgs = append(fullArgs, located...)
 		res, err := execenv.RunGit(ctx, env, "", worktreeGitTimeoutMS, fullArgs...)
 		if res.ExitCode != 0 {
 			return res.Stdout, &gitCmdError{code: res.ExitCode, args: args, stderr: strings.TrimSpace(res.Stderr)}
@@ -398,6 +356,91 @@ func gitRunner(ctx context.Context, env execenv.ExecutionEnvironment) worktree.G
 		}
 		return res.Stdout, nil
 	}
+}
+
+// worktreeGitArgs replaces "-C <dir>" for a directory in a linked worktree of the
+// repository at mainRoot by that worktree and git's registry entry for it. The
+// worktree's own .git file is among the files sessions work on, so it is no
+// evidence of either. A worktree the registry does not know is an error.
+func worktreeGitArgs(mainRoot string, args []string) ([]string, error) {
+	if len(args) < 2 || args[0] != "-C" {
+		return args, nil
+	}
+	mainRoot = canonicalOrClean(mainRoot)
+	for _, root := range []string{filepath.Clean(args[1]), canonicalOrClean(args[1])} {
+		for {
+			if root == mainRoot {
+				return args, nil
+			}
+			if entry, ok := worktreeRegistryEntry(mainRoot, root); ok {
+				return append([]string{"--git-dir=" + entry, "--work-tree=" + root}, args[2:]...), nil
+			}
+			parent := filepath.Dir(root)
+			if parent == root || worktreeGitEntryExists(filepath.Join(root, ".git")) {
+				break
+			}
+			root = parent
+		}
+	}
+	return nil, fmt.Errorf("%s is %w at %s; if it is a worktree that was moved, git worktree repair, run in it, tells git", args[1], errNotInAWorktree, mainRoot)
+}
+
+// errNotInAWorktree is worktreeGitArgs's answer for a directory that git's registry
+// has no worktree for.
+var errNotInAWorktree = errors.New("not in a worktree of the repository")
+
+// worktreeRegistryEntry returns the directory where the repository at mainRoot
+// keeps its state of the linked worktree at path. The entry may name the worktree
+// by a path that has become a link to it, but only while no other entry does: a
+// link in the place of another worktree is no evidence.
+func worktreeRegistryEntry(mainRoot, path string) (entry string, ok bool) {
+	commonDir := filepath.Join(mainRoot, ".git")
+	if pointer, err := identifier.ReadGitPointerFile(commonDir); err == nil {
+		// The main checkout of a submodule.
+		if target, found := identifier.PointerTarget(string(pointer), mainRoot); found {
+			commonDir = target
+		}
+	}
+	commonDir = identifier.ResolveClean(commonDir)
+	names := func(id, file string) string {
+		content, err := identifier.ReadGitPointerFile(filepath.Join(commonDir, "worktrees", id, file))
+		if err != nil {
+			return ""
+		}
+		target := strings.TrimSpace(string(content))
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(commonDir, "worktrees", id, target)
+		}
+		return filepath.Clean(target)
+	}
+	// laneOf is the worktree the entry id is for, as git spells it.
+	laneOf := func(id string) string {
+		lane, isDotGit := strings.CutSuffix(names(id, "gitdir"), string(filepath.Separator)+".git")
+		if !isDotGit || identifier.ResolveClean(names(id, "commondir")) != commonDir {
+			return ""
+		}
+		return lane
+	}
+	// git names an entry after the worktree's directory, with a number when that
+	// name is taken.
+	if id := filepath.Base(path); laneOf(id) == path {
+		return filepath.Join(commonDir, "worktrees", id), true
+	}
+	entries, _ := os.ReadDir(filepath.Join(commonDir, "worktrees"))
+	var linked []string
+	for _, e := range entries {
+		switch lane := laneOf(e.Name()); {
+		case lane == "":
+		case lane == path:
+			return filepath.Join(commonDir, "worktrees", e.Name()), true
+		case canonicalOrClean(lane) == path:
+			linked = append(linked, e.Name())
+		}
+	}
+	if len(linked) != 1 {
+		return "", false
+	}
+	return filepath.Join(commonDir, "worktrees", linked[0]), true
 }
 
 // gitWorktreeMutations are the `git worktree` subcommands that change state;
@@ -458,15 +501,21 @@ func resolveLaneMainRoot(local *execenv.LocalExecutionEnvironment, lanePath stri
 	return execenv.ResolveMainRepoRoot(probe, lanePath)
 }
 
-// laneControlEnv builds the control environment a lane-scoped lifecycle step
-// runs its git through: a clone rooted at the lane's main repository root,
-// resolved through resolveLaneMainRoot. The clone is this step's alone, and
-// its first command mints a scratch and takes its lease, so done disposes it
-// and the caller runs it on the way out — every caller gets one by
-// construction. ok is false when the lane is not part of a repository. The
-// caller applies whatever control policy its step needs.
-func laneControlEnv(local *execenv.LocalExecutionEnvironment, lanePath string) (controlEnv *execenv.LocalExecutionEnvironment, mainRoot string, done func(), ok bool) {
-	mainRoot = resolveLaneMainRoot(local, lanePath)
+// laneControlEnv builds the control environment a delegate-lane lifecycle step
+// runs its git through: a clone rooted at the lane's main repository root, which
+// the lane's record names. Only a lane without a record, or whose main checkout is
+// no longer there, is asked itself, through resolveLaneMainRoot. The clone is this
+// step's alone, and its first command mints a scratch and takes its lease, so done
+// disposes it and the caller runs it on the way out — every caller gets one by
+// construction. ok is false when the lane is not part of a repository. The caller
+// applies whatever control policy its step needs.
+func (s *Session) laneControlEnv(local *execenv.LocalExecutionEnvironment, lanePath string) (controlEnv *execenv.LocalExecutionEnvironment, mainRoot string, done func(), ok bool) {
+	if _, sc, err := s.laneRecord(filepath.Base(lanePath), lanePath); err == nil && directoryExists(sc.OriginalRoot) {
+		mainRoot = sc.OriginalRoot
+	}
+	if mainRoot == "" {
+		mainRoot = resolveLaneMainRoot(local, lanePath)
+	}
 	if mainRoot == "" {
 		return nil, "", nil, false
 	}
@@ -487,7 +536,7 @@ func laneControlEnv(local *execenv.LocalExecutionEnvironment, lanePath string) (
 // mints a scratch dir and takes its lease; nothing references the clone once
 // the op returns, so the op disposes it (worktreeControlRun's done, the create
 // core's Done) or each op leaves a directory with a held lease behind.
-func (s *Session) worktreeControlEnv(mainRepoRoot string) (execenv.ExecutionEnvironment, error) {
+func (s *Session) worktreeControlEnv(mainRepoRoot string) (*execenv.LocalExecutionEnvironment, error) {
 	local, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
 		return nil, errWorktreeLocalEnvRequired
@@ -517,9 +566,8 @@ var errWorktreeLocalEnvRequired = errors.New("manage_worktree requires a local e
 // restore root so surviving lanes are still enumerated, issue #4671), the
 // dead-anchor refusal, the local-environment requirement, and the main-repo
 // requirement. It deliberately stops short of opening the control runner:
-// prune needs the file layer, remove's target resolver never runs git, and
-// switch-by-path and adopt canonicalize their argument before the control
-// env exists.
+// remove's target resolver never runs git, and switch-by-path and adopt
+// canonicalize their argument before the control env exists.
 func (s *Session) worktreeLifecyclePrelude(op string, allowAnchorFallback bool) (worktreeState, error) {
 	st := s.worktreeStateSnapshotWith(allowAnchorFallback)
 	if err := st.resolutionError(op); err != nil {
@@ -543,7 +591,7 @@ func (s *Session) worktreeStateSnapshot() worktreeState {
 
 // worktreeStateSnapshotWith is worktreeStateSnapshot with an explicit
 // dead-anchor policy. It reads the mutable occupancy fields under s.mu, then
-// resolves the canonical Project and worktree root OUTSIDE the lock (project
+// resolves the canonical Project and records root OUTSIDE the lock (project
 // resolution may fork git; s.mu must never be held across a subprocess — spec
 // §7). When the session's active working directory is not an existing
 // directory, a snapshot that does not allow a fallback carries the named
@@ -588,7 +636,7 @@ func (s *Session) worktreeStateSnapshotWith(allowAnchorFallback bool) worktreeSt
 	st.project = project
 	if projectIsGitCheckout(project) {
 		st.mainRepoRoot = project.CanonicalPath
-		st.worktreeRoot, st.err = s.worktreeRootForProject(stateDir, project)
+		st.recordsRoot, st.err = s.worktreeRecordsRootForProject(stateDir, project)
 	}
 	return st
 }
@@ -625,20 +673,11 @@ func (st worktreeState) resolutionError(operation string) error {
 	return fmt.Errorf("manage_worktree %s: %w", operation, st.err)
 }
 
-// worktreeRootFor resolves a project path and derives the directory managed
-// worktrees live under (spec §6
-// "worktreeRoot derivation"): <stateDir>/worktrees when a runtime state dir
-// launched the session, else the agent-owned project state dir for the main
-// repo root plus /worktrees. It never imports cmdutil (spec §6).
-func (s *Session) worktreeRootFor(env execenv.ExecutionEnvironment, stateDir, mainRepoRoot string) (string, error) {
-	project, err := resolveWorktreeProject(env, mainRepoRoot)
-	if err != nil {
-		return "", fmt.Errorf("resolve managed worktree project: %w", err)
-	}
-	return s.worktreeRootForProject(stateDir, project)
-}
-
-func (s *Session) worktreeRootForProject(stateDir string, project identifier.Project) (string, error) {
+// worktreeRecordsRootForProject derives the directory project's worktree records
+// live under: <stateDir>/worktrees when a runtime state dir launched the session,
+// else the agent-owned project state dir plus /worktrees. It never imports
+// cmdutil (spec §6).
+func (s *Session) worktreeRecordsRootForProject(stateDir string, project identifier.Project) (string, error) {
 	if project.ID == "" || project.CanonicalPath == "" {
 		return "", errors.New("resolve managed worktree state: project identity is empty")
 	}
@@ -765,11 +804,25 @@ func (s *Session) WorktreeLane() WorktreeLane {
 	if s.worktreeRestoreEnv != nil {
 		restoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
 	}
-	return WorktreeLane{
+	lane := WorktreeLane{
 		Path:        s.worktreeCurrentPath,
 		Managed:     s.worktreeCurrentManaged,
 		RestoreRoot: restoreRoot,
 	}
+	if lane.Path != "" {
+		lane.Dir = directoryInLane(s.env.WorkingDirectory(), lane.Path)
+	}
+	return lane
+}
+
+// directoryInLane returns the directory a session of the lane at lanePath goes back
+// to: dir, while that exists and really is in the lane, or else the lane.
+func directoryInLane(dir, lanePath string) string {
+	canonical := canonicalOrClean(dir)
+	if directoryExists(canonical) && identifier.PathUnder(canonical, canonicalOrClean(lanePath)) {
+		return canonical
+	}
+	return lanePath
 }
 
 // TransferWorktreeLaneTo rewrites this session's managed-lane occupancy marker
@@ -792,7 +845,7 @@ func (s *Session) TransferWorktreeLaneTo(newSessionID string) (func(), error) {
 	path := st.currentWorktree
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(worktreeGitTimeoutMS)*time.Millisecond)
 	defer cancel()
-	run, files, done, err := s.worktreeControlRunWithFiles(ctx, st.mainRepoRoot)
+	run, files, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -810,7 +863,7 @@ func (s *Session) TransferWorktreeLaneTo(newSessionID string) (func(), error) {
 		return nil, fmt.Errorf("rewrite the lane lock for the replacement: %w", err)
 	}
 	return func() {
-		_, undoFiles, undoDone, err := s.worktreeCleanupRunWithFiles(st.mainRepoRoot)
+		_, undoFiles, undoDone, err := s.worktreeCleanupRun(st.mainRepoRoot)
 		if err != nil {
 			return
 		}
@@ -836,7 +889,7 @@ func (s *Session) rewriteLaneLock(files execenv.FileMutator, lanePath, expected,
 	if strings.TrimSpace(string(current)) != expected {
 		return errors.New("lane lock is no longer the expected marker")
 	}
-	if err := requireRegistryWrite(files, filepath.Dir(lockFile)); err != nil {
+	if err := requireWritableDir(files, filepath.Dir(lockFile)); err != nil {
 		return err
 	}
 	if hook := s.cfg.testOnly.worktree.beforeLaneLockRewrite; hook != nil {
@@ -1094,7 +1147,3 @@ func (s *Session) disposeHintForRetainedIdle(target string, handles []string) st
 // metaDirForProject returns the sidecar directory for a project's managed
 // worktree tree: <projectDir>/.meta.
 func metaDirForProject(projectDir string) string { return filepath.Join(projectDir, ".meta") }
-
-// metaDirForLane returns the sidecar directory given a lane's worktree path
-// (its parent is the project dir): <dir(lanePath)>/.meta.
-func metaDirForLane(lanePath string) string { return filepath.Join(filepath.Dir(lanePath), ".meta") }

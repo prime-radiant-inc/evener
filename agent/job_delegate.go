@@ -259,7 +259,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	if !ok {
 		return nil
 	}
-	controlEnv, mainRoot, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, mainRoot, done, ok := s.laneControlEnv(local, lanePath)
 	if !ok {
 		return nil
 	}
@@ -271,8 +271,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 		return nil
 	}
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	metaDir := metaDirForLane(lanePath)
-	sidecar, err := worktree.ReadSidecar(metaDir, filepath.Base(lanePath))
+	_, sidecar, err := s.laneRecord(filepath.Base(lanePath), lanePath)
 	if err != nil {
 		return nil
 	}
