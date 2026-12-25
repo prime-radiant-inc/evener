@@ -521,7 +521,7 @@ function requireQueue(conv: MobileConversation, pending: readonly PendingTurnEnt
 	const availability = deriveSendQueueAvailability({
 		statusType: conv.status.type,
 		capabilities: conv.capabilities,
-		hasPendingSend: ownPendingSend(pending) !== false,
+		hasPendingSend: ownPendingSend(pending) !== "none",
 	});
 	// Every state that refuses a queue here also refuses it in sessionControls,
 	// so requireControl throws with that control's own reason.
@@ -2806,7 +2806,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				// I1: Capture error-owner revision AFTER installing pending+error-clear.
 				const entryErrorRev = errorOwnerRev;
 				try {
-					const admission = await dispatchMutation(service, "interrupt", opBinding, state.conversation, []);
+					const { runningTurnId } = state.conversation;
+					const admission = await dispatchMutation(service, "interrupt", opBinding, state.conversation, [], {
+						...(runningTurnId === undefined ? {} : { runningTurnId }),
+					});
 					// C1: Recheck the exact operation binding after the await.
 					if (!isBindingCurrent(opBinding)) return;
 					recordAdmittedMutation(admission, mutationId, "interrupt");

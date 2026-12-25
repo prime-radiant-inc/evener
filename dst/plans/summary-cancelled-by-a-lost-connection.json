@@ -1,0 +1,57 @@
+{
+ "guards": "Summary failed",
+ "seed": 4030091,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 166,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 178,
+   "do": "open",
+   "on": "web-1",
+   "chat": 1
+  },
+  {
+   "at": 189,
+   "do": "start",
+   "on": "web-1",
+   "chat": 2,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 950,
+   "do": "send",
+   "on": "web-1",
+   "chat": 2,
+   "text": "m3 [say 5 243]",
+   "mode": "queue"
+  },
+  {
+   "at": 40971,
+   "do": "compact",
+   "on": "web-1",
+   "chat": 1
+  },
+  {
+   "at": 41814,
+   "do": "cut",
+   "on": "web-1",
+   "mode": "deaf",
+   "for": 47791
+  }
+ ],
+ "uses": [
+  "compact",
+  "manage"
+ ]
+}

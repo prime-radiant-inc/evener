@@ -9,6 +9,7 @@ import {
 	mutationErrorData,
 } from "@evener/appwire-client";
 import type { ComposerMention, InputItem, ThreadClearResponse } from "@evener/appwire-client";
+import { ActionNotSentError } from "./conversation/services/conversation";
 import type { MobileConversation } from "./projectedRows";
 import { type ControlsSource, conversationControls } from "./conversationControls";
 import type {
@@ -179,9 +180,6 @@ export async function submitComposerCommand(
 			match.argsText.trim() ? `/${id}: unknown value "${match.argsText.trim()}"` : `/${id} needs a value`,
 		);
 	if (id === "clear") {
-		// A session that has not said yet what it can do is the hub's to judge.
-		if (context.turn()?.capabilities.clear === false)
-			throw new CommandArgumentError("/clear is not available right now");
 		operation = async () => {
 			const response = await service.clear().catch((error: unknown) => {
 				// The hub answered that nothing was cleared, so nothing is left to confirm.
@@ -281,7 +279,11 @@ export async function submitComposerCommand(
 			id === "steer" || id === "queue" ? document.submit.bind(document) : document.submitBuiltinCommand.bind(document);
 		await submit(async (_text, _images, captureContext) => {
 			if (!context.isCurrent()) return false;
-			await operation(captureContext);
+			await operation(captureContext).catch((error: unknown) => {
+				if (error instanceof ActionNotSentError)
+					throw new CommandNotSentError(`/${id} is not available right now`, { cause: error });
+				throw error;
+			});
 			completed = match.command.id;
 			return true;
 		});

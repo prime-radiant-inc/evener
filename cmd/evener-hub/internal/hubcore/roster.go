@@ -643,6 +643,10 @@ func (r *Roster) refresh() error {
 	var unconfirmed []rendezvous.Entry
 	unconfirmedDisk := make(map[int]rendezvous.Entry)
 	reclaimed := make(map[string]bool)
+	// unlink lists the files of dead daemons this refresh has finished with. A
+	// scan that began later may publish first, and it learns of the same deaths
+	// from the same files, so they go only once this one is published.
+	var unlink []rendezvous.Entry
 	retainUnconfirmed := func(entry rendezvous.Entry) {
 		if !slices.Contains(unconfirmed, entry) {
 			unconfirmed = append(unconfirmed, entry)
@@ -680,7 +684,7 @@ func (r *Roster) refresh() error {
 					}
 				}
 			case missReclaim:
-				_ = rendezvous.RemoveIfOwned(r.runDir, e)
+				unlink = append(unlink, e)
 				reclaimed[miss.sessionID] = true
 			case missCrashed:
 				byPID[e.PID] = miss.entry
@@ -706,7 +710,7 @@ func (r *Roster) refresh() error {
 	}
 
 	// A live daemon supersedes its session's crashed predecessor. Reclaim the
-	// predecessor's file now so retiring the replacement cleanly cannot
+	// predecessor's file so retiring the replacement cleanly cannot
 	// resurface the old crash as an error. The exact-ownership guard leaves a
 	// replacement that reused the PID intact, and only a session-confirming
 	// probe counts as the replacement: neither a retained keep-alive row nor a
@@ -720,7 +724,7 @@ func (r *Roster) refresh() error {
 			continue
 		}
 		delete(byPID, c.entry.PID)
-		_ = rendezvous.RemoveIfOwned(r.runDir, c.entry)
+		unlink = append(unlink, c.entry)
 	}
 
 	r.mu.Lock()
@@ -781,6 +785,12 @@ func (r *Roster) refresh() error {
 	publication.changed = publication.changed || ownershipCleared
 	r.mu.Unlock()
 	publication.fire()
+	for _, dead := range unlink {
+		// A daemon confirmed since the scan keeps its file.
+		if _, listed := byPID[dead.PID]; !listed {
+			_ = rendezvous.RemoveIfOwned(r.runDir, dead)
+		}
+	}
 	return nil
 }
 

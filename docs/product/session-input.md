@@ -136,15 +136,17 @@ Drain and promote act on the queue as it is when they arrive, so a turn that
 takes a message at that moment sends neither back to the person. A drain steers
 every message that still waits, whatever revision of the queue the client saw. A
 start that waits is such a message: the drain takes it along in the place it was
-accepted in, and the receipt names it among the consumed ones. Two starts keep
-their own turn: the one that runs next anyway, whose prompt the drained words
-follow, and the reply to a question. A promote steers the message it names,
-wherever that stands now. A message a turn or another request took first is not
-sent twice, and no other message is steered in its place: a drain or promote
-that finds nothing left is applied with nothing to do and releases no hold. A
-drain is refused when the queue the client saw was empty and it brings no words
-of its own, and a promote when it names a message this session never queued.
-Cancel is refused when the message no longer stands where the client saw it.
+accepted in, and the receipt names it among the consumed ones. The start's own
+receipt then reports it removed, as that of a consumed queued message does, and
+the same start sent again runs nothing. Two starts keep their own turn: the one
+that runs next anyway, whose prompt the drained words follow, and the reply to a
+question. A promote steers the message it names, wherever that stands now. A
+message a turn or another request took first is not sent twice, and no other
+message is steered in its place: a drain or promote that finds nothing left is
+applied with nothing to do and releases no hold. A drain is refused when the
+queue the client saw was empty and it brings no words of its own, and a promote
+when it names a message this session never queued. Cancel is refused when the
+message no longer stands where the client saw it.
 
 Accepted input needs no further message to run. When a daemon crashes with some
 of it left, the hub
@@ -153,12 +155,16 @@ for it, unless a person stopped the session.
 
 Drain, promote and cancel reserve the waiting messages they name before they
 take them, and nothing else runs or takes a message while it is reserved. If the
-daemon dies between the two steps, the reservation ends with it: after the
-restart the messages run in their order without a retry, and the interrupted
-request is not completed on its own. A later retry under the same id acts on the
-ones of those messages that still wait. A message that another request has
-reserved in the meantime stays with that request: a drain goes on without it, and
-a promote or cancel of it is refused as not accepted.
+daemon dies between the two steps, the reservation ends with it:
+
+- A cancel is completed when the session's files are next read, so a removed
+  message neither runs nor shows. A later retry gets the recorded answer.
+- A drain or promote is not completed on its own: the messages run in their
+  order without a retry, and the open request does not keep an idle daemon from
+  retiring. A later retry under the same id acts on the ones of those messages
+  that still wait, and a drain also carries its typed text. A message that
+  another request has reserved in the meantime stays with that request: a drain
+  goes on without it, and a promote of it is refused as not accepted.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A start that waits behind a parked message or a person's parked

@@ -167,6 +167,10 @@ Last release sends
 shares an [upstream connection](../internals/evener-hub-web-routing.md#session-snapshot-and-live-delivery)
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
+Requests that need a relay another request is starting wait for it. When that
+request is withdrawn, its client leaves, or a deletion refuses it before it
+subscribes, they start the relay themselves; only a refusal by the source reaches
+all of them.
 
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
@@ -370,9 +374,14 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
-  When a read's serving facts establish that no daemon runs the session, an
-  interrupt with no answer [settles](message-recovery.md#a-stop-whose-session-has-no-daemon),
-  and a message or note save with no answer goes out
+  An interrupt with no answer goes out again on a live read only while the turn it
+  was pressed against [can still run](message-recovery.md#a-stop-with-no-answer);
+  the page keeps that turn in memory, never in IndexedDB. It settles when a
+  message waits behind it and a read's serving facts establish that
+  [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
+  With nothing behind it, it stays and asks for no reads by itself while no daemon
+  runs the session.
+  From the same read, a message or note save with no answer goes out
   [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
   A Clear with no answer from a stopped session moves to a recovery row that
   [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
@@ -387,7 +396,11 @@ for the background queue.
   the ref; the store moves affected work and checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
-  hydrated tool results. It keeps choices by ref and sends ordinary text.
+  hydrated tool results. It keeps choices by ref and sends ordinary text. It
+  remembers in page memory which outbox row carried which answers, and offers
+  them again when the thread store reports that this page
+  [took that row back](session-questions.md#an-answer-that-is-taken-back)
+  before it left the browser.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
   decisions resolve the named request directly. The session owns pending state.
   An older daemon's status frames
