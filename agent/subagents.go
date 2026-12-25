@@ -2436,6 +2436,21 @@ func resetSubagentForRunLocked(sub *subagent, cancel context.CancelFunc, started
 	sub.attentionDriveRefused = false
 }
 
+// endWithoutRun ends a child whose first run failed to start with err. A new
+// child counts as running from its construction on, and only the run it was
+// built for ends that otherwise.
+func (a *subagent) endWithoutRun(err error) {
+	endedAt := a.sess.sclock().Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cancel()
+	a.running = false
+	a.status = SubagentFailed
+	a.err = err
+	a.endedAt = &endedAt
+	close(a.done)
+}
+
 func (s *Session) launchSubagentRun(runCtx context.Context, sub *subagent, runCancel context.CancelFunc, input string, inputProvenance *provenance.Causal) {
 	// Resume runs should also be independent of the caller's wait context.
 	go func() {
