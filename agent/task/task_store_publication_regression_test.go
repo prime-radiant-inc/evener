@@ -93,22 +93,15 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 	}
 }
 
-// renameFaultStep is the position in taskFaultPlan's schedule of the rename
-// that publishes the temp file.
-const renameFaultStep = 3
-
 // requireSaveFault fails unless a mutation reported the injected filesystem
-// fault, and, when the fault was the rename, unless the temp file was removed.
+// fault and left no temporary file behind, whichever step of the save it met.
 func requireSaveFault(t *testing.T, err error, fs afero.Fs, path string, failAt int) {
 	t.Helper()
 	if !errors.Is(err, fault.ErrInjected) {
 		t.Fatalf("mutation with fault %d = %v, want the injected fault", failAt, err)
 	}
-	if failAt != renameFaultStep {
-		return
-	}
-	if exists, statErr := afero.Exists(fs, path+".tmp"); statErr != nil || exists {
-		t.Fatalf("failed rename left the temp file: exists=%v err=%v", exists, statErr)
+	if left, globErr := afero.Glob(fs, path+".*"); globErr != nil || len(left) != 0 {
+		t.Fatalf("mutation with fault %d left %q beside the list, %v", failAt, left, globErr)
 	}
 }
 
