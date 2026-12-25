@@ -23,21 +23,44 @@ type VerifiedHealth struct {
 	BackendGitSha string    `json:"backend_git_sha"`
 }
 
-// VerifyLocalConn verifies the published instance identity without a token on the
-// supplied connection. It is not proof that the answering process holds the token.
-// A successful verification drains health and leaves the exact connection reusable.
-// The caller must close a connection after any failure.
-func VerifyLocalConn(ctx context.Context, conn net.Conn, origin Origin, expected Record) error {
-	_, err := VerifiedLocalHealth(ctx, conn, origin, expected)
-	return err
+// localDialTimeout bounds one connection attempt to a hub on this machine.
+const localDialTimeout = 2 * time.Second
+
+// DialLocal connects to the hub on this machine that published expected and
+// returns the connection, reusable, once the hub answers health on it as that
+// instance. It prefers the hub's owner-local socket. A hub without one, or
+// whose socket this process cannot reach, is dialed at its TCP listener, where
+// nothing proves that the answering process holds the hub's token.
+func DialLocal(ctx context.Context, origin Origin, expected Record) (net.Conn, VerifiedHealth, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, localDialTimeout)
+	defer cancel()
+	if conn, err := dialSocket(dialCtx, expected.HubStateRoot); err == nil {
+		if health, err := readHealth(ctx, conn, origin, expected); err == nil {
+			return conn, health, nil
+		}
+		_ = conn.Close()
+	}
+	pinned, err := LocalOrigin(expected.BoundAddr)
+	if err != nil {
+		return nil, VerifiedHealth{}, err
+	}
+	dialer := &net.Dialer{Timeout: localDialTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(pinned.Hostname(), portString(pinned.Port())))
+	if err != nil {
+		return nil, VerifiedHealth{}, err
+	}
+	health, err := verifyTCPConn(ctx, conn, origin, expected)
+	if err != nil {
+		_ = conn.Close()
+		return nil, VerifiedHealth{}, err
+	}
+	return conn, health, nil
 }
 
-// VerifiedLocalHealth verifies the published instance identity on the supplied
-// connection and returns its reported version. It is not proof of token possession.
-func VerifiedLocalHealth(ctx context.Context, conn net.Conn, origin Origin, expected Record) (VerifiedHealth, error) {
-	if ctx.Err() != nil {
-		return VerifiedHealth{}, ctx.Err()
-	}
+// verifyTCPConn checks that conn reaches the listener expected names on this
+// machine, then that the published instance answers health on it. The caller
+// must close a connection after any failure.
+func verifyTCPConn(ctx context.Context, conn net.Conn, origin Origin, expected Record) (VerifiedHealth, error) {
 	bound, err := ParseListenAddr(expected.BoundAddr)
 	if err != nil || bound.port == 0 || origin.Scheme() != "http" || origin.Port() != bound.port {
 		return VerifiedHealth{}, errors.New("invalid local health target")
@@ -50,6 +73,16 @@ func VerifiedLocalHealth(ctx context.Context, conn net.Conn, origin Origin, expe
 	// locally owned socket above. Numeric origins must also name that socket.
 	if named, err := netip.ParseAddr(origin.Hostname()); err == nil && named.Unmap() != remote.Addr().Unmap() {
 		return VerifiedHealth{}, errors.New("origin does not match connection")
+	}
+	return readHealth(ctx, conn, origin, expected)
+}
+
+// readHealth asks for health on conn without a credential and checks that the
+// answer is the instance expected describes. Success drains the reply and
+// leaves conn reusable.
+func readHealth(ctx context.Context, conn net.Conn, origin Origin, expected Record) (VerifiedHealth, error) {
+	if ctx.Err() != nil {
+		return VerifiedHealth{}, ctx.Err()
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {

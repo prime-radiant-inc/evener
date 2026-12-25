@@ -125,6 +125,15 @@ func Read(stateRoot string) (Record, error) {
 	return record, nil
 }
 
+// Withdraw removes a record left by a hub that no longer runs, so readers see
+// a hub that is starting. The caller owns hub.lock.
+func Withdraw(stateRoot string) error {
+	if err := os.Remove(filepath.Join(stateRoot, recordName)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // Publish atomically replaces stale metadata while the caller owns hub.lock.
 // The returned cleanup must be invoked before releasing the lock.
 func Publish(stateRoot string, record Record) (func() error, error) {

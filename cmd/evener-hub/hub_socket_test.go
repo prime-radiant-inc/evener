@@ -1,0 +1,266 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
+	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/testwait"
+)
+
+const hubSocketTestToken = "hub-socket-test-token"
+
+// countingListener counts the connections its listener admits.
+type countingListener struct {
+	net.Listener
+	accepted *atomic.Int32
+}
+
+func (l countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.accepted.Add(1)
+	}
+	return conn, err
+}
+
+func hubSocketTestDeps(ctx context.Context) mainDeps {
+	deps := defaultMainDeps()
+	deps.ensureDirs = func() error { return nil }
+	deps.loadRegistry = hermeticRegistryLoader
+	deps.loadCredentials = func(string) (*credentials.Store, error) { return &credentials.Store{}, nil }
+	deps.startLivePrefetch = func(context.Context, *hubcore.ProviderRegistry, *hubAuthController, func(func()), func()) {}
+	deps.startLaunchPrefetch = func(context.Context, *WebServer, func(func())) {}
+	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return ctx, func() {} }
+	return deps
+}
+
+// runSocketTestHub runs the real hub on the config at path until the returned
+// stop, and counts the connections its TCP listener admits.
+func runSocketTestHub(t *testing.T, path, state string) (tcp *atomic.Int32, stop func()) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(state, hubedge.TokenFileName), []byte(hubSocketTestToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	tcp = &atomic.Int32{}
+	served := make(chan struct{})
+	deps := hubSocketTestDeps(ctx)
+	listen := deps.listen
+	deps.listen = func(ctx context.Context, network, addr string) (net.Listener, error) {
+		listener, err := listen(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return countingListener{Listener: listener, accepted: tcp}, nil
+	}
+	deps.serve = func(ctx context.Context, srv hubHTTPServer) error { close(served); return serveHub(ctx, srv) }
+	done := make(chan error, 1)
+	go func() { done <- runMain([]string{"--config", path}, io.Discard, deps) }()
+	stopped := false
+	stop = func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("runMain: %v", err)
+		}
+	}
+	t.Cleanup(stop)
+	select {
+	case <-served:
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("hub did not reach serving")
+	}
+	return tcp, stop
+}
+
+// useHubLocally runs the endpoint, login-url and attach commands against the
+// hub selected by the config at path and requires each to reach it.
+func useHubLocally(t *testing.T, path string) {
+	t.Helper()
+	if report := endpointCommand(t, path); report.State != "running" || report.Running == nil || report.Running.BootID != hubBootID {
+		t.Fatalf("endpoint report: %+v", report)
+	}
+	var link, stderr bytes.Buffer
+	if err := runLoginURL([]string{"--config", path}, &link, &stderr, defaultMainDeps()); err != nil {
+		t.Fatalf("login-url: %v", err)
+	}
+	if !strings.Contains(link.String(), hubedge.SignInCodePath) {
+		t.Fatal("login-url printed no sign-in link")
+	}
+	attachToHubLocally(t, path)
+}
+
+func attachToHubLocally(t *testing.T, path string) {
+	t.Helper()
+	bridge, controller := net.Pipe()
+	defer bridge.Close()
+	defer controller.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	deps := defaultMainDeps()
+	deps.stdin, deps.stdout = bridge, bridge
+	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) {
+		return context.WithCancel(ctx)
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := runAttach([]string{"--stdio", "--config", path}, io.Discard, deps)
+		_ = bridge.Close()
+		done <- err
+	}()
+	client := appwire.NewClient(appwire.NewStreamTransport(controller))
+	client.Start(ctx)
+	defer client.Close()
+	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+		t.Fatalf("initialize through attach: %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+}
+
+func TestLocalCommandsReachTheHubOverItsSocket(t *testing.T) {
+	for name, stateRoot := range map[string]func(t *testing.T, root string) string{
+		"short state root": func(t *testing.T, _ string) string {
+			dir, err := os.MkdirTemp("/tmp", "evr-test-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			return dir
+		},
+		"state root too deep for a socket address": func(_ *testing.T, root string) string {
+			return filepath.Join(root, strings.Repeat("s", 120))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, _ := endpointTestRoot(t)
+			state := stateRoot(t, root)
+			if err := os.MkdirAll(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := endpointTestConfig(t, root, state, "127.0.0.1:0")
+			tcp, stop := runSocketTestHub(t, path, state)
+			useHubLocally(t, path)
+			if got := tcp.Load(); got != 0 {
+				t.Fatalf("local commands opened %d TCP connections, want none", got)
+			}
+			socket := filepath.Join(state, "hub.sock")
+			target, err := filepath.EvalSymlinks(socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop()
+			for _, p := range []string{socket, target} {
+				if _, err := os.Lstat(p); !os.IsNotExist(err) {
+					t.Fatalf("%s survived the hub: %v", p, err)
+				}
+			}
+		})
+	}
+}
+
+// A hub that cannot place its socket, or whose socket this process cannot
+// reach, is still reached at its TCP listener.
+func TestLocalCommandsReachAHubWithoutASocketOverTCP(t *testing.T) {
+	t.Run("nothing can be created at the socket path", func(t *testing.T) {
+		root, state := endpointTestRoot(t)
+		if err := os.MkdirAll(filepath.Join(state, "hub.sock", "occupied"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := endpointTestConfig(t, root, state, "127.0.0.1:0")
+		tcp, _ := runSocketTestHub(t, path, state)
+		useHubLocally(t, path)
+		if tcp.Load() == 0 {
+			t.Fatal("local commands opened no TCP connection to a hub without a socket")
+		}
+	})
+	t.Run("the socket answers nobody", func(t *testing.T) {
+		root, state := endpointTestRoot(t)
+		path := endpointTestConfig(t, root, state, "127.0.0.1:0")
+		tcp, _ := runSocketTestHub(t, path, state)
+		socket := filepath.Join(state, "hub.sock")
+		if err := os.Remove(socket); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "gone.sock"), socket); err != nil {
+			t.Fatal(err)
+		}
+		useHubLocally(t, path)
+		if tcp.Load() == 0 {
+			t.Fatal("local commands opened no TCP connection past an unreachable socket")
+		}
+	})
+}
+
+// A crashed hub leaves its record and its socket behind. The next hub to take
+// the lock withdraws the record before the rest of startup, so a reader sees a
+// hub that is starting; attach waits for it.
+func TestHubWithdrawsAStaleEndpointAsSoonAsItOwnsTheLock(t *testing.T) {
+	root, state := endpointTestRoot(t)
+	path := endpointTestConfig(t, root, state, "127.0.0.1:0")
+	_, stop := runSocketTestHub(t, path, state)
+	record := filepath.Join(state, "hub-endpoint.json")
+	stale, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if err := os.WriteFile(record, stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	deps := hubSocketTestDeps(ctx)
+	starting, proceed := make(chan struct{}), make(chan struct{})
+	loadToken := deps.loadAuthToken
+	deps.loadAuthToken = func(stateRoot string) (string, error) {
+		close(starting)
+		<-proceed
+		return loadToken(stateRoot)
+	}
+	done := make(chan error, 1)
+	go func() { done <- runMain([]string{"--config", path}, io.Discard, deps) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("runMain: %v", err)
+		}
+	})
+	select {
+	case <-starting:
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("hub did not start")
+	}
+	report := endpointCommand(t, path)
+	attached := make(chan struct{})
+	go func() {
+		defer close(attached)
+		<-time.After(300 * time.Millisecond)
+		close(proceed)
+	}()
+	if report.State != "starting" {
+		<-attached
+		t.Fatalf("endpoint while the next hub starts: %+v", report)
+	}
+	attachToHubLocally(t, path)
+	<-attached
+}

@@ -10,8 +10,8 @@ import (
 )
 
 // HTTPClientWithBearer scopes a bearer credential to one normalized origin.
-// A local record additionally pins every connection to its numeric listener and
-// verifies the serving process, without using an ambient proxy or a second socket.
+// A local record additionally opens every connection through DialLocal, which
+// verifies the serving process, without using an ambient proxy.
 func HTTPClientWithBearer(base *http.Client, token string, origin Origin, local *Record) (*http.Client, error) {
 	if origin.String() == "" {
 		return nil, errors.New("missing hub origin")
@@ -46,16 +46,8 @@ func HTTPClientWithBearer(base *http.Client, token string, origin Origin, local 
 		transport.Proxy = nil
 		transport.DialTLSContext = nil
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			dialer := &net.Dialer{}
-			conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(pinned.Hostname(), portString(pinned.Port())))
-			if err != nil {
-				return nil, err
-			}
-			if err := VerifyLocalConn(ctx, conn, origin, *local); err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-			return conn, nil
+			conn, _, err := DialLocal(ctx, origin, *local)
+			return conn, err
 		}
 		inner = transport
 	}

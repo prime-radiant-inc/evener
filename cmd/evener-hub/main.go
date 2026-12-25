@@ -101,9 +101,15 @@ type hubHTTPServer interface {
 type listenerHTTPServer struct {
 	*http.Server
 	ln net.Listener
+	// local is the socket for this machine's commands, nil without one.
+	local net.Listener
 }
 
 func (s *listenerHTTPServer) ListenAndServe() error {
+	if s.local != nil {
+		// Commands fall back to ln when the socket stops answering.
+		go func() { _ = s.Serve(s.local) }()
+	}
 	return s.Serve(s.ln)
 }
 
@@ -355,6 +361,8 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 	ctx, stopBackground := r.startBackground(web)
 	defer stopBackground()
 
+	localSocket, closeLocalSocket := r.openLocalSocket()
+	defer closeLocalSocket()
 	srv := &listenerHTTPServer{
 		Server: &http.Server{
 			Addr:              r.boundAddr,
@@ -362,7 +370,8 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 			ReadHeaderTimeout: hubHTTPReadHeaderTimeout,
 			IdleTimeout:       hubHTTPIdleTimeout,
 		},
-		ln: r.listener,
+		ln:    r.listener,
+		local: localSocket,
 	}
 	record, retireEndpoint, err := publishEndpoint(web, r.endpoint, r.configIdentity, r.hubStateRoot, r.boundAddr)
 	if err != nil {

@@ -75,7 +75,7 @@ or paste private files into diagnostics.
 | `transcript-display/state.json`, `keybindings/state.json` | Preserve durable preferences and revisions. |
 | `search.db` and SQLite companions | Derived full-text search data, either copy the complete offline set or omit the set and rebuild. |
 | Session-search mirror at `<past_index_db>.session-search.db` | Derived full-text data, one file per durable index path. Copy it with the durable index or omit it and let startup rebuild it. |
-| `hub.lock`, `hub-endpoint.json` | Do not copy to the destination, leave the source alone. The new owner creates coordination state and publishes its fresh endpoint after acquiring ownership and binding. |
+| `hub.lock`, `hub-endpoint.json`, `hub.sock` | Do not copy to the destination, leave the source alone. The new owner creates coordination state and publishes its fresh endpoint after acquiring ownership and binding. |
 | Logs | Sensitive, optionally retain a private archive. They are not reconstructed authority. |
 | Temporary leftovers | Not a reason to prune the source or discard durable companions. Investigate uncertain entries rather than deleting them. |
 
@@ -135,7 +135,7 @@ verify the new owner before retiring the old selection. Never serve both copies.
    copying, do not blindly follow them. Selectively copy the durable entries
    above, preserving exact bytes, directory/file modes and ownership. Use
    exclusive destination creation so existing state cannot be overwritten.
-   Omit `hub.lock` and `hub-endpoint.json`. Leave independent stores at their
+   Omit `hub.lock`, `hub-endpoint.json` and `hub.sock`. Leave independent stores at their
    original selected paths, including an `index.db` inside the old directory.
 4. Ordinary settled hostops state requires no edit. For completed quarantine,
    copy **all** `operations.json.custody-*.json`, their matching
