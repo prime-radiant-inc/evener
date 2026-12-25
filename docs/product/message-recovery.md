@@ -170,6 +170,8 @@ journal holds and the transcript does not.
   whichever client sent it, once per mutation ID. The recorded message replaces
   the row after a resume. Queue rows offer no Edit, Remove or Steer now until
   then, because changing the queue takes the daemon.
+- The iPhone shows such a queue in the transcript as going with the next turn,
+  and offers no action on it.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: nothing else would carry it.

@@ -115,7 +115,7 @@ struct WaitingMessages: View {
         }
     }
 
-    private var moreQueued: Int { scope.transcript.pending.moreQueued }
+    private var moreQueued: Int { scope.transcript.pending.moreInDock }
 
     /// Queue rows and this phone's uncertain ones, then what a Stop held,
     /// then what the hub refused: the order they will be dealt with.
@@ -235,7 +235,7 @@ struct WaitingEntry: Identifiable, Hashable {
         source = .row(row)
         state =
             switch row.state {
-            case .queued, .sending: .queued
+            case .queued, .sending, .nextTurn: .queued
             case .held: .parked
             case .uncertain: .uncertain
             }
