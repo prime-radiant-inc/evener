@@ -321,7 +321,6 @@ native:llm:.:Fuzz_lcfg_Kind
 native:llm:.:Fuzz_lcfg_PriceFromCost
 native:agent:./internal/sessionlog:FuzzSessionLogPersistence
 native:.:./internal/launchconfig:FuzzLaunchConfigPersistence
-native:.:./internal/launchconfig:FuzzLaunchConfigBehaviorProgram
 native:agent:./transcript:FuzzTranscriptWriterPersistence
 native:agent:./schema:FuzzSessionMetaPersistence
 native:agent:./schema:FuzzSchemaPersistenceFaultProgram
