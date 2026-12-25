@@ -125,17 +125,20 @@ test.each(["idle", "active", "awaiting", "warning", "systemError", "restartRequi
 // status never leaves active: the projector publishes idle only at
 // EventSessionEnd. The hub relays each of those as its own WebSocket message
 // and the client folds them one at a time, so the predicate is evaluated
-// between the two frames. The window between the two frames, ported from
-// turn/completed + turn/started's activeTurnId clear/set (now
-// runningTurnId, which thread/status/changed alone owns — see model.ts's
-// doc comment): busy must not follow it either.
+// between the two frames. thread/status/changed alone owns runningTurnId
+// (see model.ts), so in the window between the two frames it is stale, and
+// busy must not follow it.
 function activeThread(): ThreadModel {
   const thread = wireThread("ref_t", {
     status: { type: "active" },
     turns: [{ id: "turn_1", status: "inProgress", itemsView: "full", items: [] }],
   });
   thread.evener.activeTurnId = "turn_1";
-  return hydrateThread({ thread }, "ref_t", 1000);
+  return hydrateThread(
+    { thread, bootGeneration: "1", epoch: 1, snapshot: { incarnation: "inc-1", length: 1 } },
+    "ref_t",
+    1000,
+  );
 }
 
 const INLINE_TURN_BOUNDARY: AnyNotification[] = [
@@ -166,11 +169,14 @@ test("a session stays busy at every step of an inline turn boundary (history/upd
     model = applyNotification(model, frame, 2000);
     return { method: frame.method, busy: isTurnActive(model.status.type), runningTurnId: model.runningTurnId };
   });
-  // runningTurnId is the regression window (activeTurnId's read-model
-  // replacement): it is unset until the status frame names the next turn,
-  // and busy must not follow that gap.
+  expect(model.turns.map((turn) => [turn.id, turn.status])).toEqual([
+    ["turn_1", "completed"],
+    ["turn_2", "inProgress"],
+  ]);
+  // The status frame alone moves runningTurnId, so between the two frames it
+  // still names the turn that just settled. busy must not follow that gap.
   expect(afterEachFrame).toEqual([
-    { method: "history/updated", busy: true, runningTurnId: undefined },
+    { method: "history/updated", busy: true, runningTurnId: "turn_1" },
     { method: "thread/status/changed", busy: true, runningTurnId: "turn_2" },
   ]);
 });
