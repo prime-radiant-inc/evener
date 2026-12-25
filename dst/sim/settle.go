@@ -113,6 +113,8 @@ func (r *Runner) Settle() {
 	if r.Plan.Wake {
 		r.wake()
 	}
+	r.leaveNotes() // a session that was away when a note was written takes it now
+	r.settled()
 	if len(r.spoils) > 0 || r.without != "" {
 		// Healthy work goes on beside what is damaged. What cannot be done
 		// without the damaged file or the account is given up after some

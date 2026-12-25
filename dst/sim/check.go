@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -267,13 +268,30 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 			if x.ID == freshOf(x) || v == nil || f == nil || len(f.Sessions) == 0 || len(v.Sessions) == 0 {
 				continue
 			}
-			same := r.versions.alike(r.W.Clients, x.ID, freshOf(x)) // an older program may know nothing of unread
+			same := r.keepsSeen(f.Sessions) && r.versions.alike(r.W.Clients, x.ID, freshOf(x)) // an older program may know nothing of unread
 			if d := diff(listLines(f.Sessions, same), listLines(v.Sessions, same)); d != "" && !said[x.ID+d] {
 				said[x.ID+d] = true
 				r.W.fault("disagree", fmt.Sprintf("session list of a fresh client and of %s: %s", x.ID, d))
 			}
 		}
 	}
+}
+
+// keepsSeen reports whether the hub knows of all these sessions what somebody
+// has read. It does not in an older version, nor of a session without a daemon
+// or of which no turn has ended: then every device goes by what it showed itself.
+func (r *Runner) keepsSeen(list []Listed) bool {
+	if slices.Contains(r.versions.hub(), "seen") {
+		return false
+	}
+	ended := map[string]bool{}
+	for _, c := range r.chats() {
+		if c.File != "" && c.Daemon != nil && !c.Daemon.Exited {
+			b, _ := os.ReadFile(c.File)
+			ended[r.refOf(c)] = bytes.Contains(b, []byte(`"TURN_COMPLETION"`))
+		}
+	}
+	return !slices.ContainsFunc(list, func(x Listed) bool { return !ended[x.Ref] })
 }
 
 // freshOf names the client of the same kind that is used for the first time

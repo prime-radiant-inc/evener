@@ -107,7 +107,7 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 				continue
 			}
 			theirs, mine := shared(fresh[region], r.client(freshOf(c)), old), shared(own[region], c, old)
-			if slices.Contains(r.versions.hub(), "seen") { // every device knows only what it showed itself
+			if v := c.Look(); v != nil && !r.keepsSeen(v.Sessions) {
 				theirs, mine = seen(theirs), seen(mine)
 			}
 			if region == "overview jobs" && slices.ContainsFunc(mine, func(l string) bool { return strings.Contains(l, "(Jobs counts unknown)") }) && !slices.Equal(theirs, mine) {
@@ -143,11 +143,15 @@ var contextUse = regexp.MustCompile(`(Context: )[\d.]+K?( of [\d.]+K? tokens use
 // meters are the pages that show those figures together with tokens and times.
 var meters = []string{"overview about", "overview session info"}
 
+// unreadLine is what only an unread session has, and in "corrected" the title
+// that lost the mark.
+var unreadLine = regexp.MustCompile(`^((was |now )?rail-row-unread-label|(was |now )rail-row-title)`)
+
 // seen takes the marks of unread sessions out of a list.
 func seen(lines []string) []string {
 	var out []string
 	for _, l := range lines {
-		if !strings.HasPrefix(l, "rail-row-unread-label") {
+		if !unreadLine.MatchString(l) {
 			out = append(out, strings.ReplaceAll(l, "[unread]", ""))
 		}
 	}

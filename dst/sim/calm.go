@@ -41,7 +41,7 @@ func (r *Runner) calm(at, before, after time.Duration) bool {
 	return !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.within(at-before, at+after) })
 }
 
-func (t *trouble) within(from, to time.Duration) bool { return t.to > from && t.from < to }
+func (t *trouble) within(from, to time.Duration) bool { return t.to > from && t.from <= to }
 
 // calmFor is calm without the troubles that only other clients had.
 func (r *Runner) calmFor(c *Client, at, before, after time.Duration) bool {
