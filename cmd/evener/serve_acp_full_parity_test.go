@@ -102,13 +102,9 @@ func TestPiFullAdapterRejectsUnsupportedVersion(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	oldPi := filepath.Join(dir, "pi-old")
-	if err := os.WriteFile(oldPi, []byte("#!/bin/sh\necho 'pi 0.9.8'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, oldPi, "#!/bin/sh\necho 'pi 0.9.8'\n")
 	newPi := filepath.Join(dir, "pi-new")
-	if err := os.WriteFile(newPi, []byte("#!/bin/sh\necho 'pi 1.10.0'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, newPi, "#!/bin/sh\necho 'pi 1.10.0'\n")
 
 	adapter := piFullAdapter{}
 	cmdOld := exec.Command("/bin/true")

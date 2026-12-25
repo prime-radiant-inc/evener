@@ -67,8 +67,8 @@ func (h *threadHistory) readableLengthLocked() int64 {
 	return h.recordedLength
 }
 
-func (h *threadHistory) conversationProvenance() *appwire.ConversationProvenanceState {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.provenance
+func (p *historyPublication) conversationProvenance() *appwire.ConversationProvenanceState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.provenance
 }
