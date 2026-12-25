@@ -590,6 +590,34 @@ test("ordinary rejected recovery keeps its occupied composer guard and image exc
 	expect(pressable(view.tree, "Edit")?.props.disabled).toBe(true);
 });
 
+test.each([
+	["its only attempt", 1, "refused"],
+	["a repeat of a lost one", 2, "unconfirmed"],
+])("a promotion refused on %s leaves its queued message as the only row", async (_name, attempts, state) => {
+	const runtime = fixture();
+	await submit(runtime, {
+		kind: "promote",
+		input: [],
+		display: [{ type: "text", text: "queued" }],
+		queueEntry: { index: 0, id: "queue_1" },
+	} as Partial<NativeMutationRequest>);
+	for (let sent = 0; sent < attempts; sent++) await runtime.storage.markAttempted("mutation-1");
+	await runtime.storage.transferToRecovery("mutation-1", "rejected", undefined, { wireDeliveryUncertain: true });
+	const recovery = projectNativeMutationRecovery(targetRef, await runtime.read(targetRef));
+	const session = (ids: string[]): GhostSource => ({
+		status: { type: "active" },
+		capabilities: {} as GhostSource["capabilities"],
+		servingFacts: { servedFrom: "live-daemon" },
+		queue: { revision: 1, depth: ids.length, ids, texts: ids.map(() => "queued") },
+	});
+	expect(ghosts(session(["queue_1"]), [], null, recovery, true).map((ghost) => ghost.key)).toEqual(["queue:queue_1"]);
+	expect(ghosts(session([]), [], null, recovery, true)).toMatchObject([{ key: "recovery:mutation-1", state }]);
+
+	// The row that is not shown holds nothing back.
+	await submit(runtime);
+	expect(await runtime.storage.nextDispatchable(targetRef)).toMatchObject({ clientMutationId: "mutation-2" });
+});
+
 test("real Stop and Note records never become local message ghosts", async () => {
 	const runtime = fixture();
 	await submit(runtime, { kind: "interrupt", input: [] });

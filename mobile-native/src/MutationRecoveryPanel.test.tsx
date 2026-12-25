@@ -103,6 +103,27 @@ function recoveryRowCount(surface: RecoveryPanelSurface): number {
 	return projectNativeMutationRecovery(surface.targetKey, surface.snapshot).length;
 }
 
+it("ties a refused promotion to its queue entry only while the record holds none of the person's own text", () => {
+	const promotion = (id: string, extra: Partial<MutationRecoveryRecord<MutationAttachmentRef>> = {}) =>
+		recovery(TARGET_A, id, 1, "rejected", {
+			method: "turn/promoteQueuedAsSteer",
+			payload: { expectedEntryId: "queue_1" },
+			composerText: undefined,
+			...extra,
+		});
+	const rows = projectNativeMutationRecovery(
+		TARGET_A,
+		snapshot([
+			promotion("a-refused"),
+			promotion("b-edited", { compositionRevision: 1 }),
+			promotion("c-in-composer", { recoveryKind: "editing" }),
+			promotion("d-session-gone", { recoveryKind: "orphaned" }),
+			promotion("e-other-method", { method: "turn/cancelQueued" }),
+		]),
+	);
+	expect(rows.map((row) => row.promotedEntryId)).toEqual(["queue_1", undefined, undefined, undefined, undefined]);
+});
+
 it("projects only the exact target's recovery rows, in intent order", () => {
 	const rows = projectNativeMutationRecovery(
 		TARGET_A,
