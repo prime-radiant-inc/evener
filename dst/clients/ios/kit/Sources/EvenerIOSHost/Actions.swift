@@ -325,18 +325,16 @@ extension Phone {
         guard try await see({ !launch.submitting && launch.isReady }) else { throw Refused("the form is not ready") }
         if let host = action["host"]?.string, host != launch.source {
             // The form lists the hub's other machines once the hub has said
-            // which it has, and an offline one cannot be chosen.
-            // An opened form shows the list of the last time until the new one lands.
-            _ = try await see(within: 5) {
+            // which it has, and an offline one cannot be chosen. What it shows
+            // first may be from an earlier visit.
+            func choosable() -> Bool {
                 switch HostReach(host: host, rows: launch.hosts) {
-                case .connected, .local: true
-                case .offline, .missing, .pending: false
+                case .offline, .missing: false
+                case .local, .connected, .pending: true
                 }
             }
-            switch HostReach(host: host, rows: launch.hosts) {
-            case .offline, .missing: throw Refused("the host is offline")
-            case .local, .connected, .pending: break
-            }
+            _ = try await see(within: 5) { launch.hosts != nil && choosable() }
+            guard choosable() else { throw Refused("the host is offline") }
             Task { await launch.changeHost(host) }
             guard try await see({ launch.source == host && !launch.movingHost }) else {
                 throw Refused("the host was not taken")

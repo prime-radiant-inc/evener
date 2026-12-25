@@ -28,7 +28,7 @@ func (r *Runner) watchLives() {
 	r.W.K.OnLife = func(p *kernel.Proc, what kernel.Life) {
 		if what == kernel.Spawned && serves(p) {
 			if c := r.meant(p); c != nil {
-				c.Daemon = p
+				c.runsIn(p)
 			}
 		}
 		r.turns = append(r.turns, turn{p, what, r.W.Now()})
@@ -70,7 +70,7 @@ func (r *Runner) is(p *kernel.Proc, s Step) bool {
 
 // turned waits until a process comes to the point of its life that the step is
 // meant for. If the step before brought it there, that counts.
-func (r *Runner) turned(s Step, limit time.Duration) {
+func (r *Runner) turned(s Step, limit time.Duration) bool {
 	var at time.Duration
 	met := r.W.Run(limit, func() bool {
 		n := 0
@@ -88,4 +88,5 @@ func (r *Runner) turned(s Step, limit time.Duration) {
 	if met {
 		r.W.Run(at+ms2(int(s.When.For))-r.W.Now(), nil)
 	}
+	return met
 }

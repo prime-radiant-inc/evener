@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/buildinfo"
+	"primeradiant.com/evener/dst/hits"
 	"primeradiant.com/evener/dst/kernel"
 	"primeradiant.com/evener/dst/tally"
 )
@@ -345,6 +346,7 @@ type Result struct {
 	Came      int            `json:"came,omitempty"` // faults and steps that came at the write they waited for
 	Answered  int            `json:"answered"`       // answers that the model gave to the end; none means that the plan tried nothing
 	Did       map[string]int `json:"did,omitempty"`  // how often the plan did what, to which kind of client or process
+	Hits      map[int]int    `json:"hits,omitempty"` // how often the places ran that dstbuild -marks has marked
 }
 
 // bad reports whether the run failed: a plan that guards against something
@@ -425,7 +427,7 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Came: r.came, Did: r.Did, Phases: r.Phases, Full: w.full}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Came: r.came, Did: r.Did, Hits: hits.All(), Phases: r.Phases, Full: w.full}
 	for _, c := range w.Provider.Calls {
 		out.Answered += btoi(c.Done && !c.Side)
 	}
@@ -444,6 +446,9 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	w.Close()
 	for _, h := range hosts {
+		if err := out.addHits(h); err != nil {
+			out.Died = err.Error()
+		}
 		out.ClientMS += float64(h.Time) / 1e6
 		if o.Cost {
 			for _, op := range slices.Sorted(maps.Keys(h.Cost)) {
@@ -454,6 +459,28 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	out.RealMS = float64(simrt.RealNow()-began) / 1e6
 	return out
+}
+
+// addHits adds what the client programs of a host counted.
+func (r *Result) addHits(h *Host) error {
+	if h.Kind == "ios" {
+		return nil // its program has no marks
+	}
+	reply, err := h.call(map[string]any{"op": "hits"})
+	if err != nil {
+		return err
+	}
+	var more map[int]int
+	if err := json.Unmarshal(reply.Result, &more); err != nil {
+		return fmt.Errorf("%s client host: %w", h.Kind, err)
+	}
+	if r.Hits == nil && len(more) > 0 {
+		r.Hits = map[int]int{}
+	}
+	for place, n := range more {
+		r.Hits[place] += n
+	}
+	return nil
 }
 
 func writeSteps(file string, buf []uint64) {

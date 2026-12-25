@@ -564,8 +564,9 @@ func (r *Roster) SetOnFenceEnded(fn func(was LiveEntry)) {
 	r.mu.Unlock()
 }
 
-// fenced reports whether the entry's daemon speaks another protocol. A claim
-// parked unresolved carries no status, only the protocol its file names.
+// fenced reports whether the entry's daemon speaks another protocol, or did
+// until it died. A claim parked unresolved carries no status, only the protocol
+// its file names.
 func (e LiveEntry) fenced() bool {
 	return e.Status == appwire.ThreadStatusRestartRequired || e.Protocol != "" && e.Protocol != appwire.ProtocolVersion
 }

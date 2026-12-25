@@ -3,6 +3,7 @@
 package kernel
 
 import (
+	"bytes"
 	"strings"
 	"syscall"
 	"time"
@@ -15,6 +16,7 @@ import (
 type Failure struct {
 	Op    int    // which call that can fail so, from 1
 	File  string // count only calls on files whose path contains this
+	Line  string // and only writes that contain this
 	Errno syscall.Errno
 	For   time.Duration // how long further calls on the same file fail as well
 	Begin func()
@@ -40,6 +42,9 @@ func (k *Kernel) failDue(p *Proc, nr uintptr, a [6]uintptr) (syscall.Errno, bool
 		return 0, false
 	}
 	if f.path == "" {
+		if !writes(nr, a, f.Line) {
+			return 0, false
+		}
 		if f.Op--; f.Op > 0 {
 			return 0, false
 		}
@@ -50,6 +55,11 @@ func (k *Kernel) failDue(p *Proc, nr uintptr, a [6]uintptr) (syscall.Errno, bool
 	}
 	k.Trace.add(p, "disk", unixName(nr)+" fails for "+k.short(path))
 	return f.Errno, true
+}
+
+// writes reports whether a call is a write of something that contains line.
+func writes(nr uintptr, a [6]uintptr, line string) bool {
+	return line == "" || nr == unix.SYS_WRITE && bytes.Contains(mem(a[1], a[2]), []byte(line))
 }
 
 // allocates reports whether a call may need more room on the disk.

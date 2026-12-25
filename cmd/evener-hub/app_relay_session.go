@@ -297,11 +297,6 @@ func (r *hubRelay) acquireRelaySession(
 			r.mu.Lock()
 			if r.canonical[canonicalRef] != existing || existing.err != nil {
 				err := existing.err
-				if existing.established {
-					// It was ready and has ended since, with the request
-					// that needed it.
-					err = nil
-				}
 				r.mu.Unlock()
 				// A relay that was closed, as when its last reader left, is no
 				// answer for this request: it opens the next one.

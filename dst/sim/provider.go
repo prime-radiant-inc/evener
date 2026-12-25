@@ -67,11 +67,6 @@ type Call struct {
 	heard   []chatMessage // the request, until it is answered
 }
 
-// puts reports whether a tool call with this id comes from the answer to c.
-func (c *Call) puts(id string) bool {
-	return strings.HasPrefix(id, fmt.Sprintf("call_%s_%d_%d_", c.Marker, c.Round, c.Try))
-}
-
 func newProvider(w *World) *Provider {
 	return &Provider{w: w, Models: []string{"sim-1"}, asked: map[string]int{}, rounds: map[string]int{}, balked: map[string]string{}, briefs: map[string]string{}}
 }

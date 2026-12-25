@@ -32,6 +32,7 @@ export class World {
     this.uncaughtList = [];
     this.finished = [];
     this.armed = null;
+    this.hits = {};
   }
   effect(realm, e) {
     this.effects.push(realm === this.current ? e : { ...e, client: realm.id });
@@ -145,6 +146,12 @@ export class World {
       });
     });
   }
+  // The conversation on screen as a late action ends: by the time the caller hears of the end, the next action may
+  // have opened another one.
+  shown(realm) {
+    const ref = this.kind.view(realm)?.open?.ref;
+    return ref === undefined ? {} : { ref };
+  }
   // Clients other than the addressed one that have something to do, with the time it is due.
   wake() {
     let wake;
@@ -177,6 +184,10 @@ const OPS = {
   },
   reset(request) {
     this.clear(request.seed);
+  },
+  // How often the places ran that dstbuild -marks has marked in the clients.
+  hits() {
+    return { result: this.hits };
   },
   debug(request) {
     this.debug = request.on !== false;
@@ -268,7 +279,7 @@ const OPS = {
     const realm = this.realm(request.client);
     const id = `${realm.id}/${realm.boot}/${++realm.serial}`;
     if (realm.action !== null) {
-      this.finished.push({ act: realm.action, taken: false, reason: "abandoned" });
+      this.finished.push({ act: realm.action, taken: false, reason: "abandoned", ...this.shown(realm) });
       realm.waiters = [];
     }
     realm.action = id;
@@ -277,7 +288,7 @@ const OPS = {
     const end = (result) => {
       if (realm.action !== id) return;
       realm.action = null;
-      if (answered) this.finished.push({ act: id, ...result });
+      if (answered) this.finished.push({ act: id, ...result, ...this.shown(realm) });
       else outcome = result;
     };
     realm.task(() => {

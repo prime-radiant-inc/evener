@@ -19,11 +19,6 @@ export const session = (phone) => (refOf(phone) === null ? null : phone.screen);
 export async function toBoard(phone) {
   for (let i = 0; phone.route !== null && phone.route.name !== "Sessions"; i++) {
     const hubs = phone.route.name === "Hubs" ? find(phone.screen, testId("group:saved-hubs")) : null;
-    // Whoever leaves a form with something typed in it is asked about that, and wants to go on.
-    if (/^Discard/.test(phone.device.dialogs.at(-1)?.title ?? "")) {
-      await phone.choose(/^Discard/);
-      continue;
-    }
     if (i > 8 || (phone.route.name === "Hubs" && hubs === null)) return false;
     if (!(hubs === null ? await phone.back() : await phone.press(find(hubs, enabled)))) return false;
   }

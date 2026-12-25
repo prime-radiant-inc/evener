@@ -24,8 +24,8 @@ export function view(realm) {
   if (toasts.length > 0) out.toasts = toasts;
   const alerts = findAll(container, (el) => el.props.accessibilityRole === "alert").map(textOf);
   const preferences = phone.screen === null ? null : propsAbove(phone.screen, (p) => p.value?.offlineStorageUnavailable !== undefined)?.value;
-  const shortcuts = preferences?.snapshot?.keybindings; // its page says so, whichever page is in front
-  if (shortcuts?.draftError || shortcuts?.storageUnavailable || preferences?.offlineStorageUnavailable) alerts.push(shortcuts?.draftError ?? "shortcuts: storage unavailable");
+  const shortcuts = preferences?.snapshot?.keybindings; // its page says so, whichever page is in front, and heeds the read made without a connection only while there is none
+  if (shortcuts?.draftError || shortcuts?.storageUnavailable || (preferences?.offlineStorageUnavailable && !preferences.connected)) alerts.push(shortcuts?.draftError ?? "shortcuts: storage unavailable");
   if (alerts.length > 0) out.alerts = alerts;
   if (device.dialogs.length > 0) out.dialog = { title: device.dialogs.at(-1).title, buttons: device.dialogs.at(-1).buttons.map((b) => b.label) };
   const screen = conversationScreen(container);
@@ -40,19 +40,8 @@ export function view(realm) {
       canStart: start !== null && enabled(start),
       ...(problem === null ? {} : { error: textOf(problem) }),
     };
-  } else {
-    const aside = laidAside(device.disk);
-    if (aside !== "") out.aside = aside;
   }
   return out;
-}
-
-// The words that the app has saved of a new-session form, and that it shows when the form is opened again.
-function laidAside(disk) {
-  for (const { db } of disk.databases.values())
-    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'creation_drafts'").get() !== undefined)
-      return db.prepare("SELECT draft FROM creation_drafts").all().map((row) => JSON.parse(row.draft).prompt ?? "").join("\n");
-  return "";
 }
 
 export const isRow = (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("board-row:");
@@ -144,8 +133,7 @@ export function pane(screen, realm) {
 }
 
 // Saved history pages from its own oldest row until a page comes back empty, and keeps the live cursor meanwhile.
-const hasOlder = ({ savedView, pagesBefore, olderCursor, trimmedAbove }) =>
-  (savedView ? !savedView.exhausted && (pagesBefore !== false || savedView.cursor !== null) : olderCursor !== null || trimmedAbove);
+const hasOlder = ({ savedView, olderCursor, trimmedAbove }) => (savedView ? !savedView.exhausted : olderCursor !== null || trimmedAbove);
 
 // The phone gives no state to what only shows once it is recorded.
 const base = (row, kind, text, extra) => ({ key: row.transcriptKey ?? row.id, kind, text, images: [], status: "completed", pending: false, turn: row.turnId ?? "", ...extra });

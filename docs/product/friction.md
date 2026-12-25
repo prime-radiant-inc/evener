@@ -33,7 +33,7 @@ and should not be presented as reproduced production incidents.
 | Case | Priority | User-visible consequence | Owning subsystems |
 | --- | --- | --- | --- |
 | [C01](#c01-browser-first-connection) | High | First browser connection failure needs Retry | S02, S05 |
-| [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped for open forms; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
+| [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped, also after a reload; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
 | [C06](#c06-rejected-image-message-recovery) | Medium | Rejected image messages cannot be restored intact for correction | S03, S11 |
 | [C07](#c07-model-discovery-and-default-launch) | Medium | Model discovery delays default launch and stays failed in an open form | S02, S03, S16 |
@@ -109,7 +109,7 @@ overwrite the active client's state. Successful connection retires recovery.
 results, finishes `spawned` partial errors without re-spawning, rolls back
 `preExecSpawnError` refusals as `notAccepted`, and marks post-exec spawn
 failures or pre-spawn crashes `uncertain` (`retryDisposition: "blocked"`).
-Browser (`pendingStart` in memory) and mobile-native (`CreationDraft.clientMutationId`
+Browser (`pendingStart` in the [saved form](message-recovery.md#the-new-session-form)) and mobile-native (`CreationDraft.clientMutationId`
 in `creation_drafts`) reuse the key across transport drops and transient errors
 while the draft stays unchanged, clear or refresh it on edits or host switches,
 clear it on `notAccepted` and `blocked`, and leave older hubs and older or offline
@@ -137,17 +137,18 @@ feature a repeated fork makes another session, and the Expo app asks first.
 [hubThreadStart](../../cmd/evener-hub/app_threadlifecycle.go),
 [RemoteHubSource.StartThread](../../cmd/evener-hub/internal/appsource/remote_hub_mutations.go),
 [apiTreeSources](../../cmd/evener-hub/web_api_tree.go),
-browser [Spawn.tsx](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx), and
+browser [Spawn.tsx](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx) and
+[spawnDrafts.ts](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDrafts.ts), and
 native [newSession.ts](../../mobile-native/src/newSession.ts). Covered by
 deterministic unit and integration tests (`creation_store_test.go`,
-`app_threadstart_idempotency_test.go`, `Spawn.submit.test.tsx`,
+`app_threadstart_idempotency_test.go`, `Spawn.submit.test.tsx`, `Spawn.savedForm.test.tsx`,
 `creationDraftRepository.test.ts`, and `newSession.test.ts`).
 
-**Resolved — retry-safe manual recovery.** Retrying Start on the unchanged open
-browser Spawn pane or native New session form against a capable hub and target
-host recovers the exact created session and Turn 1 without creating duplicates,
-and native persists the key in `creation_drafts` across app restarts until the
-draft is edited or cleared.
+**Resolved — retry-safe manual recovery.** Retrying Start on the unchanged
+browser or native New session form against a capable hub and target host
+recovers the exact created session and Turn 1 without creating duplicates. Both
+keep the key with the saved form, across a reload of the page or a restart of
+the app, until the form is edited or cleared.
 
 **Deferred.** Background auto-retry after closing the new-session form, a
 multi-draft pending-launches queue or UI, `evener/thread/start/cancel`

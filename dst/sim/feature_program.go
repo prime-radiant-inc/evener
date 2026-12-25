@@ -139,8 +139,6 @@ func (r *Runner) insist(method string, params map[string]any, done func(outcome 
 
 // question is one that a record holds and nobody has answered yet.
 type question struct {
-	thread  string
-	at      int64
 	headers []string
 }
 
@@ -174,7 +172,7 @@ func (w *World) questioned(data []byte) {
 			if json.Unmarshal([]byte(x.Args), &args) != nil || len(args.Questions) == 0 {
 				continue
 			}
-			q := &question{thread: m.Params.Ref, at: w.Now().Microseconds()}
+			q := &question{}
 			for _, one := range args.Questions {
 				q.headers = append(q.headers, one.Header)
 			}

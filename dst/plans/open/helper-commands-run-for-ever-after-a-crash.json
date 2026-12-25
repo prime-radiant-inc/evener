@@ -1,0 +1,43 @@
+{
+ "name": "helper-commands-run-for-ever-after-a-crash",
+ "guards": "^stuck",
+ "seed": 1,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "uses": [
+  "tree"
+ ],
+ "steps": [
+  {
+   "at": 100,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 2000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [crew 1001 1 1 20000] [say]"
+  },
+  {
+   "at": 8000,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  },
+  {
+   "at": 12000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [say]"
+  }
+ ]
+}

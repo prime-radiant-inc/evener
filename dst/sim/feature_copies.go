@@ -173,7 +173,7 @@ func (r *Runner) fork(c *Client, s Step) {
 	if p := c.Proc; s.For > 0 && !r.versions.lacked("forks") {
 		// The copy opens by itself. Whoever still sees the old conversation asks for it again.
 		r.W.After(ms2(int(s.For)), func() {
-			if v := c.Look(); c.Proc != p || p.Exited || v == nil || v.Open == nil || v.Open.Ref != r.refOf(from) || asked.failed || r.visited[c] > asked.at ||
+			if v := c.Look(); c.Proc != p || p.Exited || v == nil || v.Open == nil || v.Open.Ref != r.refOf(from) || asked.failed || r.left[c] > asked.at ||
 				asked.got != "" && c.Host.Kind == "web" { // a wide page shows the new conversation beside the old one
 				return
 			}
@@ -216,6 +216,9 @@ func (r *Runner) forkPoint(chat *Chat, marker string, found func(key string)) {
 // offered reports whether a client offers in the box of a copy what was said
 // in the conversation that it is a copy of.
 func (r *Runner) offered(chat *Chat, marker string) bool {
+	if chat != nil && chat.copying != nil && chat.copying.before == marker {
+		return true
+	}
 	copied := chat != nil && chat.From != nil
 	for _, old := range r.Chats { // the box outlasts a Clear
 		copied = copied || chat != nil && old.Of == chat.Slot && old.From != nil
@@ -282,6 +285,11 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		}
 		old := *source
 		old.Slot, old.Of, old.Gone, old.Born = 1000+len(r.Chats), source.Slot, "cleared", asked
+		for _, x := range r.recitals {
+			if x.chat == source {
+				x.chat = &old
+			}
+		}
 		if old.Ref != "" { // it had taken the address over; its own name is all that is left to it
 			old.Ref = cmp.Or(old.Host, "local") + ":" + old.ID
 		}
@@ -424,8 +432,8 @@ func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
 	}
 }
 
-// undone finds conversations that are what they were before a Clear again,
-// which a crash of the daemon can do.
+// undone finds conversations that are what they were before a Clear again. What
+// follows from that in one of them is no other fault.
 func (r *Runner) undone() {
 	for _, old := range r.chats() {
 		c := r.Chats[old.Of]
@@ -436,12 +444,7 @@ func (r *Runner) undone() {
 		if !r.ask("thread/read", map[string]any{"ref": r.refOf(c), "includeTurns": false}, &now) || now.Thread.ID != old.ID {
 			continue
 		}
-		what := fmt.Sprintf("chat %d is again what it was before the Clear at %v", c.Slot, old.Born)
-		if len(r.W.troubles) == 0 {
-			r.W.fault("disagree", what)
-		} else {
-			r.W.known("clear undone", what)
-		}
+		r.W.fault("disagree", fmt.Sprintf("chat %d is again what it was before the Clear at %v", c.Slot, old.Born))
 		old.ID, c.ID = c.ID, old.ID
 		old.File, c.File = c.File, old.File
 		old.From, c.From = c.From, old.From

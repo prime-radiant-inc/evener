@@ -1,0 +1,68 @@
+{
+ "seed": 780073,
+ "think": 3000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "uses": [
+  "eyes",
+  "spoil"
+ ],
+ "wake": true,
+ "steps": [
+  {
+   "at": 6741,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m6 [crew 1001 4 3 1859]"
+  },
+  {
+   "at": 10922,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 2
+  },
+  {
+   "at": 10942,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m8 [say]"
+  },
+  {
+   "at": 91318,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m27 [many 3 213]"
+  },
+  {
+   "at": 91946,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m28 [say]"
+  },
+  {
+   "at": 94251,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 2,
+   "text": "tasks",
+   "mode": "read",
+   "n": 25,
+   "for": 23821
+  },
+  {
+   "at": 97164,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m30 [say]"
+  }
+ ]
+}

@@ -119,6 +119,7 @@ type ActEnd struct {
 	Act    any    `json:"act"`
 	Taken  bool   `json:"taken"`
 	Reason string `json:"reason"`
+	Ref    string `json:"ref"` // the conversation on screen at the end
 }
 
 func (h *Host) call(req map[string]any) (*Reply, error) {
@@ -182,6 +183,7 @@ type Client struct {
 	since    time.Duration   // when it last connected
 	changed  bool            // something was done to it since it was last filmed
 	did      int             // how often something was done to it
+	acts     int             // how often its user did something that may change what a list of it shows
 	frames   int             // messages that reached it
 	wrote    []time.Duration // when its user wrote or answered something
 }
@@ -306,7 +308,7 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	}
 	for _, a := range r.Acts {
 		if c.w.OnAct != nil {
-			c.w.OnAct(c.actKey(a.Act), a.Taken, a.Reason)
+			c.w.OnAct(c.actKey(a.Act), a)
 		}
 	}
 	for _, e := range r.Effects {
@@ -533,6 +535,9 @@ func (c *Client) actKey(act any) string { return fmt.Sprintf("%s/%d/%v", c.ID, c
 func (c *Client) Act(action map[string]any) (taken bool, reason, pending string) {
 	if !slices.Contains([]any{"open", "leave", "load-older", "draft", "rename", "archive", "stop"}, action["do"]) {
 		c.wrote = append(c.wrote, c.w.Now())
+	}
+	if !slices.Contains([]any{"send", "draft", "rename", "stop", "answer"}, action["do"]) {
+		c.acts++
 	}
 	raw := c.do(map[string]any{"op": "act", "action": action})
 	var out struct {

@@ -243,6 +243,7 @@ describe("drafts across navigation", () => {
 			removeHub: repository.removeHub.bind(repository),
 			imageInputs: repository.imageInputs.bind(repository),
 			refsWithDrafts: repository.refsWithDrafts.bind(repository),
+			captureDestination: repository.captureDestination.bind(repository),
 		};
 		const library = new DraftLibrary(() => storage);
 		const from = { hubId: "one", sessionRef: "old" };

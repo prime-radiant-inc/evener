@@ -71,13 +71,13 @@ var _ = Register(&Feature{
 			}
 		}
 		r.versions = v
-		if far := r.W.Far; far != nil {
-			r.W.K.First().Build, far.Build = "1f3a5c7e9b20", "8d6b4a2c0e13"
-		}
 		r.W.K.OnImage, r.W.K.Edit, r.W.K.Net.Pass = v.started, v.edit, v.pass
 		r.W.Asks, r.W.Says = v.ask, v.say
 		for _, p := range r.W.K.Procs() { // the second machine is up already
 			v.started(p)
+		}
+		if far := r.W.Far; far != nil {
+			r.W.K.First().Build, far.Build = "1f3a5c7e9b20", "8d6b4a2c0e13"
 		}
 		return nil
 	},

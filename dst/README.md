@@ -113,10 +113,28 @@ for, and how to provoke it, stays out, because the simulator must find it by its
 change to the code around such a fix changes the patch with it; one that no longer
 applies is reported as not built.
 
+For a missed case, `dstrecall` also says whether the simulator got there at all. The
+program it searches counts how often each place ran that the patch changes; that
+changes nothing about a run. The line of the case lists them under `marks`:
+
+- `runs` is 0 at every place: no seed gets there. A kind of work, a fault or a wait is missing.
+- The place ran, but a `… holds` place, which counts when a changed or removed condition
+  is true, did not: the simulator gets there, but never in the state that matters.
+- That ran as well: the wrong thing happened, or something else has to come with it, and
+  no check noticed. Replay `seed`, the first one that came by, with `-v`.
+
+"around it" stands at the nearest statement that can be counted when the change is inside
+one; it can run without the changed part. What changes outside of functions has no mark, and neither has
+Swift. `dstbuild -undo fix.patch -marks -work DIR` builds the same program by hand and writes the
+places to `DIR/marks.json`; `-results` then has their counts under `hits`, by position in that list.
+
 `dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
 them, and CI does so on pull requests; every one must end without a problem. When a
-defect is fixed, add its plan here, with times instead of counted disk writes, so that
-it still means the same after the code has changed. `dst/plans/open` holds plans of
+defect is fixed, add its plan here, with times or named moments (`when` with a `file`),
+or with the kind of `line` that a write holds, instead of counted disk writes, so that it
+still means the same after the code has changed. A plan with `guards` also fails when one of its steps came to nothing: a fault
+that struck nobody, a moment that never came. `undo` names the case in
+`dst/recall` whose patch brings the defect back, if there is one. `dst/plans/open` holds plans of
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
 
@@ -134,6 +152,7 @@ defect as known. With the repair, that entry goes and the plan moves up to `dst/
 | `clients` | The client hosts and the protocol the simulator drives them with (`clients/PROTOCOL.md`) |
 | `real` | The same plans on real processes with a real browser |
 | `cmd` | The builder, the recall counter and the command that adds up tallies |
+| `hits` | The counters that `dstbuild -marks` puts into the program |
 | `tally` | What very many runs add up to |
 
 Production code is not changed: the builder uses `go build -overlay`.
@@ -171,31 +190,6 @@ there; every other step finds it by its number. The link is called `ssh` in
 `cut`, `stall` and `vanish`; `far-hub` ends the other hub in some way, `reboot`
 takes the power from the machine, and `"when":{"on":"far",...}` waits for a write
 of its hub.
-
-## Programs and conversations of other versions
-
-The feature `mixed` puts programs of different versions together and updates them in the
-middle of their work, in any order. The code of an older version is not at hand. `sim/older.go`
-has a table of novelties instead: what a program that lacks one does not offer when a
-connection opens, which methods and parameters it refuses, and which fields it leaves out.
-Everything between two programs passes through it.
-
-- `{"do":"version","on":"hub","text":"outline seen"}` says what a program lacks from the start.
-  `on` is `hub` (with the daemons it starts), `far` (the second machine), `app` (every client)
-  or one client.
-- `{"do":"upgrade","on":"hub","text":"outline"}` installs another program, which lacks what `text`
-  names. Daemons that run go on as they were. `mode` says how the old hub ends, `for` how long it takes.
-- The novelty `protocol` changes the number of the protocol, so both ends must have it or neither.
-
-The feature `past` puts conversations on the disk that older versions saved, before anything of this
-version has run there. The step is `found`:
-
-- `text` holds the messages, with ` | ` between them. One with `+` before it waits in the queue, one with
-  `~` was a steer that the running turn had just taken; neither has run yet, and both must run once.
-- `n` is the shape of the record (`shapeText` to `shapeTurns`, oldest first), `for` how the old program
-  ended (`endDone`, `endAsked`, `endCalled`, `endTorn`).
-- `mode` is any of `fold` (an old checkpoint), `jobs` (a job that ran, a helper of a retired kind),
-  `steer` (a reminder no turn had taken) and `pin` (pinned in an index of the old form).
 
 ## Programs and conversations of other versions
 

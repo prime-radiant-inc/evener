@@ -1,13 +1,13 @@
 diff --git a/agent/session_client_mutation.go b/agent/session_client_mutation.go
-index 8113fc2d81..a8a3b8b81b 100644
+index 4132aa2691..2a1c7df9a0 100644
 --- a/agent/session_client_mutation.go
 +++ b/agent/session_client_mutation.go
-@@ -780,7 +780,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
- 	// turn slot until its turn unwinds, but the human's answer is the input
- 	// that moves the session and must not lose to that slot. The parked turn
- 	// keeps the slot through settlement; the claim path names the answer.
--	answerableTurnID := s.answerableActiveTurnID()
-+	answerableTurnID := ""
- 	answerPromptPending := s.hasPendingAnswerPrompt()
+@@ -784,7 +784,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
+ 	}
+ 	var response appwire.TurnStartResponse
+ 	// Sampled before the serializer: its callbacks must never wait on s.mu.
+-	questionOpen := s.hasPendingAnswerPrompt()
++	questionOpen := false
  	lookup, err := s.acceptClientMutation(clientMutationSpec{
  		actor:         actor,
+ 		method:        clientMutationMethodStart,

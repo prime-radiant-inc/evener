@@ -7,7 +7,6 @@ import {
 	mutationErrorData,
 	needsHarnessReconnect,
 	servedWithoutDaemon,
-	refusedStopAsIdle,
 } from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
@@ -39,13 +38,19 @@ import {
 	type ConversationMutationSubmitter,
 	MutationNotSentError,
 } from "./conversation/state/conversationMutation";
-import { MutationOutboxSQLite, type RecoveryResendCommit } from "./mutationOutboxStorage";
+import {
+	MutationOutboxSQLite,
+	type MutationOutboxSQLiteOptions,
+	type RecoveryResendCommit,
+} from "./mutationOutboxStorage";
+import { drafts } from "./nativeDrafts";
 import { isSqliteStorageFailure, type SqliteSync } from "./sqliteSync";
 
 export interface NativeMutationRuntimeOptions {
 	createMutationId?: () => string;
 	now?: () => number;
 	getOwnClientId?: () => string | undefined;
+	releaseDraftCapture?: MutationOutboxSQLiteOptions["releaseDraftCapture"];
 	setInterval?: MutationOutboxOptions["setInterval"];
 	clearInterval?: MutationOutboxOptions["clearInterval"];
 }
@@ -258,11 +263,11 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			createMutationId: this.#createMutationId,
 			now: this.#now,
 			getOwnClientId: options.getOwnClientId ?? identity.ownClientId,
+			releaseDraftCapture: options.releaseDraftCapture,
 		});
 		this.#dispatcher = new MutationDispatcher(this.storage, {
 			getClient: (targetRef) => this.#getClient(targetRef),
 			onStorageChange: (targetRefs) => this.#notifyStorageChange(targetRefs),
-			settlesRefusal: (record, error) => record.method === "turn/interrupt" && refusedStopAsIdle(error),
 			onBlockedMutation: (targetRef) => this.#blockAfterUnknownOutcome(targetRef),
 		});
 		const outboxOptions: MutationOutboxOptions = {
@@ -1113,6 +1118,7 @@ function createNativeMutationRuntime(): NativeMutationRuntime {
 	const database = openDatabaseSync("evener-mutations.db");
 	database.execSync("PRAGMA journal_mode = WAL");
 	return new NativeMutationRuntime(database as unknown as SqliteSync, {
+		releaseDraftCapture: (token) => drafts.releaseCapture(token),
 		setInterval: (callback, milliseconds) => globalThis.setInterval(callback, milliseconds) as unknown as number,
 		clearInterval: (intervalId) =>
 			globalThis.clearInterval(intervalId as unknown as ReturnType<typeof globalThis.setInterval>),

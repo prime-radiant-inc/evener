@@ -82,13 +82,10 @@ var _ = Register(&Feature{
 			note, saved := "", stateOf(c)
 			for _, x := range rec.Entries {
 				for _, call := range x.Calls {
-					if !call.Result && call.Name == "notes_agent_set" {
+					if !call.Result && !x.Old && call.Name == "notes_agent_set" { // a copy begins without a note
 						note = noteMark.FindString(x.Raw)
 					}
 				}
-			}
-			if c.From != nil && note != "" && strings.Contains(contentOf(c.From.File), note) {
-				continue // a copy takes over the conversation, not the note beside it
 			}
 			if done := rec.results("notes_agent_set"); note != "" && done && !strings.Contains(saved, note) {
 				r.W.fault("lost", fmt.Sprintf("the note %s of chat %d was reported as recorded, but is not saved", note, c.Slot))
@@ -96,11 +93,6 @@ var _ = Register(&Feature{
 		}
 	},
 })
-
-func contentOf(file string) string {
-	b, _ := os.ReadFile(file)
-	return string(b)
-}
 
 // stateOf is what is saved about a conversation besides its record.
 func stateOf(c *Chat) string {
@@ -171,7 +163,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 			}
 		}
 		if c.Daemon.Exited || rec.asking() || c.Gone == "cleared" {
-			continue // delivered when the session is resumed, or has its answer
+			continue // delivered when the session is resumed, or has its answer; nobody goes on with a cleared one
 		}
 		text := plain.Replace(told.String())
 		for _, x := range rec.Entries {
@@ -179,7 +171,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 				continue
 			}
 			for _, call := range x.Calls {
-				if !call.Result {
+				if !call.Result || x.Old { // jobs and helpers of its source do not report to a copy
 					continue
 				}
 				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) && !sawEnd(text, m[1]) && !c.copied(m[1]) {

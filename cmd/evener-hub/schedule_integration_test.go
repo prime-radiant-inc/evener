@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"sync"
@@ -703,8 +704,16 @@ func TestScheduleIntegration_DeadSessionWithUnfinishedInputTakesItsTurn(t *testi
 		}
 		accept("unfinished")
 		// The files as they are now are the ones a kill leaves: closing the
-		// session would settle it first.
-		if err := os.CopyFS(f.spawner.stateDir, os.DirFS(running)); err != nil {
+		// session would settle it first. A save still under way can rename its
+		// temporary file while the copy is taken; that copy is taken again.
+		killed := t.TempDir()
+		for err := os.CopyFS(killed, os.DirFS(running)); err != nil; err = os.CopyFS(killed, os.DirFS(running)) {
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			killed = t.TempDir()
+		}
+		if err := os.CopyFS(f.spawner.stateDir, os.DirFS(killed)); err != nil {
 			t.Fatal(err)
 		}
 		f.web.cfg.Past.RefreshOne(sess.ID())

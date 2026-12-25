@@ -167,10 +167,6 @@ Last release sends
 shares an [upstream connection](../internals/evener-hub-web-routing.md#session-snapshot-and-live-delivery)
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
-Requests that need a relay another request is starting wait for it. When that
-request is withdrawn, its client leaves, or a deletion refuses it before it
-subscribes, they start the relay themselves; only a refusal by the source reaches
-all of them.
 
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
@@ -316,15 +312,19 @@ for the background queue.
 ## Sending and recovering work
 
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
-  keeps prompt and attachments in page memory by working directory. Defaults,
+  keeps a draft by working directory and saves each one with something to lose:
+  text, choices and the launch ID of an unanswered Start in local storage,
+  attachment bytes in IndexedDB. A reload, a new tab or a return opens
+  [the saved form](message-recovery.md#the-new-session-form), and only Start sends
+  it. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
   host. A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
-  retry reuses the launch ID, also after the hub refuses a retry because it
-  cannot reach the host while an earlier attempt's outcome is unknown.
-  Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
+  retry reuses the launch ID, also after a reload, and after the hub refuses a
+  retry because it cannot reach the host while an earlier attempt's outcome is
+  unknown. Success clears the saved form and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
   A failed Start or Resume attaches the harness's full report to the request's
   error. For Start the [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)

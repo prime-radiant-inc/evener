@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -63,14 +64,13 @@ func markersIn(text string) []string {
 // Check compares everything at the end of a settled run.
 func (r *Runner) Check() {
 	w := r.W
+	r.identify()
 	for i, e := range r.Ends {
 		r.Ends[i].Session = cmp.Or(e.Session, e.chat.ID)
 	}
 	owner := map[string]int{} // which conversation a marker was sent to
 	for _, s := range r.Sent {
-		if !s.moved {
-			owner[s.Marker] = s.Chat
-		}
+		owner[s.Marker] = s.Chat
 	}
 	r.checkFiles()
 	r.files.check(r)
@@ -80,8 +80,19 @@ func (r *Runner) Check() {
 	r.checkTurndowns()
 	r.checkLogs()
 	r.gazes = nil // from here on the checks open and close things themselves
+	// A timer may wake a conversation while the clients are looked at, or a
+	// client may send what it kept: a phone tries again after half a minute.
+	found, asked := len(w.Problems), len(w.Provider.Calls)
 	shown, views := r.look()
-	// A timer may have woken a conversation while the clients were looked at.
+	for range 3 {
+		if len(w.Provider.Calls) == asked && w.Provider.active == 0 || w.stopped() {
+			break
+		}
+		w.Problems = w.Problems[:found]
+		r.settled()
+		found, asked = len(w.Problems), len(w.Provider.Calls)
+		shown, views = r.look()
+	}
 	records := map[int]*Record{}
 	for _, c := range r.chats() {
 		if c.File == "" || c.Gone == "deleted" {
@@ -99,6 +110,7 @@ func (r *Runner) Check() {
 	r.checkMessages(records, shown)
 	r.checkAnswers(records)
 	r.checkCommands(records)
+	r.checkMemory()
 	r.checkRequests(records)
 	r.checkDeliveries(records)
 	r.checkWork(true)
@@ -130,6 +142,12 @@ func (r *Runner) chats() []*Chat {
 	return out
 }
 
+// justAsked reports whether the model was asked something a moment ago.
+func (r *Runner) justAsked() bool {
+	calls := r.W.Provider.Calls
+	return len(calls) > 0 && time.Duration(calls[len(calls)-1].At)*time.Microsecond > r.W.Now()-5*time.Second
+}
+
 // look opens every conversation in every client and in one of each kind that
 // has never been used, and compares what they show.
 func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*ViewState) {
@@ -156,6 +174,15 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 		out[c.Slot] = map[string]*PaneState{}
 		fresh := map[string]*PaneState{}
 		views := r.OpenEverywhere(c)
+		if r.justAsked() { // a timer ran out, say
+			r.quiet(5*time.Second, time.Minute)
+			views = r.OpenEverywhere(c)
+		}
+		for _, x := range w.Clients {
+			if v := views[x.ID]; v != nil && v.Open != nil {
+				r.idleStops(x, v.Open.Pending)
+			}
+		}
 		var rec *Record
 		if c.File != "" {
 			rec, _ = r.record(c)
@@ -178,9 +205,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 			if p.Loading {
 				w.fault("stuck", fmt.Sprintf("%s is still loading chat %d", id, c.Slot))
 			}
-			if x.failedTurn() != "" {
-				w.known("a web page opened after a turn failed has a warning that the others do not have", fmt.Sprintf("%s, chat %d: %s", id, c.Slot, p.Error))
-			} else if p.Error != "" {
+			if p.Error != "" {
 				w.fault("stuck", fmt.Sprintf("%s shows an error for chat %d: %s", id, c.Slot, p.Error))
 			}
 			if p.CanStop || p.Status == "active" || p.Status == "running" || p.Status == "working" {
@@ -199,15 +224,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 			for _, x := range p.Pending {
 				if x.State == "uncertain" && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
-					asleep := p.Status == "notLoaded" // only a daemon could tell, and nothing starts it
-					switch {
-					case asleep && r.client(id).Host.Kind == "web":
-						w.known("a browser does not find out whether a message arrived while its conversation sleeps", what)
-					case asleep:
-						w.known("C05", what)
-					default:
-						w.fault("stuck", what)
-					}
+					w.fault("stuck", what)
 				}
 				if (x.State == "sending" || x.State == "waiting") && unsure {
 					continue // it waits for the person to decide about the one before
@@ -229,10 +246,11 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if x.Status == "running" || x.Status == "inProgress" || x.Status == "in_progress" {
 					what := fmt.Sprintf("%s: row %q (%s) in chat %d is %s for ever", id, x.Text, x.Kind, c.Slot, x.Status)
 					switch {
-					case c.Cut && x.Kind == "tool":
-						w.known("a call without an end", what) // its record holds neither a result nor the end of the turn
+					case c.Cut && x.Kind == "tool": // its record holds neither a result nor the end of the turn
+						w.known("a call without an end", what)
+					case w.misread:
+						w.known("a damaged index is believed", what)
 					case c.undone && !unused:
-						w.known("clear undone", what)
 					default:
 						w.fault("stuck", what)
 					}
@@ -248,7 +266,6 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				continue
 			}
 			if c.undone && diffRows(f.Rows, p.Rows) != "" {
-				w.known("clear undone", fmt.Sprintf("%s still shows the conversation that a crash took back in chat %d", id, c.Slot))
 				continue
 			}
 			if p.Title != f.Title {
@@ -256,6 +273,18 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 			}
 			if d := diffRows(f.Rows, p.Rows); d != "" {
 				w.fault("disagree", fmt.Sprintf("chat %d in a fresh client and in %s (%d and %d rows): %s", c.Slot, id, len(f.Rows), len(p.Rows), d))
+			}
+			var there []string
+			for _, y := range slices.Concat(p.Rows, p.Pending) {
+				there = append(there, markersIn(y.Text)...)
+			}
+			there = append(there, markersIn(p.Draft.Text)...)
+			for _, y := range f.Pending {
+				for _, m := range markersIn(y.Text) {
+					if !slices.Contains(there, m) {
+						w.fault("hidden", fmt.Sprintf("message %s of chat %d waits (%s) in a fresh client, but %s does not show it", m, c.Slot, y.State, id))
+					}
+				}
 			}
 		}
 		r.survey(c, len(all) == 1)
@@ -268,7 +297,24 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 // that of a client that was never used. A phone shows no list beside an open
 // conversation.
 func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
-	said := map[string]bool{}
+	said, waited := map[string]bool{}, false
+	// The hub asks another machine for its titles only now and then, and the
+	// clients were looked at one after the other.
+	again := func(x *Client, same bool) string {
+		if !waited {
+			waited = true
+			r.W.Run(30*time.Second, nil)
+		}
+		f := slices.IndexFunc(r.W.Clients, func(c *Client) bool { return c.ID == freshOf(x) })
+		if f < 0 {
+			return ""
+		}
+		v, w := x.Look(), r.W.Clients[f].Look()
+		if v == nil || w == nil || len(v.Sessions) == 0 || len(w.Sessions) == 0 {
+			return ""
+		}
+		return diff(r.listLines(w.Sessions, same), r.listLines(v.Sessions, same))
+	}
 	for _, c := range r.chats() {
 		views := all[c.Slot]
 		for _, x := range r.W.Clients {
@@ -277,7 +323,11 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 				continue
 			}
 			same := r.versions.alike(r.W.Clients, x.ID, freshOf(x)) // an older program may know nothing of unread
-			if d := diff(listLines(f.Sessions, same), listLines(v.Sessions, same)); d != "" && !said[x.ID+d] {
+			d := diff(r.listLines(f.Sessions, same), r.listLines(v.Sessions, same))
+			if d != "" && slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.Host != "" }) {
+				d = again(x, same)
+			}
+			if d != "" && !said[x.ID+d] {
 				said[x.ID+d] = true
 				r.W.fault("disagree", fmt.Sprintf("session list of a fresh client and of %s: %s", x.ID, d))
 			}
@@ -285,14 +335,35 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 	}
 }
 
+// keepsSeen reports whether the hub knows of all these sessions what somebody
+// has read.
+func (r *Runner) keepsSeen(list []Listed) bool {
+	return !slices.ContainsFunc(list, func(x Listed) bool { return !r.knowsSeen(x.Ref) })
+}
+
+// knowsSeen reports whether the hub knows what somebody has read of a session.
+// It does not in an older version, nor of a session without a daemon or of
+// which no turn has ended: then every device goes by what it showed itself.
+func (r *Runner) knowsSeen(ref string) bool {
+	if hub := r.versions.hub(); slices.Contains(hub, "seen") || slices.Contains(hub, "facts") {
+		return false
+	}
+	c := r.chatOf(ref)
+	if c == nil || c.File == "" || c.Daemon == nil || c.Daemon.Exited {
+		return false
+	}
+	b, _ := os.ReadFile(c.File)
+	return bytes.Contains(b, []byte(`"TURN_COMPLETION"`))
+}
+
 // freshOf names the client of the same kind that is used for the first time
 // when everything has settled.
 func freshOf(c *Client) string { return "fresh-" + c.Host.Kind }
 
-func listLines(list []Listed, unread bool) []string {
+func (r *Runner) listLines(list []Listed, unread bool) []string {
 	var out []string
 	for _, x := range list {
-		out = append(out, fmt.Sprintf("%s|%s|%s|needsYou=%v|unread=%v", x.Ref, x.Title, x.Status, x.NeedsYou, unread && x.Unread))
+		out = append(out, fmt.Sprintf("%s|%s|%s|needsYou=%v|unread=%v", x.Ref, x.Title, x.Status, x.NeedsYou, unread && x.Unread && r.knowsSeen(x.Ref)))
 	}
 	return out
 }
@@ -347,64 +418,62 @@ func diff(a, b []string) string {
 	return fmt.Sprintf("row %d is %s and %s", i+1, at(a), at(b))
 }
 
+// previewed is how much of a long text a client has before its row is looked at.
+const previewed = 512
+
+// shownOf returns the part of a long text that a client shows, when that is
+// only its beginning. Messages that were sent on together are one such text.
+func shownOf(text string, rows []string) string {
+	for _, row := range rows {
+		if len(row) == previewed && len(text) > previewed && strings.HasPrefix(text, row) {
+			return row
+		}
+	}
+	return text
+}
+
 // compareRecord checks that a client shows the messages and answers of the
 // saved record, in the record's order.
 func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 	if rec == nil || p.HasOlder {
 		return
 	}
-	delivered, loose := map[string]bool{}, map[string]bool{}
-	canceled := map[string]bool{} // Stop came before the words were given out
+	delivered := map[string]bool{}
 	for _, e := range rec.Entries {
 		delivered[e.Said] = true
 		for _, x := range e.Calls {
-			if x.Result {
-				delivered[x.ID], canceled[x.ID] = !x.Failed, x.Failed
+			if x.Result && !x.Failed { // a call that a crash cut off fails when the session goes on
+				delivered[x.ID] = true
 			}
 		}
 	}
-	var saved, seen []string
-	// Of a message over 16 KiB, a list of rows holds only the beginning. Words
-	// that were steered in together make one message.
-	clipped := map[string]bool{}
-	for _, e := range rec.Entries {
-		switch e.Kind {
-		case "USER_INPUT", "STEERING":
-			marks := markersIn(e.Text)
-			saved = append(saved, marks...)
-			if len(e.Text) > 16<<10 {
-				for _, m := range marks[len(markersIn(e.Text[:16<<10])):] {
-					clipped[m] = true
-				}
-			}
-		case "ASSISTANT":
-			// What the model says counts as said once it is marked as given
-			// to the person or the call that says it has its result. An older
-			// version left no such mark, and a copy may have been taken right
-			// between the words and the mark, so both are right then.
-			marks := answerMark.FindAllString(e.Text, -1)
-			if !slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return x.Name == "communicate" && !delivered[x.ID] }) {
-				saved = append(saved, marks...)
-			} else if e.Turn == "" || e.Old || slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return canceled[x.ID] }) {
-				for _, m := range marks {
-					loose[m] = true
-				}
-			}
-		}
-	}
+	var saved, seen, begun []string
 	for _, x := range p.Rows {
 		switch x.Kind {
 		case "user", "steering":
 			seen = append(seen, markersIn(x.Text)...)
+			begun = append(begun, x.Text)
 		case "assistant":
-			for _, m := range answerMark.FindAllString(x.Text, -1) {
-				if !loose[m] {
-					seen = append(seen, m)
+			seen = append(seen, answerMark.FindAllString(x.Text, -1)...)
+		}
+	}
+	for _, e := range rec.Entries {
+		switch e.Kind {
+		case "USER_INPUT", "STEERING":
+			saved = append(saved, markersIn(shownOf(e.Text, begun))...)
+		case "ASSISTANT":
+			// What the model says counts as said once it is marked as given
+			// to the person or the call that says it has its result. An older
+			// version left no such mark, and a copy may have been taken right
+			// between the words and the mark: then it may be shown, in its place.
+			open := slices.ContainsFunc(e.Calls, func(x SavedCall) bool { return x.Name == "communicate" && !delivered[x.ID] })
+			for _, m := range answerMark.FindAllString(e.Text, -1) {
+				if !open || (e.Turn == "" || e.Old) && slices.Contains(seen, m) {
+					saved = append(saved, m)
 				}
 			}
 		}
 	}
-	saved = slices.DeleteFunc(saved, func(m string) bool { return clipped[m] && !slices.Contains(seen, m) })
 	if d := diff(saved, seen); d != "" {
 		r.W.fault("disagree", fmt.Sprintf("chat %d on disk and in a fresh client: %s\n disk %v\n shown %v", c.Slot, d, saved, seen))
 	}
@@ -451,14 +520,21 @@ func (r *Runner) checkRecords(records map[int]*Record, owner map[string]int) {
 func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string]*PaneState) {
 	w := r.W
 	saved := map[string]int{}
-	entry := map[string]Entry{}
-	book := map[string]int{} // whose record it is in
+	book := map[string]int{}            // whose record it is in
+	ended := map[string]time.Duration{} // when somebody cleared the conversation that holds the message; the one that goes on comes last
+	along := map[string]bool{}          // what went with a steer, past an earlier message
 	for _, c := range r.chats() {
 		if rec := records[c.Slot]; rec != nil {
 			for i, e := range rec.Entries {
 				if (e.Kind == "USER_INPUT" || e.Kind == "STEERING") && !e.Old {
 					for _, m := range markersIn(e.Text) {
-						saved[m], entry[m], book[m] = i+1, e, c.Slot
+						saved[m], book[m], ended[m] = i+1, c.Slot, 1<<62
+						along[m] = e.Kind == "STEERING" && slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+							return s.Mode == "steer" && s.Marker != m && slices.Contains(markersIn(e.Text), s.Marker)
+						})
+						if c.Gone == "cleared" {
+							ended[m] = c.Born
+						}
 					}
 				}
 			}
@@ -482,6 +558,19 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 			}
 		}
 	}
+	// The message of an unconfirmed start stays in the new-session form, which has to be opened to show it.
+	for _, s := range r.Sent {
+		if c := r.client(s.Client); s.starting && s.Taken && saved[s.Marker] == 0 && kept[s.Marker] == "" && c.Host.Kind != "ios" && c.Running() {
+			if taken, why := r.act(c, map[string]any{"do": "form"}); taken || why == "pending" {
+				w.Run(time.Second, nil)
+				if v := c.Look(); v != nil && v.Starting != nil {
+					for _, m := range markersIn(v.Starting.Draft.Text) {
+						kept[m] = "in the new-session form of " + c.ID
+					}
+				}
+			}
+		}
+	}
 	r.checkRefusals(kept)
 	if r.Plan.Name != "" && !slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Taken }) {
 		w.fault("harness", "no message of this plan was taken, so it shows nothing")
@@ -491,6 +580,12 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		chat   int
 	}
 	last := map[lane]*Submission{}
+	later := func(a, b string) bool {
+		if ended[a] != ended[b] {
+			return ended[a] > ended[b]
+		}
+		return book[a] == book[b] && saved[a] > saved[b]
+	}
 	accepted := r.accepted()
 	for _, s := range r.Sent {
 		if c := r.Chats[s.Chat]; c != nil && (c.Gone == "deleted" || c.undone) {
@@ -506,20 +601,10 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) && !r.clearedSince(c, s.At) {
 			w.fault("stuck", fmt.Sprintf("message %s of %s waits in chat %d for ever, though nothing runs there and nobody pressed Stop", s.Marker, s.Client, s.Chat))
 		}
-		steered := entry[s.Marker].Kind == "STEERING" && slices.ContainsFunc(r.Sent, func(x *Submission) bool {
-			return x.Mode == "steer" && slices.Contains(markersIn(entry[s.Marker].Text), x.Marker) // which took it along
-		})
-		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again && !steered {
-			k := lane{s.Client, book[s.Marker]} // a cleared conversation begins a new record
-			if p := last[k]; p != nil && p.done <= s.At && saved[p.Marker] > saved[s.Marker] && !r.stoppedBetween(s.Chat, p.At, s.At) {
-				what := fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat)
-				if a, b := entry[p.Marker], entry[s.Marker]; a.Kind == "STEERING" && b.Kind == "USER_INPUT" && a.Turn == b.Turn {
-					// docs/product/session-input.md: pending steering rides in
-					// the prompt of the next queued message, after its text.
-					w.known("steering rides behind", what)
-				} else {
-					w.fault("order", what)
-				}
+		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again && !along[s.Marker] {
+			k := lane{s.Client, s.Chat}
+			if p := last[k]; p != nil && p.done <= s.At && later(p.Marker, s.Marker) && !r.stoppedBetween(s.Chat, p.At, s.At) {
+				w.fault("order", fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat))
 			}
 			last[k] = s
 		}
@@ -535,11 +620,13 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	})
 }
 
-// stoppedAfter reports whether somebody pressed Stop or ended the session after
-// a message was written.
+// stoppedAfter reports whether somebody pressed Stop, or ended the session, after a
+// message was written.
 func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
 	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && (e.Why == "stopped" || e.Why == "ended") && e.At >= s.At })
+		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool {
+			return e.Session == c.ID && (e.Why == "stopped" || e.Why == "closed" || e.Why == "ended") && e.At >= s.At
+		})
 	})
 }
 
@@ -585,6 +672,16 @@ func (r *Runner) clearedSince(c *Chat, from int64) bool {
 // by marker and by text: an answer to a question has no marker.
 func (r *Runner) accepted() map[string]bool {
 	out := map[string]bool{}
+	r.journals(func(_, state, text string) {
+		for _, m := range append(markersIn(text), text) {
+			out[m] = out[m] || state != "terminal"
+		}
+	})
+	return out
+}
+
+// journals goes through the messages that daemons took over.
+func (r *Runner) journals(each func(session, state, text string)) {
 	var files []string
 	for _, root := range r.W.roots() {
 		some, _ := filepath.Glob(filepath.Join(root, "home/.local/state/evener/projects/*/mutations/*.json"))
@@ -610,22 +707,30 @@ func (r *Runner) accepted() map[string]bool {
 		if err != nil || json.Unmarshal(b, &j) != nil {
 			continue
 		}
+		session := strings.TrimSuffix(filepath.Base(f), ".json")
 		for _, e := range j.Journal {
 			for _, x := range e.Payload.Input {
-				for _, m := range append(markersIn(x.Text), x.Text) {
-					out[m] = out[m] || e.State != "terminal"
-				}
+				each(session, e.State, x.Text)
 			}
 		}
 		for _, e := range j.Pending {
 			for _, x := range e.Input {
-				for _, m := range append(markersIn(x.Text), x.Text) {
-					out[m] = true
-				}
+				each(session, "pending", x.Text)
 			}
 		}
 	}
-	return out
+}
+
+// identify finds the conversations of which nothing could be saved but that a
+// daemon had their first message.
+func (r *Runner) identify() {
+	r.journals(func(session, _, text string) {
+		for _, c := range r.Chats {
+			if c.ID == "" && strings.HasPrefix(text, c.First+" [") {
+				c.ID = session
+			}
+		}
+	})
 }
 
 // checkAnswers compares what the model said with what was saved.
@@ -686,8 +791,8 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 				if x.Result {
 					continue
 				}
-				if n := results[x.ID]; n == 0 && w.hadBadDisk(e.At.Sub(Epoch), end) {
-					w.known("R01", fmt.Sprintf("the result of tool call %s (%s) in chat %d met a disk that took nothing", x.ID, x.Name, c.Slot))
+				if n := results[x.ID]; n == 0 && r.diedUnsaved(c.ID, e.At.Sub(Epoch), end) {
+					w.known("a daemon died while its disk took nothing", fmt.Sprintf("the result of tool call %s (%s) in chat %d is lost", x.ID, x.Name, c.Slot))
 				} else if n != 1 && !(n == 0 && (c.Daemon == nil || c.Daemon.Exited || broken[e.Turn] || c.Cut)) { // resuming the session settles it
 					kind := "lost"
 					if n > 1 {
@@ -708,8 +813,8 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			continue
 		}
 		what := fmt.Sprintf("answer %s, given at %.3fs, is not saved", AnswerMark(c), float64(c.At)/1e6)
-		if w.hadBadDisk(time.Duration(c.At)*time.Microsecond, time.Duration(c.Ended)*time.Microsecond+time.Second) {
-			w.known("R01", what)
+		if r.diedUnsaved(c.Session, time.Duration(c.At)*time.Microsecond, time.Duration(c.Ended)*time.Microsecond+time.Second) {
+			w.known("a daemon died while its disk took nothing", what)
 			continue
 		}
 		if r.cutInTurn(c) {
@@ -727,19 +832,21 @@ type cut struct {
 }
 
 // cutInTurn reports whether the power went while the turn of this answer was
-// still going on. The daemon syncs the rounds of a turn at its end, or with the
-// first entry a second after the last sync (writeTranscriptDeferredLocked).
+// still going on, and before the daemon had to sync the answer. The end of a
+// turn is synced at once.
 func (r *Runner) cutInTurn(c *Call) bool {
 	return c != nil && slices.ContainsFunc(r.cuts, func(e cut) bool {
-		at := e.at
-		if at < c.At || !slices.ContainsFunc(r.chats(), func(chat *Chat) bool { return chat.ID == c.Session && chat.Host == e.host }) {
+		if e.at < c.At || c.Done && e.at > c.Ended+(unsynced+tenth).Microseconds() || !slices.ContainsFunc(r.chats(), func(chat *Chat) bool { return chat.ID == c.Session && chat.Host == e.host }) {
 			return false
 		}
-		return slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
-			return x.Session == c.Session && x.Marker == c.Marker && (x.Round > c.Round || x == c && c.Did != "say") && x.At <= at && (!x.Done || x.Ended+2e6 >= at)
+		return c.Did != "say" || slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
+			return x.Session == c.Session && x.Marker == c.Marker && x.Round > c.Round && x.At <= e.at
 		})
 	})
 }
+
+// tenth of a second is what a daemon may need to write an answer down.
+const tenth = 100 * time.Millisecond
 
 // roundOf finds the round of the model that a mark in a record comes from.
 func (r *Runner) roundOf(session, mark string) *Call {
@@ -766,6 +873,18 @@ func (r *Runner) askedAgain(first, second *Execution) bool {
 	})
 }
 
+// diedUnsaved reports whether a fault of the disk that struck between two times
+// lasted until the daemon of a session died, so that what it could not save
+// went with it.
+func (r *Runner) diedUnsaved(session string, from, to time.Duration) bool {
+	return slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
+		return (t.what == "bad file" || t.what == "full disk") && t.to >= from && t.from <= to && slices.ContainsFunc(r.Ends, func(e End) bool {
+			at := time.Duration(e.At) * time.Microsecond
+			return e.Why == "died" && e.Session == session && at >= t.from && at <= t.to
+		})
+	})
+}
+
 // disturbed reports whether the daemon that asked for this answer was killed
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
@@ -774,7 +893,7 @@ func (r *Runner) disturbed(c *Call) bool {
 		saving += 4e6 // a goroutine may get no processor for that long
 	}
 	for _, s := range r.Plan.Steps { // a daemon that is held has not come to write it
-		if s.When != nil {
+		if s.When != nil && s.When.On == "daemon" {
 			saving = max(saving, 3e5+s.When.For*1000)
 		}
 	}
@@ -788,7 +907,11 @@ func (r *Runner) disturbed(c *Call) bool {
 				until = max(until, done)
 			}
 		}
-		if d.Session == c.Session && until >= from && d.At <= c.Ended+saving {
+		saved := c.Ended + saving
+		if d.Why == "unsynced" {
+			saved = max(saved, c.Ended+unsynced.Microseconds())
+		}
+		if d.Session == c.Session && until >= from && d.At <= saved {
 			return true
 		}
 	}
@@ -844,6 +967,27 @@ func (r *Runner) repeated(message, what string) {
 	r.W.fault("repeated", what)
 }
 
+// checkMemory reports a conversation in which the model was no longer shown
+// the last message a person had written, after it had seen it once.
+func (r *Runner) checkMemory() {
+	seen := map[string][]string{} // by conversation: what the request before held
+	for _, c := range r.W.Provider.Calls {
+		if c.Side || len(c.Users) == 0 {
+			continue
+		}
+		before := seen[c.Session]
+		seen[c.Session] = c.Users
+		if len(before) == 0 {
+			continue
+		}
+		last := before[len(before)-1]
+		if !slices.Contains(c.Users, last) && slices.Contains(before, c.Users[len(c.Users)-1]) {
+			r.W.fault("forgotten", fmt.Sprintf("the model was asked about %s with %s left out, which it had seen (%s at %v)",
+				c.Users[len(c.Users)-1], last, c.Session, time.Duration(c.At)*time.Microsecond))
+		}
+	}
+}
+
 // checkRequests checks what the model was shown: every message once, in the
 // record's order, and every saved message at least once.
 func (r *Runner) checkRequests(records map[int]*Record) {
@@ -875,7 +1019,12 @@ func (r *Runner) checkRequests(records map[int]*Record) {
 					continue
 				}
 				if !asked[m] && !r.stoppedChat(c) {
-					w.fault("unanswered", fmt.Sprintf("message %s in chat %d never reached the model", m, c.Slot))
+					what := fmt.Sprintf("message %s in chat %d never reached the model", m, c.Slot)
+					if at := e.At.Sub(Epoch); r.diedUnsaved(c.ID, at, at+time.Second) {
+						w.known("a daemon died while its disk took nothing", what)
+						continue
+					}
+					w.fault("unanswered", what)
 				}
 			}
 		}
@@ -919,8 +1068,8 @@ func (r *Runner) watchProcesses() {
 			}
 		}
 		for _, c := range r.Chats {
-			if c.Daemon == p && c.ID != "" {
-				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died", c})
+			if c.Daemon == p || slices.Contains(c.daemons, p) {
+				r.Ends = append(r.Ends, End{c.ID, p.Fell.Sub(r.W.Start).Microseconds(), "died", c})
 			}
 		}
 	}

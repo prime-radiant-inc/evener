@@ -2,15 +2,9 @@
  "name": "helper-start-refused-by-the-disk",
  "guards": "^(stuck|lost|repeated|disagree|harness)",
  "seed": 1140018,
- "lag": 800,
- "think": 20000,
  "clients": [
   {
    "id": "ios-1",
-   "kind": "ios"
-  },
-  {
-   "id": "ios-2",
    "kind": "ios"
   }
  ],
@@ -20,18 +14,32 @@
    "do": "start",
    "on": "ios-1",
    "chat": 1,
-   "text": "m1 [crew 1001 4 0 2178]"
+   "text": "m1 [say]"
   },
   {
-   "at": 3448,
+   "at": 2000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [crew 1001 2 0 500] [say]"
+  },
+  {
+   "at": 2000,
    "do": "badfile",
+   "chat": 1,
    "text": ".boot-generation",
    "mode": "sync",
-   "for": 3793
+   "for": 4000,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "file": "delegates.jsonl",
+    "after": true,
+    "limit": 20000
+   }
   }
  ],
  "uses": [
-  "disk",
   "tree"
  ]
 }

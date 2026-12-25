@@ -1,0 +1,16 @@
+{
+ "name": "zeros-in-the-names-of-a-saved-index",
+ "seed": 7,
+ "guards": "^(disagree|stuck|harness)",
+ "clients": [{"id": "ios-1", "kind": "ios"}],
+ "uses": ["spoil"],
+ "steps": [
+  {"at": 200, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [ask] [say 8 54]"},
+  {"at": 3000, "do": "answer", "on": "ios-1", "chat": 1},
+  {"at": 9000, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [many 3 100] [say]"},
+  {"at": 20000, "do": "leave", "on": "ios-1"},
+  {"at": 21000, "do": "spoil", "on": "daemon", "chat": 1, "text": "index/strings", "mode": "garbage"},
+  {"at": 22000, "do": "restart", "on": "hub"},
+  {"at": 30000, "do": "open", "on": "ios-1", "chat": 1}
+ ]
+}
