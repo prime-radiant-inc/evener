@@ -103,6 +103,8 @@ type listenerHTTPServer struct {
 	ln net.Listener
 	// local is the socket for this machine's commands, nil without one.
 	local net.Listener
+	// retire withdraws the published endpoint record.
+	retire func()
 }
 
 func (s *listenerHTTPServer) ListenAndServe() error {
@@ -111,6 +113,14 @@ func (s *listenerHTTPServer) ListenAndServe() error {
 		go func() { _ = s.Serve(s.local) }()
 	}
 	return s.Serve(s.ln)
+}
+
+// Shutdown retires the endpoint record before it closes the listeners, whose
+// port is anyone's afterwards. Until the hub exits, readers see a held lock
+// without a record and send nothing.
+func (s *listenerHTTPServer) Shutdown(ctx context.Context) error {
+	s.retire()
+	return s.Server.Shutdown(ctx)
 }
 
 type navigationPublisher interface {
@@ -377,11 +387,12 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
+	srv.retire = func() {
 		if removeErr := retireEndpoint(); removeErr != nil {
 			log.Info(fmt.Sprintf("retire endpoint: %v", removeErr))
 		}
-	}()
+	}
+	defer srv.retire()
 	announceHub(ctx, stderr, record, r.runDir, r.hubStateRoot, web.browserSessions.CreateSignInCode, func() (string, error) {
 		return localHostName, localHostNameErr
 	}, distFS())

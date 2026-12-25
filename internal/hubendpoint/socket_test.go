@@ -60,6 +60,47 @@ func TestSocketAnsweringAsAnotherInstanceIsFinal(t *testing.T) {
 	}
 }
 
+// A hub retires its record before its port is free, so an answer that arrives
+// once the record is gone may be another process's.
+func TestTCPAnswerAfterTheRecordIsRetiredIsRefused(t *testing.T) {
+	record := testRecord(t.TempDir())
+	retire := func() error { return nil }
+	var authorized atomic.Int32
+	tcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			authorized.Add(1)
+		}
+		if err := retire(); err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(w).Encode(VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
+	}))
+	defer tcp.Close()
+	record.BoundAddr = tcp.Listener.Addr().String()
+	record.LocalURL = tcp.URL
+	record.LoopbackURL = tcp.URL
+	var err error
+	if retire, err = Publish(record.HubStateRoot, record); err != nil {
+		t.Fatal(err)
+	}
+	origin, err := ParseOrigin(record.LocalURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := HTTPClientWithBearer(nil, "retired-sentinel", origin, &record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Get(origin.String() + "/rpc")
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Error("a request reached the port of a retired record")
+	}
+	if got := authorized.Load(); got != 0 {
+		t.Errorf("the port received %d credentials, want none", got)
+	}
+}
+
 // An in-place restart execs without closing its listeners.
 func TestListenSocketReplacesAnUnclosedPredecessorOutsideTheStateRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), strings.Repeat("s", 120))

@@ -31,7 +31,9 @@ const localDialTimeout = 2 * time.Second
 // instance. It prefers the hub's owner-local socket, whose answer is final. A
 // hub without one, or whose socket this process cannot reach, is dialed at its
 // TCP listener, where nothing proves that the answering process holds the
-// hub's token; a record verified over the socket is never dialed there.
+// hub's token; a record verified over the socket is never dialed there. A hub
+// retires its record before it frees its port, so a TCP answer counts only
+// while expected is still published.
 func DialLocal(ctx context.Context, origin Origin, expected Record) (net.Conn, VerifiedHealth, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, localDialTimeout)
 	defer cancel()
@@ -57,11 +59,26 @@ func DialLocal(ctx context.Context, origin Origin, expected Record) (net.Conn, V
 		return nil, VerifiedHealth{}, err
 	}
 	health, err := verifyTCPConn(ctx, conn, origin, expected)
+	if err == nil {
+		err = checkPublished(expected)
+	}
 	if err != nil {
 		_ = conn.Close()
 		return nil, VerifiedHealth{}, err
 	}
 	return conn, health, nil
+}
+
+// checkPublished reports whether expected is still its state root's record.
+func checkPublished(expected Record) error {
+	current, err := Read(expected.HubStateRoot)
+	if err != nil {
+		return err
+	}
+	if current.BootID != expected.BootID || !current.StartedAt.Equal(expected.StartedAt) {
+		return ErrIdentityMismatch
+	}
+	return nil
 }
 
 // verifyTCPConn checks that conn reaches the listener expected names on this
