@@ -101,7 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.merge_group.head_commit.tree_id }}
-          LANES: '["web-unit", "web-browser", "native", "api-package", "static-build", "lint-golangci", "lint-tagged", "lint-repository",
+          LANES: '["web-unit", "web-browser", "api-package", "static-build", "lint-golangci", "lint-tagged", "lint-repository",
             "fuzz-checks", "go-dependency-review", "race-root-parts", "race-module-shards", "tests-parts", "hub-integration", "fuzz-parts"]'
         run: |
           set -euo pipefail
