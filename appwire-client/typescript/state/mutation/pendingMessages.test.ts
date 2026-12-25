@@ -2119,3 +2119,24 @@ test("a shut-down session's unrun start and queued message both read as held", (
   expect(states("notLoaded")).toEqual({ "m-queue": "held", "m-start": "held" });
   expect(states("active")).toEqual({ "m-queue": "queued", "m-start": "sending" });
 });
+
+test("a start behind a parked message or steer goes with the next turn, after what it waits for", () => {
+  const start = pending("start", "turn/start", "from a program", { turnId: "turn_m3" });
+  const steer = pending("steer", "turn/steer", "steered", { turnId: "turn_m2" });
+  const states = (type: string, over: Parameters<typeof threadModel>[0]) =>
+    project({ model: threadModel({ status: { type }, ...over }) }).map((row) => [row.id, row.state]);
+  const queue = { depth: 1, revision: 1, ids: ["q1"], clientMutationIds: ["queued"], texts: ["queued"] };
+  const queued = pending("queued", "turn/queue", "queued", { queueEntryIds: ["q1"] });
+
+  const waiting = { queue, pendingMutations: [queued, start] };
+  expect(states("idle", waiting)).toEqual([
+    ["queued", "held"],
+    ["start", "held"],
+  ]);
+  expect(Object.fromEntries(states("active", waiting))).toEqual({ queued: "queued", start: "sending" });
+  expect(Object.fromEntries(states("idle", { pendingMutations: [start, steer] }))).toEqual({
+    start: "held",
+    steer: "steering",
+  });
+  expect(states("idle", { pendingMutations: [start] })).toEqual([["start", "sending"]]);
+});

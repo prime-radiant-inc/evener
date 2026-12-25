@@ -124,6 +124,51 @@ extension PendingInput {
     }
 }
 
+extension PendingMutation {
+    /// The place the session accepted this input in: the N of its
+    /// "turn_m<N>".
+    fileprivate var acceptedPlace: Int? {
+        turnId.hasPrefix("turn_m") ? Int(turnId.dropFirst("turn_m".count)) : nil
+    }
+}
+
+extension ThreadModel {
+    /// The starts the session accepted that wait behind something a Stop
+    /// parked, instead of beginning a turn of their own, by client mutation
+    /// id. A session at rest holds only what is parked: a queued message, or a
+    /// person's steer. Another session's message is never in
+    /// `pendingMutations`, and a start does not wait for it.
+    var startsBehindParked: Set<String> {
+        guard SessionControls.isResting(statusType: status.type) else { return [] }
+        let accepted = pendingMutations.filter { $0.executionState == "accepted" }
+        let queueParked = SessionControls.isQueueParked(statusType: status.type, queueDepth: queue?.depth ?? 0)
+        let firstSteer = accepted
+            .filter { PendingInput.Kind(method: $0.method)?.startsTurn == false }
+            .compactMap(\.acceptedPlace).min()
+        let waiting = accepted.filter { start in
+            guard start.method == "turn/start" else { return false }
+            if queueParked, !startsDue.contains(start.clientMutationId) { return true }
+            guard let firstSteer, let place = start.acceptedPlace else { return false }
+            return firstSteer < place
+        }
+        return Set(waiting.map(\.clientMutationId))
+    }
+
+    /// The starts of `next`, the session's new pending set, with no queued
+    /// message parked ahead of them. A start accepted while no turn runs
+    /// releases what a Stop parked and runs first; one accepted during a turn
+    /// stands behind the messages queued by then.
+    func dueStarts(in next: [PendingMutation]) -> Set<String> {
+        let held = Set(pendingMutations.map(\.clientMutationId))
+        let arrivesDue = status.type != ThreadStatusValue.active || !next.contains { $0.method == "turn/queue" }
+        let due = next.filter { mutation in
+            let id = mutation.clientMutationId
+            return mutation.method == "turn/start" && (held.contains(id) ? startsDue.contains(id) : arrivesDue)
+        }
+        return Set(due.map(\.clientMutationId))
+    }
+}
+
 /// Joins the queue's compact counts to the input projected by its owning mutation.
 struct QueuedMessageInputs {
     private var mutations: [String: [InputItem]] = [:]
@@ -186,8 +231,12 @@ public struct PendingRows: Hashable, Sendable {
     /// steer, then this client's inputs and those the session says it holds
     /// (`projected`), each once. `statusType` is the thread status's type,
     /// which decides what the queue waits for and whether a steer has a turn
-    /// to join.
-    public init(queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = []) {
+    /// to join. `startsBehindParked` names the starts that wait for the next
+    /// turn (ThreadModel.startsBehindParked).
+    public init(
+        queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = [],
+        startsBehindParked: Set<String> = []
+    ) {
         var rows: [PendingRow] = []
         var queuedRows = Set<String>()
         var queuedInputs = Set<String>()
@@ -266,7 +315,9 @@ public struct PendingRows: Hashable, Sendable {
                 switch input.delivery {
                 case .sending, .awaitingHistory: .sending
                 case .queued: queueState
-                case .accepted: input.hasTurn(statusType: statusType) ? .sending : .nextTurn
+                case .accepted:
+                    input.hasTurn(statusType: statusType) && !startsBehindParked.contains(input.id)
+                        ? .sending : .nextTurn
                 case .uncertain: .uncertain
                 }
             let id = "pending:\(input.id)"

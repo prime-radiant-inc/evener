@@ -540,6 +540,25 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(running.shown.map(\.state) == [.queued])
     }
 
+    /// What a stopped session holds beside its queue goes with the next turn as
+    /// well, but only the queue's own messages are counted and folded.
+    @Test(arguments: ["ended", "closed", "notLoaded"])
+    func onlyTheQueuesMessagesAreCountedInAStoppedSession(_ status: String) {
+        let rows = PendingRows(
+            queue: QueueState(depth: 4, ids: ["a", "b", "c", "d"]), statusType: status,
+            pending: [PendingInput(id: "steer", text: "x", attachmentCount: 0, delivery: .accepted, kind: .steer)],
+            projected: [
+                PendingMutation(
+                    clientMutationId: "start", method: "turn/start", input: [InputItem(type: "text", text: "y")],
+                    executionState: "accepted")
+            ])
+        #expect(rows.shown.map(\.id) == ["queue:a", "queue:b", "queue:c", "pending:steer", "pending:start"])
+        #expect(rows.shown.allSatisfy { $0.state == .nextTurn })
+        #expect(rows.moreQueued == 1)
+        #expect(rows.moreInDock == 0)
+        #expect(rows.inTranscript(dockShowsWaiting: true) == rows)
+    }
+
     /// No turn runs that a stopped session's queue could wait for: it goes
     /// with the next one, as whatever else the session holds.
     @Test(arguments: ["ended", "closed", "notLoaded"])

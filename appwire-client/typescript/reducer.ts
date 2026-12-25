@@ -38,6 +38,18 @@ import type {
 } from "./types.gen";
 import { foldWarningParams } from "./warningFold";
 
+// The starts of `next` with no queued message parked ahead of them. A start
+// accepted while no turn runs releases what a Stop parked and runs first; one
+// accepted during a turn stands behind the messages queued by then.
+function startsDueIn(model: ThreadModel, next: readonly PendingMutation[]): string[] {
+  const held = new Set((model.pendingMutations ?? []).map((mutation) => mutation.clientMutationId));
+  const due = new Set(model.startsDue);
+  const arrivesDue = model.status.type !== "active" || !next.some((mutation) => mutation.method === "turn/queue");
+  return next
+    .filter(({ method, clientMutationId: id }) => method === "turn/start" && (held.has(id) ? due.has(id) : arrivesDue))
+    .map((mutation) => mutation.clientMutationId);
+}
+
 // history/updated: the full current form of every recorded item and turn an
 // entry changed, merged by version under the one generation state machine.
 function applyHistoryUpdated<M extends ThreadModel>(model: M, params: HistoryUpdatedParams, now: number): M {
@@ -474,7 +486,7 @@ function applyNotificationToThread<M extends ThreadModel>(
     case "thread/pending-mutations/changed": {
       if (!notificationTargetsThread(n, model)) return model;
       const pendingMutations = withHeldImageBytes(n.params.pendingMutations, model.pendingMutations ?? []);
-      return { ...model, pendingMutations, lastFrameAt: now };
+      return { ...model, pendingMutations, startsDue: startsDueIn(model, pendingMutations), lastFrameAt: now };
     }
 
     case "thread/status/changed": {
@@ -487,6 +499,7 @@ function applyNotificationToThread<M extends ThreadModel>(
         quotaResumesAt: heldQuotaResumesAt,
         quotaWaitStartedAt: heldQuotaStamp,
         modelRetry: heldChip,
+        startsDue,
         ...rest
       } = model;
       // A wait ends with its turn — a terminal transition, or a replacement:
@@ -525,6 +538,9 @@ function applyNotificationToThread<M extends ThreadModel>(
         ...(rest as M),
         ...(heldChip !== undefined && !endedWaitChip ? { modelRetry: heldChip } : {}),
         ...(n.params.activeTurnId ? { runningTurnId: n.params.activeTurnId } : {}),
+        // A turn that begins takes the start that was due, and a Stop of it can
+        // park the ones behind it.
+        ...(startsDue && (model.status.type === "active" || status.type !== "active") ? { startsDue } : {}),
         status,
         // The context, token, cost and work figures, complete: a figure the
         // block leaves out is one a read leaves out too. A frame without the
