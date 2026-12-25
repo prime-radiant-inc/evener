@@ -189,6 +189,10 @@ type fileCursor struct {
 	prefixSum hash.Hash
 }
 
+// errJournalChanged says that the bytes after a refused append are not the
+// store's own, so it cannot take the append back.
+var errJournalChanged = errors.New("another writer changed the journal after a refused append")
+
 // refusedAppend is an append the disk refused together with its rollback, so
 // the journal may hold any part of it past the last durable byte.
 type refusedAppend struct {
@@ -1877,7 +1881,7 @@ func (s *Store) takeBackRefusedLocked() error {
 			return fmt.Errorf("jobstore: read the refused append: %w", err)
 		}
 		if !bytes.HasPrefix(wrote, left) {
-			return fmt.Errorf("jobstore: another writer changed %s after a refused append", s.path)
+			return fmt.Errorf("jobstore: %s: %w", s.path, errJournalChanged)
 		}
 	}
 	// A journal cut below its durable end must not be padded back to it.

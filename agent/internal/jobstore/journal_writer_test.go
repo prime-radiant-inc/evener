@@ -78,3 +78,22 @@ func TestAStoreOpensAfterTheJournalsUserIsDone(t *testing.T) {
 	}
 	requireRisingNumbers(t, path, "first", "second", "third")
 }
+
+// A store that lost track of the journal's bytes writes nothing more, and
+// nobody has to wait for its owner to close it.
+func TestWithStorePassesOverAStoreThatCannotWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.jsonl")
+	broken, err := Open(path)
+	if err != nil {
+		t.Fatalf("open the journal: %v", err)
+	}
+	t.Cleanup(func() { _ = broken.Close() })
+	appendNote(t, broken, "first")
+	broken.mu.Lock()
+	broken.refused = new(refusedAppend)
+	broken.mu.Unlock()
+	if err := WithStore(path, func(store *Store) error { return store.Append(noteEvent("second")) }); err != nil {
+		t.Fatalf("append beside the broken store: %v", err)
+	}
+	requireRisingNumbers(t, path, "first", "second")
+}
