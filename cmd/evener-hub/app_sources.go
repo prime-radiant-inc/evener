@@ -117,6 +117,13 @@ func daemonOwnershipMayHaveChanged(err error) bool {
 	return isSessionUnavailableError(err) || errors.As(err, &mismatch) || errors.As(err, &initialization)
 }
 
+// isLiveOwnerAnswer reports an error a daemon returned while serving the
+// session, rather than one that leaves its ownership or its reach in doubt.
+func isLiveOwnerAnswer(err error) bool {
+	_, answered := errors.AsType[appwire.WireError](err)
+	return answered && !daemonOwnershipMayHaveChanged(err)
+}
+
 func lockDeletionTarget(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string) (func(), error) {
 	if cfg.ResumeLocks == nil {
 		return func() {}, nil
