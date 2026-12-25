@@ -22,7 +22,7 @@ var HarnessFrameOpeners = []string{
 	"<delegate-user-note",
 	"<system-notification",
 	"<watch-notification",
-	"<session-notification",
+	"<agent-peer-message",
 	"<system-reminder",
 	"<SYSTEM-REMINDER",
 	"<environment_context",

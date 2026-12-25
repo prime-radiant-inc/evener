@@ -32,6 +32,7 @@ type sessionOperations struct {
 	schedules  *hubSchedules
 	// messageRates limits how fast each session messages others.
 	messageRates sessionMessageRates
+	controllers  controllerHubs
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
@@ -304,19 +305,6 @@ func (o *sessionOperations) installSource(source appsource.Source) {
 			return &boundSessionOperations{owner: o, local: local, binding: binding}, nil
 		}, func() (string, error) { return o.hubID, nil })
 	}
-}
-
-func registerSessionToolsPeer(server *appserver.Server, hubID string) {
-	appserver.HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
-		var out appwire.SessionToolsPeerResponse
-		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge || hubID == "" {
-			return out, appwire.InvalidRequest("authenticated hub bridge required for peer identity")
-		}
-		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
-			return out, err
-		}
-		return appwire.SessionToolsPeerResponse{HubID: hubID}, nil
-	})
 }
 
 func (o *sessionOperations) registerRemoteInput() {
@@ -1617,7 +1605,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 			return appwire.ThreadReadResponse{}, err
 		}
-		recovered := false
+		recovered, ownerRefusedRetry := false, false
 		allowPast := allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if _, local := localPastThreadID(params); local && cfg.Roster != nil && daemonOwnershipMayHaveChanged(err) {
 			refreshErr := refreshReadRoster(ctx, cfg.Roster, "hub")
@@ -1655,6 +1643,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					if err == nil {
 						read, err = readSource(ctx, source, sourceParams)
 						recovered = err == nil
+						ownerRefusedRetry = isLiveOwnerAnswer(err)
 					}
 					if ctx.Err() != nil {
 						if read != nil {
@@ -1671,7 +1660,12 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// Either attempt's failure can make the read eligible for saved history:
 		// the first stays eligible if the discovered owner disappears before the
 		// retry lands, and the retry can be what establishes that no daemon
-		// serves the session.
+		// serves the session. A retry the discovered owner itself refused
+		// settles neither: that owner is serving the session, so its answer is
+		// judged as a first read's would be.
+		if ownerRefusedRetry {
+			allowPast = false
+		}
 		allowPast = allowPast || allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if !recovered && allowPast {
 			// A dead local route with the roster establishing absence is an

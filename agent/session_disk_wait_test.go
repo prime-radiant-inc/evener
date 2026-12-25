@@ -245,3 +245,29 @@ func TestInputTheStoreCannotSaveRunsOnce(t *testing.T) {
 		}
 	}
 }
+
+// A claim that finds nothing to run leaves nothing waiting for the disk, so the
+// refusal of its save arms no retry.
+func TestAClaimOfNothingDoesNotWaitForTheDisk(t *testing.T) {
+	for name, claim := range map[string]func(*Session){
+		"queued message": func(s *Session) { s.popQueueHead() },
+		"started turn":   func(s *Session) { _, _, _ = s.claimClientMutationStart() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			s, _ := newFailClosedSessionWithClock(t, nil, clk)
+			if err := s.ensureClientMutationStore(); err != nil {
+				t.Fatal(err)
+			}
+			var full atomic.Bool
+			full.Store(true)
+			s.clientMutations.fs = fullDiskFs{Fs: afero.NewOsFs(), full: &full}
+
+			before := clk.BlockedCount()
+			claim(s)
+			if armed := clk.BlockedCount() - before; armed != 0 {
+				t.Errorf("%d retries armed for a claim of nothing, want none", armed)
+			}
+		})
+	}
+}

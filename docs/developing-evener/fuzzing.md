@@ -55,7 +55,7 @@ between iterations.
 
 ## Coverage
 
-`make coverage-floor` is the "how much is exercised" number; run it before
+`make coverage` is the "how much is exercised" number; run it before
 concluding a package is under-tested. For what it measures and why a
 default-gate `-cover` run answers neither "how much is covered" nor "how well
 is this tested", see [A Coverage Number Is Two Tracks, Not
@@ -159,7 +159,7 @@ without crashing. Pick the strongest oracle the surface admits:
 | a parser with a semantics-preserving transform | **metamorphic** — re-chunking / whitespace / reordering must not change the result | `FuzzParseSSE`, `FuzzOpenAIResponsesMetamorphic` |
 | a state machine / replayed log | **external invariant / monotonicity** (rapid sequences) — status only advances, history doesn't shrink, no orphaned state | `FuzzJobEventLogReplay`, `TestRouterSeqFuzz`, `TestLifecycleSeqFuzz`, `TestJobstoreSeqFuzz`, `TestCompactionSeqFuzz`, `TestHubMultiSessionSeqFuzz` |
 | any subsystem with a load-bearing internal assumption | **internal invariant** — `invariant.Hold()` asserts it at the point logic could first go wrong; live only under `-tags evenerfuzz`, so the never-panic oracle catches it (see [Internal invariants under evenerfuzz](#internal-invariants-under-evenerfuzz)) | the `invariant.Hold` sites in `appprojector`, `apptranscript`, `appwire`, `jobstore`, the llm decoders |
-| an HTTP / RPC handler | **never 5xx**, **never wedge**, **never escape** the sandbox FS | `FuzzWebHandler`, `FuzzWebMutatingHandler`, `FuzzAppWireDispatch` |
+| an HTTP / RPC handler | **never 5xx**, **never wedge**, **never escape** the sandbox FS | `FuzzWebHandler`, `FuzzAppWireDispatch` |
 | a decoder whose output must not silently drift | **golden / snapshot differential** — the decoded corpus output, canonically re-encoded and pinned; a refactor that changes it (no panic, round-trip still holds) fails the gate | `appwire/golden_test.go` |
 | two code paths that must compute the same thing | **differential** — drive both from one input, assert they agree modulo an allow-list (the strongest class; it found both real decoder bugs) | `FuzzCrossProviderDifferential`, `FuzzStreamVsNonStreamDifferential`, `FuzzTranscriptReadersAgree` |
 
@@ -339,7 +339,7 @@ them: `make fuzz`'s fixed-seed rapid replay loop (`scripts/fuzz/run-fuzz.sh`'s
 `TestJobstoreSeqFuzz` and must never read that test's now-default skip as the
 oracle failing to catch the mutation.
 
-For how this family's exclusion interacts with the coverage-floor number —
+For how this family's exclusion interacts with the coverage number —
 why a default-gate `-cover` run cannot see it, and why that's neither "how
 much is covered" nor "how well is this tested" — see [A Coverage Number Is
 Two Tracks, Not One](coverage.md#a-coverage-number-is-two-tracks-not-one) in

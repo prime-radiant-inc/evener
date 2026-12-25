@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -62,9 +61,8 @@ func blockProvidersWrites(t *testing.T, tomlPath string) {
 // blockWritesInDir removes the write bit from dir for the rest of the test,
 // which is how a test refuses a writer that stages its temp file under a random
 // name in dir. The mode is restored when the test ends so the temp-dir cleanup
-// can still remove the tree. Root bypasses the permission check and Windows
-// does not refuse the create the POSIX way, so a test that relies on this must
-// call requireWritableDirRefusal first.
+// can still remove the tree. Root bypasses the permission check, so a test that
+// relies on this must call requireWritableDirRefusal first.
 func blockWritesInDir(t *testing.T, dir string) {
 	t.Helper()
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
@@ -74,15 +72,12 @@ func blockWritesInDir(t *testing.T, dir string) {
 }
 
 // requireWritableDirRefusal skips a test whose write-refusal injection makes a
-// directory unwritable: root bypasses the write-permission check, and Windows
-// does not refuse the create as POSIX does, so the writer would succeed and the
-// test would assert the wrong branch. It must run on the test goroutine, not
-// from a registry-loader callback (t.Skip uses runtime.Goexit).
+// directory unwritable: root bypasses the write-permission check, so the writer
+// would succeed and the test would assert the wrong branch. It must run on the
+// test goroutine, not from a registry-loader callback (t.Skip uses
+// runtime.Goexit).
 func requireWritableDirRefusal(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("write-refusal injection relies on POSIX directory permission, which Windows does not enforce")
-	}
 	testperm.RequireUnwritableDirEnforced(t)
 }
 

@@ -161,6 +161,8 @@ export class DraftDocument {
 	/** Tries in a row that storage refused, and the next one. */
 	private refusals = 0;
 	private nextTry: ReturnType<typeof setTimeout> | undefined;
+	/** The save or read that runs is one the document made by itself. */
+	private retrying = false;
 
 	imagePreviews(images: DraftImage[] = this.snapshot.record.images ?? []): InputAttachment[] {
 		return images.map((image) => {
@@ -205,19 +207,23 @@ export class DraftDocument {
 	/** While storage refuses the draft, tries again after the Board's backoff
 	 * (reconnectDelay: 1, 2, 4, 8 and 16 seconds, then every 30). Storage never
 	 * says that it works again, and the person may have stopped typing. A save,
-	 * a read or the end of this document ends it. */
+	 * a read or the end of this document ends it. A try that worked does not
+	 * start the backoff over: on a nearly full phone the draft fits while the
+	 * recovered pictures the screen then adds to it do not, over and over. */
 	private followStorage() {
-		if (this.snapshot.error === null || this.forgotten || this.retired) {
+		if (this.snapshot.error === null || this.retired) {
 			clearTimeout(this.nextTry);
 			this.nextTry = undefined;
-			this.refusals = 0;
+			if (!this.retrying) this.refusals = 0;
 			return;
 		}
 		if (this.nextTry !== undefined) return;
 		this.refusals += 1;
 		this.nextTry = setTimeout(() => {
 			this.nextTry = undefined;
+			this.retrying = true;
 			this.retry();
+			this.retrying = false;
 		}, reconnectDelay(this.refusals));
 	}
 	private persist(record: DraftRecord, retainOnFailure: boolean) {

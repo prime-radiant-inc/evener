@@ -113,7 +113,7 @@ func TestPreflightDiscoversInstallerDefault(t *testing.T) {
 		case opLaunchCheck:
 			switch launchCheckTarget(argv) {
 			case resolved:
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			case "evener":
 				// No evener on the non-interactive PATH.
 				return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
@@ -150,7 +150,7 @@ func TestPreflightDiscoversInstallerDefault(t *testing.T) {
 func TestResolvedTargetAvoidsRedeploy(t *testing.T) {
 	const resolved = "/home/dev/.local/bin/evener"
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"} // no evener_path
-	installed, launched := false, false
+	installed := false
 	builds := 0
 	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 		switch classifyRemote(argv) {
@@ -170,7 +170,7 @@ func TestResolvedTargetAvoidsRedeploy(t *testing.T) {
 				if !installed {
 					return nil, exitStatus(t, 127)
 				}
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			case "evener":
 				return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
 			}
@@ -184,10 +184,6 @@ func TestResolvedTargetAvoidsRedeploy(t *testing.T) {
 				return nil, exitStatus(t, 1)
 			}
 			return nil, nil
-		case opSystemdUnits:
-			return nil, nil
-		case opListenerProbe:
-			return []byte(noListenerMarker + "\n"), nil
 		case opCommandLookup:
 			return []byte(evenerPathMissingMarker + "\n"), nil
 		case opMakeDir:
@@ -208,14 +204,6 @@ func TestResolvedTargetAvoidsRedeploy(t *testing.T) {
 				_, _ = io.ReadAll(stdin)
 			}
 			return nil, nil
-		case opRelaunch:
-			launched = true
-			return nil, nil
-		case opHealth:
-			if !launched {
-				return nil, errors.New("curl: (7) Failed to connect")
-			}
-			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}

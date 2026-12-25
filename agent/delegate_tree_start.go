@@ -461,13 +461,9 @@ func (c *delegateTreeController) CompleteStartInput(claim delegateInputClaim, co
 	}
 	if !committed {
 		terminal, finish := c.startInputFailureBatch(lease, failure)
-		if _, finishErr := c.appendLocked(terminal, finish); finishErr != nil {
-			live.recoveryRequired = true
-			return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, finishErr
-		}
-		plans, generationCancel := c.generationFinishedPlansLocked(lease, finish.RunFinished.DeliveryID)
+		plans, generationCancel, finishErr := c.settleFailedStartLocked(lease, live, &delegateFailedStart{events: []delegatestore.Event{terminal, finish}})
 		cancel = generationCancel
-		return plans, nil
+		return plans, finishErr
 	}
 	live.binding.ready = true
 	live.activityAt = c.now()
@@ -520,16 +516,16 @@ func (c *delegateTreeController) FailCommittedStart(lease delegateLease, failure
 		DelegateID:         lease.delegateID,
 		ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: closeReason},
 	}
-	closurePlan, appendErr := c.appendResumabilityClosureLocked(lease.delegateID, terminal, finish, closure)
+	plans, generationCancel, appendErr := c.settleFailedStartLocked(lease, live, &delegateFailedStart{
+		events:             []delegatestore.Event{terminal, finish, closure},
+		closesResumability: true,
+	})
 	if appendErr != nil {
-		live.recoveryRequired = true
-		return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, false, &delegateCommittedStartFailureError{
+		return plans, false, &delegateCommittedStartFailureError{
 			disposition: delegateCommittedStartFailureAppendFailed,
 			cause:       appendErr,
 		}
 	}
-	plans, generationCancel := c.generationFinishedPlansLocked(lease, finish.RunFinished.DeliveryID)
-	plans.updates[0] = closurePlan
 	cancel = generationCancel
 	return plans, false, nil
 }
@@ -556,13 +552,75 @@ func (c *delegateTreeController) FailCommittedRestart(lease delegateLease, failu
 		return delegateMutationPlans{}, errDelegateTargetBusy
 	}
 	terminal, finish := c.committedStartFailureBatch(lease, failure)
-	if _, appendErr := c.appendLocked(terminal, finish); appendErr != nil {
-		live.recoveryRequired = true
-		return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, appendErr
-	}
-	plans, generationCancel := c.generationFinishedPlansLocked(lease, finish.RunFinished.DeliveryID)
+	plans, generationCancel, appendErr := c.settleFailedStartLocked(lease, live, &delegateFailedStart{events: []delegatestore.Event{terminal, finish}})
 	cancel = generationCancel
-	return plans, nil
+	return plans, appendErr
+}
+
+// delegateFailedStart is the journal batch that settles a committed start as
+// failed.
+type delegateFailedStart struct {
+	events             []delegatestore.Event
+	closesResumability bool
+}
+
+// settleFailedStartLocked appends failed and releases its generation. A journal
+// that refuses the batch leaves the generation open behind the recovery latch,
+// and keeps the batch for retryFailedStart while the journal can recover. The
+// caller holds c.mu, and runs the returned cancel after releasing it.
+func (c *delegateTreeController) settleFailedStartLocked(lease delegateLease, live *delegateLiveState, failed *delegateFailedStart) (delegateMutationPlans, context.CancelFunc, error) {
+	var closurePlan delegateUpdatePlan
+	var err error
+	if failed.closesResumability {
+		closurePlan, err = c.appendResumabilityClosureLocked(lease.delegateID, failed.events...)
+	} else {
+		_, err = c.appendLocked(failed.events...)
+	}
+	if err != nil {
+		live.recoveryRequired = true
+		live.failedStart = nil
+		if delegateJournalCanRecover(err) {
+			live.failedStart = failed
+		}
+		return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, nil, err
+	}
+	plans, cancel := c.generationFinishedPlansLocked(lease, delegateDeliveryID(lease.delegateID, lease.generation))
+	if failed.closesResumability {
+		plans.updates[0] = closurePlan
+	}
+	return plans, cancel, nil
+}
+
+// failedStartOwedLocked reports whether lease's start still owes its failure to
+// the journal and a retry may append it: no stop or close owns the generation.
+// The caller holds c.mu.
+func (c *delegateTreeController) failedStartOwedLocked(lease delegateLease) (*delegateLiveState, bool) {
+	aggregate, live, err := c.exactLeaseLocked(lease)
+	return live, err == nil && live.failedStart != nil && c.finalizationRetryableLocked(aggregate)
+}
+
+func (c *delegateTreeController) failedStartOwed(lease delegateLease) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, owed := c.failedStartOwedLocked(lease)
+	return owed
+}
+
+// retryFailedStart appends the failure lease's start still owes. It reports
+// whether this call settled the generation.
+func (c *delegateTreeController) retryFailedStart(lease delegateLease) (delegateMutationPlans, bool) {
+	c.mu.Lock()
+	live, owed := c.failedStartOwedLocked(lease)
+	if !owed {
+		c.mu.Unlock()
+		return delegateMutationPlans{}, false
+	}
+	plans, cancel, err := c.settleFailedStartLocked(lease, live, live.failedStart)
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return plans, err == nil
 }
 
 // finishStoppedStartLocked closes the generation a covering stop is ending, and
@@ -880,6 +938,7 @@ func (c *delegateTreeController) releaseGenerationLocked(lease delegateLease) co
 	live.recoveryRequired = false
 	live.finalizationRecoveryRequired = false
 	live.recoveryRunnerPending = false
+	live.failedStart = nil
 	live.intent = ""
 	live.quietSequence = 0
 	live.quietNotified = false

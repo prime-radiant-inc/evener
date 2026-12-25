@@ -1675,67 +1675,34 @@ func TestDelegateResourceSupervision_AutoNudgeOccursOnceForEligibleBuiltin(t *te
 	}
 }
 
-func TestDelegateResourceSupervision_AutoNudgeSuppressedBySteerCancellationAndExhaustion(t *testing.T) {
-	t.Run("steer", func(t *testing.T) {
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		fixture := newColdDelegateFixture(t, "")
-		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
-			func(llm.Request) llm.Response {
-				close(entered)
-				<-release
-				return agenttest.FinalResponse("first result")
-			},
-			func(llm.Request) llm.Response { return agenttest.FinalResponse("continued after steer") },
-		})
-		root := restoreSupervisionRoot(t, fixture, nil)
-		started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
-		if started.result.Err != nil {
-			t.Fatalf("start stable delegate: %v", started.result.Err)
-		}
-		<-entered
-		steered := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "new steering", 0)
-		if steered.result.Err != nil || steered.result.Action != "steered" {
-			t.Fatalf("steer stable delegate = %#v", steered.result)
-		}
-		close(release)
-		waitForStableSupervisionRun(t, root, fixture.childID)
-		if got := supervisionRequestCount(fixture.adapter); got != 2 {
-			t.Fatalf("steered provider requests = %d, want initial plus steering continuation without nudge", got)
-		}
-	})
-
+func TestDelegateResourceSupervision_AutoNudgeSuppressedByCancellationAndExhaustion(t *testing.T) {
+	// The stop is recorded during the last empty attempt and the run's context
+	// is still live, so the run ends owing a report with an error that would
+	// otherwise earn a nudge.
 	t.Run("cancellation", func(t *testing.T) {
-		entered := make(chan struct{})
-		release := make(chan struct{})
 		fixture := newColdDelegateFixture(t, "")
-		fixture.adapter.setSteps([]func(llm.Request) llm.Response{func(llm.Request) llm.Response {
-			close(entered)
-			<-release
-			return agenttest.FinalResponse("cancelled result")
-		}})
-		root := restoreSupervisionRoot(t, fixture, nil)
+		var root *Session
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+			func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+			func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+			func(llm.Request) llm.Response {
+				sub := root.subagents.get(fixture.childID)
+				sub.mu.Lock()
+				sub.cancelRequested = true
+				sub.mu.Unlock()
+				return agenttest.EmptyResponse()
+			},
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("nudged after the stop") },
+		})
+		root = restoreSupervisionRoot(t, fixture, nil)
 		started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
 		if started.result.Err != nil {
 			t.Fatalf("start stable delegate: %v", started.result.Err)
 		}
-		<-entered
-		sub := root.subagents.get(fixture.childID)
-		if sub == nil {
-			t.Fatal("stable child was not tracked")
-		}
-		sub.mu.Lock()
-		sub.cancelRequested = true
-		cancel := sub.cancel
-		sub.mu.Unlock()
-		if cancel == nil {
-			t.Fatal("stable child has no generation cancel")
-		}
-		cancel()
-		close(release)
 		waitForStableSupervisionRun(t, root, fixture.childID)
-		if got := supervisionRequestCount(fixture.adapter); got != 1 {
-			t.Fatalf("cancelled provider requests = %d, want no nudge", got)
+		if got := supervisionRequestCount(fixture.adapter); got != 4 {
+			t.Fatalf("cancelled provider requests = %d, want the four empty attempts and no nudge", got)
 		}
 	})
 

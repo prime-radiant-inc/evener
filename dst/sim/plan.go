@@ -294,7 +294,7 @@ func (g *generator) brink(from string) *When {
 		w.Op, w.After, w.For = 0, false, int64(g.r.in(0, 40+g.p.Slow))
 		return w
 	}
-	file := map[string]string{"said": "mutations/", "helper": "delegates.jsonl", "exit": "jobs.jsonl", "called": g.r.pick("transcript.jsonl", "transcript.jsonl", "delegates.jsonl")}[from]
+	file := map[string]string{"said": "mutations/", "helper": "delegates.jsonl", "exit": "jobs.jsonl", "called": g.r.pick("transcript.jsonl$", "transcript.jsonl$", "delegates.jsonl")}[from]
 	if g.r.one(50) {
 		// What is saved first says that it is over: until then others may
 		// have heard so already.

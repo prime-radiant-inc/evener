@@ -310,7 +310,9 @@ test("trailing affordances render after the summary text", () => {
       trailing={<button type="button">Open beside</button>}
     />,
   );
-  expect(screen.getByRole("button", { name: "Open beside" })).toBeTruthy();
+  const summary = screen.getByText("Read a.ts");
+  const affordance = screen.getByRole("button", { name: "Open beside" });
+  expect(summary.compareDocumentPosition(affordance) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test("every tool renderer's row comes from ToolRow - ToolCallItem renders exactly one per call", () => {

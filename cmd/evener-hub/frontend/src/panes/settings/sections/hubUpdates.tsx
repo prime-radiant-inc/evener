@@ -1,5 +1,5 @@
 import type { UpdateCheckResponse } from "@evener/appwire-client";
-import { SquareArrowOutUpRight } from "lucide-react";
+import SquareArrowOutUpRight from "lucide-react/icons/square-arrow-up-right-exit";
 import { useEffect, useRef, useState } from "react";
 import { usePaneDocument } from "../../../shell/paneDocument";
 import { useVisibleInterval } from "../../../shell/useVisibleInterval";

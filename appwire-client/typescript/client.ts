@@ -246,6 +246,7 @@ const FEATURE_OPTIONAL_KEYS = [
   "transcriptDisplaySettings",
   "keybindingsSettings",
   "threadStartIdempotency",
+  "threadForkIdempotency",
   "fileInput",
   "mutationStatusV1",
   "historyOutlineV1",
@@ -959,9 +960,17 @@ export class AppwireClient {
     });
   }
 
+  // waitForOpen bounds the open by the ordinary request budget: a network that
+  // accepts the dial and then stays silent emits no socket event at all. The
+  // initialize request that follows carries its own deadline.
   private waitForOpen(socket: WebSocketLike): Promise<void> {
     return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => settle(new Error("AppwireClient: socket did not open in time")),
+        DEFAULT_REQUEST_TIMEOUT_MS,
+      );
       const settle = (err: Error | null) => {
+        clearTimeout(timer);
         this.handshakeReject = null;
         if (err) reject(err);
         else resolve();
@@ -1008,7 +1017,9 @@ export class AppwireClient {
   }
 
   private detachSocketHandlers(socket: WebSocketLike): void {
-    socket.onopen = null;
+    // React Native on Android ignores close() until the socket has opened, so
+    // a retired socket that still opens is closed again.
+    socket.onopen = () => socket.close();
     socket.onmessage = null;
     socket.onclose = null;
     socket.onerror = null;

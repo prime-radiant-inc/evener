@@ -10,10 +10,10 @@ import (
 	"primeradiant.com/evener/server"
 )
 
-// fuzzScenarioStatusProber_KeepsTheCurrentModel: the probe keeps the model the
+// TestStatusProber_KeepsTheCurrentModel: the probe keeps the model the
 // listed root runs now, which a row names (S17). The rendezvous entry's Model
 // is the one the session started on and goes stale after a model switch.
-func fuzzScenarioStatusProber_KeepsTheCurrentModel(t *testing.T) {
+func TestStatusProber_KeepsTheCurrentModel(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "th_model",
 		state:     appwire.ThreadStatusIdle,
@@ -31,10 +31,10 @@ func fuzzScenarioStatusProber_KeepsTheCurrentModel(t *testing.T) {
 	}
 }
 
-// fuzzScenarioRoster_FingerprintMovesWhenOnlyTheModelMoves: a row names its
+// TestRoster_FingerprintMovesWhenOnlyTheModelMoves: a row names its
 // session's model, which a switch moves while the status and every other
 // field a row shows hold still (S17).
-func fuzzScenarioRoster_FingerprintMovesWhenOnlyTheModelMoves(t *testing.T) {
+func TestRoster_FingerprintMovesWhenOnlyTheModelMoves(t *testing.T) {
 	entry := func(model string) map[string]LiveEntry {
 		return map[string]LiveEntry{"01A": {SessionID: "01A", Status: appwire.ThreadStatusIdle, CurrentModel: model}}
 	}
@@ -43,12 +43,12 @@ func fuzzScenarioRoster_FingerprintMovesWhenOnlyTheModelMoves(t *testing.T) {
 	}
 }
 
-// fuzzScenarioBuildTree_RowsNameTheirOwnSessionsModel: a live session's rows
+// TestBuildTree_RowsNameTheirOwnSessionsModel: a live session's rows
 // name its daemon's current model, which outranks both the model it started on
 // and the meta the past index may still hold; a live entry no probe has
 // reached yet names the model it started on; an ended session's rows name its
 // meta's; and a subagent row names none (S17).
-func fuzzScenarioBuildTree_RowsNameTheirOwnSessionsModel(t *testing.T) {
+func TestBuildTree_RowsNameTheirOwnSessionsModel(t *testing.T) {
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
 	metas := []schema.SessionMeta{
 		{ID: "01LIVE", Model: "gpt-5.5", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},

@@ -807,7 +807,7 @@ func TestHubNoticesProductionWiringEngagesThePluginGate(t *testing.T) {
 	ctx := context.Background()
 	mgr, installPath := installTestWidget(ctx, t)
 
-	server, _, _, notices, _, _ := newHubAppServerWithNavigationAndTrace(
+	server, _, _, notices, _ := newHubAppServerWithNavigationAndTrace(
 		hubcore.WebConfig{HubStateRoot: t.TempDir(), PluginManager: mgr},
 		appsource.NewRegistry(), nil, nil, nil)
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
@@ -866,7 +866,7 @@ func TestHubNoticesReDeriveWhenAManifestComponentOutsideTheInstallDirChanges(t *
 	manifest := fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q]}`, rel)
 	writeManifest(manifest)
 
-	server, _, _, notices, _, _ := newHubAppServerWithNavigationAndTrace(
+	server, _, _, notices, _ := newHubAppServerWithNavigationAndTrace(
 		hubcore.WebConfig{HubStateRoot: t.TempDir(), PluginManager: mgr},
 		appsource.NewRegistry(), nil, nil, nil)
 	t.Cleanup(func() { _ = server.Shutdown(ctx) })

@@ -14,7 +14,7 @@ import {
   type FileReference,
   rebindFileReference,
 } from "@evener/appwire-client/docContent";
-import { Upload } from "lucide-react";
+import Upload from "lucide-react/icons/upload";
 import { type ReactNode, useId, useLayoutEffect, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import type { PaneProps } from "../../shell/paneRegistry";

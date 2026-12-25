@@ -1,14 +1,12 @@
-import {
-  Clock,
-  Ellipsis,
-  PanelLeft,
-  PanelRight,
-  Plus,
-  Search,
-  Server,
-  Settings,
-  SlidersHorizontal,
-} from "lucide-react";
+import Clock from "lucide-react/icons/clock";
+import Ellipsis from "lucide-react/icons/ellipsis";
+import PanelLeft from "lucide-react/icons/panel-left";
+import PanelRight from "lucide-react/icons/panel-right";
+import Plus from "lucide-react/icons/plus";
+import Search from "lucide-react/icons/search";
+import Server from "lucide-react/icons/server";
+import Settings from "lucide-react/icons/settings";
+import SlidersHorizontal from "lucide-react/icons/sliders-horizontal";
 import symbolStyles from "../../styles/actionSymbol.module.css";
 import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 

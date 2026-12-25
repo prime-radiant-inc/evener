@@ -208,7 +208,7 @@ extension SessionScope {
             guard supports(.aside) else { throw ComposerSubmitError.unavailable }
             params = ThreadForkParams(ref: ref, aside: true)
         }
-        return try await context.session.call(.threadFork, params)
+        return try await context.forks.send(params, over: context.session)
     }
 
     public func fileMatches(_ query: String) async throws -> [FileSearchItem] {

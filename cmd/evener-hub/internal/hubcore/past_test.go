@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -41,10 +40,10 @@ func foldNow(t *testing.T, idx *PastIndex, entry PastEntry) {
 	}
 }
 
-// fuzzScenarioPastIndex_FoldReplacesStalerIndexedRow pins a Rebuild swapping in
+// TestPastIndex_FoldReplacesStalerIndexedRow pins a Rebuild swapping in
 // the row it scanned (v1) after a Find's probe already read the newer on-disk
 // meta (v2): foldOne must replace the stale indexed row, not keep it.
-func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRow(t *testing.T) {
+func TestPastIndex_FoldReplacesStalerIndexedRow(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -78,12 +77,12 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRow(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_RenameOrdersByEqualRevisionNameUpdatedAt pins the
+// TestPastIndex_RenameOrdersByEqualRevisionNameUpdatedAt pins the
 // NameUpdatedAt fallback at equal Revision and UpdatedAt: a rename that re-saves
 // at the same revision (e.g. legacy rows) must still win by its newer
 // NameUpdatedAt. The other rename scenario goes through SaveSessionMeta, which
 // bumps Revision, so it never reaches this fallback.
-func fuzzScenarioPastIndex_RenameOrdersByEqualRevisionNameUpdatedAt(t *testing.T) {
+func TestPastIndex_RenameOrdersByEqualRevisionNameUpdatedAt(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	idx := closeOnCleanup(t, NewPastIndex(""))
@@ -106,11 +105,11 @@ func fuzzScenarioPastIndex_RenameOrdersByEqualRevisionNameUpdatedAt(t *testing.T
 	}
 }
 
-// fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowOnRename pins the rename half
+// TestPastIndex_FoldReplacesStalerIndexedRowOnRename pins the rename half
 // of the freshness check: a rename preserves UpdatedAt and stamps NameUpdatedAt
 // (app_rename.go), so a probe that read the renamed meta must still replace a
 // stale scanned row.
-func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowOnRename(t *testing.T) {
+func TestPastIndex_FoldReplacesStalerIndexedRowOnRename(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -146,10 +145,10 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowOnRename(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_StaleUpdateMetaDoesNotClobberNewerRow pins that an
+// TestPastIndex_StaleUpdateMetaDoesNotClobberNewerRow pins that an
 // UpdateMeta carrying older metadata than the indexed row (a concurrent
 // Rebuild/fold advanced it) is rejected rather than overwriting the newer row.
-func fuzzScenarioPastIndex_StaleUpdateMetaDoesNotClobberNewerRow(t *testing.T) {
+func TestPastIndex_StaleUpdateMetaDoesNotClobberNewerRow(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	idx := closeOnCleanup(t, NewPastIndex(""))
@@ -167,11 +166,11 @@ func fuzzScenarioPastIndex_StaleUpdateMetaDoesNotClobberNewerRow(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_EvictionInvalidatesInFlightProbe pins that an eviction
+// TestPastIndex_EvictionInvalidatesInFlightProbe pins that an eviction
 // invalidates a probe that read the session before it: foldOne must decline for a
 // probe whose id generation predates the eviction, so a concurrent Find cannot
 // reinsert the deleted row after another Find evicted it.
-func fuzzScenarioPastIndex_EvictionInvalidatesInFlightProbe(t *testing.T) {
+func TestPastIndex_EvictionInvalidatesInFlightProbe(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	idx := closeOnCleanup(t, NewPastIndex(""))
@@ -195,12 +194,12 @@ func fuzzScenarioPastIndex_EvictionInvalidatesInFlightProbe(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_DeletedSessionEvictedAfterRacedRebuildSwap pins the
+// TestPastIndex_DeletedSessionEvictedAfterRacedRebuildSwap pins the
 // Rebuild-side half: a Rebuild scans a session that is then deleted and swaps
 // its now-stale scan in during Find's probe. Find's re-probe confirms the disk
 // no longer holds it and evicts the row, so neither this nor a later cached Find
 // returns the deleted session.
-func fuzzScenarioPastIndex_DeletedSessionEvictedAfterRacedRebuildSwap(t *testing.T) {
+func TestPastIndex_DeletedSessionEvictedAfterRacedRebuildSwap(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -249,11 +248,11 @@ func fuzzScenarioPastIndex_DeletedSessionEvictedAfterRacedRebuildSwap(t *testing
 	}
 }
 
-// fuzzScenarioPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe pins the
+// TestPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe pins the
 // window where a Rebuild swap lands between Find's top-level cache miss and its
 // probe: the index then holds a row the disk no longer has, and Find's miss must
 // evict it rather than leave it cached for the next rebuild interval.
-func fuzzScenarioPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe(t *testing.T) {
+func TestPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -303,14 +302,11 @@ func fuzzScenarioPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe(t *t
 	}
 }
 
-// fuzzScenarioPastIndex_IndeterminateProbeMissDoesNotEvict pins the Medium: a
+// TestPastIndex_IndeterminateProbeMissDoesNotEvict pins the Medium: a
 // probe that cannot read a project (unlistable sessions dir) is not proof of
 // deletion, so Find must not evict a valid cached row for it — it returns the
 // row the index still holds instead of reporting a false miss.
-func fuzzScenarioPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
-	}
+func TestPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
 	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
@@ -368,10 +364,10 @@ func fuzzScenarioPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_TimestampNeutralFoldFiresOnChange pins that a fold which
+// TestPastIndex_TimestampNeutralFoldFiresOnChange pins that a fold which
 // adopts a fork-label re-save (same timestamps) still fires onRootChange, so the Hub
 // bumps/invalidates navigation.
-func fuzzScenarioPastIndex_TimestampNeutralFoldFiresOnChange(t *testing.T) {
+func TestPastIndex_TimestampNeutralFoldFiresOnChange(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -400,11 +396,11 @@ func fuzzScenarioPastIndex_TimestampNeutralFoldFiresOnChange(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_EvictingAbsentIDInvalidatesInFlightProbe pins Medium 2:
+// TestPastIndex_EvictingAbsentIDInvalidatesInFlightProbe pins Medium 2:
 // a confirmed deletion must advance the id's generation even when the id is not
 // currently indexed, so an in-flight probe (which reaches eviction via a cache
 // miss) cannot pass its guard and reinsert the deleted row.
-func fuzzScenarioPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T) {
+func TestPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	idx.mu.RLock()
@@ -427,11 +423,11 @@ func fuzzScenarioPastIndex_EvictingAbsentIDInvalidatesInFlightProbe(t *testing.T
 	}
 }
 
-// fuzzScenarioPastIndex_EvictDeclinesWhenGenerationsChanged pins Medium 2's
+// TestPastIndex_EvictDeclinesWhenGenerationsChanged pins Medium 2's
 // TOCTOU: eviction must re-validate the generations the probe observed inside
 // evict, so a Rebuild swap or another eviction between Find's check and the call
 // cannot delete a row the probe never saw.
-func fuzzScenarioPastIndex_EvictDeclinesWhenGenerationsChanged(t *testing.T) {
+func TestPastIndex_EvictDeclinesWhenGenerationsChanged(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	idx.SeedForTest([]schema.SessionMeta{{ID: id}})
@@ -448,12 +444,12 @@ func fuzzScenarioPastIndex_EvictDeclinesWhenGenerationsChanged(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_EvictDeclinesWhenFoldRacedProbe pins the medium eviction
+// TestPastIndex_EvictDeclinesWhenFoldRacedProbe pins the medium eviction
 // TOCTOU: a miss captures the id's generation before its probe, but a concurrent
 // fold can index the session in the window before the miss reaches evict. Since
 // that fold bumps the id's generation, the stale miss must decline the eviction
 // rather than delete the freshly folded row.
-func fuzzScenarioPastIndex_EvictDeclinesWhenFoldRacedProbe(t *testing.T) {
+func TestPastIndex_EvictDeclinesWhenFoldRacedProbe(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	idx.mu.RLock()
@@ -476,12 +472,12 @@ func fuzzScenarioPastIndex_EvictDeclinesWhenFoldRacedProbe(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_EvictingUnrelatedIDPreservesInFlightFold pins the low
+// TestPastIndex_EvictingUnrelatedIDPreservesInFlightFold pins the low
 // global-generation interference: eviction invalidation is keyed per id, so a
 // confirmed-absence eviction for an unrelated session cannot make an in-flight
 // fold for another session decline (which, repeated, would exhaust Find's probe
 // attempts and return a false miss for a session that exists on disk).
-func fuzzScenarioPastIndex_EvictingUnrelatedIDPreservesInFlightFold(t *testing.T) {
+func TestPastIndex_EvictingUnrelatedIDPreservesInFlightFold(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	const other = "02wMz5Txv8Vo4rqb3QYZuV"
 	idx := closeOnCleanup(t, NewPastIndex(""))
@@ -504,10 +500,10 @@ func fuzzScenarioPastIndex_EvictingUnrelatedIDPreservesInFlightFold(t *testing.T
 	}
 }
 
-// fuzzScenarioPastIndex_ConfirmedMissPrunesIDGeneration pins the bounded-memory
+// TestPastIndex_ConfirmedMissPrunesIDGeneration pins the bounded-memory
 // half of the per-id fence: a confirmed miss for a nonexistent id must not leave
 // a permanent idGen entry, nor leave a probe pin behind.
-func fuzzScenarioPastIndex_ConfirmedMissPrunesIDGeneration(t *testing.T) {
+func TestPastIndex_ConfirmedMissPrunesIDGeneration(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "projects"), 0o755); err != nil {
 		t.Fatal(err)
@@ -529,10 +525,10 @@ func fuzzScenarioPastIndex_ConfirmedMissPrunesIDGeneration(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_RebuildPrunesStaleIDGenerations pins that a Rebuild keeps
+// TestPastIndex_RebuildPrunesStaleIDGenerations pins that a Rebuild keeps
 // idGen bounded by the live index: an id the rescan no longer holds loses its
 // generation fence.
-func fuzzScenarioPastIndex_RebuildPrunesStaleIDGenerations(t *testing.T) {
+func TestPastIndex_RebuildPrunesStaleIDGenerations(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "projects"), 0o755); err != nil {
 		t.Fatal(err)
@@ -558,13 +554,13 @@ func fuzzScenarioPastIndex_RebuildPrunesStaleIDGenerations(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow pins the
+// TestPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow pins the
 // low finding: a concurrent fold or Rebuild can index the id between Find's
 // top-level cache miss and its probe; if that probe is indeterminate, Find must
 // still return the row the index now holds rather than report a false miss.
 // Returning a cached row is not eviction, so the "never evict on an
 // indeterminate miss" guarantee is untouched.
-func fuzzScenarioPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow(t *testing.T) {
+func TestPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	// A matched project whose id is invalid makes probeOne indeterminate rather
@@ -591,11 +587,11 @@ func fuzzScenarioPastIndex_IndeterminateMissReturnsConcurrentlyIndexedRow(t *tes
 	}
 }
 
-// fuzzScenarioPastIndex_MissingGlobBaseIsDeterminate pins the low: a projects
+// TestPastIndex_MissingGlobBaseIsDeterminate pins the low: a projects
 // root that does not exist is a definite absence, not an indeterminate one, so
 // Find's miss is authoritative and evicts a stale cached row rather than
 // serving (and holding) it until the next Rebuild.
-func fuzzScenarioPastIndex_MissingGlobBaseIsDeterminate(t *testing.T) {
+func TestPastIndex_MissingGlobBaseIsDeterminate(t *testing.T) {
 	root := t.TempDir()
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	// The projects root does not exist.
@@ -614,13 +610,10 @@ func fuzzScenarioPastIndex_MissingGlobBaseIsDeterminate(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_UnreadableGlobRootIsIndeterminate pins Medium 3: an
+// TestPastIndex_UnreadableGlobRootIsIndeterminate pins Medium 3: an
 // inaccessible projects root makes filepath.Glob return no matches with no
 // error, which must not read as an authoritative absence.
-func fuzzScenarioPastIndex_UnreadableGlobRootIsIndeterminate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
-	}
+func TestPastIndex_UnreadableGlobRootIsIndeterminate(t *testing.T) {
 	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
@@ -642,12 +635,12 @@ func fuzzScenarioPastIndex_UnreadableGlobRootIsIndeterminate(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_FindReProbesSessionCreatedDuringRebuild pins the
+// TestPastIndex_FindReProbesSessionCreatedDuringRebuild pins the
 // successful re-probe path: a Rebuild scans while the session does not yet
 // exist, the session is created, and the Rebuild publishes its (session-less)
 // scan between Find's probe and its fold. Find must re-probe and index the
 // session instead of reporting a miss.
-func fuzzScenarioPastIndex_FindReProbesSessionCreatedDuringRebuild(t *testing.T) {
+func TestPastIndex_FindReProbesSessionCreatedDuringRebuild(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -695,11 +688,11 @@ func fuzzScenarioPastIndex_FindReProbesSessionCreatedDuringRebuild(t *testing.T)
 	}
 }
 
-// fuzzScenarioPastIndex_FindDoesNotResurrectSessionRemovedByRebuild pins that a
+// TestPastIndex_FindDoesNotResurrectSessionRemovedByRebuild pins that a
 // Rebuild completing during Find's probe (its scan did not find the session,
 // because it was deleted after the probe read it) suppresses the fold instead of
 // re-inserting the stale probe.
-func fuzzScenarioPastIndex_FindDoesNotResurrectSessionRemovedByRebuild(t *testing.T) {
+func TestPastIndex_FindDoesNotResurrectSessionRemovedByRebuild(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -729,11 +722,11 @@ func fuzzScenarioPastIndex_FindDoesNotResurrectSessionRemovedByRebuild(t *testin
 	}
 }
 
-// fuzzScenarioPastIndex_LegacyFirstResaveBeatsItsLegacyRow pins the mixed-pair
+// TestPastIndex_LegacyFirstResaveBeatsItsLegacyRow pins the mixed-pair
 // tie: the first timestamp-neutral re-save of a legacy session advances Revision
 // 0 -> 1 without moving either timestamp, so a probe carrying it must replace the
 // legacy indexed row.
-func fuzzScenarioPastIndex_LegacyFirstResaveBeatsItsLegacyRow(t *testing.T) {
+func TestPastIndex_LegacyFirstResaveBeatsItsLegacyRow(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	idx := closeOnCleanup(t, NewPastIndex(""))
@@ -758,11 +751,11 @@ func fuzzScenarioPastIndex_LegacyFirstResaveBeatsItsLegacyRow(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_LegacyRowOrdersByTimestampAgainstRevisioned pins that a
+// TestPastIndex_LegacyRowOrdersByTimestampAgainstRevisioned pins that a
 // row written before the Revision field existed (Revision 0) is ordered by its
 // timestamps, not treated as older than every revisioned row. A legacy probe
 // with a newer UpdatedAt must replace an older revisioned indexed row.
-func fuzzScenarioPastIndex_LegacyRowOrdersByTimestampAgainstRevisioned(t *testing.T) {
+func TestPastIndex_LegacyRowOrdersByTimestampAgainstRevisioned(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	idx := closeOnCleanup(t, NewPastIndex(""))
@@ -779,11 +772,11 @@ func fuzzScenarioPastIndex_LegacyRowOrdersByTimestampAgainstRevisioned(t *testin
 	}
 }
 
-// fuzzScenarioPastIndex_StaleProbeDoesNotClobberNewerIndexedRow pins the
+// TestPastIndex_StaleProbeDoesNotClobberNewerIndexedRow pins the
 // tie-break direction: with equal timestamps a stale probe must not overwrite a
 // newer indexed row. The probe reads v1, an external timestamp-neutral re-save
 // produces v2, and a Rebuild indexes v2; folding the stale v1 probe must keep v2.
-func fuzzScenarioPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T) {
+func TestPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -822,12 +815,12 @@ func fuzzScenarioPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T)
 	}
 }
 
-// fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange pins
+// TestPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange pins
 // that freshness is not gated on timestamps alone: a fork tag (ForkLabel) and an
 // observer append (ObservedBy) re-save the meta without advancing UpdatedAt or
 // NameUpdatedAt, so a probe that read the re-saved meta must still replace the
 // stale indexed row.
-func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange(t *testing.T) {
+func TestPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	base := time.Unix(1_700_000_000, 0).UTC()
 	cases := []struct {
@@ -883,12 +876,12 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange(t 
 	}
 }
 
-// fuzzScenarioPastIndex_FindReturnsLiveRowAfterFold pins that Find returns the
+// TestPastIndex_FindReturnsLiveRowAfterFold pins that Find returns the
 // row the index actually holds after foldOne, not the probe's. A concurrent
 // writer can index a strictly newer row for the id between this Find's cache
 // lookup and foldOne; returning the probe's older meta would hand the caller
 // stale state in exactly the probe-vs-scan race this addresses.
-func fuzzScenarioPastIndex_FindReturnsLiveRowAfterFold(t *testing.T) {
+func TestPastIndex_FindReturnsLiveRowAfterFold(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -914,7 +907,7 @@ func fuzzScenarioPastIndex_FindReturnsLiveRowAfterFold(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_RebuildLoadsAllMetas(t *testing.T) {
+func TestPastIndex_RebuildLoadsAllMetas(t *testing.T) {
 	root := t.TempDir()
 	projA := filepath.Join(root, "projects", "project-a-0123456789")
 	projB := filepath.Join(root, "projects", "project-b-0123456789")
@@ -956,7 +949,7 @@ func fuzzScenarioPastIndex_RebuildLoadsAllMetas(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_RebuildOrdersByUpdatedCreatedTitleAndID(t *testing.T) {
+func TestPastIndex_RebuildOrdersByUpdatedCreatedTitleAndID(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -1005,7 +998,7 @@ func fuzzScenarioPastIndex_RebuildOrdersByUpdatedCreatedTitleAndID(t *testing.T)
 	}
 }
 
-func fuzzScenarioPastIndex_Search(t *testing.T) {
+func TestPastIndex_Search(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1043,7 +1036,7 @@ func fuzzScenarioPastIndex_Search(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_SearchMatchesGeneratedName(t *testing.T) {
+func TestPastIndex_SearchMatchesGeneratedName(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1064,7 +1057,7 @@ func fuzzScenarioPastIndex_SearchMatchesGeneratedName(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_SearchSQLiteFTSMatchesGeneratedName(t *testing.T) {
+func TestPastIndex_SearchSQLiteFTSMatchesGeneratedName(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1085,7 +1078,7 @@ func fuzzScenarioPastIndex_SearchSQLiteFTSMatchesGeneratedName(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_SearchUsesSQLiteFTSWhenConfigured(t *testing.T) {
+func TestPastIndex_SearchUsesSQLiteFTSWhenConfigured(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1129,7 +1122,7 @@ func fuzzScenarioPastIndex_SearchUsesSQLiteFTSWhenConfigured(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_SearchWithSQLitePreservesSubstringMatches(t *testing.T) {
+func TestPastIndex_SearchWithSQLitePreservesSubstringMatches(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1161,7 +1154,7 @@ func fuzzScenarioPastIndex_SearchWithSQLitePreservesSubstringMatches(t *testing.
 	}
 }
 
-func fuzzScenarioPastIndex_SearchWithSQLiteMergesFTSAndSubstringMatches(t *testing.T) {
+func TestPastIndex_SearchWithSQLiteMergesFTSAndSubstringMatches(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1193,7 +1186,7 @@ func fuzzScenarioPastIndex_SearchWithSQLiteMergesFTSAndSubstringMatches(t *testi
 	}
 }
 
-func fuzzScenarioPastIndex_SQLiteIndexUsesPrivateFilePermissions(t *testing.T) {
+func TestPastIndex_SQLiteIndexUsesPrivateFilePermissions(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1231,7 +1224,7 @@ func fuzzScenarioPastIndex_SQLiteIndexUsesPrivateFilePermissions(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_SearchFallsBackWhenSQLiteUnavailable(t *testing.T) {
+func TestPastIndex_SearchFallsBackWhenSQLiteUnavailable(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1252,7 +1245,7 @@ func fuzzScenarioPastIndex_SearchFallsBackWhenSQLiteUnavailable(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_Pagination(t *testing.T) {
+func TestPastIndex_Pagination(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1274,7 +1267,7 @@ func fuzzScenarioPastIndex_Pagination(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_Find(t *testing.T) {
+func TestPastIndex_Find(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1298,7 +1291,7 @@ func fuzzScenarioPastIndex_Find(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_FindRefreshesNewSessionOnMiss(t *testing.T) {
+func TestPastIndex_FindRefreshesNewSessionOnMiss(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1325,7 +1318,7 @@ func fuzzScenarioPastIndex_FindRefreshesNewSessionOnMiss(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_FindWithMalformedGlob(t *testing.T) {
+func TestPastIndex_FindWithMalformedGlob(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex("[unclosed"))
 	// Rebuild must propagate the glob compile error rather than swallow it: a
 	// silently-ignored ErrBadPattern leaves the index empty so Find still
@@ -1342,12 +1335,12 @@ func fuzzScenarioPastIndex_FindWithMalformedGlob(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_FindMissDoesNotRebuild pins the cost contract the
+// TestPastIndex_FindMissDoesNotRebuild pins the cost contract the
 // probe exists for: a Find that misses must not decode every meta on disk.
 // The probe reads only the requested session's file; the observable proof is
 // that a DIFFERENT session's meta, persisted after the index was built, does
 // not enter the index via the miss (a full Rebuild would have indexed it).
-func fuzzScenarioPastIndex_FindMissDoesNotRebuild(t *testing.T) {
+func TestPastIndex_FindMissDoesNotRebuild(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1380,11 +1373,11 @@ func fuzzScenarioPastIndex_FindMissDoesNotRebuild(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_FindProbeKeepsLastProject pins the probe's
+// TestPastIndex_FindProbeKeepsLastProject pins the probe's
 // multi-project resolution: Rebuild's byID map keeps the LAST project in
 // glob order for a session present in several projects, and the probe must
 // agree so a probe-folded entry matches what the next Rebuild would produce.
-func fuzzScenarioPastIndex_FindProbeKeepsLastProject(t *testing.T) {
+func TestPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 	root := t.TempDir()
 	projA := filepath.Join(root, "projects", "project-a-0123456789")
 	projB := filepath.Join(root, "projects", "project-b-0123456789")
@@ -1424,11 +1417,11 @@ func fuzzScenarioPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_FindFoldsProbedEntry pins the fold: a session the
+// TestPastIndex_FindFoldsProbedEntry pins the fold: a session the
 // probe surfaces must enter the sorted index (All/Find see it afterward) and
 // fire onRootChange exactly once for the root delta — the same gating a full
 // Rebuild applies.
-func fuzzScenarioPastIndex_FindFoldsProbedEntry(t *testing.T) {
+func TestPastIndex_FindFoldsProbedEntry(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1470,14 +1463,14 @@ func fuzzScenarioPastIndex_FindFoldsProbedEntry(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_FindFoldWritesFTS pins the fold's FTS mirror on the
+// TestPastIndex_FindFoldWritesFTS pins the fold's FTS mirror on the
 // production configuration: the hub always runs NewPastIndexWithDB (main.go),
 // so a probe-folded session must land in the SQLite FTS index too, or search
 // would miss a session Find just surfaced until the next full Rebuild. The
 // assertion goes through searchFTS (the FTS-only path), not Search: Search
 // unions FTS with the in-memory scan, which would rescue the assertion even
 // if the fold never wrote FTS.
-func fuzzScenarioPastIndex_FindFoldWritesFTS(t *testing.T) {
+func TestPastIndex_FindFoldWritesFTS(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -1508,14 +1501,14 @@ func fuzzScenarioPastIndex_FindFoldWritesFTS(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_SearchRepairsStaleFTS pins the repair path for a FTS
+// TestPastIndex_SearchRepairsStaleFTS pins the repair path for a FTS
 // lost-update: when the FTS mirror is stale (a fold's or rebuild's rebuildFTS
 // lost its SQLITE_BUSY race, or the db was briefly unwritable), the in-memory
 // index still serves Find from cache — but search would miss the session. A
 // Search must notice i.fts is false and re-publish, so searchFTS serves every
 // indexed id again. Without the repair, staleness persisted until the next
 // full Rebuild (which itself could lose the same race).
-func fuzzScenarioPastIndex_SearchRepairsStaleFTS(t *testing.T) {
+func TestPastIndex_SearchRepairsStaleFTS(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -1556,12 +1549,12 @@ func fuzzScenarioPastIndex_SearchRepairsStaleFTS(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_FailedPublishMarksFTSStale pins the other half of the
+// TestPastIndex_FailedPublishMarksFTSStale pins the other half of the
 // repair contract: a publish whose FTS write fails (a fold's or rebuild's
 // rebuildFTS losing its SQLITE_BUSY race) must leave i.fts false — not
 // stale-but-marked-healthy — or Search's staleness gate cannot see the loss.
 // The gate only detects what failed publishes admit to.
-func fuzzScenarioPastIndex_FailedPublishMarksFTSStale(t *testing.T) {
+func TestPastIndex_FailedPublishMarksFTSStale(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -1617,13 +1610,13 @@ func fuzzScenarioPastIndex_FailedPublishMarksFTSStale(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs pins one row per
+// TestPastIndex_RebuildDedupesDuplicateSessionIDs pins one row per
 // id in i.all when the same session id is persisted under two projects:
 // byID keeps the LAST project's entry, and i.all must agree. A duplicated
 // row made UpdateMeta's remove-all-rows filter and the next Rebuild fight
 // over the shape (2 rows → 1 → 2 …), firing onRootChange every cycle on
 // unchanged disk.
-func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
+func TestPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	root := t.TempDir()
 	projA := filepath.Join(root, "projects", "project-a-0123456789")
 	projB := filepath.Join(root, "projects", "project-b-0123456789")
@@ -1685,16 +1678,13 @@ func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_FindSkipsUnlistableSessionsDir pins the probe's
+// TestPastIndex_FindSkipsUnlistableSessionsDir pins the probe's
 // Rebuild-parity gate: a sessions dir that is traversable but not listable
 // makes Rebuild's ListSessionMetas fail (project skipped) while reading the
 // meta by its known path still succeeds. The probe must apply the same gate,
 // or Find would fold a session Rebuild keeps dropping — flapping the index
 // and firing onRootChange every 60s cycle on unchanged disk.
-func fuzzScenarioPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
-	}
+func TestPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
 	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
@@ -1724,7 +1714,7 @@ func fuzzScenarioPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_RebuildFTSError(t *testing.T) {
+func TestPastIndex_RebuildFTSError(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1750,7 +1740,7 @@ func fuzzScenarioPastIndex_RebuildFTSError(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_Rows(t *testing.T) {
+func TestPastIndex_Rows(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1768,7 +1758,7 @@ func fuzzScenarioPastIndex_Rows(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_SearchFTSSpecialCharsOnly(t *testing.T) {
+func TestPastIndex_SearchFTSSpecialCharsOnly(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1796,7 +1786,7 @@ func fuzzScenarioPastIndex_SearchFTSSpecialCharsOnly(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_FindEmptyStateGlob(t *testing.T) {
+func TestPastIndex_FindEmptyStateGlob(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	got, ok := idx.Find("something")
 	if ok {
@@ -1812,7 +1802,7 @@ func fuzzScenarioPastIndex_FindEmptyStateGlob(t *testing.T) {
 // a rebuild, even when the glob points at real on-disk sessions. Dropping the
 // guard would route the empty id through Rebuild, which populates the index as a
 // side effect — observable here as a non-empty All() snapshot.
-func fuzzScenarioPastIndex_FindEmptySessionIDSkipsRebuild(t *testing.T) {
+func TestPastIndex_FindEmptySessionIDSkipsRebuild(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1833,7 +1823,7 @@ func fuzzScenarioPastIndex_FindEmptySessionIDSkipsRebuild(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndexOnChangeFiresOnContentDeltaOnly(t *testing.T) {
+func TestPastIndexOnChangeFiresOnContentDeltaOnly(t *testing.T) {
 	dir := t.TempDir()
 	proj := filepath.Join(dir, "project-test-0123456789")
 	writeMeta := func(id string) {
@@ -1861,7 +1851,7 @@ func fuzzScenarioPastIndexOnChangeFiresOnContentDeltaOnly(t *testing.T) {
 	}
 }
 
-func fuzzScenarioUpdateMetaReordersAndPreservesStateDir(t *testing.T) {
+func TestUpdateMetaReordersAndPreservesStateDir(t *testing.T) {
 	dir := t.TempDir()
 	proj := filepath.Join(dir, "project-test-0123456789")
 	for _, id := range []string{"02wMz5Txv1C3Hut0M8GCeB", "02wMz5Txv2enqVTitaig6F"} {
@@ -1903,7 +1893,7 @@ func fuzzScenarioUpdateMetaReordersAndPreservesStateDir(t *testing.T) {
 // in-flight, unlocked Rebuild was still reading. This test has no
 // assertions of its own — under `go test -race` the race detector is the
 // failure mode.
-func fuzzScenarioUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
+func TestUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 	dir := t.TempDir()
 	proj := filepath.Join(dir, "project-test-0123456789")
 	for _, id := range []string{"02wMz5Txv1C3Hut0M8GCeB", "02wMz5Txv2enqVTitaig6F"} {
@@ -1917,8 +1907,7 @@ func fuzzScenarioUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Keep enough overlap for the race detector without multiplying full disk
-	// rescans inside every fuzz input; the fuzz engine supplies repeated schedules.
+	// Enough overlap for the race detector; every iteration rescans the disk.
 	const iterations = 30
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -1943,7 +1932,7 @@ func fuzzScenarioUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 	wg.Wait()
 }
 
-func fuzzScenarioPastIndex_RecentModels_DedupesGlobalRecencyLastN(t *testing.T) {
+func TestPastIndex_RecentModels_DedupesGlobalRecencyLastN(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	now := time.Now().UTC()
 	idx.SeedForTest([]schema.SessionMeta{
@@ -1968,13 +1957,13 @@ func fuzzScenarioPastIndex_RecentModels_DedupesGlobalRecencyLastN(t *testing.T) 
 	}
 }
 
-// fuzzScenarioPastIndex_RecentModels_SkipsSubagentSessions pins the machinery
+// TestPastIndex_RecentModels_SkipsSubagentSessions pins the machinery
 // filter: a delegate session's (provider, model) pair never surfaces in
 // RecentModels, and a delegate-only pair must not consume one of the limit
 // slots — mirroring RecentProjectDirs' IsSubagent skip. A delegate's model is
 // inherited or overridden at spawn, never chosen in the picker, so it is
 // recents noise, not recents signal.
-func fuzzScenarioPastIndex_RecentModels_SkipsSubagentSessions(t *testing.T) {
+func TestPastIndex_RecentModels_SkipsSubagentSessions(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	now := time.Now().UTC()
 	idx.SeedForTest([]schema.SessionMeta{
@@ -2000,7 +1989,7 @@ func fuzzScenarioPastIndex_RecentModels_SkipsSubagentSessions(t *testing.T) {
 // index's 60s Rebuild ticks. RefreshOne re-reads just that one session's meta
 // and feeds it through the existing UpdateMeta reorder path, without waiting
 // for the next full Rebuild.
-func fuzzScenarioPastIndex_RefreshOneRereadsChangedMetaAndReorders(t *testing.T) {
+func TestPastIndex_RefreshOneRereadsChangedMetaAndReorders(t *testing.T) {
 	dir := t.TempDir()
 	proj := filepath.Join(dir, "project-test-0123456789")
 	base := time.Unix(1_700_000_000, 0)
@@ -2033,7 +2022,7 @@ func fuzzScenarioPastIndex_RefreshOneRereadsChangedMetaAndReorders(t *testing.T)
 // TestPastIndex_RefreshOneOnChangeFires pins that RefreshOne's UpdateMeta call
 // still fires the root-delta onRootChange hook (the version-bump path the tree
 // memo depends on), same as a direct UpdateMeta call.
-func fuzzScenarioPastIndex_RefreshOneOnChangeFires(t *testing.T) {
+func TestPastIndex_RefreshOneOnChangeFires(t *testing.T) {
 	dir := t.TempDir()
 	proj := filepath.Join(dir, "project-test-0123456789")
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
@@ -2055,7 +2044,7 @@ func fuzzScenarioPastIndex_RefreshOneOnChangeFires(t *testing.T) {
 // TestPastIndex_RefreshOneNoOpsOnUntrackedID mirrors UpdateMeta's own
 // untracked-ID no-op: an id RefreshOne has never indexed (e.g. a stale roster
 // entry racing a rename) must not panic or mutate the index.
-func fuzzScenarioPastIndex_RefreshOneNoOpsOnUntrackedID(t *testing.T) {
+func TestPastIndex_RefreshOneNoOpsOnUntrackedID(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(t.TempDir(), "*")))
 	idx.RefreshOne("nonexistent")
 	if all := idx.All(); len(all) != 0 {
@@ -2067,7 +2056,7 @@ func fuzzScenarioPastIndex_RefreshOneNoOpsOnUntrackedID(t *testing.T) {
 // case: the id is indexed but its .meta.json is gone (renamed session dir,
 // race with cleanup). LoadSessionMeta fails; RefreshOne must log and return,
 // never panic or corrupt the existing entry.
-func fuzzScenarioPastIndex_RefreshOneNoOpsOnMissingMetaFile(t *testing.T) {
+func TestPastIndex_RefreshOneNoOpsOnMissingMetaFile(t *testing.T) {
 	dir := t.TempDir()
 	proj := filepath.Join(dir, "project-test-0123456789")
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
@@ -2094,14 +2083,14 @@ func fuzzScenarioPastIndex_RefreshOneNoOpsOnMissingMetaFile(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_RecentModels_EmptyIndexReturnsNil(t *testing.T) {
+func TestPastIndex_RecentModels_EmptyIndexReturnsNil(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	if got := idx.RecentModels(5); got != nil {
 		t.Fatalf("RecentModels on empty index = %+v, want nil", got)
 	}
 }
 
-func fuzzScenarioPastIndex_RecentModels_SkipsBlankProviderOrModel(t *testing.T) {
+func TestPastIndex_RecentModels_SkipsBlankProviderOrModel(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex(""))
 	idx.SeedForTest([]schema.SessionMeta{
 		{ID: "02wMz5Txv1C3Hut0M8GCeB", ProfileID: "", Model: "gpt-5.2", UpdatedAt: time.Now()},
@@ -2175,12 +2164,12 @@ func assertRanksUnchanged(t *testing.T, op string, before, after map[string]ftsM
 	}
 }
 
-// fuzzScenarioPastIndex_IncrementalPublishLeavesUnchangedRows pins the
+// TestPastIndex_IncrementalPublishLeavesUnchangedRows pins the
 // incremental FTS publish: a single-session fold or rename must write only the
 // row it changes, not renumber (and therefore rewrite) every mirrored row. The
 // whole-table DELETE-all + re-INSERT this replaces made every publish O(index)
 // — ~275-437ms at a 13.5k-entry index — for a fold that inserts one session.
-func fuzzScenarioPastIndex_IncrementalPublishLeavesUnchangedRows(t *testing.T) {
+func TestPastIndex_IncrementalPublishLeavesUnchangedRows(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -2240,14 +2229,14 @@ func fuzzScenarioPastIndex_IncrementalPublishLeavesUnchangedRows(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_IncrementalPublishRemovesRows covers the delta's
+// TestPastIndex_IncrementalPublishRemovesRows covers the delta's
 // removal branch: a session whose meta disappears between Rebuilds must be
 // DELETEd from past_sessions_fts while every surviving row keeps its stored
 // sort_rank. The leak is invisible to Search (searchFTS filters ids through
 // i.byID), so only a direct read of the mirror catches it — and a leak would
 // grow the FTS table without bound, eroding the per-publish cost this change
 // bounds.
-func fuzzScenarioPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
+func TestPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -2289,13 +2278,13 @@ func fuzzScenarioPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_IncrementalPublishRecoversFromLostDB pins the delta's
+// TestPastIndex_IncrementalPublishRecoversFromLostDB pins the delta's
 // baseline guard: if the SQLite index file is deleted out from under the index,
 // the tracked `published` snapshot no longer matches the (recreated, empty)
 // table, so the delta must refuse and fall back to a full rebuild rather than
 // insert only the changed row and mark a truncated mirror healthy — the
 // self-healing the old whole-table rewrite provided.
-func fuzzScenarioPastIndex_IncrementalPublishRecoversFromLostDB(t *testing.T) {
+func TestPastIndex_IncrementalPublishRecoversFromLostDB(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -2335,7 +2324,7 @@ func fuzzScenarioPastIndex_IncrementalPublishRecoversFromLostDB(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_SupersededPublishAbandonsStaleRebuild pins the publish
+// TestPastIndex_SupersededPublishAbandonsStaleRebuild pins the publish
 // generation guard (roborev Medium: "FTS publish ordering races on lock
 // acquisition, not snapshot freshness"). ftsMu only orders writes; without a
 // freshness check a Rebuild whose scan predates a concurrent fold can take the
@@ -2343,7 +2332,7 @@ func fuzzScenarioPastIndex_IncrementalPublishRecoversFromLostDB(t *testing.T) {
 // snapshot, marking it healthy so Search never repairs it. The
 // pastBeforePublishFTS seam parks the Rebuild at the top of publishFTS so the
 // fold deterministically publishes first.
-func fuzzScenarioPastIndex_SupersededPublishAbandonsStaleRebuild(t *testing.T) {
+func TestPastIndex_SupersededPublishAbandonsStaleRebuild(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -2406,13 +2395,13 @@ func fuzzScenarioPastIndex_SupersededPublishAbandonsStaleRebuild(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_DeltaRejectsSameCardinalityForeignDB pins the second
+// TestPastIndex_DeltaRejectsSameCardinalityForeignDB pins the second
 // baseline check: a replaced index.db whose row count matches the tracked
 // snapshot but whose rows are foreign must be detected and repaired with a full
 // rebuild, not accepted because the count lines up. Without it the delta skips
 // the "unchanged" ids, leaves the foreign text in a mirror marked healthy, and
 // searchFTS can match content the session's real name/prompt does not have.
-func fuzzScenarioPastIndex_DeltaRejectsSameCardinalityForeignDB(t *testing.T) {
+func TestPastIndex_DeltaRejectsSameCardinalityForeignDB(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -2486,13 +2475,13 @@ func fuzzScenarioPastIndex_DeltaRejectsSameCardinalityForeignDB(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_RebuildRescanKeepsConcurrentFold pins Rebuild's
+// TestPastIndex_RebuildRescanKeepsConcurrentFold pins Rebuild's
 // scan-generation capture (roborev Medium: "Rebuild can overwrite a newer
 // snapshot with stale disk state"). Rebuild scans unlocked; a fold landing
 // during the scan must not be dropped when Rebuild swaps its older view. The
 // SetBeforeRebuildSwapForTest seam parks Rebuild after its scan and before the
 // swap so the fold deterministically lands first.
-func fuzzScenarioPastIndex_RebuildRescanKeepsConcurrentFold(t *testing.T) {
+func TestPastIndex_RebuildRescanKeepsConcurrentFold(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -2547,13 +2536,13 @@ func fuzzScenarioPastIndex_RebuildRescanKeepsConcurrentFold(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_FTSWriteUsesImmediateTransaction pins the fix for the
+// TestPastIndex_FTSWriteUsesImmediateTransaction pins the fix for the
 // deferred-transaction finding: the FTS writer reads its baseline before its
 // first write, and index.db is shared with the archive/favorite/pin stores, so
 // a deferred begin can hit SQLITE_BUSY_SNAPSHOT on the write upgrade when a
 // sibling store commits in that window. writeFTSTx must open with
 // _txlock=immediate so it takes the write lock before reading.
-func fuzzScenarioPastIndex_FTSWriteUsesImmediateTransaction(t *testing.T) {
+func TestPastIndex_FTSWriteUsesImmediateTransaction(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -2581,12 +2570,12 @@ func fuzzScenarioPastIndex_FTSWriteUsesImmediateTransaction(t *testing.T) {
 	}
 }
 
-// fuzzScenarioPastIndex_SupersededRebuildDoesNotReportSkips pins that a
+// TestPastIndex_SupersededRebuildDoesNotReportSkips pins that a
 // discarded Rebuild scan leaves the skip baseline alone. reportSkips must run
 // only for the scan that is actually swapped in; otherwise a superseded
 // attempt moves i.skipped and emits a "[hub] past index: skipped ..." line
 // derived from a disk view that was never indexed.
-func fuzzScenarioPastIndex_SupersededRebuildDoesNotReportSkips(t *testing.T) {
+func TestPastIndex_SupersededRebuildDoesNotReportSkips(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	if err := os.MkdirAll(proj, 0o755); err != nil {

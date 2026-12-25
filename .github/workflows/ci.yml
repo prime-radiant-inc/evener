@@ -198,8 +198,12 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-1.56.1
 
+      # Without --with-deps: the runner image has the libraries Chromium links,
+      # and Playwright names a missing one instead of starting. It also leaves
+      # out fonts for a few signs, such as the command key and the star, which
+      # then show as boxes. No journey looks at how a sign is drawn.
       - name: Install Playwright Chromium
-        run: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install --with-deps chromium)
+        run: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
 
       - name: Build and run Playwright E2E smoke suite
         run: make test-web-browser
@@ -1139,11 +1143,9 @@ jobs:
   # The timing ratchet, over the rows every web-unit and tests part measured.
   # A package or suite whose tests ran on several runners has a row from each,
   # and the check adds them up, so a split lane is held to the same budget as
-  # the whole. A part that ran must have left its rows. The root module's rows,
-  # the other modules' and the frontend's are checked apart, because the check
-  # scales the limits by the median of the rows it is given: judged together,
-  # the root module's many packages would hide that a slow runner had the
-  # others'.
+  # the whole. A part that ran must have left its rows. Each part's rows stay in
+  # a file of their own, because the check judges how slow a runner was from the
+  # rows of one file.
   #
   # In a merge group the check is warn-only: a breach is reported and a broken
   # measurement still fails. Every member's own pull-request run already
@@ -1181,22 +1183,17 @@ jobs:
           WEB_RESULT: ${{ needs.web-unit.result }}
         run: |
           . scripts/lib/timing-tsv-lib.sh
-          measured="$(mktemp -d)"
-          for rows in "$ROWS_DIR"/*.tsv; do
-            case "${rows##*/}" in
-            gate-timing-root-*) cat "$rows" >> "$measured/root.tsv" ;;
-            *) cat "$rows" >> "$measured/nonroot.tsv" ;;
-            esac
-          done
           if [ "$WEB_RESULT" != skipped ]; then
             for report in "$ROWS_DIR"/*.json; do
-              vitest_json_to_tsv "$report" >> "$measured/web.tsv"
+              vitest_json_to_tsv "$report" > "$report.tsv"
             done
           fi
-          status=0
-          for rows in "$measured"/*.tsv; do
-            scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" --measured "$rows" || status=1
+          measured=()
+          for rows in "$ROWS_DIR"/*.tsv; do
+            measured+=(--measured "$rows")
           done
+          status=0
+          scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" "${measured[@]}" || status=1
           [ "$status" -eq 0 ] || echo "::notice::Re-running failed jobs judges these rows again. To measure a package again, re-run the job of the part that tests it."
           exit "$status"
 

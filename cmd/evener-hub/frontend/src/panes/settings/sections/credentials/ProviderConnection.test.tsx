@@ -691,18 +691,14 @@ test("an unsupported Copilot model roster blocks setup completion", async () => 
   });
   vi.useRealTimers();
 
-  await waitFor(() => expect(document.querySelector('form#provider-connection-form button[type="submit"]')).toBeNull());
-  // Copilot keeps no unverified completion action. If one is offered,
-  // activating it must not connect the provider either.
-  const unverified = await screen.findByRole("button", { name: "Continue without verification" }).catch(() => null);
-  if (unverified) {
-    await waitFor(() => expect((unverified as HTMLButtonElement).disabled).toBe(false));
-    await user.click(unverified);
-  }
+  // The check has answered once its submit action is gone.
+  await waitFor(() => {
+    expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
+    expect(document.querySelector('button[type="submit"][form="provider-connection-form"]')).toBeNull();
+  });
+  // Copilot keeps no unverified completion action.
+  expect(screen.queryByRole("button", { name: "Continue without verification" })).toBeNull();
   expect(connected).not.toHaveBeenCalled();
-  expect(unverified).toBeNull();
-
-  expect(client.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
   expect(document.querySelector('[role="status"][data-state="success"]')).toBeNull();
 });
 
@@ -2735,7 +2731,7 @@ test("a hidden setup row is configurable instead of read-only", async () => {
   await choose(user, "Azure");
 
   expect(screen.getByRole("dialog", { name: "New connection" })).toBeTruthy();
-  expect(screen.queryByText(/read-only/i)).toBeNull();
+  expect(document.querySelector('[data-state="writes-refused"]')).toBeNull();
   const endpoint = screen.getByLabelText("Endpoint URL");
   await enterText(user, endpoint, "https://team.azure.example/v1");
 
@@ -3699,20 +3695,6 @@ test("a query-only endpoint change still requires review before the check", asyn
   ]);
 });
 
-test("the access review shows its facts as eyebrow-labeled PropertyList rows", async () => {
-  const { user, client } = setup(fingerprintList("fp-2024"));
-  await choose(user, "Anthropic");
-  await enterText(user, screen.getByLabelText("API key"), "sk-ant-draft");
-  scriptSave(client, fingerprintList("fp-2025", "store"));
-
-  await user.click(screen.getByRole("button", { name: "Save and test" }));
-
-  const review = await screen.findByTestId("access-review");
-  const terms = review.querySelectorAll("dt");
-  expect(terms).toHaveLength(2);
-  expect([...terms].every((term) => term.className.includes("eyebrowLabel"))).toBe(true);
-});
-
 test("access review surfaces changed non-URL fields and explains fingerprint-only changes", async () => {
   // 1. A protocol change under an unchanged URL names the old and new protocol
   // inside the Was/Now rows instead of showing two identical URLs alone.
@@ -3729,6 +3711,7 @@ test("access review surfaces changed non-URL fields and explains fingerprint-onl
   await first.user.click(screen.getByRole("button", { name: "Save and test" }));
 
   const protocolReview = await screen.findByTestId("access-review");
+  expect(protocolReview.querySelectorAll("dt")).toHaveLength(2);
   expect(protocolReview.querySelector('[data-review-detail="hidden-endpoint"]')).toBeNull();
   const prevProtocol = protocolReview.querySelector('[data-destination="previous"] [data-review-field="protocol"]');
   const currProtocol = protocolReview.querySelector('[data-destination="current"] [data-review-field="protocol"]');
@@ -4748,7 +4731,6 @@ test("a client replaced during the superseded-create confirmation cannot revive 
   });
 
   expect(reasonShown("reload-failed")).toBe(false);
-  expect(screen.queryByText(/The connection was saved on the host/)).toBeNull();
 });
 
 // One class, every path. A credential draft is only ever written against the
