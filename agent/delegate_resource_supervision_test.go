@@ -4158,10 +4158,9 @@ func stableSupervisionReservedAttentionIDLocked(c *delegateTreeController, runti
 // after the wait's bound has already fired, so it must print whatever it can
 // read without waiting: every source is taken with TryLock, a source that is
 // busy renders its "<source>_lock_busy" marker in place of the fields behind it,
-// and each source is taken once, released before the next. This is the same
-// best-effort discipline. A report that waits on the lock it reports on turns
-// a did-not-quiesce failure into a hang, which is the opposite of what it
-// exists for.
+// and each source is taken once, released before the next. A report that waits
+// on the lock it reports on turns a did-not-quiesce failure into a hang, which
+// is the opposite of what it exists for.
 //
 // The trailing childGates{...} line cannot call the live gate accessors —
 // childStopGated, childFatalRunGated, childDrainAbandoned, childDrainGracePending
