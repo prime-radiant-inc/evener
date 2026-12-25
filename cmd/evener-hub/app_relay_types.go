@@ -431,6 +431,12 @@ var observeHubRelayDeliveryRead atomic.Pointer[func(string)]
 // delivery while a departure is still retained. Production leaves it nil.
 var observeHubRelayAcceptEntry atomic.Pointer[func()]
 
+// observeHubRelayPendingKept runs when a pass over the pending deliveries
+// keeps one whose route is still unresolved, before the pass looks at the next
+// delivery, so a test can bind the route midway through the pass. Production
+// leaves it nil.
+var observeHubRelayPendingKept atomic.Pointer[func()]
+
 // threadRelayTarget resolves the relay key (source.ID()+":"+threadID) and the
 // bare threadID for a read-shaped request. This is the delivery routing
 // identity, not the canonical session identity used to cancel pending reads.
