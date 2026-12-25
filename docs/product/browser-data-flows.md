@@ -314,8 +314,8 @@ for the background queue.
   [settles](message-recovery.md#a-stop-whose-session-has-no-daemon), and a message
   or note save with no answer goes out
   [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
-  An interrupt with nothing behind it stays and goes out again on the next live
-  read.
+  An interrupt with nothing behind it stays, asks for no reads by itself while no
+  daemon runs the session, and goes out again on the next live read.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. Force Stop uses a separate recovery socket. Resume can change

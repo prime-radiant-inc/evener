@@ -101,6 +101,11 @@ public enum MutationPayload: Codable, Hashable, Sendable {
         return false
     }
 
+    var isStop: Bool {
+        if case .interrupt = self { return true }
+        return false
+    }
+
     /// Whether this carries a message and nothing of the conversation it was
     /// written in. A drain or a promotion points at that conversation's queue.
     var isPlainMessage: Bool {
@@ -278,6 +283,10 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
     public var deliveryUncertain: Bool
 
     public var id: String { clientMutationId }
+
+    /// Is still to be done, or may have been: nothing behind it goes out
+    /// before it.
+    var holdsItsPlace: Bool { state == .submitting || state == .blockedUnknown }
 
     public var isQueueOnlySteer: Bool {
         if case .drain(let params) = payload { return params.input.isEmpty }

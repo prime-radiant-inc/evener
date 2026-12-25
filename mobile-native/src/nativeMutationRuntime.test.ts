@@ -1261,12 +1261,44 @@ test.each(["before", "after"])(
 test("a lost Stop that holds no message ends the turn its session runs again", async () => {
 	const { runtime, client, read, sent } = await loseStop();
 	await read(savedRead());
+	// The dispatch that read started, and one more look at the waiting work.
+	await runtime.connectionReady();
+	expect(sent("turn/interrupt")).toEqual(["mutation-2"]);
 	expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "blockedUnknown" });
 
 	client.on("turn/interrupt", appliedReceipt);
 	await read(readResponse("ref-1", { status: "active" }));
 	await vi.waitFor(() => expect(sent("turn/interrupt")).toEqual(["mutation-2", "mutation-2"]));
 	await vi.waitFor(async () => expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined());
+	await runtime.stop();
+});
+
+test("a lost Stop holds the lost message before it, and lets that message go once the person sends it", async () => {
+	const { runtime, client, read, sent } = await loseStop();
+	client.on("turn/interrupt", appliedReceipt);
+	client.on("turn/start", () => {
+		throw new Error("connection lost");
+	});
+	await runtime.submit(request("send"));
+	await read(readResponse("ref-1", { status: "active" }));
+	await vi.waitFor(async () =>
+		expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: true }),
+	);
+	// The Stop's answer is lost as well.
+	await runtime.submit(request("interrupt"));
+	await runtime.storage.markAttempted("mutation-4");
+	client.on("turn/start", appliedReceipt);
+	await read(savedRead());
+	await runtime.connectionReady();
+	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "canceled" });
+	expect(await runtime.storage.getOutbox("mutation-4")).toMatchObject({ state: "blockedUnknown" });
+	expect(sent("turn/start")).toEqual(["mutation-3"]);
+
+	const targetKey = nativeMutationTargetKey("hub-1", "ref-1");
+	await expect(runtime.releaseCanceled("mutation-3", targetKey)).resolves.toBe(true);
+	await runtime.connectionReady();
+	await vi.waitFor(() => expect(sent("turn/start")).toEqual(["mutation-3", "mutation-3"]));
+	expect(await runtime.storage.getOutbox("mutation-4")).toBeUndefined();
 	await runtime.stop();
 });
 

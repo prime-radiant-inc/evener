@@ -1081,13 +1081,18 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 	// Puts the target's records that got no answer back in their place in the
 	// line, for a session no daemon runs. One a later Stop followed is held
 	// instead: that Stop is over, so nothing would end the turn the record
-	// starts. Returns whether there was any.
+	// starts. A Stop is parked where it stands: there is no turn to end, and it
+	// must not start a daemon. Returns whether any record changed.
 	async reopenUnanswered(targetRef: string): Promise<boolean> {
 		return (
 			changedRows(
 				this.db.runSync(
-					`UPDATE ${TABLES.outbox} SET state = CASE WHEN stop_epoch_at_enqueue < ? THEN 'canceled' ELSE 'submitting' END
-					 WHERE target_ref = ? AND (state = 'blockedUnknown' OR (state = 'submitting' AND attempted = 1))`,
+					`UPDATE ${TABLES.outbox} SET state = CASE
+					   WHEN method = 'turn/interrupt' THEN 'blockedUnknown'
+					   WHEN stop_epoch_at_enqueue < ? THEN 'canceled'
+					   ELSE 'submitting' END
+					 WHERE target_ref = ? AND ((state = 'blockedUnknown' AND method <> 'turn/interrupt')
+					   OR (state = 'submitting' AND attempted = 1))`,
 					this.stopEpochOf(targetRef),
 					targetRef,
 				),

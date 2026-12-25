@@ -1047,6 +1047,71 @@ it("holds a message with no answer that a Stop followed, once no daemon runs its
 	await outbox.stop();
 });
 
+const interrupt = (): NativeMutationRequest => ({ ...message(), kind: "interrupt" }) as NativeMutationRequest;
+
+const stopsSent = (client: FakeClient): number =>
+	methods(client).filter((method) => method === "turn/interrupt").length;
+
+it.each(["no screen", "its screen"])(
+	"reads no further for a Stop with no answer once no daemon runs a session %s holds, and sends it on the next live read",
+	async (holder) => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const outbox = runtime();
+			await outbox.submit(interrupt());
+			await outbox.storage.markAttempted("mutation-1");
+			const client = hubWithoutDaemon();
+			const flush = new OutboxFlush(() => outbox);
+			flush.bind("hub-1", client);
+			const host = createNativeMutationHost(outbox, "hub-1", "ref-1", client);
+			if (holder === "its screen") {
+				await host.start();
+				await host.reconcileRead(host.beginRead("ref-1"), savedRead());
+			}
+			await vi.waitFor(async () =>
+				expect((await outbox.storage.getOutbox("mutation-1"))?.state).toBe("blockedUnknown"),
+			);
+			await vi.advanceTimersByTimeAsync(0);
+			const calls = client.calls.length;
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(client.calls).toHaveLength(calls);
+			expect(stopsSent(client)).toBe(0);
+
+			if (holder === "no screen") await host.start();
+			await host.reconcileRead(host.beginRead("ref-1"), read("ref-1"));
+			await vi.waitFor(async () => expect(await outbox.storage.getOutbox("mutation-1")).toBeUndefined());
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(stopsSent(client)).toBe(1);
+			flush.dispose();
+			await outbox.stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	},
+);
+
+it("keeps reading for a Stop with no answer while its daemon may still run", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		const outbox = runtime();
+		await outbox.submit(interrupt());
+		await outbox.storage.markAttempted("mutation-1");
+		const client = hubWithoutDaemon();
+		client.on("thread/read", () => savedRead({ fallbackReason: "live-read-failed" }));
+		const flush = new OutboxFlush(() => outbox);
+		flush.bind("hub-1", client);
+		await vi.waitFor(async () => expect((await outbox.storage.getOutbox("mutation-1"))?.state).toBe("blockedUnknown"));
+
+		client.on("thread/read", () => read("ref-1"));
+		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.waitFor(() => expect(stopsSent(client)).toBe(1));
+		flush.dispose();
+		await outbox.stop();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it("never sends a discarded message with no answer again", async () => {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	try {

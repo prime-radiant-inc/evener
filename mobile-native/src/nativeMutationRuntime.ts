@@ -219,6 +219,9 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		}
 	>();
 	readonly #blockedTargets = new Set<string>();
+	// The targets whose last read, on a connection that is still up, established
+	// that no daemon runs their session.
+	readonly #withoutDaemon = new Set<string>();
 	// A cached screen identity is sufficient for local actions, even without a
 	// client. Never infer the current session from the queued row being claimed.
 	readonly #targetIdentities = new Map<string, NativeMutationTargetIdentity & { owner?: symbol }>();
@@ -561,6 +564,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (state !== "ready") {
 				target.readToken = undefined;
 				this.#blockedTargets.add(key);
+				this.#withoutDaemon.delete(key);
 				return;
 			}
 			// A ready transition only permits a new authoritative read. It cannot
@@ -595,6 +599,12 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		const target = this.#targets.get(nativeMutationTargetKey(hubId, targetRef));
 		if (target === undefined) return false;
 		return target.client.state !== "ready" && target.client.state !== "reconnecting";
+	}
+
+	/** Whether the target's last read established that no daemon runs its
+	 * session. */
+	runsNoDaemon(hubId: string, targetRef: string): boolean {
+		return this.#withoutDaemon.has(nativeMutationTargetKey(hubId, targetRef));
 	}
 
 	beginAuthoritativeRead(
@@ -636,6 +646,8 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			instanceId: response.thread.evener.instanceId ?? response.thread.id,
 			owner: lease.registrationToken,
 		});
+		if (servedWithoutDaemon(response)) this.#withoutDaemon.add(lease.targetKey);
+		else this.#withoutDaemon.delete(lease.targetKey);
 		const authoritativeIds = collectAuthoritativeMutationIds(response);
 		if (!this.#isCurrentRead(lease)) return "stale";
 		await this.#dispatcher.reconcileIdentities(authoritativeIds);
@@ -668,7 +680,8 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (servedWithoutDaemon(response) && !resumeRequired) {
 				// No later read can tell what became of a request here: only a
 				// request starts a daemon. The original goes out again under its own
-				// id, so the session's journal answers it or runs it once.
+				// id, so the session's journal answers it or runs it once. A Stop
+				// waits for the daemon that another request or client starts.
 				if (await this.storage.reopenUnanswered(lease.targetKey)) this.#notifyStorageChange([lease.targetKey]);
 			} else {
 				const records = await this.storage.listOutbox(lease.targetKey);
