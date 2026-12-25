@@ -108,8 +108,9 @@ func TestFileSizeHuman(t *testing.T) {
 	}
 }
 
-// Files younger than two minutes read alike; each older bucket reads
-// differently from the others and from a file just written.
+// Files younger than two minutes read alike. Older ones count minutes for two
+// hours, then hours for two days, then days, so ages one unit apart read
+// differently up to each boundary.
 func TestFileAgeHuman(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -133,7 +134,11 @@ func TestFileAgeHuman(t *testing.T) {
 		t.Errorf("fileAgeHuman(1m) = %q, want the %q of a file just written", got, recent)
 	}
 	seen := map[string]time.Duration{recent: 0}
-	for _, age := range []time.Duration{5 * time.Minute, 90 * time.Minute, 3 * time.Hour, 30 * time.Hour, 72 * time.Hour, 120 * time.Hour} {
+	for _, age := range []time.Duration{
+		5 * time.Minute, 6 * time.Minute, 90 * time.Minute, 91 * time.Minute,
+		3 * time.Hour, 46 * time.Hour, 47 * time.Hour,
+		72 * time.Hour, 120 * time.Hour,
+	} {
 		got := aged(age)
 		if previous, dup := seen[got]; dup {
 			t.Errorf("fileAgeHuman(%v) = %q, the same as for %v", age, got, previous)

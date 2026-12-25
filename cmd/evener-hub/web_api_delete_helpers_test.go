@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -189,8 +190,8 @@ func TestOwnershipSkipClassifiesLiveOwners(t *testing.T) {
 			if live := skip.Kind == appwire.SkipKindLive; live != tc.wantLive {
 				t.Fatalf("skip = %+v, live = %v, want %v", skip, live, tc.wantLive)
 			}
-			if skip.Reason == "" {
-				t.Fatalf("skip = %+v, want a reason", skip)
+			if !tc.wantLive && !strings.Contains(skip.Reason, probeFailed.Error()) {
+				t.Fatalf("skip = %+v, want the ownership failure as its reason", skip)
 			}
 		})
 	}
