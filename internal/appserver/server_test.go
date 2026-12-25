@@ -1873,6 +1873,22 @@ func TestSlowConsumerEvictionIsReported(t *testing.T) {
 	}
 }
 
+// A thread subscription whose connection is not registered must not stop a
+// broadcast from reaching the thread's other subscribers.
+func TestServerBroadcastSkipsASubscriptionWithoutAConnection(t *testing.T) {
+	server := NewServer(ServerConfig{})
+	server.NewConnection("unregistered").Subscribe("th_1")
+	conn := server.NewConnection("conn-1")
+	server.registerConnection(conn)
+	conn.Subscribe("th_1")
+
+	server.Broadcast("th_1", "test", nil)
+
+	if got := len(conn.send); got != 1 {
+		t.Fatalf("registered subscriber has %d queued notifications, want 1", got)
+	}
+}
+
 // A hub-wide broadcast evicts a connection whose outbound buffer is full, the
 // same as a thread broadcast does.
 func TestServerBroadcastAllEvictsSlowConsumer(t *testing.T) {

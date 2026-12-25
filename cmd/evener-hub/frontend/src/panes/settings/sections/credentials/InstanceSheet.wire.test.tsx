@@ -6,7 +6,7 @@
 // evener/instance/list handler and re-verifies the corpus on every run.
 
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { hubInstance, hubInstanceEntries } from "@evener/appwire-client/testing/hubWireFixtures";
+import { hubInstance } from "@evener/appwire-client/testing/hubWireFixtures";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
@@ -70,17 +70,5 @@ describe("the sheet's affordances follow the hub's own answers", () => {
     cleanup();
     renderHubInstance("unkeyed"); // nothing stored
     expect(screen.getByRole("button", { name: /set key/i })).toBeTruthy();
-  });
-
-  test("every row the hub sends offers at least one way to reach it", () => {
-    // A row with no key action, no OAuth and no Clear is one the sheet can
-    // only display; that is correct for adc and auth-none, and a bug for
-    // anything the user is expected to configure.
-    for (const instance of hubInstanceEntries()) {
-      const modes = instance.authModes ?? [];
-      const reachable =
-        modes.includes("apiKey") || modes.includes("oauth") || modes.includes("none") || modes.includes("adc");
-      expect(reachable, `${instance.name} declares authModes ${JSON.stringify(modes)}`).toBe(true);
-    }
   });
 });

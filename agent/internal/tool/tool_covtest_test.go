@@ -162,6 +162,11 @@ func TestCovNormalizeAskUserArgs(t *testing.T) {
 			want: "'questions' is required",
 		},
 		{
+			name: "options without question",
+			args: map[string]any{"options": []any{map[string]any{"label": "A"}}},
+			want: "'questions' is required",
+		},
+		{
 			name: "batch plus top-level options",
 			args: map[string]any{"questions": []any{}, "options": []any{}},
 			want: "'questions' is required",

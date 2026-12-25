@@ -1,5 +1,5 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import {
   initTranscriptDisplay,
   resetTranscriptDisplayStoreForTests,
@@ -23,11 +23,8 @@ import {
   useWebLayout,
 } from "./useIsMobile";
 
-// jsdom does not implement window.matchMedia at all (verified directly:
-// `typeof window.matchMedia === "undefined"` under this project's vitest+
-// jsdom setup, same kind of gap DockHost.test.tsx documents for
-// ResizeObserver/localStorage) - every test in this file installs this
-// stub itself rather than assuming a real implementation. FakeMediaQueryList
+// jsdom answers media queries for one fixed 1024x768 window, so every test in
+// this file installs a stub with the viewport it needs. FakeMediaQueryList
 // mimics the modern EventTarget-shaped MediaQueryList (addEventListener/
 // removeEventListener for the "change" event) - the only surface
 // useIsMobile.ts itself calls - and shares one mutable `matches` value
@@ -90,9 +87,7 @@ afterEach(() => {
   cleanup();
   resetTranscriptDisplayStoreForTests();
   resetMobileViewportForTests();
-  // @ts-expect-error restores jsdom's own absence of matchMedia between
-  // tests, matching the honest baseline this file's own header comment
-  // describes - never leaves one test's stub visible to the next.
+  // @ts-expect-error one test's stub is never visible to the next.
   delete window.matchMedia;
 });
 
@@ -364,7 +359,7 @@ test("does not throw and returns false when window.matchMedia is unavailable", (
 });
 
 test("isMobileViewport directly returns false without matchMedia", () => {
-  // @ts-expect-error simulates jsdom's honest no-matchMedia baseline.
+  // @ts-expect-error simulates an environment without matchMedia.
   delete window.matchMedia;
   expect(isMobileViewport()).toBe(false);
 });
@@ -395,7 +390,7 @@ test.each([
 });
 
 test("hasFineHoverPointer treats a matchMedia-less environment as capable", () => {
-  // @ts-expect-error simulates jsdom's honest no-matchMedia baseline.
+  // @ts-expect-error simulates an environment without matchMedia.
   delete window.matchMedia;
   expect(hasFineHoverPointer()).toBe(true);
 });
@@ -410,21 +405,22 @@ test("tablet layout requires both 768px width and keyboard-independent 600px hei
   expect(phoneLandscape.result.current).toBe("phone");
   phoneLandscape.unmount();
 
-  // 951x669 Duo inner landscape: LANDSCAPE_PHONE_QUERY and TABLET_QUERY match, SHORT_HEIGHT_QUERY is false.
-  resetMobileViewportForTests();
-  installMatchMediaStub({ [LANDSCAPE_PHONE_QUERY]: true, [TABLET_QUERY]: true, [SHORT_HEIGHT_QUERY]: false });
-  const duoLandscape = renderHook(() => useWebLayout());
-  expect(duoLandscape.result.current).toBe("tablet");
-  duoLandscape.unmount();
-
-  // 800x750 Android tablet whose virtual keyboard shrinks layout viewport height below 600px:
-  // primary touch + TABLET_QUERY + keyboard-independent screen short side >= 600px stays tablet.
   const originalScreen = window.screen;
-  Object.defineProperty(window, "screen", {
-    configurable: true,
-    value: { width: 800, height: 750 },
-  });
   try {
+    // 951x669 Duo inner landscape: LANDSCAPE_PHONE_QUERY and TABLET_QUERY match, SHORT_HEIGHT_QUERY is false.
+    Object.defineProperty(window, "screen", { configurable: true, value: { width: 951, height: 669 } });
+    resetMobileViewportForTests();
+    installMatchMediaStub({ [LANDSCAPE_PHONE_QUERY]: true, [TABLET_QUERY]: true, [SHORT_HEIGHT_QUERY]: false });
+    const duoLandscape = renderHook(() => useWebLayout());
+    expect(duoLandscape.result.current).toBe("tablet");
+    duoLandscape.unmount();
+
+    // 800x750 Android tablet whose virtual keyboard shrinks layout viewport height below 600px:
+    // primary touch + TABLET_QUERY + keyboard-independent screen short side >= 600px stays tablet.
+    Object.defineProperty(window, "screen", {
+      configurable: true,
+      value: { width: 800, height: 750 },
+    });
     resetMobileViewportForTests();
     installMatchMediaStub({
       [MOBILE_QUERY]: true,
@@ -457,6 +453,11 @@ test("tablet layout requires both 768px width and keyboard-independent 600px hei
 });
 
 test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change", () => {
+  const originalScreen = window.screen;
+  onTestFinished(() => {
+    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+  });
+  Object.defineProperty(window, "screen", { configurable: true, value: { width: 844, height: 390 } });
   const { lists } = installMatchMediaStub({ [MOBILE_QUERY]: false, [LANDSCAPE_PHONE_QUERY]: false });
   initTranscriptDisplay();
   const { result, unmount } = renderHook(() => useIsMobile());
@@ -485,21 +486,16 @@ test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change"
   // (making LANDSCAPE_PHONE_QUERY match) stays on the desktop host because its
   // keyboard-independent screen short side exceeds 700px; the 951x669 Duo still
   // routes to mobile.
-  const originalScreen = window.screen;
-  try {
-    Object.defineProperty(window, "screen", { configurable: true, value: { width: 960, height: 740 } });
-    act(() => landscapeList.emit(true));
-    expect(isMobileViewport()).toBe(false);
-    expect(result.current).toBe(false);
+  Object.defineProperty(window, "screen", { configurable: true, value: { width: 960, height: 740 } });
+  act(() => landscapeList.emit(true));
+  expect(isMobileViewport()).toBe(false);
+  expect(result.current).toBe(false);
 
-    Object.defineProperty(window, "screen", { configurable: true, value: { width: 951, height: 669 } });
-    act(() => landscapeList.emit(false));
-    act(() => landscapeList.emit(true));
-    expect(isMobileViewport()).toBe(true);
-    expect(result.current).toBe(true);
-  } finally {
-    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
-  }
+  Object.defineProperty(window, "screen", { configurable: true, value: { width: 951, height: 669 } });
+  act(() => landscapeList.emit(false));
+  act(() => landscapeList.emit(true));
+  expect(isMobileViewport()).toBe(true);
+  expect(result.current).toBe(true);
 
   stop();
   unmount();

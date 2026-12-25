@@ -13,7 +13,7 @@ import (
 // fakeTimerTrees are the TypeScript trees whose tests run on Vitest's fake
 // timers. Each is scanned whole, so a Vitest config's fakeTimers defaults are
 // held to the rule as well as each test's own call.
-var fakeTimerTrees = []string{"cmd/evener-hub/frontend", "appwire-client/typescript", "mobile-native"}
+var fakeTimerTrees = []string{"cmd/evener-hub/frontend", "appwire-client/typescript"}
 
 // fakeTimerDriftOption is the Vitest fake-timer option that lets the fake
 // clock follow wall time.

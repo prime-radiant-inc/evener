@@ -162,12 +162,12 @@ func TestSession_PromoteQueuedAsSteer_EmitsQueueChanged(t *testing.T) {
 	}
 }
 
-// TestSession_PromoteQueuedAsSteer_ExpectedIDMismatch covers review F1: the
-// queue head can be consumed while a turn is in flight, so an index that was
-// valid when the UI snapshotted the preview may now point at a DIFFERENT
-// queued message. The promote must refuse — leaving the queue untouched —
-// when the caller's expected entry id no longer matches the entry at index.
-func TestSession_PromoteQueuedAsSteer_ExpectedIDMismatch(t *testing.T) {
+// TestSession_PromoteQueuedAsSteer_ShiftedIndex covers review F1: the queue head
+// can be consumed while a turn is in flight, so an index that was valid when
+// the UI snapshotted the preview may now point at a DIFFERENT queued message.
+// The entry id decides: a promote of a consumed message leaves the queue
+// untouched, and one of a message that moved finds it.
+func TestSession_PromoteQueuedAsSteer_ShiftedIndex(t *testing.T) {
 	t.Parallel()
 	sess := newPromoteTestSession(t)
 	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
@@ -184,25 +184,24 @@ func TestSession_PromoteQueuedAsSteer_ExpectedIDMismatch(t *testing.T) {
 
 	// Simulate the shift: the head (alpha) is consumed into a fresh user
 	// turn, so index 0 now holds bravo. A promote carrying alpha's id must
-	// fail honestly instead of steering bravo into the running turn.
+	// not steer bravo into the running turn.
 	_ = sess.popQueueHead()
-	err := sess.PromoteQueuedAsSteer(context.Background(), 0, ids[0])
-	if err == nil || !strings.Contains(err.Error(), "no longer matches") {
-		t.Fatalf("PromoteQueuedAsSteer shifted err=%v, want mismatch", err)
+	if err := sess.PromoteQueuedAsSteer(context.Background(), 0, ids[0]); err != nil {
+		t.Fatalf("promote of the message that runs: %v", err)
 	}
 	if preview := sess.QueuePreview(); len(preview) != 1 || preview[0] != "bravo" {
-		t.Fatalf("QueuePreview after mismatch: got %#v, want [bravo]", preview)
+		t.Fatalf("QueuePreview after the promote of a consumed message: got %#v, want [bravo]", preview)
 	}
 	sess.mu.Lock()
 	steeringDepth := len(sess.steeringQueue)
 	sess.mu.Unlock()
 	if steeringDepth != 0 {
-		t.Fatalf("steeringQueue after mismatch: got %d, want 0", steeringDepth)
+		t.Fatalf("steeringQueue after the promote of a consumed message: got %d, want 0", steeringDepth)
 	}
 
-	// The correct id still promotes.
-	if err := sess.PromoteQueuedAsSteer(context.Background(), 0, ids[1]); err != nil {
-		t.Fatalf("PromoteQueuedAsSteer with correct id: %v", err)
+	// The message that moved is found where it stands now.
+	if err := sess.PromoteQueuedAsSteer(context.Background(), 1, ids[1]); err != nil {
+		t.Fatalf("PromoteQueuedAsSteer of a message that moved: %v", err)
 	}
 	if depth := sess.queueDepth(); depth != 0 {
 		t.Fatalf("QueueDepth after promote: got %d, want 0", depth)

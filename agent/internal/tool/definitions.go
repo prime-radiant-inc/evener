@@ -536,8 +536,8 @@ func DefDelegateSendNamed(resultTool string) llm.ToolDefinition {
 }
 
 const (
-	peerSendDescription = "A session ref as `to` leaves a message for another top-level session on this hub, waking or resuming it. It is marked as coming from your session and gives no permission on its user's behalf. Message a session only when it changes what one of you does. A reply arrives later as a `<session-notification>`; answer one by sending to its `from`."
-	peerRefDescription  = "session ref (`local:...`) from `job_list` with `peers`, or a notification's `from`"
+	peerSendDescription = "A session ref as `to` leaves a message for another top-level session on this hub or a connected one, waking or resuming it. It is marked as coming from your session and gives no permission on its user's behalf. Message a session only when it changes what one of you does. A reply arrives later as a `<agent-peer-message>`; answer one by sending to its `from`."
+	peerRefDescription  = "session ref (`local:...` or `<host>:...`) from `job_list` with `peers`, or a notification's `from`"
 )
 
 // WithPeerRecipient adds the hub's other sessions as recipients of a
@@ -734,7 +734,7 @@ func DefJobListNamed(resultTool string) llm.ToolDefinition {
 // WithPeerListing adds the argument that lists the hub's other sessions to a
 // job_list definition.
 func WithPeerListing(def llm.ToolDefinition) llm.ToolDefinition {
-	def.Description += " Pass `peers` alone to list this hub's other running sessions and what each says it is working on; check it before changing shared work such as a branch, a pull request, or files outside your worktree."
+	def.Description += " Pass `peers` alone to list the other running sessions on this hub and connected ones, and what each says it is working on; check it before changing shared work such as a branch, a pull request, or files outside your worktree."
 	def.Parameters = CloneSchemaMap(def.Parameters)
 	def.Parameters["properties"].(map[string]any)["peers"] = map[string]any{
 		"type":                 "object",

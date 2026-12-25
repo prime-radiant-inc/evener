@@ -2,9 +2,7 @@
 
 // The IndexedDB adapter's half of the package's MutationOutboxStorage
 // port-conformance suite: the web factory hosts the shared contracts over
-// fake-indexeddb, the same contracts the native expo-sqlite adapter runs
-// (mobile-native/src/mutationOutboxStorage.conformance.test.ts). One set of
-// contracts, two hosts.
+// fake-indexeddb.
 import {
   buildDehydratedComposerInput,
   mergeComposerCompositions,

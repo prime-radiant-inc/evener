@@ -182,11 +182,21 @@ func TestW3Sub_ReadValidPendingMeta_ExactHashFaultArm(t *testing.T) {
 // writeOutputMetaFileFs guards its tmp-file Write against a short write and its
 // Close against an error; the fault seam (fuzz/fault) never short-writes and
 // does not intercept Close, so those two durable-write arms need a purpose-built
-// filesystem double that fails exactly those File operations.
+// filesystem double that fails exactly those File operations. closeErr and
+// statErr are the errors every file it hands out returns from Close and Stat.
 type badWriteFs struct {
 	afero.Fs
 	shortWrite bool
-	closeErr   bool
+	closeErr   error
+	statErr    error
+}
+
+func (b badWriteFs) Open(name string) (afero.File, error) {
+	f, err := b.Fs.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &badWriteFile{File: f, shortWrite: b.shortWrite, closeErr: b.closeErr, statErr: b.statErr}, nil
 }
 
 func (b badWriteFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
@@ -194,13 +204,21 @@ func (b badWriteFs) OpenFile(name string, flag int, perm os.FileMode) (afero.Fil
 	if err != nil {
 		return nil, err
 	}
-	return &badWriteFile{File: f, shortWrite: b.shortWrite, closeErr: b.closeErr}, nil
+	return &badWriteFile{File: f, shortWrite: b.shortWrite, closeErr: b.closeErr, statErr: b.statErr}, nil
 }
 
 type badWriteFile struct {
 	afero.File
 	shortWrite bool
-	closeErr   bool
+	closeErr   error
+	statErr    error
+}
+
+func (b *badWriteFile) Stat() (os.FileInfo, error) {
+	if b.statErr != nil {
+		return nil, b.statErr
+	}
+	return b.File.Stat()
 }
 
 func (b *badWriteFile) Write(p []byte) (int, error) {
@@ -218,10 +236,7 @@ func (b *badWriteFile) Write(p []byte) (int, error) {
 
 func (b *badWriteFile) Close() error {
 	_ = b.File.Close()
-	if b.closeErr {
-		return errors.New("injected close error")
-	}
-	return nil
+	return b.closeErr
 }
 
 func TestW3Sub_WriteOutputMetaFileFs_ShortWriteAndCloseArms(t *testing.T) {
@@ -232,7 +247,7 @@ func TestW3Sub_WriteOutputMetaFileFs_ShortWriteAndCloseArms(t *testing.T) {
 		}
 	})
 	t.Run("close error", func(t *testing.T) {
-		fs := badWriteFs{Fs: afero.NewMemMapFs(), closeErr: true}
+		fs := badWriteFs{Fs: afero.NewMemMapFs(), closeErr: errors.New("injected close error")}
 		if err := writeOutputMetaFileFs(fs, "meta.json", outputMeta{TotalBytes: 1}); err == nil {
 			t.Fatalf("expected close error")
 		}
