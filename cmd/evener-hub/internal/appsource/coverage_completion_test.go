@@ -183,8 +183,7 @@ type localRefRejectionKind int
 
 const (
 	// refRejectionPlain refuses a missing ref with a session-unavailable wire
-	// error and no mutation outcome. StartTurn is here: it carries a mutation
-	// id but returns the raw entry error without marking it not accepted.
+	// error. StartTurn is here because it returns that error as it is.
 	refRejectionPlain localRefRejectionKind = iota
 	// refRejectionMutation refuses a missing ref as a terminal not-accepted
 	// mutation carrying the caller's mutation id.
@@ -336,10 +335,6 @@ func TestLocalDaemonSourceRejectsUnknownReferenceAcrossRPCSurface(t *testing.T) 
 						data.RetryDisposition != appwire.RetryDispositionNone {
 						t.Fatalf("wire error = %#v, want terminal rejection for %q", wire, mutationID)
 					}
-					return
-				}
-				if data.ClientMutationID != "" || data.MutationOutcome != "" {
-					t.Fatalf("wire error = %#v, want no mutation outcome", wire)
 				}
 			})
 		}

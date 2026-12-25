@@ -32,7 +32,7 @@ func listProjectionCases() []listProjectionCase {
 		return &appwire.PendingQuestion{Question: "Keep or drop the implied options?", Options: []string{"Drop them", "Keep them"}, Count: 1}
 	}
 	failure := func() *appwire.ThreadFailure {
-		return &appwire.ThreadFailure{Title: "Provider error", Cause: &appwire.DiagnosticCause{Kind: "provider", Provider: "codex-jesse-fsck.com", Status: 401}}
+		return &appwire.ThreadFailure{Title: "Provider error", Cause: &appwire.DiagnosticCause{Kind: "provider", Provider: "codex-work", Status: 401}}
 	}
 	tasks := func() *appwire.TaskAggregate {
 		return &appwire.TaskAggregate{Total: 7, Done: 3, Remaining: 4, Current: &appwire.TaskSummary{ID: 4, Description: "Fix the settle/drain race"}}
