@@ -191,7 +191,8 @@ A read returns that set, and `thread/pending-mutations/changed` gives
 subscribers the whole new set each time it moves, with the same content a read
 carries except the bytes of waiting images. A client keeps the bytes an earlier
 read gave it for the same image; one that has none shows the image without a
-preview until its next read. An input a turn took leaves the set only after
+preview until its next read, which the iPhone asks for as soon as the queue
+names the message. An input a turn took leaves the set only after
 `history/updated` has shown it in the transcript, so it is never missing from
 both. The queue's own frame can arrive before the set moves. Until it does, a
 client keeps showing a message that left the queue, as on its way, unless the
