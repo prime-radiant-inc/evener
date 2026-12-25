@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Replays a simulator plan (../sim/plan.go) against the real product: the ordinary evener binary, its hub and
-// daemons, and Chromium. Linux; needs Playwright with Chromium, strace for crashes at a write, root for a full disk.
+// daemons, and Chromium. Linux; needs the packages of cmd/evener-hub/frontend and
+// Playwright's Chromium, strace for crashes at a write, root for a full disk.
 
 import { copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -343,7 +344,7 @@ async function main() {
   note("machine", "root", machine.root);
   await provider.listen(machine.providerPort);
   await machine.startHub();
-  const { chromium } = createRequire(import.meta.url)("playwright");
+  const { chromium } = createRequire(new URL("../../cmd/evener-hub/frontend/package.json", import.meta.url))("playwright");
   browser = await chromium.launch({ headless: !opt.headed });
   for (const c of plan.clients) {
     await addClient(c);

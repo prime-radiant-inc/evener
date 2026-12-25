@@ -72,8 +72,9 @@ jobs:
           MISSED: ${{ github.event_name == 'pull_request' && '::warning::' || '' }}
         run: sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim-plans CRASH_SIM_MISSED="$MISSED"
 
+      # Whatever the plans showed: a plan that needs a new seed must not cost the search.
       - name: Search with new seeds
-        if: github.event_name != 'pull_request'
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         env:
           SEED: ${{ inputs.seed || github.run_id }}
           MINUTES: ${{ inputs.minutes || '60' }}
