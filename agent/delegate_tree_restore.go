@@ -313,11 +313,16 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	}
 	slices.Sort(allIDs)
 	for _, id := range allIDs {
+		covered := c.stopCoversLocked(id)
+		// A running delegate settles its own commands, and what its journal does
+		// not say yet is no loss. Only the stop that covers it settles them for it.
+		if live := c.live[id]; !covered && live != nil && live.runtime != nil {
+			continue
+		}
 		shell, known := c.repairableShellEvidenceLocked(id, evidence.shells[id])
 		if !known {
 			continue
 		}
-		covered := c.stopCoversLocked(id)
 		// A plan must have work to do. A pending notification alone outside a
 		// stop is not work: the notification stays pending by design and only a
 		// terminal watch that is still active needs clearing. Planning an empty
@@ -960,18 +965,24 @@ func nearestReachableAttentionAncestorLocked(state delegatestore.State, parentID
 }
 
 // repairableShellEvidenceLocked removes process work that still has an exact
-// live receipt. An uncommitted receipt defers the delegate because the durable
-// job identity is not known yet and therefore cannot be excluded safely.
+// live receipt. A delegate's journal also holds the commands its own delegates
+// run, so a receipt counts whoever owns it. An uncommitted receipt of the
+// delegate or of one it owns defers the delegate because the durable job
+// identity is not known yet and therefore cannot be excluded safely.
 func (c *delegateTreeController) repairableShellEvidenceLocked(delegateID string, evidence shellRuntimeLossEvidence) (shellRuntimeLossEvidence, bool) {
 	liveJobIDs := make(map[string]struct{})
 	for _, work := range c.work {
-		if work == nil || work.owner.delegateID != delegateID {
+		if work == nil {
 			continue
 		}
-		if !work.committed {
+		if work.committed {
+			liveJobIDs[work.jobID] = struct{}{}
+			continue
+		}
+		owner := c.durable[work.owner.delegateID]
+		if work.owner.delegateID == delegateID || owner != nil && owner.Descriptor.ParentDelegateID == delegateID {
 			return shellRuntimeLossEvidence{}, false
 		}
-		liveJobIDs[work.jobID] = struct{}{}
 	}
 	if len(liveJobIDs) == 0 {
 		return evidence, true

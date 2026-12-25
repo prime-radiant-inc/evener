@@ -289,22 +289,18 @@ func TestNavigationProjectPagePreservesOrderAndUint32Offset(t *testing.T) {
 	}
 }
 
-func TestNavigationManifestHasNoRowsAndLocationHasSummary(t *testing.T) {
+func TestNavigationManifestCountsProjectsAndLocationHasSummary(t *testing.T) {
 	project := hubcore.TreeProject{Key: "project", Name: "project", Current: []hubcore.TreeNode{{ID: "session-parent", Title: "parent", Kind: "session", State: "idle", Children: []hubcore.TreeNode{{ID: "session-child", Title: "child", Kind: "subagent", State: "ended"}}}}}
 	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: "generation", Revision: 2, Tree: hubcore.Tree{Projects: []hubcore.TreeProject{project}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := projection.Manifest()
-	if got := manifest.Catalogs.Projects.Count; got != 1 {
+	if got := projection.Manifest().Catalogs.Projects.Count; got != 1 {
 		t.Fatalf("project count=%d", got)
 	}
 	location, ok := projection.Location("local:session-child")
 	if !ok || location.Session == nil || location.TopLevel || location.TopLevelRef != "local:session-parent" || location.ProjectKey != "project" {
 		t.Fatalf("location=%#v, found=%v", location, ok)
-	}
-	if _, ok := any(manifest).(hubapi.NavigationSessionSummary); ok {
-		t.Fatal("manifest must not contain navigation rows")
 	}
 }
 

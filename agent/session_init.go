@@ -1832,6 +1832,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 	s.attachTranscript(tw, transcriptEntries)
+	if observe := s.cfg.testOnly.restoredTranscriptAttached; observe != nil {
+		observe(s)
+	}
 	// readAppended reads what a restore-time replay appended to the transcript,
 	// so later restore steps (crash closure, skill reconciliation, delegate
 	// attention rearm, and SessionStart TranscriptEntries) see the full file.
@@ -3647,7 +3650,7 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 // which is the default state root even when the state dir was chosen explicitly.
 func prepareSessionStateDirs(cfg SessionConfig) {
 	userdirs.PrepareStateDir(cfg.StateDir)
-	if !memoryNamespaceUnavailable(cfg) {
+	if !memoryNamespaceUnavailable(&cfg) {
 		userdirs.PrepareStateDir(cfg.MemoryStateRoot)
 	}
 }

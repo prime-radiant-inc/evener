@@ -7,7 +7,7 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-func checkPathsFor(t *testing.T) {
+func TestPathsFor(t *testing.T) {
 	root := t.TempDir()
 	cwd := t.TempDir()
 	p, err := PathsFor(root, cwd)
@@ -77,7 +77,7 @@ func TestPathsFor_EmptyRootHasNoUserPaths(t *testing.T) {
 	}
 }
 
-func checkValidateRepoPath(t *testing.T) {
+func TestValidateRepoPath(t *testing.T) {
 	cases := []struct {
 		repo string
 		path string
@@ -100,7 +100,7 @@ func checkValidateRepoPath(t *testing.T) {
 	}
 }
 
-func checkValidateAbsolutePath(t *testing.T) {
+func TestValidateAbsolutePath(t *testing.T) {
 	if err := ValidateAbsolutePath("/abs/path"); err != nil {
 		t.Errorf("/abs/path: %v", err)
 	}

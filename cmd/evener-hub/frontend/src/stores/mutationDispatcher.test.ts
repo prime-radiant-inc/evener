@@ -1,6 +1,11 @@
 import type { MutationReceipt, ThreadClearResponse, TurnQueueResponse } from "@evener/appwire-client";
 import { RequestTimeoutError, WireError } from "@evener/appwire-client";
-import { HydrationError, MutationDispatcher } from "@evener/appwire-client/state/mutation";
+import {
+  effectiveWireId,
+  HydrationError,
+  MutationDispatcher,
+  reconcilePendingEntries,
+} from "@evener/appwire-client/state/mutation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory } from "fake-indexeddb";
@@ -1048,10 +1053,9 @@ describe("MutationDispatcher", () => {
   // Live reconciliation never re-enables a parked row: an innocent blocked
   // head settles terminal "superseded" (its id and attempt evidence kept for
   // the receipt a real in-flight attempt can still bring) and the work is
-  // re-queued as a FRESH row at the ref's tail, under the predecessor's wire
-  // id. The daemon's durable journal and original instance fence own replay
+  // re-queued as a FRESH row in the predecessor's place, under its wire id. The daemon's durable journal and original instance fence own replay
   // safety; omission from the snapshot does not prove non-delivery.
-  test("restoreProvenAbsent re-queues a blocked head as a fresh tail row and the next dispatch drains the ref", async () => {
+  test("restoreProvenAbsent re-queues a blocked head as a fresh row in its place and the next dispatch drains the ref", async () => {
     const indexedDB = new IDBFactory();
     const outbox = storage(indexedDB, "restore-absent", ["mutation-a", "mutation-b", "mutation-c"]);
     const first = await outbox.enqueueIntent(queueIntent("ref-a", "first"));
@@ -1082,7 +1086,7 @@ describe("MutationDispatcher", () => {
 
     await dispatcher.restoreProvenAbsent("ref-a", new Set());
     expect(changes).toContainEqual(["ref-a"]);
-    // The old row settles terminal; the fresh row is submitting at the tail,
+    // The old row settles terminal; the fresh row is submitting in its place,
     // re-submitting under the predecessor's wire id.
     expect(await outbox.getOutbox(first.clientMutationId)).toMatchObject({
       state: "superseded",
@@ -1094,22 +1098,114 @@ describe("MutationDispatcher", () => {
     );
     expect(fresh).toMatchObject({ state: "submitting", attempted: false });
     expect(fresh?.payload.clientMutationId).toBe(first.clientMutationId);
-    expect(fresh?.intentSequence).toBeGreaterThan(second.intentSequence);
+    expect(fresh?.intentSequence).toBeLessThan(second.intentSequence);
 
     await dispatcher.dispatchTargets(["ref-a"]);
-    // The tail mint visibly re-queues: the second row (born ahead of the
-    // parked head) dispatches first, then the fresh row under the inherited
-    // wire id. The superseded row is never dispatched again.
+    // The fresh row dispatches first, under the inherited wire id, and the
+    // second row stays behind it. The superseded row is never dispatched again.
     expect(queueCalls(client).map((params) => params.clientMutationId)).toEqual([
       first.clientMutationId,
-      second.clientMutationId,
       first.clientMutationId,
+      second.clientMutationId,
     ]);
     // The fresh row's settlement retires the completed predecessor with it
     // (RoboRev round-1 M3): the ref drains to empty, nothing lingers pinned.
     expect(await outbox.getOutbox(first.clientMutationId)).toBeUndefined();
     expect(await outbox.getOutbox(fresh?.clientMutationId ?? "")).toBeUndefined();
     expect(await outbox.getOutbox(second.clientMutationId)).toBeUndefined();
+  });
+
+  // A daemon that cannot journal refuses every send with an unknown outcome,
+  // and each history read then reopens what the refusals parked.
+  describe("automatic reopening keeps the order the messages were written in", () => {
+    function journalOutage(outbox: MutationOutboxIndexedDB) {
+      const state = { failing: true, accepted: [] as string[] };
+      const client = new FakeClient();
+      client.on("turn/queue", (params) => {
+        if (state.failing) {
+          throw new WireError("journal unavailable", -32014, {
+            evenerErrorInfo: "mutationOutcomeUnknown",
+            clientMutationId: params.clientMutationId,
+            mutationOutcome: "unknown",
+            retryDisposition: "blocked",
+            cause: "persistenceUnavailable",
+          });
+        }
+        state.accepted.push(params.clientMutationId);
+        return { receipt: receipt(params.clientMutationId) };
+      });
+      return { state, dispatcher: new MutationDispatcher(outbox, { getClient: () => client }) };
+    }
+
+    function tickingStorage(databaseName: string, mutationIds: string[]): MutationOutboxIndexedDB {
+      let nextId = 0;
+      let now = 100;
+      return new MutationOutboxIndexedDB({
+        indexedDB: new IDBFactory(),
+        databaseName,
+        createMutationId: () => mutationIds[nextId++] ?? `fresh-${nextId}`,
+        now: () => now++,
+      });
+    }
+
+    async function pendingWireIds(outbox: MutationOutboxIndexedDB): Promise<string[]> {
+      const rows = await outbox.listOutbox("ref-a");
+      return reconcilePendingEntries("ref-a", rows, undefined, new Map(), () => true).map((entry) =>
+        effectiveWireId(rows.find((row) => row.clientMutationId === entry.id) as MutationOutboxRecord),
+      );
+    }
+
+    // The keys sort against the order of writing, so key order cannot pass for it.
+    const written = ["m-c", "m-b", "m-a"];
+
+    // One failed round leaves the later rows never attempted.
+    test.each([1, 2, 4])("after %i failed rounds each message is accepted once, in order", async (rounds) => {
+      const outbox = tickingStorage(`reopen-rounds-${rounds}`, written);
+      for (const text of ["first", "second", "third"]) await outbox.enqueueIntent(queueIntent("ref-a", text));
+      const { state, dispatcher } = journalOutage(outbox);
+
+      const shown: string[][] = [];
+      for (let round = 0; round < rounds; round += 1) {
+        await dispatcher.dispatchTargets(["ref-a"]);
+        await dispatcher.restoreProvenAbsent("ref-a", new Set());
+        shown.push(await pendingWireIds(outbox));
+      }
+      state.failing = false;
+      await dispatcher.dispatchTargets(["ref-a"]);
+
+      expect(state.accepted).toEqual(written);
+      expect(shown).toEqual(Array.from({ length: rounds }, () => written));
+      expect(await outbox.listOutbox("ref-a")).toEqual([]);
+      outbox.close();
+    });
+
+    // Another tab's attempts, or a saved snapshot, can park several rows of
+    // one ref while a later row was never attempted.
+    test.each([
+      { reopened: "together", rounds: [[]] },
+      { reopened: "the later one first", rounds: [["m-c"], []] },
+    ])("several parked rows reopened $reopened keep their places", async ({ reopened, rounds }) => {
+      const outbox = tickingStorage(`reopen-parked-${reopened}`, written);
+      for (const text of ["first", "second", "third"]) await outbox.enqueueIntent(queueIntent("ref-a", text));
+      for (const id of ["m-c", "m-b"]) {
+        await outbox.markAttempted(id);
+        await outbox.markUnknown(id, "blockedUnknown");
+      }
+      const { state, dispatcher } = journalOutage(outbox);
+      state.failing = false;
+
+      for (const excluded of rounds) {
+        // A row still parked ahead keeps every row behind it waiting.
+        await dispatcher.dispatchTargets(["ref-a"]);
+        expect(state.accepted).toEqual([]);
+        await dispatcher.restoreProvenAbsent("ref-a", new Set(excluded));
+      }
+      await dispatcher.dispatchTargets(["ref-a"]);
+
+      expect(state.accepted).toEqual(written);
+      expect(await outbox.listOutbox("ref-a")).toEqual([]);
+      outbox.close();
+    });
   });
 
   test("restoreProvenAbsent leaves records the authority knows for receipt reconciliation", async () => {
