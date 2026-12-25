@@ -26,6 +26,7 @@ import {
 import { runningSubagentCount } from "../subagents/subagentModel";
 import { AGENT_QUIET_AFTER_MS, quietOrWorking, waitingOnSubagents } from "@evener/appwire-client/state/navigation";
 import { PULSE_BARS } from "../board/pulse";
+import { arrivedText } from "../projectedRows";
 
 export interface TrayLine {
 	text: string;
@@ -202,8 +203,7 @@ function thinkingTokens(item: ItemModel): number {
 		(total, chunks) => total + pendingTextJoined(chunks).length,
 		0,
 	);
-	const text = item.text.length + (item.pendingText ? pendingTextJoined(item.pendingText).length : 0);
-	return Math.round(Math.max(summaries, text) / 4);
+	return Math.round(Math.max(summaries, arrivedText(item).length) / 4);
 }
 
 function runningSubagents(session: TraySource): number {

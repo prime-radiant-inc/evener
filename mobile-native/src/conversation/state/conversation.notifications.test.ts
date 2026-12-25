@@ -204,6 +204,37 @@ describe("ConversationStore", () => {
 			expect(shown()).toEqual(["question", "answer"]);
 		});
 
+		it("shows the text of an answer once while it is being written", async () => {
+			const { store } = await openRunningTurn([], {}, true);
+			const written = () => rows(store).flatMap((row) => (row.kind === "assistant" ? [row.markdown] : []));
+			store.getState().applyNotification({
+				method: "overlay/upserted",
+				params: {
+					threadId: "thread-1",
+					ref: "ref-1",
+					item: {
+						key: "stream:round-1/1:agentMessage",
+						kind: "stream",
+						turnId: "t1",
+						roundId: "round-1",
+						item: { ...agentMessageItem("live", "part one"), turnId: "t1", status: "inProgress" },
+					},
+				},
+			} as AnyNotification);
+			expect(written()).toEqual(["part one"]);
+			store.getState().applyNotification({
+				method: "overlay/delta",
+				params: {
+					threadId: "thread-1",
+					ref: "ref-1",
+					key: "stream:round-1/1:agentMessage",
+					field: "text",
+					delta: " part two",
+				},
+			} as AnyNotification);
+			expect(written()).toEqual(["part one part two"]);
+		});
+
 		// Live output belongs to its round and leaves with it. A merge that takes
 		// place meanwhile must not make it part of the recorded history, where
 		// nothing would end it.
