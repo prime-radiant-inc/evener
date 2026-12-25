@@ -361,7 +361,7 @@ func (r *Runner) checkRecords(records map[int]*Record, owner map[string]int) {
 			}
 			for _, m := range markersIn(e.Text) {
 				if prev, ok := where[m]; ok {
-					w.fault("repeated", fmt.Sprintf("message %s is saved twice (chats %d and %d)", m, prev, c.Slot))
+					r.repeated(m, fmt.Sprintf("message %s is saved twice (chats %d and %d)", m, prev, c.Slot))
 				}
 				where[m] = c.Slot
 				if o, ok := owner[m]; ok && o != c.Slot {
@@ -617,9 +617,21 @@ func (r *Runner) checkCommands(records map[int]*Record) {
 	for _, x := range r.W.Ran {
 		seen[x.Mark]++
 		if seen[x.Mark] == 2 {
-			r.W.fault("repeated", fmt.Sprintf("command %s ran twice", x.Mark))
+			message, _, _ := strings.Cut(x.Mark, ".")
+			r.repeated(message, fmt.Sprintf("command %s ran twice", x.Mark))
 		}
 	}
+}
+
+// repeated reports work that a message did twice. When the answer of an older
+// hub to the first message of a session is lost, nobody can tell whether it
+// arrived, and the person who presses Start again asks for another session.
+func (r *Runner) repeated(message, what string) {
+	if slices.ContainsFunc(r.Sent, func(x *Submission) bool { return x.Marker == message && x.blind && x.again }) {
+		r.W.known("start at an older hub", what)
+		return
+	}
+	r.W.fault("repeated", what)
 }
 
 // checkRequests checks what the model was shown: every message once, in the

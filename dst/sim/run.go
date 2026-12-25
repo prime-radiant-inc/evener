@@ -33,6 +33,7 @@ type Submission struct {
 	Withdrawn string `json:"withdrawn,omitempty"`
 	starting  bool   // the first message of a new session
 	again     bool   // it came back to the box and was sent anew
+	blind     bool   // it started a session at a hub that cannot tell a repeated start from a new one
 	text      string // as planned
 	boot      int    // which start of the client took it
 }
@@ -475,6 +476,7 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 		return
 	}
 	x.starting, x.boot = action["do"] == "start", c.Boot
+	x.blind = x.starting && slices.Contains(r.lacks["hub"], "creation")
 	taken, why, pending := c.Act(action)
 	note := func(taken bool, why string) {
 		x.Taken, x.Why = taken, why
@@ -538,15 +540,16 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	}
 	r.act(c, map[string]any{"do": do})
 	r.W.Run(100*time.Millisecond, nil)
-	if again := left(); again != "" {
-		return again
-	}
-	r.tookBy[held] = c
+	again := left()
 	for _, x := range r.Sent {
-		if x.Marker == held {
+		if x.Marker == held && (again == "" || starting) { // the form of a new session keeps its text until the hub has answered
 			x.again = true
 		}
 	}
+	if again != "" {
+		return again
+	}
+	r.tookBy[held] = c
 	return ""
 }
 
