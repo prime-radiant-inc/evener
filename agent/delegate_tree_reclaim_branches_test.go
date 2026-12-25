@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"errors"
+	"maps"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -255,11 +255,8 @@ func TestReclaimDelegateRuntimeCapacityNilController(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	err := s.reclaimDelegateRuntimeCapacity(1)
-	if err == nil || !errors.Is(err, errors.New("delegate controller is unavailable")) {
-		// It returns a plain error, not a sentinel
-		if err == nil {
-			t.Fatalf("expected error for nil controller")
-		}
+	if err == nil {
+		t.Fatalf("expected error for nil controller")
 	}
 }
 
@@ -281,12 +278,15 @@ func TestReleaseRuntimeReclamationLocked(t *testing.T) {
 		},
 		reclaiming: map[string]uint64{
 			"dlg_1": 1,
-			"dlg_2": 1,
+			"dlg_2": 2, // already fenced again by a later claim
 		},
 	}
 	claim := c.reclamations[1]
 	c.releaseRuntimeReclamationLocked(claim)
 	if _, exists := c.reclamations[1]; exists {
 		t.Fatalf("expected claim to be deleted")
+	}
+	if want := map[string]uint64{"dlg_2": 2}; !maps.Equal(c.reclaiming, want) {
+		t.Fatalf("reclaiming = %v, want only the later claim's fence %v", c.reclaiming, want)
 	}
 }

@@ -1088,7 +1088,7 @@ test("a draft whose only anchor this composer staged names that occurrence", asy
     act(() => view.result.current.ingestFiles([image()], (message) => pushToast("error", message)));
     const text = source.editor.read().text;
     expect(text).toContain("[image 1]");
-    expect(source.persistDraft(text));
+    source.persistDraft(text);
     const snapshot = readComposerDraftSnapshot("root");
     expect(snapshot.stagedImageMarkers).toEqual([1]);
     const start = text.indexOf("[image 1]");
