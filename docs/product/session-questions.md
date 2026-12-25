@@ -87,6 +87,19 @@ After Edit on Android the text stays in the composer below the question, and
 Send answers with it. The browser hides its composer while a question waits and
 keeps the text in the draft.
 
+An answer that the hub refuses for good offers its question again in the same
+way on the web, Android and iPhone. The refusal is final when the daemon
+recorded it, or when the refused attempt is the only one the answer ever had.
+The live list of pending questions decides here too: a question that somebody
+answered on another device does not return.
+
+- The refused text stays where refused messages stay, and goes out again only
+  when the person sends it from there. A new answer is a message of its own.
+- A refusal the hub asks to retry, an unknown outcome, and a refusal while
+  another attempt may still land all keep the message as the answer.
+- The browser page that gave an answer offers its question again only for what
+  happens in that page. When another open tab takes the answer back or meets the
+  refusal, the first page shows the question after it is loaded again.
 - The iPhone app offers Remove and Edit on an unsent message only when a Stop
   holds it or the history cannot be read; the same rule applies there.
 - An answer that was attempted, or whose delivery is uncertain, stays the

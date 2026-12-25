@@ -392,7 +392,7 @@ for the background queue.
   remembers in page memory which outbox row carried which answers, and offers
   them again when the thread store reports that this page
   [took that row back](session-questions.md#an-answer-that-is-taken-back)
-  before it left the browser.
+  before it left the browser, or that the hub refused it for good.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
   decisions resolve the named request directly. The session owns pending state.
   An older daemon's status frames
