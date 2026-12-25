@@ -109,11 +109,29 @@ func (r *Runner) checkPages() {
 			if want == nil || own == nil {
 				continue
 			}
-			if d := diff(want, own); d != "" {
+			d := diff(want, own)
+			if more.n > 0 && missing(own, want) == "" {
+				continue // what came after the visit is folded here; the survey unfolds both
+			}
+			if d != "" {
 				w.fault("disagree", fmt.Sprintf("%s has %q open, and a fresh client says otherwise: %s", c.ID, page, d))
 			}
 		}
 	}
+}
+
+// missing returns a line of a page that another reading of it does not have.
+func missing(page, in []string) string {
+	left := map[string]int{}
+	for _, line := range in {
+		left[line]++
+	}
+	for _, line := range page {
+		if left[line]--; left[line] < 0 {
+			return line
+		}
+	}
+	return ""
 }
 
 // standing reads a page of a client as it stands, without touching it.

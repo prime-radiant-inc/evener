@@ -1,0 +1,11 @@
+--- a/agent/session_client_mutation.go
++++ b/agent/session_client_mutation.go
+@@ -817,7 +817,7 @@
+ 		// about a question nobody asks any more. Only a start can have been the
+ 		// first: a message queued before the question answers nothing, though
+ 		// its turn may run while the person replies.
+-		if answersQuestion(params) && (startWaitsToRun(snapshot) || startRuns(snapshot) && !questionOpen) {
++		if answersQuestion(params) && (startWaitsToRun(snapshot) || snapshot.ActiveTurnID != "" && !questionOpen) {
+ 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
+ 			return nil
+ 		}

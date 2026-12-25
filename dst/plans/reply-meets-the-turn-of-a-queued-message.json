@@ -1,0 +1,82 @@
+{
+ "guards": "^refused: .*turn/start",
+ "undo": "reply-behind-a-queued-message.patch",
+ "seed": 4042002,
+ "think": 20000,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  },
+  {
+   "id": "web-2",
+   "kind": "web"
+  },
+  {
+   "id": "web-3",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 141,
+   "do": "start",
+   "on": "web-3",
+   "chat": 1,
+   "text": "m1 [delegate 1 924]"
+  },
+  {
+   "at": 229,
+   "do": "open",
+   "on": "web-1",
+   "chat": 1
+  },
+  {
+   "at": 586,
+   "do": "open",
+   "on": "web-2",
+   "chat": 1
+  },
+  {
+   "at": 899,
+   "do": "send",
+   "on": "web-3",
+   "chat": 1,
+   "text": "m2 [run 1215] [delegate 2 921]"
+  },
+  {
+   "at": 21727,
+   "do": "send",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m13 [fail 56]",
+   "mode": "queue"
+  },
+  {
+   "at": 25702,
+   "do": "stop",
+   "on": "web-2",
+   "chat": 1
+  },
+  {
+   "at": 26198,
+   "do": "send",
+   "on": "web-3",
+   "chat": 1,
+   "text": "m14 [ask]"
+  },
+  {
+   "at": 26198,
+   "do": "answer",
+   "on": "web-3",
+   "chat": 1,
+   "when": {
+    "on": "web-3",
+    "op": 0,
+    "ask": true,
+    "limit": 8000
+   }
+  }
+ ],
+ "wake": true
+}
