@@ -197,15 +197,25 @@ func TestBrowserSignInSurvivesHubRestart(t *testing.T) {
 	openBrowserSocket(t, report.Running.LocalURL, cookie)
 
 	// The secret authorizes a browser. Nothing under the state root may hold it.
-	err = filepath.WalkDir(state, func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
-		}
+	checkFile := func(name string) error {
 		data, err := os.ReadFile(name)
 		if err == nil && bytes.Contains(data, []byte(cookie.Value)) {
 			t.Errorf("%s holds the browser's secret", name)
 		}
 		return err
+	}
+	// The hub withdraws its endpoint record when it stops.
+	if err := checkFile(filepath.Join(state, "hub-endpoint.json")); err != nil {
+		t.Fatal(err)
+	}
+	// SQLite moves a write-ahead log into its database and removes the log, so
+	// only a stopped hub's files hold still and hold everything it kept.
+	stop()
+	err = filepath.WalkDir(state, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		return checkFile(name)
 	})
 	if err != nil {
 		t.Fatal(err)
