@@ -57,6 +57,7 @@ import {
   ErrorTranscriptHistoryFailed,
   errorText,
   frontierFromCursor,
+  type HistoryState,
   historyFallback,
   hostRequest,
   hydrateThread,
@@ -4297,10 +4298,16 @@ function threadReadParams(
 // The heldSnapshot a pending hydration's thread/read carries: the base
 // model's held history identity, when it has one with a recorded
 // incarnation (a v6 model that has completed at least one latest-window
-// read).
+// read), at the length up to which that history misses nothing.
 function heldSnapshotFor(baseModel: ThreadModel | undefined): SnapshotIdentity | undefined {
   const history = baseModel?.history;
-  return history?.incarnation === undefined ? undefined : { incarnation: history.incarnation, length: history.length };
+  return history?.incarnation === undefined
+    ? undefined
+    : { incarnation: history.incarnation, length: wholeLengthOf(history) };
+}
+
+function wholeLengthOf(history: HistoryState): number {
+  return history.wholeLength ?? history.length;
 }
 
 // A held snapshot whose length the kept update log no longer reaches (spec's
@@ -4757,7 +4764,7 @@ async function readThreadHydration(
     heldHistory !== undefined &&
     !historyFallback(response) &&
     readDisposition(heldHistory, response) === "merge" &&
-    (response.snapshot?.length ?? 0) > heldHistory.length
+    (response.snapshot?.length ?? 0) > wholeLengthOf(heldHistory)
   ) {
     if (!canIssue()) throw new Error("Thread hydration attempt was retired");
     renewsOlderCursor = false;
@@ -4799,7 +4806,9 @@ async function readThreadHydration(
     (poisonedOutline ||
       refreshDiscardsBase ||
       (previewIncarnation !== undefined && previewIncarnation === response.snapshot?.incarnation));
-  if (pending.baseModel) pending.baseModel = withHeldBackRows(pending.baseModel, ref, pending);
+  if (pending.baseModel && answersInWholeRows(ref, pending)) {
+    pending.baseModel = withHeldBackRows(pending.baseModel, pending);
+  }
   const base = pending.baseModel ?? (preserveFallback ? timedOutPreview : undefined);
   const model =
     (!discardHeldHistory || preserveFallback) && (!paintedPreview || response.deltaOnly) && base?.history !== undefined
@@ -6208,21 +6217,63 @@ function applyHydrationResponseCut(pending: PendingThreadHydration, ref: string,
 // An answer of whole rows names only its window, so an update held back for it
 // is the only word on a held row outside that window. An outline answer names
 // every change since the held snapshot, or replaces the window.
-function withHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
-  if (outlineProtocolEnabled(pending.client) && !outlineReadsDisabled(ref)) return model;
+function answersInWholeRows(ref: string, pending: PendingThreadHydration): boolean {
+  return !outlineProtocolEnabled(pending.client) || outlineReadsDisabled(ref);
+}
+
+function withHeldBackRows(model: ThreadModel, pending: PendingThreadHydration): ThreadModel {
   return refreshHeldRows(
     model,
     pending.notifications.map((update) => update.notification),
   );
 }
 
-// The page's own model takes the rows of a read that ends without an answer. An
-// offscreen conversation keeps no bodies, as with a live update.
-function shownWithHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
-  const refreshed = withHeldBackRows(model, ref, pending);
-  return refreshed !== model && isEntryTranscriptBackgroundOnly(ref)
-    ? normalizeBackgroundHistoryBodies(ref, refreshed)
-    : refreshed;
+// What the page shows when a read ends without an answer. The next update moves
+// the length past those the read held back, and no answer to a later read names
+// them again, so they fold in like live ones. The read may itself have been
+// sent for rows the page missed: the history keeps the length up to which it is
+// whole, for the next read to name. Two models take no new rows here. A saved
+// preview is confirmed by its next read, from the saved copy's own length. An
+// answer in whole rows finds the gap above the held rows by its window, which a
+// row past the gap would hide.
+function shownAfterLostRead(
+  kind: HydrationOwnerKind,
+  ref: string,
+  model: ThreadModel,
+  pending: PendingThreadHydration,
+): ThreadModel {
+  const { history } = model;
+  const owing =
+    history?.incarnation === undefined || history.wholeLength !== undefined
+      ? model
+      : { ...model, history: { ...history, wholeLength: history.length } };
+  if (answersInWholeRows(ref, pending)) {
+    const refreshed = withHeldBackRows(owing, pending);
+    return refreshed === owing ? owing : withoutBackgroundBodies(kind, ref, refreshed);
+  }
+  if (!displayConfirmedLive(owing)) return owing;
+  const { model: folded } = replayHydrationNotifications(owing, pending.notifications);
+  return folded === owing ? owing : withoutBackgroundBodies(kind, ref, captureOutlineHistory(ref, folded, owing, true));
+}
+
+// Ends a read of a conversation that stays on the page, and gets no answer.
+function loseRead(
+  kind: HydrationOwnerKind,
+  ref: string,
+  pending: PendingThreadHydration,
+  pendingHydrations: Map<string, PendingThreadHydration>,
+): void {
+  const { threads, watchedThreads } = threadsStore.getState();
+  const shown = (kind === "watched" ? watchedThreads : threads).get(ref);
+  const kept = shown && shownAfterLostRead(kind, ref, shown, pending);
+  if (kept && kept !== shown) (kind === "watched" ? putWatchedThreadModel : putThreadModel)(ref, kept);
+  retirePendingHydration(ref, pending, pendingHydrations);
+}
+
+// An offscreen conversation keeps no bodies.
+function withoutBackgroundBodies(kind: HydrationOwnerKind, ref: string, model: ThreadModel): ThreadModel {
+  if (kind === "watched") return watchIncludeTurns.get(ref) ? model : pruneBackgroundHistoryBodies(model);
+  return isEntryTranscriptBackgroundOnly(ref) ? normalizeBackgroundHistoryBodies(ref, model) : model;
 }
 
 function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration, keep = 0): void {
@@ -6503,7 +6554,7 @@ function beginThreadHydration(
   const attempt = (trackedHydrationAttempts.get(ref) ?? 0) + 1;
   trackedHydrationAttempts.set(ref, attempt);
   const previousPending = pendingThreadHydrations.get(ref);
-  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
+  const held = model && previousPending ? shownAfterLostRead("thread", ref, model, previousPending) : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingThreadHydrations);
   const readSequence = (threadReadSequences.get(ref) ?? 0) + 1;
   threadReadSequences.set(ref, readSequence);
@@ -6533,7 +6584,7 @@ function beginWatchedHydration(
   includeTurns: boolean,
 ): PendingThreadHydration {
   const previousPending = pendingWatchedHydrations.get(ref);
-  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
+  const held = model && previousPending ? shownAfterLostRead("watched", ref, model, previousPending) : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingWatchedHydrations);
   // Only a history-requesting read orders the repair-status sequence: a
   // lean watch the hub can answer without touching the transcript index
@@ -7961,12 +8012,7 @@ function scheduleOwnedHydrationRetry(kind: HydrationOwnerKind, ref: string, pend
   // must be able to see that no attempt is in flight for this ref. A newer
   // attempt already owns the entry, so leave that one — and its retry — alone.
   if (pendingHydrations.get(ref) !== pending) return;
-  // The retry may answer with whole rows, which name no older change.
-  const { threads, watchedThreads } = threadsStore.getState();
-  const shown = (kind === "watched" ? watchedThreads : threads).get(ref);
-  const kept = shown && shownWithHeldBackRows(shown, ref, pending);
-  if (kept && kept !== shown) (kind === "watched" ? putWatchedThreadModel : putThreadModel)(ref, kept);
-  retirePendingHydration(ref, pending, pendingHydrations);
+  loseRead(kind, ref, pending, pendingHydrations);
   // A durably deleted target is terminal (see the `deletedRefs` field doc):
   // retire the lifecycle — cancelling its retry and settling any owner — and
   // arm nothing. markThreadDeletedIfFenced recorded the flag on the way here.
@@ -10315,7 +10361,7 @@ export async function clearCachedSessions(): Promise<{ committed: boolean }> {
     clearHydrationDemands.set(kind, demands);
     for (const [ref, pending] of [...pendingHydrations]) {
       demands.set(ref, hydrationOwnerGeneration(kind, ref));
-      retirePendingHydration(ref, pending, pendingHydrations);
+      loseRead(kind, ref, pending, pendingHydrations);
     }
   }
   residencyIfCreated?.retireClaims();

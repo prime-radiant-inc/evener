@@ -286,8 +286,16 @@ for the background queue.
    notifications across the read's snapshot boundary and publishes the model.
    An answer of whole rows, as a daemon without outline history sends it, names
    only its latest page. Updates that arrived during the read still refresh the
-   older rows the page holds. A read that fails or is replaced leaves them to the
-   next one. Row versions decide, so no row returns to an older state.
+   older rows the page holds. Row versions decide, so no row returns to an older
+   state or shows twice.
+   A read can also end without an answer: it fails, a newer one replaces it, an
+   offscreen one runs out of room for updates, or the cache is cleared. The page
+   then shows the updates it held back, as it shows live ones. The lost read may
+   have been sent for rows the page missed. So until one is answered, the next
+   read names the length up to which nothing is missing. The saved copy keeps
+   that length too, though it can hold later rows. A saved preview takes none of
+   the updates and waits for its next read. From a source of whole rows the page
+   takes only changes to rows it holds; the next window brings the new ones.
    A read that does not know when the session started or was last written keeps
    the times the page holds for the same session. Another session at the same
    ref does not take them over.

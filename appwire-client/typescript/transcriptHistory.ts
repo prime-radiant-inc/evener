@@ -116,14 +116,15 @@ type ReadIdentity = Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation
 // Carry only active identity, never recovery state a successful read resolved.
 function retainedReadIdentity(
   identity: ReadIdentity | undefined,
-  held: Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation" | "length" | "readLength">,
-): ReadIdentity & Pick<HistoryState, "readLength"> {
+  held: Pick<HistoryState, "bootGeneration" | "epoch" | "incarnation" | "length" | "readLength" | "wholeLength">,
+): ReadIdentity & Pick<HistoryState, "readLength" | "wholeLength"> {
   return {
     bootGeneration: identity?.bootGeneration ?? held.bootGeneration,
     epoch: identity?.epoch ?? held.epoch,
     incarnation: identity?.incarnation ?? held.incarnation,
     length: identity?.length ?? held.length,
     ...(identity === undefined && held.readLength !== undefined ? { readLength: held.readLength } : {}),
+    ...(identity === undefined && held.wholeLength !== undefined ? { wholeLength: held.wholeLength } : {}),
   };
 }
 

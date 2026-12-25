@@ -163,7 +163,9 @@ client may lie between the held history and the next `history/updated`. The
 iPhone app shows such an update's rows at once, but its `heldSnapshot`, also in
 its saved copy, stays where it was until a read issued after the resync applies.
 It never covers a gap. Any other update follows on what the app holds and
-advances the snapshot.
+advances the snapshot. The web client reads at once after a resync, and keeps
+its `heldSnapshot` in the same way when
+[that read is lost](browser-data-flows.md#from-recorded-history-to-pixels).
 
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,

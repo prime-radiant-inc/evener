@@ -364,8 +364,14 @@ export interface HistoryState {
   incarnation?: string;
   /** The held snapshot's recorded length: the latest-window read's or accepted
    * live history/updated watermark, which is what a request's heldSnapshot
-   * names. */
+   * names unless `wholeLength` stands below it. */
   length: number;
+  /** Set while a read that ended without an answer is owed: the length up to
+   * which nothing is missing. Later updates still move `length` and show their
+   * rows, but only a read from here can name what lies between. A request's
+   * heldSnapshot and a saved copy name this length; an answer that states its
+   * own cut ends it. */
+  wholeLength?: number;
   /** The latest-window read's length watermark for `pageDisposition`, set once
    * live `history/updated` frames advance `length` past it (omitted when
    * `length` is already the latest-window read's length). */

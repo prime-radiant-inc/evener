@@ -1607,11 +1607,19 @@ export function captureOutlineHistory(
   session.hydrator.remember(bodies);
   const history: HistoryState = changed ? { ...model.history, turns } : model.history;
   if (queueLiveWrites && history.incarnation !== undefined) {
+    const { bootGeneration, epoch, incarnation } = history;
+    const queued = session.pending.authority;
+    const sameRecord =
+      queued.bootGeneration === bootGeneration && queued.epoch === epoch && queued.incarnation === incarnation;
+    // The saved copy names the length up to which nothing is missing, even
+    // while it holds later rows. A pane and a watch feed one copy: the one that
+    // is whole further along has given it every row up to there.
+    const wholeLength = history.wholeLength ?? history.length;
     session.pending.authority = {
-      bootGeneration: history.bootGeneration,
-      epoch: history.epoch,
-      incarnation: history.incarnation,
-      snapshotLength: history.length,
+      bootGeneration,
+      epoch,
+      incarnation,
+      snapshotLength: sameRecord ? Math.max(wholeLength, queued.snapshotLength) : wholeLength,
     };
     const header = headerForSession(session, model, Date.now());
     if (!overlaysEqual(session.header?.overlay, header.overlay)) session.pending.headerDirty = true;
