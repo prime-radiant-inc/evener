@@ -18,8 +18,27 @@ var perChat = []string{"session", "transcript", "overview"}
 // survey opens everything there is to open in every web and Expo client that
 // shows the conversation, and compares what a person would read there with an
 // unused client. The iPhone host has no pages to open.
+//
+// A page may show what it still waits for with no more than a mark in its text,
+// so whoever finds a difference looks once more: a real one is there to stay.
 func (r *Runner) survey(chat *Chat, whole bool) {
+	first := r.surveyed(chat, whole)
+	if len(first) == 0 {
+		return
+	}
+	r.W.Run(10*time.Second, nil)
+	for _, d := range r.surveyed(chat, whole) {
+		if slices.ContainsFunc(first, func(x difference) bool { return x.client == d.client && x.region == d.region }) {
+			r.W.fault("disagree", fmt.Sprintf("%s, chat %d open: %q of a fresh client and of this one: %s", d.client, chat.Slot, d.region, d.what))
+		}
+	}
+}
+
+type difference struct{ client, region, what string }
+
+func (r *Runner) surveyed(chat *Chat, whole bool) []difference {
 	w := r.W
+	var out []difference
 	ended := map[*Client]bool{}
 	var asked []*Client
 	action := map[string]any{"do": "survey"}
@@ -76,10 +95,11 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 				a, b = unmarked(a), unmarked(b)
 			}
 			if d := diff(a, b); d != "" {
-				w.fault("disagree", fmt.Sprintf("%s, chat %d open: %q of a fresh client and of this one: %s", c.ID, chat.Slot, region, d))
+				out = append(out, difference{c.ID, region, d})
 			}
 		}
 	}
+	return out
 }
 
 // contextUse is how much of the model's window was used last. An open client
