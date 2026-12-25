@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -675,7 +676,8 @@ func (h *half) answer(m map[string]any, to asked) (changed bool) {
 					drop(x, name, n.rows)
 				}
 			}
-			for _, y := range x { // in any order: every value is changed by itself
+			for _, key := range slices.Sorted(maps.Keys(x)) { // what is left out is an event, and events have an order
+				y := x[key]
 				walk(y)
 			}
 		}
