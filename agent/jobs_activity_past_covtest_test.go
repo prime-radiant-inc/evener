@@ -534,7 +534,8 @@ func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *t
 	_ = store.Close()
 
 	_, _, err = loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
-	if err == nil {
-		t.Fatal("a transcript ref into another project was followed")
+	// Following the ref would look for a transcript that does not exist.
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want the ref into another project refused", err)
 	}
 }

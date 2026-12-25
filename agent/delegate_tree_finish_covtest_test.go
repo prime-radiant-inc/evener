@@ -4,7 +4,15 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/delegatestore"
 )
+
+func setDelegatePhase(c *delegateTreeController, id string, phase delegatestore.Phase) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.durable[id].Phase = phase
+}
 
 // TestSupervisionBoundary_StaleLease covers the exactLease error path
 // (lines 44-46).
@@ -34,14 +42,14 @@ func TestSupervisionBoundary_Closing(t *testing.T) {
 	}
 }
 
-// TestSupervisionBoundary_NotRunning covers the not-running path
-// (lines 51-52).
+// A run that is already settling holds a current lease but takes no supervision.
 func TestSupervisionBoundary_NotRunning(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_idle", "")
-	_, err := c.SupervisionBoundary(delegateLease{delegateID: "dlg_idle", generation: 1}, delegateSettlementOrdinary)
-	if !errors.Is(err, errDelegateStaleLease) {
-		t.Fatalf("err = %v, want errDelegateStaleLease", err)
+	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	setDelegatePhase(c, "dlg_target", delegatestore.PhaseSettling)
+	_, err := c.SupervisionBoundary(delegateLease{delegateID: "dlg_target", generation: 1}, delegateSettlementOrdinary)
+	if !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("err = %v, want errDelegateTargetBusy", err)
 	}
 }
 
@@ -76,14 +84,15 @@ func TestBeginFinalization_StaleLease_Ordinary(t *testing.T) {
 	}
 }
 
-// TestBeginFinalization_TerminalNotRunningOrStopping covers the phase check
-// (lines 102-103).
+// A terminal finish needs a running or stopping run, and a settling one is
+// neither.
 func TestBeginFinalization_TerminalNotRunningOrStopping(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_idle", "")
-	_, _, err := c.BeginFinalization(delegateLease{delegateID: "dlg_idle", generation: 1}, delegateSettlementTerminal)
-	if !errors.Is(err, errDelegateStaleLease) {
-		t.Fatalf("err = %v, want errDelegateStaleLease", err)
+	seedDelegateControllerRunning(t, c, "dlg_target", "")
+	setDelegatePhase(c, "dlg_target", delegatestore.PhaseSettling)
+	_, _, err := c.BeginFinalization(delegateLease{delegateID: "dlg_target", generation: 1}, delegateSettlementTerminal)
+	if !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("err = %v, want errDelegateTargetBusy", err)
 	}
 }
 
