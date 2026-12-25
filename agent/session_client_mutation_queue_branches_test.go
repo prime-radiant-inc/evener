@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -626,57 +627,34 @@ func TestTakeClientMutationQueueEntries(t *testing.T) {
 		{ID: "q_2"},
 		{ID: "q_3"},
 	}
-	t.Run("take all", func(t *testing.T) {
-		selected, remaining, ok := takeClientMutationQueueEntries(queue, []string{"q_1", "q_2", "q_3"})
-		if !ok {
-			t.Fatalf("expected foundAll=true")
+	ids := func(entries []clientMutationQueueEntry) []string {
+		out := []string{}
+		for _, entry := range entries {
+			out = append(out, entry.ID)
 		}
-		if len(selected) != 3 {
-			t.Fatalf("expected 3 selected, got %d", len(selected))
-		}
-		if len(remaining) != 0 {
-			t.Fatalf("expected 0 remaining, got %d", len(remaining))
-		}
-	})
-	t.Run("take some", func(t *testing.T) {
-		selected, remaining, ok := takeClientMutationQueueEntries(queue, []string{"q_1", "q_3"})
-		if !ok {
-			t.Fatalf("expected foundAll=true")
-		}
-		if len(selected) != 2 {
-			t.Fatalf("expected 2 selected, got %d", len(selected))
-		}
-		if len(remaining) != 1 || remaining[0].ID != "q_2" {
-			t.Fatalf("remaining = %v", remaining)
-		}
-	})
-	t.Run("not found", func(t *testing.T) {
-		_, remaining, ok := takeClientMutationQueueEntries(queue, []string{"q_1", "q_999"})
-		if ok {
-			t.Fatalf("expected foundAll=false")
-		}
-		if len(remaining) != 3 {
-			t.Fatalf("expected remaining to be full queue, got %d", len(remaining))
-		}
-	})
-	t.Run("empty ids", func(t *testing.T) {
-		selected, remaining, ok := takeClientMutationQueueEntries(queue, nil)
-		if !ok {
-			t.Fatalf("expected foundAll=true")
-		}
-		if len(selected) != 0 {
-			t.Fatalf("expected 0 selected")
-		}
-		if len(remaining) != 3 {
-			t.Fatalf("expected 3 remaining")
-		}
-	})
-	t.Run("empty queue", func(t *testing.T) {
-		_, _, ok := takeClientMutationQueueEntries(nil, []string{"q_1"})
-		if ok {
-			t.Fatalf("expected foundAll=false")
-		}
-	})
+		return out
+	}
+	for name, tc := range map[string]struct {
+		queue               []clientMutationQueueEntry
+		take                []string
+		selected, remaining []string
+	}{
+		"all":              {queue, []string{"q_1", "q_2", "q_3"}, []string{"q_1", "q_2", "q_3"}, []string{}},
+		"some":             {queue, []string{"q_3", "q_1"}, []string{"q_1", "q_3"}, []string{"q_2"}},
+		"one that is gone": {queue, []string{"q_1", "q_999"}, []string{"q_1"}, []string{"q_2", "q_3"}},
+		"none":             {queue, nil, []string{}, []string{"q_1", "q_2", "q_3"}},
+		"an empty queue":   {nil, []string{"q_1"}, []string{}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			selected, remaining := takeClientMutationQueueEntries(tc.queue, tc.take)
+			if got := ids(selected); !slices.Equal(got, tc.selected) {
+				t.Errorf("selected = %q, want %q", got, tc.selected)
+			}
+			if got := ids(remaining); !slices.Equal(got, tc.remaining) {
+				t.Errorf("remaining = %q, want %q", got, tc.remaining)
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1253,43 +1231,6 @@ func TestRejectClientMutationPreservesCode(t *testing.T) {
 	rejectClientMutation(record, wireErr)
 	if record.Rejection.Code != wireErr.Code {
 		t.Fatalf("code = %d, want %d", record.Rejection.Code, wireErr.Code)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// ClientMutationProjection with populated snapshot
-// ---------------------------------------------------------------------------
-
-func TestClientMutationProjectionPopulated(t *testing.T) {
-	t.Parallel()
-	// We can't easily create a Session with a real clientMutations store
-	// without state dir, so test the projection indirectly through
-	// the snapshot structure.
-	snap := clientMutationSnapshot{
-		InputQueue: []clientMutationQueueEntry{
-			{ID: "q_1", ClientMutationID: "cm_1", Input: []appwire.InputItem{{Type: "text", Text: "msg1"}}},
-			{ID: "q_2", ClientMutationID: "cm_2", Input: []appwire.InputItem{{Type: "text", Text: "msg2"}}},
-		},
-		QueueRevision: 5,
-		Journal: map[string]clientMutationRecord{
-			"cm_1": {Method: clientMutationMethodQueue, ExecutionState: "accepted"},
-			"cm_2": {Method: clientMutationMethodQueue, ExecutionState: "accepted"},
-		},
-		PendingExecutions: map[string]appwire.PendingMutation{},
-	}
-
-	// Verify queue structure
-	if len(snap.InputQueue) != 2 {
-		t.Fatalf("expected 2 entries, got %d", len(snap.InputQueue))
-	}
-
-	// Verify preview lines
-	for i, entry := range snap.InputQueue {
-		queued := queuedInputFromClientMutation(entry)
-		preview := queuedEntryPreviewLine(queued)
-		if preview == "" {
-			t.Fatalf("expected non-empty preview for entry %d", i)
-		}
 	}
 }
 

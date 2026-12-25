@@ -1182,3 +1182,35 @@ func TestSeatbeltDeniesOnlyTheGitBelowACarveOutUnderAGitDirectory(t *testing.T) 
 		t.Errorf("a carve-out under one .git directory must deny a second .git component (want %s):\n%s", want, text)
 	}
 }
+
+// TestFirmlinkAliasIsTheOtherSpelling: a path and its data-volume spelling map to
+// each other, and the data volume's own mount point has no second spelling.
+func TestFirmlinkAliasIsTheOtherSpelling(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string]string{
+		"/Users/example":                     "/System/Volumes/Data/Users/example",
+		"/System/Volumes/Data/Users/example": "/Users/example",
+		"/System/Volumes/Data":               "/System/Volumes/Data",
+	} {
+		if got := firmlinkAlias(path); got != want {
+			t.Errorf("firmlinkAlias(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// TestSeatbeltEmitsNothingForNoGrants: with no read roots (and a blank session
+// tmp) a worktree-only policy defines no read-root params and renders no allow
+// rule, rather than an empty grant that would match everything.
+func TestSeatbeltEmitsNothingForNoGrants(t *testing.T) {
+	t.Parallel()
+	ps := &paramSet{canon: identityCanon}
+	if keys := readRootKeys(ResolvedPolicy{Spawned: AccessScope{Read: ReadWorktreeOnly}}, "  ", ps); len(keys) != 0 || len(ps.params) != 0 {
+		t.Errorf("no read roots defined keys %v and params %v", keys, ps.params)
+	}
+	if rule := buildAllowRule("file-read*", nil); rule != "" {
+		t.Errorf("allow rule with no roots = %q, want none", rule)
+	}
+	if got := appendNonEmpty([]string{"keep"}, " \t"); !slices.Equal(got, []string{"keep"}) {
+		t.Errorf("appendNonEmpty added a blank entry: %v", got)
+	}
+}

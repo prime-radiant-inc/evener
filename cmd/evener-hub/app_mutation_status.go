@@ -48,7 +48,7 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			return appwire.MutationStatusResponse{}, srcErr
 		}
 	}
-	readParams := appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}
+	readParams := namedSessionParams(appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
 	resolvedDifferent := false
 	if strings.TrimSpace(params.ThreadID) == "" {
 		if threadID, ok := localPastThreadID(readParams); ok {

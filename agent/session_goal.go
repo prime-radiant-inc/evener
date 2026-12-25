@@ -91,6 +91,9 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	s.emitCurrentGoalState()
 	s.goalUpdateMu.Unlock()
 	s.syncGoalHoldTimer(holdActive, holdEpoch)
+	// The caller's answer confirms the goal, and the kick acts on it: save it
+	// before either. maybeAutoSave takes s.mu itself.
+	s.maybeAutoSave()
 
 	if inTurn || kick == nil || pendingAsk {
 		// A turn is running (its gate backs the goal), there is no way to kick an
@@ -127,6 +130,8 @@ func (s *Session) ClearGoal() error {
 	s.emitCurrentGoalState()
 	s.goalUpdateMu.Unlock()
 	s.syncGoalHoldTimer(holdActive, holdEpoch)
+	// Saved before the caller confirms it, or a crash brings the goal back.
+	s.maybeAutoSave()
 	return nil
 }
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -539,9 +538,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
-	if err := ensurePrivateSessionStateRoots(&cfg, sessionID); err != nil {
-		return nil, err
-	}
+	prepareSessionStateDirs(cfg)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("load client mutation state: %w", err)
@@ -1283,9 +1280,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}()
 	// After the transcript is accepted, so a resume refused for a damaged
 	// transcript leaves the state dir exactly as it found it.
-	if err := ensurePrivateSessionStateRoots(&cfg, meta.ID); err != nil {
-		return nil, err
-	}
+	prepareSessionStateDirs(cfg)
 
 	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
 	// layer governs only a fresh session; on resume the persisted request is
@@ -1370,17 +1365,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	for _, entry := range transcriptEntries.All() {
 		if entry.Turn.ClientMutationID != "" {
 			restoredClientMutationTurns[entry.Turn.ClientMutationID] = entry.Turn.StableTurnID
-			items := restoredClientMutationItems[entry.Turn.ClientMutationID]
-			items.StableTurnID = entry.Turn.StableTurnID
-			switch entry.Turn.Kind {
-			case schema.TurnUserInput:
-				items.User = true
-			case schema.TurnFailure:
-				items.Failure = true
-			case schema.TurnSteering:
-				items.Steering = true
-			}
-			restoredClientMutationItems[entry.Turn.ClientMutationID] = items
+			noteClientMutationTranscriptItem(restoredClientMutationItems, entry.Turn)
 		}
 	}
 
@@ -1433,6 +1418,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		workMillis:               meta.WorkMillis,
 		lastTurnEndedAt:          meta.LastTurnEndedAt,
 		lastMessage:              meta.LastMessage,
+		workspaceRef:             meta.WorkspaceRef,
 		fork: forkInfo{
 			parentID:   meta.ParentSessionID,
 			divergence: meta.DivergenceTurn,
@@ -3021,6 +3007,13 @@ func (s *Session) runDeferredRestoreSideEffects() error {
 	if s == nil || s.jobManager == nil {
 		return nil
 	}
+	// Restoring the job manager ended the watches the released runtime left
+	// registered. Every caller has installed this runtime by now, so a read made
+	// on the invalidation shows them ended.
+	for _, watch := range s.jobManager.watchesLostAtRestore {
+		s.jobManager.noteWatchActivity(watch.ReceiverSessionID)
+	}
+	s.jobManager.publishWatchActivity()
 	if err := s.restoreSideEffect("reconcile_lost_jobs", s.jobManager.reconcileLostJobs); err != nil {
 		return fmt.Errorf("job reconcile: %w", err)
 	}
@@ -3650,21 +3643,12 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 	return nil
 }
 
-// ensurePrivateSessionStateRoots makes every state root the session writes
-// under owner-only: the root its state dir belongs to and, when memory is on,
-// the root native memory lives under, which is the default state root even
-// when the state dir was chosen explicitly. A memory root that cannot be made
-// owner-only leaves memory unavailable rather than failing the session.
-func ensurePrivateSessionStateRoots(cfg *SessionConfig, sessionID string) error {
-	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
-		return err
+// prepareSessionStateDirs readies every directory the session keeps state in:
+// its state dir and, when memory is on, the root native memory lives under,
+// which is the default state root even when the state dir was chosen explicitly.
+func prepareSessionStateDirs(cfg SessionConfig) {
+	userdirs.PrepareStateDir(cfg.StateDir)
+	if !memoryNamespaceUnavailable(&cfg) {
+		userdirs.PrepareStateDir(cfg.MemoryStateRoot)
 	}
-	if memoryNamespaceUnavailable(*cfg) {
-		return nil
-	}
-	if err := userdirs.EnsurePrivateStateRoot(cfg.MemoryStateRoot); err != nil {
-		slog.Warn("memory unavailable", "session", sessionID, "error", err)
-		cfg.MemoryStateRoot = ""
-	}
-	return nil
 }

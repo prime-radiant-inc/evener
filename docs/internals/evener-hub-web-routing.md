@@ -153,6 +153,16 @@ live stream. These guarantees apply to every AppWire client, including browser
 tabs and background subscriptions and native clients. Reads alone
 never launch or stop a daemon.
 
+After a connection is replaced, the source relay restores each subscribed ref
+separately. Once a ref's read succeeds, the relay announces its recovery resync
+and leaves the ref alone for the life of that connection. A ref the daemon
+refuses, such as a finished subagent with no runtime in a restarted daemon, is
+retried with backoff while a subscription still wants it; one that no
+subscription wants is read once and left. Refusals neither hold up nor
+re-announce the other refs. Closing a subagent's pane does not withdraw its ref;
+the hub's release of the whole tree does. Another replacement makes every
+subscribed ref due again, is asked at once and starts the backoff anew.
+
 ### Stalled reads
 
 The [dispatcher](../../internal/appserver/dispatch.go) takes a snapshot on each
@@ -185,7 +195,8 @@ No request IDs, session refs or message content enter the summary.
 - `subscribe` starts a [source subscription](../../cmd/evener-hub/app_relay_start.go).
   `relay_ready` waits for an existing relay to finish starting. For example,
   `targets=1 subscribe=1 relay_ready=15` can mean one subscription holds up
-  fifteen other reads of the same session.
+  fifteen other reads of the same session. The start belongs to the request that
+  makes it. When that request goes away, one of the waiting ones starts anew.
 - `fallback` includes looking up saved history and capturing a subscription.
   `saved` projects the saved history into a response.
 - `reply` includes queue admission and subscription finalization.
