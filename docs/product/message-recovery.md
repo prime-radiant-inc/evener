@@ -440,8 +440,9 @@ as [described above](#a-stop-whose-session-has-no-daemon).
 - A Stop pressed after the message wins, also one that got no answer itself. On
   the phones the message is held like the others of that Stop, with **Send now**
   and Discard or Cancel. In the browser it stays delivery-uncertain with its Edit
-  and Remove, and the messages behind it go on. A discarded or removed message
-  never goes again.
+  and Remove, and the messages behind it go on. In the browser, ending the
+  session counts like such a Stop: nothing written before it starts the session
+  again. A discarded or removed message never goes again.
 - A session that a person must resume keeps its messages until then, the
   uncertain ones too. A deleted session refuses the message and starts no
   daemon.
