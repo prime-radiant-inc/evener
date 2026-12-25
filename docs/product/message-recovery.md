@@ -355,7 +355,7 @@ offers it again, in order with the messages behind it, until the session starts.
   and only what comes after the answer counts as sent since.
 - The cause may never pass, for example when the session's working directory is
   gone. The person can take the message back between two attempts: the browser
-  keeps its Edit and Remove.
+  keeps its Edit and Remove, and the iPhone offers Discard on touch and hold.
 - A session that waits for a person keeps its fence, and the hub reports its
   messages as blocked: it was force-stopped, its daemon must be restarted, it
   runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate

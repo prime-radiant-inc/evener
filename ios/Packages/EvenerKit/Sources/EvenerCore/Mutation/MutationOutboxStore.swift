@@ -614,16 +614,15 @@ public final class MutationOutboxStore {
         }
     }
 
-    /// Discards the person's own message that a Stop held or whose delivery
-    /// could not be confirmed. A submitting row is still owed to the hub and
-    /// is never discarded.
+    /// Discards the person's own message that has not gone out, that a Stop
+    /// held, or whose delivery could not be confirmed. A row that is out and
+    /// may still be answered is never discarded.
     @discardableResult
     public func discardUndelivered(_ clientMutationId: String, targetRef: String) throws -> Bool {
         try commit { snapshot in
             let before = snapshot.outbox.count
             snapshot.outbox.removeAll {
-                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
-                    && ($0.state == .blockedUnknown || $0.state == .canceled)
+                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef && $0.isDiscardable
             }
             return snapshot.outbox.count != before
         }
