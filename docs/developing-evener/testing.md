@@ -584,8 +584,8 @@ the host lacks it. On an unrestricted host nothing skips; on a sandboxed host th
 infeasible tests skip individually instead of failing into a denied bind.
 
 `ROOT_FULL=1` removes root's ordinary `-short` mode while retaining the non-fuzz
-`Test`/`Example` name filter. The runner excludes the explicitly fuzz-owned
-sanity functions; their deterministic replay, and all other fuzz coverage, is
+`Test`/`Example` name filter. The runner excludes the rapid
+sequence and schema tests; their deterministic replay, and all other fuzz coverage, is
 owned and run by `make fuzz`. Ordinary `make test` keeps the root wave in short
 mode unless `ROOT_FULL=1` is set.
 
@@ -624,8 +624,8 @@ required aggregate job passes only when every part does:
 | | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
-| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/4` to `hub-4/4`, `cli`, `repo`, `index`, `internal`, `rest` |
-| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/3` to `3/3`, `subpackages` |
+| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index`, `internal`, `rest` |
+| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
 `static-build` runs as the build, the vet and the

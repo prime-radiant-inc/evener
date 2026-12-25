@@ -123,9 +123,12 @@ filesystem.
 
 The host's hub owns session recovery. The controller reports the host
 unavailable when the SSH channel is gone and re-reads the session after
-reconnection. A forwarded mutation whose response is lost is reported as
-outcome unknown rather than retried blindly, because the controller cannot tell
-whether the host applied it.
+reconnection. A mutation the controller could not forward, because the channel
+was gone before it was sent, is refused as not accepted with automatic retry,
+so clients [keep the message and send it later](message-recovery.md#while-the-sessions-machine-is-away).
+A forwarded mutation whose response is lost is reported as outcome unknown
+rather than retried blindly, because the controller cannot tell whether the
+host applied it.
 
 A page the controller has already read in full is served from its retained
 window, so continuing that page keeps working while the host is detached; only

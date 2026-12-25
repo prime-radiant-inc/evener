@@ -23,6 +23,10 @@ Controls follow that ownership, not the preview text or connection status.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
+- A repeated Clear gets the receipt of the first, also after its daemon
+  restarted, and never clears twice. The receipts are in
+  `thread-clear-journal.json`, which the daemons of a project share: each
+  changes only the records of the ref it serves, under a file lock.
 - A delivery-uncertain message is otherwise one local message like any other:
   **Edit message** and **Remove from queue** reach it, and its row carries
   "Delivery uncertain" as a subtitle. That row is the browser's own
@@ -62,6 +66,11 @@ gets another history check after a minute. A new send, a peer notification,
 reconnect or renewed focus wakes recovery immediately. A failed check stays
 eligible for the next scan. Waiting never authorizes a resend.
 
+A message that the browser reopens by itself after a history check keeps its
+place among the messages of its session. The messages behind it wait, however
+often the check repeats. A **Retry** that a person presses moves the message to
+the end.
+
 On connection or reconnect, the browser runs at most two offscreen history
 recovery reads at once. Open panes and independent watches read immediately.
 Opening a retained conversation starts its queued read or reuses the read
@@ -90,7 +99,11 @@ identity and attempt evidence as the wire's one retained evidence row, so a
 late receipt or refusal still reconciles through it, whichever generation the
 authoritative feed names; repeated requeues bound retention to that one
 evidence row beside the live successor, and the wire's settlement or removal
-retires it with the rest.
+retires it with the rest. The live successor always owns the row and its
+controls, whether a press or an automatic history check requeued the message
+and wherever the evidence row sorts. When a daemon stops before it settles such
+a message, its saved session cannot prove the outcome: Retry stays disabled,
+and **Edit message** and **Remove from queue** let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
@@ -254,6 +267,19 @@ through both updates so its app container stays on the phone. If the previous
 build opens to a blank screen, dismiss Evener in the App Switcher and reopen it.
 Open the same hub to inspect the messages and attachments, then return to the
 current build. [Apple’s TestFlight guide](https://testflight.apple.com/)
+
+## While the session's machine is away
+
+A hub that has no channel to the session's machine refuses a message by name:
+not accepted, to be retried automatically. It answers the same when the channel
+goes while it is still preparing the request. Nothing went to the machine, so
+the client keeps no evidence of a delivery. The message stays an ordinary
+unsent one with its Edit and Remove, and the client offers it again, in order
+with the messages behind it, until the machine answers. If the session has
+stopped by then, the message resumes it like any other.
+
+A message is delivery-uncertain only once its request was on the way to that
+machine and no answer came back.
 
 ## Owners and checks
 

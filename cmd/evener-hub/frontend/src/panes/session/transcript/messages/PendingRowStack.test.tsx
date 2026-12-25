@@ -676,6 +676,50 @@ test("a queued text-and-image row refuses Edit rather than destroying its images
   expect(rows.some((row) => row.textContent?.includes("look at this"))).toBe(true);
 });
 
+// The hub answered every attempt with an unknown outcome, a read reopened the
+// send, and then the daemon died: the saved session can prove nothing, so the
+// row's own controls are the one way to let later messages move.
+test("a reopened send left uncertain by a saved session can be removed, and the next message goes", async () => {
+  const fake = connectFakeClient();
+  const storage = new MutationOutboxIndexedDB();
+  const enqueue = (text: string) =>
+    storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/start",
+      payload: { ref: "ref_a", expectedInstanceId: "thr_ref_a", input: [{ type: "text", text }] },
+      attachments: [],
+      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text }] },
+    });
+  const uncertain = await enqueue("uncertain message");
+  await storage.markAttempted(uncertain.clientMutationId);
+  await storage.markUnknown(uncertain.clientMutationId, "blockedUnknown");
+  const [reopened] = await storage.restoreProvenAbsent("ref_a", new Set());
+  if (!reopened) throw new Error("expected the send to reopen");
+  await storage.markAttempted(reopened.clientMutationId);
+  await storage.markUnknown(reopened.clientMutationId, "blockedUnknown");
+  const next = await enqueue("next message");
+  storage.close();
+  fake.on("turn/start", () => new Promise(() => undefined));
+  await hydrate(fake, "ref_a", { status: { type: "notLoaded" } });
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+  render(<PendingRowStack ref="ref_a" />);
+  const row = (text: string) =>
+    screen.getAllByTestId("user-message-item").find((item) => item.textContent?.includes(text));
+  const stopped = row("uncertain message");
+  if (!stopped) throw new Error("expected the uncertain row");
+  expect(within(stopped).getByRole("button", { name: "Edit message" })).toBeTruthy();
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+  fireEvent.click(within(stopped).getByRole("button", { name: "Remove from queue" }));
+  await waitFor(() =>
+    expect(fake.calls.filter((call) => call.method === "turn/start").map((call) => call.params)).toEqual([
+      expect.objectContaining({ clientMutationId: next.clientMutationId }),
+    ]),
+  );
+  expect(row("uncertain message")).toBeUndefined();
+});
+
 // Durable controls retain Retry until a definitive rejection. A refused
 // control has no editable composition, so its recovery action is Dismiss.
 test.each(

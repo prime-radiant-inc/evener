@@ -104,7 +104,12 @@ than applying the declared graph as a blanket journal-write guard.
 
 States: `running`, `completed`, `command_exited_nonzero`, `command_killed`,
 `failed`, `exhausted`, `cancelled`, `stopped`. A job is created `running` and
-moves once to a terminal status.
+moves once to a terminal status. `stopped` with the reason `runtime_lost` says
+that nobody saw the job end; an end that was seen replaces it.
+
+Stopping a delegate ends the jobs at and below it, each with the outcome it had.
+The jobs of every other delegate keep running, and a job whose process this
+daemon still has is never `runtime_lost`.
 
 `completed` is the only success. `command_exited_nonzero`, `command_killed`,
 `failed`, and `exhausted` roll up as failure. `cancelled` and `stopped` roll up
@@ -167,6 +172,12 @@ ACP harness and its parent cannot interleave a read-modify-write.
 
 States: `active`, `complete`, `blocked`. `complete` and `blocked` are terminal.
 `SetTerminal` only moves an `active` goal.
+
+Setting, replacing or clearing the goal writes the session meta before the
+request is answered and before the goal starts work, so a confirmed change
+survives a daemon crash. When that write fails, the change applies to the
+running session and a warning says that it was not saved, as for the session's
+other settings.
 
 ### Goal admission
 

@@ -142,6 +142,12 @@ non-mutations included — is refused in band with the same
 `retryDisposition "none"`: the hard-cap refusal does not promise that an
 identical retry is safe. Let the connection drain and retry deliberately.
 
+A hub answers a mutation for a session on a host it has no channel to with
+`sessionUnavailable`, the request's `clientMutationId`,
+`mutationOutcome "notAccepted"` and `retryDisposition "automatic"`. The request
+never left the hub, so an identical retry is safe. A mutation whose response
+was lost after the hub sent it is `mutationOutcomeUnknown` instead.
+
 ## Explicit skill and command input
 
 Input-bearing requests accept canonical selections alongside text and images:
@@ -227,7 +233,7 @@ no router (reserved).
 | `evener/thread/forceStop` | hub | [ThreadForceStopParams](#threadforcestopparams) | [EmptyResponse](#emptyresponse) | Explicitly terminates a verified local daemon and confirms exit; saved session data is retained. |
 | `thread/shutdown` | both | [ThreadShutdownParams](#threadshutdownparams) | [EmptyResponse](#emptyresponse) | Shuts the session down (the daemon runs it asynchronously). |
 | `turn/start` | both | [TurnStartParams](#turnstartparams) | [TurnStartResponse](#turnstartresponse) | Starts a new user turn and reserves a turn ID. |
-| `turn/steer` | both | [TurnSteerParams](#turnsteerparams) | [TurnSteerResponse](#turnsteerresponse) | Injects a steering message into the active turn. |
+| `turn/steer` | both | [TurnSteerParams](#turnsteerparams) | [TurnSteerResponse](#turnsteerresponse) | Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session. |
 | `turn/interrupt` | both | [TurnInterruptParams](#turninterruptparams) | [TurnInterruptResponse](#turninterruptresponse) | Cancels whatever turn the session is running; the receipt names the turn actually cancelled. |
 | `turn/queue` | both | [TurnQueueParams](#turnqueueparams) | [TurnQueueResponse](#turnqueueresponse) | Queues a user message for after the active turn completes. |
 | `turn/drainAsSteer` | both | [TurnDrainAsSteerParams](#turndrainassteerparams) | [TurnDrainAsSteerResponse](#turndrainassteerresponse) | Drains the input queue and injects it as a single steering message. |
