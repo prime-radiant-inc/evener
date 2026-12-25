@@ -610,6 +610,10 @@ func (r *Runner) cutInTurn(c *Call) bool {
 // disturbed reports whether the daemon that asked for this answer was killed
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
+	saving := int64(3e5)
+	if r.Plan.Lag > 0 {
+		saving += 4e6 // a goroutine may get no processor for that long
+	}
 	for _, d := range r.Ends {
 		// A request on its way outlives the daemon that sent it, by less than
 		// the next daemon needs to start.
@@ -620,11 +624,17 @@ func (r *Runner) disturbed(c *Call) bool {
 				until = max(until, done)
 			}
 		}
-		if d.Session == c.Session && until >= from && d.At <= c.Ended+3e5 {
+		if d.Session == c.Session && until >= from && d.At <= c.Ended+saving {
 			return true
 		}
 	}
 	return false
+}
+
+// found reports whether a conversation was there before the run, with settings
+// of its own.
+func (r *Runner) found(session string) bool {
+	return slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.ID == session && c.past })
 }
 
 // deleted reports whether a conversation was deleted.
