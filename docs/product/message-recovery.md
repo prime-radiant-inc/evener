@@ -225,7 +225,7 @@ that waits there counts in every tab, whichever tab wrote it.
   check repeats. A **Retry** that a person presses moves the message to the end.
 - A message that Stop held before it left never counts: no turn can come of it.
 - A Send on a session that needs a resume still resumes it when it is queued
-  behind waiting messages.
+  behind waiting messages. So does a review sent from a document on Android.
 
 ## A Stop whose session has no daemon
 
