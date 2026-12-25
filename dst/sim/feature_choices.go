@@ -177,6 +177,9 @@ type final struct {
 		ID     string `json:"id"`
 		Name   string `json:"name"`
 		Model  string `json:"modelProvider"`
+		Status struct {
+			Type string `json:"type"`
+		} `json:"status"`
 		Evener struct {
 			Effort string `json:"reasoningEffort"`
 			Goal   *struct {
@@ -236,7 +239,7 @@ func (r *Runner) checkChoices(e *Evidence) {
 		goal := ""
 		if g := now.Thread.Evener.Goal; g != nil {
 			goal = g.Objective
-			if g.Status == "active" && chat.Daemon != nil && !chat.Daemon.Exited && !r.stoppedChat(chat) {
+			if g.Status == "active" && now.Thread.Status.Type != "awaiting" && chat.Daemon != nil && !chat.Daemon.Exited && !r.stoppedChat(chat) {
 				w.fault("stuck", fmt.Sprintf("chat %d has the goal %q, but nobody works at it", chat.Slot, goal))
 			}
 		}
