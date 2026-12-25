@@ -101,10 +101,29 @@ harness failure. An admitted Stop keeps durable ownership until it completes eve
 if the requesting client disconnects, so a retry reports the recorded receipt as
 replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
-prompt of a failed turn is never replayed automatically. ACP task reminders and
+prompt of a failed turn is never replayed automatically. A helper that still has
+news to take waits for the person too: while a hold stands, the retry that would
+bring it the news does not wake the session. ACP task reminders and
 human-note edits use the same steering rail, with daemon-sourced task steering
 rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
+
+Every client holds the same set of waiting inputs, whether it was open when they
+changed or opens later. The browser and the iPhone show all of them. The Android
+app shows the queue and, of the other inputs, those sent from the same phone.
+The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
+among them, in the thread's `pendingMutations`. A read returns that set, and
+`thread/pending-mutations/changed` gives subscribers the whole new set each time
+it moves, with the same content a read carries except the bytes of waiting
+images. A client keeps the bytes an earlier read gave it for the same image; one
+that has none shows the image without a preview until its next read, which the
+iPhone asks for as soon as the queue names the message. An input a turn took
+leaves the set only after `history/updated` has shown it in the transcript, so
+it is never missing from both. An ordinary send or steer costs two such frames:
+one when the daemon accepts it and one when a turn takes it.
+
+An accepted steer with no turn to join, one that a Stop parked included, reads on
+the web and the iPhone as delivering with the next turn, not as still being sent.
 
 ## Messages from other sessions
 

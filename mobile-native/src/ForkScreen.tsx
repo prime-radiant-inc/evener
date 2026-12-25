@@ -140,6 +140,7 @@ export function ForkScreen({ route, navigation }: NativeStackScreenProps<Routes,
 		);
 	}
 	const checked = readState?.owner === binding ? readState : null;
+	const repeatable = !!actions?.canRepeat();
 	return (
 		<SafeAreaView edges={["bottom", "left", "right"]} style={[styles.fill, { backgroundColor: colors.background }]}>
 			{!belongs ? (
@@ -148,11 +149,11 @@ export function ForkScreen({ route, navigation }: NativeStackScreenProps<Routes,
 				<ForkEditor
 					title={title || "Fork session"}
 					hubName={activeProfile?.name ?? "Hub"}
-					preview={action?.checkpoint?.target.preview ?? preview}
+					preview={(repeatable ? null : action?.checkpoint?.target.preview) ?? preview}
 					connected={ready && focused}
 					canCreate={!!checked && !checked.pending && !checked.error && !!actions}
 					pending={!!action?.pending || !!checked?.pending}
-					hasCheckpoint={!!action?.checkpoint}
+					hasCheckpoint={!!action?.checkpoint && !repeatable}
 					hasChild={!!action?.checkpoint?.child}
 					storageUnavailable={!!action?.storageUnavailable}
 					error={action?.error ?? null}

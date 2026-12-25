@@ -115,6 +115,9 @@ public struct FeatureSet: Codable, Hashable, Sendable {
     public var transcriptDisplaySettings: Bool
     public var keybindingsSettings: Bool
     public var threadStartIdempotency: Bool
+    /// ThreadForkIdempotency marks a hub that accepts clientMutationId on
+    /// thread/fork and answers a repeated request with the fork it already made.
+    public var threadForkIdempotency: Bool
     /// FileInput marks a server that accepts {type:"file"} input items on
     /// input-bearing mutations and start paths.
     public var fileInput: Bool
@@ -155,6 +158,7 @@ public struct FeatureSet: Codable, Hashable, Sendable {
         transcriptDisplaySettings: Bool = false,
         keybindingsSettings: Bool = false,
         threadStartIdempotency: Bool = false,
+        threadForkIdempotency: Bool = false,
         fileInput: Bool = false,
         mutationStatusV1: Bool = false,
         historyOutlineV1: Bool = false,
@@ -182,6 +186,7 @@ public struct FeatureSet: Codable, Hashable, Sendable {
         self.transcriptDisplaySettings = transcriptDisplaySettings
         self.keybindingsSettings = keybindingsSettings
         self.threadStartIdempotency = threadStartIdempotency
+        self.threadForkIdempotency = threadForkIdempotency
         self.fileInput = fileInput
         self.mutationStatusV1 = mutationStatusV1
         self.historyOutlineV1 = historyOutlineV1
@@ -211,6 +216,7 @@ public struct FeatureSet: Codable, Hashable, Sendable {
         case transcriptDisplaySettings
         case keybindingsSettings
         case threadStartIdempotency
+        case threadForkIdempotency
         case fileInput
         case mutationStatusV1
         case historyOutlineV1
@@ -245,6 +251,7 @@ public struct FeatureSet: Codable, Hashable, Sendable {
         self.transcriptDisplaySettings = try container.decodeIfPresent(Bool.self, forKey: .transcriptDisplaySettings) ?? false
         self.keybindingsSettings = try container.decodeIfPresent(Bool.self, forKey: .keybindingsSettings) ?? false
         self.threadStartIdempotency = try container.decodeIfPresent(Bool.self, forKey: .threadStartIdempotency) ?? false
+        self.threadForkIdempotency = try container.decodeIfPresent(Bool.self, forKey: .threadForkIdempotency) ?? false
         self.fileInput = try container.decodeIfPresent(Bool.self, forKey: .fileInput) ?? false
         self.mutationStatusV1 = try container.decodeIfPresent(Bool.self, forKey: .mutationStatusV1) ?? false
         self.historyOutlineV1 = try container.decodeIfPresent(Bool.self, forKey: .historyOutlineV1) ?? false
@@ -292,6 +299,9 @@ public struct FeatureSet: Codable, Hashable, Sendable {
         }
         if self.threadStartIdempotency {
             try container.encode(self.threadStartIdempotency, forKey: .threadStartIdempotency)
+        }
+        if self.threadForkIdempotency {
+            try container.encode(self.threadForkIdempotency, forKey: .threadForkIdempotency)
         }
         if self.fileInput {
             try container.encode(self.fileInput, forKey: .fileInput)

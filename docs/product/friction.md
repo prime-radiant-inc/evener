@@ -119,6 +119,20 @@ remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
 unsupported or offline remote hosts as `notAccepted`).
 
+Keyed `thread/fork` uses the same store, announced by
+`features.threadForkIdempotency`. The hub records the new session's id before it
+writes the session, and a session's saved metadata is the last file a fork
+writes, so after a restart the same request finds the finished fork, or clears a
+half-written one and makes it again under the same id. A deleted fork answers
+`targetDeleted`. A remote fork's key is forwarded only to a hub that announces the
+feature; an older one receives the request without it. The browser and the iPhone
+app keep an unanswered fork's key in memory and the Expo app keeps a message
+fork's in its saved fork request; each reuses it while the request is unchanged
+and drops it on an answer, `notAccepted` or `targetDeleted`. An aside copies the
+parent as it stands, so its key also goes once another message has reached the
+parent; agent output and a reread of the parent keep it. On a hub without the
+feature a repeated fork makes another session, and the Expo app asks first.
+
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),
 [CreationStore](../../cmd/evener-hub/internal/hubcore/creation_store.go),
 [hubThreadStart](../../cmd/evener-hub/app_threadlifecycle.go),

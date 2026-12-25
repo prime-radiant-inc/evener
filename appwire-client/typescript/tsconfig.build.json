@@ -15,6 +15,7 @@
     "index.ts",
     "palette.ts",
     "findInSession.ts",
+    "forkRequests.ts",
     "historyPaging.ts",
     "historyServing.ts",
     "client.ts",
