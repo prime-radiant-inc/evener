@@ -173,6 +173,9 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 				if (x.State == "queued" || x.State == "held") && parked {
 					continue // Stop holds it until the person writes again
 				}
+				if x.State == "held" && slices.Contains(x.Controls, "Send now") {
+					continue // Stop held it before it left, and the person decides
+				}
 				if x.State == "sending" || x.State == "queued" || x.State == "waiting" || x.State == "held" {
 					w.fault("stuck", fmt.Sprintf("%s: message %q in chat %d is %s for ever", id, x.Text, c.Slot, x.State))
 				}

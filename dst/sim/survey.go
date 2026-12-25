@@ -19,7 +19,31 @@ var perChat = []string{"session", "transcript", "overview"}
 // survey opens everything there is to open in every web and Expo client that
 // shows the conversation, and compares what a person would read there with an
 // unused client. The iPhone host has no pages to open.
+//
+// A daemon that ends meanwhile, as one without work does after a while, shows
+// its end only to the clients that look later, so all of them look again.
 func (r *Runner) survey(chat *Chat, whole bool) {
+	alive := r.alive()
+	screens := r.surveyOnce(chat, whole)
+	if r.alive() != alive && !r.W.stopped() {
+		r.W.Run(5*time.Second, nil)
+		screens = r.surveyOnce(chat, whole)
+	}
+	r.compareSurveys(chat, screens)
+}
+
+// alive counts the sessions with a running daemon.
+func (r *Runner) alive() int {
+	n := 0
+	for _, c := range r.chats() {
+		if c.Daemon != nil && !c.Daemon.Exited {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *Runner) surveyOnce(chat *Chat, whole bool) map[string]map[string][]string {
 	w := r.W
 	ended := map[*Client]bool{}
 	var asked []*Client
@@ -49,7 +73,7 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 		w.Run(time.Second, nil)
 	}
 	if w.stopped() {
-		return
+		return nil
 	}
 	screens := map[string]map[string][]string{}
 	for _, c := range asked {
@@ -64,7 +88,12 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 			_ = os.WriteFile(w.path(fmt.Sprintf("log/%s.screen%d.json", c.ID, chat.Slot)), b, 0o600)
 		}
 	}
-	for _, c := range asked {
+	return screens
+}
+
+func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]string) {
+	w := r.W
+	for _, c := range w.Clients {
 		fresh, own := screens[freshOf(c)], screens[c.ID]
 		if c.ID == freshOf(c) || fresh == nil || own == nil {
 			continue
@@ -96,7 +125,7 @@ func unknown(screen map[string][]string, region string) bool {
 
 // contextUse is a reading that an open client takes only when it reads the
 // whole session, so it lags behind.
-var contextUse = regexp.MustCompile(`(Context: )\d+( of \d+K? tokens used, )\d+( percent)`)
+var contextUse = regexp.MustCompile(`^(meter \(Context: |div \d+% [\d.]+K? / |session-details-context ).*`)
 
 // noteSaved is the line under the shared note. It tells the device that saved
 // the note so, and every other one what saving would do.
@@ -108,9 +137,16 @@ func readable(lines []string) []string {
 		if noteSaved.MatchString(l) {
 			continue
 		}
-		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}"))
+		out = append(out, contextUse.ReplaceAllStringFunc(l, func(l string) string { return strings.Map(noDigit, l) }))
 	}
 	return out
+}
+
+func noDigit(c rune) rune {
+	if c >= '0' && c <= '9' || c == '.' || c == 'K' {
+		return -1
+	}
+	return c
 }
 
 // seen takes the marks of unread sessions out of a list.
