@@ -182,6 +182,65 @@ the queue, such as one still being sent, uncertain or refused, stands before the
 first message this client wrote after it, and behind the whole queue when there
 is none.
 
+## The New session form
+
+The browser saves the New session form while the person fills it in. The text, its
+skill and command selections, the attachments, the host, the folder, the model and
+the other launch choices survive a reload, a crash, a closed tab and leaving the
+form. Environment values and inline MCP server definitions do not, because they can
+hold credentials. Nothing starts by itself: the form opens again and the person presses Start.
+
+- Each form is one [record](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDraftStorage.ts)
+  in local storage, written with each change like a composer draft. Attachment
+  bytes are in IndexedDB, under the outbox's size limits. A form without text and
+  attachments has no record.
+- Environment values and inline MCP server definitions are written neither with the
+  form nor with the launch an unanswered Start keeps. The record says that they were
+  left out, and the reopened form shows a notice that they must be entered again. It
+  goes when one is entered or the person dismisses it.
+- Start saves its `clientMutationId`, the launch it asked for and a digest of the
+  form before the request leaves. Start on the unchanged form repeats that request
+  under that id, also in a later page, so the hub returns the session the first
+  press made. The digest is a SHA-512 hash over the whole form, with the settings the
+  record leaves out. Entering the same ones again after a reload therefore makes the
+  form match, and the request goes out complete under its id. With other settings, or
+  without them, it is a changed form and Start gives it a new id. The order of the
+  environment variables does not matter; the order of the servers does, as it is part
+  of the request. A page that ended without an answer leaves the outcome unknown, and
+  a [refusal that speaks only for its own press](friction.md#c02-uncertain-session-creation)
+  keeps the id. An id is not given up because the hub or the list of hosts has not
+  yet said whether it is supported.
+- A session that was made removes the record and its attachments, also when the
+  answer comes after the person left the form. The answer then opens nothing.
+  Emptying the form removes them too. What the person typed while Start was
+  waiting stays.
+- **New session** without a folder opens the form this tab had open, else the one
+  edited last. With a folder it opens that folder's form.
+- A link that brings its own text replaces the text on screen. The saved form it
+  replaces keeps its record and opens in a later page.
+- A form whose Start has no answer yet keeps the host and the folder of that start
+  while the host is away, on an open page and after a reload. Start waits for the
+  host to come back and then repeats the same request under its id. The form does
+  not go to another host by itself, because the host may have made the session. When
+  the person chooses another host or folder, Start makes a new session.
+- For any other form, a host that is offline sends the form back to this hub, as on
+  an open page. The record keeps the chosen host until the person changes the text,
+  the model or the host, or presses Start.
+- Tabs do not follow each other's typing. When two tabs change the same form, each
+  message keeps a record of its own. An open tab whose form another tab writes
+  over saves its message again under a new id. A closed tab leaves only the changed
+  form, and so does a tab that the browser suspended before the change and then
+  threw away. A tab with an untouched copy of a form that another tab starts takes
+  over the id, so Start there opens the same session. It does not save its copy
+  again once the other tab started or emptied the form.
+- Storage that refuses costs only the saving: the form works from memory, and the
+  next change tries again. When the bytes of an attachment were not saved, the
+  form opens with its reference, and Start waits until the person takes the
+  reference out. While storage cannot be read, the attachment's tile stays and the
+  read is repeated.
+- Signing the browser out keeps the record, as it keeps composer drafts. Records
+  belong to the page's origin, so a hub at another address does not see them.
+
 ## One message in several tabs
 
 The tabs of a browser share the outbox but not their connections. The tab that
