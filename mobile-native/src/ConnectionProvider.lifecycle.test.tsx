@@ -67,6 +67,7 @@ vi.mock("./nativeDrafts", async () => {
 			removeHub: () => {},
 			imageInputs: () => [],
 			refsWithDrafts: () => new Set<string>(),
+			captureDestination: () => undefined,
 		})),
 	};
 });

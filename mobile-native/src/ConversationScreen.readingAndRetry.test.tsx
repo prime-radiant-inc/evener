@@ -601,6 +601,47 @@ it("doesn't page older history while the hub is away", async () => {
 	expect(hub.requests.filter((request) => request.method === "thread/turns/list")).toEqual([]);
 });
 
+describe("a send the app died on after the outbox took it", () => {
+	async function diedAfterAdmission(ref: string) {
+		const runtime = getNativeMutationRuntime();
+		const draftCaptureToken = `capture-${ref}`;
+		const { clientMutationId } = await runtime.submit({
+			hubId: "hub-1",
+			targetRef: ref,
+			threadId: `thread-${ref}`,
+			instanceId: "instance",
+			kind: "send",
+			input: [{ type: "text", text: "m1" }],
+			composer: { text: "m1", attachments: [] },
+			draftCaptureToken,
+		});
+		const destination = { hubId: "hub-1", sessionRef: ref };
+		nativeDrafts().write(destination, {
+			draft: "",
+			unconfirmed: "m1",
+			unconfirmedCaptureToken: draftCaptureToken,
+		});
+		return { runtime, destination, clientMutationId };
+	}
+
+	it("opens with the outbox's message alone, so the composer can send", async () => {
+		const ref = "ref-died-open";
+		const { runtime, destination } = await diedAfterAdmission(ref);
+		// Held, so nothing but the opening screen can let the draft go.
+		runtime.cancelUnattempted(nativeMutationTargetKey("hub-1", ref));
+		const { tree } = await mount(thread(ref, "idle"));
+		await settle();
+		expect(ghostStates(tree)).toEqual(["held"]);
+		expect(nativeDrafts().read(destination)).toEqual({ draft: "", unconfirmed: null });
+	});
+
+	it("lets the draft go when the message settles with no screen open", async () => {
+		const { runtime, destination, clientMutationId } = await diedAfterAdmission("ref-died-closed");
+		await runtime.settleIdentities([clientMutationId]);
+		expect(nativeDrafts().read(destination)).toEqual({ draft: "", unconfirmed: null });
+	});
+});
+
 it.each(["idle"] as const)(
 	"retries a failed turn with continuation while %s, leaving the draft alone",
 	async (status) => {
