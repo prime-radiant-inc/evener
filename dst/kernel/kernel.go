@@ -129,6 +129,10 @@ type Disk struct {
 	Written   int64
 }
 
+// within reports whether a path contains part. A part that ends in $ is the end
+// of the path, which tells a record from the index beside it.
+func within(path, part string) bool { return strings.Contains(path+"$", part) }
+
 // BadFiles makes some files fail, as a bad sector, a lost network disk or a
 // denied permission does.
 type BadFiles struct {
@@ -139,7 +143,7 @@ type BadFiles struct {
 
 func (d *Disk) bad(op, path string) (syscall.Errno, bool) {
 	for _, b := range d.Bad {
-		if b.Op == op && strings.Contains(path, b.Match) {
+		if b.Op == op && within(path, b.Match) {
 			return b.Errno, true
 		}
 	}
@@ -428,7 +432,7 @@ func (p *Proc) HoldAt(h *Hold) { p.hold = h }
 func (k *Kernel) holdDue(p *Proc, nr uintptr, a [6]uintptr) *Hold {
 	h, last := p.hold, p.lastOp
 	p.lastOp = time.Now()
-	if h == nil || h.File != "" && !strings.Contains(k.short(k.target(p, nr, a)), h.File) {
+	if h == nil || h.File != "" && !within(k.short(k.target(p, nr, a)), h.File) {
 		return nil
 	}
 	if h.Quiet > 0 {
@@ -455,7 +459,7 @@ func (k *Kernel) crashDue(p *Proc, nr uintptr, a [6]uintptr) bool {
 	if p.crashIn == "" {
 		return p.Ops >= p.crashAt
 	}
-	if !strings.Contains(k.short(k.target(p, nr, a)), p.crashIn) {
+	if !within(k.short(k.target(p, nr, a)), p.crashIn) {
 		return false
 	}
 	p.crashAt--

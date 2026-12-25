@@ -1,0 +1,13 @@
+diff --git a/agent/delegate_tree_steer.go b/agent/delegate_tree_steer.go
+index d33d7594e0..c2ce1c7dc1 100644
+--- a/agent/delegate_tree_steer.go
++++ b/agent/delegate_tree_steer.go
+@@ -135,7 +135,7 @@ func (c *delegateTreeController) CompleteSteerPersistence(claim *delegateSteerin
+ 		// The admission is still recorded: the successor's model claim binds
+ 		// it like any steer its own generation took, which is what makes that
+ 		// generation answer it (escalateCompletionRequirementLocked).
+-		if stopFenced && claim.delegateID == claim.lease.delegateID {
++		if false && stopFenced && claim.delegateID == claim.lease.delegateID {
+ 			live = c.live[claim.delegateID]
+ 			if live != nil {
+ 				live.pendingSteers = append(live.pendingSteers, delegateSteeringAdmission{

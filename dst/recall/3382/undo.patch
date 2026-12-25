@@ -1,0 +1,13 @@
+diff --git a/internal/daemonprocess/process.go b/internal/daemonprocess/process.go
+index 99c6675faa..3661d338d9 100644
+--- a/internal/daemonprocess/process.go
++++ b/internal/daemonprocess/process.go
+@@ -86,7 +86,7 @@ func judge(v identity, t Target) (Identity, error) {
+ 	// A retiring daemon mid-exit has released the memory its command line is
+ 	// read from; generation, owner and start still bind it, and its handle
+ 	// only waits (#3339). Any handle that may signal needs the command.
+-	exitingRetiree := t.Retiring && v.exiting
++	exitingRetiree := false
+ 	if !exitingRetiree && (len(v.argv) < 2 || v.argv[1] != "serve") {
+ 		return IdentityUnknown, errors.New("daemon process is not a serve command")
+ 	}

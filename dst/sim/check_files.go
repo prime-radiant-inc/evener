@@ -23,6 +23,7 @@ import (
 type ledger struct {
 	w     *World
 	books map[string]*book
+	gone  []string // files that went with a deleted conversation
 }
 
 // book is what is known of one record file.
@@ -71,6 +72,7 @@ func (l *ledger) dropped(left []string) {
 	for path := range l.books {
 		if _, err := os.Stat(path); os.IsNotExist(err) && !slices.ContainsFunc(left, func(id string) bool { return strings.Contains(path, id) }) {
 			delete(l.books, path)
+			l.gone = append(l.gone, path)
 		}
 	}
 }
@@ -149,7 +151,8 @@ func (l *ledger) check() {
 		}
 	}
 	for _, m := range slices.Sorted(maps.Keys(l.w.Recorded)) {
-		if s := l.w.Recorded[m]; !have[m] {
+		s := l.w.Recorded[m]
+		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted {
 			l.w.fault("lost", fmt.Sprintf("%s was told at %.3fs that %s is recorded, but no record holds it", s.By, s.At.Seconds(), m))
 		}
 	}
