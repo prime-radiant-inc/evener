@@ -187,9 +187,9 @@ test("a second send while the Send-resumes drive is in flight parks and rides th
 test("a send on a Send-resumes ref while the hub is away waits, then resumes and goes out once", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
-  const retries: Array<() => void> = [];
-  const restoreResumeRetryScheduler = installResumeRetrySchedulerForTests((_attempt, retry) => {
-    retries.push(retry);
+  const retries: Array<{ attempt: number; retry: () => void }> = [];
+  const restoreResumeRetryScheduler = installResumeRetrySchedulerForTests((attempt, retry) => {
+    retries.push({ attempt, retry });
     return () => {};
   });
   try {
@@ -203,6 +203,14 @@ test("a send on a Send-resumes ref while the hub is away waits, then resumes and
     await threadsStore.getState().send(ref, "written while away");
     await vi.waitFor(() => expect(retries).toHaveLength(1));
     expect(await storage.listOutbox(ref)).toMatchObject([{ method: "turn/start", attempted: false }]);
+    // A retry that finds the hub still away is no failure either: nothing is
+    // reported, and the wait after the reconnect stays the shortest one.
+    retries[0]?.retry();
+    await vi.waitFor(() => expect(retries).toHaveLength(2));
+    retries[1]?.retry();
+    await vi.waitFor(() => expect(retries).toHaveLength(3));
+    expect(threadsStore.getState().resumeFailures.has(ref)).toBe(false);
+    expect(retries.map(({ attempt }) => attempt)).toEqual([1, 1, 1]);
 
     fake.emitReady();
     await vi.waitFor(() => expect(pendingTurnEntries(ref)).toHaveLength(1));
@@ -215,7 +223,7 @@ test("a send on a Send-resumes ref while the hub is away waits, then resumes and
       receipt: mutationReceipt(params.clientMutationId),
       turn: { id: "turn_1", status: "inProgress", itemsView: "" },
     }));
-    retries[0]?.();
+    retries[2]?.retry();
     await waitFor(async () => expect(await storage.listOutbox(ref)).toEqual([]));
     expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
     expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
