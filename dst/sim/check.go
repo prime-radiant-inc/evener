@@ -166,6 +166,11 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				views[x.ID] = x.Look()
 			}
 		}
+		for _, x := range w.Clients {
+			if v := views[x.ID]; v != nil && v.Open != nil {
+				r.idleStops(x, v.Open.Pending)
+			}
+		}
 		var rec *Record
 		if c.File != "" {
 			rec, _ = r.record(c)

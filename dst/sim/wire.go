@@ -36,6 +36,8 @@ type Refusal struct {
 	First   int64   `json:"first"` // when somebody first asked for the same thing
 	At      int64   `json:"at"`
 	Quiet   float64 `json:"quiet"` // seconds since something was last broken or repaired
+
+	mutation string // the name that the client gave to what it asked for
 }
 
 // ask is a request that waits for its answer.
@@ -334,8 +336,12 @@ func (c *Client) answered(s *socket, data []byte) {
 			b.stays = b.stays || b.ask == from
 		}
 	}
+	var named struct {
+		ID string `json:"clientMutationId"`
+	}
+	_ = json.Unmarshal([]byte(from.params), &named)
 	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Asked: from.at, First: from.first, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
-		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Reason: e.Data.Reason, Message: template(e.Message), Marker: strings.Join(markersIn(from.params), " "), At: c.w.Now().Microseconds(), Quiet: c.w.quiet()})
+		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Reason: e.Data.Reason, Message: template(e.Message), Marker: strings.Join(markersIn(from.params), " "), At: c.w.Now().Microseconds(), Quiet: c.w.quiet(), mutation: named.ID})
 }
 
 // back is the request to take a waiting message out of the queue.
@@ -636,6 +642,20 @@ func (r *Runner) checkWire() {
 			continue
 		}
 		w.fault("refused", what)
+	}
+}
+
+// idleStops looks for a Stop that stands in the conversation as failed although
+// nothing ran any more that it could end: what the person wanted is true.
+func (r *Runner) idleStops(c *Client, rows []Row) {
+	for i, x := range r.W.Refusals {
+		if x.Client != c.ID || x.Method != "turn/interrupt" || x.Info != "turnNotRunning" || x.mutation == "" {
+			continue
+		}
+		if slices.ContainsFunc(rows, func(row Row) bool { return row.State == "failed" && strings.HasSuffix(row.Key, x.mutation) }) {
+			r.W.fault("complaint", fmt.Sprintf("%s shows a Stop as failed, but nothing ran that it could end: %s", c.ID, x.Message))
+			r.W.Refusals[i].mutation = ""
+		}
 	}
 }
 
