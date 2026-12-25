@@ -59,12 +59,13 @@ func TestQuietProcessReturnsUnusedHeap(t *testing.T) {
 // The sample has to see real unused heap, or the release never runs.
 func TestHeapSampleSeesGarbageAndAllocation(t *testing.T) {
 	const (
-		blocks    = 64
-		blockSize = 1 << 20
+		blocks    = 8
+		blockSize = 8 << 20
 	)
 	previous := debug.SetGCPercent(-1)
 	t.Cleanup(func() { debug.SetGCPercent(previous) })
-	// The burst would otherwise reuse free heap, which counts as unused already.
+	// Free heap counts as unused too, and could hide a block the sample misses.
+	// The runtime keeps a megabyte or two of it, less than half a block.
 	debug.FreeOSMemory()
 	before := readHeapSample()
 	burst := make([][]byte, blocks)
@@ -78,8 +79,9 @@ func TestHeapSampleSeesGarbageAndAllocation(t *testing.T) {
 	}
 	// The collector counts an object with a finalizer, such as every open file,
 	// twice as live, so the sample can fall short by some of those. They come to
-	// far less than half a block; a block it misses does not.
-	if after.unused < before.unused+blocks*blockSize-blockSize/2 {
+	// far less than half a block; a block it misses does not. What was free
+	// before the burst is no part of the bound, because the burst can reuse it.
+	if after.unused < blocks*blockSize-blockSize/2 {
 		t.Errorf("unused heap = %d bytes before a 64 MiB burst and %d before the burst is collected, want all of it", before.unused, after.unused)
 	}
 	runtime.GC()

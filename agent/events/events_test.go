@@ -157,6 +157,7 @@ func TestEventKindWireStrings(t *testing.T) {
 		{events.EventDelegateUpdated, "DELEGATE_UPDATED"},
 		{events.EventSubLMUsage, "sub_lm_usage"},
 		{events.EventCodeCallActivity, "code_call_activity"},
+		{events.EventPluginLoaded, "PLUGIN_LOADED"},
 	}
 	for _, tt := range tests {
 		if string(tt.kind) != tt.want {

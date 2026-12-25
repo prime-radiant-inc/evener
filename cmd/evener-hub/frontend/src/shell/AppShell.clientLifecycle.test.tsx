@@ -865,7 +865,7 @@ test("exactly one active logical background owner across rerenders and unmount",
   if (primaryError !== undefined) throw primaryError;
 });
 
-test("a replacement client gets its own background owner and the old demand is retired", async () => {
+test("a replacement for a client that never became ready gets the only background owner", async () => {
   const user = userEvent.setup();
   const stale = new FakeClient("closed");
   const fresh = backgroundReadyClient();

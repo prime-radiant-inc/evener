@@ -357,7 +357,12 @@ func runHostSafetyChild(t *testing.T, name, root string) {
 	case "claim-existing", "claim-file", "claim-symlink", "claim-race":
 		host.prepareDeployDir(private)
 	case "cleanup-stop-error", "cleanup-probe-error", "cleanup-probe-unrecognized", "cleanup-cleared":
-		cleanupHostDeploy(t, host, private, "127.0.0.1:19180", filepath.Join(root, "absent install"), "")
+		budget := hostListenerProofBudget
+		if strings.HasPrefix(name, "cleanup-probe-") {
+			// Every probe gets the same answer, which proves nothing.
+			budget = cleanupBarrierProofBudget
+		}
+		cleanupHostDeploy(t, host, private, "127.0.0.1:19180", filepath.Join(root, "absent install"), "", budget)
 	default:
 		t.Fatalf("unknown host safety fixture %q", name)
 	}

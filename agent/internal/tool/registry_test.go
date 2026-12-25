@@ -170,6 +170,63 @@ func TestToolRegistry_ToolStateResult_CarriesStateAsSideChannel(t *testing.T) {
 	}
 }
 
+// A State snapshot that cannot be marshaled is dropped with a warning: the
+// model still gets the tool's output and the call is not turned into an error.
+func TestToolRegistry_ToolStateResult_UnmarshalableStateKeepsOutputAndWarns(t *testing.T) {
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	r := NewRegistry()
+	mustRegister(t, r, RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "state_bad"},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return StateResult{Output: "ok", State: make(chan int)}, nil
+		},
+	})
+	logged.Reset() // registering a tool without a description logs a warning of its own
+	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
+		ID:        "c1",
+		Name:      "state_bad",
+		Arguments: json.RawMessage(`{}`),
+	})
+	if res.IsError || res.Output != "ok" {
+		t.Fatalf("result = {IsError: %v, Output: %q}, want the tool output untouched", res.IsError, res.Output)
+	}
+	if len(res.ToolState) != 0 {
+		t.Fatalf("ToolState = %q, want none for a state that cannot be marshaled", res.ToolState)
+	}
+	if !strings.Contains(logged.String(), "level=WARN") || !strings.Contains(logged.String(), "tool=state_bad") {
+		t.Fatalf("dropped state was not reported; log: %q", logged.String())
+	}
+}
+
+// A model that sends `null` for a tool that takes no arguments runs the tool
+// with an empty argument map.
+func TestToolRegistry_NullArgumentsRunToolWithEmptyArguments(t *testing.T) {
+	r := NewRegistry()
+	var got map[string]any
+	mustRegister(t, r, RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "no_args"},
+		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			got = args
+			return "done", nil
+		},
+	})
+	res := r.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
+		ID:        "c1",
+		Name:      "no_args",
+		Arguments: json.RawMessage(`null`),
+	})
+	if res.IsError || res.Output != "done" {
+		t.Fatalf("result = {IsError: %v, Output: %q}", res.IsError, res.Output)
+	}
+	if got == nil || len(got) != 0 {
+		t.Fatalf("tool received arguments %#v, want an empty non-nil map", got)
+	}
+}
+
 func TestToolRegistry_AddsAndStripsUniversalIntent(t *testing.T) {
 	r := NewRegistry()
 	var gotArgs map[string]any
@@ -1185,6 +1242,61 @@ func TestToolRegistry_Register_RecoversPanicInSchemaCompilation(t *testing.T) {
 				},
 			})
 		})
+	}
+}
+
+func TestRegister_KeepsExecuteThatIsAlreadySet(t *testing.T) {
+	var executeCalls, execCalls int
+	r := NewRegistry()
+	if err := r.Register(RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "preset_execute", Description: "x"},
+		Execute: func(context.Context, any) (any, error) {
+			executeCalls++
+			return "direct", nil
+		},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			execCalls++
+			return "from-exec", nil
+		},
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	got := r.Get("preset_execute")
+	if got == nil {
+		t.Fatal("tool not registered")
+	}
+	out, err := got.Execute(context.Background(), map[string]any{})
+	if err != nil || out != "direct" {
+		t.Fatalf("Execute = %v, %v, want the preset Execute's result", out, err)
+	}
+	if executeCalls != 1 || execCalls != 0 {
+		t.Fatalf("calls: Execute=%d Exec=%d, want 1 and 0", executeCalls, execCalls)
+	}
+}
+
+func TestRegister_BridgedExecuteRejectsNonMapArgs(t *testing.T) {
+	var execCalls int
+	r := NewRegistry()
+	if err := r.Register(RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "bridge_reject", Description: "x"},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			execCalls++
+			return "ok", nil
+		},
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	got := r.Get("bridge_reject")
+	if got == nil {
+		t.Fatal("tool not registered")
+	}
+	for _, args := range []any{"not-a-map", nil, []any{"x"}} {
+		if _, err := got.Execute(context.Background(), args); err == nil {
+			t.Errorf("Execute(%#v) succeeded, want an error for non-map arguments", args)
+		}
+	}
+	if execCalls != 0 {
+		t.Fatalf("Exec ran %d times for rejected arguments, want 0", execCalls)
 	}
 }
 

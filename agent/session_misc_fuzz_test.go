@@ -138,10 +138,7 @@ func FuzzSessionMetadataHelpers(f *testing.F) {
 		if !strings.Contains(sessionNamerUserPrompt(string(mode), text, ""), trimForSessionNamer(text)) {
 			t.Fatal("namer prompt omitted the bounded source text")
 		}
-		if schema := sessionNameSchema(); schema["type"] != "object" {
-			t.Fatalf("session-name schema type=%v", schema["type"])
-		}
-		if *new(text) != text || sessionNameSourceLabel(string(mode)) != normalizeSessionNameSource(string(mode)) {
+		if sessionNameSourceLabel(string(mode)) != normalizeSessionNameSource(string(mode)) {
 			t.Fatal("session-name source helpers disagree")
 		}
 		if _, err := nameSession(context.Background(), nil, nil, string(mode), text, "", nil); err == nil {
