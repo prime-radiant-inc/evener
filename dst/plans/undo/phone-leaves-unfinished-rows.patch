@@ -1,6 +1,6 @@
 --- a/mobile-native/src/conversation/state/conversation.ts
 +++ b/mobile-native/src/conversation/state/conversation.ts
-@@ -2321,13 +2321,6 @@
+@@ -2386,14 +2386,6 @@ export function createConversationStore(options: ConversationStoreOptions = {})
  						set(commitBase);
  					}
  					if (get().latestReadState === "ready") retireDeliveredPromotes();
@@ -9,7 +9,8 @@
 -						// there to be captured.
 -						const current = () =>
 -							entryEpoch === bindingEpoch && get().conversationGeneration === gen && token === rehydrateToken;
--						rereadUnfinished(service, current, oldestConnectedPosition(conversation), olderCursor).catch(() => {});
+-						const windowStart = oldestConnectedPosition(conversation);
+-						if (windowStart) rereadUnfinished(service, current, windowStart, olderCursor).catch(() => {});
 -					}
  				} catch (err) {
  					// R1: failure may set error only if error/page/mutation owners all
