@@ -22,6 +22,7 @@ export async function act(realm, action) {
 
 const ACTIONS = {
   start,
+  form: async (phone) => ended(await toForm(phone)),
   open,
   leave,
   send: (phone, action) => (action.mode === "steer" ? steer(phone, action) : send(phone, action)),
@@ -218,19 +219,24 @@ const STARTING = 30_000;
 
 const prompt = (phone) => (phone.screen === null ? null : find(phone.screen, testId("session-prompt")));
 
+// Opens the new-session form, and answers why it cannot.
+async function toForm(phone) {
+  if (prompt(phone) !== null) return null;
+  if (!(await toBoard(phone)) || phone.route === null) return "the session list is not on screen";
+  const control = find(phone.screen, testId("new-session"));
+  if (control === null || !enabled(control)) return control === null ? "no New session control" : "New session is disabled";
+  await phone.press(control);
+  return (await phone.until(() => prompt(phone) !== null, PATIENCE)) ? null : "the new-session form did not appear";
+}
+
 // Without a text it presses Start for what the form already holds.
 async function start(phone, { text, images = [], host, cwd, model }) {
   // A form that is starting a session already is not free for another one until that has opened or was turned down,
   // and pressing Start again there does nothing.
   const starting = () => prompt(phone) !== null && button(phone.screen, "Starting…") !== null;
   if (starting() && (text === undefined || !(await phone.until(() => !starting(), STARTING)))) return refused("abandoned");
-  if (prompt(phone) === null) {
-    if (!(await toBoard(phone)) || phone.route === null) return refused("the session list is not on screen");
-    const control = find(phone.screen, testId("new-session"));
-    if (control === null || !enabled(control)) return refused(control === null ? "no New session control" : "New session is disabled");
-    await phone.press(control);
-    if (!(await phone.until(() => prompt(phone) !== null, PATIENCE))) return refused("the new-session form did not appear");
-  }
+  const closed = await toForm(phone);
+  if (closed !== null) return refused(closed);
   if (host !== undefined) {
     const reason = await chooseHost(phone, host);
     if (reason !== null) return refused(reason);
