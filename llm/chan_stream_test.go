@@ -7,7 +7,7 @@ import (
 )
 
 func TestChanStream_Close_UnblocksBlockedSend(t *testing.T) {
-	t.Parallel()
+	// Not parallel: fails if a step takes longer than a real-time limit of under a second.
 	_, cancel := context.WithCancel(context.Background())
 	s := NewChanStream(cancel)
 

@@ -183,7 +183,7 @@ func TestParseSSE_ContextCancellation_WithTimeout(t *testing.T) {
 }
 
 func TestParseSSE_StreamReadTimeout_FiresOnStall(t *testing.T) {
-	t.Parallel()
+	// Not parallel: fails if a step takes longer than a real-time limit of under a second.
 	// Create a reader that sends one event then stalls.
 	pr, pw := io.Pipe()
 	go func() {
@@ -213,7 +213,7 @@ func TestParseSSE_StreamReadTimeout_FiresOnStall(t *testing.T) {
 }
 
 func TestParseSSE_StreamReadTimeout_ResetsOnData(t *testing.T) {
-	t.Parallel()
+	// Not parallel: fails if a step takes longer than a real-time limit of under a second.
 	// Verify that the timeout resets after each line of data, not just events.
 	pr, pw := io.Pipe()
 	go func() {

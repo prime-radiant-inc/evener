@@ -391,7 +391,7 @@ func TestGenerate_MaxToolRoundsZero_DisablesAutoExecution(t *testing.T) {
 }
 
 func TestGenerate_ParallelToolCalls_ExecuteConcurrently(t *testing.T) {
-	t.Parallel()
+	// Not parallel: fails if a step takes longer than a real-time limit of under a second.
 	c := NewClient()
 	a := &scriptedAdapter{
 		name: "openai",
@@ -469,7 +469,7 @@ func TestGenerate_ParallelToolCalls_ExecuteConcurrently(t *testing.T) {
 }
 
 func TestGenerate_TimeoutPerStep_CancelsLLMCall(t *testing.T) {
-	t.Parallel()
+	// Not parallel: fails if a step takes longer than a real-time limit of under a second.
 	c := NewClient()
 	started := make(chan struct{}, 1)
 	c.Register(&blockingAdapter{name: "openai", started: started})
@@ -513,7 +513,7 @@ func TestGenerate_TimeoutPerStep_CancelsLLMCall(t *testing.T) {
 }
 
 func TestGenerate_TimeoutTotal_CancelsOperation(t *testing.T) {
-	t.Parallel()
+	// Not parallel: fails if a step takes longer than a real-time limit of under a second.
 	c := NewClient()
 	started := make(chan struct{}, 1)
 	c.Register(&blockingAdapter{name: "openai", started: started})
@@ -558,7 +558,7 @@ func TestGenerate_TimeoutTotal_CancelsOperation(t *testing.T) {
 }
 
 func TestGenerate_Cancellation_ReturnsAbortError(t *testing.T) {
-	t.Parallel()
+	// Not parallel: fails if a step takes longer than a real-time limit of under a second.
 	c := NewClient()
 	started := make(chan struct{}, 1)
 	c.Register(&blockingAdapter{name: "openai", started: started})
