@@ -163,7 +163,9 @@ func (r *ResumeLocks) PausedResume(sessionID string) error {
 	return pause.err
 }
 
-// EndResumePause forgets the failures of sessionID's resumes, after one worked.
+// EndResumePause forgets the failures of sessionID's resumes, after a daemon
+// took a message or a person resumed the session. That a resume worked is not
+// enough: its daemon may die at once, each time.
 func (r *ResumeLocks) EndResumePause(sessionID string) {
 	if r == nil {
 		return

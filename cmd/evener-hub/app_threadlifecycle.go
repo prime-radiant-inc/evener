@@ -950,7 +950,9 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 	// ownership released and its recovery fence cleared.
 	defer func() {
 		if resumeErr == nil {
-			cfg.ResumeLocks.EndResumePause(deletionThreadID(params.Ref, params.Session))
+			if reason == explicitResume {
+				cfg.ResumeLocks.EndResumePause(deletionThreadID(params.Ref, params.Session))
+			}
 			sources.AnnounceSessionResumed(response.Thread)
 		}
 	}()

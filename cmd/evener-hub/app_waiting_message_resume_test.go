@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -31,47 +33,62 @@ func requireUnsentForRetry(t *testing.T, err error, mutationID string) {
 	}
 }
 
+// waitingMessageSends are the ways a client sends a message that a stopped
+// session has to be resumed for.
+var waitingMessageSends = []struct {
+	name string
+	send func(client *appwire.Client, ref, instanceID, mutationID string) error
+}{
+	{"send", func(client *appwire.Client, ref, instanceID, mutationID string) error {
+		_, err := client.TurnStart(context.Background(), appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: instanceID, ClientMutationID: mutationID, Input: []appwire.InputItem{{Type: "text", Text: "carry on"}}})
+		return err
+	}},
+	{"queue", func(client *appwire.Client, ref, instanceID, mutationID string) error {
+		return appwiretest.TurnQueue(context.Background(), client, appwire.TurnQueueParams{Ref: ref, ExpectedInstanceID: instanceID, ClientMutationID: mutationID, Input: []appwire.InputItem{{Type: "text", Text: "carry on"}}})
+	}},
+}
+
+// stoppedSessionTaking is a stopped session whose daemon, once resumed, answers
+// each message with take.
+func stoppedSessionTaking(t *testing.T, take func(mutationID string) error) (cfg hubcore.WebConfig, sessionID string, resumeCalls *int) {
+	t.Helper()
+	answer := func(mutationID string) (appwire.MutationReceipt, error) {
+		if err := take(mutationID); err != nil {
+			return appwire.MutationReceipt{}, err
+		}
+		return appwire.MutationReceipt{ClientMutationID: mutationID, Disposition: appwire.MutationDispositionApplied, ThreadID: sessionID, InstanceID: sessionID}, nil
+	}
+	cfg, sessionID, resumeCalls = parityResumeFixture(t, func(daemon *appserver.Server) {
+		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			return appwire.ThreadReadResponse{Thread: appwire.Thread{
+				ID: sessionID, SessionID: sessionID, Source: "local",
+				Evener: appwire.EvenerThread{Ref: params.Ref, InstanceID: sessionID, Capabilities: appwire.ThreadCapabilities{Send: true, Queue: true}},
+			}}, nil
+		})
+		appserver.HandleTyped(daemon.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+			receipt, err := answer(params.ClientMutationID)
+			return appwire.TurnStartResponse{Receipt: receipt}, err
+		})
+		appserver.HandleTyped(daemon.Router(), appwire.MethodTurnQueue, func(_ context.Context, params appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
+			receipt, err := answer(params.ClientMutationID)
+			return appwire.TurnQueueResponse{Receipt: receipt}, err
+		})
+	})
+	return cfg, sessionID, resumeCalls
+}
+
 // TestMessageOutlivesAFailedResume pins that a message for a stopped session is
 // unsent, not of unknown outcome, while the session cannot be started, and that
 // the same message is delivered once it can.
 func TestMessageOutlivesAFailedResume(t *testing.T) {
-	input := []appwire.InputItem{{Type: "text", Text: "carry on"}}
-	cases := []struct {
-		name string
-		send func(client *appwire.Client, ref, instanceID, mutationID string) error
-	}{
-		{"send", func(client *appwire.Client, ref, instanceID, mutationID string) error {
-			_, err := client.TurnStart(context.Background(), appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: instanceID, ClientMutationID: mutationID, Input: input})
-			return err
-		}},
-		{"queue", func(client *appwire.Client, ref, instanceID, mutationID string) error {
-			return appwiretest.TurnQueue(context.Background(), client, appwire.TurnQueueParams{Ref: ref, ExpectedInstanceID: instanceID, ClientMutationID: mutationID, Input: input})
-		}},
-	}
-	for _, tc := range cases {
+	for _, tc := range waitingMessageSends {
 		t.Run(tc.name, func(t *testing.T) {
 			const mutationID = "waiting-message"
-			var sessionID string
 			var accepted []string
-			receipt := func(id string) appwire.MutationReceipt {
+			cfg, sessionID, resumeCalls := stoppedSessionTaking(t, func(id string) error {
 				accepted = append(accepted, id)
-				return appwire.MutationReceipt{ClientMutationID: id, Disposition: appwire.MutationDispositionApplied, ThreadID: sessionID, InstanceID: sessionID}
-			}
-			cfg, sid, resumeCalls := parityResumeFixture(t, func(daemon *appserver.Server) {
-				appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-					return appwire.ThreadReadResponse{Thread: appwire.Thread{
-						ID: sessionID, SessionID: sessionID, Source: "local",
-						Evener: appwire.EvenerThread{Ref: params.Ref, InstanceID: sessionID, Capabilities: appwire.ThreadCapabilities{Send: true, Queue: true}},
-					}}, nil
-				})
-				appserver.HandleTyped(daemon.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-					return appwire.TurnStartResponse{Receipt: receipt(params.ClientMutationID)}, nil
-				})
-				appserver.HandleTyped(daemon.Router(), appwire.MethodTurnQueue, func(_ context.Context, params appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-					return appwire.TurnQueueResponse{Receipt: receipt(params.ClientMutationID)}, nil
-				})
+				return nil
 			})
-			sessionID = sid
 			working := cfg.Spawner
 			cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 				return rendezvous.Entry{}, errors.New("process exited before rendezvous")
@@ -93,6 +110,73 @@ func TestMessageOutlivesAFailedResume(t *testing.T) {
 			}
 			if *resumeCalls != 1 || len(accepted) != 1 || accepted[0] != mutationID {
 				t.Fatalf("resumes=%d accepted=%v, want one resume and the message once", *resumeCalls, accepted)
+			}
+		})
+	}
+}
+
+// TestOnlyADeliveryOrAPersonEndsTheResumePause pins that a daemon which started
+// has proven nothing yet. One that is gone again before it takes the message
+// counts as a failed resume, so a session that dies right after every start is
+// not started for every offer.
+func TestOnlyADeliveryOrAPersonEndsTheResumePause(t *testing.T) {
+	for _, tc := range waitingMessageSends {
+		t.Run(tc.name, func(t *testing.T) {
+			const mutationID = "waiting-message"
+			var asked atomic.Int32
+			var working atomic.Bool
+			cfg, sessionID, _ := stoppedSessionTaking(t, func(string) error {
+				asked.Add(1)
+				if working.Load() {
+					return nil
+				}
+				return appwire.SessionUnavailable("session has exited")
+			})
+			server, web := newHubRPCTestServerWithWeb(t, cfg)
+			defer server.Close()
+			client := dialHubRPCInitialized(t, server)
+			ref := "local:" + sessionID
+			locks := web.cfg.ResumeLocks
+			longPause := func() {
+				for range 6 {
+					locks.PauseResume(sessionID, errDaemonDiedAgain)
+				}
+			}
+
+			if err := tc.send(client, ref, sessionID, mutationID); err == nil {
+				t.Fatal("a message was delivered to a daemon that is gone")
+			}
+			// An offer the hub resumes the session for asks its daemon before
+			// and after the resume.
+			testwait.Until(t, "an offer to wait for the pause", func() bool {
+				before := asked.Load()
+				if err := tc.send(client, ref, sessionID, mutationID); err == nil {
+					t.Fatal("a message was delivered to a daemon that is gone")
+				}
+				return asked.Load() == before+1
+			})
+
+			longPause()
+			if _, err := hubThreadAutoResume(t.Context(), web.cfg, web.sources, appwire.ThreadResumeParams{Ref: ref}); err != nil {
+				t.Fatalf("automatic resume: %v", err)
+			}
+			if locks.PausedResume(sessionID) == nil {
+				t.Fatal("a daemon that merely started ended the pause")
+			}
+			if _, err := hubThreadResume(t.Context(), web.cfg, web.sources, appwire.ThreadResumeParams{Ref: ref}); err != nil {
+				t.Fatalf("a person's resume: %v", err)
+			}
+			if err := locks.PausedResume(sessionID); err != nil {
+				t.Fatalf("the pause outlives a person's resume: %v", err)
+			}
+
+			longPause()
+			working.Store(true)
+			if err := tc.send(client, ref, sessionID, mutationID); err != nil {
+				t.Fatalf("a working daemon did not get the message: %v", err)
+			}
+			if err := locks.PausedResume(sessionID); err != nil {
+				t.Fatalf("the pause outlives a delivery: %v", err)
 			}
 		})
 	}
