@@ -29,10 +29,21 @@ var _ = Register(&Feature{
 	Setup: func(r *Runner) error {
 		w := r.W
 		w.K.Programs["bwrap"] = bwrap
-		if err := w.file("bin/bwrap", "#!simulated\n", 0o755); err != nil {
-			return err
+		roots := []string{""}
+		if slices.Contains(r.Plan.Uses, "machine") {
+			roots = append(roots, farHost)
 		}
-		return os.Mkdir(w.path("home/outside"), 0o755)
+		for _, root := range roots {
+			for _, d := range []string{"bin", "home/outside"} {
+				if err := os.MkdirAll(w.path(filepath.Join(root, d)), 0o755); err != nil {
+					return err
+				}
+			}
+			if err := w.file(filepath.Join(root, "bin/bwrap"), "#!simulated\n", 0o755); err != nil {
+				return err
+			}
+		}
+		return nil
 	},
 	ScriptWeight: 90,
 	Script: func(g *generator) string {
