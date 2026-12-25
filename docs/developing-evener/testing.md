@@ -1320,7 +1320,10 @@ its tests or bundle checks.
 `TestIOSSavedBuildReachesTheNextBuild` runs each lane's shipped steps for a push
 and then for a pull request, against stubs of GitHub and Xcode.
 
-The other iPhone lanes compile from scratch. `distribution` installs its Ruby
+The `kit` lane compiles from scratch and, on a pull request and in a merge group,
+saves its compiled tests. When an earlier run's pass on the same files spares the
+lane, `pairing` runs the tests which that run saved, the only saved build that is
+not main's. Otherwise it compiles them. `distribution` installs its Ruby
 gems from setup-ruby's own entry in the Actions cache.
 
 ## The Test Timing Ratchet
