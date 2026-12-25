@@ -13,7 +13,7 @@ export async function act(realm, action) {
   const run = ACTIONS[action.do];
   if (run === undefined) return refused(`unknown action ${action.do}`);
   // A dialog covers the app: only its own buttons, or Back, can be pressed.
-  if (phone.device.dialogs.length > 0 && action.do !== "press" && action.do !== "leave") return refused(`a dialog is open: ${phone.device.dialogs.at(-1).title}`);
+  if (phone.device.dialogs.length > 0 && !(action.do === "open" && /^Discard/.test(phone.device.dialogs.at(-1).title)) && action.do !== "press" && action.do !== "leave") return refused(`a dialog is open: ${phone.device.dialogs.at(-1).title}`);
   const inSession = action.do === "visit" ? /^overview /.test(action.page) && pageShown(phone) !== action.page : IN_SESSION.has(action.do);
   if (inSession) await endVisit(phone, (ref) => reopen(phone, ref));
   return run(phone, action);

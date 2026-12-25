@@ -431,7 +431,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 	last := map[lane]*Submission{}
 	accepted := r.accepted()
 	for _, s := range r.Sent {
-		if c := r.Chats[s.Chat]; c != nil && c.Gone == "deleted" {
+		if c := r.Chats[s.Chat]; c != nil && (c.Gone == "deleted" || c.undone) {
 			continue
 		}
 		if s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && kept[s.Marker] == "" && accepted[s.Marker] {

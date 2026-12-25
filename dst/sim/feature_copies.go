@@ -422,6 +422,12 @@ func (r *Runner) undone() {
 		old.File, c.File = c.File, old.File
 		old.From, c.From = c.From, old.From
 		old.Cut, c.Cut = c.Cut, old.Cut
+		c.undone = true
+		for _, x := range r.chats() {
+			if x.From == old {
+				x.From = c
+			}
+		}
 	}
 }
 

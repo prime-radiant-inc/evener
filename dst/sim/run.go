@@ -53,6 +53,7 @@ type Chat struct {
 	Of      int           // the conversation that this was, before it was cleared
 	Gone    string        // cleared or deleted: no client can open it
 	Born    time.Duration // when somebody asked for the copy or to clear it, or when it was gone
+	undone  bool          // a crash undid a Clear, and what was done to the new conversation is out of reach
 	past    bool          // it began under an older version, with the settings of then
 	copying *copying      // what it was copied by
 
@@ -509,12 +510,14 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	taken, why, pending := c.Act(action)
 	note := func(taken bool, why string) {
 		x.Taken, x.Why = taken, why
+		if taken || why == "abandoned" { // it may be on its way all the same
+			x.moved = action["do"] == "send" && x.Chat != r.onScreen(c, x.Chat)
+		}
 		if chat := r.Chats[s.Chat]; x.starting && chat != nil {
 			chat.starting = nil
 		}
 		if taken {
 			r.tookBy[x.Marker] = c
-			x.moved = action["do"] == "send" && x.Chat != r.onScreen(c, x.Chat)
 		} else {
 			r.refused(c, cmp.Or(map[bool]string{true: "start"}[x.starting], "take message "+x.Marker), why)
 		}

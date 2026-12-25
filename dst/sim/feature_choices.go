@@ -193,7 +193,7 @@ func (r *Runner) checkChoices(e *Evidence) {
 	w := r.W
 	r.checkFallbacks()
 	for _, chat := range r.chats() {
-		if chat.ID == "" || !slices.ContainsFunc(w.Decided, func(d *Decision) bool { return d.Of == chat.ID }) {
+		if chat.ID == "" || chat.undone || !slices.ContainsFunc(w.Decided, func(d *Decision) bool { return d.Of == chat.ID }) {
 			continue
 		}
 		var now final

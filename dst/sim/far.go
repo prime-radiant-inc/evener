@@ -58,10 +58,14 @@ func (w *World) AddFar() error {
 	if err := os.MkdirAll(w.path("home/.local/state/evener/attached-hosts"), 0o700); err != nil {
 		return err
 	}
+	providers, err := os.ReadFile(w.path("home/.config/evener/providers.toml")) // both machines reach the same models
+	if err != nil {
+		return err
+	}
 	for name, text := range map[string]string{
 		"far/home/.config/evener/hub.toml":                   hubTOML,
 		"far/home/.local/state/evener/auth-token":            farToken + "\n",
-		"far/home/.config/evener/providers.toml":             fmt.Sprintf(providersTOML, providerPort),
+		"far/home/.config/evener/providers.toml":             string(providers),
 		"home/.config/evener/hub.toml":                       hubTOML + fmt.Sprintf(hostTOML, farHost, farHost, f.path("bin/evener")),
 		"home/.local/state/evener/attached-hosts/state.json": fmt.Sprintf(`{"version":1,"hosts":{%q:{"generation":0,"incarnation_id":""}}}`, farHost),
 	} {

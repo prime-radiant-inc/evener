@@ -15,10 +15,13 @@ export const ended = (reason) => (reason === null ? taken : refused(reason));
 export const refOf = (phone) => (phone.route?.name === "Conversation" || phone.route?.name === "Subagent" ? phone.route.params.ref : null);
 export const session = (phone) => (refOf(phone) === null ? null : phone.screen);
 
-// Backs out of whatever is in front until the Board shows.
+// Backs out of whatever is in front until the Board shows. Behind that is the list of saved hubs.
 export async function toBoard(phone) {
   for (let i = 0; phone.route !== null && phone.route.name !== "Sessions"; i++) {
-    if (i > 8 || phone.route.name === "Hubs" || !(await phone.back())) return false;
+    const hub = phone.route.name === "Hubs" ? (connection(phone.container)?.profiles[0]?.name ?? "") : null;
+    // Whoever leaves a form with something typed in it is asked about that, and wants to go on.
+    if (/^Discard/.test(phone.device.dialogs.at(-1)?.title ?? "")) await phone.choose(/^Discard/);
+    else if (i > 8 || !(await (hub === null ? phone.back() : phone.press(find(phone.screen, (el) => typeof el.props.onPress === "function" && labelOf(el).startsWith(hub)))))) return false;
   }
   return true;
 }
