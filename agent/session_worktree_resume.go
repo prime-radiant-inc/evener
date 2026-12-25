@@ -136,26 +136,26 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 		notice(fmt.Sprintf("previous working directory %s is no longer part of a git repository (%v)", target, err))
 		return nil
 	}
+	mainRoot := project.CanonicalPath
+	controlEnv := local.WithWorkingDirectory(mainRoot)
+	defer func() { _ = controlEnv.DisposeSessionScratch() }()
+	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
 	if meta.WorktreeManaged {
-		worktreeRoot, rootErr := s.worktreeRootForProject(s.currentStateDir(), project)
+		recordsRoot, rootErr := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 		if rootErr != nil {
 			notice(fmt.Sprintf("previous managed worktree %s could not be resolved (%v)", target, rootErr))
 			return nil
 		}
 		canonicalTarget := canonicalOrClean(target)
-		canonicalProjectDir := canonicalOrClean(filepath.Join(worktreeRoot, project.ID))
-		if !isUnderManagedDir(canonicalTarget, canonicalProjectDir) {
-			notice(fmt.Sprintf("previous managed worktree %s is outside project lane %s", target, canonicalProjectDir))
+		owned := s.managedWorktreesFor(run, recordsRoot, project)
+		if !owned.records(canonicalTarget) {
+			notice(fmt.Sprintf("previous managed worktree %s is not one of this project's managed worktrees", target))
 			return nil
 		}
 		// Use the canonical target for registry, lock, and re-entry operations;
 		// persisted paths may be symlink aliases of the registered worktree.
 		target = canonicalTarget
 	}
-	mainRoot := project.CanonicalPath
-	controlEnv := local.WithWorkingDirectory(mainRoot)
-	defer func() { _ = controlEnv.DisposeSessionScratch() }()
-	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
 
 	// The path must still be a worktree git's own registry knows about (spec
 	// §7: "validated as in switch by path").
@@ -212,9 +212,9 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 		}
 	}
 
-	// Re-enter: root the env in the worktree directly. No swapEnvAndRefresh
-	// here — see the doc comment above.
-	reentered, err := reroot(target)
+	// Re-enter: root the env where the session was in the worktree. No
+	// swapEnvAndRefresh here — see the doc comment above.
+	reentered, err := reroot(directoryInLane(meta.EnvInfo.WorkingDir, target))
 	if err != nil {
 		return err
 	}
@@ -306,10 +306,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	if !ok {
 		return
 	}
-	activeRoot := local.WorkingDirectory()
-	if resolved, err := filepath.EvalSymlinks(activeRoot); err == nil {
-		activeRoot = resolved
-	}
+	activeRoot := canonicalOrClean(local.WorkingDirectory())
 	project, err := identifier.ResolveProjectWith(activeRoot, execenv.NewProjectResolver(local))
 	if err != nil {
 		// A resolution failure is a genuine silent give-up: the session cannot
@@ -326,7 +323,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	if !projectIsGitCheckout(project) {
 		return
 	}
-	worktreeRoot, err := s.worktreeRootForProject(s.currentStateDir(), project)
+	recordsRoot, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
 	if err != nil {
 		// Buffered, not emitted directly: this runs from initSessionState,
 		// strictly before emitSessionStartEnvelope, on BOTH NewSession and
@@ -335,20 +332,18 @@ func (s *Session) applyInitInsideWorktreeLock() {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("could not resolve managed worktree state: %v", err)})
 		return
 	}
-	projectDir := filepath.Join(worktreeRoot, project.ID)
-
-	if !isUnderManagedDir(activeRoot, projectDir) {
-		return
-	}
-
 	controlEnv := local.WithWorkingDirectory(project.CanonicalPath)
 	defer func() { _ = controlEnv.DisposeSessionScratch() }()
 	run := s.newWorktreeGitRunner(context.Background(), controlEnv)
-	locked, reason, err := lockStateOf(run, activeRoot)
+	lane, ok := s.managedWorktreesFor(run, recordsRoot, project).laneHolding(activeRoot)
+	if !ok {
+		return
+	}
+	locked, reason, err := lockStateOf(run, lane)
 	if err != nil {
-		// Buffered — see the worktreeRootForProject error branch above.
+		// Buffered — see the worktreeRecordsRootForProject error branch above.
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
-			Message: fmt.Sprintf("could not inspect the lock on worktree %s at session start: %v", activeRoot, err),
+			Message: fmt.Sprintf("could not inspect the lock on worktree %s at session start: %v", lane, err),
 		})
 		return
 	}
@@ -359,10 +354,10 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	switch worktree.Decide(worktree.EvInitInside, st) {
 	case worktree.ActLock:
 		marker := worktree.FormatSessionMarker(s.id)
-		if _, err := run("worktree", "lock", "--reason", marker, activeRoot); err != nil {
-			// Buffered — see the worktreeRootForProject error branch above.
+		if _, err := run("worktree", "lock", "--reason", marker, lane); err != nil {
+			// Buffered — see the worktreeRecordsRootForProject error branch above.
 			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
-				Message: fmt.Sprintf("failed to lock worktree %s at session start: %v", activeRoot, err),
+				Message: fmt.Sprintf("failed to lock worktree %s at session start: %v", lane, err),
 			})
 			return
 		}
@@ -373,14 +368,14 @@ func (s *Session) applyInitInsideWorktreeLock() {
 		if occupant == "" {
 			occupant = "an unknown owner"
 		}
-		// Buffered — see the worktreeRootForProject error branch above.
+		// Buffered — see the worktreeRecordsRootForProject error branch above.
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
-			Message: fmt.Sprintf("session started inside worktree %s, which is locked by %s; continuing and co-occupying it", activeRoot, occupant),
+			Message: fmt.Sprintf("session started inside worktree %s, which is locked by %s; continuing and co-occupying it", lane, occupant),
 		})
 	}
 
 	s.mu.Lock()
-	s.worktreeCurrentPath = activeRoot
+	s.worktreeCurrentPath = lane
 	s.worktreeCurrentManaged = true
 	s.mu.Unlock()
 }

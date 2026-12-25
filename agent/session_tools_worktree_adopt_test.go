@@ -290,8 +290,8 @@ func TestWorktreeAdopt_Refusals(t *testing.T) {
 }
 
 // TestWorktreeAdopt_NothingAutoAdopts covers brief step 1(d): an un-adopted
-// worktree under the managed root stays un-adopted. remove refuses it on
-// unmanaged provenance, prune leaves it alone as sidecar-less, and neither
+// worktree under the managed root stays un-adopted. remove refuses it even
+// with force, prune leaves it alone as sidecar-less, and neither
 // writes a sidecar behind the user's back — adoption is explicit only.
 func TestWorktreeAdopt_NothingAutoAdopts(t *testing.T) {
 	t.Parallel()
@@ -306,12 +306,11 @@ func TestWorktreeAdopt_NothingAutoAdopts(t *testing.T) {
 		t.Fatal("list auto-adopted the unmanaged worktree")
 	}
 
-	_, err := r.removeOp(t, map[string]any{"name": "stray-lane"})
-	if err == nil {
-		t.Fatal("remove accepted an un-adopted worktree without force")
+	if _, err := r.removeOp(t, map[string]any{"name": "stray-lane", "force": true}); err == nil {
+		t.Fatal("remove accepted an un-adopted worktree")
 	}
-	if !strings.Contains(err.Error(), "unmanaged provenance") {
-		t.Fatalf("remove of un-adopted worktree: err = %v, want the unmanaged-provenance refusal", err)
+	if _, err := os.Stat(strayPath); err != nil {
+		t.Fatalf("remove took the un-adopted worktree: %v", err)
 	}
 
 	pruneOut, err := r.pruneOp(t)

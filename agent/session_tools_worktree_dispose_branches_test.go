@@ -153,27 +153,6 @@ func TestDisposeAlreadyDisposedGone(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// metaDirForLane
-// ---------------------------------------------------------------------------
-
-func TestMetaDirForLane(t *testing.T) {
-	t.Parallel()
-	t.Run("basic", func(t *testing.T) {
-		result := metaDirForLane("/path/to/lane")
-		if result != filepath.Join("/path/to", ".meta") { //nolint:gocritic // test needs absolute path
-			t.Fatalf("metaDir = %q", result)
-		}
-	})
-	t.Run("relative path", func(t *testing.T) {
-		result := metaDirForLane("lane")
-		expected := filepath.Join(".", ".meta")
-		if result != expected {
-			t.Fatalf("metaDir = %q, want %q", result, expected)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // stableWorktreeDisposalReason constant
 // ---------------------------------------------------------------------------
 

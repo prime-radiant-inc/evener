@@ -88,6 +88,7 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
     public var providerIdleTimeout: String
     public var sandbox: String
     public var commitProvenance: String
+    public var worktreeDir: String
     public var sandboxNet: Bool?
     public var maxRounds: Int?
     public var maxSubagentDepth: Int?
@@ -129,6 +130,7 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         providerIdleTimeout: String = "",
         sandbox: String = "",
         commitProvenance: String = "",
+        worktreeDir: String = "",
         sandboxNet: Bool? = nil,
         maxRounds: Int? = nil,
         maxSubagentDepth: Int? = nil,
@@ -169,6 +171,7 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         self.providerIdleTimeout = providerIdleTimeout
         self.sandbox = sandbox
         self.commitProvenance = commitProvenance
+        self.worktreeDir = worktreeDir
         self.sandboxNet = sandboxNet
         self.maxRounds = maxRounds
         self.maxSubagentDepth = maxSubagentDepth
@@ -211,6 +214,7 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         case providerIdleTimeout
         case sandbox
         case commitProvenance
+        case worktreeDir
         case sandboxNet
         case maxRounds
         case maxSubagentDepth
@@ -258,6 +262,7 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         self.providerIdleTimeout = try container.decodeIfPresent(String.self, forKey: .providerIdleTimeout) ?? ""
         self.sandbox = try container.decodeIfPresent(String.self, forKey: .sandbox) ?? ""
         self.commitProvenance = try container.decodeIfPresent(String.self, forKey: .commitProvenance) ?? ""
+        self.worktreeDir = try container.decodeIfPresent(String.self, forKey: .worktreeDir) ?? ""
         self.sandboxNet = try container.decodeIfPresent(Bool.self, forKey: .sandboxNet)
         self.maxRounds = try container.decodeIfPresent(Int.self, forKey: .maxRounds)
         self.maxSubagentDepth = try container.decodeIfPresent(Int.self, forKey: .maxSubagentDepth)
@@ -318,6 +323,9 @@ public struct LaunchConfigLayer: Codable, Hashable, Sendable {
         }
         if !self.commitProvenance.isEmpty {
             try container.encode(self.commitProvenance, forKey: .commitProvenance)
+        }
+        if !self.worktreeDir.isEmpty {
+            try container.encode(self.worktreeDir, forKey: .worktreeDir)
         }
         try container.encodeIfPresent(self.sandboxNet, forKey: .sandboxNet)
         try container.encodeIfPresent(self.maxRounds, forKey: .maxRounds)

@@ -268,8 +268,12 @@ func TestWorktreePrune_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 		return "", nil, false
 	})
 
-	if _, err := r.pruneOp(t); err == nil {
-		t.Fatal("prune reported success despite the injected remove failure")
+	out, err := r.pruneOp(t)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if findPruneEntry(t, pruneEntries(t, out, "skipped"), "stranded") == nil {
+		t.Fatalf("prune did not report the lane it could not remove as skipped: %+v", out)
 	}
 	if _, statErr := os.Stat(strandedPath); statErr != nil {
 		t.Fatalf("the lane should still exist after a refused remove: %v", statErr)

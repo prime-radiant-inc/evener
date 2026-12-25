@@ -505,12 +505,13 @@ func (e *LocalExecutionEnvironment) SandboxReRootError() error { return e.sandbo
 // produced by WithWorkingDirectory(mainRepoRoot): the re-root establishes the base,
 // this narrows it to the control grants. A nil policy (off) is a no-op; a control
 // policy the host cannot satisfy is returned as an error so the lifecycle op is
-// refused (fail closed) rather than run with the wrong scope.
-func (e *LocalExecutionEnvironment) UseControlPolicy(mainRepoRoot string) error {
+// refused (fail closed) rather than run with the wrong scope. worktreeDirs are
+// worktrees outside the main repo about to be added (see ControlPolicy).
+func (e *LocalExecutionEnvironment) UseControlPolicy(mainRepoRoot string, worktreeDirs ...string) error {
 	if e.Sandbox == nil {
 		return nil
 	}
-	ctrl, err := e.Sandbox.ControlPolicy(mainRepoRoot)
+	ctrl, err := e.Sandbox.ControlPolicy(mainRepoRoot, worktreeDirs...)
 	if err != nil {
 		return err
 	}

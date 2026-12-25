@@ -102,6 +102,11 @@ type SessionConfig struct {
 	// "coauthor" enable it; "off" disables it. Persisted with the session.
 	CommitProvenance string `json:"commit_provenance,omitempty"`
 
+	// WorktreeDir changes where new managed worktrees are created. Absolute:
+	// <dir>/<project id>/<name>. Relative: <main checkout>/<dir>/<name>. Empty
+	// keeps them under the state root. Persisted with the session.
+	WorktreeDir string `json:"worktree_dir,omitempty"`
+
 	// Project is the resolved canonical project identity for this launch. It is
 	// separate from the execution environment's active working directory, which
 	// may be a linked worktree.
@@ -743,6 +748,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		Sandbox:                     c.Sandbox,
 		SandboxNet:                  c.SandboxNet,
 		CommitProvenance:            c.CommitProvenance,
+		WorktreeDir:                 c.WorktreeDir,
 		VisionModel:                 c.VisionModel,
 		PreloadTools:                c.PreloadTools,
 		CodeMode:                    c.CodeMode,
@@ -820,6 +826,7 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		Sandbox:                     s.Sandbox,
 		SandboxNet:                  s.SandboxNet,
 		CommitProvenance:            s.CommitProvenance,
+		WorktreeDir:                 s.WorktreeDir,
 		VisionModel:                 s.VisionModel,
 		PreloadTools:                s.PreloadTools,
 		CodeMode:                    s.CodeMode,

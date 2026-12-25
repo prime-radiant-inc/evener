@@ -486,6 +486,7 @@ func TestDelegateReviveReLocksUnlockedLane(t *testing.T) {
 		t.Fatalf("restore root: %v", err)
 	}
 	defer root.Close()
+	fixture.ownLane(t, r, lanePath)
 	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
 
 	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
@@ -583,10 +584,7 @@ func TestDelegateSendReLocksUnlockedLaneForRetainedChild(t *testing.T) {
 		t.Fatalf("restore root: %v", err)
 	}
 	defer root.Close()
-	// The lane was cut under a stand-in identity; re-lock it under the delegate
-	// that owns it, the shape a real spawn leaves.
-	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatDelegateMarker(fixture.delegateID, fixture.meta.ID), lanePath)
+	fixture.ownLane(t, r, lanePath)
 	finish := func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("done")
 	}
@@ -681,8 +679,7 @@ func TestDelegateWakeReLocksUnlockedLane(t *testing.T) {
 		t.Fatalf("restore root: %v", err)
 	}
 	defer root.Close()
-	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatDelegateMarker(fixture.delegateID, fixture.meta.ID), lanePath)
+	fixture.ownLane(t, r, lanePath)
 	finish := func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("done")
 	}

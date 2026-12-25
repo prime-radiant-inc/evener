@@ -258,7 +258,7 @@ func TestP3Sweep_OrphanBranchAndSidecarReclaimed(t *testing.T) {
 	id, path := r.seedForeignUnlockedLane(t)
 	// Remove the worktree WITHOUT deleting the branch or sidecar — the orphan
 	// shape a crash strands.
-	metaDir := metaDirForLane(path)
+	metaDir := laneMetaDir(t, r.s, id, path)
 	r.ageBeyondGrace(t, id, path)
 	r.removeLane(t, path)
 
@@ -390,13 +390,13 @@ func TestP3CollectLane_ConcurrentWinnerCompletesRemoval(t *testing.T) {
 		return next(args...)
 	})
 
-	run, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	run, control, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}
 	defer done()
-	metaDir := metaDirForLane(path)
-	if err := r.s.collectLane(run, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err != nil {
+	metaDir := laneMetaDir(t, r.s, id, path)
+	if _, err := r.s.collectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err != nil {
 		t.Fatalf("collectLane after concurrent removal: %v", err)
 	}
 
@@ -419,7 +419,7 @@ func TestP3Sweep_Sweep2CollectsSweep1BranchFailure(t *testing.T) {
 	t.Parallel()
 	r := newScriptedLaneRepo(t)
 	id, path := r.seedForeignUnlockedLane(t)
-	metaDir := metaDirForLane(path)
+	metaDir := laneMetaDir(t, r.s, id, path)
 	r.ageBeyondGrace(t, id, path)
 
 	// Sweep 1's branch delete loses its race exactly once, stranding the orphan

@@ -530,10 +530,11 @@ One rule settles a receipt in the outboxes of the browser and the iPhone
 A `pending` receipt keeps an accepted copy of an input-bearing turn and of a note
 save until authoritative state describes it, a receipt-only control keeps none,
 and a recovery row a composer has edited outlives settlement. A session that a
-Clear replaced will never describe a turn it accepted, so the copy retires once a
-Clear's receipt, an authoritative read or a saved read without a daemon names
-the replacement. The iPhone settles again on a resync while it holds accepted
-copies, because another client's Clear reaches it that way.
+Clear replaced will never describe a turn it accepted, so the copy retires once
+an authoritative read names the replacement. On the iPhone the receipt of its own
+Clear and a saved read without a daemon retire it too, and the iPhone settles
+again on a resync while it holds accepted copies, because another client's Clear
+reaches it that way.
 
 A Stop that is refused because no turn runs (`turnNotRunning`) or because no
 daemon serves the session (`sessionUnavailable`, not to be retried) has nothing

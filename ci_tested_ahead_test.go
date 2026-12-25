@@ -2,81 +2,123 @@ package evener_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-// A run on ahead/* speaks for a merge group only if it leaves out nothing a
-// change could break. The changes job alone can name lanes to skip, and the
-// required checks fail on a skip it did not name, so it must run on pull
-// requests only.
-func TestAheadRunsLetNoLaneBeSkipped(t *testing.T) {
+// The changes job alone can name lanes to skip, and the required checks fail on
+// a skip it did not name. It must not run in a dispatched run, whose pass
+// speaks for a merge group only if every lane ran, nor on main, whose run after
+// each merge finds what any skip let through.
+func TestOnlyPullRequestsAndMergeGroupsSkipLanes(t *testing.T) {
 	jobs := readWorkflow(t, ".github/workflows/ci.yml").Jobs
-	if got, want := jobs["changes"].If, "github.event_name == 'pull_request'"; got != want {
+	if got, want := jobs["changes"].If, "github.event_name == 'pull_request' || github.event_name == 'merge_group'"; got != want {
 		t.Errorf("changes if = %q, want %q", got, want)
 	}
 }
 
-// Of the dispatched runs that passed, only one on an ahead/* branch and of
-// exactly its tree proves a merge group.
-func TestMergeGroupIsProvenOnlyByAnAheadRunOfItsTree(t *testing.T) {
+// A merge group skips its lanes, all of them, only for a dispatched run that
+// passed within a day on an ahead/* branch and on exactly the group's tree.
+func TestMergeGroupSkipsItsLanesOnlyForAFullRunOfItsTree(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
 	}
-	const tree, url = "1111111111111111111111111111111111111111", "https://example.test/runs/1"
-	steps := readWorkflow(t, ".github/workflows/ci.yml").Jobs["tested-ahead"].Steps
-	if len(steps) != 1 {
-		t.Fatalf("tested-ahead has %d steps, want 1", len(steps))
+	const tree = "1111111111111111111111111111111111111111"
+	workflow := readWorkflow(t, ".github/workflows/ci.yml")
+	steps := workflow.Jobs["changes"].Steps
+	ahead := steps[slices.IndexFunc(steps, func(step githubActionStep) bool { return step.ID == "ahead" })]
+	if ahead.If != "github.event_name == 'merge_group'" || ahead.Env["TREE"] != "${{ github.event.merge_group.head_commit.tree_id }}" {
+		t.Errorf("the step runs if %q for the tree %s", ahead.If, ahead.Env["TREE"])
 	}
-	proven := func(t *testing.T, change map[string]string) bool {
+	ago := func(age time.Duration) string { return time.Now().Add(-age).UTC().Format(time.RFC3339) }
+	skips := func(change map[string]any) string {
 		t.Helper()
-		run := map[string]any{"html_url": url, "head_branch": "ahead/12"}
-		for field, value := range change {
-			run[field] = value
-		}
-		run["head_commit"] = map[string]string{"tree_id": tree}
+		run := map[string]any{"html_url": "https://example.test/runs/1", "run_attempt": 1, "head_branch": "ahead/12", "created_at": ago(23 * time.Hour)}
+		maps.Copy(run, change)
+		run["head_commit"] = map[string]any{"tree_id": tree}
 		if other, ok := change["tree_id"]; ok {
-			run["head_commit"] = map[string]string{"tree_id": other}
+			run["head_commit"] = map[string]any{"tree_id": other}
 		}
 		data, err := json.Marshal(map[string]any{"workflow_runs": []any{run}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		shim := t.TempDir()
-		if err := os.WriteFile(filepath.Join(shim, "gh"), []byte("#!/bin/sh\nprintf '%s' \"$RUNS\"\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command("bash", "-e", "-c", steps[0].Run)
-		cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNS="+string(data),
-			"TREE="+tree, "GITHUB_REPOSITORY=o/r", "GITHUB_STEP_SUMMARY="+filepath.Join(shim, "summary"))
+		writeTestFile(t, filepath.Join(shim, "gh"), []byte("#!/bin/sh\n[ \"$2\" = 'repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100' ] && printf '%s' \"$RUNS\"\n"), 0o755)
+		cmd := exec.Command("bash", "-e", "-c", ahead.Run)
+		cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNS="+string(data), "TREE="+tree,
+			"LANES="+ahead.Env["LANES"], "GITHUB_REPOSITORY=o/r", "GITHUB_OUTPUT="+filepath.Join(shim, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(shim, "summary"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("the step failed: %v\n%s", err, out)
 		}
-		summary, err := os.ReadFile(filepath.Join(shim, "summary"))
+		output, _ := os.ReadFile(filepath.Join(shim, "output"))
+		_, skip, _ := strings.Cut(string(output), "skip=")
+		return strings.TrimSpace(skip)
+	}
+
+	for field, value := range map[string]any{
+		"run_attempt": 2,
+		"head_branch": "someone/ahead/12",
+		"created_at":  ago(25 * time.Hour),
+		"tree_id":     "2222222222222222222222222222222222222222",
+	} {
+		if got := skips(map[string]any{field: value}); got != "" {
+			t.Errorf("a run with %s = %v makes the group skip %s", field, value, got)
+		}
+	}
+
+	skip := skips(nil)
+	needed := map[string]bool{}
+	for _, check := range []string{"static", "web", "race-root", "race-modules", "tests", "fuzz"} {
+		results := map[string]any{}
+		for _, need := range workflow.Jobs[check].Needs.([]any) {
+			lane := need.(string)
+			results[lane] = map[string]any{"result": "skipped"}
+			if lane != "changes" && lane != "timing-budget" {
+				needed[lane] = true
+			}
+		}
+		results["changes"] = map[string]any{"result": "success", "outputs": map[string]string{"skip": skip}}
+		data, err := json.Marshal(results)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Contains(string(summary), url)
+		cmd := exec.Command("bash", "-e", "-c", workflow.Jobs[check].Steps[0].Run)
+		cmd.Env = append(os.Environ(), "RESULTS="+string(data), "REQUIRE_LANES="+workflow.Env["REQUIRE_LANES"], "GITHUB_EVENT_NAME=merge_group")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s fails a proven merge group: %v\n%s", check, err, out)
+		}
 	}
-
-	if !proven(t, nil) {
-		t.Error("an ahead run of the same tree does not prove the merge group")
+	var lanes []string
+	if err := json.Unmarshal([]byte(skip), &lanes); err != nil {
+		t.Fatalf("a full run of the group's tree gives skip = %q: %v", skip, err)
 	}
-	for field, value := range map[string]string{
-		"head_branch": "someone/ahead/12",
-		"tree_id":     "2222222222222222222222222222222222222222",
-	} {
-		if proven(t, map[string]string{field: value}) {
-			t.Errorf("a run with %s = %q proves the merge group", field, value)
+	slices.Sort(lanes)
+	if want := slices.Sorted(maps.Keys(needed)); !slices.Equal(lanes, want) {
+		t.Errorf("a proven merge group skips %v, want every lane %v", lanes, want)
+	}
+	for _, lane := range lanes {
+		if want := "${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), '" + lane + "') }}"; workflow.Jobs[lane].If != want {
+			t.Errorf("%s if = %q, want %q", lane, workflow.Jobs[lane].If, want)
+		}
+		// The dependency review's dispatch step does more than its merge group.
+		for _, step := range workflow.Jobs[lane].Steps {
+			if (strings.Contains(step.If, "workflow_dispatch") || strings.Contains(step.If, "merge_group")) && step.ID != "dispatch" {
+				t.Errorf("%s: step %q may do less in the run that counts: if %q", lane, step.Name, step.If)
+			}
 		}
 	}
 }
 
 // A pull request that cannot be merged onto the queue's end takes no place from
-// one that can, and the branch of a merged pull request goes away.
+// one that can, a run under way on an old end is cancelled unless its files are
+// still to be tested, and the branch of a merged pull request goes away.
 func TestAheadTestsTheFirstTwoPullRequestsThatMerge(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
@@ -94,7 +136,19 @@ case "$*" in
 "pr view "*) echo head ;;
 */merges*base=ahead/2*) exit 1 ;;
 */merges*) echo tree ;;
-*event=workflow_dispatch*) echo '{"workflow_runs": []}' ;;
+*event=workflow_dispatch*branch=*) echo '{"workflow_runs": []}' ;;
+*event=workflow_dispatch*) echo '{"workflow_runs": [
+	{"id": 51, "head_branch": "ahead/3", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
+	{"id": 52, "head_branch": "ahead/4", "status": "queued", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
+	{"id": 53, "head_branch": "ahead/5", "status": "in_progress", "head_sha": "current", "head_commit": {"tree_id": "other"}},
+	{"id": 54, "head_branch": "ahead/6", "status": "completed", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
+	{"id": 55, "head_branch": "someone/ahead/7", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "other"}},
+	{"id": 56, "head_branch": "ahead/8", "status": "in_progress", "head_sha": "unknown", "head_commit": {"tree_id": "other"}},
+	{"id": 57, "head_branch": "ahead/3", "status": "in_progress", "head_sha": "moved", "head_commit": {"tree_id": "tree"}}]}' ;;
+*commits/moved*parents\[0\]*) echo old ;;
+*commits/current*parents\[0\]*) echo end ;;
+*commits/*) exit 1 ;;
+*/cancel*) echo "cancel $4" >>"$CALLS"; exit 1 ;;
 *heads/ahead/\ *) printf 'refs/heads/ahead/%s\n' 3 9 ;;
 */dispatches*) echo "test $4" >>"$CALLS" ;;
 *DELETE*) echo "delete $4" >>"$CALLS" ;;
@@ -109,7 +163,7 @@ esac
 		t.Fatalf("the step failed: %v\n%s", err, out)
 	}
 	got, _ := os.ReadFile(calls)
-	if want := "test ref=ahead/3\ntest ref=ahead/4\ndelete repos/o/r/git/refs/heads/ahead/9\n"; string(got) != want {
+	if want := "test ref=ahead/3\ntest ref=ahead/4\ncancel repos/o/r/actions/runs/51/cancel\ncancel repos/o/r/actions/runs/52/cancel\ndelete repos/o/r/git/refs/heads/ahead/9\n"; string(got) != want {
 		t.Errorf("calls:\n%swant:\n%s", got, want)
 	}
 }

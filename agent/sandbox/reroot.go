@@ -68,11 +68,14 @@ func (rp *ResolvedPolicy) reRootableInputs() error {
 // registry grant is a belt-and-suspenders confirmation, not a widening past the
 // mode's floor.
 //
+// worktreeDirs are worktrees outside the main repo that the caller is about to
+// add. They are granted alongside the registry, under the same condition.
+//
 //   - nil receiver → nil, nil.
 //   - an enforced policy with no retained inputs → typed *RefusalError (fail closed).
 //   - a host that cannot enforce the mode at mainRepoRoot → typed *RefusalError.
 //   - off / read-only / a non-enforced result → returned re-rooted, un-widened.
-func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string) (*ResolvedPolicy, error) {
+func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string, worktreeDirs ...string) (*ResolvedPolicy, error) {
 	if rp == nil {
 		return nil, nil
 	}
@@ -87,9 +90,9 @@ func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string) (*ResolvedPolicy, e
 	if !out.Enforced() || out.Git.CommonDir == "" || len(out.Spawned.WriteRoots) == 0 {
 		return &out, nil
 	}
-	registry := filepath.Join(out.Git.CommonDir, "worktrees")
-	out.FileTool.WriteRoots = dedupeRoots(append(append([]string{}, out.FileTool.WriteRoots...), registry))
-	out.Spawned.WriteRoots = dedupeRoots(append(append([]string{}, out.Spawned.WriteRoots...), registry))
+	grants := append([]string{filepath.Join(out.Git.CommonDir, "worktrees")}, worktreeDirs...)
+	out.FileTool.WriteRoots = dedupeRoots(append(append([]string{}, out.FileTool.WriteRoots...), grants...))
+	out.Spawned.WriteRoots = dedupeRoots(append(append([]string{}, out.Spawned.WriteRoots...), grants...))
 	// Uphold the fail-closed invariant: never grant a masked path.
 	out.FileTool.WriteRoots = filterMasked(out.FileTool.WriteRoots, out)
 	out.Spawned.WriteRoots = filterMasked(out.Spawned.WriteRoots, out)

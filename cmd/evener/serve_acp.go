@@ -51,7 +51,7 @@ func validateACPLaunch(fs *flag.FlagSet, fullMode bool) error {
 			"system-prompt", "system-prompt-append", "agents-doc", "agent",
 			"non-interactive", "manager",
 			"preload-tool", "code-mode", "tool-mode",
-			"commit-provenance":
+			"commit-provenance", "worktree-dir":
 			if fullMode {
 				return
 			}
@@ -284,6 +284,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				if resumedMeta.Config.CommitProvenance != "" && effectiveLaunch.commitProvenance == "" {
 					effectiveLaunch.commitProvenance = resumedMeta.Config.CommitProvenance
 				}
+				if resumedMeta.Config.WorktreeDir != "" && effectiveLaunch.worktreeDir == "" {
+					effectiveLaunch.worktreeDir = resumedMeta.Config.WorktreeDir
+				}
 				if resumedMeta.Config.CodeMode && !effectiveLaunch.codeMode {
 					effectiveLaunch.codeMode = true
 				}
@@ -490,6 +493,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				meta.Config.Manager = fullCfg.manager
 				meta.Manager = fullCfg.manager
 				meta.Config.CommitProvenance = fullCfg.commitProvenance
+				meta.Config.WorktreeDir = fullCfg.worktreeDir
 				meta.Config.PreloadTools = slices.Clone(fullCfg.preloadTools)
 				meta.Config.CodeMode = fullCfg.codeMode
 				meta.Config.ToolMode = fullCfg.toolMode

@@ -61,26 +61,30 @@ const (
 	// delegateLaneUnlocked: the lane carries no lock — Decide(EvDelegateRevive)
 	// maps it to lock, re-taking this session's delegate marker.
 	delegateLaneUnlocked
+	// delegateLaneUnrecorded: the lane carries no lock and has no readable
+	// record. Close releases only recorded lanes, so a lock taken here would
+	// stay; the sweeps collect only recorded ones, so the lane needs none.
+	delegateLaneUnrecorded
 	// delegateLaneAdopt: the lane already carries this session's own delegate
 	// marker.
 	delegateLaneAdopt
 	// delegateLaneRefuse: the lane carries another session's marker (or a
 	// plain session marker) — not this session's to touch.
 	delegateLaneRefuse
-	// delegateLaneUnverifiable: the lane is present but its lock state could
-	// not be read.
+	// delegateLaneUnverifiable: the lane is present but its lock state, or its
+	// record, could not be read.
 	delegateLaneUnverifiable
 )
 
 // inspectDelegateLaneLock classifies one isolation lane's git lock through the
-// shared EvDelegateRevive core. A present lane whose lock state cannot be read
-// reports delegateLaneUnverifiable with the error.
+// shared EvDelegateRevive core. A present lane whose lock state or record cannot
+// be read reports delegateLaneUnverifiable with the error.
 func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironment, lane isolationLane) (delegateLaneLockPlan, error) {
 	lanePath := filepath.Clean(lane.path)
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
 		return delegateLaneGone, nil
 	}
-	controlEnv, _, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := s.laneControlEnv(local, lanePath)
 	if !ok {
 		return delegateLaneNoRepo, nil
 	}
@@ -96,7 +100,14 @@ func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironme
 	}
 	switch worktree.Decide(worktree.EvDelegateRevive, st) {
 	case worktree.ActLock:
-		return delegateLaneUnlocked, nil
+		_, _, err := s.laneRecord(filepath.Base(lanePath), lanePath)
+		switch {
+		case err == nil:
+			return delegateLaneUnlocked, nil
+		case os.IsNotExist(err), errors.Is(err, worktree.ErrCorruptSidecar):
+			return delegateLaneUnrecorded, nil
+		}
+		return delegateLaneUnverifiable, err
 	case worktree.ActAdopt:
 		return delegateLaneAdopt, nil
 	default:
@@ -108,7 +119,7 @@ func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironme
 // lane, through the same control env the other lock-taking paths use.
 func (s *Session) lockDelegateLane(local *execenv.LocalExecutionEnvironment, lane isolationLane) error {
 	lanePath := filepath.Clean(lane.path)
-	controlEnv, _, done, ok := laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := s.laneControlEnv(local, lanePath)
 	if !ok {
 		return errors.New("delegate lane is no longer part of a git repository")
 	}
@@ -194,7 +205,7 @@ func (s *Session) reLockOwnLane(local *execenv.LocalExecutionEnvironment, lane i
 	switch plan {
 	case delegateLaneAdopt:
 		return reLockDone // already carries our own dlg marker (lock held across resume)
-	case delegateLaneGone, delegateLaneNoRepo, delegateLaneRefuse:
+	case delegateLaneGone, delegateLaneNoRepo, delegateLaneUnrecorded, delegateLaneRefuse:
 		// Gone (disposed/pruned), lockless to manage, or someone else's —
 		// not ours to touch, spec §9 Guards.
 		return reLockSkipped
@@ -233,7 +244,7 @@ func (s *Session) reviveRevalidateDelegateLane(local *execenv.LocalExecutionEnvi
 		return fmt.Errorf("revalidating delegate lane %s at %s: %w", lane.delegateID, lane.path, inspectErr)
 	}
 	switch plan {
-	case delegateLaneAdopt:
+	case delegateLaneAdopt, delegateLaneUnrecorded:
 		return nil
 	case delegateLaneGone:
 		return fmt.Errorf("delegate lane %s at %s is gone; refusing revival into a removed checkout", lane.delegateID, lane.path)

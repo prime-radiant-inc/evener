@@ -26,7 +26,8 @@ type WorktreeDisposeResult struct {
 	BranchKept      bool
 	AlreadyDisposed bool
 	Message         string
-	// Warning names a HEAD whose commits force discarded.
+	// Warning names a HEAD whose commits force discarded, and a folder git could
+	// not delete all of.
 	Warning string
 }
 
@@ -71,13 +72,15 @@ func worktreeDelegateOwnerError(op, id string, err error) error {
 }
 
 // delegateLaneAdmission is the shared admission context of a delegate-lane
-// operation: the validated delegate id, its stable owner snapshot, and the
-// resolved lane path and sidecar directory.
+// operation: the validated delegate id, its stable owner snapshot, the resolved
+// lane path, and what laneRecord found for it.
 type delegateLaneAdmission struct {
-	id       string
-	state    delegateWorktreeSnapshot
-	lanePath string
-	metaDir  string
+	id        string
+	state     delegateWorktreeSnapshot
+	lanePath  string
+	metaDir   string
+	record    worktree.Sidecar
+	recordErr error
 }
 
 // acquireDelegateLaneOp runs the admission ladder every delegate-lane
@@ -147,7 +150,8 @@ func (s *Session) acquireDelegateLaneOp(op, action, id string, busyWrap error) (
 	if lanePath == "" || lanePath == "." {
 		return delegateLaneAdmission{}, nil, fmt.Errorf("manage_worktree %s: %s has no recorded lane path", op, id)
 	}
-	return delegateLaneAdmission{id: id, state: state, lanePath: lanePath, metaDir: metaDirForLane(lanePath)},
+	metaDir, record, recordErr := s.laneRecord(id, lanePath)
+	return delegateLaneAdmission{id: id, state: state, lanePath: lanePath, metaDir: metaDir, record: record, recordErr: recordErr},
 		func() {
 			s.delegateController.endSubtreeLaneHandoff(id)
 			s.endDispose()
@@ -162,7 +166,7 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	id, state, lanePath, metaDir := lane.id, lane.state, lane.lanePath, lane.metaDir
 	resumabilityClosed := !state.resumable
 	alreadyDisposed := resumabilityClosed && state.notResumableReason == stableWorktreeDisposalReason
-	sc, scErr := worktree.ReadSidecar(metaDir, id)
+	sc, scErr := lane.record, lane.recordErr
 	if scErr != nil && resumabilityClosed {
 		if laneWorktreePresent(lanePath) {
 			return WorktreeDisposeResult{
@@ -196,7 +200,19 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	defer cancelBudget()
 	run := s.newWorktreeGitRunner(budgetCtx, controlEnv)
 	laneDirPresent := laneWorktreePresent(lanePath)
+	// Before resumability is closed, which cannot be undone.
+	if err := requireRemovableLane(run, controlEnv, lanePath); err != nil {
+		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
+	}
 
+	if !laneDirPresent && !opts.forceDirty {
+		if err := laneOutOfReach(sc, lanePath); err != nil {
+			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w (pass force_dirty to dispose of it anyway)", id, err)
+		}
+	}
+	if err := requireLaneNotMoved(run, sc, lanePath); err != nil {
+		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
+	}
 	if laneDirPresent {
 		if laneMain, conflict := s.delegateLaneProvenanceConflict(lanePath, originalRoot); conflict {
 			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s lane at %s resolves to main root %s but its sidecar records %s; refusing on a provenance mismatch", id, lanePath, laneMain, originalRoot)
@@ -222,18 +238,19 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 		}
 	}()
 
+	// Git can still have the lane registered, and locked, when its folder is gone.
+	porcelain, lockErr := readWorktreePorcelain(run)
+	if lockErr != nil {
+		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s lock state could not be verified: %w", id, lockErr)
+	}
 	st := worktree.Unlocked
-	if laneDirPresent {
-		locked, reason, lockErr := lockStateOf(run, lanePath)
-		if lockErr != nil {
-			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s lock state could not be verified: %w", id, lockErr)
-		}
-		if locked {
-			st = worktree.ClassifyReason(reason, s.id, id)
-		}
-		if worktree.Decide(worktree.EvDisposeUnchanged, st) == worktree.ActRefuse {
-			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s is locked by another owner; not the disposer's lane to reclaim", id)
-		}
+	if locked, reason := lockStateFromPorcelain(porcelain, lanePath); locked {
+		st = worktree.ClassifyReason(reason, s.id, id)
+	}
+	// Of a lane whose folder is gone, keep_branch takes only git's record, and
+	// leaves that too when another owner has locked it.
+	if worktree.Decide(worktree.EvDisposeUnchanged, st) == worktree.ActRefuse && (laneDirPresent || !opts.keepBranch) {
+		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s is locked by another owner; not the disposer's lane to reclaim", id)
 	}
 
 	var err error
@@ -242,11 +259,11 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	} else if !alreadyDisposedHalfRemoved && !opts.keepBranch {
 		err = s.disposeEvaluateHalfRemoved(run, id, sc, opts.force)
 	}
-	// keep_branch keeps nothing but the branch, and force drops whatever only
-	// the lane's HEAD holds, so both account for those commits as remove does.
+	// What only the lane's HEAD holds goes with git's record of the lane, and
+	// disposeEvaluateLane judges that HEAD only when neither flag is set.
 	warning := ""
-	if err == nil && (opts.keepBranch || (opts.force && laneDirPresent)) {
-		warning, err = disposeGuardUnreferencedCommits(run, lanePath, opts.force)
+	if err == nil && (!laneDirPresent || opts.force || opts.keepBranch) {
+		warning, err = guardUnreferencedCommits(run, "dispose", porcelain, lanePath, opts.force)
 	}
 	if err != nil {
 		return WorktreeDisposeResult{}, err
@@ -263,35 +280,33 @@ func (s *Session) disposeDelegateLane(ctx context.Context, lane delegateLaneAdmi
 	state = closedState
 	alreadyDisposed = already && state.notResumableReason == stableWorktreeDisposalReason
 	if alreadyDisposedHalfRemoved {
+		laneGone := isolationLane{delegateID: id, path: lanePath, branch: sc.BranchOrName(), keepBranch: opts.keepBranch}
 		// No removal record means the disposal died before settling the branch.
 		if opts.keepBranch && !sc.WorktreeRemoved {
-			result, err := s.keepHalfRemovedBranch(run, isolationLane{delegateID: id, path: lanePath, branch: sc.BranchOrName(), keepBranch: true}, metaDir)
+			result, err := s.keepHalfRemovedBranch(run, controlEnv, laneGone, metaDir)
 			result.AlreadyDisposed, result.Warning = true, warning
 			return result, err
 		}
-		return s.disposeAlreadyDisposedRemnants(run, id, lanePath, metaDir, sc), nil
+		if err := s.releaseDeadLaneRecord(run, controlEnv, laneGone); err != nil {
+			return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s: %w", id, err)
+		}
+		result := s.disposeAlreadyDisposedRemnants(run, id, lanePath, metaDir, sc)
+		result.Warning = warning
+		return result, nil
 	}
 	gateConsumed = true
-	result, err := s.disposeStableExecute(budgetCtx, run, state, lanePath, metaDir, sc.BranchOrName(), sub, laneDirPresent, st, opts, alreadyDisposed)
+	result, err := s.disposeStableExecute(budgetCtx, run, controlEnv, state, lanePath, metaDir, sc.BranchOrName(), sub, laneDirPresent, st, opts, alreadyDisposed)
 	// A lane retained after all has discarded nothing.
 	if err == nil && !laneWorktreePresent(lanePath) {
-		result.Warning = warning
+		result.Warning = strings.TrimSpace(result.Warning + " " + warning)
 	}
 	return result, err
-}
-
-func disposeGuardUnreferencedCommits(run worktree.GitRunner, lanePath string, force bool) (string, error) {
-	porcelain, err := readWorktreePorcelain(run)
-	if err != nil {
-		return "", fmt.Errorf("manage_worktree dispose: listing worktrees: %w", err)
-	}
-	return guardUnreferencedCommits(run, "dispose", porcelain, lanePath, force)
 }
 
 // disposeStableExecute receives the lane's git branch (Sidecar.BranchOrName())
 // separately from the delegate id because a parent-named lane's branch differs
 // from every id-keyed surface.
-func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunner, state delegateWorktreeSnapshot, lanePath, metaDir, branch string, sub *subagent, lanePresent bool, st worktree.LockState, opts disposeOptions, alreadyClosed bool) (WorktreeDisposeResult, error) {
+func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, state delegateWorktreeSnapshot, lanePath, metaDir, branch string, sub *subagent, lanePresent bool, st worktree.LockState, opts disposeOptions, alreadyClosed bool) (WorktreeDisposeResult, error) {
 	id := state.delegateID
 	if sub != nil && sub.sess != nil {
 		teardownChildSession(ctx, sub.sess)
@@ -315,14 +330,14 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 		s.emit(events.WarningData{Message: fmt.Sprintf("delegate lane %s reached disposal without a resolved branch; left untouched", id)})
 		return WorktreeDisposeResult{}, fmt.Errorf("manage_worktree dispose: %s resumability is closed but its branch was never resolved; residue retained at %s; left for prune", id, lanePath)
 	}
-	if !lanePresent {
-		result, err := s.disposeStableHalfRemoved(run, lane, metaDir)
+	if !lanePresent && opts.keepBranch {
+		result, err := s.keepHalfRemovedBranch(run, control, lane, metaDir)
 		result.AlreadyDisposed = alreadyClosed
 		return result, err
 	}
-	outcome, note := s.disposeUnchangedLaneMechanics(run, st, lane, metaDir, downgradeUnlockKeep, opts.forceDirty)
+	outcome, note := s.disposeUnchangedLaneMechanics(run, control, st, lane, metaDir, downgradeUnlockKeep, opts.forceDirty)
 	switch outcome {
-	case laneKeptDirty:
+	case laneKept:
 		return WorktreeDisposeResult{
 			DelegateID:      id,
 			LanePath:        lanePath,
@@ -337,45 +352,31 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 		if opts.keepBranch {
 			branchFate = "kept"
 		}
-		result := WorktreeDisposeResult{
+		message := fmt.Sprintf("Disposed delegate %s: removed its worktree lane at %s and %s branch %s.", id, lanePath, branchFate, branch)
+		if !lanePresent {
+			message = fmt.Sprintf("Disposed delegate %s: its worktree was already gone; cleaned up its branch %s and record.", id, branch)
+		}
+		return WorktreeDisposeResult{
 			DelegateID:      id,
 			LanePath:        lanePath,
 			Branch:          branch,
 			BranchKept:      opts.keepBranch,
 			AlreadyDisposed: alreadyClosed,
-			Message:         fmt.Sprintf("Disposed delegate %s: removed its worktree lane at %s and %s branch %s.", id, lanePath, branchFate, branch),
-		}
-		return result, nil
+			Message:         message,
+			Warning:         note,
+		}, nil
 	}
-}
-
-func (s *Session) disposeStableHalfRemoved(run worktree.GitRunner, lane isolationLane, metaDir string) (WorktreeDisposeResult, error) {
-	if lane.keepBranch {
-		return s.keepHalfRemovedBranch(run, lane, metaDir)
-	}
-	branchDeleted := false
-	if _, err := run("branch", "-D", lane.branch); err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("stable delegate lane branch delete failed for %s: %v", lane.delegateID, err)})
-	} else {
-		branchDeleted = true
-	}
-	_ = worktree.DeleteSidecar(metaDir, lane.delegateID)
-	message := fmt.Sprintf("Disposed delegate %s: its worktree was already gone; cleaned up the sidecar.", lane.delegateID)
-	if branchDeleted {
-		message = fmt.Sprintf("Disposed delegate %s: its worktree was already gone; deleted leftover branch %s and the sidecar.", lane.delegateID, lane.branch)
-	}
-	return WorktreeDisposeResult{DelegateID: lane.delegateID, LanePath: lane.path, Branch: lane.branch, Message: message}, nil
 }
 
 // keepHalfRemovedBranch finishes keep_branch disposal of a lane whose folder is
 // gone. It never deletes the branch, and on any failure it leaves the lane's
 // record in place.
-func (s *Session) keepHalfRemovedBranch(run worktree.GitRunner, lane isolationLane, metaDir string) (WorktreeDisposeResult, error) {
+func (s *Session) keepHalfRemovedBranch(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lane isolationLane, metaDir string) (WorktreeDisposeResult, error) {
 	result := WorktreeDisposeResult{DelegateID: lane.delegateID, LanePath: lane.path, Branch: lane.branch}
 	if _, err := run("rev-parse", "--verify", "refs/heads/"+lane.branch); err != nil {
 		return result, fmt.Errorf("manage_worktree dispose: %s branch %s could not be confirmed; nothing was deleted: %w", lane.delegateID, lane.branch, err)
 	}
-	if err := s.releaseDeadLaneRecord(run, lane); err != nil {
+	if err := s.releaseDeadLaneRecord(run, control, lane); err != nil {
 		return result, fmt.Errorf("manage_worktree dispose: %s: %w", lane.delegateID, err)
 	}
 	s.recordKeptLaneBranch(run, lane, metaDir)
@@ -387,7 +388,7 @@ func (s *Session) keepHalfRemovedBranch(run worktree.GitRunner, lane isolationLa
 // releaseDeadLaneRecord removes git's record of a lane whose folder is gone, so
 // that its branch can be checked out again. A lock other than this disposer's
 // own marker stays, and the record with it.
-func (s *Session) releaseDeadLaneRecord(run worktree.GitRunner, lane isolationLane) error {
+func (s *Session) releaseDeadLaneRecord(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lane isolationLane) error {
 	porcelain, err := readWorktreePorcelain(run)
 	if err != nil {
 		return fmt.Errorf("listing worktrees: %w", err)
@@ -404,7 +405,7 @@ func (s *Session) releaseDeadLaneRecord(run worktree.GitRunner, lane isolationLa
 			return fmt.Errorf("unlocking the dead worktree record: %w", err)
 		}
 	}
-	if _, err := run("worktree", "remove", "--", lane.path); err != nil {
+	if _, err := removeLane(run, control, lane.path, false); err != nil {
 		return fmt.Errorf("removing the dead worktree record: %w", err)
 	}
 	return nil
@@ -539,7 +540,7 @@ func disposeAlreadyDisposedGone(id, lanePath string, scErr error) WorktreeDispos
 // sidecar rather than by walking up from the possibly-gone lane), mirroring
 // delegate revival's control-env dance. It fails closed when the session env is
 // not local or the control sandbox policy cannot be satisfied.
-func (s *Session) delegateDisposeControlEnv(originalRoot string) (execenv.ExecutionEnvironment, error) {
+func (s *Session) delegateDisposeControlEnv(originalRoot string) (*execenv.LocalExecutionEnvironment, error) {
 	return s.delegateLaneControlEnv(originalRoot)
 }
 
@@ -549,7 +550,7 @@ func (s *Session) delegateDisposeControlEnv(originalRoot string) (execenv.Execut
 // gone lane), mirroring delegate revival's control-env dance. It fails closed
 // when the session env is not local or the control sandbox policy cannot be
 // satisfied.
-func (s *Session) delegateLaneControlEnv(originalRoot string) (execenv.ExecutionEnvironment, error) {
+func (s *Session) delegateLaneControlEnv(originalRoot string) (*execenv.LocalExecutionEnvironment, error) {
 	local, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
 		return nil, errors.New("delegate lane operations require a local execution environment")

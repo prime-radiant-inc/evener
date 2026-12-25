@@ -191,24 +191,21 @@ func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 	// The residue sweep's own call: the same snapshot, runner, listing, metaDir
 	// and policy runLaneResidueSweep passes collectRegisteredLanes.
 	st := r.s.worktreeStateSnapshot()
-	if st.env == nil || st.mainRepoRoot == "" || st.worktreeRoot == "" {
+	if st.env == nil || st.mainRepoRoot == "" || st.recordsRoot == "" {
 		t.Fatalf("worktree state snapshot unusable: %+v", st)
 	}
-	run, done, err := r.s.worktreeControlRun(t.Context(), st.mainRepoRoot)
+	run, control, done, err := r.s.worktreeControlRun(t.Context(), st.mainRepoRoot)
 	if err != nil {
 		t.Fatalf("control run: %v", err)
 	}
 	defer done()
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
+	owned := r.s.managedWorktreesFor(run, st.recordsRoot, st.project)
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		t.Fatalf("list worktrees: %v", err)
 	}
-	managed := managedPorcelainEntries(worktree.ParsePorcelain(out), projectDir)
-	removed, skipped, _, err := r.s.collectRegisteredLanes(t.Context(), run, managed, metaDirForProject(projectDir), r.s.residueSweepPolicy())
-	if err != nil {
-		t.Fatalf("residue sweep pass: %v", err)
-	}
+	managed := owned.entries(worktree.ParsePorcelain(out))
+	removed, skipped, _ := r.s.collectRegisteredLanes(t.Context(), run, control, managed, owned.metaDir, r.s.residueSweepPolicy())
 
 	var entry *WorktreePruneEntry
 	for i := range skipped {
