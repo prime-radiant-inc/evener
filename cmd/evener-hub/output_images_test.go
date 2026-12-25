@@ -182,6 +182,33 @@ func TestEnrichThreadFileBackedOutputImagesIsIdempotent(t *testing.T) {
 // URL via the sha-addressed /s/.../images/ route, app_threadread.go's
 // projectReplayOutputImages) - same underlying bytes, same sha, two different
 // URLs. outputImageDescriptorKey must treat that as one image, not two.
+// The key identifies an image by its strongest handle: content hash, then URL,
+// then path. Two descriptors of the same bytes must key alike, so the hash wins
+// even when a URL or path is also set.
+func TestOutputImageDescriptorKeyPrefersTheStrongestHandle(t *testing.T) {
+	tests := []struct {
+		name string
+		img  appwire.OutputImage
+		want string
+	}{
+		{name: "sha", img: appwire.OutputImage{SHA: "abc123"}, want: "sha:abc123"},
+		{name: "url", img: appwire.OutputImage{URL: "https://example.com/img.png"}, want: "https://example.com/img.png"},
+		{name: "path", img: appwire.OutputImage{Path: "/tmp/img.png"}, want: "path:/tmp/img.png"},
+		{name: "none", img: appwire.OutputImage{}, want: ""},
+		{name: "sha and url", img: appwire.OutputImage{SHA: "sha", URL: "url"}, want: "sha:sha"},
+		{name: "url and path", img: appwire.OutputImage{URL: "url", Path: "path"}, want: "url"},
+		{name: "sha url and path", img: appwire.OutputImage{SHA: "sha", URL: "url", Path: "path"}, want: "sha:sha"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := outputImageDescriptorKey(tt.img); got != tt.want {
+				t.Fatalf("key = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestAppendOutputImagesUniqueDedupesBySHAAcrossDifferentURLs(t *testing.T) {
 	existing := []appwire.OutputImage{{Source: "tool-result", SHA: "abc123", URL: "/s/01DOC/images/abc123"}}
 	extra := []appwire.OutputImage{{Source: "read-file", SHA: "abc123", URL: "/doc/image?session=01DOC&path=shot.png"}}

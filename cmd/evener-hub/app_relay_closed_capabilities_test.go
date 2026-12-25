@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -223,6 +224,34 @@ func TestNonStatusNotificationsPassTheCloseStampUntouched(t *testing.T) {
 
 	if string(got.Params) != string(original.Params) {
 		t.Fatalf("history/updated was rewritten to %s, want it untouched (%s)", got.Params, original.Params)
+	}
+}
+
+// A status frame whose params are absent or cannot be decoded as one JSON
+// object is forwarded exactly as the daemon sent it: the hub stamps only what
+// it can read, and never rewrites or fabricates a payload. The close frame with
+// trailing bytes starts as a valid one, so a decoder that stops after the first
+// value would stamp it.
+func TestMalformedStatusFramesPassTheCapabilityStampUntouched(t *testing.T) {
+	tests := []struct {
+		name   string
+		params []byte
+	}{
+		{name: "nil params", params: nil},
+		{name: "not json", params: []byte(`{invalid json`)},
+		{name: "close frame with trailing bytes", params: []byte(`{"threadId":"t1","ref":"local:t1","status":{"type":"closed"}} trailing`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			original := appwire.Notification{Method: appwire.NotifyThreadStatusChanged, Params: tt.params}
+
+			got := stampStatusCapabilities(original, relayCapabilityAnswers{forkFromTurn: true, pageBefore: true, voiceArm: true})
+
+			if got.Method != original.Method || !bytes.Equal(got.Params, original.Params) {
+				t.Fatalf("stamped frame = %s %q, want it untouched (%q)", got.Method, got.Params, original.Params)
+			}
+		})
 	}
 }
 
