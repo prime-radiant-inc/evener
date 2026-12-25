@@ -146,11 +146,18 @@ func (r *hubRelay) startTurn(ctx context.Context, source appsource.Source, param
 				return appwire.TurnStartResponse{}, restartErr
 			}
 		}
-		return appwire.TurnStartResponse{}, err
+		if params.RequireIdle {
+			// A schedule judges a failed run by the failure itself.
+			return appwire.TurnStartResponse{}, err
+		}
+		return appwire.TurnStartResponse{}, uncheckedError{err}
 	}
 	// The relay's read also supplies the input capability verdict, including
 	// after a resume, without taking a second daemon snapshot.
 	if err := prepareInputMode(ctx, source, params.Ref, params.ThreadID, params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, &prepared.Thread); err != nil {
+		if !params.RequireIdle {
+			err = refusedBeforeSend(params.ClientMutationID, err)
+		}
 		return appwire.TurnStartResponse{}, err
 	}
 	return withDeletionTargetOwnership(ctx, r.cfg, params.Ref, params.ThreadID, params.ClientMutationID, func() (appwire.TurnStartResponse, error) {
@@ -215,12 +222,20 @@ func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 	if err != nil {
 		return // best-effort: an unresolvable source means nothing to signal
 	}
-	relayKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID})
+	// A client subscribed under the identity its own read named: the session,
+	// or the ref of a conversation the session took over.
+	sessionKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID})
 	if err != nil {
 		return
 	}
-	r.server.Broadcast(relayKey, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
-		ThreadID: threadID,
-		Ref:      ref,
-	})
+	keys := []string{sessionKey}
+	if refKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref}); err == nil && refKey != sessionKey {
+		keys = append(keys, refKey)
+	}
+	for _, key := range keys {
+		r.server.Broadcast(key, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
+			ThreadID: threadID,
+			Ref:      ref,
+		})
+	}
 }

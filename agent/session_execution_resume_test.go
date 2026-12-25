@@ -200,13 +200,13 @@ func TestRestoreClosesAnOpenExecutionItsPendingWorkAbandoned(t *testing.T) {
 	s.mu.Lock()
 	s.openPendingExecutions = map[string]bool{"turn_m9": true}
 	s.mu.Unlock()
-	if !s.closeAbandonedExecutions() {
+	if !s.closeAbandonedExecutions(func(err error) { t.Error(err) }) {
 		t.Fatal("nothing was recorded")
 	}
 	if got := completionsOf(transcriptTurnsOf(t, s), "turn_m9"); len(got) != 1 || got[0] != schema.TurnInterrupted {
 		t.Fatalf("completions = %v, want one interrupted", got)
 	}
-	if s.closeAbandonedExecutions() {
+	if s.closeAbandonedExecutions(func(err error) { t.Error(err) }) {
 		t.Fatal("a second pass closed the turn again")
 	}
 }

@@ -62,7 +62,10 @@ type relaySession struct {
 	// publishes one evener/thread/resync ahead of anything that connection
 	// produces, whichever caller drove the reconnect (kata 8nyk).
 	resyncPending bool
-	closed        bool
+	// connectionEnded wakes a recovery pass that backs off: the connection it
+	// waits to ask again is gone.
+	connectionEnded chan struct{}
+	closed          bool
 }
 
 type relayConnection struct {
@@ -154,9 +157,12 @@ type relayHandoff struct {
 	session    *relaySession
 	epoch      uint64
 	generation uint64
-	mu         sync.Mutex
-	prepared   bool
-	terminal   bool
+	// resynced marks a read that announced the pending resync of its
+	// connection, under the ref it read.
+	resynced bool
+	mu       sync.Mutex
+	prepared bool
+	terminal bool
 }
 
 func newRelaySession(connect relaySessionConnect, onIdle func(*relaySession)) *relaySession {
@@ -168,6 +174,7 @@ func newRelaySession(connect relaySessionConnect, onIdle func(*relaySession)) *r
 		onIdle:           onIdle,
 		commandGate:      make(chan struct{}, 1),
 		publishWake:      make(chan struct{}, 1),
+		connectionEnded:  make(chan struct{}, 1),
 		leases:           map[uint64]*relaySessionLease{},
 		listeners:        map[uint64]*relayListener{},
 		publicationFence: &relayPublicationFence{revoked: make(chan struct{})},
@@ -508,7 +515,7 @@ func (s *relaySession) readWithRoutePublication(
 	s.readParams = params
 	s.mu.Unlock()
 
-	s.publishPendingResync(params)
+	resynced := s.publishPendingResync(params)
 
 	s.mu.Lock()
 	s.nextGeneration++
@@ -617,6 +624,7 @@ func (s *relaySession) readWithRoutePublication(
 			session:    s,
 			epoch:      capture.epoch,
 			generation: capture.generation,
+			resynced:   resynced,
 		},
 	}, nil
 }
@@ -728,6 +736,10 @@ func (s *relaySession) disconnect(epoch uint64) {
 	// connection. A replacement daemon is a new turn-id generation, so the
 	// feed cannot resume against that state without a re-read first.
 	s.resyncPending = true
+	select {
+	case s.connectionEnded <- struct{}{}:
+	default:
+	}
 	if capture != nil && capture.epoch == epoch && (capture.prepared || capture.routesPublished) {
 		connection.disconnected = true
 		s.mu.Unlock()
@@ -797,16 +809,17 @@ func (s *relaySession) invalidateConnection() {
 //
 // The publish is queued, not awaited: publishLoop is FIFO and this job is
 // enqueued before the read that follows can produce one, so ordering holds
-// without blocking the command gate on listener acknowledgement.
-func (s *relaySession) publishPendingResync(params appwire.ThreadReadParams) {
+// without blocking the command gate on listener acknowledgement. It reports
+// whether this read was the one that announced.
+func (s *relaySession) publishPendingResync(params appwire.ThreadReadParams) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.resyncPending || s.closed {
-		s.mu.Unlock()
-		return
+		return false
 	}
 	s.resyncPending = false
 	s.queueResyncLocked(params)
-	s.mu.Unlock()
+	return true
 }
 
 // publishDaemonGoneResync tells listeners to re-read: the roster has seen
@@ -903,7 +916,8 @@ func (s *relaySession) recoverCanonicalFeed() {
 	// ref the daemon refuses neither re-reads nor re-announces the others.
 	// A refused ref stays owed only while a live lease demands it: the last
 	// read's target is planned without any demand. Only a replaced connection
-	// makes every planned ref owed again, and starts the backoff anew.
+	// makes every planned ref owed again. It is asked at once, and starts the
+	// backoff anew.
 	var owed []appwire.ThreadReadParams
 	var epoch uint64
 	attempt := 0
@@ -920,21 +934,21 @@ func (s *relaySession) recoverCanonicalFeed() {
 			if epoch != 0 {
 				attempt = 0
 			}
-			plan, retiring := s.planRecoveryLocked()
-			if retiring {
-				s.mu.Unlock()
-				return
-			}
-			owed, epoch = plan, live
+			owed, _ = s.planRecoveryLocked()
+			epoch = live
 		} else {
 			owed = slices.DeleteFunc(owed, func(params appwire.ThreadReadParams) bool {
 				return !s.recoveryRefDemandedLocked(params.Ref, params.ThreadID)
 			})
-			if len(owed) == 0 {
-				s.recovering = false
-				s.mu.Unlock()
-				return
-			}
+		}
+		if len(owed) == 0 {
+			s.recovering = false
+			s.mu.Unlock()
+			return
+		}
+		select {
+		case <-s.connectionEnded:
+		default:
 		}
 		s.mu.Unlock()
 
@@ -952,9 +966,17 @@ func (s *relaySession) recoverCanonicalFeed() {
 		if delay > 5*time.Second {
 			delay = 5 * time.Second
 		}
+		// A connection that ends before it answered anything counts as a failed
+		// dial and waits like one.
+		var ended <-chan struct{}
+		if epoch != 0 {
+			ended = s.connectionEnded
+		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
+		case <-ended:
+			timer.Stop()
 		case <-s.ctx.Done():
 			timer.Stop()
 			s.mu.Lock()
@@ -969,40 +991,39 @@ func (s *relaySession) recoverCanonicalFeed() {
 // it resumed to re-read. It returns the refs whose read failed, the epoch of
 // the connection the others were resumed on, and whether the caller must back
 // off before the next pass. A refused ref does not hold up the refs after it.
-// A returned epoch of zero means the connection ended, so nothing this pass
-// resumed still holds. An epoch of zero passed in adopts the connection the
-// first read uses.
+// An epoch of zero passed in adopts the connection the first read uses. When
+// the connection ends, nothing this pass resumed still holds: the epoch comes
+// back as it was passed in and is live no more, and only a connection that did
+// not outlive its first pass is backed off from.
 func (s *relaySession) resumeOwedRefs(owed []appwire.ThreadReadParams, epoch uint64) (refused []appwire.ThreadReadParams, resumedEpoch uint64, backoff bool) {
+	started := epoch
 	for _, params := range owed {
-		s.mu.Lock()
-		pending := s.resyncPending
-		s.mu.Unlock()
-
 		result, err := s.read(s.ctx, nil, params)
 		if err != nil {
 			s.mu.Lock()
 			live := s.liveEpochLocked()
 			s.mu.Unlock()
 			if live == 0 || (epoch != 0 && live != epoch) {
-				return nil, 0, true
+				return nil, started, started == 0
 			}
 			epoch = live
 			refused = append(refused, params)
 			continue
 		}
-		readEpoch := result.Handoff.(*relayHandoff).epoch
-		handoffResolved := result.Handoff.Abort()
+		handoff := result.Handoff.(*relayHandoff)
+		readEpoch := handoff.epoch
+		handoffResolved := handoff.Abort()
 		s.mu.Lock()
 		if !handoffResolved || s.liveEpochLocked() != readEpoch || (epoch != 0 && epoch != readEpoch) {
 			s.mu.Unlock()
-			return nil, 0, false
+			return nil, started, false
 		}
 		epoch = readEpoch
 		// The connection-wide pending resync is consumed by whichever
-		// read lands first, here or on a racing command-path read, so
-		// each ref whose listeners stayed behind still owes them its
-		// own resync once that flag is spent.
-		if !pending {
+		// read lands first, here or on a racing command-path read, under
+		// that read's ref. Every other ref still owes its listeners its
+		// own.
+		if !handoff.resynced {
 			s.queueResyncLocked(params)
 		}
 		s.mu.Unlock()

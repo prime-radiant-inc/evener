@@ -786,7 +786,7 @@ that has no complete header. A saved thread read still lists that delegate, with
 only the attention the delegate journal queues, and the conversation stays
 readable. A transcript that has its header but cannot be read, or one that is
 gone although the delegate reported or its session was saved, fails the read:
-its attention is unknown, not absent. A delegate whose first input was refused
+its attention is unknown, not absent. A delegate whose every input was refused
 ran nothing and counts as never having had a transcript. The next daemon start
 closes a delegate that has no transcript or header as not resumable and keeps
 the session.

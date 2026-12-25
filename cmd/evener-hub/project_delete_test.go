@@ -2166,6 +2166,7 @@ func TestDeletedSessionLeavesNoTemporaryFiles(t *testing.T) {
 			filepath.Join("tasks", id+".json"),
 			filepath.Join("tasks", id+".json.tmp-7"),
 			filepath.Join("tasks", id+".json.tmp-8"),
+			filepath.Join("tasks", id+".json.tmp"),
 		}
 	}
 	for _, id := range []string{deleted, kept} {

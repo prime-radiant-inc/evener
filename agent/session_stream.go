@@ -33,6 +33,8 @@ type sessionModelResponse struct {
 	Response                  llm.Response
 	StreamedAssistant         bool
 	CommunicatePreviewCallIDs []string
+	// recorded is whether the transcript and the history hold the response.
+	recorded bool
 }
 
 func sortedPreviewCallIDs(calls map[string]struct{}) []string {

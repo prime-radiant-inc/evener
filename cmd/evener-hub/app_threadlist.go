@@ -304,7 +304,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			}
 			// One conversation is one row: the session that answers for it now,
 			// and none while a daemon's own row already shows it.
-			if _, ok := liveIDs[row.Ref().String()]; ok || clearedInto(cfg, row.ID) != "" {
+			if _, ok := liveIDs[row.Ref().String()]; ok || cfg.Past.CurrentSession(row.ID) != row.ID {
 				continue
 			}
 			// The filters and both list orders read only resident row fields,

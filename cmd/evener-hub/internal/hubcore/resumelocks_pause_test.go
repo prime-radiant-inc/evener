@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// TestResumePauseGrowsWithEveryFailureAndEndsWithASuccess pins how long a
+// TestResumePauseGrowsWithEveryFailureUntilItIsEnded pins how long a
 // session's resumes wait after one failed: a pause that doubles up to its
-// limit, that belongs to the one session, and that a resume which worked, or a
-// long quiet time, starts over.
-func TestResumePauseGrowsWithEveryFailureAndEndsWithASuccess(t *testing.T) {
+// limit, that belongs to the one session, and that starts over once it was ended
+// or after a long quiet time.
+func TestResumePauseGrowsWithEveryFailureUntilItIsEnded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := NewResumeLocks()
 		failure := errors.New("no daemon")
@@ -57,10 +57,10 @@ func TestResumePauseGrowsWithEveryFailureAndEndsWithASuccess(t *testing.T) {
 		r.PauseResume("s1", failure)
 		r.EndResumePause("s1")
 		if err := r.PausedResume("s1"); err != nil {
-			t.Fatalf("a resume waits after one worked: %v", err)
+			t.Fatalf("a resume waits though the pause was ended: %v", err)
 		}
 		if next := pauseOf(); next != firstResumePause {
-			t.Fatalf("pause after a resume worked = %v, want %v", next, firstResumePause)
+			t.Fatalf("pause after one that was ended = %v, want %v", next, firstResumePause)
 		}
 	})
 }

@@ -2201,16 +2201,28 @@ func (i *PastIndex) RootIndex() *RootIndex {
 	return built
 }
 
-// CurrentSession names the session that answers for the conversation id opened,
-// from the saved record alone (see RootIndex.CurrentSession).
+// CurrentSession names the session that answers for the conversation id belongs
+// to, from the saved record alone (see RootIndex.CurrentSession).
 func (i *PastIndex) CurrentSession(id string) string {
 	return i.RootIndex().CurrentSession(id)
 }
 
-// FindConversation is Find for a ref's thread ID: the row of the session that
-// answers for the conversation now.
+// RefSession names the session a ref with the thread ID id stands for. The ID
+// that opened a conversation stands for whichever session answers for it now; a
+// replacement's ID is no conversation's ref and names that session, whose
+// history stays readable under it after the next thread/clear.
+func (i *PastIndex) RefSession(id string) string {
+	if entry, ok := i.Lookup(id); ok {
+		if _, replacement := takenOverRef(id, entry.row.WorkspaceRef); replacement {
+			return id
+		}
+	}
+	return i.CurrentSession(id)
+}
+
+// FindConversation is Find for a ref's thread ID (see RefSession).
 func (i *PastIndex) FindConversation(id string) (PastEntry, bool) {
-	return i.Find(i.CurrentSession(id))
+	return i.Find(i.RefSession(id))
 }
 
 // ConfirmAbsent reports whether a fresh disk probe establishes that no project

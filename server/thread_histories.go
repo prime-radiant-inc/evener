@@ -85,14 +85,16 @@ func (r *threadHistories) ensure(
 	return r.ensureLocked(threadID, ref, path, recordedLength, epoch, bootGeneration, publish, resync, cost)
 }
 
-// ensureDescendant is ensure for a descendant of the tree rooted at owner,
-// with nothing recorded before its hook: it returns nil, creating nothing,
-// when owner is no longer the served root. The check and the creation share
-// the registry lock with detachExcept, so a hook of a replaced tree that read
-// its root's identity before the replacement cannot slip a history in after
-// it.
-func (r *threadHistories) ensureDescendant(
-	owner, threadID, ref, path, bootGeneration string,
+// ensureOwned is ensure from a transcript hook of the tree rooted at owner: it
+// returns nil, creating nothing, when owner is no longer the served root. The
+// check and the creation share the registry lock with detachExcept, so a hook of
+// a replaced tree that read its root's identity before the replacement cannot
+// slip a history in after it.
+func (r *threadHistories) ensureOwned(
+	owner, threadID, ref, path string,
+	recordedLength int64,
+	epoch uint64,
+	bootGeneration string,
 	publish func(appwire.HistoryUpdatedParams) error,
 	resync func(epoch uint64),
 	cost func(model string) *registry.Cost,
@@ -102,7 +104,7 @@ func (r *threadHistories) ensureDescendant(
 	if owner != r.root {
 		return nil
 	}
-	return r.ensureLocked(threadID, ref, path, 0, 0, bootGeneration, publish, resync, cost)
+	return r.ensureLocked(threadID, ref, path, recordedLength, epoch, bootGeneration, publish, resync, cost)
 }
 
 // ensureLocked is ensure's body. Callers hold r.mu.

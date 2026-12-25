@@ -168,6 +168,55 @@ struct ThreadHistoryTests {
         #expect(replaced.model.history?.epoch == 1)
     }
 
+    // A peer that stamps no boot generation leaves two boots of one daemon
+    // indistinguishable, and epochs count again from zero in each.
+
+    private var clearedWithoutABoot: ThreadSyncState {
+        K.hydrate(K.read([K.turn("t1", 2, [K.item("t1", 1)])], bootGeneration: "", epoch: 1, incarnation: "inc_cleared"))
+    }
+
+    private func savedWithoutABoot(_ generation: UInt, incarnation: String = "inc_saved") -> ThreadHistoryReadResponse {
+        K.read(
+            [K.turn("t1", 1, [K.item("t1", 0)])], bootGeneration: "", epoch: 0, incarnation: incarnation,
+            requestGeneration: generation)
+    }
+
+    @Test func aLowerEpochWithoutABootReplacesAnotherIncarnation() {
+        let (issued, generation) = clearedWithoutABoot.issued()
+        let next = issued.reading(savedWithoutABoot(generation))
+        #expect(next.shown == [Shown("t1", [K.itemKey("t1", 0)])])
+        #expect(next.model.history?.epoch == 0)
+        #expect(next.model.history?.incarnation == "inc_saved")
+    }
+
+    @Test func aLowerEpochWithoutABootReplacesInvalidHistoryOnlyWhenAskedForAfterwards() {
+        let (reading, before) = clearedWithoutABoot.issued()
+        let invalid = reading.applying(K.resync(epoch: 2))
+        #expect(invalid.model.history?.invalidatedAtGeneration == before)
+        #expect(invalid.reading(savedWithoutABoot(before)) == invalid)
+        let (issued, after) = invalid.issued()
+        let next = issued.reading(savedWithoutABoot(after))
+        #expect(next.shown == [Shown("t1", [K.itemKey("t1", 0)])])
+        #expect(next.model.history?.isLive == true)
+    }
+
+    @Test func aLowerEpochWithoutABootNeverWinsFromAnOlderSource() {
+        let (first, superseded) = clearedWithoutABoot.issued()
+        let (issued, newest) = first.issued()
+        #expect(issued.reading(savedWithoutABoot(superseded)) == issued)
+        #expect(issued.reading(savedWithoutABoot(newest, incarnation: "inc_cleared")) == issued)
+        let updated = issued.applying(
+            K.updated([K.item("t1", 4)], bootGeneration: "", epoch: 0, incarnation: "inc_before"))
+        #expect(updated.shown == issued.shown)
+        #expect(updated.model.history?.isLive == true)
+    }
+
+    @Test func aNamedBootStillOrdersEpochsAcrossIncarnations() {
+        let (issued, generation) = K.hydrate(K.read([K.turn("t1", 2, [K.item("t1", 1)])], epoch: 1)).issued()
+        let late = K.read([K.turn("t1", 1, [K.item("t1", 0)])], incarnation: "inc_b", requestGeneration: generation)
+        #expect(issued.reading(late) == issued)
+    }
+
     @Test func anEpochlessResyncOnlyAsksForARead() {
         let model = K.hydrate([K.turn("t1", 1, [K.item("t1", 0)])])
         let next = model.applying(K.resync())

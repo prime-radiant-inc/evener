@@ -287,3 +287,61 @@ func TestW2Conc_FakeTickerResetAfterStop(t *testing.T) {
 		t.Fatal("re-armed ticker did not fire after Reset following Stop")
 	}
 }
+
+// A wait of zero or less is already due: it completes without an Advance and
+// leaves nothing parked on the clock.
+func TestFakeClockNonPositiveWaitsAreImmediate(t *testing.T) {
+	c := NewFakeClock()
+	start := c.Now()
+	delivered := func(name string, ch <-chan time.Time) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if !got.Equal(start) {
+				t.Fatalf("%s delivered %v, want now=%v", name, got, start)
+			}
+		default:
+			t.Fatalf("%s did not complete without an Advance", name)
+		}
+	}
+	delivered("After(-1s)", c.After(-time.Second))
+	delivered("After(0)", c.After(0))
+	delivered("NewTimer(0)", c.NewTimer(0).C())
+
+	ran := make(chan struct{})
+	c.AfterFunc(0, func() { close(ran) })
+	c.Drain()
+	select {
+	case <-ran:
+	default:
+		t.Fatal("AfterFunc(0) did not run without an Advance")
+	}
+	if n := c.BlockedCount(); n != 0 {
+		t.Fatalf("immediate waits left %d waiters parked", n)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("NewTicker(0) did not panic")
+		}
+	}()
+	c.NewTicker(0)
+}
+
+func TestFakeClockFiredTimerReportsNotPendingAndCanBeReArmed(t *testing.T) {
+	c := NewFakeClock()
+	tm := c.NewTimer(time.Second)
+	c.Advance(time.Second)
+	<-tm.C()
+	if tm.Stop() {
+		t.Fatal("Stop on a fired timer reported pending")
+	}
+	if tm.Reset(time.Second) {
+		t.Fatal("Reset on a fired timer reported pending")
+	}
+	c.Advance(time.Second)
+	select {
+	case <-tm.C():
+	default:
+		t.Fatal("a re-armed timer did not fire")
+	}
+}

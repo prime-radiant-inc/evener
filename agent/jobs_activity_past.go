@@ -810,13 +810,10 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
-				// The journal commits a delegate before its child's transcript
-				// exists, so a child that never had one owes no attention beyond
-				// the journal's. Nor does one whose transcript has no complete
-				// header: the header is its first record. Any other missing or
-				// unreadable transcript leaves the attention unknown. The child is
-				// judged before the read, so one that starts in between is not
-				// mistaken for a lost one.
+				// Nothing was ever recorded in a transcript without a complete
+				// header: the header is its first record. The child is judged
+				// before the read, so one that starts in between is not mistaken
+				// for a lost one.
 				hadTranscript := delegateChildHadTranscript(stateDir, childSessionID, aggregate)
 				fold, err := readExistingDelegateAttentionFold(transcriptPath, childSessionID)
 				neverRecorded := errors.Is(err, transcript.ErrMissingHeader) ||
@@ -842,16 +839,17 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 }
 
 // delegateChildHadTranscript reports whether a delegate's child counts as
-// having had a transcript. A child reports only after its input is recorded
-// there, and its metadata is saved after its transcript is created. A child
-// whose transcript could not be created is saved too, but its first input is
+// having had a transcript. The journal commits a delegate before its child's
+// transcript exists. A child reports only after its input is recorded there, and
+// its metadata is saved after its transcript is created. A child whose
+// transcript could not be created is saved too, but every input it is sent is
 // then refused and nothing of it runs. Metadata that cannot be looked at counts
 // as saved.
 func delegateChildHadTranscript(stateDir, childSessionID string, aggregate *delegatestore.Aggregate) bool {
 	if packet := aggregate.LatestPacket; packet != nil && packet.Kind == delegatestore.PacketReported {
 		return true
 	}
-	if outcome := aggregate.LatestOutcome; aggregate.Generation == 1 && outcome != nil && outcome.Reason == delegateInputPersistFailed {
+	if aggregate.EveryInputRefused && !aggregate.CurrentRunOpen {
 		return false
 	}
 	_, err := os.Stat(schema.SessionMetaPath(stateDir, childSessionID))

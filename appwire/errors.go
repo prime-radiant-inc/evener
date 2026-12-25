@@ -34,6 +34,9 @@ const (
 	ErrorProviderUnavailable ErrorInfo = "providerUnavailable"
 	ErrorSessionUnavailable  ErrorInfo = "sessionUnavailable"
 	ErrorConflict            ErrorInfo = "conflict"
+	// ErrorTurnNotRunning refuses a turn/interrupt because no turn runs that it
+	// could end. It shares CodeConflict with the other refusals of an interrupt.
+	ErrorTurnNotRunning ErrorInfo = "turnNotRunning"
 	// ErrorAskFenceMismatch refuses an answer or page against a changed ask set.
 	ErrorAskFenceMismatch ErrorInfo = "ask-fence-mismatch"
 	// ErrorAskFenceUnsupportedOnDaemon refuses fenced work before forwarding it
@@ -1032,6 +1035,15 @@ func Conflict(message string) WireError {
 	}
 }
 
+// TurnNotRunning refuses an interrupt of a session that runs no turn.
+func TurnNotRunning() WireError {
+	return WireError{
+		Code:    CodeConflict,
+		Message: "session is not processing",
+		Data:    ErrorData{EvenerErrorInfo: ErrorTurnNotRunning},
+	}
+}
+
 func TargetBusy(message string) WireError {
 	return WireError{
 		Code:    CodeConflict,
@@ -1059,6 +1071,21 @@ func MutationNotAccepted(clientMutationID, message string) WireError {
 			// an outstanding attempt of the same wire can still apply.
 		},
 	}
+}
+
+// ClearBlockedReason says which unfinished work keeps a thread from being
+// cleared, or is empty when none does. A daemon and a hub in front of it refuse
+// the same Clear with the same words.
+func ClearBlockedReason(turn, queued, approval bool) string {
+	switch {
+	case turn:
+		return "thread has unresolved turn work"
+	case queued:
+		return "thread has unresolved queued work"
+	case approval:
+		return "thread has unresolved approval work"
+	}
+	return ""
 }
 
 // NotAccepted marks the refusal as a request that wasn't carried out and isn't

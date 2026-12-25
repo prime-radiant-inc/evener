@@ -57,7 +57,8 @@ func TestNewWriterFS_ErrorArms(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(tc.faultOp)))
+			disk := afero.NewMemMapFs()
+			fs := fault.FS(disk, fault.FromBytes(faultPlan(tc.faultOp)))
 			w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 			if err == nil {
 				t.Fatalf("expected error faulting op %d", tc.faultOp)
@@ -70,6 +71,9 @@ func TestNewWriterFS_ErrorArms(t *testing.T) {
 			}
 			if !errors.Is(err, fault.ErrInjected) {
 				t.Fatalf("error = %v, want wrapped fault.ErrInjected", err)
+			}
+			if left, err := afero.Exists(disk, faultTranscriptPath); err != nil || left {
+				t.Fatalf("a file without its header is left behind (%v, %v)", left, err)
 			}
 		})
 	}

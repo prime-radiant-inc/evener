@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // stoppedSessionFixture is a saved session without a daemon and the daemon its
@@ -93,6 +94,27 @@ func newStoppedSessionFixture(t *testing.T) stoppedSessionFixture {
 	})
 	fixture.ref = "local:" + fixture.sessionID
 	return fixture
+}
+
+// requireFrame requires that a frame of the resumed session reaches the client
+// behind changes.
+func (f stoppedSessionFixture) requireFrame(t *testing.T, changes <-chan struct{}) {
+	t.Helper()
+	emit := time.NewTicker(20 * time.Millisecond)
+	defer emit.Stop()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-changes:
+			return
+		case <-emit.C:
+			f.daemon.Broadcast(f.sessionID, appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
+				ThreadID: f.sessionID, Ref: f.ref, ReasoningEffort: "high",
+			})
+		case <-deadline:
+			t.Fatal("no frame of the resumed session reached the client that had it open")
+		}
+	}
 }
 
 // watchThread subscribes client to ref and answers every resync the way the
@@ -196,6 +218,9 @@ func TestResumeReachesClientsThatOpenedTheStoppedSession(t *testing.T) {
 			_, err := hubThreadAutoResume(ctx, web.cfg, web.sources, appwire.ThreadResumeParams{Session: f.sessionID})
 			return err
 		},
+		"start that a daemon refused on its way out": func(ctx context.Context, f stoppedSessionFixture, web *WebServer, _ *appwire.Client) error {
+			return resumeAfterConfirmedRetirement(ctx, web.cfg, web.sources, appwire.TurnStartParams{ThreadID: f.sessionID, ClientMutationID: "m1"})
+		},
 	} {
 		for place, at := range map[string]struct{ watchNear, actNear bool }{
 			"on the session's hub":                      {},
@@ -221,25 +246,44 @@ func TestResumeReachesClientsThatOpenedTheStoppedSession(t *testing.T) {
 				if *fixture.resumeCalls != 1 {
 					t.Fatalf("resume calls = %d, want 1", *fixture.resumeCalls)
 				}
-
-				emit := time.NewTicker(20 * time.Millisecond)
-				defer emit.Stop()
-				deadline := time.After(5 * time.Second)
-				for {
-					select {
-					case <-changes:
-						return
-					case <-emit.C:
-						fixture.daemon.Broadcast(fixture.sessionID, appwire.NotifyThreadReasoningEffortChanged, appwire.ThreadReasoningEffortChangedParams{
-							ThreadID: fixture.sessionID, Ref: fixture.ref, ReasoningEffort: "high",
-						})
-					case <-deadline:
-						t.Fatal("no frame of the resumed session reached the client that had it open")
-					}
-				}
+				fixture.requireFrame(t, changes)
 			})
 		}
 	}
+}
+
+// TestResumeWhoseCallerLeftReachesOpenClients covers a caller that loses its
+// connection while the daemon it asked for restores the session. The daemon
+// comes up without it, and nobody else asked for it.
+func TestResumeWhoseCallerLeftReachesOpenClients(t *testing.T) {
+	fixture := newStoppedSessionFixture(t)
+	spawner := fixture.cfg.Spawner.(*fakeRPCSpawner)
+	comeUp := spawner.resume
+	restoring, left := make(chan struct{}), make(chan hubcore.ResumeRequest)
+	spawner.resume = func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
+		close(restoring)
+		<-ctx.Done()
+		req.PendingLaunch.HandOff()
+		left <- req
+		return rendezvous.Entry{}, errResumeStillStarting
+	}
+	hub := newHubRPCTestServer(t, fixture.cfg)
+	t.Cleanup(hub.Close)
+	changes := watchThread(t, dialHubRPCInitialized(t, hub), fixture.ref)
+
+	caller := dialHubRPCInitialized(t, hub)
+	go func() {
+		_ = caller.Request(t.Context(), appwire.MethodTurnQueue, appwire.TurnQueueParams{
+			Ref: fixture.ref, ClientMutationID: "m1", ExpectedInstanceID: fixture.sessionID,
+			Input: []appwire.InputItem{{Type: "text", Text: "carry on"}},
+		}, nil)
+	}()
+	<-restoring
+	caller.Close()
+	launch := <-left
+	launch.PendingLaunch.Settle(comeUp(t.Context(), launch))
+
+	fixture.requireFrame(t, changes)
 }
 
 // TestResumeOfAnUnwatchedSessionAddsNoViewer covers the other half: a daemon
