@@ -23,6 +23,7 @@ import {
   mutationErrorData,
   refusedAsUnavailable,
   refusedBeforeRunning,
+  refusedStopAsIdle,
   WireError,
 } from "../../errors";
 import { servedWithoutDaemon } from "../../historyServing";
@@ -131,10 +132,6 @@ export interface MutationDispatcherOptions<A extends MutationAttachmentRef = Mut
   // can show its message; the dispatcher itself stops the loop rather than
   // spinning on the refusal.
   onTransientRefusal?: (record: MutationOutboxRecord<A>, error: WireError) => void;
-  // Whether a refusal that names the record as not accepted also shows that
-  // nothing is left to do, so that the record settles instead of standing as
-  // refused.
-  settlesRefusal?: (record: MutationOutboxRecord<A>, error: unknown) => boolean;
   // May be async: the clear's model publication owns the response's side
   // effects (including any best-effort cleanup the host awaits before
   // publishing), and the attempt does not settle the clear's own record
@@ -158,7 +155,6 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   readonly #onStorageChange: NonNullable<MutationDispatcherOptions<A>["onStorageChange"]>;
   readonly #onBlockedMutation: NonNullable<MutationDispatcherOptions<A>["onBlockedMutation"]>;
   readonly #onTransientRefusal: NonNullable<MutationDispatcherOptions<A>["onTransientRefusal"]>;
-  readonly #settlesRefusal: NonNullable<MutationDispatcherOptions<A>["settlesRefusal"]>;
   readonly #onClearResponse: NonNullable<MutationDispatcherOptions<A>["onClearResponse"]>;
   readonly #prepareHumanNoteResponse: NonNullable<MutationDispatcherOptions<A>["prepareHumanNoteResponse"]>;
   readonly #onHumanNoteReconciled: NonNullable<MutationDispatcherOptions<A>["onHumanNoteReconciled"]>;
@@ -176,7 +172,6 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     this.#onStorageChange = options.onStorageChange ?? (() => undefined);
     this.#onBlockedMutation = options.onBlockedMutation ?? (() => undefined);
     this.#onTransientRefusal = options.onTransientRefusal ?? (() => undefined);
-    this.#settlesRefusal = options.settlesRefusal ?? (() => false);
     this.#onClearResponse = options.onClearResponse ?? (() => undefined);
     this.#prepareHumanNoteResponse = options.prepareHumanNoteResponse ?? (() => () => undefined);
     this.#onHumanNoteReconciled = options.onHumanNoteReconciled ?? (() => undefined);
@@ -678,7 +673,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         this.#onStorageChange([record.targetRef], { kind: "transientRefusal", projectedShapeUnchanged });
         return "stop";
       }
-      if (data?.mutationOutcome === "notAccepted" && this.#settlesRefusal(record, error)) {
+      if (record.method === "turn/interrupt" && refusedStopAsIdle(error)) {
         await this.#storage.settleApplied(record.clientMutationId);
         this.#onStorageChange([record.targetRef]);
         return "advance";

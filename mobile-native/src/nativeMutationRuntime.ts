@@ -7,7 +7,6 @@ import {
 	mutationErrorData,
 	needsHarnessReconnect,
 	servedWithoutDaemon,
-	refusedStopAsIdle,
 } from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
@@ -258,7 +257,6 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		this.#dispatcher = new MutationDispatcher(this.storage, {
 			getClient: (targetRef) => this.#getClient(targetRef),
 			onStorageChange: (targetRefs) => this.#notifyStorageChange(targetRefs),
-			settlesRefusal: (record, error) => record.method === "turn/interrupt" && refusedStopAsIdle(error),
 			onBlockedMutation: (targetRef) => this.#blockAfterUnknownOutcome(targetRef),
 		});
 		const outboxOptions: MutationOutboxOptions = {

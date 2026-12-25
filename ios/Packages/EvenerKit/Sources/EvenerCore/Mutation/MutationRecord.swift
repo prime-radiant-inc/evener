@@ -101,6 +101,11 @@ public enum MutationPayload: Codable, Hashable, Sendable {
         return false
     }
 
+    var isStop: Bool {
+        if case .interrupt = self { return true }
+        return false
+    }
+
     /// Whether this carries a message and nothing of the conversation it was
     /// written in. A drain or a promotion points at that conversation's queue.
     var isPlainMessage: Bool {
