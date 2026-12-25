@@ -441,10 +441,11 @@ func (r *Runner) pin(id string) error {
 	return nil
 }
 
-// checkPins looks for the pins of the old version. No step takes one away.
+// checkPins looks for the pins of the old version that nobody has moved since.
 func (r *Runner) checkPins(*Evidence) {
 	for _, s := range r.Plan.Steps {
-		if s.Do != "found" || !slices.Contains(strings.Fields(s.Mode), leftPin) {
+		moved := func(x Step) bool { return x.Do == "pin" && x.Chat == s.Chat }
+		if s.Do != "found" || !slices.Contains(strings.Fields(s.Mode), leftPin) || slices.ContainsFunc(r.Plan.Steps, moved) {
 			continue
 		}
 		db, err := r.index()

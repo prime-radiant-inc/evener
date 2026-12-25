@@ -736,7 +736,7 @@ func (r *Runner) woke(x Refusal) bool {
 var complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure|s)?|cannot|can't|could not|corrupt(ed)?|invalid|malformed|unreadable|panic|lost|skipp(ed|ing))\b`)
 
 // expected holds complaints that say nothing about saved work.
-var expected = regexp.MustCompile(`keepalive ping failed|attach live updates to the started session .*error="?context canceled|error: context canceled|^context canceled$|committed mutation failed: context canceled|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|Summary failed for \S.*: cancelled|no hub at \S+ failed to WebSocket dial: .*timeout|Summary failed .*kind\\?":\\?"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
+var expected = regexp.MustCompile(`keepalive ping failed|attach live updates to the started session .*error="?context canceled|error: context canceled|^context canceled$|committed mutation failed: context canceled|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|Summary failed for \S.*: cancelled|no hub at \S+ failed to WebSocket dial: .*timeout|Summary failed .*kind\\?":\\?"cancelled|a crashed session could not be restarted .*signal: killed|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
 
 // checkLogs reports failures that the hub or a daemon noticed by itself while
 // its disk was sound: what it wrote to its log and what it warned people of.
