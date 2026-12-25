@@ -83,6 +83,11 @@ type testConfig struct {
 	// Tests use it to move the active turn across that window. Nil in
 	// production.
 	interruptSampled func()
+	// restoredTranscriptAttached observes a restored session whose transcript is
+	// attached, before the restore records anything in it. Tests swap the writer
+	// there for one on a disk that refuses the restore's own entries. Nil in
+	// production.
+	restoredTranscriptAttached func(*Session)
 	// failTurnBeforeRecording, when set, is called before a turn records its user
 	// entry; a non-nil error fails the turn. It is the one seam that reaches the
 	// pre-incorporation, non-transcript failure the start path's give-back keys on:
