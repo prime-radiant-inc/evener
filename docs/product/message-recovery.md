@@ -287,6 +287,17 @@ messages, so the messages behind it wait for its outcome.
 - Such a Clear keeps its place while a read cannot tell that the session has
   stopped: a failed one, saved history that stands in for a failed live read, or
   a session whose daemon must be restarted.
+- A message pressed after the Clear belongs to the new conversation. It waits in
+  the line, and the client gives it that conversation's instance when the Clear
+  settles. A refused Clear moves nothing. When a stopped session shows that the
+  conversation was replaced, the messages behind an unanswered Clear go to the
+  new one as well.
+- A message pressed before the Clear never moves, also when it reaches the line
+  behind it. Neither does one that went out, a resend that repeats an earlier
+  attempt under its id, or a control of the old conversation's queue. The old
+  conversation's instance refuses them, and they wait for the person.
+- A Clear of unknown outcome keeps its place when it is offered again, so it
+  never erases a message written after it.
 - A Clear offered again after its answer was lost finds another instance behind
   the ref than the one it names. The hub then leaves the answer to the daemon's
   journal, whatever the new conversation offers.
