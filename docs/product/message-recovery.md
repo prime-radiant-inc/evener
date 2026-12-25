@@ -243,6 +243,10 @@ has died, no daemon can answer, and only one of those messages would start one.
 - The daemon may have died before it recorded the Stop. Its unfinished turn is
   then recovered like any other when the session next runs, and a new Stop ends
   it.
+- On the Android client a Stop also settles when it is refused because no turn
+  runs (`turnNotRunning`) or because no daemon serves the session
+  (`sessionUnavailable`, not to be retried). A Stop refused for any other reason
+  stays visible as a refused Stop.
 - Only a Stop settles this way. A message or a note save asks for something that
   is still to be done; see the next section. A Clear leaves the line; see
   [A Clear among a client's messages](#a-clear-among-a-clients-messages).
