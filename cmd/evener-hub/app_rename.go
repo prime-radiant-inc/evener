@@ -104,7 +104,7 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	return threadNameMutation{
 		projectKey: projectKeyForStateDir(entry.StateDir),
 		announce: &appwire.ThreadNameChangedParams{
-			ThreadID: row.ID, Ref: row.Ref().String(), Name: meta.Name, Source: meta.NameSource,
+			ThreadID: row.ID, Ref: pastRowRef(cfg, row), Name: meta.Name, Source: meta.NameSource,
 		},
 	}, nil
 }
