@@ -71,7 +71,7 @@ func Main(evener func()) {
 	use := flag.String("features", "", "use exactly these features in generated plans, for work on one of them")
 	hostDir := flag.String("hosts", "dst/clients", "directory of the client hosts")
 	flag.StringVar(&o.Dump, "dump", "", "at the end, print the goroutines of processes whose label starts with this")
-	flag.StringVar(&o.Profile, "cpuprofile", "", "write a CPU profile of the simulator")
+	flag.StringVar(&o.Profile, "cpuprofile", "", "write a CPU profile of the run to this file, or of every run into this directory")
 	flag.StringVar(&o.Heap, "heapprofile", "", "write what the simulator holds at the end of a run")
 	flag.StringVar(&o.Steps, "steps", "", "write the scheduler's decisions to this file")
 	flag.StringVar(&o.Film, "film", "", "record what every client shows to this file")
@@ -235,6 +235,8 @@ type Result struct {
 	Simulated float64        `json:"simulated_s"`
 	RealMS    float64        `json:"real_ms"`
 	ClientMS  float64        `json:"client_ms"`
+	CPUMS     float64        `json:"cpu_ms"`           // processor time of the simulator
+	Phases    []Phase        `json:"phases,omitempty"` // and where it and that of the client hosts went
 	Problems  []Problem      `json:"problems,omitempty"`
 	Known     []Problem      `json:"known,omitempty"`
 	Died      string         `json:"died,omitempty"` // the simulator itself failed
@@ -281,7 +283,11 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}()
 	began := simrt.RealNow()
 	if o.Profile != "" {
-		f, err := os.Create(o.Profile)
+		name := o.Profile
+		if st, err := os.Stat(name); err == nil && st.IsDir() {
+			name = filepath.Join(name, fmt.Sprintf("%d.pprof", p.Seed))
+		}
+		f, err := os.Create(name)
 		if err != nil {
 			fatal(err)
 		}
@@ -317,7 +323,7 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Phases: r.Phases}
 	if r.Film != nil {
 		if err := r.Film.write(o.Film, r, out.Trace); err != nil {
 			out.Died = err.Error()
@@ -376,17 +382,19 @@ func Execute(p Plan, c Config, hosts map[string]*Host) (*Runner, error) {
 	if c.Film {
 		r.Film = newFilm(p)
 	}
+	defer r.phase("", hosts)
+	r.phase("start", hosts)
 	if err := r.Begin(hosts); err != nil {
 		return nil, err
 	}
-	if !w.stopped() {
-		r.Play()
-	}
-	if !w.stopped() {
-		r.Settle()
-	}
-	if !w.stopped() {
-		r.Check()
+	for _, x := range []struct {
+		name string
+		do   func()
+	}{{"plan", r.Play}, {"settle", r.Settle}, {"check", r.Check}} {
+		if !w.stopped() {
+			r.phase(x.name, hosts)
+			x.do()
+		}
 	}
 	return r, nil
 }

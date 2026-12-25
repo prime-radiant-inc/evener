@@ -49,7 +49,8 @@ type worker struct {
 type job struct {
 	Plan  Plan
 	Opt   options
-	Shift int // bytes to waste first, so that everything has another address
+	Shift int            // bytes to waste first, so that everything has another address
+	Pids  map[string]int // of the client hosts
 }
 
 // start starts the client hosts and the nursery of a worker.
@@ -100,6 +101,12 @@ const (
 	hostFiles
 )
 
+// ending is what the nursery says about a run that has ended.
+type ending struct {
+	Status uint32
+	Micros uint32 // of processor time
+}
+
 // nursery forks one run for each job until its input ends. It must not allocate
 // in between: the next run would see it. A run reads its job itself.
 func nursery(kinds []string) {
@@ -108,7 +115,8 @@ func nursery(kinds []string) {
 		hosts[k] = newHost(k, hostFiles+2*i, hostFiles+2*i+1)
 	}
 	var one [1]byte
-	var status [1]uint32
+	var end ending
+	var used syscall.Rusage
 	for {
 		n, _, e := syscall.RawSyscall(syscall.SYS_READ, jobFile, uintptr(unsafe.Pointer(&one)), 1)
 		if e == syscall.EINTR {
@@ -121,14 +129,15 @@ func nursery(kinds []string) {
 		if pid == 0 && errno == 0 {
 			born(hosts)
 		}
-		status[0] = 1 << 8
+		end = ending{Status: 1 << 8}
 		for errno == 0 {
-			_, _, e := syscall.RawSyscall6(syscall.SYS_WAIT4, uintptr(pid), uintptr(unsafe.Pointer(&status)), 0, 0, 0, 0)
+			_, _, e := syscall.RawSyscall6(syscall.SYS_WAIT4, uintptr(pid), uintptr(unsafe.Pointer(&end.Status)), 0, uintptr(unsafe.Pointer(&used)), 0, 0)
 			if e != syscall.EINTR {
+				end.Micros = uint32(used.Utime.Sec+used.Stime.Sec)*1e6 + uint32(used.Utime.Usec+used.Stime.Usec)
 				break
 			}
 		}
-		_, _, _ = syscall.RawSyscall(syscall.SYS_WRITE, endedFile, uintptr(unsafe.Pointer(&status)), 4)
+		_, _, _ = syscall.RawSyscall(syscall.SYS_WRITE, endedFile, uintptr(unsafe.Pointer(&end)), unsafe.Sizeof(end))
 	}
 }
 
@@ -148,6 +157,9 @@ func born(hosts map[string]*Host) {
 	root, err := ownDisk()
 	if err != nil {
 		fatal(err)
+	}
+	for kind, h := range hosts {
+		h.pid = j.Pids[kind]
 	}
 	if j.Opt.Cost {
 		for _, h := range hosts {
@@ -268,7 +280,11 @@ func (s *supervisor) give(w *worker, p Plan, shift int) error {
 	if err := w.out.Truncate(0); err != nil {
 		return err
 	}
-	b, err := json.Marshal(job{Plan: p, Opt: s.o, Shift: shift})
+	pids := map[string]int{}
+	for kind, h := range w.hosts {
+		pids[kind] = h.pid
+	}
+	b, err := json.Marshal(job{Plan: p, Opt: s.o, Shift: shift, Pids: pids})
 	if err != nil {
 		return err
 	}
@@ -349,7 +365,7 @@ func (s *supervisor) wait() (*worker, error) {
 }
 
 func (s *supervisor) finish(w *worker) *Result {
-	var b [4]byte
+	var b [unsafe.Sizeof(ending{})]byte
 	n, err := syscall.Read(w.ended, b[:])
 	status := syscall.WaitStatus(binary.NativeEndian.Uint32(b[:]))
 	w.busy = false
@@ -372,6 +388,7 @@ func (s *supervisor) finish(w *worker) *Result {
 			r.Died = errors.Join(errors.New("no result"), err).Error()
 		}
 	}
+	r.CPUMS = float64(binary.NativeEndian.Uint32(b[4:])) / 1e3
 	return r
 }
 

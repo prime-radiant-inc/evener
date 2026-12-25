@@ -231,6 +231,28 @@ func simDead(node int32) bool {
 	return node != 0 && sim.dead != nil && sim.dead[node>>3]&(1<<(node&7)) != 0
 }
 
+// simStarts remembers the numbers that simStart gave.
+var simStarts [1 << 12]struct {
+	pc   uintptr
+	what uint64
+}
+
+// simStart is a number for the source line that a goroutine began at. Unlike
+// its address, that stays the same in a binary that was built in another way.
+func simStart(pc uintptr) uint64 {
+	e := &simStarts[(pc>>4)%uintptr(len(simStarts))]
+	if e.pc != pc {
+		f := findfunc(pc)
+		file, line := funcline(f, pc)
+		h := uint64(line)
+		for i := 0; i < len(file); i++ {
+			h = (h ^ uint64(file[i])) * 0x100000001b3
+		}
+		e.pc, e.what = pc, h
+	}
+	return e.what
+}
+
 // simPick returns the next goroutine from the local run queue, dropping
 // goroutines whose node is dead. A dropped goroutine never runs again.
 func simPick(pp *p) *g {
@@ -267,10 +289,10 @@ func simPick(pp *p) *g {
 			continue
 		}
 		sim.steps++
-		what := uint64(gp.startpc) ^ uint64(uint32(gp.simnode-sim.node0))<<44 ^ uint64(n)<<54
-		sim.hash = (sim.hash ^ what) * 0x100000001b3
+		what := uint64(uint32(gp.simnode-sim.node0))<<44 ^ uint64(n)<<54
+		sim.hash = (sim.hash ^ simStart(gp.startpc) ^ what) * 0x100000001b3
 		if sim.logged < len(sim.log) {
-			sim.log[sim.logged] = what
+			sim.log[sim.logged] = what ^ uint64(gp.startpc)
 			sim.logged++
 		}
 		return gp

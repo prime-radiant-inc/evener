@@ -56,6 +56,7 @@ type Runner struct {
 	links    map[string]*kernel.Link
 	restores []*restore
 	Restarts int
+	Phases   []Phase
 	Film     *Film
 	Ends     []End
 	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
