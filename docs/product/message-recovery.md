@@ -27,6 +27,8 @@ Controls follow that ownership, not the preview text or connection status.
   restarted, and never clears twice. The receipts are in
   `thread-clear-journal.json`, which the daemons of a project share: each
   changes only the records of the ref it serves, under a file lock.
+- Once a Clear has settled, the iPhone offers a message that a Stop held before it
+  with Edit instead of **Send now**, because its conversation is gone.
 - A delivery-uncertain message is otherwise one local message like any other:
   **Edit message** and **Remove from queue** reach it, and its row carries
   "Delivery uncertain" as a subtitle. That row is the browser's own
