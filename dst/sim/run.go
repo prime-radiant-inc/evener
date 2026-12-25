@@ -56,6 +56,7 @@ type Runner struct {
 	links    map[string]*kernel.Link
 	restores []*restore
 	Restarts int
+	Did      map[string]int // how often a step was carried out
 	Phases   []Phase
 	Film     *Film
 	Ends     []End
@@ -250,6 +251,7 @@ func (r *Runner) onScreen(c *Client, planned int) int {
 func (r *Runner) Do(s Step) {
 	w := r.W
 	w.K.Trace.Note("plan", "step", s.String())
+	r.Did[strings.TrimRight(s.Do+" "+s.On, " -0123456789")]++
 	c := r.client(s.On)
 	if c != nil && (s.Do == "send" || s.Do == "edit") { // the box is taken until the edited text is in it and sent again
 		w.Run(5*time.Second, func() bool { return !r.editing[c] })

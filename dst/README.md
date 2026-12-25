@@ -54,6 +54,30 @@ simulator, and `phases` splits it and that of the client hosts into `start`, `pl
 `settle` and `check`. `full` marks a run that was ended because it took too much
 memory; that depends on the machine, so such a run does not repeat exactly.
 
+### Very many runs
+
+`-sum FILE` adds the runs up in one small file: how many there were, what they cost,
+how often each device, feature, step (`kill hub`, `send web`) and known case occurred,
+and every way to fail with its seeds and one example. Failures that differ only in
+numbers, names and texts count as the same. The file also says which seeds are done:
+started again with the same flags, the simulator goes on with the missing ones. It is
+saved every 20 seconds, which is the most that an interruption can cost.
+
+`-shard I/N` takes the I-th of N equal parts of the seeds, so that many machines can
+share a range. With files as arguments, `-sum` runs nothing and merges them:
+
+```bash
+/tmp/dst -clients web,expo -seed 1 -n 1000000 -shard 7/50 -j 4 -q -limit 5h -sum shard-7.json
+/tmp/dst -sum all.json shard-*.json                  # adds up and prints the total
+```
+
+Runs of another commit, of other clients or with other flags that change a run are
+kept apart in the file, and merging refuses to count a seed twice. Build from a clean
+checkout, or the commit is marked `with changes`. As always, the exit status is 1 if
+any run had a problem; merging succeeds whatever the runs found. Few long shards cost
+less than many short ones, because a client host takes about 5 seconds of processor
+time to get up to speed. `-results` still writes every run, about 5 KB each.
+
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
 again. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
 many the simulator notices.

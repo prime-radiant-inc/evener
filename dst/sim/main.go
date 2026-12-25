@@ -4,6 +4,7 @@ package sim
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/dst/kernel"
+	"primeradiant.com/evener/dst/tally"
 )
 
 var programs map[string]kernel.Program
@@ -78,7 +80,20 @@ func Main(evener func()) {
 	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses and the second time without skipping what was computed before, and report a difference as a problem")
 	shift := flag.Int("shift", 0, "waste this many bytes of memory first; with -steps, this shows where runs of -twice part")
 	limit := flag.Duration("limit", 0, "start no more runs after this long")
+	sumFile := flag.String("sum", "", "add the runs up in this file, and leave out the seeds that it has already; with files as arguments, run nothing and merge them into it")
+	shard := flag.String("shard", "", "with I/N, run only the I-th of N equal parts of the seeds")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		if err := merge(*sumFile, flag.Args()); err != nil {
+			fatal(err)
+		}
+		return
+	}
+	if *shard != "" {
+		if err := cutShard(*shard, seed, runs); err != nil {
+			fatal(err)
+		}
+	}
 	if *use != "" {
 		only = strings.Split(*use, ",")
 	}
@@ -102,6 +117,16 @@ func Main(evener func()) {
 			}
 		}
 	}
+	var sum *summary
+	if *sumFile != "" {
+		if plans != nil {
+			fatal(errors.New("-sum counts seeds, not plans"))
+		}
+		var err error
+		if sum, err = openSummary(*sumFile, tally.Kind{Commit: commit(), Clients: *clients, Features: *use, Lag: *lag, Twice: *twice}); err != nil {
+			fatal(err)
+		}
+	}
 	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
 	if err := s.open(min(*jobs, max(*runs, 1)), o); err != nil {
 		fatal(err)
@@ -115,8 +140,7 @@ func Main(evener func()) {
 		}
 		defer log.Close()
 	}
-	next := 0
-	bad := 0
+	next, ran, bad := 0, 0, 0
 	began := simrt.RealNow()
 	var failed []*Result
 	first := map[int]*Result{} // with -twice: runs whose other half is still to come
@@ -127,10 +151,14 @@ func Main(evener func()) {
 			again = nil
 			return p, true
 		}
+		for sum != nil && next < *runs && sum.part.Done.Has(*seed+uint64(next)) {
+			next++
+		}
 		if next >= *runs || *limit > 0 && simrt.RealNow()-began > int64(*limit) {
 			return Plan{}, false
 		}
 		next++
+		ran++
 		p := Plan{}
 		if plans != nil {
 			p = plans[(next-1)%len(plans)]
@@ -152,13 +180,16 @@ func Main(evener func()) {
 				return
 			}
 			delete(first, n/2)
+			r.addCost(x)
 			if same := x.Trace == r.Trace && x.Sched == r.Sched && x.Died == r.Died; !same && !(x.Full && r.Full) {
 				r.Problems = append(r.Problems, Problem{Kind: "harness", Detail: fmt.Sprintf("not repeatable: %d events %s and %d events %s", x.Events, x.Trace, r.Events, r.Trace)})
 			}
 		}
 		if r.bad() {
 			bad++
-			failed = append(failed, r)
+			if *shrink {
+				failed = append(failed, r)
+			}
 		}
 		if !*quiet || len(r.Problems) > 0 || r.Died != "" {
 			r.print()
@@ -167,11 +198,22 @@ func Main(evener func()) {
 			b, _ := json.Marshal(r)
 			_, _ = log.Write(append(b, '\n'))
 		}
+		if sum != nil {
+			if err := sum.add(r); err != nil {
+				fatal(err)
+			}
+		}
 	})
+	if sum != nil {
+		err = errors.Join(err, sum.t.Write(sum.file))
+	}
 	if err != nil {
 		fatal(err)
 	}
-	fmt.Printf("%d runs, %d with problems\n", next, bad)
+	fmt.Printf("%d runs, %d with problems\n", ran, bad)
+	if sum != nil {
+		sum.t.Print(os.Stdout)
+	}
 	s.twice = false
 	if *shrink {
 		var wanted *regexp.Regexp
@@ -244,6 +286,7 @@ type Result struct {
 	Refusals  []Refusal      `json:"refusals,omitempty"`
 	Logged    []string       `json:"logged,omitempty"`
 	Asked     map[string]int `json:"asked,omitempty"`
+	Did       map[string]int `json:"did,omitempty"` // how often the plan did what, to which kind of client or process
 }
 
 // bad reports whether the run failed: a plan that guards against something
@@ -324,7 +367,7 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
-		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Phases: r.Phases, Full: w.full}
+		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged(), Asked: w.Asked, Did: r.Did, Phases: r.Phases, Full: w.full}
 	if r.Film != nil {
 		if err := r.Film.write(o.Film, r, out.Trace); err != nil {
 			out.Died = err.Error()
@@ -379,7 +422,7 @@ func Execute(p Plan, c Config, hosts map[string]*Host) (*Runner, error) {
 	if p.uses("power") {
 		w.K.First().Volatile()
 	}
-	r := &Runner{W: w, Plan: p}
+	r := &Runner{W: w, Plan: p, Did: map[string]int{}}
 	if c.Film {
 		r.Film = newFilm(p)
 	}
