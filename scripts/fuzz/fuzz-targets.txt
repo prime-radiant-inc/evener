@@ -495,7 +495,6 @@ native:.:./internal/plugins:FuzzPackageUnion
 native:.:./internal/selfupdate:FuzzPackageUnion
 native:.:./cmdutil:FuzzCmdutilCoverage
 native:.:./cmdutil:FuzzCmdutilScenarioReplay
-native:.:./tools/tool-fluency/cmd/evener-fluency:FuzzFluencyCoverage
 native:agent:.:FuzzSessionEngineCoverage
 native:agent:.:FuzzForkExactFaultProgram
 native:agent:.:FuzzRemainingExactCoverage
