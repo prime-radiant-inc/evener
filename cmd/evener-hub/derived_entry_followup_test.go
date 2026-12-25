@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -129,7 +130,7 @@ var followUps = map[string]struct {
 	"image over AppWire": {
 		serve: func(t *testing.T, f followUpFixture) {
 			got, err := sessionImageFromHub(t.Context(), f.cfg, nil, appwire.SessionImageParams{SessionID: f.id, SHA: imageSha(sessionImageTestPNG)})
-			if err != nil || string(got.Data) != string(sessionImageTestPNG) {
+			if err != nil || !bytes.Equal(got.Data, sessionImageTestPNG) {
 				t.Errorf("image = %d bytes, %v", len(got.Data), err)
 			}
 		},
