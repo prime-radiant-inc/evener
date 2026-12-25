@@ -153,8 +153,9 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		r.hide(files, s)
 		return
 	}
+	named := strings.Contains(s.Text, "/") // a plan may damage any file that it names
 	for kind := range files {
-		if _, ok := may[plainKind(kind)]; !ok {
+		if _, ok := may[plainKind(kind)]; !ok && !named {
 			delete(files, kind)
 		}
 	}
