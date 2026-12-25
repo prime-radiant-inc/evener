@@ -36,7 +36,8 @@ dst/clients/ios/build.sh
 
 The web and Expo clients are bundled on first use. After a change to their code, set
 `DST_REBUILD=1` for one run, or the simulator goes on with the old bundle. After a
-change to the iPhone code, run `build.sh` again.
+change to the iPhone code, run `build.sh` again: a host that was built from other
+sources refuses to start.
 
 Useful flags: `-twice` (run each plan again at other memory addresses and report a
 difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these

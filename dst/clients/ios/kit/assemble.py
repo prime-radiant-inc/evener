@@ -2,12 +2,15 @@
 """Lays out the Linux package: assemble.py <kit dir> <ios/Packages> <package dir>.
 
 Writes only files whose bytes changed, so an incremental build stays one.
+With --digest it writes nothing and prints what identifies these sources.
 """
+import hashlib
 import pathlib
 import re
 import sys
 
-kit, packages, package = (pathlib.Path(p).resolve() for p in sys.argv[1:4])
+digest = sys.argv[1] == "--digest"
+kit, packages, *rest = (pathlib.Path(p).resolve() for p in sys.argv[1 + digest:])
 production = packages / "EvenerKit/Sources"
 MODULES = ["AppWireTypes", "AppWire", "CTweetNaCl", "HubPairing", "EvenerMarkdown", "EvenerCore"]
 
@@ -43,6 +46,14 @@ transcript = packages / "EvenerUI/Sources/EvenerUI/Transcript"
 wanted[pathlib.Path("Sources/EvenerIOSHost/TranscriptImageLoad.swift")] = excerpt(
     transcript / "TranscriptImages.swift", "TranscriptImageLoad", "TranscriptImageShelf")
 wanted[pathlib.Path("Sources/EvenerIOSHost/Fork.swift")] = excerpt(transcript / "SessionCommandSheet.swift", "AppModel")
+
+if digest:
+    total = hashlib.sha256()
+    for relative in sorted(wanted):
+        total.update(f"{relative} {len(wanted[relative])}\n".encode() + wanted[relative])
+    print(total.hexdigest())
+    sys.exit()
+package = rest[0]
 
 for relative, content in wanted.items():
     target = package / relative

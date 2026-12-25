@@ -31,6 +31,7 @@ type options struct {
 	Cost    bool
 	Dump    string
 	Profile string
+	Heap    string
 	Steps   string
 	Film    string
 }
@@ -71,6 +72,7 @@ func Main(evener func()) {
 	hostDir := flag.String("hosts", "dst/clients", "directory of the client hosts")
 	flag.StringVar(&o.Dump, "dump", "", "at the end, print the goroutines of processes whose label starts with this")
 	flag.StringVar(&o.Profile, "cpuprofile", "", "write a CPU profile of the simulator")
+	flag.StringVar(&o.Heap, "heapprofile", "", "write what the simulator holds at the end of a run")
 	flag.StringVar(&o.Steps, "steps", "", "write the scheduler's decisions to this file")
 	flag.StringVar(&o.Film, "film", "", "record what every client shows to this file")
 	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses, and report a difference as a problem")
@@ -320,6 +322,14 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 		if err := r.Film.write(o.Film, r, out.Trace); err != nil {
 			out.Died = err.Error()
 		}
+	}
+	if o.Heap != "" {
+		f, err := os.Create(o.Heap)
+		if err != nil {
+			fatal(err)
+		}
+		_ = pprof.Lookup("heap").WriteTo(f, 0)
+		_ = f.Close()
 	}
 	w.Close()
 	for _, h := range hosts {

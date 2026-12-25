@@ -158,6 +158,7 @@ private enum BubbleWords {
             switch row.state {
             case .sending: "Sending"
             case .queued: "Queued"
+            case .nextTurn: "Delivers with the next turn"
             case .held: "Held in the queue"
             case .uncertain: "Sent, not confirmed"
             }
@@ -170,7 +171,7 @@ private enum BubbleWords {
 private enum DockWords {
     static func waiting(_ state: PendingRow.State) -> String {
         switch state {
-        case .queued, .sending: "Queued · sends when this turn ends"
+        case .queued, .sending, .nextTurn: "Queued · sends when this turn ends"
         case .held: "Held · you stopped this turn"
         case .uncertain: "Sent · not confirmed yet"
         }

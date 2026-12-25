@@ -55,6 +55,11 @@ type World struct {
 	busy     map[string]bool    // conversations that run a turn, as last told to any client
 	began    map[string][]int64 // when they became busy
 	at       []alarm
+	burst    struct {
+		until time.Duration
+		from  int
+	}
+	turns    int // of Run's loop
 	Problems []Problem
 	Known    []Problem // happened as an open case of docs/product/friction.md says
 }
@@ -228,20 +233,30 @@ func (w *World) After(d time.Duration, f func()) {
 	w.at = append(w.at[:i], append([]alarm{a}, w.at[i:]...)...)
 }
 
-// stepBudget bounds the goroutine switches at one instant; past it, some
-// loop is spinning without letting time pass.
-const stepBudget = 5_000_000
+// stepBudget bounds the goroutine switches without a moment of rest; past it,
+// some loop is spinning. After every stepSlice of them the run is looked at.
+const (
+	stepBudget = 5_000_000
+	stepSlice  = 50_000
+)
 
 // Run lets the installation live until stop returns true or the time limit
 // passes. It reports whether stop was satisfied.
 func (w *World) Run(limit time.Duration, stop func() bool) bool {
-	end := time.Now().Add(limit)
+	end, spent := time.Now().Add(limit), 0
 	for {
-		next, busy := simrt.WaitIdle(stepBudget)
-		if busy {
-			w.fault("spin", "a loop is spinning: no goroutine waits and time cannot pass")
+		if w.stopped() || w.runaway(spent > 0) {
 			return false
 		}
+		next, busy := simrt.WaitIdle(stepSlice)
+		if busy {
+			if spent += stepSlice; spent >= stepBudget {
+				w.fault("spin", "a loop is spinning: no goroutine waits and time cannot pass")
+				return false
+			}
+			continue
+		}
+		spent = 0
 		if stop != nil && stop() {
 			return true
 		}
@@ -276,6 +291,49 @@ func (w *World) Run(limit time.Duration, stop func() bool) bool {
 		simrt.Advance(t)
 	}
 }
+
+const (
+	burstLimit  = 100_000 // events in one simulated second; a busy one has a few thousand
+	memoryLimit = 1500    // MB; a run needs a few hundred
+)
+
+// runaway ends a run that would not end by itself: a loop in which some time
+// passes, or one that holds on to more and more memory.
+func (w *World) runaway(busy bool) bool {
+	if now := w.Now(); now >= w.burst.until {
+		w.burst.until, w.burst.from = now+time.Second, w.K.Trace.Count
+	} else if n := w.K.Trace.Count - w.burst.from; n > burstLimit {
+		w.fault("spin", fmt.Sprintf("a loop never rests: more than %d events in a second", burstLimit))
+		return true
+	}
+	if w.turns++; (busy || w.turns%1024 == 0) && memoryMB() > memoryLimit {
+		w.fault("harness", fmt.Sprintf("this run used more than %d MB", memoryLimit))
+		return true
+	}
+	return false
+}
+
+// memoryMB is what this process holds, simulated programs included. It does
+// not allocate: a run must not depend on when it is asked.
+func memoryMB() int {
+	fd, err := syscall.Open("/proc/self/statm", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return 0
+	}
+	defer syscall.Close(fd)
+	n, _ := syscall.Read(fd, statm[:])
+	pages, field := 0, 0
+	for _, c := range statm[:max(n, 0)] {
+		if c == ' ' {
+			field++
+		} else if field == 1 {
+			pages = pages*10 + int(c-'0')
+		}
+	}
+	return pages * os.Getpagesize() >> 20
+}
+
+var statm [128]byte
 
 // stepClients runs one client that has something due, chosen by the seed.
 func (w *World) stepClients(now time.Time) bool {

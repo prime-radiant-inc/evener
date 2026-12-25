@@ -286,7 +286,15 @@ func keep(dir string, disk fs.FS) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	return os.CopyFS(dir, disk)
+	return os.CopyFS(dir, noSockets{disk})
+}
+
+// noSockets leaves sockets out: there is nothing in one to copy.
+type noSockets struct{ fs.FS }
+
+func (d noSockets) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(d.FS, name)
+	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Type()&fs.ModeSocket != 0 }), err
 }
 
 // ownDisk gives this run a RAM disk of its own. Every run sees it at the same
