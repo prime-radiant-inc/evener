@@ -191,7 +191,16 @@ func (r *Runner) hurt(h *helper) bool {
 	return r.isLost(h.session) || r.without != "" && h.account == r.without
 }
 
-// stranded counts the hurt helpers that are still to be told something.
+// unreadable reports whether a file that a helper cannot work without is there
+// but damaged. Evener keeps such a helper, and what it is to be told, for the
+// day when somebody repairs the file.
+func (r *Runner) unreadable(h *helper) bool {
+	return slices.ContainsFunc(r.spoils, func(s spoiled) bool {
+		return losable[s.kind] && s.left != nil && strings.Contains(s.path, h.session)
+	})
+}
+
+// stranded counts the hurt helpers whose work is still to be given up.
 func (r *Runner) stranded() int {
 	n := 0
 	for _, c := range r.chats() {
@@ -199,7 +208,7 @@ func (r *Runner) stranded() int {
 			continue
 		}
 		for _, h := range readHelpers(filepath.Join(strings.TrimSuffix(c.File, ".transcript.jsonl"), "delegates.jsonl")) {
-			n += btoi(len(h.notices) > 0 && r.hurt(h))
+			n += btoi(len(h.notices) > 0 && r.hurt(h) && !r.unreadable(h))
 		}
 	}
 	return n
@@ -295,6 +304,9 @@ func (r *Runner) checkWork(last bool) (open bool) {
 			}
 			if h.gaveUp.UnixNano() >= c.Daemon.Start {
 				continue // this daemon lets it rest until somebody asks it again
+			}
+			if above(id, r.unreadable) {
+				continue
 			}
 			for _, x := range slices.Sorted(maps.Keys(h.notices)) {
 				r.W.fault("stuck", fmt.Sprintf("%s has yet to be told %s", names[h.session], x))
