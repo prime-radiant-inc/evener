@@ -3,6 +3,9 @@ package transcript
 import (
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 // TestOpenWriterForSessionHeaderOnlyReturnsNonNilEntries pins the resume
@@ -31,5 +34,41 @@ func TestOpenWriterForSessionHeaderOnlyReturnsNonNilEntries(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("entries = %d, want 0 over a header-only transcript", len(entries))
+	}
+}
+
+// The first append after reopening a header-only transcript takes sequence 0
+// and lands as the line after the header.
+func TestOpenWriterOnHeaderOnlyFileAppendsFirstEntryAtSeqZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	writer, err := NewWriter(path, Header{SessionID: "sess-header-only"})
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	resumed, err := OpenWriter(path)
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	if _, err := resumed.Record(schema.NewTurn(schema.TurnUserInput, llm.User("first after header")), RecordOptions{Door: DoorBuffered}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if err := resumed.Close(); err != nil {
+		t.Fatalf("Close resumed: %v", err)
+	}
+
+	lines := readTranscriptLines(t, path)
+	if len(lines) != 2 {
+		t.Fatalf("lines = %d, want header and one entry", len(lines))
+	}
+	entry, err := DecodeEntry([]byte(lines[1]))
+	if err != nil {
+		t.Fatalf("decode entry: %v", err)
+	}
+	if entry.Seq != 0 || entry.Turn.Message.Text() != "first after header" {
+		t.Fatalf("entry = seq %d text %q, want seq 0 and the appended text", entry.Seq, entry.Turn.Message.Text())
 	}
 }

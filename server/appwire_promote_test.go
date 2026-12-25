@@ -236,22 +236,20 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 	default:
 	}
 
-	// The promote is a compare-and-commit against the DURABLE queue as it is
-	// when the request lands, so the ids it names must come from that same
-	// queue. ClientMutationProjection reads the snapshot promote reads.
+	// The promote acts on the DURABLE queue as it is when the request lands, so
+	// the ids it names must come from that same queue. ClientMutationProjection
+	// reads the snapshot promote reads.
 	durable, _ := sess.ClientMutationProjection()
 	if len(durable.IDs) != 2 || durable.IDs[0] != ids[0] || durable.IDs[1] != ids[1] {
 		t.Fatalf("the durable queue moved between the read and the promote: durable=%#v published=%#v; the promote below would compare against a queue this case never described",
 			durable.IDs, ids)
 	}
 
-	// Review F1: a promote naming the WRONG entry id (a stale snapshot) is a
-	// Conflict and leaves the queue fully intact — nothing is steered.
-	mismatch := promoteRPC(conn, 3, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promote-mismatch", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: durable.IDs[1]})
+	// A promote naming a message this session never queued is a Conflict and
+	// leaves the queue fully intact: nothing is steered in its place.
+	mismatch := promoteRPC(conn, 3, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promote-mismatch", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: "queue_unknown"})
 	if mismatch.Kind() != appwire.MessageError {
-		after, _ := sess.ClientMutationProjection()
-		t.Fatalf("mismatch promote: expected error, got %v. The promote named index 0 with %q, which is entry 1 of %#v -- for that to be accepted the durable queue had to move under it, and it now reads %#v",
-			mismatch.Kind(), durable.IDs[1], ids, after.IDs)
+		t.Fatalf("mismatch promote: expected error, got %v", mismatch.Kind())
 	}
 	if mismatch.Error.Error.Code != appwire.CodeConflict {
 		t.Fatalf("mismatch error=%+v, want Conflict", mismatch.Error.Error)
@@ -263,7 +261,9 @@ func TestServerAppWireTurnPromoteQueuedAsSteerThroughSession(t *testing.T) {
 		t.Fatalf("steering queue after mismatch: got %+v, want empty", steering)
 	}
 
-	resp := promoteRPC(conn, 2, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promote-alpha", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 0, ExpectedEntryID: durable.IDs[0]})
+	// The entry id names the message, also under the index it stood at in an
+	// older snapshot.
+	resp := promoteRPC(conn, 2, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "promote-alpha", ExpectedInstanceID: sess.ID(), Ref: "local:" + sess.ID(), Index: 1, ExpectedEntryID: durable.IDs[0]})
 	if resp.Kind() != appwire.MessageResponse {
 		t.Fatalf("resp=%v error=%+v", resp.Kind(), resp.Error)
 	}

@@ -884,6 +884,87 @@ test.each(["shell", "run_code"])("a %s call cut off with its daemon reads as an 
   expect(await rowFor("notLoaded", "inProgress")).toBe(recorded);
 });
 
+// A daemon that died after accepting a message leaves it in its journal, and
+// the saved read is the only thing that still reports it. The pane shows it as
+// waiting, once, with no control that would need the dead daemon, until the
+// resumed session records it.
+test("a session whose daemon died shows the input it accepted and never ran", async () => {
+  const waiting = (clientMutationId: string, method: string, text: string) => ({
+    clientMutationId,
+    method,
+    input: [{ type: "text", text }],
+    executionState: "accepted",
+    projectionState: "pending" as const,
+  });
+  const saved = readResponse("ref_a", {
+    status: { type: "notLoaded" },
+    turns: [],
+    evener: {
+      ref: "ref_a",
+      capabilities: { ...CAPABILITIES, steer: false, interrupt: false },
+      queue: {
+        revision: 3,
+        depth: 1,
+        ids: ["q1"],
+        clientMutationIds: ["m-queue"],
+        texts: ["SENTINEL_QUEUED"],
+        preview: ["SENTINEL_QUEUED"],
+      },
+      pendingMutations: [
+        waiting("m-queue", "turn/queue", "SENTINEL_QUEUED"),
+        waiting("m-start", "turn/start", "SENTINEL_ACCEPTED"),
+      ],
+    },
+  });
+  const fake = connectReadyFakeClient();
+  let response = saved;
+  fake.on("thread/read", () => response);
+
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  const stack = await screen.findByTestId("pending-row-stack");
+  await flushPendingTurnsProjectionForTests();
+  const rowsWith = (text: string) =>
+    within(stack)
+      .getAllByRole("listitem")
+      .filter((row) => row.textContent?.includes(text));
+  expect(rowsWith("SENTINEL_ACCEPTED")).toHaveLength(1);
+  expect(rowsWith("SENTINEL_QUEUED")).toHaveLength(1);
+  // Nothing is starting: no daemon holds the message.
+  expect(screen.queryByTestId("cold-start-skeleton")).toBeNull();
+
+  const controls = within(stack).getAllByRole("button");
+  expect(controls.length).toBeGreaterThan(0);
+  await act(async () => {
+    for (const control of controls) fireEvent.click(control);
+  });
+  await flushPendingTurnsProjectionForTests();
+  expect(await mutationStorage.listOutbox("ref_a")).toEqual([]);
+
+  response = readResponse("ref_a", {
+    turns: [
+      {
+        id: "turn_1",
+        status: "completed",
+        itemsView: "full",
+        items: [
+          { id: "i1", turnId: "turn_1", type: "userMessage", text: "SENTINEL_ACCEPTED", clientMutationId: "m-start" },
+          { id: "i2", turnId: "turn_1", type: "userMessage", text: "SENTINEL_QUEUED", clientMutationId: "m-queue" },
+        ],
+      },
+    ],
+  });
+  await act(async () => {
+    await threadsStore.getState().refreshThread("ref_a");
+  });
+  await waitFor(() => expect(screen.queryByTestId("pending-row-stack")).toBeNull());
+  expect(screen.getAllByText("SENTINEL_ACCEPTED")).toHaveLength(1);
+  expect(screen.getAllByText("SENTINEL_QUEUED")).toHaveLength(1);
+});
+
 // Stop cancels a locally owned, never-attempted row. It is not a held ghost
 // and must not produce a held outcome announcement.
 test("Stop keeps a dormant session's unattempted row in local queue ownership", async () => {

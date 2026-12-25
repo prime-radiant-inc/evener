@@ -31,26 +31,34 @@ func probedBwrapHost(t *testing.T, env map[string]string) HostFacts {
 	return probed
 }
 
+// assertSecret checks that every sandboxed mode masks paths.
 func assertSecret(t *testing.T, host HostFacts, cwd string, paths ...string) {
 	t.Helper()
 	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
-		rp := mustResolve(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, cwd)
-		for _, path := range paths {
-			if rp.FileToolCanRead(path) || !rp.Masks(path) || !rp.MasksWrite(path) {
-				t.Errorf("%v: %q must be masked: read=%v masks=%v writeMasked=%v", mode, path,
-					rp.FileToolCanRead(path), rp.Masks(path), rp.MasksWrite(path))
-			}
+		assertSecretIn(t, mode, host, cwd, paths...)
+	}
+}
+
+func assertSecretIn(t *testing.T, mode Mode, host HostFacts, cwd string, paths ...string) {
+	t.Helper()
+	rp := mustResolve(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, cwd)
+	for _, path := range paths {
+		if rp.FileToolCanRead(path) || !rp.Masks(path) || !rp.MasksWrite(path) {
+			t.Errorf("%v: %q must be masked: read=%v masks=%v writeMasked=%v", mode, path,
+				rp.FileToolCanRead(path), rp.Masks(path), rp.MasksWrite(path))
 		}
 	}
 }
 
 // assertProbedSecret checks path against a session whose environment is env,
-// resolved without a backend that would create directories on this host.
+// resolved without a backend that would create directories on this host. The
+// environment decides which paths the probe publishes, and no mode takes part in
+// that, so one mode shows the path is found; assertSecret covers the modes.
 func assertProbedSecret(t *testing.T, env map[string]string, path string) {
 	t.Helper()
 	host := probeHost(stubProbeSystem{env: env})
 	host.SandboxExecPath = "/usr/bin/sandbox-exec"
-	assertSecret(t, host, mainRepo(t), path)
+	assertSecretIn(t, ModeWorkspaceWrite, host, mainRepo(t), path)
 }
 
 func assertReadable(t *testing.T, host HostFacts, cwd string, paths ...string) {

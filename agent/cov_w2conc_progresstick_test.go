@@ -27,7 +27,8 @@ func TestW2Conc_FireProgressTickClosingBails(t *testing.T) {
 	}
 }
 
-// TestW2Conc_FireProgressTickClearRace tests concurrent fireProgressTick and clearWatchByID.
+// A watch cleared while its ticks are firing stays cleared, and a tick that
+// arrives afterwards does nothing.
 func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 	t.Parallel()
 	for range 50 {
@@ -44,8 +45,11 @@ func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}]
 		key := watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}
 
-		done := make(chan struct{})
+		ticking, done, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		go func() {
+			defer close(stopped)
+			jm.fireProgressTick(key, cfg)
+			close(ticking)
 			for {
 				select {
 				case <-done:
@@ -55,8 +59,21 @@ func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 				}
 			}
 		}()
-		_, _ = jm.clearWatchByID(res.WatchID)
+		<-ticking
+		if _, err := jm.clearWatchByID(res.WatchID); err != nil {
+			t.Fatalf("clearWatchByID: %v", err)
+		}
 		close(done)
+		<-stopped
+		if jm.fireProgressTick(key, cfg) {
+			t.Fatal("a tick fired for a cleared watch")
+		}
+		jm.mu.Lock()
+		_, installed := jm.watches[key]
+		jm.mu.Unlock()
+		if installed {
+			t.Fatal("a racing tick reinstalled the cleared watch")
+		}
 	}
 }
 

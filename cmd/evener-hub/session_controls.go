@@ -79,7 +79,7 @@ func (o *sessionOperations) Control(ctx context.Context, request appwire.Session
 		out.CancelQueued = &result
 		return out, err
 	case "rename":
-		result, err := setThreadName(ctx, o.cfg, o.sources, o.navigation, *request.Rename)
+		result, err := setThreadName(ctx, o.server, o.cfg, o.sources, o.navigation, *request.Rename)
 		out.Result = result
 		return out, err
 	case "goal":

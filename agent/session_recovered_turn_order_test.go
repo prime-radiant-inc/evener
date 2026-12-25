@@ -106,6 +106,9 @@ func TestRunnableNamesTheIncorporatedQueueTurnTheClaimTakesWhenAStartIsAlsoClaim
 	sess := newQueuePersistTestSession(t, t.TempDir())
 	t.Cleanup(sess.Close)
 
+	// A queue entry the transcript already holds: queued, claimed through the
+	// queue path, then marked incorporated -- the queue branch's qualifying shape.
+	queueOneMutation(t, sess, "cm-incorporated-queue", "a queued message")
 	// A claimable start.
 	started, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "cm-pending-start",
@@ -114,9 +117,6 @@ func TestRunnableNamesTheIncorporatedQueueTurnTheClaimTakesWhenAStartIsAlsoClaim
 	if err != nil {
 		t.Fatalf("accept the start: %v", err)
 	}
-	// A queue entry the transcript already holds: queued, claimed through the
-	// queue path, then marked incorporated -- the queue branch's qualifying shape.
-	queueOneMutation(t, sess, "cm-incorporated-queue", "a queued message")
 	queued, refusal := sess.popQueueHeadRefusingPoison()
 	if refusal != nil || queued.ClientMutationID != "cm-incorporated-queue" {
 		t.Fatalf("claim the queued message: queued=%#v refusal=%v", queued, refusal)
