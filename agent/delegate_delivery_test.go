@@ -1371,6 +1371,16 @@ func TestDelegateControllerDeliveryReceiptBeforeStopDrainsAndCleans(t *testing.T
 	if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
 		t.Fatalf("Reconcile after receipt: %v", err)
 	}
+	select {
+	case <-result.done:
+	default:
+		t.Fatal("stop did not complete once its last delivery receipt drained")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if aggregate := c.durable["dlg_target"]; c.stop != nil || aggregate.PendingStopSeq != 0 {
+		t.Fatalf("stop state after completion: active=%t pending=%d", c.stop != nil, aggregate.PendingStopSeq)
+	}
 }
 
 func TestDelegateControllerStopBeforeDeliveryReceiptDefersAdmission(t *testing.T) {

@@ -26,9 +26,7 @@
  * stay full-width, because their avatar header manages the gutter itself.
  * The indent is per-turn but reads continuous across turns because adjacent
  * turns share it; below 700px the gutter collapses and every row goes
- * full-width (the avatar moves inline into the header). The 700px breakpoint
- * matches overflowguard's 390/700/1024/1400 sweep so the 390/700 legs
- * exercise the collapsed variant and the 1024/1400 legs the guttered one. */
+ * full-width (the avatar moves inline into the header). */
 @media (min-width: 700px) {
   .runContent {
     padding-left: var(--speaker-gutter);

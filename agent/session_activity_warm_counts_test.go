@@ -12,9 +12,12 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 func summaryRefreshPending(t *testing.T, summary appwire.SessionActivitySummary) bool {
@@ -658,5 +661,159 @@ func TestSessionActivityWarmCountsOfSavedSessionFollowItsJournal(t *testing.T) {
 			run(existing)
 			counts(existing + 1)
 		})
+	}
+}
+
+// A descendant admitted after its parent's source was established has recorded
+// every job since then, so an open client's summary alone counts them, at any
+// depth and however many summaries the new branch went without.
+func TestSessionActivityWarmCountsIncludeNewDescendants(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+	at := time.Unix(100, 0).UTC()
+	writeActivityJobLogFast(t, s.stateDir, s.ID(), 1)
+	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil || !page.Page.Complete {
+		t.Fatalf("establish: %+v error=%v", page, err)
+	}
+	start := func(store *jobstore.Store, owner, id string) {
+		t.Helper()
+		if err := store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: id, Type: jobstore.JobShell, Background: true, OwnerSessionID: owner, TS: at, StartedAt: &at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireTotal := func(want int) {
+		t.Helper()
+		summary, err := s.ActivitySummary(t.Context(), subtree)
+		if err != nil || !summary.Jobs.Known || summary.Jobs.Total != want || !summary.Watches.Known || summaryRefreshPending(t, summary) {
+			t.Fatalf("summary=%+v error=%v, want %d known jobs", summary, err, want)
+		}
+	}
+
+	child, childStore := newSessionActivityChildJournal(t, s, "dlg_new", at)
+	grandchild, grandchildStore := newSessionActivityNestedJournal(t, s, "dlg_new_nested", "dlg_new", at)
+	start(childStore, child, "child-shell")
+	start(grandchildStore, grandchild, "grandchild-shell")
+	s.emitSessionActivityChanged(s.ID(), appwire.SessionActivityResourceDelegates)
+	requireTotal(3)
+
+	late, lateStore := newSessionActivityNestedJournal(t, s, "dlg_late_nested", "dlg_new", at)
+	start(lateStore, late, "late-shell")
+	s.emitSessionActivityChanged(child, appwire.SessionActivityResourceDelegates)
+	requireTotal(4)
+	start(lateStore, late, "later-shell")
+	s.emitSessionActivityChanged(late, appwire.SessionActivityResourceJobs)
+	requireTotal(5)
+}
+
+// Opening a new descendant's own list opens its source later than the branch
+// below it was admitted. The branch is still newer than the source above both.
+func TestSessionActivityWarmCountsIncludeBranchBelowOpenedDescendant(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+	at := time.Unix(100, 0).UTC()
+	establish := func(sessionID string) {
+		t.Helper()
+		if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", sessionID)}); err != nil || !page.Page.Complete {
+			t.Fatalf("establish %s: %+v error=%v", sessionID, page, err)
+		}
+	}
+	establish(s.ID())
+	child, _ := newSessionActivityChildJournal(t, s, "dlg_opened", at)
+	grandchild, store := newSessionActivityNestedJournal(t, s, "dlg_below", "dlg_opened", at)
+	if err := store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "below-shell", Type: jobstore.JobShell, Background: true, OwnerSessionID: grandchild, TS: at, StartedAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+	establish(child)
+	summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree})
+	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 1 || !summary.Watches.Known || summaryRefreshPending(t, summary) {
+		t.Fatalf("summary=%+v error=%v, want one known job", summary, err)
+	}
+}
+
+// A new descendant's journal that outgrows one summary's budget is folded over
+// several, and each unfinished one asks for the next.
+func TestSessionActivityWarmCountsFoldNewDescendantInBoundedSteps(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+	at := time.Unix(100, 0).UTC()
+	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	if _, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil {
+		t.Fatal(err)
+	}
+	child, store := newSessionActivityChildJournal(t, s, "dlg_new", at)
+	batch := make([]jobstore.Event, activityMaxWorkUnits+1)
+	for i := range batch {
+		batch[i] = jobstore.Event{Kind: jobstore.EventJobStarted, JobID: fmt.Sprintf("shell_%d", i), Type: jobstore.JobShell, Background: true, OwnerSessionID: child, TS: at, StartedAt: &at}
+	}
+	if err := store.AppendBatch(batch); err != nil {
+		t.Fatal(err)
+	}
+	s.emitSessionActivityChanged(child, appwire.SessionActivityResourceJobs)
+	first, err := s.ActivitySummary(t.Context(), subtree)
+	if err != nil || first.Jobs.Known || !summaryRefreshPending(t, first) {
+		t.Fatalf("first summary known=%v pending=%v error=%v, want a pending continuation", first.Jobs.Known, summaryRefreshPending(t, first), err)
+	}
+	second, err := s.ActivitySummary(t.Context(), subtree)
+	if err != nil || !second.Jobs.Known || second.Jobs.Total != len(batch) || summaryRefreshPending(t, second) {
+		t.Fatalf("second summary=%+v error=%v", second.Jobs, err)
+	}
+}
+
+// Establishing the root alone never makes descendants that predate it warm: a
+// badge does not read their journals.
+func TestSessionActivityWarmCountsLeaveEarlierDescendantsCold(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md")}))
+	at := time.Unix(100, 0).UTC()
+	old, _ := newSessionActivityChildJournal(t, s, "dlg_old", at)
+	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	if page, err := s.ListActivityJobs(t.Context(), params); err != nil || !page.Page.Complete {
+		t.Fatalf("establish root: %+v error=%v", page, err)
+	}
+	nested, _ := newSessionActivityNestedJournal(t, s, "dlg_under_old", "dlg_old", at)
+	s.emitSessionActivityChanged(s.ID(), appwire.SessionActivityResourceDelegates)
+	summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref, Scope: appwire.SessionActivityScopeSubtree})
+	if err != nil || summary.Jobs.Known || summaryRefreshPending(t, summary) {
+		t.Fatalf("summary=%+v error=%v, want unknown without demand", summary, err)
+	}
+	index, err := acquireSessionActivityIndex(t.Context(), s.stateDir+"\x00"+s.ID(), s.delegateController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.release()
+	if index.jobs[old] != nil || index.jobs[nested] != nil {
+		t.Fatal("badge read a descendant whose branch was never established")
+	}
+}
+
+// Admitting a real delegate tells the open client to read a summary, and that
+// summary already states the tree's job count.
+func TestSessionActivityDelegateAdmissionNoticeCarriesKnownJobCount(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	s := newSession(t, withDir(workspace), withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, ForceRealIO: true, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: bwrapCapableProber(workspace), disableDelegateIdleRelease: true}}), withSteps(
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+	))
+	subtree := appwire.SessionActivityReadParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
+	if page, err := s.ListActivityJobs(t.Context(), appwire.SessionActivityListParams{Ref: subtree.Ref, Scope: subtree.Scope}); err != nil || !page.Page.Complete {
+		t.Fatalf("establish: %+v error=%v", page, err)
+	}
+	if created := s.createDelegate(t.Context(), delegateArgs{Task: "settle at once"}); created.Err != nil {
+		t.Fatal(created.Err)
+	}
+	requireSessionActivityInvalidation(t, s.events, s.ID(), s.ID(), appwire.SessionActivityResourceDelegates)
+	// The delegate runs on, and each of its own notices can overtake a read,
+	// which then asks for the next. The client reads until one does not.
+	var summary appwire.SessionActivitySummary
+	testwait.Until(t, "a summary that no notice overtakes", func() bool {
+		var err error
+		if summary, err = s.ActivitySummary(t.Context(), subtree); err != nil {
+			t.Fatal(err)
+		}
+		return !summaryRefreshPending(t, summary)
+	})
+	if summary.Delegates.Total != 1 || !summary.Jobs.Known || summary.Jobs.Total != 0 {
+		t.Fatalf("summary after admission=%+v", summary)
 	}
 }

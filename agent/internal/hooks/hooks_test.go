@@ -3,9 +3,11 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -260,9 +262,10 @@ func TestSubstituteHookVariables(t *testing.T) {
 		ToolInput:  map[string]any{"file": "test.go", "content": "hello"},
 		ToolResult: "file written successfully",
 		UserPrompt: "write a test",
+		Message:    "disk is full",
 	}
 
-	prompt := "Tool: $TOOL_NAME, Input: $TOOL_INPUT, Result: $TOOL_RESULT, Prompt: $USER_PROMPT"
+	prompt := "Tool: $TOOL_NAME, Input: $TOOL_INPUT, Result: $TOOL_RESULT, Prompt: $USER_PROMPT, Message: $MESSAGE"
 	result := substituteHookVariables(prompt, input)
 
 	if !strings.Contains(result, "Tool: Write") {
@@ -276,6 +279,9 @@ func TestSubstituteHookVariables(t *testing.T) {
 	}
 	if !strings.Contains(result, "Prompt: write a test") {
 		t.Errorf("expected USER_PROMPT substitution, got %q", result)
+	}
+	if !strings.Contains(result, "Message: disk is full") {
+		t.Errorf("expected MESSAGE substitution, got %q", result)
 	}
 }
 
@@ -391,42 +397,38 @@ func TestHookRunner_WildcardMatcher(t *testing.T) {
 	}
 }
 
+// rendezvousHookRuntime holds each hook until all of them have started, so only
+// hooks that run at the same time complete.
+type rendezvousHookRuntime struct {
+	started sync.WaitGroup
+}
+
+func (r *rendezvousHookRuntime) Environ() []string { return nil }
+
+func (r *rendezvousHookRuntime) Run(_ context.Context, invocation commandHookInvocation) (hookResult, error) {
+	r.started.Done()
+	all := make(chan struct{})
+	go func() { r.started.Wait(); close(all) }()
+	select {
+	case <-all:
+		return hookResult{Stdout: "ran beside the other hook"}, nil
+	case <-time.After(invocation.Timeout):
+		return hookResult{}, errors.New("no other hook started")
+	}
+}
+
 func TestHookRunner_ParallelExecution(t *testing.T) {
 	runner := newRunner(nil, "")
-	// Two hooks that each sleep 100ms
-	runner.Add(plugin.HookSessionStart,
-		plugin.RegisteredHook{
-			Matcher: "*",
-			Type:    "command",
-			Command: "sleep 0.1 && echo hook1",
-			Timeout: 5,
-		},
-		plugin.RegisteredHook{
-			Matcher: "*",
-			Type:    "command",
-			Command: "sleep 0.1 && echo hook2",
-			Timeout: 5,
-		},
-	)
+	runtime := &rendezvousHookRuntime{}
+	runtime.started.Add(2)
+	runner.commandHookRuntime = runtime
+	hook := plugin.RegisteredHook{Matcher: "*", Type: "command", Command: "unused", Timeout: 5}
+	runner.Add(plugin.HookSessionStart, hook, hook)
 
-	input := Input{
-		CWD:           "/tmp",
-		HookEventName: "SessionStart",
-	}
-
-	start := time.Now()
-	result := runner.RunSessionStartFor(context.Background(), input, plugin.SessionStartKindStartup)
-	elapsed := time.Since(start)
-
-	// Both hooks must have run and produced output. SessionStart is a context event,
-	// so plain stdout routes to ModelContext.
+	result := runner.RunSessionStartFor(context.Background(), Input{HookEventName: "SessionStart"}, plugin.SessionStartKindStartup)
+	// SessionStart is a context event, so plain stdout routes to ModelContext.
 	if len(result.ModelContext) != 2 {
-		t.Errorf("expected output from both hooks; got ModelContext=%v", result.ModelContext)
-	}
-	// Serial execution would take ≥200ms; a 350ms ceiling still proves concurrency
-	// while allowing headroom for slow CI shell-spawn overhead.
-	if elapsed > 350*time.Millisecond {
-		t.Errorf("expected parallel execution (serial would be ~200ms), took %v", elapsed)
+		t.Fatalf("hooks that met = %v, want both", result.ModelContext)
 	}
 }
 

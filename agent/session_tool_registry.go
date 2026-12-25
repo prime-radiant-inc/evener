@@ -430,7 +430,7 @@ func newToolDeps(s *Session) *toolDeps {
 		canQuietlyYield:                   s.canQuietlyYield,
 		recordQuietYield:                  s.recordQuietYield,
 		turnEndsProcess:                   s.cfg.TurnEndsProcess,
-		memoryToolsStripped:               memoryNamespaceUnavailable(s.cfg),
+		memoryToolsStripped:               memoryNamespaceUnavailable(&s.cfg),
 		toolNameMap:                       s.profile.ToolNameMap(),
 		nativeWebSearch:                   s.providerWebSearchEnabled(s.profile) && protocolInjectsNativeWebSearch(s.profile.Protocol()),
 		skill: func(name string) (skill.SkillMeta, bool) {

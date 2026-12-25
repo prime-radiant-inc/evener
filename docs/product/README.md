@@ -78,6 +78,11 @@ than an error state. The direction of the skew decides who adapts:
 | Local hub and remote hub over SSH | The local hub works with an older remote hub. | Remote-side code carries no fallback for a newer local hub. |
 | On-disk state | Every persisted format stays readable and every migration stays, because users skip versions. | Nothing is dropped on a time window alone. |
 
+One window runs the other way: from the installation of an update until the hub
+restarts, the old hub starts new and resumed sessions with the new program
+([details](../internals/evener-hub-operations.md#updating-the-hub-from-settings)). Restarting the hub
+ends it.
+
 The iPhone checks the paired hub's capabilities when offering an action.
 Shared items stay on the phone until their destination draft saves them.
 See [iPhone workspace recovery](message-recovery.md#iphone-workspace).
