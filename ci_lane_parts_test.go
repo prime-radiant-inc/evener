@@ -581,8 +581,9 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 	}
 }
 
-// A merge group runs no timing-budget, so the checks that need it accept that
-// one skip there. Any other event's skip, and any other lane's, fails them.
+// A merge group runs no timing-budget, so the required checks that need it
+// accept that one skip there. Any other event's skip, and any other lane's,
+// fails them. No job that needs it may be skipped along with it.
 func TestOnlyAMergeGroupSkipsTheTimingBudget(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skipf("jq not installed: %v", err)
@@ -599,12 +600,18 @@ func TestOnlyAMergeGroupSkipsTheTimingBudget(t *testing.T) {
 			lane, _ := need.(string)
 			needs = append(needs, lane)
 		}
-		if slices.Contains(needs, "timing-budget") {
+		if !slices.Contains(needs, "timing-budget") {
+			continue
+		}
+		if !strings.Contains(job.If, "always()") && !strings.Contains(job.If, "!cancelled()") {
+			t.Errorf("%s if = %q: a merge group would skip it with timing-budget", name, job.If)
+		}
+		if strings.Contains(job.Steps[0].Run, "REQUIRE_LANES") {
 			needing[name] = needs
 		}
 	}
 	if got := slices.Sorted(maps.Keys(needing)); !slices.Equal(got, []string{"tests", "web"}) {
-		t.Fatalf("%v need timing-budget, want tests and web", got)
+		t.Fatalf("required checks %v need timing-budget, want tests and web", got)
 	}
 	for name, needs := range needing {
 		passes := func(event string, results map[string]string) bool {
