@@ -19,8 +19,8 @@ extension ThreadStore: MutationThreadSource {
     }
 
     public var provisionalTarget: MutationTarget? {
-        // A history the hub keeps failing, or will never serve, has no read
-        // coming that could settle a message.
+        // No read has landed for a history the hub is failing, and none will
+        // for one it never serves, so nothing could settle a message.
         guard readFailure?.permanent != true, model?.history?.failed == nil,
               readFailure?.errorInfo != ErrorInfo.transcriptHistoryFailed.rawValue else { return nil }
         return model.map(MutationTarget.init) ?? restoredTarget ?? MutationTarget(ref: ref, threadId: "", instanceId: nil)
@@ -118,7 +118,11 @@ public final class SessionScope {
             ref: ref, runtime: context.mutations, source: thread, persistence: context.persistence,
             draftKey: "draft.\(hubID).\(ref)")
         self.composer = composer
-        questions = QuestionStore(source: thread) { [composer] text in try composer.sendText(text) }
+        let questions = QuestionStore(source: thread) { [composer] text in
+            try composer.sendText(text).clientMutationId
+        }
+        self.questions = questions
+        composer.onTakenBack = { [weak questions] id in questions?.takeBack(id) }
         approvals = ApprovalStore(ref: ref, source: thread, transport: context.mutations.transport)
         acpPermissions = AcpPermissionStore(ref: ref, source: thread, transport: context.mutations.transport)
         transcript = SessionTranscript(
@@ -127,7 +131,7 @@ public final class SessionScope {
             persistence: context.persistence, readingKey: "reading.\(hubID).\(ref)")
         // The read that settles this session's mutations is the one the
         // conversation folds.
-        context.mutations.attach(thread, to: ref)
+        context.mutations.attach(thread, to: ref) { [weak questions] id in questions?.takeBack(id) }
         checkpointRead = Task { [weak self] in
             guard let saved = await cached.value, !Task.isCancelled, let self,
                   !closed, thread.model == nil, thread.readFailure?.targetDeleted != true else { return }
@@ -235,10 +239,11 @@ public final class SessionScope {
         try verify(file)
     }
 
-    /// The session's name: the thread's once read, the Board row's before.
+    /// The session's name: the thread's once it has one, the Board row's before.
     public var title: String {
-        if let name = thread.model?.name, !name.isEmpty { return name }
-        return boardRow?.title.nonEmpty ?? transcript.savedCheckpoint?.title ?? ""
+        let name = thread.model?.name
+        if let name, !name.isEmpty, !SessionTitle.isStandIn(name) { return name }
+        return SessionTitle.best(name, boardRow?.title, transcript.savedCheckpoint?.title)
     }
 
     /// A fork can also have a parent ref. It does not belong to the
@@ -463,7 +468,7 @@ public final class SessionScope {
             return
         }
         guard var record = thread.conversationCheckpoint else { return }
-        if record.title.isEmpty, let title = boardRow?.title { record.title = title }
+        record.title = SessionTitle.best(record.title, boardRow?.title)
         guard record != lastCheckpoint else { return }
         lastCheckpoint = record
         checkpointWrite?.cancel()
@@ -534,6 +539,7 @@ struct SessionScopeContext {
     let display: TranscriptDisplayStore
     let threads: ThreadStores
     let mutations: MutationRuntime
+    let forks: UnansweredForks
     let persistence: any Persistence
     let cache: ConversationCache
     let cacheAccess: ConversationCache.Access

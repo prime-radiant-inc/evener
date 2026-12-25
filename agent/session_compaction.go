@@ -40,9 +40,14 @@ func (s *Session) Compact(ctx context.Context) error {
 		return admissionErr
 	}
 	defer release()
-	// Attribute the summarizer's LLM side calls to this session in the
-	// per-session API log (the per-attempt context only covers turn model calls).
-	ctx = llm.WithAPILogContext(ctx, s.id)
+	if err := s.compactionRefusal(); err != nil {
+		return err
+	}
+	return s.compact(ctx)
+}
+
+// compactionRefusal is why the session cannot compact on request now, or nil.
+func (s *Session) compactionRefusal() error {
 	// Refused while a question is pending (spec §5.3): summarizing away the
 	// transcript tail the pending question lives in would compact out from
 	// under the user's reply. Returning before any history read/mutation
@@ -53,11 +58,17 @@ func (s *Session) Compact(ctx context.Context) error {
 	if s.askPendingCount() > 0 {
 		return errors.New("a question is pending; reply or clear first")
 	}
-
 	if s.contextMgr == nil {
 		return errors.New("context manager not initialized")
 	}
+	return nil
+}
 
+// compact is Compact past its admission. The caller holds a retirement lease.
+func (s *Session) compact(ctx context.Context) error {
+	// Attribute the summarizer's LLM side calls to this session in the
+	// per-session API log (the per-attempt context only covers turn model calls).
+	ctx = llm.WithAPILogContext(ctx, s.id)
 	// /compact is server-exposed while a thread is active, and the
 	// askPendingCount() guard above does not check for an active round loop —
 	// so this can race another ForceCompact/ManageContext publisher
@@ -202,11 +213,10 @@ func (s *Session) bumpHistoryRevisionLocked() {
 // it burns another summarizer call to lose the same way, and a caller that
 // reports the loss must not call it a race the operator can win.
 //
-// A third, distinct outcome keeps ok=true: a staged retained- or rewrite-tail
-// copy write that fails mid-commit withholds the fold's compaction markers —
-// the transaction takes its own transcript lines back out, so the file holds
-// no marker that would discard originals whose replacements never landed
-// (#1158). The fold still published in memory, its live effects still flush,
+// A third, distinct outcome keeps ok=true: the fold's transcript entries are
+// one write, and one that fails records none of them, so the file holds no
+// marker that would discard originals whose replacements never landed. The
+// fold still published in memory, its live effects still flush,
 // and the next resume replays the transcript from before the compaction; the
 // marker-dependent flush effects (compaction-turn events, naming, the
 // reminder steering, PostCompact) stay with the anchor that never landed.
@@ -420,182 +430,87 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// this fold's own flush has run. Publications stamp strictly increasing
 	// revisions, so plain assignment is monotone.
 	s.newestPublishedFoldRevision = commit.publishedRevision
-	// What the transaction's own records will advance in memory: the pair
-	// log's last-write slot, the latest USER_INPUT entry index, and the
-	// conversation frontier the marker's record adopts — the frontier id and
-	// the covered inputs, whose durable carrier is the marker line itself, so
-	// a withheld marker rolls them back for later records to build on (the
-	// node's own fate is the withhold branch's, below).
-	lastRecordedBeforeCommit := s.lastRecorded
-	userInputEntryBeforeCommit := s.userInputEntry
-	frontierIDBeforeCommit := s.conversation.frontierID
-	inputsBeforeCommit := slices.Clone(s.conversation.inputs)
 	s.mu.Unlock()
 	if hook := s.cfg.testOnly.beforeFoldTranscriptCommit; hook != nil {
 		hook()
 	}
-	// Where this transaction's transcript records start. A staged tail write
-	// that fails below leaves the fold half-applied on disk: the markers are
-	// what a resume anchors on to discard every entry before them, and a
-	// marker whose replacement copies did not all land would silently drop
-	// the turns it folded away (#1158). Every writer on this file sits behind
-	// the attentionMu this transaction holds, so the boundary stays valid
-	// for the whole commit and the lines written since it are exactly this
-	// transaction's own.
-	writer := s.attachedTranscript()
-	boundary := writer.CaptureCommitBoundary()
-	// The capture also holds the file's recorded-entry notifications, and this
-	// flag holds the session's per-record published-length handoffs, for the
-	// whole commit: nothing the transaction records reaches a consumer until
-	// the commit's fate is settled, so no consumer keeps state for entries a
-	// retract may take out.
-	s.holdTranscriptPublications = true
-	var mergedTailWriteErrs []error
-	// The staged writer invokes this only after a marker lands and before
-	// new steering. Together the phases match the published history:
-	// marker, retained snapshot, staged steering, concurrent append pairs.
-	// The first failed copy ends the tail: every line this transaction wrote
-	// is about to be taken back out with the markers, so writing the rest
-	// only adds lines the retract must remove.
-	commit.replayRetainedLocked = func() {
-		for _, turn := range retainedTail {
-			if _, err := s.recordTranscriptLocked(turn, transcript.DoorDurable, transcript.PlaceVerbatim); err != nil {
-				mergedTailWriteErrs = append(mergedTailWriteErrs, err)
-				commit.stagedTailWriteFailed = true
-				return
-			}
+	// The fold's entries in their published order: its artifacts, the retained
+	// tail, its steering, the pairs recorded during the fold.
+	artifacts, steering := commit.stageTranscriptLocked()
+	// The kinds ResumeHistory anchors on, and only those. A fold that writes no
+	// marker moves no anchor — the request path publishes no fold at all when
+	// nothing folded — so the tails' own entries are already on the surviving
+	// side, and a copy of them behind an earlier marker would make the anchored
+	// read return them twice.
+	anchored := slices.ContainsFunc(artifacts, func(turn schema.Turn) bool { return turn.Kind.IsCompaction() })
+	var records []transcript.Placed
+	stage := func(place transcript.Placement, turns ...schema.Turn) {
+		for _, turn := range turns {
+			records = append(records, transcript.Placed{Turn: turn, Place: place})
 		}
 	}
-	markerLanded := commit.commitTranscriptsLocked()
-	// The rewrite exists only to carry these pairs PAST a marker this fold
-	// landed, because ResumeHistory anchors on the last one and discards
-	// everything before it. A fold that landed no marker moved no anchor — the
-	// request path publishes no fold at all when nothing folded — so the pairs'
-	// own entries are already on the surviving side and a copy of them is a pure
-	// duplicate: written anyway, an earlier fold's marker would make the
-	// anchored read return the pair twice. A staged write that already failed
-	// means the markers are coming back out, so there is no anchor to carry past
-	// either.
-	if markerLanded && !commit.stagedTailWriteFailed {
+	stage(transcript.PlaceSession, artifacts...)
+	if anchored {
+		stage(transcript.PlaceVerbatim, retainedTail...)
+	}
+	stage(transcript.PlaceSession, steering...)
+	if anchored {
 		for _, ref := range pairTail {
-			if !ref.recorded && ref.form == nil {
+			if !ref.recorded {
+				if ref.form != nil {
+					// The write returned nil yet recorded nothing — a turn held
+					// until the transcript attaches, or a placement with nothing
+					// to place — so the ref holds the sole surviving copy.
+					stage(transcript.PlaceSession, *ref.form)
+				}
 				continue // a tombstone: its write recorded nothing, so nothing re-appends
 			}
-			var persisted schema.Turn
-			if !ref.recorded {
-				// The write returned nil yet recorded nothing — a turn held until
-				// the transcript attaches, or a placement with nothing to place —
-				// so the ref holds the sole surviving copy of the form, re-appended
-				// as the in-RAM log always carried it.
-				persisted = *ref.form
-			} else if original, ok := pendingByOrdinal[ref.ordinal]; ok {
-				persisted = original
-			} else {
-				// The read phase validated every recorded ref's ordinal against
-				// the transcript snapshot, and attentionMu keeps the transcript
-				// closed to pair writes for the transaction's whole span. The
-				// placement stamps are stripped so the re-appended copy carries
-				// the same identity-less shape the pre-stamp capture the log used
-				// to hold produced: a post-marker duplicate must not read as a
-				// span member of its original.
-				persisted = entries[ref.ordinal].Turn
-				persisted.Format = 0
-				persisted.TurnID = ""
-				persisted.TurnKind = ""
-				ordinal := ref.ordinal
-				persisted.OriginalOrdinal = &ordinal
+			if original, ok := pendingByOrdinal[ref.ordinal]; ok {
+				stage(transcript.PlaceVerbatim, original)
+				continue
 			}
-			place := transcript.PlaceSession
-			if persisted.OriginalOrdinal != nil {
-				if _, ok := pendingByOrdinal[*persisted.OriginalOrdinal]; ok {
-					place = transcript.PlaceVerbatim
-				}
-			}
-			if _, err := s.recordTranscriptLocked(persisted, transcript.DoorDurable, place); err != nil {
-				mergedTailWriteErrs = append(mergedTailWriteErrs, err)
-				commit.stagedTailWriteFailed = true
-				break
-			}
+			// The read phase validated every recorded ref's ordinal against
+			// the transcript snapshot, and attentionMu keeps the transcript
+			// closed to pair writes for the transaction's whole span. The
+			// original's placement stamps are stripped: a copy must not read
+			// as a span member of its original.
+			persisted := entries[ref.ordinal].Turn
+			persisted.Format = 0
+			persisted.TurnID = ""
+			persisted.TurnKind = ""
+			ordinal := ref.ordinal
+			persisted.OriginalOrdinal = &ordinal
+			stage(transcript.PlaceSession, persisted)
 		}
 	}
-	// The withhold: a staged tail write failed, so the transcript commit is
-	// half-applied. Take this transaction's own lines back out — markers,
-	// the copies that landed, the steering — so no marker stands to discard
-	// originals whose replacements are missing, and the fold either completes
-	// fully or leaves the transcript as it was. The in-memory fold still
-	// stands: it won publication, its live effects are real, and the next
-	// resume replays the transcript from before the compaction rather than
-	// losing the folded turns — keep the original readable.
-	if len(mergedTailWriteErrs) > 0 {
-		removed, retractErr := writer.RetractToBoundary(boundary)
-		if removed {
-			commit.markerWithheld = true
-			s.mu.Lock()
-			// The transaction's records are gone, so the bookkeeping they
-			// advanced must not remember appends no reader can find: the pair
-			// log's last write, the USER_INPUT entry index, and the note the
-			// handoff turn was spending — its steering never landed, so the
-			// note must stay durably pending for the next cycle, behind the
-			// generation guard against a newer note.
-			s.lastRecorded = lastRecordedBeforeCommit
-			s.userInputEntry = userInputEntryBeforeCommit
-			// The conversation frontier the marker's record adopted is the one
-			// piece that must partly stay. The frontier ID and the covered
-			// inputs go back to their pre-commit values, so no later record
-			// chains onto a node whose durable carrier — the marker line — is
-			// gone: a reply or fold that named it would go unknown on resume,
-			// which replays the pre-compaction transcript where the node never
-			// existed. The node itself stays in the chain, marked retracted:
-			// the in-memory fold still stands, and its live marker references
-			// the node for the folded inputs' coverage. The next node a record
-			// actually carries replaces it there and inherits those
-			// references (replaceRetractedFrontierLocked).
-			s.conversation.frontierID = frontierIDBeforeCommit
-			s.conversation.inputs = inputsBeforeCommit
-			// A fold that minted no node changed no conversation state, so
-			// the standing retracted head stays: the earlier fold's live
-			// marker still references it for coverage, and clearing the name
-			// would orphan it in the chain — the next node a record carries
-			// would extend the same predecessor and fork the chain. A fold
-			// that did mint a node already replaced the standing head at its
-			// marker's adoption, so the assignment only ever names a node
-			// that stands live in the chain.
-			if commit.retractedFrontierID != "" {
-				s.conversation.retractedFrontierID = commit.retractedFrontierID
-			}
-			if commit.restoreNoteLocked != nil {
-				commit.restoreNoteLocked()
-			}
-			s.mu.Unlock()
+	// One write records them all or none: a marker is what a resume anchors on
+	// to discard every entry before it, so it must never stand without the
+	// copies of the entries it folded away. When none is recorded, the
+	// in-memory fold still stands: it won publication, its live effects are
+	// real, and the next resume replays the transcript from before it.
+	commitErr := s.recordCommitLocked(records)
+	if commitErr != nil {
+		commit.markerWithheld = anchored
+		s.mu.Lock()
+		s.retainRetractedFrontierLocked(commit.frontier)
+		// The handoff turn the note was spent on never landed, so the note
+		// must stay durably pending for the next cycle, behind the generation
+		// guard against a newer note.
+		if commit.restoreNoteLocked != nil {
+			commit.restoreNoteLocked()
 		}
-		if retractErr != nil {
-			mergedTailWriteErrs = append(mergedTailWriteErrs, retractErr)
-		}
-	} else {
-		// The commit stands: the held recorded-entry notifications fire, in
-		// the order their entries were written.
-		writer.ReleaseCommitBoundary()
+		s.mu.Unlock()
 	}
-	// Every path ends the publication hold here and publishes the one settled
-	// boundary: the published-length handoff is monotone, so a fold that
-	// stands publishes its full commit, a withheld one publishes a length the
-	// consumer's high-water mark already covers (and never published the
-	// vanished intermediate lengths at all), and a failed retract publishes
-	// the lines that are still standing.
-	s.holdTranscriptPublications = false
-	s.publishTranscriptLocked(writer.RecordedLength())
+	s.publishTranscriptLocked(s.attachedTranscript().RecordedLength())
 	s.attentionMu.Unlock()
-	for _, err := range mergedTailWriteErrs {
-		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+	if commitErr != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", commitErr)})
 	}
 	if commit.markerWithheld {
 		s.emit(events.WarningData{Message: "a staged transcript write failed, so this compaction's marker was withheld: the compaction stands in memory, and a restart replays this session's transcript from before it"})
-	} else if len(mergedTailWriteErrs) > 0 {
-		s.emit(events.WarningData{Message: "a staged transcript write failed and the fold's compaction marker could not be taken back out: a restart replays this session's transcript from the compaction and may lose the folded turns"})
 	}
-	// The fold's buffered marker/steering writes and its durable merged-tail
-	// copies each queue a diagnostic when a whole line landed but did not sync;
-	// this is the fold's one owner for surfacing them, outside the door.
+	// A commit whose lines all landed but did not sync queues a diagnostic; this
+	// is the fold's one owner for surfacing it, outside the door.
 	s.surfaceTranscriptWarnings()
 	if hook := s.cfg.testOnly.beforeFoldSideEffectsFlush; hook != nil {
 		hook()
@@ -786,6 +701,12 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		} else {
 			s.contextMgr.ForceCompact(compactionCtx, &histCopy, instructions, emitFn)
 		}
+		if err := ctx.Err(); err != nil && trigger == triggerManual {
+			// The summarizer's failure leaves the deterministic checkpoint to
+			// publish. A compaction that was ended publishes nothing: the
+			// history stays as it was.
+			return false, err
+		}
 		postLen := len(histCopy)
 		injected, _ := foldInjected()
 
@@ -877,14 +798,11 @@ func (s *Session) steerCompactionTranscriptReminderForFold(publishedRevision int
 // atomically with the history swap — between a publish and a deferred clear
 // the note would stay globally visible, so a concurrent fold could re-inject
 // it, and an unconditional clear could erase a newer note pinned mid-fold.
-// commitTranscriptsLocked appends the fold's own transcript entries and MUST
-// run under the same attentionMu hold that decided the publish; it reports
-// whether a CHECKPOINT/SUMMARY marker actually landed, which decides whether
-// the tail rewrite has an anchor to carry pairs past. After a marker lands it
-// calls replayRetainedLocked before writing new steering, preserving published
-// order while concurrent append pairs remain after the steering. flush commits the
-// remaining deferred effects, outside the locks. A losing fold runs none of
-// them.
+// stageTranscriptLocked returns the fold's own transcript entries, its
+// compaction turns and its steering. The publisher records them, with the tails
+// they need, under the same attentionMu hold that decided the publish. flush
+// commits the remaining deferred effects, outside the locks. A losing fold runs
+// none of them.
 //
 // publishedRevision is the historyRevision this fold's publish produced,
 // set by the publisher inside the publish's s.mu critical section: flush
@@ -910,14 +828,13 @@ func (s *Session) steerCompactionTranscriptReminderForFold(publishedRevision int
 // critical section — minting the publication identity from the persisted
 // lifecycle revision it stamps — and stages the resulting handoff receipt;
 // the receipt is attached to the fold's compaction turns by
-// commitTranscriptsLocked and delivered (with its metadata save) by
+// stageTranscriptLocked and delivered (with its metadata save) by
 // commitSkillCompactionPublication after the flush.
 type foldCommit struct {
 	prepareVoicePresentationLocked func(schema.Turn, []schema.Turn)
 	prepareConversationLocked      func([]string, []schema.Turn)
 	claimNoteLocked                func()
-	commitTranscriptsLocked        func() bool
-	replayRetainedLocked           func()
+	stageTranscriptLocked          func() (artifacts, steering []schema.Turn)
 	flush                          func()
 	resetEnvContextTrackerLocked   func(bool)
 	publishedRevision              int
@@ -926,37 +843,24 @@ type foldCommit struct {
 	stagedCompactionCount          func() int
 	claimCompactionLocked          func()
 	receipt                        *schema.SkillCompactionReceipt
-	// stagedTailWriteFailed records that a staged retained- or rewrite-tail
-	// copy could not be written during the transcript commit: the markers
-	// that already landed must be taken back out (see publishFoldTransaction),
-	// and the commit writes no further records for this fold — no steering,
-	// no rewrite copies. Set and read only under the publication
-	// transaction's attentionMu, in the committing goroutine.
-	stagedTailWriteFailed bool
-	// markerWithheld records that the publisher took this fold's transcript
-	// commit back out: no marker, copy or steering line of this fold's is in
-	// the file, and the next resume replays the transcript from before the
+	// markerWithheld records that the fold's transcript commit was not
+	// recorded: no marker, copy or steering line of this fold's is in the
+	// file, and the next resume replays the transcript from before the
 	// compaction. The in-memory fold still stands, so flush keeps the effects
 	// that describe the live session and skips the ones that announce the
 	// durable anchor the transcript never received.
 	markerWithheld bool
 	// restoreNoteLocked, when a fold captured a pinned note for handoff, puts
-	// the claimed note back when the transcript commit is withheld: the
+	// the claimed note back when the transcript commit is not recorded: the
 	// handoff steering never landed, so the note must survive the restart the
 	// next resume replays to. Generation-guarded, like the claim it reverses;
 	// runs under s.mu inside the withhold branch. See restorePinnedNoteLocked.
 	restoreNoteLocked func()
-	// retractedFrontierID names the conversation frontier node this fold
-	// minted when the transcript commit is withheld: the marker line was
-	// that node's durable carrier, so the node stays in the chain as a
-	// live-only head (the in-memory fold's marker still references it for
-	// coverage) while the frontier ID and covered inputs go back to their
-	// pre-commit values. The next node a record actually carries replaces it
-	// (see replaceRetractedFrontierLocked). Empty when the fold minted no
-	// node, which is also when the withhold changes no conversation state.
-	// Written by prepareConversationLocked before the commit, read under s.mu
-	// inside the withhold branch.
-	retractedFrontierID string
+	// frontier is the conversation frontier node this fold minted, nil when it
+	// minted none. The marker's record adopts it; a withheld commit keeps it as
+	// a live-only head (see retainRetractedFrontierLocked). Written by
+	// prepareConversationLocked before the commit.
+	frontier *schema.ConversationFrontier
 }
 
 // foldPublicationID renders the winning publication's identity from the
@@ -1139,26 +1043,28 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			}
 			return
 		}
+		if warning, ok := data.(events.WarningData); ok && warning.SummaryFailure != nil && trigger == triggerManual && ctx.Err() != nil {
+			return // whoever asked for it, or the close, ended the summary call
+		}
 		s.emit(data)
 	}
-	// commitTranscriptsLocked and flush are the two staged-commit phases a
+	// stageTranscriptLocked and flush are the two staged-commit phases a
 	// winning publish runs, in order — a losing fold runs NEITHER: it must
 	// leave the pinned note intact, write no transcript entries, emit no
 	// compaction/steering events, launch no
 	// session-naming, inject no task-list steering, and not reset the
 	// self-compact nudge latch.
 	//
-	// commitTranscriptsLocked appends the fold's own transcript entries
-	// (checkpoint/summary turns, retained replay, then injected steering,
-	// in their published order) while the publication transaction still holds
+	// stageTranscriptLocked completes the fold's own transcript entries
+	// (checkpoint/summary turns and injected steering), which the publisher
+	// records while the publication transaction still holds
 	// attentionMu — the transcript door — so no concurrently recorded
 	// turn's entry can sequence between the publish and these markers
 	// (ResumeHistory anchors on the LAST compaction marker and discards
 	// everything before it, so a late marker would silently drop every turn
 	// recorded after the fold). It also attaches the publication's staged
 	// handoff receipt to each compaction turn, so the durable transcript
-	// carries the typed record a restart reconciles from. Write errors are
-	// carried into flush, where emitting is safe again.
+	// carries the typed record a restart reconciles from.
 	commit := &foldCommit{}
 	var compactSummary string
 	commit.prepareVoicePresentationLocked = func(latest schema.Turn, published []schema.Turn) {
@@ -1197,7 +1103,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		conversationRef = s.conversation.frontierID
 		if conversationNode != nil {
 			conversationRef = conversationNode.ID
-			commit.retractedFrontierID = conversationNode.ID
+			commit.frontier = conversationNode
 		}
 		last := len(pendingCompactionTurns) - 1
 		pendingCompactionTurns[last].ConversationFrontier = conversationNode
@@ -1209,9 +1115,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			}
 		}
 	}
-	var compactionTurnWriteErrs []error
-	var steeringWriteErrs []error
-	commitTranscriptsLocked := func() bool {
+	commit.stageTranscriptLocked = func() (artifacts, steering []schema.Turn) {
 		// The text PostCompact reports as compact_summary: the fold's last
 		// summary turn, else its last checkpoint, else empty. Read here, at the
 		// transcript commit, because every layer has reported by now; flush only
@@ -1229,28 +1133,10 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 				pendingCompactionTurns[i].SkillState = state
 			}
 		}
-		compactionTurnWriteErrs = make([]error, len(pendingCompactionTurns))
-		// The kinds ResumeHistory anchors on, and only those: any other
-		// compaction turn kind moves no anchor, so it cannot gate the tail
-		// rewrite.
-		markerLanded := false
-		for i, turn := range pendingCompactionTurns {
-			compactionTurnWriteErrs[i] = s.writeTranscriptLocked(turn)
-			if compactionTurnWriteErrs[i] == nil && turn.Kind.IsCompaction() {
-				markerLanded = true
-			}
+		for _, record := range pendingSteering {
+			steering = append(steering, record.turn)
 		}
-		if markerLanded && commit.replayRetainedLocked != nil {
-			commit.replayRetainedLocked()
-		}
-		// The fold's steering goes with the anchor. A staged tail write that
-		// failed means the markers this fold landed are coming back out, so
-		// steering that describes them would be stale guidance the moment it
-		// landed — and duplicate guidance on the fold's next attempt.
-		if !commit.stagedTailWriteFailed {
-			steeringWriteErrs = s.writeSteeringTurnRecordsLocked(pendingSteering)
-		}
-		return markerLanded
+		return pendingCompactionTurns, steering
 	}
 	commit.resetEnvContextTrackerLocked = func(removed bool) {
 		if removed && len(pendingCompactionTurns) > 0 {
@@ -1278,14 +1164,14 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		for _, ccd := range pendingCompactionEvents {
 			s.emit(ccd)
 		}
-		for i, turn := range pendingCompactionTurns {
+		for _, turn := range pendingCompactionTurns {
 			// A withheld marker announces nothing — no event, no session
 			// naming — but the fold-dependent effects still run inside
 			// handleCompactionTurnEffects: the in-memory fold stands.
-			s.handleCompactionTurnEffects(turn, compactionTurnWriteErrs[i], superseded, commit.publishedRevision, commit.markerWithheld)
+			s.handleCompactionTurnEffects(turn, nil, superseded, commit.publishedRevision, commit.markerWithheld)
 		}
 		if !commit.markerWithheld {
-			s.emitSteeringTurnRecords(pendingSteering, steeringWriteErrs)
+			s.emitSteeringTurnRecords(pendingSteering)
 		}
 		if artifactProduced && !superseded && !commit.markerWithheld {
 			// The reminders point a reader at the transcript for the detail
@@ -1390,7 +1276,6 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			noteClaim.restore()
 		}
 	}
-	commit.commitTranscriptsLocked = commitTranscriptsLocked
 	commit.flush = flush
 	return ctx, emitFn, commit, foldInjected
 }
@@ -1609,47 +1494,11 @@ func appendSteeringMessagesToHistory(history *[]schema.Turn, messages []preCompa
 	return records
 }
 
-// writeSteeringTurnRecordsLocked appends the records' turns to the
-// transcript. Callers hold attentionMu (the publication transaction's
-// transcript-commit phase). The returned errors align with records; they are
-// reported later by emitSteeringTurnRecords, outside the locks, where
-// emitting is safe.
-func (s *Session) writeSteeringTurnRecordsLocked(records []steeringTurnRecord) []error {
-	if len(records) == 0 {
-		return nil
-	}
-	errs := make([]error, len(records))
-	for i, record := range records {
-		if appendTurn := s.cfg.testOnly.appendCompactionTurn; appendTurn != nil {
-			errs[i] = appendTurn(record.turn)
-			continue
-		}
-		errs[i] = s.writeTranscriptLocked(record.turn)
-	}
-	return errs
-}
-
-// emitSteeringTurnRecords reports the records' transcript-write outcomes and
-// their EventSteeringInjected events; errs aligns with records.
-func (s *Session) emitSteeringTurnRecords(records []steeringTurnRecord, errs []error) {
-	for i, record := range records {
-		if i < len(errs) && errs[i] != nil {
-			s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", errs[i])})
-		}
+// emitSteeringTurnRecords reports the records' EventSteeringInjected events.
+func (s *Session) emitSteeringTurnRecords(records []steeringTurnRecord) {
+	for _, record := range records {
 		s.emit(events.SteeringInjectedData{Text: record.text, Kind: record.kind})
 	}
-}
-
-// flushSteeringTurnRecords writes and reports records in one step, for a
-// caller outside any publication transaction. No production caller remains
-// since the transaction split — writeSteeringTurnRecordsLocked and
-// emitSteeringTurnRecords own the fold path — so this survives as the
-// one-step convenience the package tests drive directly.
-func (s *Session) flushSteeringTurnRecords(records []steeringTurnRecord) {
-	s.attentionMu.Lock()
-	errs := s.writeSteeringTurnRecordsLocked(records)
-	s.attentionMu.Unlock()
-	s.emitSteeringTurnRecords(records, errs)
 }
 
 // buildCompactionMeta gathers session-level metadata for enriching compaction summaries.

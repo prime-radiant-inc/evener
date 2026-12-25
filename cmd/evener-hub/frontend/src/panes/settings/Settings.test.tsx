@@ -64,8 +64,7 @@ beforeAll(() => {
   installLocalStorage(new MemoryStorage());
 });
 
-// jsdom does not implement window.matchMedia at all - useIsMobile.test.ts's
-// own header comment documents this; every test file that drives mobile
+// jsdom's own matchMedia describes one fixed desktop-width window; every test file that drives mobile
 // layout stubs it locally (no shared test-utils module in this project -
 // see stores/threads.test.ts's own precedent for duplicating rather than
 // sharing this kind of helper).
