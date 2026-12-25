@@ -2,10 +2,10 @@
 // Covers generation safety, notification routing, draft preservation,
 // conflict restore, and no auto-retry.
 
-import type { AnyNotification, ThreadItem } from "@evener/appwire-client";
-import { liveAskQuestions, sessionControls, TURN_RUNNING } from "@evener/appwire-client";
+import type { AnyNotification, OverlayItem, ThreadItem } from "@evener/appwire-client";
+import { hydrateThread, liveAskQuestions, sessionControls, TURN_RUNNING } from "@evener/appwire-client";
 import { describe, expect, it } from "vitest";
-import type { MobileTimelineItem } from "../../projectedRows";
+import { type MobileTimelineItem, projectConversation } from "../../projectedRows";
 import { projectNativeTranscript } from "../../transcriptPresentation";
 import type { ConversationReadProjection } from "../services/conversation";
 import { createConversationStore, MAX_ITEM_BYTES, TRUNCATION_MARKER } from "./conversation";
@@ -17,9 +17,11 @@ import {
 	commandExecItem,
 	evenerWith,
 	historyUpdated,
+	loadFillerPage,
 	makeConversation,
 	makeReadProjectionResult,
 	makeThread,
+	makeTurn,
 	openProjectedThreadWith,
 	openRunningTurn,
 	openedStore,
@@ -142,6 +144,139 @@ describe("ConversationStore", () => {
 			expect(store.getState().conversation?.status.type).toBe("idle");
 			expect(store.getState().conversation?.activeTurnId).toBe("t1");
 		});
+
+		// history/updated carries only what the recorded entries changed. It
+		// describes a turn by its scalars, whatever its itemsView says, so an
+		// item of that turn it does not name is unchanged.
+		it("keeps every item of a turn on screen while later frames name only what changed in it", async () => {
+			const { service, store } = await openRunningTurn([], {}, true);
+			const recorded = (item: ThreadItem, entry: number): ThreadItem =>
+				({
+					...item,
+					turnId: "t1",
+					transcriptKey: `key-${entry}`,
+					position: { entry, item: 0 },
+					version: entry + 1,
+				}) as ThreadItem;
+			const shown = () => rows(store).map((row) => row.id);
+			const frame = (length: number, status: string, items: ThreadItem[]) =>
+				store.getState().applyNotification(
+					historyUpdated({
+						snapshot: { incarnation: "inc-1", length },
+						turns: [{ id: "t1", itemsView: "full", status, version: length }],
+						items,
+					}),
+				);
+
+			frame(1, "inProgress", [recorded(userMessageItem("question", "run it"), 0)]);
+			frame(2, "inProgress", [recorded(commandExecItem("command", "shell", "inProgress"), 1)]);
+			expect(shown()).toEqual(["question", "command"]);
+			// The step completes, then the answer is recorded, then the turn ends.
+			frame(3, "inProgress", [{ ...recorded(commandExecItem("command", "shell"), 1), version: 3 }]);
+			expect(shown()).toEqual(["question", "command"]);
+			frame(4, "inProgress", [recorded(agentMessageItem("answer", "done"), 3)]);
+			expect(shown()).toEqual(["question", "command", "answer"]);
+			frame(5, "completed", []);
+			expect(shown()).toEqual(["question", "command", "answer"]);
+
+			// What the session no longer has goes with the read that replaces its history.
+			const replaced = makeReadProjectionResult(
+				makeThread({
+					turns: [
+						makeTurn({
+							id: "t1",
+							status: "completed",
+							items: [
+								recorded(userMessageItem("question", "run it"), 0),
+								recorded(agentMessageItem("answer", "done"), 1),
+							],
+						}),
+					],
+				}),
+				ALL_TRUE_CAPS,
+				true,
+			).conversation;
+			service.readProjectionResult = readServing(
+				{ ...replaced, history: replaced.history && { ...replaced.history, incarnation: "inc-2" } },
+				null,
+			);
+			await store.getState().rehydrate(service);
+			expect(shown()).toEqual(["question", "answer"]);
+		});
+
+		// Live output belongs to its round and leaves with it. A merge that takes
+		// place meanwhile must not make it part of the recorded history, where
+		// nothing would end it.
+		it.each(["a read of the session", "an older page"])(
+			"replaces a live answer with the recorded one after %s arrived in between",
+			async (merge) => {
+				const question = {
+					...userMessageItem("question", "say it"),
+					turnId: "t1",
+					transcriptKey: "key-question",
+					position: { entry: 40, item: 0 },
+					version: 41,
+				} as ThreadItem;
+				const live = (text: string): OverlayItem => ({
+					key: "preview:call-1",
+					kind: "preview",
+					turnId: "t1",
+					roundId: "round-1",
+					callId: "call-1",
+					item: { ...agentMessageItem("preview:call-1", text), turnId: "t1", callId: "call-1", status: "inProgress" },
+				});
+				const read = (text: string) =>
+					projectConversation(
+						hydrateThread(
+							{
+								thread: runningTurnThread([question]),
+								bootGeneration: "1",
+								epoch: 1,
+								snapshot: { incarnation: "inc-1", length: 41 },
+								overlay: [live(text)],
+							},
+							"ref-1",
+							0,
+						),
+					);
+				const service = new FakeConversationService();
+				service.readProjectionResult = readServing(read("part one"), null);
+				const store = createConversationStore();
+				await store.getState().openProjected(service, "ref-1");
+				if (merge === "an older page") await loadFillerPage(store, service);
+				else await store.getState().rehydrate(service);
+				const answers = () => rows(store).filter((row) => row.kind === "assistant" && row.turnId === "t1");
+				expect(answers()).toHaveLength(1);
+
+				store.getState().applyNotification({
+					method: "overlay/delta",
+					params: { threadId: "thread-1", ref: "ref-1", key: "preview:call-1", field: "text", delta: " part two" },
+				} as AnyNotification);
+				expect(answers()).toHaveLength(1);
+				store.getState().applyNotification(
+					historyUpdated({
+						snapshot: { incarnation: "inc-1", length: 42 },
+						turns: [{ id: "t1", itemsView: "full", status: "inProgress", version: 42 }],
+						items: [
+							{
+								...agentMessageItem("answer", "part one part two"),
+								turnId: "t1",
+								callId: "call-1",
+								roundId: "round-1",
+								transcriptKey: "key-answer",
+								position: { entry: 41, item: 0 },
+								version: 42,
+							} as ThreadItem,
+						],
+					}),
+				);
+				store.getState().applyNotification({
+					method: "overlay/end",
+					params: { threadId: "thread-1", ref: "ref-1", roundId: "round-1" },
+				} as AnyNotification);
+				expect(answers()).toMatchObject([{ id: "answer", markdown: "part one part two", streaming: false }]);
+			},
+		);
 
 		it("leaves the status to the status frame on turn/completed", async () => {
 			const { store } = await openedStore(makeConversation({ status: { type: "active" } }));

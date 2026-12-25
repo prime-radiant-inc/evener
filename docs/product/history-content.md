@@ -380,6 +380,15 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+`history/updated` names only the turns and items whose recorded entries changed,
+and its turns carry no item list. Every client keeps an item the update leaves
+out, also when the update ends the item's turn: the finished steps and the
+answer stay on screen without waiting for a read. An item the session no longer
+has goes when a read replaces the held history. Live rows are never part of the
+held history, also when a read or an older page is merged while they show: only
+the overlay ends them, so a row merged into the history would stand beside the
+recorded one for good.
+
 The browser applies every `overlay/delta` as it arrives. For a Live session
 held only in the background, each fragment updates the in-memory reply or
 tool output. The first reader of the display turns gets all the fragments
