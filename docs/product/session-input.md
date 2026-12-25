@@ -179,9 +179,10 @@ session's news for its idle delegates wait with them, and the retry that would
 pass that news on does not wake the session. A start that waits behind a parked
 message or a person's parked steer waits with it until the hold is released, or
 until nothing parked is left ahead of it. A start with nothing parked ahead of it
-runs once the Stop is done. A fresh start, queue, steer, drain or promote clears
-both holds and wakes the session for what waited; removing one queued entry does
-not. Holds survive worker exit, Stop timeout and harness
+runs once the Stop is done. A turn begun by a notice, such as the end of a
+background job, leaves parked steers alone. A fresh start, queue, steer, drain or
+promote clears both holds and wakes the session for what waited; removing one
+queued entry does not. Holds survive worker exit, Stop timeout and harness
 failure. An admitted Stop keeps durable ownership until it completes even if the
 requesting client disconnects, so a retry reports the recorded receipt as
 replayed. A harness failure retires the generation without setting a hold, so
