@@ -989,8 +989,10 @@ announces (a COMMUNICATE message or a turn completion was not recorded);
 ordinary append failures keep the session running with a warning. The stopped
 session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
 its recovery: it retries with backoff while it stays open, reopening a poisoned
-writer, and admits input again once the transcript takes entries and holds the
-completion the stopped turn owes, with the status that turn ended with. Every
+writer, and admits input again once the
+[mutation journal](../../agent/session_client_mutation.go) holds that the
+stopped turn is over, so nothing runs that turn again, and the transcript takes
+entries and holds the completion it owes, with the status it ended with. Every
 later entry therefore follows that completion, and history never misses what a
 client was shown. Messages accepted during the stop wait in the mutation journal
 and run when it ends; an active goal continues after a turn that had completed.
