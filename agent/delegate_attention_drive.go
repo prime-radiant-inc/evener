@@ -446,6 +446,12 @@ func (s *Session) drivePendingDelegateAttention() bool {
 	if hook := s.cfg.testOnly.afterDelegateAttentionRestore; hook != nil {
 		hook(delegateID, sub)
 	}
+	// A report put aside for the delegate refuses the start, and while the
+	// delegate owes attention no other turn of it runs to take the report. The
+	// drive itself cannot: a delivery may wake it under its own lock.
+	if sub.sess.hasPendingDelegateDeliveries() && !sub.sess.turnInFlight() {
+		sub.sess.flushDelegateDeliveriesAtBoundary()
+	}
 	owner.driveDelegateAttention(sub)
 	if s.delegateController.hasPendingDelegateAttention() {
 		s.scheduleDelegateAttentionRetry()

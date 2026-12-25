@@ -888,6 +888,7 @@ func (c *delegateTreeController) commitStart(reservation *delegateStartReservati
 		cancel = c.releaseReservationLocked(record)
 		return delegateStartCommit{}, err
 	}
+	delete(c.runBars, record.delegateID)
 	delete(c.reservations, record.token)
 	if record.done != nil {
 		close(record.done)
