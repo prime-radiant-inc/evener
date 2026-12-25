@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -575,11 +576,14 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
 	for _, d := range r.Ends {
-		from := c.At
-		if d.Why == "stopped" { // pressed a moment before the model was asked
+		from, until := c.At, d.At
+		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
+			if done := r.heededAt(d); done != math.MaxInt64 {
+				until = max(until, done)
+			}
 		}
-		if d.Session == c.Session && d.At >= from && d.At <= c.Ended+2e6 {
+		if d.Session == c.Session && until >= from && d.At <= c.Ended+2e6 {
 			return true
 		}
 	}

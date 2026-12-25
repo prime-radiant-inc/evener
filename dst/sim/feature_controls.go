@@ -122,6 +122,9 @@ var _ = Register(&Feature{
 				}
 				if p.Goal != nil && p.Goal.Status == "active" && p.Status == "idle" {
 					what := fmt.Sprintf("%s: goal %q of chat %d is active, but nothing works on it", id, p.Goal.Objective, chat.Slot)
+					if r.restsOnStop(chat) {
+						continue
+					}
 					if r.diedSince(chat, 0) { // it goes on when somebody writes, docs/product/friction.md
 						r.W.known("R07", what)
 					} else {
@@ -165,6 +168,20 @@ var _ = Register(&Feature{
 // diedSince reports whether a daemon of the conversation has ended.
 func (r *Runner) diedSince(chat *Chat, at int64) bool {
 	return slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == chat.ID && e.Why == "died" && e.At >= at })
+}
+
+// restsOnStop reports whether nothing has happened in the conversation since
+// somebody pressed Stop. A goal stays active then and waits for a message.
+func (r *Runner) restsOnStop(chat *Chat) bool {
+	last := int64(0)
+	for _, c := range r.W.Provider.Calls {
+		if c.Session == chat.ID && !c.Side {
+			last = c.At
+		}
+	}
+	return slices.ContainsFunc(r.Ends, func(e End) bool {
+		return e.Session == chat.ID && e.Why == "stopped" && r.heededAt(e) >= last-1e6
+	})
 }
 
 // goalEnded reports whether the model may have ended the goal of the
