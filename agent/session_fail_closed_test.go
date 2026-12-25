@@ -916,6 +916,42 @@ func TestAStoppedTurnIsNotRunAgain(t *testing.T) {
 	}
 }
 
+// A turn a full disk stopped is over for the next process too: the closing
+// session says so in every file that takes writes, and one of them is enough.
+func TestAStoppedTurnIsNotRunAgainAfterARestart(t *testing.T) {
+	for name, tc := range map[string]struct{ storeRecovers, transcriptRecovers bool }{
+		"both files recover before the close": {storeRecovers: true, transcriptRecovers: true},
+		"only the transcript recovers":        {transcriptRecovers: true},
+		"only the store recovers":             {storeRecovers: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
+			served := serveFailClosedSession(s)
+			transcriptFull, storeFull := stopOnAFullDisk(t, s, adapter)
+			transcriptFull.Store(!tc.transcriptRecovers)
+			storeFull.Store(!tc.storeRecovers)
+			served.settle(s)
+
+			calls := 0
+			restarted := &executionAdapter{}
+			for range 3 {
+				restarted.script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "answered"), nil
+				})
+			}
+			restored := restoreExecutionSessionWith(t, s.stateDir, s.ID(), restarted)
+			if err := runAcceptedInput(restored); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 {
+				t.Errorf("%d model calls after the restart, want the waiting message's one", calls)
+			}
+			requireStoppedTurnOver(t, restored)
+		})
+	}
+}
+
 // A closing session saves the settlement its disk refused.
 func TestClosingSavesTheSettlementTheDiskRefused(t *testing.T) {
 	s, adapter := newFailClosedSessionWithClock(t, nil, agenttest.NewFakeClock())
@@ -1007,33 +1043,81 @@ func TestAStoppedSessionResumesAfterEveryTranscriptFailure(t *testing.T) {
 	}
 }
 
+// unsyncableFs is the real filesystem on a disk that, while broken is set,
+// takes bytes but neither syncs them nor takes them back.
+type unsyncableFs struct {
+	afero.Fs
+	broken *atomic.Bool
+}
+
+func (fs unsyncableFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return unsyncableFile{File: f, broken: fs.broken}, nil
+}
+
+type unsyncableFile struct {
+	afero.File
+	broken *atomic.Bool
+}
+
+func (f unsyncableFile) Sync() error {
+	if f.broken.Load() {
+		return syscall.EIO
+	}
+	return f.File.Sync()
+}
+
+func (f unsyncableFile) Truncate(size int64) error {
+	if f.broken.Load() {
+		return syscall.EIO
+	}
+	return f.File.Truncate(size)
+}
+
 // A goal the stop kept from its next continuation gets it once the session
-// runs again: the completed turn before it left the goal active.
+// runs again: the completed turn before it left the goal active, however many
+// tries its completion took to reach the disk.
 func TestAStoppedSessionContinuesItsGoal(t *testing.T) {
-	clk := agenttest.NewFakeClock()
-	s, adapter := newFailClosedSessionWithClock(t, nil, clk)
-	served := serveFailClosedSession(s)
-	var kicks atomic.Int32
-	s.SetKickFunc(func(string) { kicks.Add(1) })
-	var healed atomic.Bool
-	refuseEntriesUntil(t, s, schema.TurnCompletion, &healed)
-	adapter.script(func(ctx context.Context) (llm.Response, error) {
-		if _, err := s.SetGoal(ctx, "finish the task"); err != nil {
-			t.Error(err)
-		}
-		return agenttest.CommunicateResponse(true, "started"), nil
-	})
-	_, _ = s.ProcessInput(context.Background(), "work", nil)
-	if got := kicks.Load(); got != 0 {
-		t.Fatalf("a stopped session started %d goal continuations", got)
+	for name, unsyncedFirst := range map[string]bool{
+		"the first retry records the completion":     false,
+		"the first retry cannot sync the completion": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+			served := serveFailClosedSession(s)
+			var kicks atomic.Int32
+			s.SetKickFunc(func(string) { kicks.Add(1) })
+			var healed, unsyncable atomic.Bool
+			useTranscriptDisk(t, s, entryRefusingFs{Fs: unsyncableFs{Fs: afero.NewOsFs(), broken: &unsyncable}, kind: schema.TurnCompletion, healed: &healed})
+			adapter.script(func(ctx context.Context) (llm.Response, error) {
+				if _, err := s.SetGoal(ctx, "finish the task"); err != nil {
+					t.Error(err)
+				}
+				return agenttest.CommunicateResponse(true, "started"), nil
+			})
+			_, _ = s.ProcessInput(context.Background(), "work", nil)
+			healed.Store(true)
+			if unsyncedFirst {
+				unsyncable.Store(true)
+				clk.Advance(jobNotificationRetryMaxDelay)
+				clk.Drain()
+				unsyncable.Store(false)
+			}
+			if got := kicks.Load(); got != 0 {
+				t.Fatalf("a stopped session started %d goal continuations", got)
+			}
+			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Drain()
+			if got := kicks.Load(); got != 1 {
+				t.Fatalf("%d goal continuations after the stop ended, want 1", got)
+			}
+			served.settle(s)
+		})
 	}
-	healed.Store(true)
-	clk.Advance(jobNotificationRetryMaxDelay)
-	clk.Drain()
-	if got := kicks.Load(); got != 1 {
-		t.Fatalf("%d goal continuations after the stop ended, want 1", got)
-	}
-	served.settle(s)
 }
 
 // A stopped session that closes before its next retry still records the

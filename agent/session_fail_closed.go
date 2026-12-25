@@ -65,6 +65,9 @@ type failClosedStop struct {
 	refusal error
 	// announced is set once the stop's diagnostic is emitted.
 	announced atomic.Bool
+	// turnCompleted is whether the turn that owed its completion to the stop
+	// had completed. attentionMu guards it.
+	turnCompleted bool
 }
 
 // failClosed stops a served session for cause: the running execution is
@@ -156,8 +159,9 @@ func (s *Session) repairStoppedTranscript() (completed bool, err error) {
 			return false, err
 		}
 	}
+	stop := s.failedClosed.stop.Load()
 	if owed := s.failedClosed.owedCompletion; owed != nil {
-		completed = owed.Completion.Status == schema.TurnCompleted
+		stop.turnCompleted = owed.Completion.Status == schema.TurnCompleted
 	}
 	if err := s.recordOwedCompletionLocked(); err != nil {
 		return false, err
@@ -166,7 +170,7 @@ func (s *Session) repairStoppedTranscript() (completed bool, err error) {
 		return false, err
 	}
 	s.failedClosed.stop.Store(nil)
-	return completed, nil
+	return stop.turnCompleted, nil
 }
 
 // recordOwedCompletionLocked records the completion the stopped turn owes, if

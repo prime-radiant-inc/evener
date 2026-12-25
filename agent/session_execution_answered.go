@@ -32,18 +32,22 @@ type recordedRound struct {
 	over bool
 }
 
-// lastRecordedRounds reads the last model round of every execution named true
-// in executions.
-func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], executions map[string]bool) map[string]*recordedRound {
-	rounds := map[string]*recordedRound{}
+// lastRecordedRounds reads the last model round of every execution unsettled
+// names, and which of them have their completion. A reopen marker takes the
+// completion before it back.
+func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], unsettled map[string]bool) (rounds map[string]*recordedRound, ended map[string]bool) {
+	rounds, ended = map[string]*recordedRound{}, map[string]bool{}
 	started := map[string]time.Time{}
 	for _, entry := range entries {
 		turn := entry.Turn
-		if turn.Format == 0 || turn.OriginalOrdinal != nil || !executions[turn.TurnID] {
+		if turn.Format == 0 || turn.OriginalOrdinal != nil || !unsettled[turn.TurnID] {
 			continue
 		}
 		if started[turn.TurnID].IsZero() || turn.Kind == schema.TurnReopen {
 			started[turn.TurnID] = turn.Timestamp
+		}
+		if turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnCompletion {
+			ended[turn.TurnID] = turn.Kind == schema.TurnCompletion
 		}
 		round := rounds[turn.TurnID]
 		switch {
@@ -66,7 +70,7 @@ func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], executions map
 			}
 		}
 	}
-	return rounds
+	return rounds, ended
 }
 
 // answer is the entry that gave the round's final answer, or nil when the turn
@@ -136,6 +140,20 @@ func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
 		}
 	}
 	return message
+}
+
+// settleEndedInputs settles the client message of every turn ended names, whose
+// completion the transcript holds: that turn is over, and only the disk kept
+// its message owed.
+func (s *Session) settleEndedInputs(ended map[string]bool) {
+	for _, turnID := range slices.Sorted(maps.Keys(ended)) {
+		if !ended[turnID] {
+			continue
+		}
+		if _, err := s.settleEndedInput(turnID); err != nil {
+			s.warnUnfinishedAnswer(err)
+		}
+	}
 }
 
 // finishAnsweredExecutions finishes every open execution whose final answer the
