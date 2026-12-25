@@ -907,17 +907,29 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   // An accepted drain has only the words typed with it until the session names
   // it with the words of every message it took. Until then those messages keep
   // their own rows. `drained` lists their entry ids, each drain's own id after
-  // the entries it took: the order in which the turn reads them.
+  // the entries it took: the order in which the turn reads them. An older
+  // daemon's receipt names no entries, and then no row changes. `wordless`
+  // holds the entries of each drain sent without content of its own.
   const drained: string[] = [];
+  const wordless = new Map<string, readonly string[]>();
   const rows = new Map<string, PendingMessage<A>>();
   for (const entry of base) {
     const wireId = wireByStorageKey.get(entry.id) ?? entry.id;
     const row = rowFromBase({ ...entry, id: wireId }, families, pendingById, inputCache, resolveAttachmentPreviewUrl);
     if (row.method === "drain" && row.optimistic && !pendingById.has(wireId)) {
-      drained.push(...row.queueEntryIds, wireId);
+      if (row.queueEntryIds.length > 0) drained.push(...row.queueEntryIds, wireId);
+      if (row.displayText === "") wordless.set(wireId, row.queueEntryIds);
       const { queueEntryId: _taken, ...own } = row;
       rows.set(wireId, { ...own, queueEntryIds: [] });
     } else rows.set(wireId, row);
+  }
+  // The daemon's pending input can still list a taken message as queued after
+  // the queue let go of it.
+  for (const [id, row] of rows) {
+    if (row.method !== "queue" || row.recovery || locallyEnded(row)) continue;
+    if (!row.queueEntryIds.some((entryId) => drained.includes(entryId))) continue;
+    const { queueEntryId: _taken, ...left } = row;
+    rows.set(id, { ...left, state: "delivering" });
   }
 
   // Recovery and blocked/canceled control rows have no transport entry, but
@@ -1300,9 +1312,12 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
       ? AHEAD_OF_QUEUE
       : undefined;
   };
+  // A steer without content of its own adds nothing beside the messages it took.
+  const shownEntryIds = new Set([...ownedEntryIds, ...carriedRows.flatMap((row) => row.queueEntryIds)]);
+  const own = all.filter((row) => !wordless.get(row.id)?.some((entryId) => shownEntryIds.has(entryId)));
   // Carried rows are already deduped against every owned entry id above, so
   // there is nothing left for the lineage merge to join.
-  return orderRows([...all, ...carriedRows], takenPosition).map((row) => {
+  return orderRows([...own, ...carriedRows], takenPosition).map((row) => {
     const displayId = row.queueEntryIds.map((id) => sourceIdByEntryId.get(id)).find((id) => id !== undefined);
     return displayId ? { ...row, displayId } : row;
   });

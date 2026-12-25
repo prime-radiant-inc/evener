@@ -493,6 +493,25 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(named.shown.map(\.text) == ["later", "first\nsecond\nown words"])
     }
 
+    /// A steer sent without words has nothing to show beside the messages it
+    /// took. It keeps its row when none of them has one.
+    @Test func aSteerWithoutWordsShowsOnlyTheMessagesItTook() {
+        var steer = PendingInput(id: "own", text: "", attachmentCount: 0, delivery: .accepted, kind: .drain)
+        steer.takenEntryIds = ["q1"]
+        let queue = QueueState(depth: 1, ids: ["q1"], texts: ["first"])
+        let listed = PendingRows(queue: queue, statusType: "active", pending: [steer])
+        #expect(listed.shown.map(\.origin) == [.queue(index: 0, entryId: "q1")])
+
+        let first = PendingMutation(
+            clientMutationId: "m1", method: "turn/queue", input: [InputItem(type: "text", text: "first")],
+            executionState: "accepted", queueEntryIds: ["q1"])
+        let left = PendingRows(queue: QueueState(), statusType: "active", pending: [steer], projected: [first])
+        #expect(left.shown.map(\.origin) == [.pending(clientMutationId: "m1")])
+
+        let alone = PendingRows(queue: QueueState(), statusType: "active", pending: [steer])
+        #expect(alone.shown.map(\.origin) == [.pending(clientMutationId: "own")])
+    }
+
     /// A steer brings the words of the messages it took ahead of its own.
     /// This phone's copy holds only what was typed with it, so the session's
     /// words count, and the copy adds the bytes the session leaves out.

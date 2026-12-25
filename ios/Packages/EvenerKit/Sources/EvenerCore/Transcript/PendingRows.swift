@@ -340,6 +340,15 @@ public struct PendingRows: Hashable, Sendable {
                     clientMutationId: input.id, sentHere: localIds.contains(input.id),
                     awaitsHistory: input.delivery == .awaitingHistory))
         }
+        // A steer sent without words shows nothing beside the messages it took.
+        var shownEntries = Set(fromQueue.filter { !queuedInputs.contains($0.input.id) }.map(\.entry))
+        for case .queue(_, let entry) in rows.map(\.origin) { shownEntries.insert(entry) }
+        let wordless = pending.filter {
+            !named.contains($0.id) && $0.text.isEmpty && $0.attachmentCount == 0
+                && !shownEntries.isDisjoint(with: $0.takenEntryIds.filter { !$0.isEmpty })
+        }
+        let hidden = Set(wordless.map { "pending:\($0.id)" })
+        rows.removeAll { hidden.contains($0.id) }
         var queued = 0
         var shown: [PendingRow] = []
         for row in rows {
