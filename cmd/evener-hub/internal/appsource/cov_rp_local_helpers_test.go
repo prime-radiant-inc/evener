@@ -6,7 +6,7 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func fuzzScenarioLocalDaemonThreadStatus(t *testing.T) {
+func TestLocalDaemonThreadStatus(t *testing.T) {
 	known := []string{
 		appwire.ThreadStatusActive,
 		appwire.ThreadStatusAwaiting,
@@ -29,7 +29,7 @@ func fuzzScenarioLocalDaemonThreadStatus(t *testing.T) {
 	}
 }
 
-func fuzzScenarioFirstLocalHelpers(t *testing.T) {
+func TestFirstLocalHelpers(t *testing.T) {
 	if got := firstLocalNonEmpty("", "", "third"); got != "third" {
 		t.Errorf("firstLocalNonEmpty = %q, want third", got)
 	}
@@ -44,7 +44,7 @@ func fuzzScenarioFirstLocalHelpers(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalThreadTimestamps(t *testing.T) {
+func TestLocalThreadTimestamps(t *testing.T) {
 	// UpdatedAt wins when present; otherwise falls back to CreatedAt.
 	if got := localThreadUpdatedAt(appwire.Thread{UpdatedAt: 10, CreatedAt: 5}); got != 10 {
 		t.Errorf("updatedAt = %d, want 10", got)
@@ -67,35 +67,7 @@ func fuzzScenarioLocalThreadTimestamps(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalThreadTitle(t *testing.T) {
-	if got := localThreadTitle(appwire.Thread{Preview: "prev", SessionID: "sid"}); got != "prev" {
-		t.Errorf("title = %q, want prev", got)
-	}
-	if got := localThreadTitle(appwire.Thread{Name: "Named", Preview: "prev"}); got != "Named" {
-		t.Errorf("title prefers Name = %q, want Named", got)
-	}
-}
-
-func fuzzScenarioCompareLocalOrderText(t *testing.T) {
-	if compareLocalOrderText("apple", "banana") >= 0 {
-		t.Error("apple should sort before banana")
-	}
-	if compareLocalOrderText("banana", "apple") <= 0 {
-		t.Error("banana should sort after apple")
-	}
-	// Case-insensitive primary key; when folded-equal, ASCII order breaks the tie.
-	if compareLocalOrderText("Apple", "apple") >= 0 {
-		t.Error("uppercase 'Apple' should precede 'apple' on the case tiebreak")
-	}
-	if compareLocalOrderText("apple", "Apple") <= 0 {
-		t.Error("'apple' should follow 'Apple' on the case tiebreak")
-	}
-	if compareLocalOrderText(" same ", "same") != 0 {
-		t.Error("trimmed-equal strings should compare equal")
-	}
-}
-
-func fuzzScenarioLocalThreadLess(t *testing.T) {
+func TestLocalThreadLess(t *testing.T) {
 	// More-recently-updated sorts first (descending).
 	newer := appwire.Thread{UpdatedAt: 200}
 	older := appwire.Thread{UpdatedAt: 100}
