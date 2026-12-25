@@ -1362,9 +1362,11 @@ func (i *PastIndex) rewriteFTSDelta(ctx context.Context, prev, next []PastEntry,
 // Both the full rewrite and the incremental delta go through it so they share
 // the prepare/open/schema/commit/close discipline.
 //
-// The transaction takes ctx, so ending that lifetime rolls the write back
-// wherever it has got to: at a statement, between rows, or after the last row
-// but before the commit.
+// Every statement in the transaction, fn's included, must take ctx. Ending that
+// lifetime interrupts the running statement or fails the next one, and the
+// write rolls back before it returns. SQLite itself rolls back when it
+// interrupts a write, so a later statement without ctx would commit on its own.
+// Once the last statement has run, the write commits.
 func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1398,7 +1400,10 @@ func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) erro
 	if _, err := db.Exec(createPastSessionsFTSState); err != nil { //nolint:noctx
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	// database/sql rolls a transaction back on a goroutine of its own when the
+	// context that began it ends, and db.Close does not wait for that: the
+	// connection and its write-ahead log would outlive this write.
+	tx, err := db.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return err
 	}
@@ -2199,6 +2204,30 @@ func (i *PastIndex) RootIndex() *RootIndex {
 	}
 	i.mu.Unlock()
 	return built
+}
+
+// CurrentSession names the session that answers for the conversation id belongs
+// to, from the saved record alone (see RootIndex.CurrentSession).
+func (i *PastIndex) CurrentSession(id string) string {
+	return i.RootIndex().CurrentSession(id)
+}
+
+// RefSession names the session a ref with the thread ID id stands for. The ID
+// that opened a conversation stands for whichever session answers for it now; a
+// replacement's ID is no conversation's ref and names that session, whose
+// history stays readable under it after the next thread/clear.
+func (i *PastIndex) RefSession(id string) string {
+	if entry, ok := i.Lookup(id); ok {
+		if _, replacement := takenOverRef(id, entry.row.WorkspaceRef); replacement {
+			return id
+		}
+	}
+	return i.CurrentSession(id)
+}
+
+// FindConversation is Find for a ref's thread ID (see RefSession).
+func (i *PastIndex) FindConversation(id string) (PastEntry, bool) {
+	return i.Find(i.RefSession(id))
 }
 
 // ConfirmAbsent reports whether a fresh disk probe establishes that no project

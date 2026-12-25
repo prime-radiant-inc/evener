@@ -32,7 +32,10 @@ jobs:
             modules: llm auth envvars invariant identifier execsupport
           - part: web
             modules: web
-    runs-on: ubuntu-24.04
+          - part: ios-kit
+            modules: ios-kit
+            runner: xcode-27
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     # Deadman, about three times the slowest part.
     timeout-minutes: 60
     steps:
@@ -41,6 +44,11 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-toolchain
+        if: matrix.part != 'ios-kit'
+
+      - name: Select the distribution toolchain
+        if: matrix.part == 'ios-kit'
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
 
       - name: Prepare enforcing sandbox for root tests
         if: matrix.part == 'root'

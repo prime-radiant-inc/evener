@@ -222,6 +222,33 @@ test('state "reconnecting" notices when an unreachable hub comes back refusing t
   expect(screen.getByRole("status").getAttribute("data-reason")).toBe("auth");
 });
 
+// Nobody reads the banner of a hidden page, so it asks the hub nothing until
+// the page is seen again.
+test('state "reconnecting" does not ask the hub while the page is hidden', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+  render(<ConnectionBanner state="reconnecting" delayMs={0} />);
+  await act(() => vi.advanceTimersByTimeAsync(60 * 60_000));
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(screen.getByRole("status").getAttribute("data-reason")).toBe("auth");
+});
+
+// A page that has never been connected redials too, so a hub without its web
+// app has to be told apart here as well.
+test('state "reconnecting" on a hub without its web app says so, and can still retry', async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+  const fake = new FakeClient("reconnecting");
+  connectionStore.getState().connect(fake);
+  render(<ConnectionBanner state="reconnecting" delayMs={0} />);
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-reason")).toBe("not-built"));
+  await userEvent.click(screen.getByRole("button"));
+  expect(fake.retryNowCalls).toBe(1);
+});
+
 describe('state "closed" - unauthenticated (401)', () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));

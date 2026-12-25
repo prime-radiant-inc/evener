@@ -135,7 +135,8 @@ func TestHubRPCThreadStartDeliversPromptWhenFirstRosterProbeFails(t *testing.T) 
 				writeRendezvous(t, runDir, entry)
 				if fault == "listing" || fault == "stale-instance" {
 					if err := os.WriteFile(filepath.Join(runDir, "1.json"), []byte("{"), 0600); err != nil {
-						t.Fatal(err)
+						t.Error(err)
+						return rendezvous.Entry{}, errCallbackCheckFailed
 					}
 				}
 				return entry, nil
@@ -891,7 +892,7 @@ func TestHubRPCThreadStartEmptyModelRejected(t *testing.T) {
 	launchRoot := t.TempDir()
 	spawner := &fakeRPCModelContractSpawner{
 		spawn: func(_ context.Context, _ hubcore.SpawnRequest) (rendezvous.Entry, error) {
-			t.Fatal("spawner should not be called when model is empty")
+			t.Error("spawner should not be called when model is empty")
 			return rendezvous.Entry{}, nil
 		},
 	}

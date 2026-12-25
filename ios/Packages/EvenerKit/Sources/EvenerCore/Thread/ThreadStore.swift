@@ -256,8 +256,11 @@ public final class ThreadStore {
                 let inputs = QueuedMessageInputs(state.model.pendingMutations, local: [])
                 let queue = frame.queue
                 needsQueueInput = queue.ids.indices.contains { index in
-                    let count = queue.imageCount(at: index) + queue.fileCount(at: index)
-                    return count > 0 && inputs.input(entry: queue.ids[index], mutation: queue.clientMutationIds[safe: index]).isEmpty
+                    guard queue.imageCount(at: index) + queue.fileCount(at: index) > 0 else { return false }
+                    let input = inputs.input(entry: queue.ids[index], mutation: queue.clientMutationIds[safe: index])
+                    // The pushed set names an image without its bytes.
+                    return input.isEmpty
+                        || input.contains { $0.type == InputItemTypeValue.image && $0.data.isEmpty && $0.url.isEmpty }
                 }
             }
             guard case .warning = notification else { return }
@@ -600,12 +603,9 @@ public final class ThreadStore {
         let wireError = error as? WireCallError
         let info = wireError?.evenerErrorInfo
         if info == ErrorInfo.transcriptHistoryFailed.rawValue {
-            // The hub keeps failing this history: mark it once and wait for
-            // the next event to read again.
+            // The history shown stays, marked failed, until a read lands. The
+            // hub can serve it again without an event to say so.
             mutate { $0.applyHistoryReadFailure(HistoryFailure(errorInfo: info), requestGeneration: generation) }
-            readFailure = ThreadReadFailure(errorInfo: info, permanent: false)
-            if let wireError { readFailureObserver?(wireError) }
-            return
         }
         let deleted = wireError?.mutationOutcome == .targetDeleted
         let permanent = info == ErrorInfo.upgradeRequired.rawValue || deleted

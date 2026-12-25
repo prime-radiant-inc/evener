@@ -4,6 +4,7 @@ import {
   formatQuoteBlock,
   type HarnessDiagnosticReport,
   harnessDiagnosticOf,
+  harnessFailedTitle,
   needsHarnessReconnect,
   resolveEffectiveConfig,
   sessionActionError,
@@ -969,6 +970,7 @@ function ConversationStatus({ sessionRef }: { sessionRef: string }) {
   const reconciliationFailed = useThreadsStore((state) => state.mutationReconciliationFailures.has(sessionRef));
   if (!model) return null;
   const reconnectHarness = needsHarnessReconnect(model);
+  const harnessFailure = harnessFailedTitle(model);
   return (
     <>
       <LivenessLine
@@ -988,10 +990,11 @@ function ConversationStatus({ sessionRef }: { sessionRef: string }) {
           and names the reason in the envelope's failure title: the restore
           failure or vendor exit no transcript row explains. Nothing in this
           conversation can restart that generation, so the notice carries the
-          title's own way out ("start a new thread") rather than an action. */}
-      {model.status.type === "systemError" && model.failureTitle && (
+          title's own way out ("start a new thread") rather than an action. A
+          native session's failed turn ends in its own end cap instead. */}
+      {harnessFailure && (
         <InlineNotice live="alert" data-testid="harness-failure-notice">
-          {model.failureTitle}
+          {harnessFailure}
         </InlineNotice>
       )}
       {!reconnectHarness && model.harnessFailure && (

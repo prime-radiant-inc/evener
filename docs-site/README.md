@@ -34,6 +34,10 @@ The check and build commands also run tests that launch Chromium, so install it
 before either command. `DOCS_BROWSER_CHANNEL=chrome npx playwright test` selects
 an installed Chrome for the browser suite only; it does not replace that prerequisite.
 
+`npm run test:coverage` runs the script tests and prints a coverage table. It sets
+no floor. `web.mjs` and `refresh.mjs` read low there, because the tours that use
+them run in the documentation workflow, and code sent into a page is not counted.
+
 The browser suite starts and stops its own preview server. It answers the demo's
 question on the home page and full screen, copies a
 command, pipes the published installer into `sh`, and checks page widths,
