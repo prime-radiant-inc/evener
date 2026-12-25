@@ -1250,6 +1250,11 @@ func ValidateMutationStatusParams(p MutationStatusParams) error {
 	return nil
 }
 
+// PendingMutationEnded is the ExecutionState of a message whose turn ended, by a
+// failure or a Stop, before the conversation held it. It does not run. It stays
+// in the pending set until the conversation holds it.
+const PendingMutationEnded = "failureRecording"
+
 type PendingMutation struct {
 	Actor            SessionActor            `json:"actor,omitzero"`
 	ClientMutationID string                  `json:"clientMutationId"`

@@ -2128,3 +2128,20 @@ test("a start behind a parked message or steer goes with the next turn, after wh
   });
   expect(states("idle", { pendingMutations: [start] })).toEqual([["start", "sending"]]);
 });
+
+test("an ended start keeps its place ahead of the queue, on every session status", () => {
+  const pendingMutations = [pending("m-start", "turn/start", "words", { executionState: "failureRecording" })];
+  const queue = {
+    depth: 1,
+    revision: 3,
+    ids: ["q1"],
+    clientMutationIds: ["m-queue"],
+    texts: ["queued"],
+    preview: ["queued"],
+  };
+  for (const type of ["notLoaded", "idle", "active"]) {
+    const rows = project({ model: threadModel({ status: { type }, queue, pendingMutations }) });
+    expect(rows.map((row) => row.id)).toEqual(["m-start", "m-queue"]);
+    expect(rows[0]).toMatchObject({ state: "ended" });
+  }
+});

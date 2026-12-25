@@ -105,7 +105,7 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 	}
 	var pending []string
 	for _, m := range thread.Evener.PendingMutations {
-		if id := strings.TrimSpace(m.TurnID); id != "" {
+		if id := strings.TrimSpace(m.TurnID); id != "" && m.ExecutionState != appwire.PendingMutationEnded {
 			pending = append(pending, id)
 		}
 	}
@@ -227,7 +227,9 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: cold}, nil
 	}
 	active := !cold && turnID != "" && (strings.TrimSpace(liveResp.Thread.Evener.ActiveTurnID) == turnID ||
-		slices.ContainsFunc(liveResp.Thread.Evener.PendingMutations, func(m appwire.PendingMutation) bool { return m.TurnID == turnID }))
+		slices.ContainsFunc(liveResp.Thread.Evener.PendingMutations, func(m appwire.PendingMutation) bool {
+			return m.TurnID == turnID && m.ExecutionState != appwire.PendingMutationEnded
+		}))
 	if active {
 		return schedule.RunStatus{Status: schedule.StatusRunning}, nil
 	}
@@ -349,7 +351,7 @@ func scheduleThreadApprovalPending(thread appwire.Thread) bool {
 
 func hasPendingScheduleMutation(pending []appwire.PendingMutation) bool {
 	for _, mutation := range pending {
-		if mutation.ExecutionState == "incorporated" {
+		if mutation.ExecutionState == "incorporated" || mutation.ExecutionState == appwire.PendingMutationEnded {
 			continue
 		}
 		switch mutation.Method {

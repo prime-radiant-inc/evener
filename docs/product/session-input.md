@@ -192,6 +192,28 @@ edits use the same steering rail, with daemon-sourced task steering rows
 carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
+A Stop also ends the `turn/start` the daemon accepted a moment before, when the
+conversation does not hold its message yet. The message then stands in the
+conversation at its place, as a turn that was stopped, the same as when the Stop
+comes a moment later. It does not run, and it does not go back to the queue: the
+Stop was aimed at it, and a held message would run before the person's next one.
+A queued message that a turn had taken and not recorded does go back to the front
+of the queue, held.
+
+The daemon records the stopped message once its turn has unwound, before it runs
+or records anything else, and a resume does it from the journal when the daemon
+died first. The receipt of the message says `interrupted` from the moment the
+Stop returns. Until the record stands the journal keeps the words the way it
+keeps those of a start that failed, and `pendingMutations` carries them with
+`executionState` `failureRecording`: every client shows that they did not run,
+not that they are on their way or waiting. A disk that refuses the record holds
+up neither the Stop nor the opening of the session. The daemon tries again as it
+does for its other owed records. Everything sent since waits behind the message,
+and so does what the session starts by itself: a wake and the next step of a goal
+come again once the disk has taken it, and input that another part of the daemon
+hands in goes back to it with the error. A Stop pressed while the record is
+written stops the next message, not the one that has ended.
+
 Every client shows the same waiting inputs, whether it was open when they
 changed or opens later. The daemon keeps the accepted inputs no turn has
 recorded, a steer a Stop parked among them, in the thread's `pendingMutations`.

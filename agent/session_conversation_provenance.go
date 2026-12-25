@@ -208,7 +208,7 @@ func (s *Session) conversationSnapshot(journal clientMutationSnapshot) *appwire.
 			state.Authoritative = false
 		}
 	}
-	for _, record := range journal.Journal {
+	for mutationID, record := range journal.Journal {
 		if record.OperationState == clientMutationOperationRejected || record.OperationState == clientMutationOperationInFlight {
 			continue
 		}
@@ -216,9 +216,11 @@ func (s *Session) conversationSnapshot(journal clientMutationSnapshot) *appwire.
 			admitted[id] = true
 			// Failed preparation and interruption can end an input before it
 			// reaches canonical history. Only those terminal journal-only IDs
-			// can no longer be consumed; recorded inputs still fence stale replies.
+			// can no longer be consumed; recorded inputs still fence stale
+			// replies, and so do those whose record is owed.
+			_, owed := journal.PendingExecutions[mutationID]
 			unrecordedTerminal := record.OperationState == clientMutationOperationTerminal &&
-				(record.ExecutionState == "interrupted" || record.ExecutionState == "failed") && !s.conversation.admitted[id]
+				(record.ExecutionState == "interrupted" || record.ExecutionState == "failed") && !s.conversation.admitted[id] && !owed
 			if record.ExecutionState == "canceled" || unrecordedTerminal {
 				retired[id] = true
 			}

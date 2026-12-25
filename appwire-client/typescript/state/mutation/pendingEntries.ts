@@ -18,8 +18,10 @@ export type { ConsumedQueueEntry } from "./pendingMessages";
 // stays visible (with its Retry affordance) until the user retries it or the
 // thread goes away. "held" is input a session accepted that goes with the next
 // turn: the session shut down before running it, or it is a start behind a
-// message a Stop parked (`behindParked`).
-export type PendingTurnState = "submitting" | "blockedUnknown" | "canceled" | "accepted" | "claimed" | "held";
+// message a Stop parked (`behindParked`). "ended" is a send whose turn ended, by a
+// Stop or a failure, before the conversation held it: it never runs, and the row
+// stands in for it until the session records it.
+export type PendingTurnState = "submitting" | "blockedUnknown" | "canceled" | "accepted" | "claimed" | "held" | "ended";
 
 export interface PendingTurnEntry {
   id: string;
@@ -199,8 +201,7 @@ export function queueEntryAt(
 // not entry.source, that says whose a send is, because a hydrate landing
 // mid-send re-describes this client's own unsettled send as "authoritative".
 // blockedUnknown counts: the response was lost, so its turn may already be
-// running. A canceled row does not count: Stop wrote its cancellation before
-// dispatch, so no turn can be running because of it.
+// running. What never runs does not count (isOver).
 //
 // The answer is "held" when the session already has all of it: sends that wait
 // in a session that shut down before running them, and accepted queued
@@ -212,12 +213,18 @@ export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | und
   const unshownQueue = (entry: PendingTurnEntry) => entry.method === "queue" && entry.source === "optimistic";
   const ahead = (entries ?? []).filter(
     (entry) =>
-      entry.state !== "canceled" &&
+      !isOver(entry) &&
       !entry.behindParked &&
       (entry.source === "outbox" || (entry.fromThisClient && (entry.method === "send" || unshownQueue(entry)))),
   );
   if (ahead.length === 0) return "none";
   return ahead.every((entry) => entry.state === "held" || unshownQueue(entry)) ? "held" : "sending";
+}
+
+// No turn can be running or coming because of these: Stop wrote a canceled
+// row's cancellation before dispatch, and an ended one's turn is over.
+function isOver(entry: PendingTurnEntry): boolean {
+  return entry.state === "canceled" || entry.state === "ended";
 }
 
 // Whether THIS client has any composer input still unresolved, for Retry's
@@ -233,8 +240,7 @@ export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | und
 // ownPendingSend above instead.
 export function ownPendingTurnInput(entries: readonly PendingTurnEntry[] | null | undefined): boolean {
   return (entries ?? []).some(
-    (entry) =>
-      (entry.method === "send" || entry.method === "queue") && entry.fromThisClient && entry.state !== "canceled",
+    (entry) => (entry.method === "send" || entry.method === "queue") && entry.fromThisClient && !isOver(entry),
   );
 }
 
@@ -523,6 +529,12 @@ function startsBehindParked(model: ThreadModel | undefined, start: PendingMutati
   });
 }
 
+function authoritativeState(executionState: string, held: boolean): PendingTurnState {
+  if (executionState === "failureRecording") return "ended";
+  if (held) return "held";
+  return executionState === "claimed" ? "claimed" : "accepted";
+}
+
 function authoritativeEntry(
   ref: string,
   mutation: PendingMutation,
@@ -543,7 +555,7 @@ function authoritativeEntry(
     // page-session carrier after settle; while a matching durable record
     // exists, its timestamp is known regardless of which client submitted it.
     createdAt: submittedHere.get(mutation.clientMutationId) ?? durableCreatedAt,
-    state: shutDown || behindParked ? "held" : mutation.executionState === "claimed" ? "claimed" : "accepted",
+    state: authoritativeState(mutation.executionState, shutDown || behindParked),
     source: "authoritative",
     fromThisClient,
     ...(behindParked ? { behindParked } : {}),

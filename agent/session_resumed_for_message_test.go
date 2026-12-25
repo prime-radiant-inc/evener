@@ -137,6 +137,8 @@ func TestTheMessageThatWakesASessionRunsBehindTheWorkItLeft(t *testing.T) {
 			t.Fatalf("Stop ended turn %q, want the message that was waiting first, %q", stopped.Receipt.TurnID, got)
 		}
 		runServeProbes(t, restored)
-		assertRanInOrder(t, restored, "woke")
+		// The stopped message stands in the conversation without having run.
+		assertRanInOrder(t, restored, "stopped", "woke")
+		requireStoppedStart(t, restored, "cm-stopped")
 	})
 }

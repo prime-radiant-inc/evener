@@ -665,7 +665,7 @@ func TestConsumeSteeringMessage_PersistsAttachment(t *testing.T) {
 }
 
 // TestFailedClientMutationStart_PersistsAttachmentOnRecordedTurn pins the
-// failure-recording hook (recordClientMutationFailure): when a
+// failure-recording hook (recordOwedClientInputEntries): when a
 // client-mutation turn start fails before append, the failed start's user
 // turn is rebuilt from the journal's path-less attachments, and that
 // recorded turn still names the persisted path. The file itself would

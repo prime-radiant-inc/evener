@@ -1871,24 +1871,26 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			return nil, err
 		}
 	}
-	// Client-mutation failure recovery appends the turns the crashed process
-	// never got to write (recordClientMutationFailure's user and failure
-	// turns, plus the environment-context turn that can precede the user
-	// one inside the same !items.User block). The interrupt recovery writes
-	// nothing — it only terminalizes the journal fence — so only the failure
-	// path can append. Restored history and the durable identity index stay
-	// on the pre-recovery list on purpose: the recovered turns enter
-	// s.history directly (recordClientMutationFailure appends them itself).
-	if err := s.recoverClientMutationFailures(false); err != nil {
-		return nil, fmt.Errorf("recover client mutation failures: %w", err)
-	}
+	// The interrupt recovery writes nothing to the transcript: it settles the
+	// journal fence, and can leave a stopped start owed its record. The owed
+	// records come next: the turns the crashed process never got to write
+	// (recordOwedClientInput's user turn, the failure or interruption that
+	// ended it, and the environment-context turn that can precede the user
+	// one). Restored history and the durable identity index stay on the
+	// pre-recovery list on purpose: the recovered turns enter s.history
+	// directly (recordOwedClientInput appends them itself).
 	if err := s.recoverClientMutationInterrupt(); err != nil {
 		return nil, fmt.Errorf("recover client mutation interrupt: %w", err)
+	}
+	// What the disk refuses stays owed: the runner records it once it can.
+	_, owedErr := s.recordOwedClientInputs(false)
+	if owedErr != nil {
+		warnUnclosed(fmt.Errorf("record owed client input: %w", owedErr))
 	}
 	// An execution left open for work the recovery just retired unrun is over.
 	closedAbandoned := s.closeAbandonedExecutions(warnUnclosed)
 	s.mu.Lock()
-	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
+	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned || owedErr != nil
 	s.mu.Unlock()
 	if tw != nil && clientMutationRecoveryAppended {
 		if err := readAppended("client mutation recovery"); err != nil {

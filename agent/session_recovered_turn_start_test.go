@@ -312,8 +312,8 @@ func TestInterruptWhileRecoveredTurnRunsFencesTheInheritedTurn(t *testing.T) {
 	if record := snapshot.Journal["cm-dead-turn"]; record.ExecutionState != "interrupted" {
 		t.Fatalf("inherited turn record after the Stop = %#v, want it interrupted", record)
 	}
-	if _, still := snapshot.PendingExecutions["cm-dead-turn"]; still {
-		t.Fatal("the interrupted inherited turn remained a pending execution")
+	if owed := snapshot.PendingExecutions["cm-dead-turn"]; owed.ExecutionState != appwire.PendingMutationEnded {
+		t.Fatalf("the interrupted inherited turn is pending as %q, want it to wait only for its record", owed.ExecutionState)
 	}
 	followUp, ok := snapshot.PendingExecutions["cm-follow-up"]
 	if !ok || followUp.ExecutionState != "accepted" {

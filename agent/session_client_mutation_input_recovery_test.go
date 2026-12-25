@@ -497,3 +497,46 @@ func TestHeadlessRecoveryKeepsTheInputAReaderIsShown(t *testing.T) {
 		})
 	}
 }
+
+// A Stop that ended a start before it was sent decides how its turn ends. How
+// much of the message the owner had recorded by then does not: the transcript can
+// hold the message while the journal's note of that was refused.
+func TestHeadlessRecoveryKeepsAStoppedStartStopped(t *testing.T) {
+	t.Parallel()
+	const id = "stopped"
+	for name, recorded := range map[string]bool{"message recorded": true, "message not recorded": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+			acceptHeadlessStart(t, store, id, "work", false)
+			claim, ok, err := store.ClaimNextTurn(false)
+			if err != nil || !ok {
+				t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+			}
+			if _, err := store.InterruptTurn(appwire.TurnInterruptParams{ClientMutationID: "stop"}, HeadlessInterruptSample{}); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if pending := loadHeadlessSnapshot(t, stateDir).PendingExecutions[id]; pending.ExecutionState != appwire.PendingMutationEnded {
+				t.Fatalf("setup: the stopped start is %+v, want it ended and owed its record", pending)
+			}
+			index := HeadlessTranscriptIndex{}
+			if recorded {
+				index.Turns = map[string]HeadlessTranscriptTurn{id: {TurnID: claim.TurnID, StableTurnID: claim.TurnID, User: true}}
+			}
+			reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovery, err := reopened.RecoverTranscribed(index)
+			if err != nil {
+				t.Fatalf("RecoverTranscribed: %v", err)
+			}
+			if len(recovery.Outcomes) != 1 || recovery.Outcomes[0].TurnID != claim.TurnID || recovery.Outcomes[0].Status != "interrupted" {
+				t.Errorf("recovery outcomes = %+v, want the start's turn interrupted", recovery.Outcomes)
+			}
+			if record := loadHeadlessSnapshot(t, stateDir).Journal[id]; record.ExecutionState != "interrupted" {
+				t.Errorf("the start's journal record is %q, want it interrupted", record.ExecutionState)
+			}
+		})
+	}
+}

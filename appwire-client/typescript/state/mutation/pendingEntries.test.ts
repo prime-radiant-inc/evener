@@ -762,6 +762,30 @@ test("the frames tell a start that begins at once from one that a Stop left behi
   expect(startOf(turns(ahead, "idle"))?.state).toBe("accepted");
 });
 
+// The session still owes it to the conversation. Nothing of it is
+// on its way, so the next message neither waits behind it nor queues.
+test("a start that ended before the conversation held it is not waiting", () => {
+  const pending: PendingMutation = {
+    clientMutationId: "mutation_1",
+    method: "turn/start",
+    input: [{ type: "text", text: "hello" }],
+    executionState: "failureRecording",
+    projectionState: "pending",
+  };
+  for (const type of [...SHUT_DOWN_STATUSES, "active", "idle"]) {
+    const entries = reconcilePendingEntries(
+      "ref_a",
+      [],
+      model({ status: { type }, pendingMutations: [pending] }),
+      new Map([["mutation_1", 42]]),
+      UNATTRIBUTED_ONLY,
+    );
+    expect(entries).toMatchObject([{ id: "mutation_1", state: "ended", text: "hello" }]);
+    expect(ownPendingSend(entries)).toBe("none");
+    expect(ownPendingTurnInput(entries)).toBe(false);
+  }
+});
+
 test("ownPendingSend reads a send on its way over one a stopped session holds", () => {
   expect(ownPendingSend([entry({ state: "held" }), entry({ id: "cmid-2" })])).toBe("sending");
 });
