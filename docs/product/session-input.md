@@ -31,6 +31,10 @@ ancestor names the ancestor's scratch: the descendant's session-scoped document
 read cannot serve it, and the row shows the file as a non-opening marker rather
 than a control that would open an unreadable document.
 
+A stored file and the folders made for it are on the disk before the message
+that names it is recorded. A power cut cannot keep the message and lose the
+file, unless the system empties its temporary folder at boot.
+
 Hub ingress enforces the shared attachment caps before anything is forwarded or
 spawned: at most 8 attachment items, 8 MiB per image, 20 MiB per file and
 cumulatively across files, and 64 MiB across all attachments. File input is a
@@ -169,14 +173,16 @@ carries it out once, and until it comes the request does not keep an idle daemon
 from retiring.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
-`SteeringHeld`. A start that waits behind a parked message or a person's parked
-steer waits with it until the hold is released, or until nothing parked is left
-ahead of it. A start with nothing parked ahead of it runs once the Stop is done.
-A fresh start, queue, steer, drain or promote clears both holds;
+`SteeringHeld`. While either stands, delegates' reports to the session and the
+session's news for its idle delegates wait with them. A start that waits behind a
+parked message or a person's parked steer waits with it until the hold is
+released, or until nothing parked is left ahead of it. A start with nothing parked
+ahead of it runs once the Stop is done. A fresh start, queue, steer, drain or
+promote clears both holds and wakes the session for what waited;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and
-harness failure. An admitted Stop keeps durable ownership until it completes even
-if the requesting client disconnects, so a retry reports the recorded receipt as
-replayed. A harness failure retires the generation without setting a
+harness failure. An admitted Stop keeps durable ownership until it completes
+even if the requesting client disconnects, so a retry reports the recorded
+receipt as replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
 prompt of a failed turn is never replayed automatically. A helper that still has
 news to take waits for the person too: while a hold stands, the retry that would
@@ -203,11 +209,21 @@ images. A client keeps the bytes an earlier read gave it for the same image; one
 that has none shows the image without a preview until its next read, which the
 iPhone asks for as soon as the queue names the message. An input a turn took
 leaves the set only after `history/updated` has shown it in the transcript, so
-it is never missing from both. An ordinary send or steer costs two such frames:
-one when the daemon accepts it and one when a turn takes it.
+it is never missing from both. The queue's own frame can arrive before the set
+moves. Until it does, a client keeps showing a message that left the queue, as
+on its way, unless the daemon has named its input as retired: someone removed
+it. A steer that takes waiting messages is then one message with every word it
+brings.
 
-An accepted steer with no turn to join, one that a Stop parked included, reads on
-the web and the iPhone as delivering with the next turn, not as still being sent.
+What the session says it holds under an id is the message, also on the client
+that sent it, whose own copy of a steer holds only the words typed with it. The
+own copy stands alone until the session names the message, and afterwards adds
+only what the session leaves out, such as the bytes of a photo.
+
+An ordinary send or steer costs two such frames: one when the daemon accepts it
+and one when a turn takes it. An accepted steer with no turn to join, one that a
+Stop parked included, reads on the web and the iPhone as delivering with the next
+turn, not as still being sent.
 
 ## Messages from other sessions
 

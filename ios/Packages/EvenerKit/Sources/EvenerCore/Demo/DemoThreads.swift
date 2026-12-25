@@ -64,6 +64,13 @@ extension DemoWorld {
             fileCounts: session.queue.map { $0.input.count { $0.type == "file" } })
     }
 
+    func pendingMutations(_ session: DemoSession) -> [PendingMutation] {
+        session.queue.map {
+            PendingMutation(clientMutationId: $0.clientMutationId, method: WireMethod.turnQueue.name,
+                            input: $0.input, queueEntryIds: [$0.id])
+        }
+    }
+
     /// The thread as a live daemon projects it
     /// (server/appwire_thread_projection.go:117-174).
     func wireThread(_ session: DemoSession, turns: [Turn] = []) -> WireThread {
@@ -98,10 +105,8 @@ extension DemoWorld {
                 contextWindow: 200_000, contextRemaining: 200_000 - session.contextUsed,
                 compactionThreshold: 160_000, capabilities: capabilities(session),
                 diagnostics: demoCatalog(session), queue: queueState(session),
-                pendingMutations: session.queue.map {
-                    PendingMutation(clientMutationId: $0.clientMutationId, method: WireMethod.turnQueue.name,
-                                    input: $0.input, queueEntryIds: [$0.id])
-                }, mutationStateAuthoritative: true, tasks: tasks, goal: session.goal,
+                pendingMutations: pendingMutations(session), mutationStateAuthoritative: true,
+                tasks: tasks, goal: session.goal,
                 humanNote: session.humanNote, agentNote: session.agentNote, sessionUrls: session.urls,
                 workMillis: session.workMillis, activeTurnStartedAt: activeTurn?.startedAt ?? 0,
                 failedToolCalls: 0, askPending: session.askPending, pendingQuestion: session.pendingQuestion,
