@@ -322,16 +322,21 @@ struct MutationRuntimeTests {
         return (held, stop)
     }
 
-    @Test func aStopWhoseSessionLostItsDaemonLetsTheNextMessageGo() async throws {
+    @Test(arguments: [true, false])
+    func aStopWhoseSessionLostItsDaemonLetsTheNextMessageGo(writtenBeforeTheRead: Bool) async throws {
         let runtime = try makeRuntime()
         let (held, stop) = try await loseStop(runtime)
         // The connection that lost the answer may have sent the Stop again.
         let sent = connection.calls(to: .turnInterrupt).count
         let epoch = runtime.store.stopEpoch(of: testTarget.ref)
+        let writeNext = {
+            try runtime.submit(.send, to: testTarget, input: text("next"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        }
 
         answerReadsAndStarts { savedRead() }
+        let written = try writtenBeforeTheRead ? writeNext() : nil
         await runtime.connected(generation: 2)
-        let next = try runtime.submit(.send, to: testTarget, input: text("next"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        let next = try written ?? writeNext()
         #expect(await settled { connection.calls(to: .turnStart).count == 1 })
         #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [next.clientMutationId])
         #expect(runtime.store.outbox(stop.clientMutationId) == nil)
@@ -340,6 +345,39 @@ struct MutationRuntimeTests {
         #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [held.clientMutationId])
         #expect(connection.calls(to: .turnQueue).isEmpty)
         #expect(runtime.store.stopEpoch(of: testTarget.ref) == epoch)
+    }
+
+    @Test func aLostStopThatHoldsNoMessageEndsTheTurnItsSessionRunsAgain() async throws {
+        let runtime = try makeRuntime()
+        let (_, stop) = try await loseStop(runtime)
+        answerReadsAndStarts { savedRead() }
+        await runtime.connected(generation: 2)
+        #expect(runtime.store.outbox(stop.clientMutationId)?.state == .blockedUnknown)
+
+        let sent = connection.calls(to: .turnInterrupt).count
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+        answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
+        await scanPastBackoff(runtime)
+        #expect(connection.calls(to: .turnInterrupt).count == sent + 1)
+        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
+    }
+
+    @Test func aMessageWithNoAnswerKeepsItsPlaceWhenNoDaemonRunsItsSession() async throws {
+        let runtime = try makeRuntime()
+        // Nothing answers turn/start, so its outcome stays unknown.
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let unanswered = try runtime.submit(.send, to: testTarget, input: text("unanswered"), barrier: barrier)
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+
+        connection.on(.evenerThreadHistoryRead) { _ in savedRead() }
+        let next = try runtime.submit(.send, to: testTarget, input: text("next"), barrier: barrier)
+        connection.generation = 2
+        await runtime.connected(generation: 2)
+        await scanPastBackoff(runtime)
+        #expect(runtime.store.outbox(unanswered.clientMutationId)?.state == .blockedUnknown)
+        #expect(runtime.store.outbox(next.clientMutationId)?.attempted == false)
+        #expect(connection.calls(to: .turnStart).count == 1)
     }
 
     /// A failed live read, a hub that says nothing about how it answered, and

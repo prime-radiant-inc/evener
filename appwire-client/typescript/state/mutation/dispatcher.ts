@@ -82,6 +82,23 @@ function groupByThreadId(
   return [...groups].map(([threadId, groupRecords]) => ({ threadId, records: groupRecords }));
 }
 
+// The Stops among one target's records that went out, got no answer, and hold
+// a record behind them that has not gone out.
+export function unansweredStopsHoldingUnsent<A extends MutationAttachmentRef>(
+  records: readonly MutationOutboxRecord<A>[],
+): MutationOutboxRecord<A>[] {
+  const isStop = (record: MutationOutboxRecord<A>) => record.method === "turn/interrupt";
+  const lastUnsent = Math.max(
+    ...records
+      .filter((record) => !isStop(record) && record.state === "submitting" && record.attempted === false)
+      .map((record) => record.intentSequence),
+  );
+  return records.filter(
+    (record) =>
+      isStop(record) && record.state !== "canceled" && record.attempted !== false && record.intentSequence < lastUnsent,
+  );
+}
+
 // The dispatcher always supplies a target ref, so its lookup requires one.
 // That is deliberately narrower than the outbox's ref-less MutationClientLookup
 // (which asks for the runtime's current client): keeping the parameter required
@@ -216,18 +233,17 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     if (targetRefs.size > 0) this.#onStorageChange([...targetRefs]);
   }
 
-  // Settles the Stops among a target's records that went out and got no
-  // answer, once a read establishes that no daemon runs the session: the turn
-  // they were to end is not running. An unsettled one would hold the target's
-  // line until a daemon answers, and nothing behind it could start one.
+  // Settles the Stops that hold an unsent record, once a read establishes that
+  // no daemon runs the session. The Stop would hold that record until a daemon
+  // answers, and only the record can start one. A Stop that holds nothing
+  // stays: the turn it was to end runs again when the session next starts, and
+  // the Stop then ends it.
   async settleUnansweredStops(
     response: ThreadReadResponse,
     listRecords: () => Promise<readonly MutationOutboxRecord<A>[]>,
   ): Promise<void> {
     if (!servedWithoutDaemon(response)) return;
-    const stops = (await listRecords()).filter(
-      (record) => record.method === "turn/interrupt" && record.state !== "canceled" && record.attempted !== false,
-    );
+    const stops = unansweredStopsHoldingUnsent(await listRecords());
     await this.reconcileIdentities(stops.map((record) => record.clientMutationId));
   }
 

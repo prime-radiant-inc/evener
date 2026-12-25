@@ -20,6 +20,7 @@ export {
   HydrationError,
   MutationDispatcher,
   RETRY_SAFE_MUTATION_METHODS,
+  unansweredStopsHoldingUnsent,
   validConsumedClientMutationIds,
 } from "./dispatcher";
 export type {

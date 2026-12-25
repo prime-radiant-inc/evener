@@ -27,8 +27,8 @@ Controls follow that ownership, not the preview text or connection status.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
-- A Stop that got no answer settles by itself once the hub establishes that no
-  daemon runs its session; see
+- A Stop that got no answer settles by itself once an unsent message waits
+  behind it and the hub establishes that no daemon runs its session; see
   [A Stop whose session has no daemon](#a-stop-whose-session-has-no-daemon).
 - A repeated Clear gets the receipt of the first, also after its daemon
   restarted, and never clears twice. The receipts are in
@@ -226,11 +226,16 @@ A Stop that went out and got no answer keeps its place in front of the
 client's later messages until its outcome is known. When its session's daemon
 has died, no daemon can answer, and only one of those messages would start one.
 
-- The browser, the iPhone and the Android client settle such a Stop when a read
-  establishes that no daemon runs the session: its status is `notLoaded` and its
+- The browser, the iPhone and the Android client settle a Stop that has an unsent
+  message behind it when a read establishes that no daemon runs the session: its
+  status is `notLoaded` and its
   [serving facts](history-content.md#serving-facts-and-status-comparison) name
-  the saved index without a fallback reason. The turn the Stop was to end is not
-  running. The messages behind the Stop go out as they would after its answer.
+  the saved index without a fallback reason. The messages behind the Stop go out
+  as they would after its answer.
+- A Stop with nothing behind it stays. The session's unfinished turn runs again
+  when the session next runs, and the client sends the Stop again on its next
+  live read, which ends that turn. A message written in the meantime makes the
+  client read the session again and settles the Stop as above.
 - What the Stop held stays held, and the Stop epoch stays where the press put it.
 - Any other read leaves the Stop in its place, because the daemon may still run:
   one that failed, such as for a machine that is away; saved history that stands
@@ -238,9 +243,8 @@ has died, no daemon can answer, and only one of those messages would start one.
   that sends no serving facts.
 - Settling the Stop resumes nothing and passes no resume fence. A session that a
   person must resume keeps its messages waiting for that.
-- The daemon may have died before it recorded the Stop. Its unfinished turn is
-  then recovered like any other when the session next runs, and a new Stop ends
-  it.
+- The daemon may have died before it recorded a Stop that settles this way. Its
+  unfinished turn then runs again ahead of the message, and a new Stop ends it.
 - Only a Stop settles this way. A message, a Clear or a note save asks for
   something that is still to be done, so it stays delivery-uncertain.
 
