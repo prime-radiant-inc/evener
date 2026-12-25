@@ -267,7 +267,9 @@ for the background queue.
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
   keeps prompt and attachments in page memory by working directory. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
-  host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
+  host. A directory picked in the form targets the host it was browsed on. A
+  harness chosen in the form comes along, unless that directory's draft already
+  holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
   retry reuses the launch ID. Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
