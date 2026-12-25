@@ -31,7 +31,6 @@ import type {
 import {
 	applyNotification,
 	applyReadModel,
-	comparePositions,
 	configFingerprint,
 	deriveSendQueueAvailability,
 	historyFallback,
@@ -43,7 +42,6 @@ import {
 	notificationTouchesTranscript,
 	sessionControls,
 	WireError,
-	withOlderFrontier,
 } from "@evener/appwire-client";
 import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
 import { appliedMutationIdentities, ownPendingSend, settledSourceIds } from "@evener/appwire-client/state/mutation";
@@ -567,12 +565,10 @@ export function trimBoundary(
  * when nothing older is known: the cursor, the trim boundary, or both. */
 /** The oldest recorded position the phone holds, the boundary a saved-view
  * page is requested from while that projection is paging. */
-function oldestHeldPosition(
-	turns: readonly { readonly items?: readonly { readonly position?: ThreadItemPosition }[] }[],
-): ThreadItemPosition | undefined {
+function oldestHeldPosition(turns: readonly TurnModel[]): ThreadItemPosition | undefined {
 	let oldest: ThreadItemPosition | undefined;
 	for (const turn of turns) {
-		for (const item of turn.items ?? []) {
+		for (const item of turn.items) {
 			const position = item.position;
 			if (!position) continue;
 			if (!oldest || position.entry < oldest.entry || (position.entry === oldest.entry && position.item < oldest.item))
@@ -703,18 +699,6 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// loadOlder (from an older operation in the same generation) cannot overwrite
 	// a newer loadOlder's loadingOlder, error, or items.
 	let loadOlderToken = 0;
-	// The paging cursor the hub last refused as stale. The hub's cursor identity
-	// can end while the recorded history it pages stays the same, so the rows
-	// held under a refused cursor stay and only the cursor is replaced, by the
-	// next latest-window read's own. That cursor names the start of the fresh
-	// window, so older pages first cover rows already held (and any the client
-	// missed between them); walkedTo is the oldest position those pages reached.
-	// Cleared by the first page that passes the oldest row shown.
-	let refusedCursor: {
-		readonly generation: number;
-		readonly cursor: string;
-		readonly walkedTo?: ThreadItemPosition;
-	} | null = null;
 	// R1: Monotonic mutation-owner revision — increments on every write of
 	// the pendingSubmission or failedSubmission markers (set, clear, even ABA
 	// same value). Those writes fire on exactly the transitions that used to
@@ -2061,20 +2045,6 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					const pageCursorAdvanced =
 						mergesHeldHistory && !replaceHeldHistory && currentSnapshot.olderCursor !== entryOlderCursor;
 					if (pageCursorAdvanced) mergedCursor = currentSnapshot.olderCursor;
-					// A refused cursor can load nothing more, so the held rows no
-					// longer keep it over this window's own. A saved fallback names
-					// no live continuation, and a delta's window is no page range.
-					if (
-						refusedCursor?.generation === gen &&
-						mergedCursor === refusedCursor.cursor &&
-						mergesHeldHistory &&
-						!fallback &&
-						deltaOnly !== true
-					) {
-						merged = withOlderFrontier(merged, conversation.olderCursor);
-						mergedCursor = conversation.olderCursor ?? null;
-						if (mergedCursor === null) refusedCursor = null;
-					}
 					acceptedRehydrate = { generation: gen };
 					adoptRead(conversation);
 					// R1: Success preserves any newer error owner. Only clear error if
@@ -2235,15 +2205,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				// and keep the live continuation for recovery.
 				const savedView = state.savedView;
 				const cursor = savedView !== null ? null : state.olderCursor;
-				// While replacing a refused cursor, the cursor alone names the page:
-				// a boundary at the oldest row kept would skip rows missing below it.
-				const walk = refusedCursor?.generation === state.conversationGeneration ? refusedCursor : null;
-				const before =
-					savedView !== null
-						? oldestHeldPosition(state.conversation.turns)
-						: walk !== null && cursor !== null && cursor !== walk.cursor
-							? undefined
-							: trimBoundary(state);
+				const before = savedView !== null ? oldestHeldPosition(state.conversation.turns) : trimBoundary(state);
 				if (before !== undefined && !pagesBefore) return { status: "ignored" };
 				if (cursor === null && before === undefined) return { status: "ignored" };
 				const gen = state.conversationGeneration;
@@ -2483,23 +2445,6 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							hasLaterItems: result.hasLaterItems ?? get().hasLaterItems,
 							loadingOlder: false,
 						});
-						if (walk !== null && walk === refusedCursor && effectiveSavedView === null) {
-							const reached = oldestHeldPosition(result.turnsPage.data);
-							const shown = currentConv.items.find((row) => row.position !== undefined)?.position;
-							// Pages over rows already shown answer no demand for older
-							// ones: read on, as long as each page reaches further back.
-							if (
-								nextCursor !== null &&
-								reached !== undefined &&
-								shown !== undefined &&
-								comparePositions(reached, shown) >= 0 &&
-								(walk.walkedTo === undefined || comparePositions(reached, walk.walkedTo) < 0)
-							) {
-								refusedCursor = { ...walk, walkedTo: reached };
-								return get().loadOlder(service);
-							}
-							refusedCursor = null;
-						}
 						// The page's own contributions the retained window still holds:
 						// what this loadOlder brought that the cap did not discard.
 						const retainedIds = new Set<string>();
@@ -2513,31 +2458,14 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					}
 					return { status: "ignored" };
 				} catch (err) {
-					// A stale cursor needs a fresh latest window, whose cursor
-					// replaces the refused one. The demand then continues from it
-					// once; a hub that refuses that one too fails the demand, so
-					// the reader's own pacing bounds further attempts.
+					// A stale v4 item cursor invalidates the visible transcript
+					// incarnation. Rehydrate before surfacing the failure so the next
+					// user retry starts from the refreshed bounded state and cursor.
 					if (isStaleCursorError(err) && opBinding.projected && isBindingCurrent(opBinding)) {
-						const continues = walk === null || walk.cursor === cursor;
-						if (cursor !== null) refusedCursor = { generation: gen, cursor };
 						// Rehydrate only the operation's still-current binding. A stale
 						// page from service A must not use service B after a
 						// rebind, even if both conversations share a ref.
 						await get().rehydrate(opBinding.service);
-						const refreshed = get();
-						if (
-							continues &&
-							cursor !== null &&
-							isBindingCurrent(opBinding) &&
-							refreshed.conversationGeneration === gen &&
-							olderToken === loadOlderToken &&
-							refreshed.savedView === null &&
-							refreshed.olderCursor !== null &&
-							refreshed.olderCursor !== cursor
-						) {
-							set({ loadingOlder: false });
-							return get().loadOlder(service);
-						}
 					}
 					// C1: Recheck the exact operation binding after the await. If the
 					// binding changed (rebind to B), A's completion makes ZERO state

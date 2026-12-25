@@ -15,10 +15,6 @@ export interface OlderHistoryOwner {
 	reader: symbol | null;
 	retired: boolean;
 	requestedPage: string | null;
-	/** Whether requestedPage was asked for by an earlier store, so this one
-	 * rebuilds pages until it reaches it. Within one store the demand is always
-	 * for its current next page, whose key a refreshed cursor can replace. */
-	rebuilding: boolean;
 	paging: HistoryPaging;
 }
 
@@ -50,26 +46,19 @@ export function createHistoryOwner(hubId: string, ref: string, binding: string |
 		reader: null,
 		retired: false,
 		requestedPage: null,
-		rebuilding: false,
 		paging: new HistoryPaging(
 			() => {
 				const current = owner.store?.getState();
 				if (!current?.conversation || current.conversation.instanceId !== owner.binding) return undefined;
 				const page = olderPageKey(current);
-				if (page === null) {
-					owner.requestedPage = null;
-					return null;
-				}
-				return owner.rebuilding ? (owner.requestedPage ?? page) : page;
+				if (page === null) owner.requestedPage = null;
+				return page === null ? null : (owner.requestedPage ?? page);
 			},
 			async () => {
 				const { store, service } = owner;
 				if (!store || !service) return;
 				const page = olderPageKey(store.getState());
-				if (!owner.rebuilding || owner.requestedPage === null) {
-					owner.requestedPage = page;
-					owner.rebuilding = false;
-				}
+				owner.requestedPage ??= page;
 				const result = await store.getState().loadOlder(service);
 				// An old screen's completion cannot advance a freshly hydrated
 				// reader. Rebuild earlier pages until its requested boundary is read.
@@ -96,7 +85,6 @@ export function attachHistory(
 	if (owner.retired || (owner.reader !== null && owner.reader !== reader)) return false;
 	const adopting = owner.reader === null;
 	owner.reader = reader;
-	if (owner.store !== store) owner.rebuilding = owner.requestedPage !== null;
 	owner.store = store;
 	owner.service = service;
 	const sessions = histories.get(owner.hubId);
