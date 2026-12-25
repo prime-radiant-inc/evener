@@ -1,0 +1,68 @@
+{
+ "seed": 1010696,
+ "think": 20000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 228,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [jobs 43 23322] [write] [say 3 77]"
+  },
+  {
+   "at": 808,
+   "do": "remove",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 30,
+    "file": "mutations/",
+    "after": true,
+    "for": 1463,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 839,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m8 [say 4 526]"
+  },
+  {
+   "at": 948,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m9 [say]",
+   "mode": "steer"
+  },
+  {
+   "at": 1009,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 26,
+    "from": "said",
+    "after": true,
+    "for": 1328,
+    "locks": 68,
+    "limit": 5000
+   }
+  }
+ ],
+ "uses": [
+  "long",
+  "turns"
+ ],
+ "wake": true
+}
