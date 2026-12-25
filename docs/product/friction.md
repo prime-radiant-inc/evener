@@ -52,6 +52,7 @@ and should not be presented as reproduced production incidents.
 | [R09](#r09-a-crashed-session-the-hub-gave-up-on) | Medium | Messages read as waiting although nothing will run them | S03, S08, S11 |
 | [R10](#r10-sessions-stopped-without-a-crash-or-a-message) | Medium | Work stops with the machine and does not go on when it is back | S08, S09 |
 | [R11](#r11-a-session-whose-own-job-file-is-damaged) | Medium | A session with a damaged job file does not open, and its messages wait for ever | S08, S12 |
+| [R12](#r12-a-scheduled-run-recorded-as-missed-although-it-ran) | Medium | A job reports a time as missed although its prompt ran, and a second run by hand repeats the work | S06 |
 | [H01](#h01-credential-store-failure-scope) | High | A credential-file problem prevents the entire hub from starting | S01, S06, S15 |
 | [H02](#h02-live-daemons-after-api-key-repair) | High | Saving a corrected API key leaves running sessions using the old key | S08, S15 |
 | [H03](#h03-host-journal-failure-scope) | High | Incomplete host-journal quarantine prevents unrelated local work | S06, S07 |
@@ -805,6 +806,30 @@ Two ways are known:
   form stays the same, but the session can start no background command, watch or
   delegate until the file is repaired, and every caller that expects a job
   manager has to handle its absence.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### R12 A scheduled run recorded as missed although it ran
+
+**Current behavior.** A hub can end after it sent a scheduled prompt and before it
+recorded the run. The next hub finds that run as long as the job may still start
+late (`grace`). If no hub runs until that time has passed, the job records the time
+as `missed` without looking for the run. The session exists and its answer is in the
+list, but the job does not name it, and someone who trusts the job runs it again.
+
+**Evidence.** `tickJob` in [loop.go](../../internal/schedule/loop.go) ends a pending
+attempt whose `grace` has passed before it dispatches. Only a dispatch, or a job
+edited in the meantime, looks for an accepted start. For a new session the hub's
+[creation record](../../cmd/evener-hub/internal/hubcore/creation_store.go) names the
+session under the attempt's start ID; for an existing one the session's own journal
+holds the accepted turn.
+
+**Discuss.** Whether the hub looks once more before it records the time as missed,
+and adopts the run it finds. Such a look must start nothing, so it needs a way to
+read the creation record and a session that no program serves. It also needs a rule
+for a session that was started and never got its prompt: sending the prompt now
+goes past the limit the person set.
 
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.

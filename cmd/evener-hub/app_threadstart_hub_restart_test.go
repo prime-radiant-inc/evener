@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -201,6 +202,145 @@ func TestStartRepeatedAfterHubEndedInLaunchFindsOneSession(t *testing.T) {
 				t.Fatalf("model calls = %d, want the first message answered once", got)
 			}
 		})
+	}
+}
+
+// TestStartRefusedWhileAnEarlierProgramIsComingUp repeats a start that cannot be
+// launched again while the program of the ended hub is still coming up.
+func TestStartRefusedWhileAnEarlierProgramIsComingUp(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// launch answers the second hub's launch.
+		launch func(*scheduleTestSpawner, hubcore.SpawnRequest) (rendezvous.Entry, error)
+		// folderAway takes the session's folder away during the second start.
+		folderAway bool
+	}{
+		{name: "before the program runs", launch: func(*scheduleTestSpawner, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+			return rendezvous.Entry{}, preExecSpawnError{err: errors.New("launch check timed out")}
+		}},
+		{name: "before the launch", folderAway: true},
+		{name: "by a program that ends", launch: func(*scheduleTestSpawner, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+			return rendezvous.Entry{}, errors.New("daemon exited after start before rendezvous")
+		}},
+		{name: "with a program that names its session itself", launch: func(s *scheduleTestSpawner, req hubcore.SpawnRequest) (rendezvous.Entry, error) {
+			if err := req.ForgetSessionID(); err != nil {
+				return rendezvous.Entry{}, preExecSpawnError{err: err}
+			}
+			req.SessionID = ""
+			return s.run(req), nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &scheduleScriptedProvider{}
+			params := appwire.ThreadStartParams{
+				ClientMutationID: "start-refused-over-restart", Model: "openai/gpt-5.2",
+				Input: []appwire.InputItem{{Type: "text", Text: "first message"}},
+			}
+			ended := endHubInLaunch(t, prov, nil, func(f *scheduleRPCWebFixture) {
+				first := params
+				first.CWD = f.workDir
+				_, _ = appwiretest.ThreadStart(context.Background(), f.client, first)
+			})
+			sessionID := ended.launched.SessionID
+
+			hub := ended.restart(t)
+			if tc.launch != nil {
+				hub.spawner.onSpawn = func(req hubcore.SpawnRequest) (rendezvous.Entry, error) { return tc.launch(hub.spawner, req) }
+			}
+			params.CWD = hub.workDir
+			away := hub.workDir + "-away"
+			if tc.folderAway {
+				if err := os.Rename(hub.workDir, away); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := scheduleBoundedContext(t)
+			defer cancel()
+			resp, err := appwiretest.ThreadStart(ctx, hub.client, params)
+			if err == nil {
+				t.Fatalf("the start that could not be launched again answered %+v", resp)
+			}
+			if _, data := wireErrorData(t, err); data.MutationOutcome != appwire.MutationOutcomeUnknown || data.RetryDisposition != appwire.RetryDispositionAutomatic {
+				t.Fatalf("answer = %+v, want an open outcome that the client asks for again", data)
+			}
+			if tc.folderAway {
+				if err := os.Rename(away, hub.workDir); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			launches := len(hub.spawner.recordedRequests())
+			hub.spawner.run(ended.launched)
+			resp, err = appwiretest.ThreadStart(ctx, hub.client, params)
+			if err != nil {
+				t.Fatalf("the same start once the first program registered: %v", err)
+			}
+			if saved := savedSessionIDs(t, hub.spawner.stateDir); resp.Thread.ID != sessionID || len(saved) != 1 || saved[0] != sessionID {
+				t.Fatalf("answer names session %q of the saved %v, want only %q", resp.Thread.ID, saved, sessionID)
+			}
+			if got := len(hub.spawner.recordedRequests()); got != launches {
+				t.Fatalf("launches = %d, want no more than %d", got, launches)
+			}
+			hub.waitTurnSucceeded(t, localAppRef(sessionID), sessionID, resp.Turn.ID)
+			hub.waitIdle(t, localAppRef(sessionID))
+			if got := prov.callCount(); got != 1 {
+				t.Fatalf("model calls = %d, want the first message answered once", got)
+			}
+		})
+	}
+}
+
+// TestStartRefusedOnceAnEarlierLaunchIsOver repeats a start long after the
+// launch that a hub ended in: its refusal is final, and the same request starts
+// the session later.
+func TestStartRefusedOnceAnEarlierLaunchIsOver(t *testing.T) {
+	params := appwire.ThreadStartParams{ClientMutationID: "start-refused-later", Model: "openai/gpt-5.2"}
+	ended := endHubInLaunch(t, &scheduleScriptedProvider{}, nil, func(f *scheduleRPCWebFixture) {
+		first := params
+		first.CWD = f.workDir
+		_, _ = appwiretest.ThreadStart(context.Background(), f.client, first)
+	})
+	path := filepath.Join(ended.hubStateRoot, "creations", "state.json")
+	var journal struct {
+		Version uint64                   `json:"version"`
+		Records []hubcore.CreationRecord `json:"records"`
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &journal); err != nil {
+		t.Fatal(err)
+	}
+	if len(journal.Records) != 1 {
+		t.Fatalf("creation records = %+v, want the one of the cut-off start", journal.Records)
+	}
+	journal.Records[0].UpdatedAt = journal.Records[0].UpdatedAt.Add(-time.Hour)
+	if raw, err = json.Marshal(journal); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := ended.restart(t)
+	hub.spawner.onSpawn = func(hubcore.SpawnRequest) (rendezvous.Entry, error) {
+		return rendezvous.Entry{}, preExecSpawnError{err: errors.New("launch check timed out")}
+	}
+	params.CWD = hub.workDir
+	ctx, cancel := scheduleBoundedContext(t)
+	defer cancel()
+	_, err = appwiretest.ThreadStart(ctx, hub.client, params)
+	if _, data := wireErrorData(t, err); data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("refusal data = %+v, want a start that was not accepted", data)
+	}
+	hub.spawner.onSpawn = nil
+	resp, err := appwiretest.ThreadStart(ctx, hub.client, params)
+	if err != nil {
+		t.Fatalf("the same start once it can be launched: %v", err)
+	}
+	if saved := savedSessionIDs(t, hub.spawner.stateDir); len(saved) != 1 || saved[0] != resp.Thread.ID {
+		t.Fatalf("saved sessions = %v, want only %q", saved, resp.Thread.ID)
 	}
 }
 

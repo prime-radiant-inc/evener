@@ -225,7 +225,8 @@ Each job has at most one `active_run` (always `running` when present):
        slot's own start ID again. It adopts the session the earlier hub started, or
        starts it when none was started, so one slot never makes two sessions.
      - A retry that ends as the one before it leaves the job as it was, and open
-       pages hear of no change.
+       pages hear of no change. A retry that cannot stop the running turn is the
+       exception: it records the failed stop and then the refused start.
      - On accepted dispatch, persist `active_run` (`running`), clear
        `pending`, advance `last_slot`, and emit a `delivered` notice whose
        `reason` preserves `queued_behind_ask` or `interrupted_active_turn` when

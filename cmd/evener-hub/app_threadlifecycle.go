@@ -243,13 +243,20 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		resp, err = commitKeyedCompleted(cfg.CreationStore, id, resp)
 		return resp, true, err
 	}
+	// While the program of an earlier launch may still be coming up, a refusal
+	// leaves the record as it is: it alone names the session that program saves.
+	earlierLaunchOpen := false
 	if id != "" && acq.Record.CreatedSessionID != sessionID {
 		// The record is of an earlier launch, which may have started its session.
 		if resp, settled, err := settleFromSession(); settled {
 			return resp, err
 		}
+		earlierLaunchOpen = time.Since(acq.Record.UpdatedAt).Abs() < evenerLaunchCheckTimeout+registrationTimeout(cfg)
 		var err error
 		if plan, err = prepareLocalSpawn(ctx, cfg, params); err != nil {
+			if earlierLaunchOpen {
+				return appwire.ThreadStartResponse{}, creationOutcomeUnknown(err, id)
+			}
 			_ = cfg.CreationStore.RollbackSpawning(id)
 			return startRefused(err, id)
 		}
@@ -258,6 +265,9 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	spawn := spawnRequestForPlan(cfg, params, plan)
 	spawn.SessionID = sessionID
 	spawn.ForgetSessionID = func() error {
+		if earlierLaunchOpen {
+			return errors.New("an earlier launch of this session may still be coming up")
+		}
 		sessionID = ""
 		return cfg.CreationStore.ForgetSessionName(id)
 	}
@@ -282,6 +292,9 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 			}
 			// The program has ended and saved nothing.
 			refused = true
+		}
+		if refused && earlierLaunchOpen {
+			return appwire.ThreadStartResponse{}, creationOutcomeUnknown(err, id)
 		}
 		if refused {
 			_ = cfg.CreationStore.RollbackSpawning(id)
@@ -380,10 +393,15 @@ func entryServesCreation(e rendezvous.Entry, rec hubcore.CreationRecord) bool {
 	return e.SessionID == rec.CreatedSessionID || e.ThreadID == rec.CreatedSessionID || localSpawnWorkspaceRef(e) == rec.CreatedRef
 }
 
+// registrationTimeout is how long a session program may take to register itself.
+func registrationTimeout(cfg hubcore.WebConfig) time.Duration {
+	return cmp.Or(cfg.SpawnTimeout, 30*time.Second)
+}
+
 // awaitSessionRegistration waits, as long as a launch may take, for the program
 // that holds the session rec names to register itself.
 func awaitSessionRegistration(ctx context.Context, cfg hubcore.WebConfig, rec hubcore.CreationRecord) bool {
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(cfg.SpawnTimeout, 30*time.Second))
+	ctx, cancel := context.WithTimeout(ctx, registrationTimeout(cfg))
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()

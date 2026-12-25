@@ -253,7 +253,9 @@ that session:
   not count as one.
 - The earlier program is still coming up: it holds the session's lock, so a second
   program ends by itself. The hub waits for the first one and answers with its
-  session.
+  session. If the request cannot be launched again, for example because the
+  provider's key cannot be read, the start stays unconfirmed for as long as the
+  earlier launch may take, one minute by default. After that it is refused.
 - A program that ended without saving the session is a refused start with the
   program's own error. The person's text stays, and Start starts anew. A scheduled
   job ends its slot as `failed` with that error.
