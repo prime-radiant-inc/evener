@@ -67,20 +67,20 @@ class QRChunkBoundary extends Component<{ children: ReactNode; fallback?: ReactN
   }
 }
 
-/** A link that signs in whoever opens it. One with an expiry works for a single
- * browser. */
+/** A link that signs in whoever opens it. One with an expiry works once;
+ * one without keeps working after its first use, as one sign-in. */
 type HubLink = { authURL: string; origin: string; expiresAt?: number };
 
 type PairingState =
   | { kind: "loading" }
-  | ({ kind: "ready" } & HubLink)
+  | ({ kind: "ready"; pairURL: string } & HubLink)
   | { kind: "unreachable"; link: HubLink | null }
   | { kind: "error"; link: HubLink | null };
 
 /**
  * Clients offers a sign-in link for another browser or device, the browser's
- * install action, pairing for the native app, and the signed-in browsers. The
- * link signs in whoever opens it, so it is requested only while this
+ * install action, pairing for the native app, and the signed-in browsers and
+ * devices. The link signs in whoever opens it, so it is requested only while this
  * authenticated section is mounted and never stored or logged here.
  */
 export function ClientsSection() {
@@ -184,10 +184,10 @@ export function ClientsSection() {
   }
   return (
     <div className={CLASS.root}>
-      <ThisHubCard authURL={state.authURL} origin={state.origin} />
+      <ThisHubCard authURL={state.authURL} origin={state.origin} onNewLink={newLink} />
       <InstallCard />
       <PairPhoneCard
-        authURL={state.authURL}
+        authURL={state.pairURL}
         onManualSetup={() => setSetup("qr")}
         onSoundSetup={() => setSetup("sound")}
       />
@@ -197,9 +197,9 @@ export function ClientsSection() {
 }
 
 /** The hub address and a sign-in link, with the one copy action that saves
- * both. The link is not tied to a device: pasting it into any browser signs that
- * browser in. */
-function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNewLink?: () => void }) {
+ * both. The link is not tied to a device: pasting it into any browser, or into
+ * the phone app, signs that one in. */
+function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNewLink: () => void }) {
   const isPlaintextHTTP = authURL.toLowerCase().startsWith("http://");
   return (
     <Card>
@@ -226,11 +226,9 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
       </div>
       <div className={CLASS.controls}>
         <CopyButton text={authURL} label="Copy link" presentation="text" variant="primary" size="sm" />
-        {onNewLink !== undefined && (
-          <Button size="sm" variant="secondary" onClick={onNewLink}>
-            New link
-          </Button>
-        )}
+        <Button size="sm" variant="secondary" onClick={onNewLink}>
+          New link
+        </Button>
       </div>
       <p className={CLASS.help} data-testid="clients-reuse-warning">
         {isPlaintextHTTP && (
@@ -239,7 +237,7 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
           </span>
         )}
         {expiresAt === undefined
-          ? "Keep it private. Replacing the Hub auth token stops it working."
+          ? "Keep it private. It works until you sign out the browser or device that used it, so make a new link for each one. If nobody uses it, it stops working after 30 days."
           : `Keep it private. It signs in one browser and stops working at ${LINK_EXPIRY.format(expiresAt)}.`}
       </p>
     </Card>
@@ -341,7 +339,9 @@ function PairPhoneCard({
         <h3 id="pair-phone-heading" className={HEADING}>
           Pair a phone
         </h3>
-        <p className={CLASS.intro}>Open the Evener iPhone app and scan this code.</p>
+        <p className={CLASS.intro}>
+          Open the Evener iPhone app and scan this code. For another phone, choose New link first.
+        </p>
         <QRChunkBoundary>
           <Suspense fallback={<Skeleton lines={1} />}>
             <div className={CLASS.qr} role="img" aria-label="Pairing QR code">
@@ -398,9 +398,17 @@ function PairingFallback({
 
 async function loadPairingURL(client: AppwireClientLike): Promise<PairingState> {
   try {
-    const response = await client.request("evener/mobile/pairing", { origin: window.location.origin });
-    if (response.authUrl === "") return { kind: "error", link: await createSignInLink(client) };
-    return { kind: "ready", authURL: response.authUrl, origin: new URL(response.authUrl).origin };
+    // The code and the link go to different devices, and each needs a sign-in of
+    // its own.
+    const request = () => client.request("evener/mobile/pairing", { origin: window.location.origin });
+    const [link, phone] = await Promise.all([request(), request()]);
+    if (link.authUrl === "" || phone.authUrl === "") return { kind: "error", link: await createSignInLink(client) };
+    return {
+      kind: "ready",
+      authURL: link.authUrl,
+      pairURL: phone.authUrl,
+      origin: new URL(link.authUrl).origin,
+    };
   } catch (error) {
     const link = await createSignInLink(client);
     if (error instanceof WireError && error.evenerErrorInfo === "conflict") {

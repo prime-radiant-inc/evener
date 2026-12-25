@@ -96,10 +96,8 @@ export function deriveSendQueueAvailability({
   // finished session is resumable - turn/start alone carries the hub's
   // auto-resume (app_rpc.go's resumeTurnStartThread) - so a first message wakes
   // a daemon and the seconds that takes are all window: the status still reads
-  // terminal while a turn this client submitted is already in flight, and a
-  // second message routed by the status alone is another turn/start into the
-  // daemon that just started. It bounces the same way, with the same
-  // Conflict("turn is already active").
+  // terminal while a turn this client submitted is already in flight. A second
+  // message belongs in the queue behind it, as in tier 6.
   //
   // With nothing of this client's pending, the answer is unchanged: no turn to
   // send to and none to queue behind. Whether such a session can be written to
@@ -117,8 +115,9 @@ export function deriveSendQueueAvailability({
   // Tier 6: a turn this client already submitted counts as active even before
   // the status says so. Send two messages quickly and the second is composed
   // before any status frame for the first arrives; tier 5 below would route it
-  // to turn/start and the daemon would refuse it with
-  // Conflict("turn is already active").
+  // to turn/start. The daemon accepts that behind the first, but only a queued
+  // message can be taken back or steered while it waits, and only that is what
+  // a Stop holds.
   //
   // This is NOT the activeTurnId fold the header rejects. activeTurnId is the
   // daemon's state arriving late; a pending send is this client's own record

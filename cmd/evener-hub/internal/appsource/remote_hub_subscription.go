@@ -1338,6 +1338,11 @@ func (s *RemoteHubSource) translateNotification(n appwire.Notification, client *
 	if raw, ok := fields["items"]; ok {
 		fields["items"] = s.rewriteRawArray(raw, s.translateRawThreadItem)
 	}
+	// thread/pending-mutations/changed carries the entries a thread snapshot
+	// does, each with its author.
+	if raw, ok := fields["pendingMutations"]; ok {
+		fields["pendingMutations"] = s.rewriteRawArray(raw, s.translateRawItemActor)
+	}
 	if n.Method == appwire.NotifyThreadStatusChanged {
 		if rawCapabilities, ok := fields[capabilitiesField]; ok {
 			fields[capabilitiesField] = maskRemoteCapabilitiesRaw(rawCapabilities, forwarded())

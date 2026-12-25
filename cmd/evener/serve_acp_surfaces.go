@@ -32,6 +32,7 @@ import (
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/reviewmcp"
 )
 
@@ -413,7 +414,7 @@ type acpMCPService struct {
 // seam, so the service shares the worker's lifecycle. A failed setup admits
 // nothing.
 func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), policy acpMCPPolicy, promptLive func() bool, activeTurn func() string, cwd, stateDir, sessionID string, tasks *taskpkg.TaskStore, emit func(events.SessionEvent), steer func(text, kind string) error) (*acpMCPService, error) {
-	listener, err := listenPrivateSocket(ctx, listen, "m")
+	listener, err := daemonprocess.ListenPrivateSocket(ctx, listen, "m")
 	if err != nil {
 		return nil, err
 	}

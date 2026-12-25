@@ -1147,14 +1147,10 @@ func writeOutputMetaFileFsSync(fs afero.Fs, path string, meta outputMeta, syncWr
 // bytes before the rename; syncDir fsyncs the parent directory after it, which
 // only a write that creates this directory entry needs.
 func writeOutputMetaFileFsSyncDir(fs afero.Fs, path string, meta outputMeta, syncWrites, syncDir bool) error {
-	return writeOutputMetaFileFsSyncMarshalDir(fs, path, meta, syncWrites, syncDir, json.Marshal)
-}
-
-func writeOutputMetaFileFsSyncMarshalDir(fs afero.Fs, path string, meta outputMeta, syncWrites, syncDir bool, marshal func(any) ([]byte, error)) error {
 	if path == "" {
 		return nil
 	}
-	b, err := marshal(meta)
+	b, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("jobstore: marshal output metadata: %w", err)
 	}

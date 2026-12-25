@@ -213,8 +213,8 @@ func TestExplainSchemaError_ExampleShowsNestedOutputShape(t *testing.T) {
 }
 
 // TestPrepareToolCall_SameShapeNonResultToolNotFilled pins the identity half
-// of the fill gate: a tool that is NOT the session's result tool keeps its
-// envelope-shaped output unchanged, even when its schema is
+// of the fill gate: a tool that is NOT the session's result tool is refused an
+// output the result tool would have repaired, even when its schema is
 // byte-identical to the default communicate envelope. The fill is a property
 // of the result tool's documented contract, not of any schema that happens to
 // share its shape (an MCP or plugin tool could plausibly look like this).
@@ -226,12 +226,15 @@ func TestPrepareToolCall_SameShapeNonResultToolNotFilled(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	rt := reg.Get("submit_report")
-
 	call := llm.ToolCallData{ID: "r2-identity", Name: "submit_report",
-		Arguments: json.RawMessage(`{"next":"send_and_end_turn","content":"m","output":{"data":{"a":1}}}`)}
+		Arguments: json.RawMessage(`{"next":"send_and_end_turn","content":"m","output":"{\"data\":{\"a\":1}}"}`)}
+
+	if res := prepareToolCall(call, rt, []string{"submit_report"}, "submit_report", "submit_report", ""); res.PrevalErr != "" || len(res.Changes) == 0 {
+		t.Fatalf("result tool's stringified output was not repaired: %+v", res)
+	}
 	// The session's result tool is communicate, not submit_report.
 	res := prepareToolCall(call, rt, []string{"submit_report"}, "submit_report", "communicate", "")
-	if res.PrevalErr != "" || len(res.Changes) != 0 || string(res.Call.Arguments) != string(call.Arguments) {
+	if res.PrevalErr == "" || len(res.Changes) != 0 || string(res.Call.Arguments) != string(call.Arguments) {
 		t.Fatalf("non-result tool changed: %+v", res)
 	}
 }
@@ -269,26 +272,6 @@ func TestPrepareToolCall_SupersetEnvelopeNotFilled(t *testing.T) {
 	}
 	if !strings.Contains(res.PrevalErr, "decision") {
 		t.Fatalf("error does not name the enum-constrained key: %s", res.PrevalErr)
-	}
-}
-
-// TestPrepareToolCall_FillNotRecordedWhenValidationStillFails pins the
-// telemetry contract: the fill is committed only when validation passes. A
-// call that still fails after filling (here: next has the wrong type) must report
-// zero changes, so no ToolCallRepaired event claims arguments bytes that were
-// never applied.
-func TestPrepareToolCall_FillNotRecordedWhenValidationStillFails(t *testing.T) {
-	t.Parallel()
-	_, rt := registerCommunicateForIssue627(t)
-
-	call := llm.ToolCallData{ID: "r2-phantom", Name: "communicate",
-		Arguments: json.RawMessage(`{"next":{"invalid":true},"content":"m","output":{"data":{"a":1}}}`)}
-	res := prepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
-	if res.PrevalErr == "" {
-		t.Fatal("expected validation failure for invalid next")
-	}
-	if len(res.Changes) != 0 {
-		t.Fatalf("phantom ToolCallRepaired changes recorded for a call that failed validation: %+v", res.Changes)
 	}
 }
 

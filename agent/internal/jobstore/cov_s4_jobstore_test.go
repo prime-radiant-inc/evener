@@ -344,10 +344,9 @@ func TestStoreAppendRollbackFailure(t *testing.T) {
 	}
 
 	// A failed sync means the event write may or may not be durable. If the
-	// compensating truncate also fails, the store must not attempt another
-	// append with the unchanged in-memory sequence. The clean reopen below is
-	// deliberately independent of the poisoned store: it proves the bytes that
-	// did land are handled by the existing journal recovery policy.
+	// compensating truncate also fails, the bytes stay until the next append
+	// takes them back. A crash before that leaves them to the store that opens
+	// the journal next, which handles them by the journal's recovery policy.
 	for _, tc := range []struct {
 		name    string
 		event   Event
@@ -386,12 +385,12 @@ func TestStoreAppendRollbackFailure(t *testing.T) {
 			if err == nil || !errors.Is(err, originalErr) || !strings.Contains(err.Error(), "rollback failed") {
 				t.Fatalf("uncertain append error = %v, want original failure and rollback failure", err)
 			}
-			assertRollbackUncertainty(t, s, base, wantBytes, tc.event, originalErr, !tc.partial)
+			assertRollbackUncertainty(t, s, base, wantBytes, tc.event, !tc.partial)
 		})
 	}
 }
 
-func assertRollbackUncertainty(t *testing.T, s *Store, base afero.Fs, wantBytes []byte, event Event, originalErr error, wantComplete bool) {
+func assertRollbackUncertainty(t *testing.T, s *Store, base afero.Fs, wantBytes []byte, event Event, wantComplete bool) {
 	t.Helper()
 	if s.seq != 0 {
 		t.Fatalf("seq after uncertain append = %d, want 0", s.seq)
@@ -403,40 +402,19 @@ func assertRollbackUncertainty(t *testing.T, s *Store, base afero.Fs, wantBytes 
 	if !bytes.Equal(gotBytes, wantBytes) {
 		t.Fatalf("uncertain journal bytes = %q, want %q", gotBytes, wantBytes)
 	}
-	if err := s.Append(Event{Kind: EventJobStarted, JobID: "job_second"}); err == nil || !errors.Is(err, originalErr) {
-		t.Fatalf("second append error = %v, want sticky original failure", err)
-	}
-	if err := s.AppendBatch(nil); err == nil || !errors.Is(err, originalErr) {
-		t.Fatalf("empty batch on uncertain store = %v, want sticky original failure", err)
-	}
-	gotBytesAfter, err := afero.ReadFile(base, "/jobs.jsonl")
-	if err != nil {
-		t.Fatalf("read journal after refused append: %v", err)
-	}
-	if !bytes.Equal(gotBytesAfter, wantBytes) {
-		t.Fatalf("journal changed after refused append: got %q, want %q", gotBytesAfter, wantBytes)
-	}
-	if s.seq != 0 {
-		t.Fatalf("seq after refused append = %d, want 0", s.seq)
-	}
-	if _, err := s.LoadEvents(); err == nil || !errors.Is(err, originalErr) {
-		t.Fatalf("LoadEvents on uncertain store = %v, want sticky original failure", err)
-	}
-	if err := s.CheckRetirementReady(); err == nil || !errors.Is(err, originalErr) {
-		t.Fatalf("CheckRetirementReady on uncertain store = %v, want sticky original failure", err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatalf("close poisoned store: %v", err)
-	}
 
-	reopened, err := openFs(base, "/jobs.jsonl")
+	crashed := afero.NewMemMapFs()
+	if err := afero.WriteFile(crashed, "/jobs.jsonl", gotBytes, 0o644); err != nil {
+		t.Fatalf("copy uncertain journal: %v", err)
+	}
+	reopened, err := openFs(crashed, "/jobs.jsonl")
 	if err != nil {
-		t.Fatalf("independent reopen: %v", err)
+		t.Fatalf("reopen after a crash: %v", err)
 	}
 	defer reopened.Close()
 	events, err := reopened.LoadEvents()
 	if err != nil {
-		t.Fatalf("independent replay: %v", err)
+		t.Fatalf("replay after a crash: %v", err)
 	}
 	if wantComplete {
 		if len(events) != 1 || events[0].Seq != 1 || events[0].JobID != event.JobID {
@@ -444,6 +422,10 @@ func assertRollbackUncertainty(t *testing.T, s *Store, base afero.Fs, wantBytes 
 		}
 	} else if len(events) != 0 {
 		t.Fatalf("partial uncertain replay = %+v, want torn tail discarded", events)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }
 
@@ -648,8 +630,10 @@ func TestStoreOpenTruncateRecoveryFaults(t *testing.T) {
 		{name: "seek", op: 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := openFsUnderFault(t, content, planFaultAt(tc.op)); err == nil {
-				t.Fatalf("open with fs op %d faulted succeeded, want the fault surfaced", tc.op)
+			// An unrepaired tail also fails the open, so check that the fault
+			// itself is what surfaces.
+			if err := openFsUnderFault(t, content, planFaultAt(tc.op)); !errors.Is(err, fault.ErrInjected) {
+				t.Fatalf("open with fs op %d faulted = %v, want the fault surfaced", tc.op, err)
 			}
 		})
 	}

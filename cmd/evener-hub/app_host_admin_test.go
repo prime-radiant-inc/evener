@@ -494,6 +494,8 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		// Private Manager input requires the caller's authenticated bridge
 		// binding and must never be available through the generic admin proxy.
 		"evener/hub/session-tools/input": false,
+		// A hub asks a connected hub itself, under its own identity.
+		"evener/hub/session-tools/peer": false,
 		// evener/host/attach is controller-LOCAL: it dials a host this
 		// controller owns through the Ensure-backed seam. There is no host to
 		// forward to until the attach succeeds, so it is never a proxied call,

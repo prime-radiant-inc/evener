@@ -702,6 +702,36 @@ func TestRetirementAttentionArmRetryPending(t *testing.T) {
 	assertRetirementEvidenceEligible(t, c)
 }
 
+// A refused arm that lands while the paced retry is already armed leaves that
+// retry on its original schedule. Re-arming on every refusal would push the
+// retry back each time, so a steady stream of refusals would starve it.
+func TestDelegateAttentionArmRefusalDoesNotPostponeArmedRetry(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk, MaxSubagentDepth: 1}))
+	defer root.Close()
+	injected := errors.New("injected attention arm fold failure")
+	root.cfg.testOnly.delegateAttentionReadFold = func(string, string) (delegateAttentionFold, error) {
+		return delegateAttentionFold{}, injected
+	}
+	if err := root.armDelegateAttention("first-refused-arm"); !errors.Is(err, injected) {
+		t.Fatalf("first arm = %v, want %v", err, injected)
+	}
+	clk.Advance(jobNotificationRetryInitialDelay / 2)
+	if err := root.armDelegateAttention("second-refused-arm"); !errors.Is(err, injected) {
+		t.Fatalf("second arm = %v, want %v", err, injected)
+	}
+	root.cfg.testOnly.delegateAttentionReadFold = nil
+	clk.Advance(jobNotificationRetryInitialDelay / 2)
+	clk.Drain()
+	root.attentionMu.Lock()
+	remaining := len(root.delegateAttentionArmIDs)
+	root.attentionMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("%d refused arms still await a retry after the original schedule elapsed", remaining)
+	}
+}
+
 // The arm fault stands in for an arm the controller refused, so a faulted arm
 // must flow through the refusal's own bookkeeping: the id is retained and the
 // paced retry scheduled, and the retry re-arms through

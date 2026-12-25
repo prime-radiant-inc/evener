@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -173,7 +174,11 @@ func unavailableThreadReadResponseOwned(
 			// Use one retained candidate for delivery identity and disk projection.
 			entry, hasPast = savedEntryForRead(ctx, cfg, params)
 			if hasPast && entry.Row().ID != "" {
-				delivery = "local:" + entry.Row().ID
+				// The identity the request named, not the session that answers
+				// for it: a relay delivers the conversation's live frames under
+				// the former (threadRelayTarget).
+				named, _ := localPastThreadID(params)
+				delivery = localAppRef(named)
 			} else if cfg.Roster != nil {
 				if _, ok := cfg.Roster.RestartRequiredRootRef(normalizedAdmissionRef(params)); ok {
 					delivery = normalizedAdmissionRef(params)
@@ -341,6 +346,18 @@ func rosterEstablishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params
 	if snapshot.OwnershipError != nil || len(snapshot.Unconfirmed) != 0 {
 		return false
 	}
+	// A conversation that was cleared has two identities a daemon can serve it
+	// under: the one its ref names and the session that answers for it now.
+	if !snapshotOwnsNo(ctx, cfg, snapshot, threadID) {
+		return false
+	}
+	current := savedSessionID(cfg, params.Ref, threadID)
+	return current == threadID || snapshotOwnsNo(ctx, cfg, snapshot, current)
+}
+
+// snapshotOwnsNo reports whether a complete roster publication establishes that
+// no daemon owns the session threadID names.
+func snapshotOwnsNo(ctx context.Context, cfg hubcore.WebConfig, snapshot hubcore.OwnershipSnapshot, threadID string) bool {
 	// Every confirmed process, not the per-session listing: two daemons can
 	// overlap on one session, and the entry the listing drops may be the one
 	// whose workspace ref or reported children name this thread. Absence is a
@@ -520,6 +537,9 @@ func pastEntryItemReadResponseOwned(
 			return appwire.ThreadReadResponse{}, true, err
 		}
 		thread = attachPastThreadSkills(meta, projected, fullDiagnostics)
+	}
+	if !isMetadataRead(ctx) {
+		thread = stampUnfinishedInput(ctx, cfg, entry, thread)
 	}
 	if query := params.AnswerContinuation; query != nil {
 		verdict := appwire.AnswerContinuationVerdict{AncestorTurnID: query.AncestorTurnID, CandidateTurnID: query.CandidateTurnID}
@@ -1239,7 +1259,32 @@ func pastEntryForRead(cfg hubcore.WebConfig, params appwire.ThreadReadParams) (h
 	if !ok {
 		return hubcore.PastEntry{}, false
 	}
-	return cfg.Past.FindForRead(threadID)
+	return cfg.Past.FindForRead(savedSessionID(cfg, params.Ref, threadID))
+}
+
+// savedSessionID is the session whose saved record answers for a local ref. The
+// conversation a ref opened moves to a new session at every Clear, and the ref's
+// own thread ID keeps naming the session that was cleared: a thread ID that only
+// repeats it asks for the conversation, one that differs names a session.
+func savedSessionID(cfg hubcore.WebConfig, ref, threadID string) string {
+	if ref != localAppRef(threadID) {
+		return threadID
+	}
+	return cmp.Or(clearedInto(cfg, threadID), threadID)
+}
+
+// namedSessionParams addresses a saved lookup to the session params.ThreadID
+// names, for a caller that asks about something that session itself recorded: a
+// message it accepted, a run it executed. The local ref beside it would follow
+// the conversation to a replacement whose journal knows neither.
+func namedSessionParams(params appwire.ThreadReadParams) appwire.ThreadReadParams {
+	if strings.TrimSpace(params.ThreadID) == "" {
+		return params
+	}
+	if _, local := localPastThreadID(params); local {
+		params.Ref = ""
+	}
+	return params
 }
 
 // localPastThreadID names the session whose persisted journal answers a saved
@@ -1726,7 +1771,7 @@ func stampHubThreadKind(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Th
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		return thread
 	}
-	entry, ok := cfg.Past.FindForRead(ref.ThreadID)
+	entry, ok := cfg.Past.FindForRead(cfg.Past.CurrentSession(ref.ThreadID))
 	if !ok {
 		return thread
 	}
@@ -2084,11 +2129,21 @@ func pastThreadTitleFromMeta(row hubcore.PastRow, meta schema.SessionMeta) (titl
 	return title, name
 }
 
+// pastRowRef is the ref a saved row's session is served under. A replacement
+// that a later thread/clear replaced no longer answers for the conversation it
+// took over; what is left of it is its own history under its own ref.
+func pastRowRef(cfg hubcore.WebConfig, row hubcore.PastRow) string {
+	if cfg.Past != nil && cfg.Past.CurrentSession(row.ID) != row.ID {
+		return localAppRef(row.ID)
+	}
+	return row.Ref().String()
+}
+
 // pastRowThreadIdentity derives a saved row's local ref, parent ref and kind.
 // The list projection and the full saved-row construction must answer these
 // identically, so both derive them here.
 func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
-	ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+	ref = row.Ref().String()
 	if row.ParentSessionID != "" {
 		parentRef = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ParentSessionID}.String()
 	}
@@ -2216,6 +2271,7 @@ func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry h
 	row := entry.Row()
 	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
 	thread := pastRowThreadBase(row)
+	thread.Evener.Ref = pastRowRef(cfg, row)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A past session has no live daemon, so it names its thread id; a live
 	// parent-managed delegate names its owner's serving instance instead.
@@ -2290,6 +2346,29 @@ func stampPastHumanNote(entry hubcore.PastEntry, thread appwire.Thread) appwire.
 	return thread
 }
 
+// stampUnfinishedInput stamps the input a stopped session accepted and never
+// recorded, which only its journal still holds, so a client shows it as waiting
+// instead of losing it. A running daemon is the only authority over its own
+// queue: the journal is read first and the roster asked second, so a daemon
+// that started in between leaves the stamp off rather than have its input
+// reported from the file it is changing. That answer, and the one for a journal
+// that cannot be read, says that it does not know what waits; the read still
+// serves the history.
+func stampUnfinishedInput(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	sessionID := entry.Row().ID
+	queue, pending, err := agent.ReadPersistedClientMutationProjection(ctx, entry.StateDir, sessionID)
+	if err == nil && queue.Depth == 0 && len(pending) == 0 {
+		return thread
+	}
+	if err != nil || (cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: localAppRef(sessionID)})) {
+		thread.Evener.WaitingInputUnknown = true
+		return thread
+	}
+	thread.Evener.Queue = queue
+	thread.Evener.PendingMutations = pending
+	return thread
+}
+
 // stampSavedHarnessFailure stamps the thread's saved harness failure and its
 // rendered text. An unreadable file leaves the thread without the diagnostic:
 // the read still serves the history and offers Resume.
@@ -2335,6 +2414,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// fabricated ladder, no invented capability, no guessed default.
 	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
 	thread := pastRowThreadBase(row)
+	thread.Evener.Ref = pastRowRef(cfg, row)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A standalone past session names its thread id; a parent-managed delegate
 	// still listed by a live owner names that owner's serving instance. Frontends

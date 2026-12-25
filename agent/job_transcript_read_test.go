@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -221,6 +222,72 @@ func TestLocateLocalJobReturnsMatchAtExactLimit(t *testing.T) {
 	}
 	if !reader.closed {
 		t.Fatal("project directory was not closed")
+	}
+}
+
+// scriptedLocalJobDirReader answers each ReadDir call with the next scripted
+// step, and fails the test on a call past the script: a sweep that lost a guard
+// would otherwise keep reading.
+type scriptedLocalJobDirReader struct {
+	t     *testing.T
+	steps []func(n int) ([]fs.DirEntry, error)
+	reads int
+}
+
+func (r *scriptedLocalJobDirReader) ReadDir(n int) ([]fs.DirEntry, error) {
+	if r.reads >= len(r.steps) {
+		r.t.Fatalf("directory read %d is past the refusal expected after %d", r.reads+1, len(r.steps))
+	}
+	r.reads++
+	return r.steps[r.reads-1](n)
+}
+
+func (r *scriptedLocalJobDirReader) Close() error { return nil }
+
+// The sweep of sibling projects refuses a directory reader that breaks its
+// contract, at the read that breaks it.
+func TestLocateLocalJobRefusesAMisbehavingDirectoryReader(t *testing.T) {
+	errRead := errors.New("scripted read failure")
+	entries := func(extra int) func(int) ([]fs.DirEntry, error) {
+		return func(n int) ([]fs.DirEntry, error) {
+			out := make([]fs.DirEntry, n+extra)
+			for i := range out {
+				out[i] = localJobDirEntry{name: fmt.Sprintf("p%03d-0000000000", i), dir: true}
+			}
+			return out, nil
+		}
+	}
+	none := func(err error) func(int) ([]fs.DirEntry, error) {
+		return func(int) ([]fs.DirEntry, error) { return nil, err }
+	}
+	for _, tc := range []struct {
+		name    string
+		steps   []func(int) ([]fs.DirEntry, error)
+		wantErr error
+	}{
+		{"more entries than requested", []func(int) ([]fs.DirEntry, error){entries(1)}, nil},
+		{"no entries and no end", []func(int) ([]fs.DirEntry, error){none(nil)}, nil},
+		{"read failure", []func(int) ([]fs.DirEntry, error){none(errRead)}, errRead},
+		{"read failure past the limit", []func(int) ([]fs.DirEntry, error){entries(0), none(errRead)}, errRead},
+		{"no entries and no end past the limit", []func(int) ([]fs.DirEntry, error){entries(0), none(nil)}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := localJobProjectBucket(t, t.TempDir(), localJobCurrentProject)
+			jobID := identifier.MustNewJobID(identifier.MustNewSessionID())
+			reader := &scriptedLocalJobDirReader{t: t, steps: tc.steps}
+			oldOpen := openLocalJobProjectDirectory
+			openLocalJobProjectDirectory = func(string) (localJobProjectDirectory, error) { return reader, nil }
+			t.Cleanup(func() { openLocalJobProjectDirectory = oldOpen })
+
+			_, err := locateLocalJob(current, jobID)
+			// Not-found would tell the caller the sweep finished.
+			if err == nil || isJobNotFoundErr(err) || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+				t.Fatalf("err = %v, want a refusal wrapping %v", err, tc.wantErr)
+			}
+			if reader.reads != len(tc.steps) {
+				t.Fatalf("directory reads = %d, want %d", reader.reads, len(tc.steps))
+			}
+		})
 	}
 }
 

@@ -752,14 +752,52 @@ func TestRosterRefreshCarriesEscalationCardsAndFiresOnAReplacedCard(t *testing.T
 	}
 }
 
-// Every roster hand-off goes through CloneLiveEntry, so a caller that edits a
-// card it was handed must not reach the roster's copy.
-func TestCloneLiveEntryOwnsPendingEscalations(t *testing.T) {
-	original := LiveEntry{PendingEscalations: []appwire.SandboxEscalationRequested{{EscalationID: "esc_1", DeniedPath: "/srv/docs/a.md"}}}
+// Every roster hand-off goes through CloneLiveEntry, so a caller that edits what
+// it was handed must not reach the roster's copy, through any field.
+func TestCloneLiveEntrySharesNoMemory(t *testing.T) {
+	var original LiveEntry
+	fillNonZero(reflect.ValueOf(&original).Elem())
 	clone := CloneLiveEntry(original)
-	original.PendingEscalations[0].DeniedPath = "mutated"
-	if clone.PendingEscalations[0].DeniedPath != "/srv/docs/a.md" {
-		t.Fatalf("clone card changed through the original: %+v", clone.PendingEscalations)
+	if !reflect.DeepEqual(clone, original) {
+		t.Fatalf("clone = %+v, want %+v", clone, original)
+	}
+	requireNoSharedMemory(t, "LiveEntry", reflect.ValueOf(original), reflect.ValueOf(clone))
+}
+
+// requireNoSharedMemory walks two equal values and reports each pointer, slice or
+// map that both refer to. A nil one hides whether it would be shared, so it fails
+// too.
+func requireNoSharedMemory(t *testing.T, path string, a, b reflect.Value) {
+	t.Helper()
+	switch a.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map:
+		if a.IsNil() || b.IsNil() {
+			t.Errorf("%s is empty, so the clone was not tested", path)
+			return
+		}
+		if a.Pointer() == b.Pointer() {
+			t.Errorf("%s is shared with the clone", path)
+			return
+		}
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		if a.Type() == reflect.TypeFor[time.Time]() {
+			return
+		}
+		for i := range a.NumField() {
+			requireNoSharedMemory(t, path+"."+a.Type().Field(i).Name, a.Field(i), b.Field(i))
+		}
+	case reflect.Pointer:
+		requireNoSharedMemory(t, path, a.Elem(), b.Elem())
+	case reflect.Slice:
+		requireNoSharedMemory(t, path+"[]", a.Index(0), b.Index(0))
+	case reflect.Map:
+		for _, key := range a.MapKeys() {
+			requireNoSharedMemory(t, path+"[]", a.MapIndex(key), b.MapIndex(key))
+		}
+	case reflect.Interface, reflect.Func, reflect.Chan:
+		t.Errorf("%s has kind %s, which this walk cannot compare", path, a.Kind())
 	}
 }
 
@@ -2696,5 +2734,42 @@ func TestOwnershipSnapshotCarriesEveryConfirmedProcess(t *testing.T) {
 	}
 	if got := len(snapshot.Live); got != 1 {
 		t.Fatalf("navigation listing carries %d rows for one session, want 1", got)
+	}
+}
+
+// A daemon of another protocol fences its session for as long as it may still
+// be there. The end is announced once, whether the daemon was listed or its
+// claim was parked unresolved when it went.
+func TestRosterAnnouncesTheEndOfAFenceOnce(t *testing.T) {
+	for name, parked := range map[string]bool{"listed": false, "parked unresolved": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			entry := rendezvous.Entry{PID: 1001, SessionID: "01OLD", ThreadID: "01OLD", Protocol: "evener-appwire-v1", Endpoint: "ws://daemon/rpc"}
+			writeRendezvous(t, dir, entry)
+			roster := NewRoster(dir, mismatchProber{sessionID: "01OLD"}).SetProcessAlive(func(int) bool { return true })
+			var ended []string
+			roster.SetOnFenceEnded(func(was LiveEntry) { ended = append(ended, was.SessionID) })
+			roster.Refresh()
+			if parked {
+				entry.Endpoint = "ws://moved/rpc"
+				writeRendezvous(t, dir, entry)
+				roster.prober = &flakyProber{sessionID: "01OLD", fail: true}
+			}
+			roster.Refresh()
+			if got := len(roster.UnconfirmedEntries()) != 0; got != parked {
+				t.Fatalf("unresolved claim = %t, want %t", got, parked)
+			}
+			if len(ended) != 0 {
+				t.Fatalf("announced %q while the daemon may still be there", ended)
+			}
+			if err := os.Remove(filepath.Join(dir, "1001.json")); err != nil {
+				t.Fatal(err)
+			}
+			roster.Refresh()
+			roster.Refresh()
+			if !slices.Equal(ended, []string{"01OLD"}) {
+				t.Errorf("announced %q, want the session once", ended)
+			}
+		})
 	}
 }

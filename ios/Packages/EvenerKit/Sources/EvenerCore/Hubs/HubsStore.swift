@@ -36,6 +36,8 @@ public enum HubRemovalError: Error, Equatable {
 @Observable
 public final class HubsStore {
     @ObservationIgnored var purgeSavedHistory: (@MainActor (UUID) async -> Void)?
+    /// Hands what the phone saved from a hub to the hub's new credential.
+    @ObservationIgnored var carrySavedHistory: (@MainActor (_ old: SavedHub, _ new: SavedHub) async -> Void)?
     /// How far reading the saved hubs has come.
     public enum Phase: Equatable, Sendable {
         /// The saved hubs have not been read yet.
@@ -100,7 +102,7 @@ public final class HubsStore {
 
     /// Saves a hub under its host name and makes it the active one. A hub
     /// already saved at the same origin is switched to instead, and takes the
-    /// credential's token if that differs.
+    /// credential's token if that differs, keeping its saved history.
     @discardableResult
     public func add(_ credential: HubCredential) async throws(HubCredentialStoreError) -> Added {
         await beginTurn()
@@ -113,7 +115,7 @@ public final class HubsStore {
         if hub != existing {
             try await credentials.save(hub)
             if let existing, existing.token != hub.token {
-                await purgeSavedHistory?(existing.id)
+                await carrySavedHistory?(existing, hub)
             }
             try await reread()
         }
