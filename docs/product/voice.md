@@ -173,7 +173,8 @@ pending output on older history pages. Failure alone is not an interruption.
 
 Disconnect aborts incomplete audio input. Journaled text intents and receipts
 remain durable. Disarm and takeover retire the listening binding without
-cancelling accepted manager work. A session-instance change requires a new
+cancelling accepted manager work. Signing out the device that armed a binding
+ends its connection, and its grant opens no other. A session-instance change requires a new
 explicit binding rather than sending to a replacement manager automatically.
 
 The authenticated native connection renews its scoped grant while its binding

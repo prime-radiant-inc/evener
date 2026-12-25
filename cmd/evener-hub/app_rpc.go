@@ -777,7 +777,7 @@ func adoptCallerMutationReceipt(receipt appwire.MutationReceipt, clientMutationI
 // direct mutation path returned: first nameTargetDeletedFailure's stamp for an
 // ID-LESS target deletion, then adoptCallerMutationID's canonical rewrite.
 //
-// A target deletion is the one failure the hub can always attribute to the
+// A target deletion is one failure the hub can always attribute to the
 // caller whose mutation hit it, even when the error says nothing about which
 // mutation that was: a preflight thread/read deletion relayed from a remote hub
 // reaches the hub with no clientMutationId at all (app_relay.go's startTurn
@@ -788,11 +788,16 @@ func adoptCallerMutationReceipt(receipt appwire.MutationReceipt, clientMutationI
 // is reused exactly as the retry path uses it -- it already refuses to touch a
 // deletion that names a different mutation.
 //
+// A mutation this hub never forwarded to the session's remote hub is the other:
+// the refusal is about this request, and nothing was sent. It is named as not
+// accepted and safe to retry, or the client would keep the attempt as one that
+// may have arrived.
+//
 // Nothing else acquires an id here. An error that already names a DIFFERENT
 // mutation is not this caller's to own (adoptCallerMutationID leaves it, and
-// nameTargetDeletedFailure declines it), and an ID-LESS error that is not a
-// deletion could belong to any caller, so it is left exactly as it is rather
-// than claimed for this one.
+// nameTargetDeletedFailure declines it), and any other ID-LESS error could
+// belong to any caller, so it is left exactly as it is rather than claimed for
+// this one.
 func adoptFailureClientMutationID(err error, clientMutationID string) error {
 	if err == nil || clientMutationID == "" {
 		return err
@@ -801,6 +806,10 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 		if enriched := nameTargetDeletedFailure(clientMutationID, err); enriched != nil {
 			return enriched
 		}
+	}
+	if refusal, ok := appsource.MutationNeverForwarded(err); ok {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+		return refusal
 	}
 	return adoptCallerMutationID(err, clientMutationID)
 }
@@ -1090,8 +1099,9 @@ var navigationStatsLogFor = hubLogFor
 // Unavailable; forwardedDaemonControl admits a daemon retire forwarded to the
 // local daemon (#4080, #3921); forwardedProvisionPlan admits a plan whose
 // remote inventory reply can stall; forwardedMCPOverview admits the bare MCP
-// overview probe into the local pool. Each predicate keeps malformed or
-// invalid params inline so error order stays deterministic.
+// overview probe into the local pool; a connected hub's peer request reads git
+// or resumes a session, so it leaves the bridge's worker too. Each predicate
+// keeps malformed or invalid params inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
 	if pool, ok := forwardedHostRead(method, params); ok {
 		return pool, true
@@ -1113,6 +1123,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 	}
 	if pool, ok := forwardedThreadMetadataRead(method, params); ok {
 		return pool, true
+	}
+	if method == appwire.MethodHubSessionToolsPeer {
+		return appwire.LocalSourceID, true
 	}
 	return forwardedDaemonControl(method, params)
 }
@@ -1231,7 +1244,7 @@ func newHubAppServer(cfg hubcore.WebConfig, sources *appsource.Registry) *appser
 }
 
 func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver) *appserver.Server {
-	server, _, _, _, _, _ := newHubAppServerWithNavigationAndTrace(cfg, sources, navigation, resolve, nil)
+	server, _, _, _, _ := newHubAppServerWithNavigationAndTrace(cfg, sources, navigation, resolve, nil)
 	return server
 }
 
@@ -1243,12 +1256,12 @@ func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Reg
 // server directly, for a caller that never builds through newWebServer
 // (most tests, and any embedder calling this constructor's exported
 // wrappers directly).
-func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings) {
-	server, hostAdmin, hostManage, notices, authController, pairings, _, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
-	return server, hostAdmin, hostManage, notices, authController, pairings
+func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController) {
+	server, hostAdmin, hostManage, notices, authController, _, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
+	return server, hostAdmin, hostManage, notices, authController
 }
 
-func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings, *hubSchedules, *hubMCPAuthController) {
+func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *hubSchedules, *hubMCPAuthController) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1487,9 +1500,6 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	launchController := newHubLaunchController(hubLaunchConfigRoot(cfg), cfg.APILogDefault)
 	registerLaunchHandlers(server, launchController)
 	registerPluginHandlers(server, pluginsController)
-	registerMobilePairingHandler(server, cfg)
-	pairings := newDevicePairings(cfg)
-	registerDevicePairingHandlers(server, pairings)
 	registerNavigationReadHandler(server, navigation)
 	registerArchivedListHandler(server, navigation)
 	registerFavoriteHandler(server, cfg, navigation)
@@ -1603,7 +1613,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		configRoot: hubLaunchConfigRoot(cfg),
 		userRoot:   hubUserConfigRoot(cfg),
 	})
-	return server, hostAdmin, hostManage, notices, authController, pairings, schedules, mcpAuth
+	return server, hostAdmin, hostManage, notices, authController, schedules, mcpAuth
 }
 
 func normalizedAdmissionRef(params appwire.ThreadReadParams) string {
@@ -1667,7 +1677,7 @@ func registerThreadHandlers(
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, readThread)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadMetadataRead, operations.readMetadata)
 	operations.install()
-	registerSessionToolsPeer(server, cfg.HubID)
+	operations.registerPeerHubs()
 	operations.registerRemoteInput()
 	// thread/unsubscribe drops only the calling connection's downstream
 	// subscription — the browser's own read of a thread it is navigating away

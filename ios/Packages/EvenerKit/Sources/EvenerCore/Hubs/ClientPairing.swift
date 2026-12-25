@@ -9,7 +9,11 @@ public final class ClientPairing {
     public private(set) var issued: DevicePairingInvitation?
     public private(set) var payload: PairingInvitation?
     public private(set) var status = DevicePairingStatus()
+    /// The sign-in link in the direct QR code.
     public private(set) var directLink: String?
+    /// The sign-in link to send to another device: a sign-in of its own, unless
+    /// the hub offers only the one link.
+    public private(set) var sharedLink: String?
     public private(set) var busy = false
     public private(set) var problem: String?
     public private(set) var selectedKey: String?
@@ -21,16 +25,19 @@ public final class ClientPairing {
     public func discover(origin: String) async -> HubOrigin? {
         let revision = self.revision
         do {
-            let response = try await session.call(.evenerMobilePairing, MobilePairingParams(origin: origin))
-            let credential = try HubCredential(pairingLink: response.authUrl)
+            let scanned = try await session.call(.evenerMobilePairing, MobilePairingParams(origin: origin)).authUrl
+            let shared = try await session.call(.evenerMobilePairing, MobilePairingParams(origin: origin)).authUrl
+            let credential = try HubCredential(pairingLink: scanned)
             guard revision == self.revision else { return nil }
-            directLink = response.authUrl
+            directLink = scanned
+            sharedLink = shared
             return credential.origin
         } catch {
             guard self.revision == revision else { return nil }
             let link = await manifestSignInLink()
             guard self.revision == revision else { return nil }
             directLink = link
+            sharedLink = link
             return link == nil ? nil : session.hub.origin
         }
     }
@@ -129,6 +136,7 @@ public final class ClientPairing {
         status = DevicePairingStatus()
         problem = nil
         directLink = nil
+        sharedLink = nil
         busy = false
         selectedKey = nil
     }

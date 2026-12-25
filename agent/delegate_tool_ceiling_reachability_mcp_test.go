@@ -1,5 +1,3 @@
-//go:build !short
-
 package agent
 
 import (
@@ -32,8 +30,7 @@ import (
 //
 // This one uses the package's shared stdio MCP server fixture, the same real
 // server the initMCP integration tests drive, so the CLI-only tool comes from a
-// real MCP registration rather than a stub. Building a subprocess is why it
-// carries the !short tag, like the other fixtures this package compiles.
+// real MCP registration rather than a stub.
 func TestDelegateToolCeilingOmitsToolsTheChildCannotRegister(t *testing.T) {
 	t.Parallel()
 	bin := intg_buildMCPServer(t)

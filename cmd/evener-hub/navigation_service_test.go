@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -867,18 +868,6 @@ func TestNavigationReadV3UnderCapManifestRetainsCompleteAuthority(t *testing.T) 
 	service := newTestNavigationService(t, source)
 	key := navigationResourceKey{Kind: navigationResourceManifest}
 
-	legacy, err := service.readV3(t.Context(), key, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var legacySnapshot hubapi.NavigationSnapshot
-	if err := json.Unmarshal(legacy.Response.Data, &legacySnapshot); err != nil {
-		t.Fatal(err)
-	}
-	var complete hubapi.NavigationManifest
-	if err := json.Unmarshal(legacySnapshot.Metadata, &complete); err != nil {
-		t.Fatal(err)
-	}
 	result, err := service.readV3(t.Context(), key, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -892,13 +881,8 @@ func TestNavigationReadV3UnderCapManifestRetainsCompleteAuthority(t *testing.T) 
 	if err := json.Unmarshal(snapshot.Metadata, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if len(complete.Sources) != 2 || len(manifest.Sources) != len(complete.Sources) {
-		t.Fatalf("under-cap manifest sources: legacy=%d v3=%d, want complete two-source authority", len(complete.Sources), len(manifest.Sources))
-	}
-	for index := range complete.Sources {
-		if manifest.Sources[index] != complete.Sources[index] {
-			t.Fatalf("under-cap manifest source %d changed from authoritative value", index)
-		}
+	if want := source.inputs.Sources; len(want) != 2 || !slices.Equal(manifest.Sources, want) {
+		t.Fatalf("under-cap manifest sources = %+v, want both of the source's own values %+v", manifest.Sources, want)
 	}
 }
 

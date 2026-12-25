@@ -374,6 +374,10 @@ func (c *delegateTreeController) suspendFinalization(lease delegateLease, cause 
 // skipped, so a release that leaves attention owed to the delegate wakes the
 // drive here. The caller holds c.mu, and the drive re-enters the controller,
 // so the wake runs on its own goroutine.
+//
+// A job-tree drain also waits for a delegate while it finalizes (see
+// subagentActive), and the release can be the last thing it waits for. Only a
+// session above the delegate waits for it, so only those drains are woken.
 func (c *delegateTreeController) releaseFinalizationLocked(live *delegateLiveState) {
 	finalizing := live.finalizing
 	if finalizing == nil {
@@ -385,6 +389,13 @@ func (c *delegateTreeController) releaseFinalizationLocked(live *delegateLiveSta
 		if root := c.rootRuntime; root != nil {
 			go root.notify()
 		}
+	}
+	for aggregate := c.durable[finalizing.delegateID]; aggregate != nil; {
+		ownerID := aggregate.Descriptor.ParentDelegateID
+		if owner, _ := c.deliveryReceiverLocked(ownerID).(*Session); owner != nil && owner.jobTreeDraining.Load() {
+			go owner.notify()
+		}
+		aggregate = c.durable[ownerID]
 	}
 }
 

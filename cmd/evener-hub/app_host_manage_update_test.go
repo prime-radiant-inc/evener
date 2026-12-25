@@ -504,8 +504,7 @@ func TestHostManageUpdateCommitsWithRemnantWhenTheLivePhaseFails(t *testing.T) {
 	if remnant.PendingTeardown.Kind != hostTeardownKindUpdate {
 		t.Fatalf("pinned target = %+v, want the update rebind", remnant.PendingTeardown)
 	}
-	// The receipt recorded the committed outcome with the remnant beside it, and
-	// the original mutationId replays that arm rather than re-applying.
+	// A fresh request over the fenced name is refused, naming the remnant.
 	replay, err := f.m.UpdateResult(context.Background(), updateRequestFor("side", before.Generation, before.IncarnationID, appwire.HostEntry{Address: "edited.example"}))
 	if err == nil {
 		t.Fatalf("a fresh keyed update over the fenced name = %+v, want the remnant-open refusal", replay)
@@ -589,19 +588,6 @@ func TestHostManageUpdateCommitsWithRemnantWhenTheSwapDropsTheEntry(t *testing.T
 	}
 }
 
-// TestHostManageUpdateRollsBackAsARemovalWhenTheLiveEntryVanishes pins the
-// live-failure arm's absent-entry case, which only a directly driven registry
-// reaches: the edit's commit has landed, its live phase is parked on the gate a
-// supervisor holds, and the registry drops the name before UpdateHost runs. The
-// live phase then fails with hostreg.ErrUnknownHost *and* the live set has no
-// entry to restore, so the un-commit must be a removal — the committed store
-// row and the file entry go too. Restoring the edited row instead leaves an edit
-// for a name that is not live, which a later Add duplicates and the next
-// hub.toml load rejects. The name's derived state goes with the row exactly as the
-// success-side vanished arm retires it: leaving the source registration, the
-// attach record, the cache generation, or the retained list behind keeps facts
-// for a name the live registry no longer holds, and a later Add reuses the stale
-// source instance.
 // TestHostManageUpdateCommitsWithRemnantWhenTheLiveEntryVanishes pins spec 08
 // §6's commit-point rule against the vanished-entry seam: a registry driven
 // directly under the update's gate hold drops the name, so the rebind cannot
@@ -643,12 +629,18 @@ func TestHostManageUpdateCommitsWithRemnantWhenTheLiveEntryVanishes(t *testing.T
 	if names := hubTOMLHostNames(t, pu.configPath); !slices.Contains(names, "side") {
 		t.Fatalf("hub.toml lost the committed edit: %v", names)
 	}
-	cfg, err := LoadConfig(pu.configPath)
+	cfg, err := loadWithRecords(pu.configPath)
 	if err != nil {
 		t.Fatalf("load hub.toml: %v", err)
 	}
 	if len(cfg.Hosts) != 2 || cfg.Hosts[1].SSH != "edited.example" {
 		t.Fatalf("hub.toml = %+v, want the committed edit", cfg.Hosts)
+	}
+	// The edit leaves the name live, so nothing the hub derived from it goes:
+	// a later repair must find the same source registered.
+	source, registered := pu.sources.Source("side")
+	if !registered {
+		t.Fatal("the edit dropped the host's source registration")
 	}
 	// The remnant is durable and open, and the fence holds the name until the
 	// repair converges.
@@ -662,6 +654,9 @@ func TestHostManageUpdateCommitsWithRemnantWhenTheLiveEntryVanishes(t *testing.T
 		if !remnant.open() || remnant.PendingTeardown.Kind != hostTeardownKindUpdate {
 			t.Fatalf("remnant = %+v, want an open update remnant", remnant)
 		}
+	}
+	if _, durable := cfg.TeardownRemnants[remnantID]; !durable {
+		t.Fatalf("hub.toml carries no remnant %q beside the committed edit", remnantID)
 	}
 	// The retry re-applies the staged runtime set first (the file's entry, which
 	// hub.toml already holds), so the vanished name converges back into the live
@@ -680,106 +675,9 @@ func TestHostManageUpdateCommitsWithRemnantWhenTheLiveEntryVanishes(t *testing.T
 	if _, open := pu.m.cfg.store.markedRemnantFor("side"); open {
 		t.Fatal("the fence still stands after the retry")
 	}
-}
-
-// TestHostManageUpdateVanishedEntryRetiresDerivedState pins the finish-phase
-// vanished arm's cleanup: when a directly driven registry drops the name inside
-// the same gate hold as a successful live phase — after the committed swap and the
-// retirement, before the hub rereads the live entry — the committed store row and
-// file entry go, and so does the name's derived state, exactly as Remove retires
-// it: the source registration, the name-keyed attach record, the remote-thread
-// cache entry (generation included), and the retained last-known-good list.
-// Pre-fix the arm dropped only the store row, so the tree kept rendering sessions
-// for a name the live registry no longer had.
-// TestHostManageUpdateVanishedEntryKeepsTheCommit pins the same commit-point
-// rule for the third vanished-entry seam — UpdateHost's own update observing an
-// entry a directly driven registry dropped — and with it the retirement the
-// finish phase owes a name whose rebind could not complete: the commit stands,
-// the remnant carries the repair handle, and the derived state a later row would
-// render from is retired exactly as Remove retires it.
-func TestHostManageUpdateVanishedEntryKeepsTheCommit(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	if err := os.WriteFile(configPath, []byte(""), 0o600); err != nil {
-		t.Fatalf("write hub.toml: %v", err)
+	if after, ok := pu.sources.Source("side"); !ok || after != source {
+		t.Fatalf("the repair replaced the host's source registration (registered=%v)", ok)
 	}
-	hosts, err := hostreg.New(nil)
-	if err != nil {
-		t.Fatalf("hostreg.New: %v", err)
-	}
-	sources := appsource.NewRegistry()
-	cache := &hubcore.RemoteThreadCache{}
-	var forgotten []string
-	m := newHubHostManager(sources, nil, hubcore.WebConfig{RemoteThreadCache: cache}, configPath, hosts, nil)
-	m.cfg.forgetLastGoodThreads = func(sourceID string) { forgotten = append(forgotten, sourceID) }
-	if _, err := m.Add(context.Background(), appwire.HostAddParams{
-		Entry: appwire.HostEntry{Name: "side", Address: "side.example"},
-	}); err != nil {
-		t.Fatalf("Add(side): %v", err)
-	}
-	// Park the edit in its post-commit window, then drive the registry directly
-	// so the rebind observes the vanished entry.
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	m.testOnlyParkPostCommit = func(name string) {
-		if name != "side" {
-			return
-		}
-		once.Do(func() { close(parked) })
-		<-release
-	}
-	req := updateRequest(t, m, "side", appwire.HostEntry{Address: "edited.example"})
-	done := make(chan appwire.HostMutationResult, 1)
-	go func() {
-		result, _ := m.UpdateResult(context.Background(), req)
-		done <- result
-	}()
-	select {
-	case <-parked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the edit never reached its post-commit window")
-	}
-	if err := m.cfg.hosts.Remove("side"); err != nil {
-		t.Fatalf("direct registry removal: %v", err)
-	}
-	close(release)
-	result := <-done
-	arm := result.HostMutationTeardownFailure
-	if arm == nil {
-		t.Fatalf("Update = %+v, want the teardown-failure arm", result)
-	}
-	if arm.RemnantID == "" {
-		t.Fatal("the arm names no remnant")
-	}
-	// The commit stands in both durable places.
-	if stored := m.cfg.store.snapshot(); len(stored) != 1 || stored[0].SSH != "edited.example" {
-		t.Fatalf("store rows = %+v, want the committed edit", stored)
-	}
-	cfg, err := loadWithRecords(configPath)
-	if err != nil {
-		t.Fatalf("load hub.toml: %v", err)
-	}
-	if len(cfg.Hosts) != 1 || cfg.Hosts[0].SSH != "edited.example" {
-		t.Fatalf("hub.toml = %+v, want the committed edit", cfg.Hosts)
-	}
-	if _, durable := cfg.TeardownRemnants[arm.RemnantID]; !durable {
-		t.Fatalf("hub.toml carries no remnant %q beside the committed edit", arm.RemnantID)
-	}
-	// The repair converges the runtime, and the remnant clears.
-	retry, err := m.TeardownRetry(context.Background(), appwire.HostTeardownRetryParams{RemnantID: arm.RemnantID})
-	if err != nil {
-		t.Fatalf("TeardownRetry = %v", err)
-	}
-	if retry.HostTeardownRetryCompleteLive == nil {
-		t.Fatalf("retry = %+v, want the teardown-complete live arm", retry)
-	}
-	if live, ok := hosts.Get("side"); !ok || live.SSH != "edited.example" {
-		t.Fatalf("live entry after the retry = %+v (ok=%v), want the committed edit re-applied", live, ok)
-	}
-	_ = sources
-	_ = cache
-	_ = forgotten
 }
 
 // updateOutcome carries the parked Update's result back to the test.
@@ -799,8 +697,6 @@ type updateOutcome struct {
 type parkedUpdate struct {
 	m          *hubHostManager
 	sources    *appsource.Registry
-	cache      *hubcore.RemoteThreadCache
-	forgotten  *forgottenSources
 	configPath string
 	release    func()
 	updateDone chan updateOutcome
@@ -812,20 +708,6 @@ type parkedUpdate struct {
 	// the cleanup's drain can both ask for the outcome safely.
 	drainOnce sync.Once
 	outcome   updateOutcome
-}
-
-// forgottenSources records the names the retention seam was asked to drop. The
-// seam runs on the update's own goroutine while the test reads after
-// waitUpdateDone, so the mutex keeps the read race-free.
-type forgottenSources struct {
-	mu    sync.Mutex
-	names []string
-}
-
-func (f *forgottenSources) forget(sourceID string) {
-	f.mu.Lock()
-	f.names = append(f.names, sourceID)
-	f.mu.Unlock()
 }
 
 func startParkedUpdate(t *testing.T, name string) *parkedUpdate {
@@ -842,16 +724,7 @@ func startParkedUpdate(t *testing.T, name string) *parkedUpdate {
 	manager := sshconn.New(reg, sshconn.Options{})
 	t.Cleanup(func() { _ = manager.Close() })
 	sources := appsource.NewRegistry()
-	// The cache and the retention hook are the fixture's own derived-state
-	// seams: a real RemoteThreadCache mints a generation per source at
-	// registration (registerRemoteHubSource) and lets RemoveSource drop it, and
-	// forgetLastGoodThreads stands in for the web server's retained
-	// last-known-good list. Both are wired here so the removal/rollback arms that
-	// retire derived state can be observed from the tests that drive them.
-	cache := &hubcore.RemoteThreadCache{}
-	forgotten := &forgottenSources{}
-	m := newHubHostManager(sources, manager, hubcore.WebConfig{RemoteThreadCache: cache}, configPath, reg, nil)
-	m.cfg.forgetLastGoodThreads = forgotten.forget
+	m := newHubHostManager(sources, manager, hubcore.WebConfig{}, configPath, reg, nil)
 	for _, host := range []appwire.HostAddParams{
 		{Entry: appwire.HostEntry{Name: "keep", Address: "keep.example"}},
 		{Entry: appwire.HostEntry{Name: name, Address: name + ".example"}},
@@ -867,7 +740,7 @@ func startParkedUpdate(t *testing.T, name string) *parkedUpdate {
 	// technique, which no longer reaches this window: the guarded update
 	// try-acquires the gate before its commit, so a gate holder refuses it busy
 	// instead of parking it.
-	pu := &parkedUpdate{m: m, sources: sources, cache: cache, forgotten: forgotten, configPath: configPath, updateDone: make(chan updateOutcome, 1)}
+	pu := &parkedUpdate{m: m, sources: sources, configPath: configPath, updateDone: make(chan updateOutcome, 1)}
 	entered := make(chan struct{})
 	releaseCh := make(chan struct{})
 	var releaseOnce sync.Once

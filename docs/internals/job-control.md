@@ -1665,7 +1665,13 @@ job_notification_delivered
 job_notification_consumed
 ```
 
-The first canonical terminal durable record/event for a job defines `terminal_generation`. A duplicate reconstructed terminal write for the same job must not create a new `terminal_generation`. Implementations may use a durable event ID, monotonic sequence, or equivalent stable identity, but the identity must be stable across restart and visible-session forwarding.
+The first canonical terminal durable record/event for a job defines `terminal_generation`. A duplicate reconstructed terminal write for the same job must not create a new `terminal_generation`. `runtime_lost` is the exception: it says that nobody saw the end, so an end that was seen replaces it, with its own generation and its own notification. Implementations may use a durable event ID, monotonic sequence, or equivalent stable identity, but the identity must be stable across restart and visible-session forwarding.
+
+A journal has one writer at a time. The session that owns it holds its store
+open, and recovery that has something to add for a delegate that is running
+writes through that store, so the event numbers of a journal never repeat. A
+subtree stop leaves the journals of running delegates outside the subtree alone.
+A journal that holds repeated numbers still folds to the ends that were seen.
 
 Stable delegate lifecycle, descriptor, lineage, resumability, transcript
 reference, last outcome, and ordered owner delivery live in the root

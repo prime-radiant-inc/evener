@@ -240,13 +240,12 @@ beforeEach(() => {
   resetWorkspaceStoreForTests();
   resetPrefsStoreForTests();
   resetNavigationStoreForTests();
-  resetNavigationStoreForTests();
   navigationStore.setState({ mode: "v3" });
   localStorage.clear();
   window.history.pushState({}, "", "/");
   pushes.length = 0;
   // Keep viewport tests isolated from direct matchMedia assignments.
-  // @ts-expect-error jsdom baseline has no matchMedia.
+  // @ts-expect-error each test starts without matchMedia.
   delete window.matchMedia;
   // vi.restoreAllMocks() in this file's own afterEach strips the spy - see
   // this file's own comment on the vi.spyOn call above.

@@ -246,15 +246,11 @@ type ServerOutcome struct {
 	Err   error
 }
 
-// failedConn builds a conn recording a connect-stage failure for cfg. session,
+// failedConnWithAuth builds a conn recording a connect-stage failure for cfg. session,
 // tools, and origNames stay at their zero values: a failed conn has no live
 // session and contributes no tools to ToolDefinitions/RegisterTools. dial is
 // still stored — and connectFailed records that a dial is what heals it — so
 // RetryFailed can connect the server again later in the session.
-func failedConn(cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error), err error) conn {
-	return failedConnWithAuth(cfg, dial, err, nil, "")
-}
-
 func failedConnWithAuth(cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error), err error, observer *authRefusalObserver, preDialFP string) conn {
 	status := "failed"
 	var typedAuth *mcpauth.AuthError
@@ -1172,7 +1168,7 @@ func (m *Manager) connectIfRetryable(ctx context.Context, c *conn) (attempted, n
 // failed, and commit reports false.
 //
 // The client is installed with the session because it is what a LATER reconnect
-// needs: a conn built by failedConn has no client, so without this the lazy
+// needs: a conn built by failedConnWithAuth has no client, so without this the lazy
 // reconnect after a recovered connection drops would call Connect on a nil
 // client.
 func (c *conn) commit(client *mcpsdk.Client, connected *conn, fingerprint string) bool {

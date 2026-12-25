@@ -795,28 +795,7 @@ func TestScanEvents_DefaultAdmitsAWideUnterminatedTail(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.jsonl")
-	// Write the line in chunks: holding several copies of a wide string would
-	// make the fixture the test's peak memory cost.
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(`{"kind":"job_started","seq":1,"job_id":"`); err != nil {
-		t.Fatal(err)
-	}
-	chunk := strings.Repeat("j", 64<<10)
-	remaining := largeJournalCommand
-	for remaining > 0 {
-		n := min(remaining, len(chunk))
-		if _, err := f.WriteString(chunk[:n]); err != nil {
-			t.Fatal(err)
-		}
-		remaining -= n
-	}
-	if _, err := f.WriteString(`"}`); err != nil {
-		t.Fatal(err)
-	}
+	appendUnterminatedLine(t, path, `{"kind":"job_started","seq":1,"job_id":"`, largeJournalCommand, `"}`)
 	events, err := ScanEvents(context.Background(), path, ScanLimits{})
 	if err != nil {
 		t.Fatalf("ScanEvents over a wide unterminated tail: %v", err)

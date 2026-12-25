@@ -135,6 +135,11 @@ extension WireMethod where Params == SessionToolsInput, Result == JSONValue {
     public static var evenerHubSessionToolsInput: WireMethod<SessionToolsInput, JSONValue> { WireMethod<SessionToolsInput, JSONValue>("evener/hub/session-tools/input") }
 }
 
+extension WireMethod where Params == SessionOperationRequest, Result == SessionOperationResponse {
+    /// Private identified bridge request for the host's own sessions, limited to the peers and message operations.
+    public static var evenerHubSessionToolsPeer: WireMethod<SessionOperationRequest, SessionOperationResponse> { WireMethod<SessionOperationRequest, SessionOperationResponse>("evener/hub/session-tools/peer") }
+}
+
 extension WireMethod where Params == ThreadListParams, Result == ThreadListResponse {
     /// Lists threads; the daemon returns its single session.
     public static var threadList: WireMethod<ThreadListParams, ThreadListResponse> { WireMethod<ThreadListParams, ThreadListResponse>("thread/list") }
@@ -236,7 +241,7 @@ extension WireMethod where Params == TurnStartParams, Result == TurnStartRespons
 }
 
 extension WireMethod where Params == TurnSteerParams, Result == TurnSteerResponse {
-    /// Injects a steering message into the active turn.
+    /// Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session.
     public static var turnSteer: WireMethod<TurnSteerParams, TurnSteerResponse> { WireMethod<TurnSteerParams, TurnSteerResponse>("turn/steer") }
 }
 
@@ -396,7 +401,7 @@ extension WireMethod where Params == GitHeadParams, Result == GitHeadResponse {
 }
 
 extension WireMethod where Params == MobilePairingParams, Result == MobilePairingResponse {
-    /// Creates a validated mobile pairing URL for the authenticated web application.
+    /// Creates a pairing link that gives one phone its own revocable sign-in. An unused link stops working after 30 days.
     public static var evenerMobilePairing: WireMethod<MobilePairingParams, MobilePairingResponse> { WireMethod<MobilePairingParams, MobilePairingResponse>("evener/mobile/pairing") }
 }
 
