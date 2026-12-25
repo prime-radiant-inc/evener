@@ -1073,13 +1073,10 @@ func (x *Index) extend(length int64) error {
 	x.builder.replayOrdinals = nil
 	x.meta.PendingCommunicate = len(x.builder.commCalls) > 0
 	if x.meta.PendingCommunicate && !x.builder.lastAssistantKnown {
-		// A communicate call just became pending with lastAssistantText
-		// still unknown. restoreBuilder now restores it from meta (see its
-		// doc comment), so this should not happen once any build has run;
-		// kept as a defensive fallback for an index built before that field
-		// existed (a lower formatVersion rebuilds instead, but a defense in
-		// depth costs nothing here). The echo check pendingFlush relies on
-		// would be missing the true prior text otherwise.
+		// A communicate call is pending with lastAssistantText unknown, and the
+		// echo check pendingFlush relies on needs it. Only an adopted build
+		// whose own full build never recorded the text gets here; the rebuild
+		// records it, so the next extension does not ask again.
 		if err := x.resetOutlines(); err != nil {
 			return err
 		}
@@ -1425,6 +1422,8 @@ func (x *Index) buildNew(length int64, incarnation string) error {
 	x.stale, x.builderStale = false, false
 	x.builder = newBuilder(x)
 	x.builder.global = map[string]string{}
+	// A build from the first entry knows the sticky text: none yet.
+	x.builder.lastAssistantKnown = true
 	x.rebuilds++
 	if err := x.scan(length); err != nil {
 		return err
