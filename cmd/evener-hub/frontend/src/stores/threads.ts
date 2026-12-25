@@ -71,6 +71,7 @@ import {
   mutationErrorData,
   notificationPreservesConversation,
   notificationRoutingKey,
+  notificationsPastRead,
   olderFrontierOf,
   olderPageBefore,
   oldestConnectedPosition,
@@ -4739,8 +4740,8 @@ async function readThreadHydration(
           )
         : applyReadResponse(base, response, now, frontier)
       : withHeldWaitingInput(hydrateThread(response, ref, now, frontier), base);
-  // The response cut retires buffered input from the legacy hydrator because
-  // its snapshot is authoritative for that route. The entry repository also
+  // The response cut retires the buffered input its snapshot contains
+  // (applyHydrationResponseCut). The entry repository also
   // receives this input, but only comparable versions may supersede the read:
   // recorded item/turn versions can preserve newer content outside its window,
   // and a higher queue revision can supersede its queue. Missing overlay slots
@@ -6088,13 +6089,20 @@ function withoutResolvedEscalations(ref: string, pending: PendingThreadHydration
 }
 
 function applyHydrationResponseCut(pending: PendingThreadHydration, ref: string, model: ThreadModel): void {
-  // AppWire orders the matching response at the authoritative snapshot cut.
-  // Every notification already buffered is at or before that cut and is
-  // already represented by this model, except a resolved escalation (see
-  // withoutResolvedEscalations). Notifications delivered after the
-  // response enter the buffer later and remain ordered for replay.
-  releasePendingHydrationBytes(ref, pending);
-  pending.notifications = [];
+  // What the source sent before the response is represented by this model,
+  // except a resolved escalation (see withoutResolvedEscalations). A hub that
+  // forwards the read can deliver later notifications ahead of the response:
+  // those stay. Notifications delivered after the response enter the buffer
+  // later, and all of them remain ordered for replay.
+  const later = new Set(
+    notificationsPastRead(
+      model,
+      pending.notifications.map((update) => update.notification),
+    ),
+  );
+  pending.notifications = pending.notifications.filter((update) => later.has(update.notification));
+  const laterBytes = pending.notifications.reduce((bytes, update) => bytes + update.bytes, 0);
+  releasePendingHydrationBytes(ref, pending, laterBytes);
   pending.routing = pendingHydrationRouting(ref, model);
 }
 
@@ -6118,10 +6126,11 @@ function shownWithHeldBackRows(model: ThreadModel, ref: string, pending: Pending
     : refreshed;
 }
 
-function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration): void {
-  if (pending.backgroundBytes <= 0) return;
-  residencyIfCreated?.releasePending(ref, pending.backgroundBytes);
-  pending.backgroundBytes = 0;
+function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration, keep = 0): void {
+  const released = pending.backgroundBytes - keep;
+  if (released <= 0) return;
+  residencyIfCreated?.releasePending(ref, released);
+  pending.backgroundBytes = keep;
 }
 
 type PendingHydrationRetirementForTests = (retirement: {
@@ -6519,6 +6528,13 @@ function statusLeavesWaitUnread(n: AnyNotification, before: ThreadModel, after: 
   );
 }
 
+// The outline cache takes a read at the read's own cut. Rows replayed onto it
+// are written like any live update, or the next one would advance the saved
+// snapshot past them.
+function cacheReplayedHistory(ref: string, read: ThreadModel, replayed: ThreadModel): void {
+  if (replayed.history !== read.history) captureOutlineHistory(ref, replayed, read, true);
+}
+
 // The clientMutationIds a published model holds. A delta read names only the
 // rows that changed, so the rows held before it are still present even though
 // the response does not repeat them.
@@ -6577,11 +6593,9 @@ function publishThreadHydration(
   }
 
   const live = threadsStore.getState().threads.get(ref);
-  const {
-    model: hydrated,
-    appliedAt,
-    waitUnread,
-  } = replayHydrationNotifications(preserveLiveActiveTurn(model, live), pending.notifications);
+  const read = preserveLiveActiveTurn(model, live);
+  const { model: hydrated, appliedAt, waitUnread } = replayHydrationNotifications(read, pending.notifications);
+  cacheReplayedHistory(ref, read, hydrated);
   // Normalize recorded items into outline rows and remember resident bodies
   // before background pruning strips them, matching the live-frame path so
   // captureOutlineHistory never composes display rows from a pruned model.
@@ -7108,7 +7122,9 @@ function publishWatchedHydration(
   }
 
   const live = threadsStore.getState().watchedThreads.get(ref);
-  const replayed = replayHydrationNotifications(preserveLiveActiveTurn(model, live), pending.notifications);
+  const read = preserveLiveActiveTurn(model, live);
+  const replayed = replayHydrationNotifications(read, pending.notifications);
+  cacheReplayedHistory(ref, read, replayed.model);
   retirePendingHydration(ref, pending, pendingWatchedHydrations);
   storeWatchedModel(ref, replayed.model, includeTurns, generation);
   settleOwnedHydration("watched", ref, replayed.model);

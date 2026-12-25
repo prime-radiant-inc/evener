@@ -212,7 +212,10 @@ A session of a remote host is read first and subscribed when the answer is in.
 What the host sent meanwhile is in neither the answer nor a later frame, so a
 client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
 after missing any of it gets `evener/thread/resync` as its first frame. The
-other subscribers missed nothing and get none.
+other subscribers missed nothing and get none. The answer of a read can also
+arrive behind updates that are newer than it. The page
+[keeps those updates](history-content.md#outline-history-reads), on screen and in
+its saved outline.
 
 A read can also overtake changes of the queue that were sent before it. A
 `thread/queueChanged` with a lower revision than the queue held for the same
