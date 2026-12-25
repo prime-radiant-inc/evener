@@ -77,6 +77,26 @@ jobs:
       - id: plan
         run: go run ./cmd/evener-cilanes/bin --base HEAD^1 >> "$GITHUB_OUTPUT"
 
+  # Says whether a run that ahead.yml started has already passed on exactly this
+  # merge group's files. It only reports: every lane still runs, and none waits.
+  tested-ahead:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+    steps:
+      - continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.merge_group.head_commit.tree_id }}
+        run: |
+          set -euo pipefail
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100" |
+            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[]
+              | select((.head_branch | startswith("ahead/")) and .head_commit.tree_id == $tree).html_url) // ""')"
+          echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Every job carries a timeout-minutes of about three times its slowest green
   # run, never under 20, so a hang ends in tens of minutes instead of at the
   # hosted runner's six-hour limit. They are backstops, not budgets: the timing
