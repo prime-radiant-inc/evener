@@ -663,6 +663,7 @@ export {
   applyOverlayEndForTranscriptHandoff,
   notificationPreservesConversation,
   notificationRoutingKey,
+  notificationsPastRead,
   notificationTargetsThread,
   notificationTouchesTranscript,
   pendingProjectionKey,
