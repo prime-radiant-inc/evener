@@ -471,9 +471,11 @@ async function overview(s, unknown) {
   }
   const tabs = () => findAll(panel(), "[role=tab]");
   const before = tabs().findIndex((el) => el.getAttribute("aria-selected") === "true");
-  for (let i = 0; panel() !== null && i < tabs().length; i++) {
-    const tab = tabs()[i];
-    const name = tabName(tab);
+  // About counts what the lists hold, and the session need not know a count before its list was read.
+  const names = tabs().map(tabName);
+  for (const name of [...names.filter((n) => n !== "about"), ...names.filter((n) => n === "about")]) {
+    const tab = panel() === null ? undefined : tabs().find((el) => tabName(el) === name);
+    if (tab === undefined) continue;
     const region = `overview ${name}`;
     if (!s.wants(region) && !unknown.includes(name)) continue;
     await page.click(tab);
