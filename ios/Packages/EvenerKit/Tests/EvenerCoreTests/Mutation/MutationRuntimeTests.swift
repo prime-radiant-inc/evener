@@ -481,11 +481,12 @@ struct MutationRuntimeTests {
         let steer = try runtime.submit(
             .promote(index: 0, entryId: "entry-1"), to: testTarget, input: [], display: text("hello"),
             barrier: runtime.stopBarrier(for: ref))
-        #expect(await settled { runtime.store.recovery(steer.clientMutationId) != nil })
+        #expect(await settled { runtime.store.outbox(steer.clientMutationId) == nil })
         if moment == .beforeTheRefusal {
             #expect(await settled { runtime.refused(for: ref).isEmpty })
             return
         }
+        #expect(runtime.store.recovery(steer.clientMutationId) != nil)
 
         // While the message waits, the refusal stands.
         await runtime.connected(generation: 1)

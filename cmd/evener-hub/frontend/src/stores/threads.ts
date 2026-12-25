@@ -146,6 +146,8 @@ import {
 import { acknowledgeHumanNote, resetHumanNoteDrafts } from "./humanNoteDrafts";
 import { KeyedWaiters } from "./keyedWaiters";
 import {
+  effectiveWireId,
+  isUnansweredClear,
   type MutationAttachment,
   type MutationCommit,
   type MutationIntent,
@@ -511,11 +513,11 @@ export interface ThreadsStoreState {
     mentions?: readonly ComposerMention[],
     compositionOwnerId?: string,
   ): Promise<void>;
-  // Removes one queued message by index and injects it as steering into the
-  // in-flight turn (issue #22). expectedEntryId, when non-empty, must match
-  // the id the daemon minted for that queue position (QueueState.IDs) - a
-  // mismatch (the queue shifted under the caller's snapshot) is a Conflict,
-  // never a wrong-message promote.
+  // Removes one queued message and injects it as steering into the in-flight
+  // turn (issue #22). expectedEntryId, when non-empty, is the id the daemon
+  // minted for that message (QueueState.IDs) and decides which one goes: the
+  // daemon finds it wherever it stands now, and does nothing when it already
+  // left the queue.
   promoteQueuedAsSteer(
     ref: string,
     index: number,
@@ -525,9 +527,10 @@ export interface ThreadsStoreState {
   ): Promise<void>;
   // Removes the queued follow-up at index so it is never consumed (issue
   // #23; also the removal half of the composer's edit-and-recompose flow).
-  // Same expectedEntryId Conflict semantics as promoteQueuedAsSteer. The
-  // authoritative removal result is owned by the asynchronous dispatcher;
-  // this resolves once the intent itself is durably committed.
+  // expectedEntryId must match the entry at index: a mismatch (the queue
+  // shifted under the caller's snapshot) is a Conflict. The authoritative
+  // removal result is owned by the asynchronous dispatcher; this resolves once
+  // the intent itself is durably committed.
   cancelQueued(ref: string, index: number, expectedEntryId: string): Promise<void>;
   setModel(ref: string, modelProvider: string, model: string): Promise<void>;
   setReasoningEffort(ref: string, level: string): Promise<void>;
@@ -1930,6 +1933,12 @@ async function applyClearResponse(targetRef: string, response: ThreadClearRespon
   await discardCanceledMutations(targetRef);
   const now = Date.now();
   const model = hydrateThread({ thread: response.thread }, targetRef, now);
+  // Before anything behind the Clear can go out. A write that fails leaves the
+  // Clear unsettled, and its replayed answer comes back here.
+  await requireMutationRuntime().storage.moveMessagesBehindClear(response.receipt.clientMutationId, {
+    threadId: model.threadId,
+    instanceId: model.instanceId,
+  });
   // The session-content clear's cache hook: the cleared model is a bare
   // hydrate with no history, so it would never match the write gates;
   // deleting the record in the same step is what keeps a cleared session's
@@ -3957,26 +3966,48 @@ export async function resendRecoveryMutation(
   // still-displayed session cancels this resend exactly like one on the
   // destination.
   const displayedBarrier = displayedBarrierRead === undefined ? undefined : await displayedBarrierRead;
+  return dispatchRecoveryResend(runtime, clientMutationId, targetRef, () =>
+    runtime.storage.resendRecoveryResult(
+      clientMutationId,
+      intent,
+      barrier,
+      expectedRecoveryRevisions,
+      compositionOwnerId,
+      displayedBarrier,
+    ),
+  );
+}
+
+// The person's Retry of a Clear that got no answer. It goes out under its own
+// wire id, so the daemon's journal replays it if the first request landed.
+export async function retryUnansweredClear(clientMutationId: string, targetRef: string): Promise<boolean> {
+  const runtime = requireMutationRuntime();
+  await runtime.start;
+  const source = await runtime.storage.getRecovery(clientMutationId);
+  if (!source || !isUnansweredClear(source)) return false;
+  const { threadId, instanceId, method, payload, attachments, optimisticDisplay } = source;
+  const intent = { targetRef, threadId, instanceId, method, payload, attachments, optimisticDisplay };
+  const result = await dispatchRecoveryResend(runtime, clientMutationId, targetRef, () =>
+    runtime.storage.resendRecoveryResult(clientMutationId, intent),
+  );
+  return result.status === "sent";
+}
+
+async function dispatchRecoveryResend(
+  runtime: MutationRuntime,
+  clientMutationId: string,
+  targetRef: string,
+  resend: () => Promise<MutationRecoveryResendResult>,
+): Promise<MutationRecoveryResendResult> {
   // Registered around the write: the resent row is undelivered work, and a
   // fallback send must see it before the async refresh can.
-  const result = await trackOutboxWrite(
-    targetRef,
-    () =>
-      runtime.storage.resendRecoveryResult(
-        clientMutationId,
-        intent,
-        barrier,
-        expectedRecoveryRevisions,
-        compositionOwnerId,
-        displayedBarrier,
-      ),
-    (outcome) =>
-      outcome.status !== "sent"
-        ? undefined
-        : {
-            clientMutationId: outcome.record.clientMutationId,
-            undelivered: outcome.record.state !== "canceled",
-          },
+  const result = await trackOutboxWrite(targetRef, resend, (outcome) =>
+    outcome.status !== "sent"
+      ? undefined
+      : {
+          clientMutationId: outcome.record.clientMutationId,
+          undelivered: outcome.record.state !== "canceled",
+        },
   );
   if (result.status !== "sent") return result;
   const { record } = result;
@@ -4889,6 +4920,7 @@ async function composerMutationIntent(
   }: ComposerSubmission,
   compositionOwnerId?: string,
 ): Promise<MutationIntent> {
+  const createdAt = Date.now();
   const model = trackedThreadModel(ref);
   // The store-side half of the skillInput gate (Task 12 gates the hub's
   // forwarding the same way): a target that does not advertise the
@@ -4928,6 +4960,7 @@ async function composerMutationIntent(
     // cleanup and Retry can compare the fused identity (instanceId ??
     // threadId) the fence uses — see discardCanceledOfInstance.
     instanceId: model?.instanceId,
+    createdAt,
     attachments: durable,
     composerText: text,
     composerMentions: durableComposerMentions(mentions),
@@ -6242,17 +6275,35 @@ function bufferPendingNotification(
 function replayHydrationNotifications(
   model: ThreadModel,
   notifications: ReceivedTranscriptUpdate[],
-): { model: ThreadModel; appliedAt: number[] } {
+): { model: ThreadModel; appliedAt: number[]; waitUnread: boolean } {
   let hydrated = model;
   const appliedAt: number[] = [];
+  let waitUnread = false;
   for (const update of notifications) {
     const folded = foldCanonicalNotification(hydrated, update.notification, update.now);
     const updated = folded.model;
     if (updated === hydrated) continue;
+    if (statusLeavesWaitUnread(update.notification, hydrated, updated)) waitUnread = true;
     hydrated = updated;
     appliedAt.push(update.now);
   }
-  return { model: hydrated, appliedAt };
+  return { model: hydrated, appliedAt, waitUnread };
+}
+
+// An older daemon's status frame carries no askPending, so the fold keeps the
+// flags of the last read. They are out of date once the session starts to
+// wait, or leaves a wait the model still shows; only a read says which
+// question waits, or that none does. Counting changes of status alone keeps
+// this to one read per change: neither a restated status nor the read itself
+// is one. A session that shut down answered nothing, so its flags stand.
+function statusLeavesWaitUnread(n: AnyNotification, before: ThreadModel, after: ThreadModel): boolean {
+  return (
+    n.method === "thread/status/changed" &&
+    n.params.askPending === undefined &&
+    before.status.type !== after.status.type &&
+    !SHUT_DOWN_STATUSES.has(after.status.type) &&
+    (after.status.type === "awaiting" || after.askPending || after.awaitingAnswer)
+  );
 }
 
 // The clientMutationIds a published model holds. A delta read names only the
@@ -6313,10 +6364,11 @@ function publishThreadHydration(
   }
 
   const live = threadsStore.getState().threads.get(ref);
-  const { model: hydrated, appliedAt } = replayHydrationNotifications(
-    preserveLiveActiveTurn(model, live),
-    pending.notifications,
-  );
+  const {
+    model: hydrated,
+    appliedAt,
+    waitUnread,
+  } = replayHydrationNotifications(preserveLiveActiveTurn(model, live), pending.notifications);
   // Normalize recorded items into outline rows and remember resident bodies
   // before background pruning strips them, matching the live-frame path so
   // captureOutlineHistory never composes display rows from a pruned model.
@@ -6370,6 +6422,12 @@ function publishThreadHydration(
     return { frameTimes: nextFrameTimes, hydrations };
   });
   settleOwnedHydration("thread", ref, outlineModel);
+  // The live fold sees none of the frames replayed here, so their read starts
+  // from this publication.
+  if (waitUnread)
+    void refreshTrackedThread(pending.client, pending.epoch, ref, true, { intent: hydrationIntentFor(ref) }).catch(
+      () => {},
+    );
   return outlineModel;
 }
 
@@ -6639,6 +6697,23 @@ async function publishAndReconcileThreadHydration(
             if (!current()) return;
             if (record.state === "submitting")
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
+          }
+          // Only a message behind a parked Clear can start a stopped session,
+          // so there the Clear must not hold it: it becomes a row that the
+          // person retries or dismisses. Saved history that stands in for a
+          // failed live read says nothing of a stop.
+          if (published.status.type === "notLoaded" && !historyFallback(hydration.response)) {
+            for (const record of await runtime.storage.listOutbox(ref)) {
+              if (!current()) return;
+              if (record.method !== "thread/clear" || record.state !== "blockedUnknown") continue;
+              await runtime.storage.moveMessagesBehindClear(effectiveWireId(record), {
+                threadId: published.threadId,
+                instanceId: published.instanceId,
+              });
+              await runtime.storage.transferToRecovery(record.clientMutationId, "rejected", undefined, {
+                wireDeliveryUncertain: true,
+              });
+            }
           }
           notifyMutationPersistence([ref]);
         } else {
@@ -7301,6 +7376,11 @@ function handleNotification(n: AnyNotification): void {
   const toolSurfaceThreadRefs = changedThreads.filter((ref) =>
     toolSurfaceChanged(previousThreads.get(ref), publishableThreads?.get(ref)),
   );
+  const waitUnreadRefs = changedThreads.filter((ref) => {
+    const before = previousThreads.get(ref);
+    const after = publishableThreads?.get(ref);
+    return before !== undefined && after !== undefined && statusLeavesWaitUnread(n, before, after);
+  });
   const toolSurfaceWatchedRefs = changedWatchedThreads.filter((ref) =>
     toolSurfaceChanged(watchedThreads.get(ref), nextWatchedThreads?.get(ref)),
   );
@@ -7350,7 +7430,7 @@ function handleNotification(n: AnyNotification): void {
     });
   }
 
-  const refreshThreadRefs = new Set([...invalidatedThreadRefs, ...toolSurfaceThreadRefs]);
+  const refreshThreadRefs = new Set([...invalidatedThreadRefs, ...toolSurfaceThreadRefs, ...waitUnreadRefs]);
   const refreshWatchedRefs = new Set([...invalidatedWatchedRefs, ...toolSurfaceWatchedRefs]);
   if (refreshThreadRefs.size > 0 || refreshWatchedRefs.size > 0) {
     const client = getWiredClient();
@@ -9391,9 +9471,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async clearThread(ref) {
+    const createdAt = Date.now();
     const runtime = requireMutationRuntime();
     await runtime.start;
-    await enqueueCommittedMutation(clearMutationIntent(ref));
+    await enqueueCommittedMutation({ ...clearMutationIntent(ref), createdAt });
     // A clear is fenced by the model's instance id, so it can dispatch while
     // an older resync read is in flight. Its response is the newer cut and
     // retires that read in applyClearResponse.

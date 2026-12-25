@@ -268,6 +268,29 @@ struct ThreadReducerTests {
         #expect(taken.model.pendingMutations.isEmpty)
     }
 
+    @Test func aReadWaitingImageKeepsItsBytesOverTheFramesThatLeaveThemOut() {
+        let text = InputItem(type: "text", text: "look")
+        let photo = InputItem(type: "image", mediaType: "image/png", name: "shot.png", metadata: ["marker": "1"])
+        var read = photo
+        read.data = Data([1, 2, 3])
+        func frame(_ pending: [PendingMutation]) -> ThreadNotification {
+            .pendingMutationsChanged(
+                PendingMutationsChangedParams(threadId: K.threadId, ref: K.ref, pendingMutations: pending))
+        }
+        func message(_ id: String, _ image: InputItem, state: String = "accepted") -> PendingMutation {
+            PendingMutation(clientMutationId: id, method: "turn/queue", input: [text, image], executionState: state)
+        }
+        let held = plain { $0.pendingMutations = [message("photo", read)] }
+        let later = message("later", photo)
+        let told = held.applying(frame([message("photo", photo), later]))
+            .applying(frame([message("photo", photo, state: "claimed"), later]))
+        // Another message's image, and another image of this one, get no bytes.
+        #expect(told.model.pendingMutations == [message("photo", read, state: "claimed"), later])
+        var other = photo
+        other.name = "other.png"
+        #expect(told.applying(frame([message("photo", other)])).model.pendingMutations == [message("photo", other)])
+    }
+
     // MARK: Escalations
 
     @Test func escalationRequestedAppendsAndReplacesInPlaceAndResolvedRemovesById() {

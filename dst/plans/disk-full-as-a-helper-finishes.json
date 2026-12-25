@@ -1,0 +1,32 @@
+{
+ "guards": "^(stuck|lost|disagree|harness)",
+ "seed": 1001354,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 200,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 4000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [delegate 1 3000] [say]"
+  },
+  {
+   "at": 6550,
+   "do": "full",
+   "n": 0,
+   "for": 3000
+  }
+ ]
+}

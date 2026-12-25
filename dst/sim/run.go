@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -31,11 +32,12 @@ type Submission struct {
 	Why    string `json:"why,omitempty"` // why the client refused it
 	// Withdrawn is set when the user took the message back or replaced it.
 	Withdrawn string `json:"withdrawn,omitempty"`
-	leaving   bool   // it was asked back, whether or not anybody heard how that ended
 	starting  bool   // the first message of a new session
 	again     bool   // it came back to the box and was sent anew
+	blind     bool   // it started a session at a hub that cannot tell a repeated start from a new one
 	text      string // as planned
 	boot      int    // which start of the client took it
+	done      int64  // when the hub had answered the program that sent it
 }
 
 // Chat is one conversation of the plan.
@@ -43,6 +45,7 @@ type Chat struct {
 	Slot    int
 	First   string // marker of its first message
 	ID      string // session id, once the daemon has written it
+	early   string // what the ID was before there was a record
 	File    string
 	Daemon  *kernel.Proc
 	Host    string        // the machine it runs on; "" is the hub's own
@@ -57,6 +60,9 @@ type Chat struct {
 
 	instead  int     // the chat whose unfinished start the person finished in place of this one
 	starting *Client // the client whose form for it is not through yet
+	opening  *Client // the client that has started it and may not show it yet
+	owed     int     // helpers that are still to be told something
+	owedAt   int64   // when the file that says so had this size
 }
 
 // Runner carries out a plan.
@@ -68,22 +74,38 @@ type Runner struct {
 	links    map[string]*kernel.Link
 	restores []*restore
 	Restarts int
+	Did      map[string]int // how often a step was carried out
+	Phases   []Phase
 	Film     *Film
 	Ends     []End
+	cuts     []cut                                   // when the power went
 	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
 	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
 	unsure   map[string]bool                         // by marker: messages opened for editing that may still wait in the queue, as the client said
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
 	vanished time.Duration                           // when connections last led nowhere
+	inForm   map[string]string                       // message → client whose new-session form still holds it
 	tookBy   map[string]*Client                      // by marker: the client that last took it
 	files    ledger
 	spoils   []spoiled
-	copies   map[string][]*copying     // by source: copies that nobody has confirmed
-	peer     *Client                   // a program that talks to the hub by itself
-	calls    int                       // requests of the peer without an answer
-	lacks    map[string][]string       // what the hub and the daemons that start now are too old for
-	version  map[*kernel.Proc][]string // the same for those that run
+	without  string                // the account that some daemon may not know
+	excuses  []*regexp.Regexp      // complaints that are true because of what the plan did
+	retries  bool                  // the person tries once more if this does not work
+	copies   map[string][]*copying // by source: copies that nobody has confirmed
+	peer     *Client               // a program that talks to the hub by itself
+	calls    int                   // requests of the peer without an answer
+	came     int                   // faults and steps that came at the write they waited for
+	scripts  int                   // requests that the program has made up
+	versions *versions             // nil when every program is of one version
+	stopping *kernel.Proc          // the hub that a step ends, which also says when it comes back
+	turns    []turn                // what happened to processes since the step before the last
+	recitals []*recital            // what scripts asked for
+	wanted   []wanted              // which waiting messages somebody wanted back
+	downs    []turndown
+	notes    []*note
+	gazes    map[*Client]*gaze
+	favors   []favor
 }
 
 type restore struct {
@@ -119,8 +141,8 @@ func (r *Runner) later(name string, d int64, f func()) {
 }
 
 func (r *Runner) heal() {
-	for _, x := range r.restores {
-		if !x.done {
+	for i := 0; i < len(r.restores); i++ { // what is undone may leave more to undo
+		if x := r.restores[i]; !x.done {
 			x.done = true
 			x.f()
 		}
@@ -133,6 +155,11 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	r.Chats = map[int]*Chat{}
 	r.links = map[string]*kernel.Link{}
 	r.setupNetwork()
+	if r.Plan.Settings != "" {
+		if err := w.file("home/.config/evener/launch.toml", r.Plan.Settings, 0o600); err != nil {
+			return err
+		}
+	}
 	var err error
 	r.each(func(f *Feature) {
 		if f.Setup != nil && err == nil {
@@ -144,6 +171,10 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	}
 	r.watch()
 	r.watchProcesses()
+	r.watchLives()
+	if r.Plan.uses(eyes.Name) {
+		r.keepLooking()
+	}
 	if r.Film != nil {
 		r.film(r.Film)
 	}
@@ -157,11 +188,6 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 		if f := r.acting[id]; f != nil {
 			delete(r.acting, id)
 			f(taken, why)
-		}
-	}
-	if r.Plan.Settings != "" {
-		if err := w.file("home/.config/evener/launch.toml", r.Plan.Settings, 0o600); err != nil {
-			return err
 		}
 	}
 	if err := w.StartProvider(); err != nil {
@@ -216,7 +242,10 @@ func (r *Runner) setupNetwork() {
 	}
 }
 
-var transcriptFile = regexp.MustCompile(`/sessions/([0-9A-Za-z]+)\.transcript\.jsonl$`)
+var (
+	transcriptFile = regexp.MustCompile(`/sessions/([0-9A-Za-z]+)\.transcript\.jsonl$`)
+	journalFile    = regexp.MustCompile(`/mutations/([0-9A-Za-z]+)\.json`)
+)
 
 // watch learns which session and daemon belong to each conversation.
 func (r *Runner) watch() {
@@ -226,6 +255,10 @@ func (r *Runner) watch() {
 		if r.noise != nil {
 			r.noise.Writes++
 			r.noise.Files[r.W.K.Short(path)]++
+		}
+		if m := journalFile.FindStringSubmatch(path); m != nil {
+			r.begins(p, m[1], data)
+			return
 		}
 		m := transcriptFile.FindStringSubmatch(path)
 		if m == nil {
@@ -237,13 +270,33 @@ func (r *Runner) watch() {
 				c.Daemon, c.File = p, path
 				return
 			}
-			if c.ID == "" && strings.Contains(string(data), c.First+" [") {
+			if (c.ID == "" || c.unborn()) && strings.Contains(string(data), c.First+" [") {
+				for _, x := range r.Chats {
+					if x.ID == "" && x.Daemon == p { // it was only thought to be for that one
+						x.Daemon = nil
+					}
+				}
 				c.ID, c.File, c.Daemon = m[1], path, p
 				return
 			}
 		}
 	}
 }
+
+// begins hears of a write to the journal of a session. The first message of a
+// conversation stands there before it stands in the record, and for good if the
+// daemon dies in between.
+func (r *Runner) begins(p *kernel.Proc, id string, data []byte) {
+	for _, c := range r.Chats {
+		if c.ID != id && (c.ID == "" || c.unborn()) && strings.Contains(string(data), c.First+" [") {
+			c.ID, c.early, c.Daemon = id, id, p
+		}
+	}
+}
+
+// unborn reports whether a conversation has a name but no record yet. If its
+// daemon dies now, the message may begin another one.
+func (c *Chat) unborn() bool { return c.File == "" && c.ID == c.early }
 
 func markerOf(text string) string {
 	m, _, _ := strings.Cut(text, " ")
@@ -268,12 +321,14 @@ func (r *Runner) onScreen(c *Client, planned int) int {
 func (r *Runner) Do(s Step) {
 	w := r.W
 	w.K.Trace.Note("plan", "step", s.String())
+	r.Did[strings.TrimRight(s.Do+" "+s.On, " -0123456789")]++
+	if s.On == scripted {
+		r.program(s)
+		return
+	}
 	c := r.client(s.On)
 	if c != nil && (s.Do == "send" || s.Do == "edit") { // the box is taken until the edited text is in it and sent again
 		w.Run(5*time.Second, func() bool { return !r.editing[c] })
-	}
-	if x := r.Chats[s.Chat]; c != nil && x != nil && s.Do != "start" { // nobody can do anything with a conversation that is not there yet
-		w.Run(10*time.Second, func() bool { return x.starting == nil || !x.starting.Running() })
 	}
 	switch s.Do {
 	case "send", "stop", "edit", "remove": // these go to whatever is on the screen
@@ -281,7 +336,8 @@ func (r *Runner) Do(s Step) {
 	}
 	chat := r.Chats[s.Chat]
 	if faultSteps[s.Do] {
-		r.disturb(s.Do)
+		t := r.disturb(s.Do)
+		t.client, t.daemon = c, s.On == "daemon"
 	}
 	switch s.Do {
 	case "start":
@@ -307,21 +363,11 @@ func (r *Runner) Do(s Step) {
 	case "leave":
 		r.act(c, map[string]any{"do": s.Do})
 	case "stop":
-		stopped := func(taken bool, _ string) {
-			if taken && chat != nil {
-				r.Ends = append(r.Ends, End{chat.ID, w.Now().Microseconds(), "stopped"})
-			}
+		tries := 0
+		if s.When != nil {
+			tries = 30
 		}
-		for range 30 { // the button may not be there yet, or be asleep because it has just come up
-			if ok, why := r.actThen(c, map[string]any{"do": "stop"}, stopped); ok || why == "pending" {
-				stopped(ok, why)
-				break
-			}
-			if s.When == nil {
-				break
-			}
-			w.Run(50*time.Millisecond, nil)
-		}
+		r.pressStop(c, chat, map[string]any{"do": "stop"}, tries)
 	case "rename":
 		if chat != nil && chat.ID != "" {
 			r.act(c, map[string]any{"do": "rename", "session": r.refOf(chat), "title": s.Text})
@@ -356,17 +402,32 @@ func (r *Runner) Do(s Step) {
 	case "crash":
 		at := map[string]kernel.CrashPoint{"during": kernel.During, "after": kernel.After}[s.Mode]
 		if s.On == "hub" {
-			r.stopHub(s, func(p *kernel.Proc) { arm(p, s, at) })
+			r.stopHub(s, func(p *kernel.Proc) { r.arm(p, s, at) })
 		} else if chat != nil && chat.Daemon != nil && !chat.Daemon.Exited {
-			arm(chat.Daemon, s, at)
+			r.arm(chat.Daemon, s, at)
 		}
+	case "fail": // one write and what follows it on the same file
+		p := w.Hub
+		if s.On == "daemon" {
+			if p = nil; chat != nil {
+				p = chat.Daemon
+			}
+		}
+		if p == nil || p.Exited || p.Ending {
+			break
+		}
+		errno := map[string]syscall.Errno{"space": syscall.ENOSPC}[s.Mode]
+		p.FailAt(&kernel.Failure{Op: s.N, File: s.Text, Errno: cmp.Or(errno, syscall.EIO), For: ms2(int(s.For)), Begin: func() {
+			r.disturb("bad file").to = w.Now() + ms2(int(s.For))
+			r.came++
+		}})
 	case "restart":
 		_, _ = w.K.Start(kernel.Spec{Label: "restarter", Exe: w.path("bin/evener"), Argv: []string{w.path("bin/evener"), "hub", "restart"},
 			Env: w.env(), Cwd: w.path("home"), Stdout: w.path("log/restart.log")})
 	case "cut":
 		l := r.links[s.On]
 		l.Refuse = true
-		l.Reset(s.Mode == "silent")
+		l.Reset(map[string]kernel.Told{"silent": kernel.Dialler, "deaf": kernel.Accepter}[s.Mode])
 		r.later("cut "+s.On, s.For, func() { l.Refuse = false })
 	case "vanish":
 		r.links[s.On].Vanish()
@@ -387,7 +448,7 @@ func (r *Runner) Do(s Step) {
 			if s.Mode == "offline" {
 				back = "online"
 				r.links[s.On].Refuse = true
-				r.links[s.On].Reset(true)
+				r.links[s.On].Reset(kernel.Dialler)
 			}
 			r.later("hide "+s.On, s.For, func() {
 				r.links[s.On].Refuse = false
@@ -411,13 +472,37 @@ func (r *Runner) Do(s Step) {
 	}
 }
 
+// pressStop stops a conversation. The button may not be there yet, or be
+// asleep because it has just come up: then the person tries again.
+func (r *Runner) pressStop(c *Client, chat *Chat, action map[string]any, tries int) {
+	stopped := func(taken bool, _ string) {
+		if taken && chat != nil {
+			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat})
+		}
+	}
+	for {
+		r.retries = tries > 1
+		ok, why := r.actThen(c, action, stopped)
+		r.retries = false
+		if ok || why == "pending" {
+			stopped(ok, why)
+			return
+		}
+		if tries--; tries <= 0 {
+			return
+		}
+		r.W.Run(50*time.Millisecond, nil)
+	}
+}
+
 // faultSteps are the steps that disturb the installation.
 var faultSteps = map[string]bool{
 	"kill": true, "term": true, "crash": true, "restart": true, "cut": true, "vanish": true, "stall": true, "reload": true, "hide": true,
-	"full": true, "slowdisk": true, "power": true,
+	"full": true, "slowdisk": true, "power": true, "dismiss": true, "shutdown": true,
 }
 
-func arm(p *kernel.Proc, s Step, at kernel.CrashPoint) {
+func (r *Runner) arm(p *kernel.Proc, s Step, at kernel.CrashPoint) {
+	p.Then(func() { r.came += btoi(p.Crashed) })
 	if s.Text != "" {
 		p.CrashAtFile(s.Text, s.N, at)
 		return
@@ -448,6 +533,7 @@ func (r *Runner) stopHub(s Step, stop func(p *kernel.Proc)) {
 	if p == nil || p.Exited || p.Ending {
 		return
 	}
+	r.stopping = p
 	prev := w.K.OnExit
 	w.K.OnExit = func(x *kernel.Proc) {
 		if prev != nil {
@@ -461,6 +547,10 @@ func (r *Runner) stopHub(s Step, stop func(p *kernel.Proc)) {
 	stop(p)
 }
 
+// restartPause is how long the service manager waits before it starts a hub
+// again that failed by itself.
+const restartPause = 5000
+
 func (r *Runner) act(c *Client, action map[string]any) (bool, string) {
 	return r.actThen(c, action, nil)
 }
@@ -470,6 +560,10 @@ func (r *Runner) act(c *Client, action map[string]any) (bool, string) {
 func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool, why string)) (bool, string) {
 	if c == nil || !c.Running() {
 		return false, "the client is not running"
+	}
+	switch action["do"] {
+	case "open", "leave", "start", "visit":
+		r.lookAway(c)
 	}
 	taken, why, pending := c.Act(action)
 	if pending != "" {
@@ -503,23 +597,56 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 		return
 	}
 	x.starting, x.boot = action["do"] == "start", c.Boot
+	x.blind = x.starting && slices.Contains(r.versions.hub(), "creation")
+	if action["do"] == "send" { // the screen may have changed while the box was cleared
+		x.Chat = r.onScreen(c, x.Chat)
+	}
+	r.press(c, x, action, 3)
+}
+
+// press sends what a person wrote. The form for a new conversation may have
+// opened before the hub knew the models; the person then tries again soon.
+func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries int) {
+	chat := r.Chats[x.Chat]
+	if !x.starting {
+		chat = nil
+	}
+	down := turndown{client: c, what: cmp.Or(map[bool]string{true: "start"}[x.starting], "take message "+x.Marker), asked: r.W.Now(), joined: c.since, message: !x.starting}
 	taken, why, pending := c.Act(action)
 	note := func(taken bool, why string) {
 		x.Taken, x.Why = taken, why
-		if chat := r.Chats[s.Chat]; x.starting && chat != nil {
+		if chat != nil {
 			chat.starting = nil
+			if taken {
+				chat.opening = c
+			}
 		}
 		if taken {
 			r.tookBy[x.Marker] = c
 		} else {
-			r.refused(c, cmp.Or(map[bool]string{true: "start"}[x.starting], "take message "+x.Marker), why)
+			down.why = why
+			r.turnedDown(down)
 		}
 		r.W.K.Trace.Note(x.Client, "sent", fmt.Sprintf("%s taken=%v %s", x.Marker, taken, why))
+		if chat != nil && why == "the model is not offered" && tries > 1 {
+			chat.starting = c
+			r.W.After(2*time.Second, func() {
+				chat.starting = nil
+				if c.Running() && c.Boot == x.boot {
+					r.press(c, x, action, tries-1)
+				}
+			})
+		}
 	}
 	if pending != "" {
 		x.Why = "the form never became ready"
-		r.acting[pending] = note
-		if chat := r.Chats[s.Chat]; x.starting && chat != nil {
+		r.acting[pending] = func(taken bool, why string) {
+			if !x.starting && why != "abandoned" { // the screen may have changed before the press, and it changes after an abandoned one
+				x.Chat = r.onScreen(c, x.Chat)
+			}
+			note(taken, why)
+		}
+		if chat != nil {
 			chat.starting = c
 		}
 		return
@@ -581,15 +708,16 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	}
 	r.act(c, map[string]any{"do": do})
 	r.W.Run(100*time.Millisecond, nil)
-	if again := left(); again != "" {
-		return again
-	}
-	r.tookBy[held] = c
+	again := left()
 	for _, x := range r.Sent {
-		if x.Marker == held {
+		if x.Marker == held && (again == "" || starting) { // the form of a new session keeps its text until the hub has answered
 			x.again = true
 		}
 	}
+	if again != "" {
+		return again
+	}
+	r.tookBy[held] = c
 	return ""
 }
 
@@ -604,7 +732,14 @@ type ViewState struct {
 		Draft Draft  `json:"draft"`
 		Error string `json:"error"`
 	} `json:"starting"`
-	Toasts []string `json:"toasts"`
+	Toasts   []string            `json:"toasts"`
+	Pages    []string            `json:"pages"`
+	Listed   map[string][]string `json:"listed"`
+	Alerts   []string            `json:"alerts"`
+	Projects []struct {
+		Key      string `json:"key"`
+		Favorite bool   `json:"favorite"`
+	} `json:"projects"`
 }
 
 // Listed is a session in the list of a client.
@@ -624,18 +759,19 @@ type Draft struct {
 
 // PaneState is one open conversation as shown.
 type PaneState struct {
-	Ref       string `json:"ref"`
-	Title     string `json:"title"`
-	Status    string `json:"status"`
-	Loading   bool   `json:"loading"`
-	Error     string `json:"error"`
-	Rows      []Row  `json:"rows"`
-	Pending   []Row  `json:"pending"`
-	Draft     Draft  `json:"draft"`
-	CanSend   bool   `json:"canSend"`
-	CanStop   bool   `json:"canStop"`
-	HasOlder  bool   `json:"hasOlder"`
-	Questions []struct {
+	Ref        string `json:"ref"`
+	Title      string `json:"title"`
+	Status     string `json:"status"`
+	Loading    bool   `json:"loading"`
+	Error      string `json:"error"`
+	Rows       []Row  `json:"rows"`
+	Pending    []Row  `json:"pending"`
+	Draft      Draft  `json:"draft"`
+	CanSend    bool   `json:"canSend"`
+	CanStop    bool   `json:"canStop"`
+	HasOlder   bool   `json:"hasOlder"`
+	OlderError string `json:"olderError"`
+	Questions  []struct {
 		Batch     string `json:"batch"`
 		Sending   bool   `json:"sending"`
 		Questions []struct {
@@ -715,6 +851,10 @@ func (r *Runner) pending(c *Client, s Step) {
 	if c == nil {
 		return
 	}
+	// The edited text goes into the box, so what waits there is sent first.
+	if s.Do == "edit" && c.Running() && r.pressAgain(c, false, "") != "" {
+		return
+	}
 	v := c.Look()
 	if v == nil || v.Open == nil || len(v.Open.Pending) == 0 {
 		return
@@ -726,9 +866,7 @@ func (r *Runner) pending(c *Client, s Step) {
 		action, how = map[string]any{"do": "edit-pending", "key": row.Key}, "edited"
 		attach(action, s.Text)
 	}
-	for _, x := range r.Sent {
-		x.leaving = x.leaving || x.Marker == was
-	}
+	r.wanted = append(r.wanted, wanted{c.ID, was, r.W.Now().Microseconds()})
 	done := func(taken bool, _ string) {
 		delete(r.editing, c)
 		if !taken {
@@ -749,6 +887,30 @@ func (r *Runner) pending(c *Client, s Step) {
 	case why != "pending":
 		delete(r.editing, c)
 	}
+}
+
+// wanted is a waiting message that somebody wants back.
+type wanted struct {
+	client, marker string
+	at             int64
+}
+
+// askedBack finds a request to take this waiting message out of the queue, if
+// one went out, and among several one that the hub did not turn down.
+func (r *Runner) askedBack(marker string) *back {
+	var found *back
+	for _, b := range r.W.backs {
+		of := ""
+		for _, x := range r.wanted {
+			if x.client == b.client && x.at <= b.at {
+				of = x.marker
+			}
+		}
+		if of == marker && (found == nil || found.stays) {
+			found = b
+		}
+	}
+	return found
 }
 
 func (r *Runner) withdraw(marker, how string) {
@@ -772,6 +934,38 @@ func (r *Runner) asks(c *Client, limit time.Duration) {
 	})
 }
 
+// begun waits until the conversation of a step is there, and returns how long
+// that took: nobody can do anything with it before. Whoever is not hasty also
+// waits until it stands open, or until it is in the list that they open it from.
+func (r *Runner) begun(s Step) time.Duration {
+	c, x, start := r.client(s.On), r.Chats[s.Chat], time.Now()
+	if x == nil || s.Do == "start" {
+		return 0
+	}
+	if x.starting != nil {
+		r.W.Run(15*time.Second, func() bool { return x.starting == nil || !x.starting.Running() })
+	}
+	if c == nil || s.Hasty || faultSteps[s.Do] {
+		return time.Since(start)
+	}
+	if s.Do == "open" && x.ID == "" {
+		r.W.Run(10*time.Second, func() bool { return x.ID != "" })
+	}
+	if x.opening == c {
+		x.opening = nil
+		seen := -1
+		r.W.Run(15*time.Second, func() bool {
+			if !c.Running() || c.did == seen {
+				return !c.Running()
+			}
+			seen = c.did
+			v := c.Look()
+			return v != nil && v.Open != nil && !v.Open.Loading
+		})
+	}
+	return time.Since(start)
+}
+
 // await lets the installation run until the condition of a step holds, and
 // returns how long that took. A process that is gone may be on its way back.
 func (r *Runner) await(s Step) time.Duration {
@@ -786,11 +980,22 @@ func (r *Runner) await(s Step) time.Duration {
 		w.Run(limit, func() bool { return c.frames >= from+s.When.Op })
 		return time.Since(start)
 	}
+	if s.When.At != "" {
+		r.turned(s, limit)
+		return time.Since(start)
+	}
 	if s.When.From != "" {
 		n := r.moments(s.When.From, s.Chat)
-		w.Run(limit, func() bool { return r.moments(s.When.From, s.Chat) > n })
+		w.Run(limit, func() bool { return r.moments(s.When.From, s.Chat) > n+s.When.Skip })
 		if s.When.Op == 0 {
 			w.Run(ms2(int(s.When.For)), nil)
+			return time.Since(start)
+		}
+	}
+	if s.When.Owed > 0 {
+		w.Run(limit, func() bool { return r.owed(s.Chat) >= s.When.Owed })
+		if s.When.Op == 0 {
+			w.Run(min(ms2(int(s.When.For)), max(limit-time.Since(start), 0)), nil)
 			return time.Since(start)
 		}
 	}
@@ -813,15 +1018,38 @@ func (r *Runner) await(s Step) time.Duration {
 	met := false
 	p.HoldAt(&kernel.Hold{
 		Op: s.When.Op, File: s.When.File, Quiet: ms2(int(s.When.Quiet)), After: s.When.After, For: ms2(int(s.When.For)),
-		Locks: s.When.Locks, Any: s.When.Any, Begin: func() { met = true },
+		Locks: s.When.Locks, Any: s.When.Any, Begin: func() { met = true; r.came++ },
 	})
 	w.Run(limit-time.Since(start), func() bool { return (met && s.When.Locks == 0) || simrt.Stalled() != nil })
 	p.HoldAt(nil)
 	if s.When.Locks > 0 {
 		w.K.Trace.Note("plan", "stall", where(simrt.Stalled()))
+		r.came += btoi(simrt.Stalled() != nil)
 		simrt.Stall(0, 0, 0, 0)
 	}
 	return time.Since(start)
+}
+
+// owed counts the helpers of a conversation that are still to be told something.
+func (r *Runner) owed(chat int) int {
+	c := r.Chats[chat]
+	if c == nil || c.File == "" {
+		return 0
+	}
+	file := filepath.Join(strings.TrimSuffix(c.File, ".transcript.jsonl"), "delegates.jsonl")
+	st, err := os.Stat(file)
+	if err != nil {
+		return 0
+	}
+	if st.Size() != c.owedAt {
+		c.owedAt, c.owed = st.Size(), 0
+		for _, h := range readHelpers(file) {
+			if len(h.notices) > 0 && !h.stopped {
+				c.owed++
+			}
+		}
+	}
+	return c.owed
 }
 
 // moments counts what has happened so far of a kind that When.From names.
@@ -888,6 +1116,7 @@ func (r *Runner) Play() {
 		if wait := time.Until(base.Add(ms2(int(s.At)))); wait > 0 {
 			w.Run(wait, nil)
 		}
+		base = base.Add(r.begun(s))
 		if s.When != nil {
 			base = base.Add(r.await(s))
 		}
@@ -895,6 +1124,7 @@ func (r *Runner) Play() {
 			return
 		}
 		r.files.look()
+		r.turns = nil
 		r.Do(s)
 	}
 	w.Run(time.Second, nil)

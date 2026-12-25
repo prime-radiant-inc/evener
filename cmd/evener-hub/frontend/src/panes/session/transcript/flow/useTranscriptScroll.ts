@@ -569,8 +569,10 @@ export function useTranscriptScroll({
   // of the pane's mounted life. isDormantTranscript plus pendingRowsVisible
   // mirrors Session.tsx's own render condition exactly, so this flips at the
   // SAME transition VirtualList actually mounts at. Ask-only dormant
-  // behavior is intentionally unchanged.
-  const hasContent = pendingRowsVisible || !isDormantTranscript(model?.turns ?? []);
+  // behavior is intentionally unchanged. The model is part of that condition:
+  // pending rows are this browser's own and can be known while the session is
+  // still loading, when no list is mounted yet.
+  const hasContent = model !== undefined && (pendingRowsVisible || !isDormantTranscript(model.turns));
   // Track hasContent transitions so a false->true flip (VirtualList remounts
   // after the model briefly went undefined - e.g. a store resync that clears
   // the thread, or the same ref re-hydrating) re-runs the one-time

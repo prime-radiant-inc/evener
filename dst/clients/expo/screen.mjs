@@ -144,6 +144,7 @@ export class Phone {
   async back() {
     const { device } = this;
     const dialog = device.dialogs.at(-1);
+    const before = device.dialogs.length;
     if (dialog !== undefined) {
       if (!dialog.cancelable) return false;
       device.dialogs.pop();
@@ -154,7 +155,19 @@ export class Phone {
       else if (!device.event(() => device.emit("back:hardwareBackPress"))) device.exit();
     }
     await this.settled();
+    // A page with something unfinished on it asks before it goes. Whoever leaves gives that up.
+    const asked = device.dialogs.length > before ? device.dialogs.at(-1).buttons.find((b) => b.style === "destructive") : undefined;
+    if (asked !== undefined) await this.choose(asked.label);
     return true;
+  }
+  // Puts away what stands in the way since something else was interrupted: a message is read, a question is answered
+  // with no.
+  async clearDialogs() {
+    for (let i = 0; i < 5 && this.device.dialogs.length > 0; i++) {
+      const dialog = this.device.dialogs.at(-1);
+      const no = dialog.buttons.length === 1 ? dialog.buttons[0] : dialog.buttons.find((b) => b.style === "cancel");
+      if (no === undefined || !(await this.choose(no.label))) return;
+    }
   }
   // Replaces the text of a field, or adds to its end.
   async type(el, text, { append = false } = {}) {

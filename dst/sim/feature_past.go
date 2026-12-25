@@ -4,8 +4,12 @@ package sim
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -39,6 +44,21 @@ const (
 	ends
 )
 
+// Before a message in the text of a found step: it had not run when the old
+// program ended.
+const (
+	waits   = "+" // it is in the queue
+	claimed = "~" // it was to be put into the running turn, which had just taken it
+)
+
+// What else the old program left, words of the mode of a found step.
+const (
+	leftFold  = "fold"  // the older half of the history was folded into a checkpoint
+	leftJobs  = "jobs"  // a background job that was still running, and a helper of a kind that is retired
+	leftSteer = "steer" // a reminder of the daemon that no turn had taken yet
+	leftPin   = "pin"   // the person had pinned the conversation, when the index knew one machine only
+)
+
 func init() {
 	Register(&Feature{
 		Name: "past",
@@ -52,9 +72,23 @@ func init() {
 				g.marker++
 				said = append(said, fmt.Sprintf("m%d%s [say]", g.marker, r.pick("", " [run 20]", " [many 3 10]", " [x3 run 10]", " [job 50]")))
 			}
+			found := Step{Do: "found", Chat: s.Chat, N: r.n(shapes), For: int64(r.n(ends))}
+			if found.N >= shapeStable && r.one(50) { // the older version kept a journal of the clients' messages
+				for range r.pickInt(1, 1, 2, 4) {
+					g.marker++
+					said = append(said, fmt.Sprintf("%sm%d%s [say]", r.pick(waits, waits, claimed), g.marker, r.pick("", " [run 20]", " [many 3 10]")))
+				}
+			}
+			var more []string
+			for _, x := range []string{leftFold, leftJobs, leftSteer, leftPin} {
+				if r.one(30) {
+					more = append(more, x)
+				}
+			}
+			found.Text, found.Mode = strings.Join(said, " | "), strings.Join(more, " ")
 			at := g.at
 			g.at = 0
-			g.p.Steps = append(g.p.Steps, Step{Do: "found", Chat: s.Chat, Text: strings.Join(said, " | "), N: r.n(shapes), For: int64(r.n(ends))})
+			g.p.Steps = append(g.p.Steps, found)
 			g.at = at
 			g.add(Step{Do: "open", On: s.On, Chat: s.Chat})
 			g.gap()
@@ -78,6 +112,7 @@ func init() {
 				}
 			}
 		},
+		Check: (*Runner).checkPins,
 		Do: map[string]func(r *Runner, c *Client, s Step){
 			"found": func(*Runner, *Client, Step) {}, // there since before the start
 		},
@@ -122,7 +157,12 @@ func (b *oldBook) entry(kind, role string, content []any, more map[string]any) {
 	b.line(e)
 }
 
-func (b *oldBook) turn() string { return fmt.Sprintf("turn_m%d", b.turns) }
+func (b *oldBook) turn() string {
+	if b.shape < shapeTurns {
+		return fmt.Sprintf("turn_%d", b.turns)
+	}
+	return fmt.Sprintf("turn_m%d", b.turns)
+}
 
 func textPart(s string) any { return map[string]any{"kind": "text", "text": s} }
 
@@ -224,14 +264,30 @@ func (r *Runner) foundChat(s Step) error {
 	}
 	b := &oldBook{shape: s.N, id: oldID(began, s.Chat), at: began}
 	b.line(map[string]any{"kind": "header", "format_version": 2, "session_id": b.id, "created_at": began, "profile_id": "sim", "model": "sim-1", "working_dir": cwd, "system_prompt": "You are an agent."})
-	texts := strings.Split(s.Text, " | ")
+	j := &oldJournal{session: b.id, queue: []any{}, journal: map[string]any{}, pending: map[string]any{}, slots: map[string]any{}}
+	var texts []string
+	for _, text := range strings.Split(s.Text, " | ") {
+		if !strings.HasPrefix(text, waits) && !strings.HasPrefix(text, claimed) {
+			texts = append(texts, text)
+		}
+		m, mode := strings.TrimLeft(text, waits+claimed), ""
+		if strings.HasPrefix(text, claimed) {
+			mode = "steer" // it goes before what waits in the queue
+		}
+		r.Sent = append(r.Sent, &Submission{Marker: markerOf(m), Chat: s.Chat, At: int64(len(r.Sent)) - 1000, Mode: mode, Taken: true, text: m})
+	}
 	for i, text := range texts {
 		end := endDone
 		if i == len(texts)-1 {
 			end = int(s.For)
 		}
+		if i > 0 && i == len(texts)/2 && slices.Contains(strings.Fields(s.Mode), leftFold) {
+			b.fold(texts[:i])
+		}
 		b.said(text, end)
-		r.Sent = append(r.Sent, &Submission{Marker: markerOf(text), Chat: s.Chat, At: int64(i) - int64(len(texts)), Taken: true, text: text})
+	}
+	for _, text := range strings.Split(s.Text, " | ")[len(texts):] {
+		j.wait(text[1:], text[:1] == claimed, b.turns)
 	}
 	all := strings.Join(b.lines, "\n") + "\n"
 	if s.For == endTorn {
@@ -252,11 +308,157 @@ func (r *Runner) foundChat(s Step) error {
 	if b.shape >= shapeStable {
 		meta["name"], meta["name_source"] = "Old "+chat.First, "prompt"
 	}
-	j, _ := json.Marshal(meta)
+	if err := r.leftOver(s, b, j, dir); err != nil {
+		return err
+	}
+	line, _ := json.Marshal(meta)
 	return cmp.Or(
-		w.file(filepath.Join(dir, b.id+".meta.json"), string(j), 0o600),
+		w.file(filepath.Join(dir, b.id+".meta.json"), string(line), 0o600),
 		w.file(filepath.Join(dir, b.id+".transcript.jsonl"), all, 0o600),
 	)
+}
+
+// fold adds a checkpoint in the form that knew no order between what the
+// person and the agent had said.
+func (b *oldBook) fold(texts []string) {
+	users, _ := json.Marshal(texts)
+	said := fmt.Sprintf("<user_messages>%s</user_messages>\n<agent_responses>[]</agent_responses>", users)
+	if b.shape == shapeText {
+		said = "Original task: " + texts[0]
+	}
+	b.entry("CHECKPOINT", "user", []any{textPart("[CONTEXT CHECKPOINT]\n" + said + "\n[END CHECKPOINT]")}, nil)
+}
+
+// oldJournal is the journal of the clients' messages in its first form: it does
+// not say who sent a message, nor how often the conversation has changed.
+type oldJournal struct {
+	session string
+	n       int
+	queue   []any
+	steers  []string
+	journal map[string]any
+	pending map[string]any
+	slots   map[string]any
+}
+
+// wait adds a message that has not run.
+func (j *oldJournal) wait(text string, steer bool, turns int) {
+	j.n++
+	id, turn := fmt.Sprintf("old-%s-%d", markerOf(text), j.n), fmt.Sprintf("turn_m%d", turns+j.n)
+	input := []any{map[string]any{"type": "text", "text": text}}
+	payload, _ := json.Marshal(map[string]any{"clientMutationId": id, "input": input, "ref": "local:" + j.session})
+	hash := sha256.Sum256(payload)
+	record := map[string]any{"client_mutation_id": id, "method": "turn/queue", "payload": json.RawMessage(payload), "payload_hash": hex.EncodeToString(hash[:]),
+		"stable_turn_id": turn, "operation_state": "applied", "execution_state": "accepted", "projection_state": "pending", "attempt_generation": 1}
+	if steer {
+		record["method"], record["execution_state"] = "turn/steer", "claimed"
+		j.pending[id] = map[string]any{"client_mutation_id": id, "method": "turn/steer", "input": input, "execution_state": "claimed", "turn_id": turn, "projection_state": "pending"}
+		j.steers = append(j.steers, id)
+	} else {
+		entry := fmt.Sprintf("queue_%d", j.n)
+		record["stable_queue_entry_ids"] = []string{entry}
+		j.queue = append(j.queue, map[string]any{"id": entry, "client_mutation_id": id, "input": input})
+		j.slots[id] = map[string]any{"turn_id": "", "slots": 1}
+	}
+	j.journal[id] = record
+}
+
+// leftOver writes what an old program left beside the conversation.
+func (r *Runner) leftOver(s Step, b *oldBook, j *oldJournal, dir string) error {
+	w, project := r.W, filepath.Dir(dir)
+	put := func(path string, values ...any) error {
+		var lines strings.Builder
+		for _, v := range values {
+			x, _ := json.Marshal(v)
+			lines.Write(append(x, '\n'))
+		}
+		path = filepath.Join(project, path)
+		if err := os.MkdirAll(w.path(filepath.Dir(path)), 0o755); err != nil {
+			return err
+		}
+		return w.file(path, lines.String(), 0o600)
+	}
+	if j.n > 0 {
+		store := map[string]any{"version": 1, "session_id": b.id, "accepted_turns": b.turns, "journal": j.journal, "input_queue": j.queue, "queue_revision": j.n,
+			"next_turn_sequence": b.turns + j.n, "next_queue_entry_sequence": j.n, "budget_reservations": j.slots, "pending_executions": j.pending}
+		if j.steers != nil {
+			store["steering_order"] = j.steers
+		}
+		if err := put("mutations/"+b.id+".json", store); err != nil {
+			return err
+		}
+	}
+	for _, x := range strings.Fields(s.Mode) {
+		var err error
+		switch x {
+		case leftJobs:
+			job := func(seq int, kind string, more map[string]any) map[string]any {
+				e := map[string]any{"kind": kind, "seq": seq, "ts": b.at, "job_id": fmt.Sprintf("job_%s_%d", b.id, seq)}
+				maps.Copy(e, more)
+				return e
+			}
+			err = put("sessions/"+b.id+"/jobs.jsonl",
+				job(1, "job_started", map[string]any{"type": "delegate", "task": "look around", "owner_session_id": b.id, "started_at": b.at}),
+				job(2, "job_started", map[string]any{"type": "shell", "command": "sleep 900", "background": true, "owner_session_id": b.id, "visible_to_session_id": b.id, "started_at": b.at}))
+		case leftSteer:
+			err = put("queues/"+b.id+".json", map[string]any{"steering": []any{map[string]any{"text": "<system-reminder>\nThe task list is empty.\n</system-reminder>"}}})
+		case leftPin:
+			err = r.pin(b.id)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const oldPin = "s1" // the section that the old version pinned to
+
+func (r *Runner) index() (*sql.DB, error) {
+	return sql.Open("sqlite", r.W.path("home/.local/state/evener/index.db"))
+}
+
+// pin writes the pin of a conversation into tables that have no column for
+// the machine it is on.
+func (r *Runner) pin(id string) error {
+	db, err := r.index()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	for _, x := range []string{
+		"CREATE TABLE IF NOT EXISTS archive (kind TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, decided_at INTEGER NOT NULL, PRIMARY KEY (kind, id))",
+		"CREATE TABLE IF NOT EXISTS favorite (kind TEXT NOT NULL, id TEXT NOT NULL, favorited INTEGER NOT NULL, decided_at INTEGER NOT NULL, PRIMARY KEY (kind, id))",
+		"CREATE TABLE IF NOT EXISTS pin_section (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS session_pin (session_id TEXT NOT NULL PRIMARY KEY, section_id TEXT NOT NULL REFERENCES pin_section(id) ON DELETE CASCADE, assigned_at INTEGER NOT NULL)",
+		"INSERT OR IGNORE INTO pin_section VALUES ('" + oldPin + "', 'Mine', 'mine', 1, 1)",
+		"INSERT INTO session_pin VALUES ('" + id + "', '" + oldPin + "', 1)",
+	} {
+		if _, err := db.Exec(x); err != nil {
+			return fmt.Errorf("write the old index: %w", err)
+		}
+	}
+	return nil
+}
+
+// checkPins looks for the pins of the old version. No step takes one away.
+func (r *Runner) checkPins(*Evidence) {
+	for _, s := range r.Plan.Steps {
+		if s.Do != "found" || !slices.Contains(strings.Fields(s.Mode), leftPin) {
+			continue
+		}
+		db, err := r.index()
+		if err != nil {
+			r.W.fault("harness", err.Error())
+			return
+		}
+		var section string
+		err = db.QueryRow("SELECT section_id FROM session_pin WHERE source = '' AND session_id = ?", r.Chats[s.Chat].ID).Scan(&section)
+		db.Close()
+		if err != nil || section != oldPin {
+			r.W.fault("lost", fmt.Sprintf("chat %d was pinned by an older version and is not any more: %q %v", s.Chat, section, err))
+		}
+	}
 }
 
 // oldID is the name of a session that began at some time.

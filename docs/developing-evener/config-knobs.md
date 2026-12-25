@@ -53,7 +53,6 @@ packages and test files do not count.
 | `EVENER_RECORD_HTTP` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub` |
 | `EVENER_FUZZ_RECORD` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `envvars` |
 | `EVENER_FUZZ_CAPTURE_ENV` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-fuzz-harvest` |
-| `EVENER_RESUMED_FOR_MUTATION` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig` |
 | `EVENER_RUN_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/sandbox`, `cmd/evener` |
 | `EVENER_APPS_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `EVENER_SCRATCH_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/execenv`, `agent/sandbox` and 3 more |
@@ -150,6 +149,7 @@ Dev tooling and test rigs declare these themselves.
 |---|---|---|
 | `CLAUDE_CODE_EXECUTABLE` | none | `internal/acpprofile` |
 | `CODEX_PATH` | none | `internal/acpprofile` |
+| `DST_MEMORY` | none | `dst/sim` |
 | `EVENER_AGENT_STATIC_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_FUZZ_PERSIST` | [developing-evener/fuzzing.md](../developing-evener/fuzzing.md) | `fuzz/promoter` |
 | `EVENER_HUB_LIVE_STACK_BIN` | none | `internal/devtool/shardrun` |

@@ -227,14 +227,11 @@ type serveDeps struct {
 	// runContext derives the run's lifetime from the signal context. Its cancel
 	// is what thread/shutdown and retirement call to start the exit path, so it
 	// is injectable for a test that must gate exactly that call.
-	runContext      func(context.Context) (context.Context, context.CancelFunc)
-	startCPUProfile func(string) (func(), error)
-	startTrace      func(string) (func(), error)
-	startLivePprof  func(log *slog.Logger) (indexURL string, stop func(), err error)
-	register        func(*rvreg.Registration, string, rendezvous.Entry) error
-	// resolveTCPAddr selects the concrete address a tokenless hostname binds
-	// before the session exists; the same address is passed to listen.
-	resolveTCPAddr   func(network, address string) (*net.TCPAddr, error)
+	runContext       func(context.Context) (context.Context, context.CancelFunc)
+	startCPUProfile  func(string) (func(), error)
+	startTrace       func(string) (func(), error)
+	startLivePprof   func(log *slog.Logger) (indexURL string, stop func(), err error)
+	register         func(*rvreg.Registration, string, rendezvous.Entry) error
 	serveHTTP        func(*http.Server, net.Listener) error
 	provisionSandbox func(*execenv.LocalExecutionEnvironment, *agent.SessionConfig, string) error
 	newClearSession  func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, agent.SessionConfig) (*agent.Session, error)
@@ -312,7 +309,6 @@ func defaultServeDeps() serveDeps {
 			return lc.Listen(ctx, network, addr)
 		},
 		newServer:         func(cfg server.ServerConfig) serveServer { return server.NewServer(cfg) },
-		resolveTCPAddr:    net.ResolveTCPAddr,
 		newDelegateDriver: newACPDelegateDriver,
 		// The daemon registers as the session's AUTHORITATIVE consumer rather
 		// than ranging over Events(): its projection is the sole authority for
@@ -617,10 +613,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions, envvars.EVENERACPDiagnosticFile.Getenv(), fullCfg)
 	}
 	configuredHubToken := envvars.EVENERHubToken.Getenv()
-	bindAddr, err := checkServeTokenAddress(*addr, configuredHubToken, deps.resolveTCPAddr)
-	if err != nil {
-		return err
-	}
 	resolvePlugins := deps.resolvePlugins
 	if resolvePlugins == nil {
 		resolvePlugins = func(ctx context.Context, explicit []string, enabled *[]string) (plugins.LaunchPluginResolution, error) {
@@ -865,7 +857,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			AcquireSessionOwnership:     reserveSession,
 			OwnershipAlreadyAcquired:    true,
 			SelectedModel:               strings.TrimSpace(*lf.model) != "",
-			ResumedForMutation:          envvars.EVENERResumedForMutation.Getenv(),
 			ModelFallbacks:              sessionCfg.ModelFallbacks,
 			OpenAIResponsesContinuation: settings.openAIResponsesContinuation,
 			ProviderIdleTimeout:         *lf.providerIdleTimeout,
@@ -932,18 +923,13 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// thread/clear replacement serves above it (see the clear func).
 	var servedBootGeneration atomic.Uint64
 	servedBootGeneration.Store(startGeneration)
-	listener, err := listenServe(ctx, deps.listen, bindAddr, runDir)
+	listener, err := listenServe(ctx, deps.listen, *addr, runDir)
 	if err != nil {
 		sess.Close()
 		return fmt.Errorf("listen %s: %w", *addr, err)
 	}
 
-	hubToken, err := resolveServeHubToken(listener, configuredHubToken)
-	if err != nil {
-		sess.Close()
-		listener.Close() //nolint:errcheck // returning the token refusal; the close error is not actionable
-		return err
-	}
+	hubToken := resolveServeHubToken(configuredHubToken)
 	listenerLifetime, err := daemonprocess.PrepareListenerLifetime(sd, sess.ID())
 	if err != nil {
 		sess.Close()

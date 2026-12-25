@@ -4,8 +4,10 @@ package sim
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,11 +63,22 @@ func (w *World) AddFar() error {
 	for name, text := range map[string]string{
 		"far/home/.config/evener/hub.toml":                   hubTOML,
 		"far/home/.local/state/evener/auth-token":            farToken + "\n",
-		"far/home/.config/evener/providers.toml":             fmt.Sprintf(providersTOML, providerPort),
 		"home/.config/evener/hub.toml":                       hubTOML + fmt.Sprintf(hostTOML, farHost, farHost, f.path("bin/evener")),
 		"home/.local/state/evener/attached-hosts/state.json": fmt.Sprintf(`{"version":1,"hosts":{%q:{"generation":0,"incarnation_id":""}}}`, farHost),
 	} {
 		if err := w.file(name, text, 0o600); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"providers.toml", "launch.toml"} { // the owner has set up both machines alike
+		b, err := os.ReadFile(w.path("home/.config/evener/" + name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = w.file("far/home/.config/evener/"+name, string(b), 0o600)
+		}
+		if err != nil {
 			return err
 		}
 	}

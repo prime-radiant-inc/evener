@@ -87,6 +87,10 @@ export interface MutationIntent<A extends MutationAttachmentRef = MutationAttach
   // the field existed carry none, and such a row's identity falls back to its
   // threadId — exactly what a model with no instanceId presents.
   instanceId?: string;
+  // When the person pressed, for an intent that takes time to write: it decides
+  // whether a message belongs before or after a Clear. The write's own time
+  // stands in when it is absent.
+  createdAt?: number;
   method: string;
   payload: Record<string, unknown>;
   attachments: A[];

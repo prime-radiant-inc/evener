@@ -932,9 +932,6 @@ type RestoreSessionConfig struct {
 	// submits its row even when it equals the saved model, so the identity
 	// alone cannot tell a pick from an ordinary resume.
 	SelectedModel bool
-	// ResumedForMutation is the client mutation ID of the turn/start the hub
-	// launched this daemon for, empty when no message asked for the launch.
-	ResumedForMutation string
 	// OwnershipAlreadyAcquired keeps a host reservation alive across restore
 	// failure while still carrying AcquireSessionOwnership into the session.
 	OwnershipAlreadyAcquired    bool
@@ -1691,7 +1688,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// Preserve the saved launch origin across resume; new sessions leave it empty.
 	s.origin = meta.Origin
 
-	s.resumedForMutation = strings.TrimSpace(restoreCfg.ResumedForMutation)
 	s.restoreDurableClientMutationQueues()
 	// Seed the published committed cut from the restored store: readers must
 	// see the restored notes (and the mutation store's canonical human note)
@@ -2415,7 +2411,7 @@ func restoredPromptHasLegacyCommunicateGuidance(prompt, resultTool string) bool 
 
 func (s *Session) validateModelFallbacks() error {
 	for _, fbModel := range s.cfg.ModelFallbacks {
-		if err := s.validateModelFallbackEntry(fbModel); err != nil {
+		if err := s.validateModelFallbackEntry(s.profile, fbModel); err != nil {
 			return err
 		}
 	}
@@ -2423,34 +2419,34 @@ func (s *Session) validateModelFallbacks() error {
 }
 
 // validateModelFallbackEntry checks a single model_fallbacks entry against
-// s.profile. It backs both validateModelFallbacks (all-or-nothing, run at
+// profile. It backs both validateModelFallbacks (all-or-nothing, run at
 // session init) and revalidateModelFallbacksLocked (per-entry, run after a
 // mid-session model switch commits).
 //
 // A slashed ref naming another instance is allowed when the two instances
 // share a surface (spec §7.5): the refusal exists because prompt and tool
 // surfaces differ, so a same-surface hop across instances is fine.
-func (s *Session) validateModelFallbackEntry(fbModel string) error {
+func (s *Session) validateModelFallbackEntry(profile *provider.Profile, fbModel string) error {
 	parts := strings.SplitN(fbModel, "/", 2)
-	if len(parts) != 2 || !s.profile.CrossProviderRef(fbModel) {
-		if s.profile != nil {
-			fbProfile := s.profile.WithModel(fbModel)
+	if len(parts) != 2 || !profile.CrossProviderRef(fbModel) {
+		if profile != nil {
+			fbProfile := profile.WithModel(fbModel)
 			if err := validateVertexInteractionsModel(s.client, fbProfile); err != nil {
 				return fmt.Errorf("model_fallbacks entry %q: %w", fbModel, err)
 			}
 		}
 		return nil
 	}
-	fbProfile, crossProvider, err := s.resolveProfileForRef(s.profile, fbModel)
+	fbProfile, crossProvider, err := s.resolveProfileForRef(profile, fbModel)
 	if err != nil {
 		if s.savedModelFallbacks && errors.Is(err, registry.ErrModelDisabled) {
-			reg := s.profile.Registry()
+			reg := profile.Registry()
 			if reg == nil && s.client != nil {
 				reg = s.client.Registry()
 			}
 			if reg != nil {
-				if res, ferr := reg.ResolveInstanceModelFacts(parts[0], parts[1]); ferr == nil && res.Surface != s.profile.Surface() {
-					return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), res.Surface)
+				if res, ferr := reg.ResolveInstanceModelFacts(parts[0], parts[1]); ferr == nil && res.Surface != profile.Surface() {
+					return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), res.Surface)
 				}
 			}
 			return nil
@@ -2461,10 +2457,10 @@ func (s *Session) validateModelFallbackEntry(fbModel string) error {
 		// Without a resolver the target instance never materializes as a
 		// profile, so its surface is unknowable and the entry cannot be shown
 		// compatible.
-		return fmt.Errorf("model_fallbacks entry %q switches from surface %q to instance %q, whose surface cannot be resolved; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), strings.ToLower(parts[0]))
+		return fmt.Errorf("model_fallbacks entry %q switches from surface %q to instance %q, whose surface cannot be resolved; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), strings.ToLower(parts[0]))
 	}
-	if fbProfile.Surface() != s.profile.Surface() {
-		return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, s.profile.Surface(), fbProfile.Surface())
+	if fbProfile.Surface() != profile.Surface() {
+		return fmt.Errorf("model_fallbacks entry %q switches surface from %q to %q; cross-surface fallbacks are not supported because prompt/tool surfaces differ", fbModel, profile.Surface(), fbProfile.Surface())
 	}
 	if err := validateVertexInteractionsModel(s.client, fbProfile); err != nil {
 		return fmt.Errorf("model_fallbacks entry %q: %w", fbModel, err)
@@ -2479,19 +2475,23 @@ func (s *Session) validateModelFallbackEntry(fbModel string) error {
 // A same-surface switch leaves every still-valid entry in place. Must be
 // called with s.mu held.
 func (s *Session) revalidateModelFallbacksLocked() []string {
-	if len(s.cfg.ModelFallbacks) == 0 {
-		return nil
-	}
-	var kept, dropped []string
+	kept, dropped := s.partitionModelFallbacks(s.profile)
+	s.cfg.ModelFallbacks = kept
+	return dropped
+}
+
+// partitionModelFallbacks splits cfg.ModelFallbacks, in order, into the entries
+// that validate under profile and those that do not. Must be called with s.mu
+// held.
+func (s *Session) partitionModelFallbacks(profile *provider.Profile) (kept, dropped []string) {
 	for _, fbModel := range s.cfg.ModelFallbacks {
-		if err := s.validateModelFallbackEntry(fbModel); err != nil {
+		if err := s.validateModelFallbackEntry(profile, fbModel); err != nil {
 			dropped = append(dropped, fbModel)
 			continue
 		}
 		kept = append(kept, fbModel)
 	}
-	s.cfg.ModelFallbacks = kept
-	return dropped
+	return kept, dropped
 }
 
 func modelFallbackEligible(err error, policy llm.RetryPolicy) bool {

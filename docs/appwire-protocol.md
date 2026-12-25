@@ -238,7 +238,7 @@ no router (reserved).
 | `evener/thread/forceStop` | hub | [ThreadForceStopParams](#threadforcestopparams) | [EmptyResponse](#emptyresponse) | Explicitly terminates a verified local daemon and confirms exit; saved session data is retained. |
 | `thread/shutdown` | both | [ThreadShutdownParams](#threadshutdownparams) | [EmptyResponse](#emptyresponse) | Shuts the session down (the daemon runs it asynchronously). |
 | `turn/start` | both | [TurnStartParams](#turnstartparams) | [TurnStartResponse](#turnstartresponse) | Starts a new user turn and reserves a turn ID. |
-| `turn/steer` | both | [TurnSteerParams](#turnsteerparams) | [TurnSteerResponse](#turnsteerresponse) | Injects a steering message into the active turn. |
+| `turn/steer` | both | [TurnSteerParams](#turnsteerparams) | [TurnSteerResponse](#turnsteerresponse) | Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session. |
 | `turn/interrupt` | both | [TurnInterruptParams](#turninterruptparams) | [TurnInterruptResponse](#turninterruptresponse) | Cancels whatever turn the session is running; the receipt names the turn actually cancelled. |
 | `turn/queue` | both | [TurnQueueParams](#turnqueueparams) | [TurnQueueResponse](#turnqueueresponse) | Queues a user message for after the active turn completes. |
 | `turn/drainAsSteer` | both | [TurnDrainAsSteerParams](#turndrainassteerparams) | [TurnDrainAsSteerResponse](#turndrainassteerresponse) | Drains the input queue and injects it as a single steering message. |
@@ -408,7 +408,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `thread/status/changed` | [ThreadStatusChangedParams](#threadstatuschangedparams) | Thread status (type + active flags) changed. |
 | `thread/queueChanged` | [ThreadQueueChangedParams](#threadqueuechangedparams) | The per-session input queue depth/preview changed. |
 | `thread/conversation-provenance/changed` | [ConversationProvenanceChangedParams](#conversationprovenancechangedparams) | Authoritative conversational admission, retirement or request coverage changed. |
-| `thread/pending-mutations/changed` | [PendingMutationsChangedParams](#pendingmutationschangedparams) | The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it. |
+| `thread/pending-mutations/changed` | [PendingMutationsChangedParams](#pendingmutationschangedparams) | The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it but without the bytes of its images. |
 | `evener/thread/name/changed` | [ThreadNameChangedParams](#threadnamechangedparams) | The session title changed (generated or user-renamed). |
 | `thread/model/changed` | [ThreadModelChangedParams](#threadmodelchangedparams) | The session's model/provider changed mid-session (thread/model/set or an equivalent switch). |
 | `thread/reasoning-effort/changed` | [ThreadReasoningEffortChangedParams](#threadreasoningeffortchangedparams) | The session's reasoning effort changed mid-session (thread/reasoning-effort/set). |

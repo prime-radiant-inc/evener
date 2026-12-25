@@ -4894,6 +4894,39 @@ test("a pending-mutations frame leaves the open thread with the set a read retur
   expect(applyNotification(open, { method: "thread/pending-mutations/changed", params: other }, 2000)).toBe(open);
 });
 
+test("a client that read a waiting image keeps its bytes over the frames that leave them out", () => {
+  const target = { threadId: "thr_t", ref: "ref_t" };
+  const mutation = (id: string, input: PendingMutation["input"]): PendingMutation => ({
+    clientMutationId: id,
+    method: "turn/queue",
+    input,
+    executionState: "accepted",
+    projectionState: "pending",
+  });
+  const text = { type: "text", text: "look" };
+  const photo = { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "1" } };
+  const read = [mutation("photo", [text, { ...photo, data: "cG5n" }])];
+  const frame = (model: ThreadModel, pendingMutations: PendingMutation[], now: number) =>
+    applyNotification(
+      model,
+      { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations } },
+      now,
+    );
+  const later = mutation("later", [text, photo]);
+
+  const first = frame(
+    testHydrate({ evener: { pendingMutations: read } }),
+    [mutation("photo", [text, photo]), later],
+    2,
+  );
+  const second = frame(first, [{ ...mutation("photo", [text, photo]), executionState: "claimed" }, later], 3);
+
+  // Another message's image, and another image of this one, get no bytes.
+  expect(second.pendingMutations).toEqual([{ ...read[0], executionState: "claimed" }, later]);
+  const replaced = [mutation("photo", [text, { ...photo, name: "other.png" }])];
+  expect(frame(second, replaced, 4).pendingMutations).toEqual(replaced);
+});
+
 test("a method with no reducer case is transcript-shaped", () => {
   expect(notificationTouchesTranscript("evener/not/yet/known")).toBe(true);
 });

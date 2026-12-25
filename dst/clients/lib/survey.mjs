@@ -1,8 +1,12 @@
 // What the surveys of every client kind share: waiting for a page that was just opened, and saying what never came.
 
-// How long a person looks at something just opened before reading it, and how long at something still loading.
+// How long a person looks at something just opened before reading it, and how long at something still loading: longer
+// than a client keeps asking for a picture that does not come, which takes 13 seconds.
 const BEAT = 400;
-const PATIENCE = 10_000;
+const PATIENCE = 16_000;
+// A client may ask for more a moment after an answer came, so it is at rest once this long passed without a question.
+const LULL = 200;
+const LULLS = 10;
 // A client on which this many things never finish loading is not worth more of the simulation's time.
 const TOO_LATE = 6;
 
@@ -45,7 +49,9 @@ export class Survey {
     const { realm } = this;
     if (this.over) return void (await realm.until(() => true));
     await realm.until(() => false, BEAT);
-    if (await realm.until(() => this.loading().length === 0, PATIENCE)) return;
+    for (let i = 0; await realm.until(() => this.loading().length === 0, PATIENCE); i++) {
+      if (i === LULLS || !(await realm.until(() => this.loading().length > 0, LULL))) return;
+    }
     for (const [key, what] of this.loading()) {
       this.given.add(key);
       this.missing.push(`${place}: ${what}`);

@@ -1014,8 +1014,11 @@ func (x *Index) extend(length int64) error {
 		// records instead, which the replay extends from the same place the
 		// interrupted extension did.
 		counts, err := x.committedItemCountsByTurn()
+		if errors.Is(err, errCorrupt) {
+			return x.rebuild(length, "")
+		}
 		if err != nil {
-			return x.fail(err)
+			return err
 		}
 		x.builder.replayOrdinals = counts
 	} else {
@@ -1080,7 +1083,16 @@ func (x *Index) extend(length int64) error {
 		}
 		return x.rebuild(length, x.meta.Incarnation)
 	}
-	return x.writeMeta()
+	// Cutting the update log reads committed records back, and those can be
+	// damaged. Nothing else would rebuild them: Open closes a handle that
+	// cannot catch up, and its stale mark goes with it.
+	if err := x.writeMeta(); !errors.Is(err, errCorrupt) {
+		return err
+	}
+	if err := x.resetOutlines(); err != nil {
+		return err
+	}
+	return x.rebuild(length, "")
 }
 
 // repairBuilder brings x.builder up to date with the covered records when
@@ -1824,6 +1836,9 @@ func (x *Index) openFiles(create bool) error {
 	// leave buffered strings behind write-through records.
 	x.items.onWriteThrough = x.stopBufferingStrings
 	x.turns.onWriteThrough = x.stopBufferingStrings
+	x.items.blank = func(record []byte) bool { return decodeItem(record).Entry == 0 }
+	x.turns.blank = func(record []byte) bool { return decodeTurn(record).ID.Len == 0 }
+	x.updates.blank = func(record []byte) bool { return decodeUpdate(record).Kind == 0 }
 	if create {
 		if x.updates.file, err = open(updatesFile); err != nil {
 			return err

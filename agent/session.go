@@ -472,6 +472,10 @@ type Session struct {
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
 	retirementController atomic.Pointer[RetirementController]
+	// parentReports is where this session, as a stable delegate's child, reports
+	// its progress. A parent may bind a new run while a turn of the last one still
+	// reports, so each binding is published whole. Nil reports nothing.
+	parentReports atomic.Pointer[parentReportBinding]
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
@@ -774,28 +778,15 @@ type Session struct {
 	// recoveredTurnID is the ActiveTurnID the durable client-mutation snapshot
 	// named when this process restored the session, and only when the pending
 	// execution that owns it is a client turn/start. That start is the user
-	// turn a dead process left mid-flight, which restore reclaims and re-runs;
-	// a follow-up turn/start behind it is the user speaking again, so
-	// AcceptClientMutationStart admits it once the inherited turn is actually
-	// running (see recoveredTurnRunning).
-	//
-	// A queue-origin turn (a queued message that was mid-run at the crash)
-	// deliberately leaves this empty even though it also leaves ActiveTurnID
-	// set: no follow-up is admitted behind it. The claim path prefers starts,
-	// so a follow-up start admitted behind an inherited queue turn would wait
-	// for a claim that can never come. It stays refused, which is the pre-fix
-	// behaviour.
+	// turn a dead process left mid-flight, which restore reclaims and re-runs.
+	// The claim path runs it before every start accepted behind it, also when
+	// its id carries no place in the accepted order, and gives its claim back
+	// once when its run fails before its message is recorded.
 	//
 	// It is a per-process fact and is deliberately never persisted. A turn id
 	// is never reused, so the field needs no clearing: once the inherited turn
 	// ends, no later active turn can equal it again.
 	recoveredTurnID string
-	// resumedForMutation is the turn/start this process was launched for, "" when
-	// none was named. Its sender saw a session at rest, and the turns this
-	// process takes first are the ones the last process left, so
-	// AcceptClientMutationStart admits it behind them, whatever they are and
-	// whenever it arrives. Set once at restore.
-	resumedForMutation string
 	// execution is the running execution's bookkeeping (session_execution.go).
 	execution executionState
 	// failedClosed is set when a served session fails closed
@@ -2443,6 +2434,10 @@ type pendingModelSwitch struct {
 	// back to the queue's newest choice instead of resting on the
 	// just-committed model until the pick's own boundary.
 	profile *provider.Profile
+	// fallbacks are the session's model fallbacks that stay valid under
+	// profile. The metadata names them beside the pick, because a restore
+	// refuses a saved fallback its model cannot use.
+	fallbacks []string
 }
 
 // modelSwitchFence bounds one switch application's commit to the pick that
@@ -2486,6 +2481,9 @@ type modelSwitchFence struct {
 // History representability is re-checked at that boundary against the settled
 // history; a switch that fails there surfaces as a transcript warning, is
 // dropped rather than retried, and its acceptance is retracted.
+//
+// The metadata names an accepted pick before SetModel returns (savedPickLocked),
+// so a daemon that ends before the boundary restores on the picked model.
 func (s *Session) SetModel(provider, model string) error {
 	release, admissionErr := s.beginRetirementMutation("admission")
 	if admissionErr != nil {
@@ -2598,6 +2596,7 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 		}
 	}
 	s.mu.Unlock()
+	s.maybeAutoSave()
 	if announce != nil {
 		// The pick is accepted: the next turn runs on it, and a subscriber's
 		// label plus thread/read must say so now - the same accept-time
@@ -2613,6 +2612,7 @@ func (s *Session) queueModelSwitch(target modelSwitchTarget, pickSeq uint64) err
 // point after a newer one queued (a slow preflight), and it must not become the
 // newest choice merely by arriving last. Callers hold s.mu.
 func (s *Session) enqueuePendingModelLocked(entry pendingModelSwitch) {
+	entry.fallbacks, _ = s.partitionModelFallbacks(entry.profile)
 	s.pendingModels = append(s.pendingModels, entry)
 }
 
@@ -2659,6 +2659,28 @@ func (s *Session) newestPendingModelIndexLocked() int {
 	return newest
 }
 
+// savedPickLocked is the accepted pick the session metadata names in place of
+// the running profile, or nil when none waits. It is the newest one that no
+// committed pick superseded and that the history so far can move to: a restore
+// runs on the saved model without the boundary's history check. Callers hold
+// s.mu.
+func (s *Session) savedPickLocked() *pendingModelSwitch {
+	picks := slices.Clone(s.pendingModels)
+	if s.modelValidating != nil {
+		picks = append(picks, *s.modelValidating)
+	}
+	var newest *pendingModelSwitch
+	for i := range picks {
+		pick := &picks[i]
+		if pick.seq <= s.modelPickAccepted || (newest != nil && pick.seq < newest.seq) ||
+			len(unrepresentableHistoryKinds(s.history, pick.profile.Protocol())) > 0 {
+			continue
+		}
+		newest = pick
+	}
+	return newest
+}
+
 // applyPendingModelSwitch applies queued switches once no rounds remain. Its
 // callers are the input loop's two ownership points: before admitting each
 // turn (where the previous turn's deferred settlement has already run) and at
@@ -2692,7 +2714,9 @@ func (s *Session) applyPendingModelSwitch() {
 func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 	for {
 		s.mu.Lock()
-		if s.state == SessionProcessing && !inWaitingCall {
+		// A closing session commits no switch. Its picks stay queued, so the
+		// metadata its close saves still names the newest one.
+		if (s.state == SessionProcessing && !inWaitingCall) || s.closingOrClosedLocked() {
 			s.mu.Unlock()
 			return
 		}
@@ -2713,8 +2737,10 @@ func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 			return
 		}
 		err := s.applyModelSwitch(pending.target, pending.primedInstance, pending.primedListing, modelSwitchFence{pickSeq: pending.seq})
-		s.clearModelValidating()
+		s.clearModelValidating(err)
 		if err != nil {
+			// The metadata must stop naming the pick the session will not run.
+			s.maybeAutoSave()
 			s.emit(events.WarningData{
 				Message: "queued model switch to " + pending.target.ref() + " did not apply: " + err.Error(),
 				Source:  "model_switch",
@@ -2738,8 +2764,12 @@ func (s *Session) applyQueuedModelSwitches(inWaitingCall bool) {
 // pair. The caller has settled that application, and its outcome - the
 // committed profile, a re-queued entry, or the retraction announcement - now
 // owns the advertised pair on its own.
-func (s *Session) clearModelValidating() {
+func (s *Session) clearModelValidating(applyErr error) {
 	s.mu.Lock()
+	if pick := s.modelValidating; applyErr == nil && pick != nil && s.closingOrClosedLocked() && pick.seq > s.modelPickAccepted {
+		// The close cut the application short, so the pick is still owed.
+		s.pendingModels = append(s.pendingModels, *pick)
+	}
 	s.modelValidating = nil
 	s.mu.Unlock()
 }
@@ -2867,6 +2897,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 		s.enqueuePendingModelLocked(pendingModelSwitch{target: target, primedInstance: listedInstance, primedListing: listing, seq: fence.pickSeq, profile: nextProfile})
 		s.wakeQuotaWaitLocked()
 		s.mu.Unlock()
+		s.maybeAutoSave()
 		// Queued is accepted for the next boundary, so the pick is published
 		// the same moment the queue path above publishes one.
 		s.announceNextModel(nextProfile)
@@ -4068,7 +4099,7 @@ func (s *Session) recordTurn(live, persisted schema.Turn) transcript.Record {
 // latches a refusal, and announcing it on the ordinary path would hold a full
 // authoritative buffer until the whole close cascade expired.
 func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) transcript.Record {
-	rec, _ := s.recordTurnVia(transcript.DoorBuffered, false, bound, warn, live, persisted)
+	rec, _ := s.recordTurnVia(bound, transcript.DoorBuffered, false, warn, live, persisted)
 	return rec
 }
 
@@ -4076,13 +4107,13 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 // turn goes on with them, so an entry the disk refused is owed until it takes
 // one. It returns the write's error.
 func (s *Session) recordToolResults(door transcript.Door, live, persisted schema.Turn) error {
-	_, err := s.recordTurnVia(door, true, noBound, func(w events.WarningData) { s.emit(w) }, live, persisted)
+	_, err := s.recordTurnVia(noBound, door, true, func(w events.WarningData) { s.emit(w) }, live, persisted)
 	return err
 }
 
 // recordTurnVia is recordTurnOn through door, reporting the write's error too.
 // owed makes persisted a debt when the disk refuses it.
-func (s *Session) recordTurnVia(door transcript.Door, owed bool, bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) (transcript.Record, error) {
+func (s *Session) recordTurnVia(bound context.Context, door transcript.Door, owed bool, warn func(events.WarningData), live, persisted schema.Turn) (transcript.Record, error) {
 	live.SkillState = live.SkillState.Clone()
 	persisted.SkillState = persisted.SkillState.Clone()
 	s.attentionMu.Lock()
@@ -4697,7 +4728,17 @@ func (s *Session) saveSessionMetaLocked() error {
 	// this write would persist the pre-mutation notes and lose the mutation on
 	// the next restore.
 	human, agentNote, urls, _ := s.notesLiveSnapshot()
+	// Sampled before the metadata: a pick that commits in between is then named
+	// by both, never by neither.
+	s.mu.Lock()
+	pick := s.savedPickLocked()
+	s.mu.Unlock()
 	meta := s.metaWithNotes(human, agentNote, urls)
+	if pick != nil {
+		meta.ProfileID, meta.Model = pick.profile.ID(), pick.profile.Model()
+		meta.ContextWindow, meta.ContextWindowSource = budgetingWindow(pick.profile)
+		meta.Config.ModelFallbacks = pick.fallbacks
+	}
 	if fs := s.cfg.testOnly.metaFS; fs != nil {
 		return schema.SaveSessionMetaWithFS(fs, s.stateDir, meta)
 	}
