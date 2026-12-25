@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -101,6 +102,9 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 		v := c.Look()
 		held := v != nil && v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.State == "waiting" || x.State == "uncertain" })
 		for _, region := range regionsOf(fresh, own) {
+			if region == "transcript" && r.hurtHelper(chat) { // a new client can no longer ask what the helper did
+				continue
+			}
 			if standsOpen(region) || private(fresh, region) || private(own, region) {
 				continue
 			}
@@ -111,9 +115,6 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 			theirs, mine := shared(fresh[region], old), shared(own[region], old)
 			if v := c.Look(); v != nil && !r.keepsSeen(v.Sessions) {
 				theirs, mine = seen(theirs), seen(mine)
-			}
-			if r.hurtHelper(chat) { // a new client can no longer ask what the helper did
-				theirs, mine = withoutHelpers(theirs), withoutHelpers(mine)
 			}
 			if held { // nothing before its own message is tried again
 				theirs, mine = without("[disabled]", theirs), without("[disabled]", mine)
@@ -135,13 +136,6 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 // cannot work without.
 func (r *Runner) hurtHelper(c *Chat) bool {
 	return slices.ContainsFunc(r.spoils, func(s spoiled) bool { return s.chat == c && losable[s.kind] })
-}
-
-// helperWork is what a helper's row says from the helper's own conversation.
-var helperWork = regexp.MustCompile(`^subagent-(stats ·|quote)`)
-
-func withoutHelpers(lines []string) []string {
-	return slices.DeleteFunc(slices.Clone(lines), helperWork.MatchString)
 }
 
 // private reports whether a client says itself that a region depends on what
@@ -197,10 +191,31 @@ var ownNotice = regexp.MustCompile(`^action-error:(not-sent|refused) `)
 // counted are the rows of the Overview that come with the meters alone.
 var counted = regexp.MustCompile(`^session-details-(context|tokens|cost|work-time)\b`)
 
+// quietYields is a group of turns in which the agent had nothing to say. The
+// line up to which this device has seen the conversation divides it.
+var quietYields = regexp.MustCompile(`^summary (\d+) quiet yields$`)
+
+// ungrouped counts the quiet turns of a transcript in one line at its end.
+func ungrouped(lines []string) []string {
+	total := 0
+	out := slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
+		m := quietYields.FindStringSubmatch(l)
+		if m != nil {
+			n, _ := strconv.Atoi(m[1])
+			total += n
+		}
+		return m != nil
+	})
+	if total > 0 {
+		out = append(out, fmt.Sprintf("%d quiet yields", total))
+	}
+	return out
+}
+
 // shared is what a client's screen shows that others can know of. The old ones
 // among them do not say how much of the model's window is used.
 func shared(lines []string, old bool) []string {
-	lines = slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return ownNotice.MatchString(l) || old && counted.MatchString(l) })
+	lines = slices.DeleteFunc(ungrouped(lines), func(l string) bool { return ownNotice.MatchString(l) || old && counted.MatchString(l) })
 	for i, l := range lines {
 		if old {
 			lines[i] = contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}")
