@@ -216,9 +216,10 @@ const prompt = (phone) => (phone.screen === null ? null : find(phone.screen, tes
 
 // Without a text it presses Start for what the form already holds.
 async function start(phone, { text, images = [], host, cwd, model }) {
-  // A form that is starting a session already is not free for another one until that has opened or was turned down.
+  // A form that is starting a session already is not free for another one until that has opened or was turned down,
+  // and pressing Start again there does nothing.
   const starting = () => prompt(phone) !== null && button(phone.screen, "Starting…") !== null;
-  if (starting() && !(await phone.until(() => !starting(), STARTING))) return refused("abandoned");
+  if (starting() && (text === undefined || !(await phone.until(() => !starting(), STARTING)))) return refused("abandoned");
   if (prompt(phone) === null) {
     if (!(await toBoard(phone)) || phone.route === null) return refused("the session list is not on screen");
     const control = find(phone.screen, testId("new-session"));
