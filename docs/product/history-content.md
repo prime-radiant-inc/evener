@@ -866,10 +866,13 @@ Deferred communicate messages take authorship from the original call, not the
 later tool result or the page on which it appears. This includes inherited
 format-1 ASSISTANT calls. Delegate context forks copy the call/result exchange
 but exclude transcript-only COMMUNICATE records. The shared projector reconstructs
-those messages at their results, or at the existing unpaired flush when no result
-was recorded. Ordinary forks retain the complete prefix, including COMMUNICATE
-records; each dedicated record clears pending reconstruction for its call, even
-when echo suppression hides the record, so the same message appears only once.
+those messages at their results. A message no result answers stands last in the
+turn shown last; when another turn opens (other than a delivery, which can land
+before the result), it stays there, ahead of everything that follows, and a
+result recorded later adds nothing. Ordinary forks retain the complete prefix,
+including COMMUNICATE records; each dedicated record clears pending
+reconstruction for its call, even when echo suppression hides the record, so the
+same message appears only once.
 Fresh format-1 calls still render only through their dedicated COMMUNICATE record.
 Both paths preserve result/error behavior, call identity and echo suppression.
 
