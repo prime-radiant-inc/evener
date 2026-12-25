@@ -13,7 +13,7 @@ import (
 
 // Film is a recording of a run for people: what every client showed at every
 // moment, which processes were up, what was done to them, and what was on
-// disk. A filmed run goes as it does without the film. So nothing is parsed
+// disk. Filming should leave the run as it is, so nothing is parsed
 // before the run is over: the library keeps what it learned of a type in memory
 // that the programs of the run share, and they would take other turns.
 type Film struct {
