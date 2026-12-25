@@ -69,6 +69,7 @@ func Main(evener func()) {
 	flag.BoolVar(&o.Show, "show", false, "print the plan and what every client shows at the end")
 	clients := flag.String("clients", "web", "client kinds that may take part (with -plan, those of the plans)")
 	use := flag.String("features", "", "use exactly these features in generated plans, for work on one of them")
+	also := flag.String("with", "", "use these features in every generated plan, beside those of the seed")
 	hostDir := flag.String("hosts", "dst/clients", "directory of the client hosts")
 	flag.StringVar(&o.Dump, "dump", "", "at the end, print the goroutines of processes whose label starts with this")
 	flag.StringVar(&o.Profile, "cpuprofile", "", "write a CPU profile of the simulator")
@@ -81,6 +82,10 @@ func Main(evener func()) {
 	flag.Parse()
 	if *use != "" {
 		only = strings.Split(*use, ",")
+	}
+
+	if *also != "" {
+		with = strings.Split(*also, ",")
 	}
 
 	kinds := Kinds(strings.Split(*clients, ","))

@@ -444,7 +444,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 // what waits, and the next message goes first.
 func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	c := r.Chats[chat]
-	return c != nil && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.Why == "stopped" && e.At >= from && e.At <= to })
+	return c != nil && slices.ContainsFunc(slices.Concat(r.Ends, r.W.stops), func(e End) bool { return e.Session == c.ID && e.Why == "stopped" && e.At >= from && e.At <= to })
 }
 
 // accepted returns the messages that daemons have taken over but not finished.

@@ -115,6 +115,9 @@ type Kinds []string
 // only limits generated plans to these features, for work on one of them.
 var only []string
 
+// with lists features that every generated plan uses beside its own.
+var with []string
+
 // Generate makes the plan of a seed.
 func Generate(seed uint64, kinds Kinds) Plan {
 	r := rng(mix(seed ^ 0x9e11))
@@ -124,7 +127,7 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	// further one makes a run dearer and seldom matters to the same failure.
 	want := []int{0, 1, 2, 3, r.in(4, 7), len(features)}[r.weighted([]int{12, 33, 30, 13, 10, 2})]
 	for i, f := range features {
-		if (len(only) == 0 && r.n(len(features)-i) < want-len(uses)) || slices.Contains(only, f.Name) {
+		if (len(only) == 0 && r.n(len(features)-i) < want-len(uses)) || slices.Contains(only, f.Name) || slices.Contains(with, f.Name) {
 			uses = append(uses, f)
 			p.Uses = append(p.Uses, f.Name)
 		}

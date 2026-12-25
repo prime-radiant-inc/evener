@@ -656,6 +656,11 @@ func (r *Runner) pending(c *Client, s Step) {
 	done := func(taken bool, _ string) {
 		delete(r.editing, c)
 		if !taken {
+			// The app says that the message still waits, though its text is
+			// in the box already. The person leaves it to the queue.
+			if v := c.Look(); s.Do == "edit" && v != nil && v.Open != nil && markerOf(v.Open.Draft.Text) == was && was != "" {
+				r.act(c, map[string]any{"do": "draft", "text": ""})
+			}
 			return
 		}
 		r.withdraw(was, how)

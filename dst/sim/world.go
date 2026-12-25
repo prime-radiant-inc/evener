@@ -54,6 +54,7 @@ type World struct {
 	Refusals []Refusal
 	busy     map[string]bool    // conversations that run a turn, as last told to any client
 	began    map[string][]int64 // when they became busy
+	stops    []End              // when a client asked the hub to stop one, which may be long after somebody pressed Stop
 	at       []alarm
 	burst    struct {
 		until time.Duration

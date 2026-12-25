@@ -49,6 +49,10 @@ func (c *Client) asked(s *socket, data string) {
 	}
 	if json.Unmarshal([]byte(data), &m) == nil && m.ID != "" && m.Method != "" {
 		c.w.Asked[m.Method]++
+		if m.Method == "turn/interrupt" {
+			_, id, _ := strings.Cut(m.Params.Ref, ":")
+			c.w.stops = append(c.w.stops, End{id, c.w.Now().Microseconds(), "stopped"})
+		}
 		s.asks[m.ID.String()] = ask{m.Method, m.Params.Ref, m.Params.Revision != nil, c.w.Now().Microseconds()}
 	}
 }

@@ -139,7 +139,10 @@ func simpler(p Plan) []Plan {
 				add(func(c *Plan) bool { c.Steps[i].Text = strings.Join(few, " "); return true })
 			}
 			for j := range names {
-				add(func(c *Plan) bool { c.Steps[i].Text = strings.Join(slices.Delete(slices.Clone(names), j, j+1), " "); return true })
+				add(func(c *Plan) bool {
+					c.Steps[i].Text = strings.Join(slices.Delete(slices.Clone(names), j, j+1), " ")
+					return true
+				})
 			}
 		}
 		if s.Mode == "steer" {
