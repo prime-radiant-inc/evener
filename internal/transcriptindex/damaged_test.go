@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -451,7 +452,7 @@ func TestAnIndexWhoseStringsWereNotCountedGoesOn(t *testing.T) {
 		}
 		return fields
 	}
-	if string(readMetaFields()[field]) != fmt.Sprint(x.strings.n) {
+	if string(readMetaFields()[field]) != strconv.FormatUint(x.strings.n, 10) {
 		t.Fatalf("counted string bytes = %s, want %d", readMetaFields()[field], x.strings.n)
 	}
 
@@ -478,7 +479,7 @@ func TestAnIndexWhoseStringsWereNotCountedGoesOn(t *testing.T) {
 		t.Fatal("the index was rebuilt")
 	}
 	assertAllWindows(t, y, path)
-	if string(readMetaFields()[field]) != fmt.Sprint(y.strings.n) {
+	if string(readMetaFields()[field]) != strconv.FormatUint(y.strings.n, 10) {
 		t.Fatalf("counted string bytes = %s, want %d", readMetaFields()[field], y.strings.n)
 	}
 }
