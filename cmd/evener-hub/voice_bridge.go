@@ -109,6 +109,15 @@ func (v *voiceService) socket(w http.ResponseWriter, r *http.Request) {
 		voiceHTTPError(w, http.StatusUnauthorized, "invalid_voice_grant")
 		return
 	}
+	if binding.SignIn != "" {
+		var done func()
+		r, done = v.web.browserSessions.Admit(r, binding.SignIn)
+		defer done()
+		if r.Context().Err() != nil {
+			voiceHTTPError(w, http.StatusUnauthorized, "invalid_voice_grant")
+			return
+		}
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return

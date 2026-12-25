@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -530,5 +531,55 @@ func TestABackoffResetHoldsAcrossAnArmedRetry(t *testing.T) {
 	root.attentionMu.Unlock()
 	if delay != 2*jobNotificationRetryInitialDelay {
 		t.Fatalf("retry delay after the armed retry fired = %v, want %v backed off from the reset delay", delay, 2*jobNotificationRetryInitialDelay)
+	}
+}
+
+// Attention a helper owes waits for the person who stopped the session: its
+// retry does not wake the session as long as the hold stands, and does again
+// once it is gone.
+func TestAStoppedSessionIsNotWokenForAHelpersAttention(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	root, controller := quietHubTestSession(t, clk)
+	seedDelegateControllerIdle(t, controller, "dlg_pending", "")
+	if !controller.noteDelegateAttention("dlg_pending", "delegate:dlg_pending") {
+		t.Fatal("note attention")
+	}
+	store, err := newClientMutationStore(root.stateDir, root.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.clientMutations = store
+	var wakes atomic.Int64
+	root.SetNotifyFunc(func() { wakes.Add(1) })
+	hold := func(held bool) {
+		t.Helper()
+		if err := root.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+			snapshot.QueueHeld = held
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wakesWithinAMinute := func() int64 {
+		before := wakes.Load()
+		for range 60 {
+			clk.Advance(time.Second)
+			clk.Drain()
+		}
+		return wakes.Load() - before
+	}
+
+	root.scheduleDelegateAttentionRetry()
+	if wakesWithinAMinute() == 0 {
+		t.Fatal("this test is not in the state it means to be: the retry wakes nobody")
+	}
+	hold(true)
+	if got := wakesWithinAMinute(); got != 0 {
+		t.Errorf("the stopped session was woken %d times in a minute", got)
+	}
+	hold(false)
+	if wakesWithinAMinute() == 0 {
+		t.Error("the released session is not woken for the attention it still owes")
 	}
 }

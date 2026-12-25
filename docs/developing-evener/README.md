@@ -105,8 +105,9 @@ page can cite an implementation file without making it public.
 
 ## First contribution
 
-Install the Go release named by the `toolchain` line in `go.work`, Node 22 or
-newer, npm, Git, and Python 3 (`python3` on PATH). Start in an isolated checkout
+Install the Go release named by the `toolchain` line in `go.work`, Node 26 or a
+current Node 22 or 24 (the web unit tests need at least 22.22.2 or 24.15), npm,
+Git, and Python 3 (`python3` on PATH). Start in an isolated checkout
 so builds and installs do not disturb another contributor's worktree. For
 example, from an existing clone:
 

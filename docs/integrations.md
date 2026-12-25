@@ -36,7 +36,7 @@ Use the hub's address, not a daemon's. You should see the protocol version, the 
 
 The hub accepts its auth cookie or `Authorization: Bearer …`, checked before `initialize`. Browser WebSocket APIs can't set the header, so sign the browser in with a link from `evener hub login-url` and use the cookie. Don't put the token in a WebSocket query parameter.
 
-Use `wss:` or an encrypted private network for remote connections. The token grants full hub access. After [rotating it](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device), replace your secret and reconnect. A paired device receives this same shared token; see [device pairing](device-pairing.md) and the [SDK README](../appwire-client/typescript/README.md).
+Use `wss:` or an encrypted private network for remote connections. The token grants full hub access. After [rotating it](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device), replace your secret and reconnect. A paired device sends its own secret as the bearer instead, and can be signed out alone; see [device pairing](device-pairing.md) and the [SDK README](../appwire-client/typescript/README.md).
 
 ## Connection lifecycle
 
@@ -81,6 +81,7 @@ A request timeout only stops waiting. The server may still do the work. The Type
 | Outcome | What to do |
 | --- | --- |
 | `connectionBackpressure` with `mutationOutcome: "notAccepted"` and `retryDisposition: "automatic"` | Nothing started. Retry the same intent, paced. |
+| `sessionUnavailable` with `mutationOutcome: "notAccepted"` and `retryDisposition: "automatic"` | The hub has no channel to the session's host, and nothing was sent. Retry the same intent, paced. |
 | `transcriptIndexRebuilding` or `transcriptIndexLocked` marked retryable | Retry with backoff. |
 | Connection lost after sending a mutation | Acceptance is unknown. Check the receipt and state before acting; don't repeat with a new mutation ID. |
 | Changed instance, deleted target, bad parameters, unsupported method or protocol mismatch | Fix the input or ask your user. Retrying won't help. |

@@ -114,7 +114,7 @@ func TestRetryOnAuthRotationSkipsWhenGenerationIsUnreadable(t *testing.T) {
 }
 
 func TestRetry_RetriesRetryableErrors_WithExponentialBackoff(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        3,
 		BaseDelay:         10 * time.Millisecond,
@@ -160,7 +160,7 @@ func TestRetry_RetriesRetryableErrors_WithExponentialBackoff(t *testing.T) {
 }
 
 func TestRetry_RetryAfterHeader_OverridesCalculatedBackoff(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        1,
 		BaseDelay:         10 * time.Millisecond,
@@ -200,7 +200,7 @@ func TestRetry_RetryAfterHeader_OverridesCalculatedBackoff(t *testing.T) {
 }
 
 func TestRetry_RetryAfterHeader_TooLarge_AbortsWithoutRetry(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        3,
 		BaseDelay:         10 * time.Millisecond,
@@ -233,7 +233,7 @@ func TestRetry_RetryAfterHeader_TooLarge_AbortsWithoutRetry(t *testing.T) {
 }
 
 func TestRetry_DoesNotRetry_NonRetryableErrors(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{MaxRetries: 3, BaseDelay: 1 * time.Millisecond, Jitter: false, BackoffMultiplier: 2.0, MaxDelay: 1 * time.Second}
 	sleep := func(ctx context.Context, d time.Duration) error {
 		t.Fatalf("unexpected sleep: %s", d)
@@ -259,7 +259,7 @@ func TestRetry_DoesNotRetry_NonRetryableErrors(t *testing.T) {
 }
 
 func TestRetry_MaxRetriesZero_DisablesRetry(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{MaxRetries: 0, BaseDelay: 1 * time.Millisecond, Jitter: false, BackoffMultiplier: 2.0, MaxDelay: 1 * time.Second}
 	err429 := ErrorFromHTTPStatus("openai", 429, "rate limited", nil, nil)
 
@@ -281,7 +281,7 @@ func TestRetry_MaxRetriesZero_DisablesRetry(t *testing.T) {
 }
 
 func TestRetry_JitterAppliedWhenEnabled(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        1,
 		BaseDelay:         10 * time.Millisecond,
@@ -313,7 +313,7 @@ func TestRetry_JitterAppliedWhenEnabled(t *testing.T) {
 }
 
 func TestRetry_UnknownErrors_DefaultRetryable(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	policy := RetryPolicy{
 		MaxRetries:        2,
 		BaseDelay:         0,
@@ -344,7 +344,7 @@ func TestRetry_UnknownErrors_DefaultRetryable(t *testing.T) {
 }
 
 func TestDefaultRetryPolicy_Values(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	p := DefaultRetryPolicy()
 	if p.MaxRetries != 10 {
 		t.Fatalf("MaxRetries = %d, want 10", p.MaxRetries)
@@ -371,7 +371,7 @@ func TestDefaultRetryPolicy_Values(t *testing.T) {
 // saturate and honor the cap. Not reachable via DefaultRetryPolicy (MaxRetries=10),
 // but reachable from any policy with a high MaxRetries/multiplier.
 func TestRetryDelay_SaturatesInsteadOfWrappingNegative(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	err := ErrorFromHTTPStatus("openai", 429, "boom", nil, nil)
 	cases := []struct {
 		name   string
@@ -523,7 +523,7 @@ func TestRetryRunBudgetExhaustionReportsTheRunBudgetSentinel(t *testing.T) {
 // TestDefaultSleepTimerAndCancel covers the timer-elapsed and context-cancelled
 // arms of DefaultSleep.
 func TestDefaultSleepTimerAndCancel(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if err := DefaultSleep(context.Background(), time.Millisecond); err != nil {
 		t.Fatalf("DefaultSleep(1ms) = %v, want nil", err)
 	}
@@ -538,7 +538,7 @@ func TestDefaultSleepTimerAndCancel(t *testing.T) {
 // TestRetryableError covers the nil-error and bare-sentinel guards plus a
 // genuinely retryable typed error.
 func TestRetryableError(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if retryableError(nil) {
 		t.Fatal("retryableError(nil) = true, want false")
 	}
@@ -552,7 +552,7 @@ func TestRetryableError(t *testing.T) {
 
 // TestSaturatingDelay covers the zero-base, negative-value, and overflow/NaN arms.
 func TestSaturatingDelay(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if got := saturatingDelay(0, 100); got != 0 {
 		t.Fatalf("saturatingDelay(0, 100) = %v, want 0", got)
 	}

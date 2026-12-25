@@ -160,7 +160,7 @@ func netTag(net bool) string {
 }
 
 // AssertResolve runs the golden ContractCases() table against resolve, materializing
-// a real git workspace of each case's kind. It asserts the exact refusal-or-resolution
+// one real git workspace of each kind the cases name. It asserts the exact refusal-or-resolution
 // per the spec floor matrix AND the universal containment invariants (an enforced
 // policy masks the pseudo-fs floor; no granted root is at/under a masked path).
 func AssertResolve(t TestingT, resolve ResolveFunc) {
@@ -176,8 +176,14 @@ type contractWorkspaceMaterializer func(TestingT, sandbox.WorkspaceKind) string
 
 func assertResolveWith(t TestingT, resolve ResolveFunc, materialize contractWorkspaceMaterializer) {
 	t.Helper()
+	// Resolving only reads the workspace, so the cases of one kind share it.
+	workspaces := map[sandbox.WorkspaceKind]string{}
 	for _, tc := range ContractCases() {
-		cwd := materialize(t, tc.Workspace)
+		cwd, ok := workspaces[tc.Workspace]
+		if !ok {
+			cwd = materialize(t, tc.Workspace)
+			workspaces[tc.Workspace] = cwd
+		}
 		host := tc.Host
 		net := tc.Net
 		rp, err := resolve(sandbox.SandboxPolicy{Mode: tc.Mode, Network: &net}, host, cwd)
