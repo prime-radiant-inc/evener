@@ -2237,13 +2237,14 @@ func TestCommittedJournalLeavesAWideNonRecordTailInPlace(t *testing.T) {
 	}
 
 	// One wide unterminated line that is not JSON: extending the file fills it
-	// with zero bytes.
+	// with zero bytes, and the byte written behind them makes it more than room an
+	// append was given.
 	file, err := fs.OpenFile(path, os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatalf("open journal: %v", err)
 	}
 	wide := int64(largeJournalCommand)
-	if err := file.Truncate(committed.Size + wide); err != nil {
+	if _, err := file.WriteAt([]byte("x"), committed.Size+wide-1); err != nil {
 		_ = file.Close()
 		t.Fatalf("extend journal with a wide tail: %v", err)
 	}

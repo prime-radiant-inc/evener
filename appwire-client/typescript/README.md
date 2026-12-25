@@ -348,6 +348,11 @@ sandbox mode and network setting, and `loadedPluginNames(session)` and
 an empty array for an empty one. `sessionToolNames` includes MCP tools under
 their namespaced names (`server__tool`).
 
+`sessionTitle(...names)` (`sessionTitle.ts`) picks what to call a session from
+the names its sources give, best source first. The hub's stand-in for a session
+without a name or a first message (`isStandInTitle`) counts only while no source
+knows better.
+
 ## Find in session
 
 `findInSession.ts` holds what every client's Find agrees on: `findNeedle` and

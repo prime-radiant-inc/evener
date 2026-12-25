@@ -830,7 +830,16 @@ owns summary and collection demand, request coalescing, cursor recovery,
 reconnects and stale-result rejection. Opening a collection observes it; closing
 it releases that demand. Paging follows visible demand. Unknown summary counts
 alone do not demand collection reads. The first page that makes progress schedules
-a refresh of observed unknown counts. Later pages share that deadline. A summary with
+a refresh of observed unknown counts. Later pages share that deadline. A page that
+completes its list always counts as progress: the saved session that answers after
+a daemon died has no counts until a list read builds them, and its list can be as
+complete as the one already shown. A summary requested before such a page and
+answered after it is read once more when it still names the count unknown or
+answers from another source epoch, so an open client ends with the counts a new
+client reads. A page from another source epoch than the summary's refreshes the
+summary even when its counts are known. A page also disproves a refusal that the
+session has no source to answer, so a summary refused that way is asked for once
+more; one whose request itself is refused is not. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 
@@ -999,8 +1008,19 @@ the routing and subscription key throughout recovery.
 The [thread subscription lease](../../appwire-client/typescript/threadSubscription.ts)
 shares membership by actual client object and requested ref. A first transcript
 read can acquire membership while obtaining its rich response. Membership
-acquisition and final release are ordered. On a same-thread resync, session and
-subtree activity owners share one pending metadata refresh. Each scope publishes
+acquisition and final release are ordered. A reader that waits on another's
+first read shares its failure, unless the source refused only the outline view or
+held snapshot that read asked for: that says nothing about the session, so the
+waiting reader subscribes for itself or joins the owner's next read. A failure
+that arrives after a newer read subscribed is ignored. A refused subscription
+says nothing about the summary or lists it kept from being read: when any owner's
+read later subscribes, the activity store asks once more for each one it
+observes, and for a closed list when it next opens. A list or summary that the
+hub itself refused is not asked for again by a subscription. A list served after
+the hub refused the summary asks for the summary once more. Refused again, the
+summary causes no list read, so it rests until a list is served for another
+reason. On a same-thread resync, session and subtree activity owners share one
+pending metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
 retires the pending refresh. Ordinary reads, including transcript reads, remain
 independent. Only the last holder unsubscribes. Transcript and activity

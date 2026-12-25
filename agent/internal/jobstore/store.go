@@ -1631,6 +1631,12 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	if err != nil {
 		return false, err
 	}
+	// Zero bytes at the end are room the filesystem gave to an append whose bytes
+	// it lost. No record holds one, so they are cut, and what stands before them
+	// is the tail.
+	zeros := len(line)
+	line = bytes.TrimRight(line, "\x00")
+	zeros -= len(line)
 	if len(bytes.TrimSpace(line)) == 0 {
 		// A tail with no record in it — a lone carriage return, stray spaces, tabs,
 		// the whitespace an interrupted writer left. Cut it at the offset the line
@@ -1647,6 +1653,11 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	if decodeErr := json.Unmarshal(line, &e); decodeErr == nil {
 		// The record is complete and only its newline is missing. Terminating it
 		// makes it a record every reader can decode.
+		if zeros > 0 {
+			if err := s.truncateAndSyncLocked(size-int64(zeros), "trailing zero bytes"); err != nil {
+				return false, err
+			}
+		}
 		return true, s.finishTrailingJSONLineLocked()
 	} else if !isIncompleteTrailingJSON(line, decodeErr) {
 		return false, nil
@@ -1681,7 +1692,17 @@ func (s *Store) finishTrailingJSONLineLocked() error {
 	return nil
 }
 
+// isIncompleteTrailingJSON reports whether line, the unterminated end of a
+// journal that did not decode, is what a cut-off append leaves. Zero bytes at
+// its end always are; the store cuts them before the next append.
 func isIncompleteTrailingJSON(line []byte, err error) bool {
+	if record := bytes.TrimRight(line, "\x00"); len(record) < len(line) {
+		if len(bytes.TrimSpace(record)) == 0 {
+			return true
+		}
+		recordErr := json.Unmarshal(record, new(Event))
+		return recordErr == nil || isIncompleteTrailingJSON(record, recordErr)
+	}
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return false

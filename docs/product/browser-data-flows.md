@@ -161,7 +161,9 @@ not by visible tab. Several paths can request the same conversation:
 **Membership and data reads.** [ThreadSubscriptionLease](../../appwire-client/typescript/threadSubscription.ts)
 shares membership per client and ref. The first acquisition reads with
 `subscribe: true, replaceSubscription: false`. Concurrent owners wait for
-that transition. Subsequent `read` calls request their own data with
+that transition. If the source refuses only the outline view or held snapshot
+the acquiring read asked for, they subscribe on their own account, so activity
+still loads. Subsequent `read` calls request their own data with
 `subscribe: false`; `ensure` can reuse membership alone. On resync, session
 and subtree activity share one pending `refreshMetadata` read. A new resync
 requires a fresh read, and each scope still owns its activity pages and retries.
@@ -205,6 +207,9 @@ for the background queue.
    starts a latest-page request without a snapshot. A late hit can fill a
    still-empty pane while the request is pending. It cannot change the
    request, authorize a send or overwrite the answer.
+   The read that follows a refused older cursor names no snapshot either, so its
+   window brings a new cursor; it merges into the rows held in memory and in the
+   cache. See [older pages](history-content.md#older-pages-after-a-re-read).
    The [IndexedDB adapter](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts)
    uses read-only transactions for both foreground and background lookups.
    They can overlap other readers but still wait for earlier writers. A blocked
@@ -272,7 +277,8 @@ for the background queue.
    space left in the live window. When a short pane shows both ends, an upward
    gesture pages back through hidden rows. Returning to the bottom pages
    forward through hidden rows. Reads use a cursor or a supported position.
-   A stale cursor refreshes the latest window.
+   A stale cursor refreshes the latest window, and the same request goes on
+   [from the read's cursor](history-content.md#older-pages-after-a-re-read).
    [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
