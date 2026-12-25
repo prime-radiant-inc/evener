@@ -260,7 +260,9 @@ machine and no answer came back.
 The Android client also reads a session that no screen holds again while a
 message for it waits, after 1 second and then doubling to every 30 seconds. The
 message therefore goes out when the machine returns, not when someone opens the
-session.
+session. These timed looks take only the sessions it could not read, so one
+machine that is away never makes the client resume another session, whose resume
+was refused, again and again.
 
 ## While a stopped session cannot start
 
@@ -413,6 +415,13 @@ sheet before returning to the composer. The three-row transcript limit and More
 count include local queue entries, not delivery-uncertain recovery. A message
 behind a delivery-uncertain one says that it waits for the person to check or
 discard that one, not that it is sending.
+
+When a read finds that the session is gone, because it was deleted or the hub
+knows neither a daemon nor saved history for it, no later read can send or
+settle what the phone still has for it. Every such message then waits with the
+refused ones, whether it was unsent, sent without an answer, or accepted and not
+yet recorded. The row says that the session is gone and offers Discard, and Edit
+for a message without attachments. A message a Stop held stays as it is.
 
 A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
 with the message's text and Discard. As in the browser, the row goes by itself

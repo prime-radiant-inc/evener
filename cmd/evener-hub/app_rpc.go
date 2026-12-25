@@ -836,12 +836,9 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 			return enriched
 		}
 	}
-	if appsource.MutationNeverForwarded(err) {
-		if wire, ok := wireErrorFromError(err); ok {
-			if refusal, ok := wire.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic); ok {
-				return refusal
-			}
-		}
+	if refusal, ok := appsource.MutationNeverForwarded(err); ok {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+		return refusal
 	}
 	return adoptCallerMutationID(err, clientMutationID)
 }
