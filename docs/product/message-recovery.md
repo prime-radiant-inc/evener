@@ -391,6 +391,13 @@ count include local queue entries, not delivery-uncertain recovery. A message
 behind a delivery-uncertain one says that it waits for the person to check or
 discard that one, not that it is sending.
 
+A saved message leaves the phone only after a read of the session has settled what the
+phone still holds for it. When the phone's storage fails under that settlement,
+the phone settles the same read again by itself, after one second and then with
+pauses that double up to 30 seconds, until storage works, a newer read takes
+over or the connection ends. A message taken meanwhile goes out then, without
+the session being opened again.
+
 A Stop whose answer was lost has no Check or Discard on the phone, so it never
 waits for the person. When a read shows that the session is not loaded, the
 phone sends the Stop again with the same ID, in its place in the order. The hub

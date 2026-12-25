@@ -31,6 +31,7 @@ import {
 	type ConversationMutationSubmitter,
 	MutationNotSentError,
 } from "./conversation/state/conversationMutation";
+import { reconnectDelay } from "./hubConnection";
 import { MutationOutboxSQLite, type RecoveryResendCommit } from "./mutationOutboxStorage";
 import { isSqliteStorageFailure, type SqliteSync } from "./sqliteSync";
 
@@ -589,7 +590,32 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		};
 	}
 
-	async reconcileAuthoritativeRead(
+	/** Settles the target's records from a read and opens its dispatch gate.
+	 * When storage fails under it the call rejects with the gate still closed.
+	 * Nothing announces that storage works again and nobody owes the target
+	 * another read, so the runtime settles the same read again on a backoff. */
+	reconcileAuthoritativeRead(
+		lease: NativeMutationReadLease,
+		response: ThreadReadResponse,
+	): Promise<"reconciled" | "blocked" | "stale"> {
+		const settled = this.#settleRead(lease, response);
+		void settled.catch((error) => this.#settleReadLater(lease, response, error, 1));
+		return settled;
+	}
+
+	// The lease bounds this: a newer read, a lost connection or a released
+	// registration makes it stale, and a stale read settles nothing.
+	#settleReadLater(lease: NativeMutationReadLease, response: ThreadReadResponse, error: unknown, failures: number) {
+		if (!isSqliteStorageFailure(error)) return;
+		const timer = setTimeout(() => {
+			void this.#settleRead(lease, response).catch((again) =>
+				this.#settleReadLater(lease, response, again, failures + 1),
+			);
+		}, reconnectDelay(failures));
+		timer.unref?.();
+	}
+
+	async #settleRead(
 		lease: NativeMutationReadLease,
 		response: ThreadReadResponse,
 	): Promise<"reconciled" | "blocked" | "stale"> {

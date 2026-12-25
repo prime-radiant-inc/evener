@@ -132,6 +132,70 @@ test("a target stays gated until a matching authoritative read opens it", async 
 	await runtime.stop();
 });
 
+// A runtime whose storage refuses writes while `full` is set, with a read that
+// has a row to settle, so that settling it needs a write.
+async function readOnFullStorage() {
+	const port = openDatabase();
+	const storage = { full: false };
+	const { runSync } = port;
+	port.runSync = (sql, ...params) => {
+		if (storage.full) throw new Error("Error code 13: database or disk is full");
+		return runSync(sql, ...params);
+	};
+	let nextId = 0;
+	const runtime = new NativeMutationRuntime(port, { createMutationId: () => `mutation-${++nextId}` });
+	const client = new FakeClient("ready");
+	client.on("turn/start", appliedReceipt);
+	await registerAndStart(runtime, client);
+	await runtime.submit(request("send"));
+	storage.full = true;
+	const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await expect(
+		runtime.reconcileAuthoritativeRead(lease!, readResponse("ref-1", { ids: ["mutation-1"] })),
+	).rejects.toThrow();
+	const sent = () => client.calls.map(({ params }) => (params as { clientMutationId: string }).clientMutationId);
+	return { runtime, client, storage, sent };
+}
+
+test("a message sent after storage failed under a read goes out once storage works, without another read", async () => {
+	vi.useFakeTimers();
+	try {
+		const { runtime, storage, sent } = await readOnFullStorage();
+		// Storage is still full at the first look again.
+		await vi.advanceTimersByTimeAsync(1_500);
+		storage.full = false;
+		await runtime.submit(request("send"));
+		expect(sent()).toEqual([]);
+
+		await vi.advanceTimersByTimeAsync(30_000);
+
+		expect(sent()).toEqual(["mutation-2"]);
+		await runtime.stop();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+test("a read that storage failed under never opens the gate a newer read holds", async () => {
+	vi.useFakeTimers();
+	try {
+		const { runtime, client, storage, sent } = await readOnFullStorage();
+		storage.full = false;
+		await runtime.submit(request("send"));
+		const newer = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(sent()).toEqual([]);
+
+		await runtime.reconcileAuthoritativeRead(newer!, readResponse("ref-1", { ids: ["mutation-1"] }));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sent()).toEqual(["mutation-2"]);
+		await runtime.stop();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 test("submit returns the durable row's id as a local admission after an ordinary enqueue", async () => {
 	const runtime = new NativeMutationRuntime(openDatabase(), {
 		createMutationId: () => "mutation-1",
