@@ -311,3 +311,231 @@ func TestSubmoduleGitDirShape(t *testing.T) {
 		}
 	}
 }
+
+// TestGitEntryResolvesToCommon_ReadError proves a `.git` file that can be
+// stat'd but not read does not resolve to the common directory.
+func TestGitEntryResolvesToCommon_ReadError(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root bypasses filesystem permission checks")
+	}
+	dir := t.TempDir()
+	gitFile := filepath.Join(dir, ".git")
+	if err := os.WriteFile(gitFile, []byte("gitdir: /some/path\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gitFile, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(gitFile, 0o644) })
+	if GitEntryResolvesToCommon(dir, "/some/path") {
+		t.Fatal("expected false when .git file cannot be read")
+	}
+}
+
+// TestGitEntryResolvesToCommon_MalformedPointer proves a readable `.git` file
+// whose content is not a gitdir pointer does not resolve to the common
+// directory.
+func TestGitEntryResolvesToCommon_MalformedPointer(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("not a pointer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if GitEntryResolvesToCommon(dir, "/some/path") {
+		t.Fatal("expected false for a non-pointer .git file")
+	}
+}
+
+// TestGitEntryResolvesToCommon_RelativeGitdir proves a relative gitdir pointer
+// is resolved against the candidate directory.
+func TestGitEntryResolvesToCommon_RelativeGitdir(t *testing.T) {
+	root := t.TempDir()
+	common := filepath.Join(root, "common", ".git")
+	candidate := filepath.Join(root, "candidate")
+	wtDir := filepath.Join(common, "worktrees", "wt")
+	mustDir(t, wtDir)
+	mustDir(t, candidate)
+	rel, err := filepath.Rel(candidate, wtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, ".git"), []byte("gitdir: "+rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !GitEntryResolvesToCommon(candidate, common) {
+		t.Fatal("relative gitdir pointer should resolve to common")
+	}
+}
+
+// TestMainCheckoutLocal_ReadError proves an unreadable `.git` file is an
+// error.
+func TestMainCheckoutLocal_ReadError(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root bypasses filesystem permission checks")
+	}
+	dir := t.TempDir()
+	gitFile := filepath.Join(dir, ".git")
+	if err := os.WriteFile(gitFile, []byte("gitdir: /some/path\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gitFile, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(gitFile, 0o644) })
+	_, _, err := mainCheckoutLocal(dir)
+	if err == nil {
+		t.Fatal("expected error when .git file cannot be read")
+	}
+}
+
+// TestMainCheckoutLocal_SubmodulePointer_NonGitDir proves a submodule-shaped
+// .git pointer (target under .git/modules/) in a directory that is not a real
+// git checkout is an error, because `git rev-parse --git-common-dir` fails.
+func TestMainCheckoutLocal_SubmodulePointer_NonGitDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	// Create a submodule-shaped target: .../parent/.git/modules/sub
+	target := filepath.Join(dir, "parent", ".git", "modules", "sub")
+	mustDir(t, target)
+	work := filepath.Join(dir, "work")
+	mustDir(t, work)
+	if err := os.WriteFile(filepath.Join(work, ".git"), []byte("gitdir: "+target+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The submodule shape passes validation, so resolution falls through to
+	// git, which fails because "work" is not a git repo.
+	_, _, err := mainCheckoutLocal(work)
+	if err == nil {
+		t.Fatal("expected error when git rev-parse fails in a non-git directory")
+	}
+}
+
+// TestMainCheckoutLocal_SubmodulePointerIntoBareModulesRepoIsRefused proves a
+// submodule-shaped .git pointer into a bare modules repo is an error: git
+// finds the common directory, but the candidate (parent of the common dir)
+// does not resolve to it, and the bare repo has no work tree for
+// --show-toplevel to report.
+func TestMainCheckoutLocal_SubmodulePointerIntoBareModulesRepoIsRefused(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	root := mustMkdir(t, filepath.Join(t.TempDir(), "repo"))
+	runGit(t, root, "init")
+	runGit(t, root, "config", "user.email", "t@t")
+	runGit(t, root, "config", "user.name", "t")
+
+	// Create a submodule-shaped target: a bare git repo inside .git/modules/sub.
+	modulesDir := filepath.Join(root, ".git", "modules", "sub")
+	mustDir(t, modulesDir)
+	runGit(t, modulesDir, "init", "--bare", ".")
+	submoduleWork := mustMkdir(t, filepath.Join(root, "submodule-work"))
+	if err := os.WriteFile(filepath.Join(submoduleWork, ".git"), []byte("gitdir: "+modulesDir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := mainCheckoutLocal(submoduleWork)
+	if err == nil {
+		t.Fatal("expected error when --show-toplevel fails on a bare modules repo")
+	}
+}
+
+// TestValidateLinkedWorktreePointer_Malformed proves malformed pointer content
+// is refused.
+func TestValidateLinkedWorktreePointer_Malformed(t *testing.T) {
+	err := ValidateLinkedWorktreePointer("not a pointer", "/ancestor", "/root")
+	if err == nil {
+		t.Fatal("expected error for malformed worktree pointer")
+	}
+}
+
+// TestValidateSubmodulePointer_Malformed proves malformed pointer content is
+// refused.
+func TestValidateSubmodulePointer_Malformed(t *testing.T) {
+	err := ValidateSubmodulePointer("not a pointer", "/ancestor")
+	if err == nil {
+		t.Fatal("expected error for malformed submodule pointer")
+	}
+}
+
+func TestValidateSubmodulePointer_RejectsNonSubmoduleTargets(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plainDir := filepath.Join(dir, "gitdir")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"file": file, "plain directory": plainDir} {
+		if err := ValidateSubmodulePointer("gitdir: "+target, dir); err == nil {
+			t.Fatalf("%s: expected the pointer to be refused", name)
+		}
+	}
+	module := filepath.Join(dir, ".git", "modules", "sub")
+	if err := os.MkdirAll(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateSubmodulePointer("gitdir: "+module, dir); err != nil {
+		t.Fatalf("submodule-shaped target refused: %v", err)
+	}
+}
+
+func TestPointerTarget(t *testing.T) {
+	ancestor := t.TempDir()
+	if got, ok := PointerTarget("gitdir: /some/abs/path", ancestor); !ok || got != "/some/abs/path" {
+		t.Fatalf("absolute pointer = %q, %v", got, ok)
+	}
+	if got, ok := PointerTarget("gitdir: relative/path", ancestor); !ok || got != filepath.Join(ancestor, "relative", "path") {
+		t.Fatalf("relative pointer = %q, %v", got, ok)
+	}
+	if _, ok := PointerTarget("not a pointer", ancestor); ok {
+		t.Fatal("expected false for non-pointer content")
+	}
+}
+
+// TestMainCheckoutLocal_SubmodulePointerResolvesToMainCheckout proves a
+// submodule-shaped .git pointer (target under .git/modules/) whose bare gitdir
+// carries a commondir file back to the main repo's .git resolves to the main
+// checkout: git reports the main .git as the common directory, its parent is
+// the candidate root, and the candidate's .git directory resolves to common.
+func TestMainCheckoutLocal_SubmodulePointerResolvesToMainCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	root := mustMkdir(t, filepath.Join(t.TempDir(), "repo"))
+	runGit(t, root, "init")
+	runGit(t, root, "config", "user.email", "t@t")
+	runGit(t, root, "config", "user.name", "t")
+
+	// Create a submodule-shaped gitdir: a bare repo at root/.git/modules/sub.
+	modulesDir := filepath.Join(root, ".git", "modules", "sub")
+	mustDir(t, modulesDir)
+	runGit(t, modulesDir, "init", "--bare", ".")
+	// commondir points relatively (../..) back to the main repo's .git, so
+	// `git rev-parse --git-common-dir` in the work dir returns root/.git.
+	if err := os.WriteFile(filepath.Join(modulesDir, "commondir"), []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Work directory whose .git file points at the submodule-shaped gitdir.
+	work := mustMkdir(t, filepath.Join(root, "submodule-work"))
+	if err := os.WriteFile(filepath.Join(work, ".git"), []byte("gitdir: "+modulesDir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gotRoot, isGit, err := mainCheckoutLocal(work)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !isGit {
+		t.Fatal("expected isGit=true")
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRoot != filepath.Clean(resolvedRoot) {
+		t.Fatalf("got root %q, want %q", gotRoot, filepath.Clean(resolvedRoot))
+	}
+}
