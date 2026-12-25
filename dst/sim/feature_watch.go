@@ -82,8 +82,10 @@ var _ = Register(&Feature{
 			asking := false               // a question holds back what would begin a turn
 			for _, x := range rec.Entries {
 				asking = asking && x.Kind != "USER_INPUT"
-				if m := timerDue.FindStringSubmatch(x.Text); x.Kind == "STEERING" && m != nil {
-					fired[m[1]]++
+				if x.Kind == "STEERING" {
+					for _, m := range timerDue.FindAllStringSubmatch(x.Text, -1) {
+						fired[m[1]]++
+					}
 				}
 				for _, call := range x.Calls {
 					asking = asking || call.Name == "ask_user"

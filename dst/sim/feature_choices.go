@@ -1,0 +1,227 @@
+//go:build dst
+
+package sim
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+// choices: people pick the model of a conversation, how hard it thinks and
+// what it should achieve, while it works or long after its program has gone.
+// What was picked last holds from then on, everywhere.
+var _ = Register(&Feature{
+	Name: "choices",
+	Setup: func(r *Runner) error {
+		r.W.Provider.Models = []string{"sim-1", "sim-2", "sim-3"}
+		name := r.W.path("home/.config/evener/providers.toml")
+		b, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		for _, m := range r.W.Provider.Models {
+			b = fmt.Appendf(b, "\n[providers.sim.models.%q]\nreasoning = true\neffort_values = [\"low\", \"medium\", \"high\"]\n", m)
+		}
+		return os.WriteFile(name, b, 0o600)
+	},
+	Settings: func(g *generator) string {
+		if !g.r.one(50) {
+			return ""
+		}
+		return "model_fallbacks = [\"sim/sim-2\", \"sim/sim-3\"]\n"
+	},
+	ScriptWeight: 25,
+	Script:       func(g *generator) string { return fmt.Sprintf("balk %d", g.r.in(10, 2000)) },
+	User: []Move{
+		{14, func(g *generator, c int) (Step, bool) {
+			return Step{Do: "model", On: g.p.Clients[c].ID, Chat: g.open[c], Text: g.r.pick("sim-1", "sim-2", "sim-3")}, true
+		}},
+		{10, func(g *generator, c int) (Step, bool) {
+			return Step{Do: "effort", On: g.p.Clients[c].ID, Chat: g.open[c], Text: g.r.pick("low", "medium", "high", "none")}, true
+		}},
+		{8, func(g *generator, c int) (Step, bool) {
+			return Step{Do: "goal", On: g.p.Clients[c].ID, Chat: g.open[c], Text: g.goal()}, true
+		}},
+	},
+	// The model works at a goal for n turns and then says that it is reached.
+	Model: map[string]func(t *Round, d directive){
+		"achieve": func(t *Round, d directive) {
+			if d.n == 0 || t.Try < d.n {
+				t.Tool("communicate", map[string]any{"content": t.Mark + " not yet", "next": "send_and_end_turn"})
+				return
+			}
+			t.Tool("update_goal", map[string]any{"status": "complete"})
+		},
+	},
+	Side: func(p *Provider, prompt string) (string, bool) {
+		if !strings.Contains(prompt, "[runtime_state]\ngoal_iterations: ") {
+			return "", false
+		}
+		status := []string{"progressing", "progressing", "waiting", "stalled", "uncertain"}[mix(p.w.Seed^sum([]byte(prompt)))%5]
+		b, _ := json.Marshal(map[string]any{"status": status, "evidence": "as before", "next_step": "go on", "impediment_key": "none"})
+		return string(b), true
+	},
+	Do: map[string]func(r *Runner, c *Client, s Step){
+		"model": func(r *Runner, c *Client, s Step) {
+			r.wish(c, s, map[string]any{"model": "sim/" + s.Text}, "thread/model/set", map[string]any{"ref": nil, "modelProvider": "sim", "model": s.Text})
+		},
+		"effort": func(r *Runner, c *Client, s Step) {
+			r.wish(c, s, map[string]any{"level": s.Text}, "thread/reasoning-effort/set", map[string]any{"ref": nil, "reasoningEffort": s.Text})
+		},
+		"goal": func(r *Runner, c *Client, s Step) {
+			r.wish(c, s, map[string]any{"objective": s.Text}, "goal/set", map[string]any{"ref": nil, "objective": s.Text})
+		},
+	},
+	Settle: func(r *Runner) {
+		if r.Plan.Seed%2 == 0 {
+			return
+		}
+		r.W.Run(time.Minute, nil)
+		for _, chat := range r.chats() { // what was picked is saved by now
+			if chat.Daemon != nil && !chat.Daemon.Exited {
+				r.disturb("kill")
+				r.W.K.Kill(chat.Daemon, "killed while it was idle")
+			}
+		}
+		r.W.Run(5*time.Second, nil)
+	},
+	Check: func(r *Runner, e *Evidence) { r.checkChoices(e) },
+})
+
+// goal writes an objective, or none to give up the goal of before.
+func (g *generator) goal() string {
+	if g.r.one(25) {
+		return ""
+	}
+	g.marker++
+	turns := g.r.in(1, 3)
+	if g.r.one(10) { // until the daemon gives it up, which takes long
+		turns = 0
+	}
+	return fmt.Sprintf("g%d %s[achieve %d]", g.marker, g.r.pick("[run 20] ", "[job 500] ", "[run 900] ", ""), turns)
+}
+
+// try performs an action. If the client turns it down, no hears whether that
+// was for want of any control for it, usable or not.
+func (r *Runner) try(c *Client, action map[string]any, no func(lacks bool)) {
+	ended := func(taken bool, why string) {
+		if !taken {
+			no(lacks(action, why))
+		}
+	}
+	if taken, why := r.actThen(c, action, ended); why != "pending" {
+		ended(taken, why)
+	}
+}
+
+// lacks reports whether a client turned an action down for want of any control
+// for it.
+func lacks(action map[string]any, why string) bool {
+	return strings.HasSuffix(why, "action "+fmt.Sprint(action["do"])) || strings.HasSuffix(why, "no control for it")
+}
+
+// wish has a client do something to the conversation on its screen. If it has
+// no control for that, the peer sends the request, with the ref of the
+// conversation if params has a place for it.
+func (r *Runner) wish(c *Client, s Step, action map[string]any, method string, params map[string]any) {
+	chat := r.Chats[r.onScreen(c, s.Chat)]
+	if c == nil || !c.Running() || chat == nil || chat.ID == "" {
+		return
+	}
+	if action["do"] == nil {
+		action["do"] = s.Do
+	}
+	if _, ok := params["ref"]; ok {
+		params["ref"] = r.refOf(chat)
+	}
+	r.try(c, action, func(lacks bool) {
+		if lacks {
+			r.call(method, params, nil)
+		}
+	})
+}
+
+// final is what the hub says that holds of a conversation in the end.
+type final struct {
+	Thread struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Model  string `json:"modelProvider"`
+		Evener struct {
+			Effort string `json:"reasoningEffort"`
+			Goal   *struct {
+				Objective string `json:"objective"`
+				Status    string `json:"status"`
+			} `json:"goal"`
+		} `json:"evener"`
+	} `json:"thread"`
+}
+
+// checkFallbacks finds rounds that a model could not do although the
+// installation names others for that case, and that no other was asked for.
+func (r *Runner) checkFallbacks() {
+	if !strings.Contains(r.Plan.Settings, "model_fallbacks") {
+		return
+	}
+	for i, x := range r.W.Provider.Calls {
+		if x.Did != "balk" || x.Done || x.Model == "sim-3" || r.disturbed(x) || r.deleted(x.Session) { // the last of the list may have nobody behind it
+			continue
+		}
+		if !slices.ContainsFunc(r.W.Provider.Calls[i+1:], func(y *Call) bool {
+			return y.Session == x.Session && y.Marker == x.Marker && y.Round == x.Round && y.Model != x.Model
+		}) {
+			r.W.fault("lost", fmt.Sprintf("%s could not do round %d of %s, and no other model was asked", x.Model, x.Round, x.Marker))
+		}
+	}
+}
+
+// checkChoices sends one more message to every conversation of which something
+// was picked, and compares what it runs with.
+func (r *Runner) checkChoices(e *Evidence) {
+	w := r.W
+	r.checkFallbacks()
+	for _, chat := range r.chats() {
+		if chat.ID == "" || !slices.ContainsFunc(w.Decided, func(d *Decision) bool { return d.Of == chat.ID }) {
+			continue
+		}
+		var now final
+		if !r.ask("thread/read", map[string]any{"ref": r.refOf(chat), "includeTurns": false}, &now) {
+			w.fault("refused", fmt.Sprintf("the hub does not say what holds of chat %d", chat.Slot))
+			continue
+		}
+		differs := func(what, is string) {
+			if d := w.decided(what, chat.ID); d != nil && d.Value != is && !w.hadBadDisk(d.At-time.Second, d.At+time.Second) {
+				w.fault("forgotten", fmt.Sprintf("the %s of chat %d was set to %q by %s at %v, but it is %q", what, chat.Slot, d.Value, d.Client, d.At, is))
+			}
+		}
+		differs("title", now.Thread.Name)
+		differs("model", now.Thread.Model)
+		differs("effort", now.Thread.Evener.Effort)
+		goal := ""
+		if g := now.Thread.Evener.Goal; g != nil {
+			goal = g.Objective
+			if g.Status == "active" && chat.Daemon != nil && !chat.Daemon.Exited && !r.stoppedChat(chat) {
+				w.fault("stuck", fmt.Sprintf("chat %d has the goal %q, but nobody works at it", chat.Slot, goal))
+			}
+		}
+		if d := w.decided("goal", chat.ID); goal != "" || d == nil || !w.ended[markerOf(d.Value)] { // a goal that has ended goes with the program
+			differs("goal", goal)
+		}
+		n := len(w.Provider.Calls)
+		if !r.oneMore(chat, 800+chat.Slot) {
+			continue
+		}
+		for _, x := range w.Provider.Calls[n:] {
+			if !x.Side && x.Session == chat.ID {
+				differs("model", x.Model)
+				differs("effort", cmp.Or(x.Effort, "none"))
+				break
+			}
+		}
+	}
+}

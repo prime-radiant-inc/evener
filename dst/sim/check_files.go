@@ -65,6 +65,16 @@ func (l *ledger) forget(path string) {
 	delete(l.books, path)
 }
 
+// dropped forgets the files that went with a deleted conversation, but not
+// those of the conversations that are left.
+func (l *ledger) dropped(left []string) {
+	for path := range l.books {
+		if _, err := os.Stat(path); os.IsNotExist(err) && !slices.ContainsFunc(left, func(id string) bool { return strings.Contains(path, id) }) {
+			delete(l.books, path)
+		}
+	}
+}
+
 // startOver reads the files of a machine again after a power cut: it took back
 // records that nobody had synced.
 func (l *ledger) startOver(m *kernel.Machine) {
@@ -112,8 +122,10 @@ type numbered struct {
 	} `json:"events"`
 }
 
-// check compares the files with what they once held, and reads every record.
+// check compares the files with what they once held and with what clients were
+// told is in them, and reads every record.
 func (l *ledger) check() {
+	have := map[string]bool{}
 	for _, path := range slices.Sorted(maps.Keys(l.books)) {
 		b, name := l.books[path], l.w.K.Short(path)
 		data, err := os.ReadFile(path)
@@ -125,6 +137,16 @@ func (l *ledger) check() {
 		}
 		l.compare(name, b, data)
 		l.read(name, b, data)
+		if strings.HasSuffix(path, ".transcript.jsonl") {
+			for _, m := range said.FindAll(data, -1) {
+				have[string(m)] = true
+			}
+		}
+	}
+	for _, m := range slices.Sorted(maps.Keys(l.w.Recorded)) {
+		if s := l.w.Recorded[m]; !have[m] {
+			l.w.fault("lost", fmt.Sprintf("%s was told at %.3fs that %s is recorded, but no record holds it", s.By, s.At.Seconds(), m))
+		}
 	}
 }
 

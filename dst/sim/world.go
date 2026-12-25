@@ -6,6 +6,7 @@
 package sim
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -52,8 +53,15 @@ type World struct {
 	troubles []*trouble
 	Asked    map[string]int // what clients asked the hub for, and how often
 	Refusals []Refusal
-	busy     map[string]bool    // conversations that run a turn, as last told to any client
-	began    map[string][]int64 // when they became busy
+	Recorded map[string]Shown // the model's words and calls that clients were told are recorded
+	Decided  []*Decision
+	ended    map[string]bool                        // goals that no longer stand, as a client was told
+	unsure   []ask                                  // reshaping requests of which nobody has heard the end
+	Requests map[string]request                     // what sessions asked permission for, by request
+	OnReply  func(from ask, result json.RawMessage) // hears of new, cleared and deleted conversations
+	busy     map[string]bool                        // conversations that run a turn, as last told to any client
+	began    map[string][]int64                     // when they became busy
+	heeded   []heeded
 	at       []alarm
 	burst    struct {
 		until time.Duration
@@ -108,7 +116,8 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 		c.Limit = 5 * time.Minute
 	}
 	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
-	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, began: map[string][]int64{}, Asked: map[string]int{}}
+	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, began: map[string][]int64{},
+		Asked: map[string]int{}, Requests: map[string]request{}, Recorded: map[string]Shown{}, ended: map[string]bool{}}
 	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "home/work", "log"} {
 		if err := os.MkdirAll(filepath.Join(c.Root, d), 0o700); err != nil {
 			return nil, err
@@ -118,6 +127,7 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 	k.Trace.Start = Epoch
 	k.Trace.On, k.Trace.Echo = c.Trace, c.Echo
 	w.K = k
+	w.noteWalk()
 	if c.Echo {
 		k.Outside = map[string]int{}
 	}
@@ -234,10 +244,11 @@ func (w *World) After(d time.Duration, f func()) {
 }
 
 // stepBudget bounds the goroutine switches without a moment of rest; past it,
-// some loop is spinning. After every stepSlice of them the run is looked at.
+// some loop is spinning. After every stepSlice of them the world goes on around
+// the programs, because time does.
 const (
 	stepBudget = 5_000_000
-	stepSlice  = 50_000
+	stepSlice  = 2000
 )
 
 // Run lets the installation live until stop returns true or the time limit
@@ -251,23 +262,23 @@ func (w *World) Run(limit time.Duration, stop func() bool) bool {
 		next, busy := simrt.WaitIdle(stepSlice)
 		if busy {
 			if spent += stepSlice; spent >= stepBudget {
-				w.fault("spin", "a loop is spinning: no goroutine waits and time cannot pass")
+				w.fault("spin", "a loop is spinning: no goroutine waits")
 				return false
 			}
-			continue
-		}
-		spent = 0
-		if stop != nil && stop() {
+		} else if spent = 0; stop != nil && stop() {
 			return true
 		}
 		now := time.Now()
-		if w.stepClients(now) {
+		if w.stepClients(now) && !busy { // a busy program may keep them busy too
 			continue
 		}
 		if len(w.at) > 0 && !w.at[0].when.After(now) {
 			a := w.at[0]
 			w.at = w.at[1:]
 			a.f()
+			continue
+		}
+		if busy {
 			continue
 		}
 		if w.OnStill != nil {
@@ -294,7 +305,7 @@ func (w *World) Run(limit time.Duration, stop func() bool) bool {
 
 const (
 	burstLimit  = 100_000 // events in one simulated second; a busy one has a few thousand
-	memoryLimit = 1500    // MB; a run needs a few hundred
+	memoryLimit = 3000    // MB; most runs need a few hundred, one with every feature on two machines up to 2000
 )
 
 // runaway ends a run that would not end by itself: a loop in which some time

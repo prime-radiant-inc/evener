@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"simrt"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,13 +39,23 @@ type Submission struct {
 
 // Chat is one conversation of the plan.
 type Chat struct {
-	Slot   int
-	First  string // marker of its first message
-	ID     string // session id, once the daemon has written it
-	File   string
-	Daemon *kernel.Proc
-	Host   string // the machine it runs on; "" is the hub's own
-	Cut    bool   // an older version ended while a call of a tool had no result yet
+	Slot    int
+	First   string // marker of its first message
+	ID      string // session id, once the daemon has written it
+	File    string
+	Daemon  *kernel.Proc
+	Host    string        // the machine it runs on; "" is the hub's own
+	Cut     bool          // an older version ended while a call of a tool had no result yet
+	Ref     string        // its address, if that is not made of the session id
+	From    *Chat         // what it is a copy of
+	Of      int           // the conversation that this was, before it was cleared
+	Gone    string        // cleared or deleted: no client can open it
+	Born    time.Duration // when somebody asked for the copy or to clear it, or when it was gone
+	past    bool          // it began under an older version, with the settings of then
+	copying *copying      // what it was copied by
+
+	instead  int     // the chat whose unfinished start the person finished in place of this one
+	starting *Client // the client whose form for it is not through yet
 }
 
 // Runner carries out a plan.
@@ -60,12 +71,16 @@ type Runner struct {
 	Ends     []End
 	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
 	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
+	unsure   map[string]bool                         // by marker: messages opened for editing that may still wait in the queue, as the client said
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
 	vanished time.Duration                           // when connections last led nowhere
 	tookBy   map[string]*Client                      // by marker: the client that last took it
 	files    ledger
 	spoils   []spoiled
+	copies   map[string][]*copying     // by source: copies that nobody has confirmed
+	peer     *Client                   // a program that talks to the hub by itself
+	calls    int                       // requests of the peer without an answer
 	lacks    map[string][]string       // what the hub and the daemons that start now are too old for
 	version  map[*kernel.Proc][]string // the same for those that run
 }
@@ -133,7 +148,10 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	}
 	r.acting, r.editing = map[string]func(bool, string){}, map[*Client]bool{}
 	r.tookBy = map[string]*Client{}
+	r.unsure = map[string]bool{}
 	r.answered = map[string]time.Duration{}
+	r.copies = map[string][]*copying{}
+	w.OnReply = r.replied
 	w.OnAct = func(id string, taken bool, why string) {
 		if f := r.acting[id]; f != nil {
 			delete(r.acting, id)
@@ -215,7 +233,7 @@ func (r *Runner) watch() {
 		r.W.saved++
 		for _, c := range r.Chats {
 			if c.ID == m[1] {
-				c.Daemon = p
+				c.Daemon, c.File = p, path
 				return
 			}
 			if c.ID == "" && strings.Contains(string(data), c.First+" [") {
@@ -236,7 +254,7 @@ func (r *Runner) onScreen(c *Client, planned int) int {
 	if c != nil {
 		if v := c.Look(); v != nil && v.Open != nil {
 			for _, x := range r.Chats {
-				if x.ID != "" && v.Open.Ref == r.refOf(x) {
+				if x.ID != "" && x.Gone == "" && v.Open.Ref == r.refOf(x) {
 					return x.Slot
 				}
 			}
@@ -252,6 +270,9 @@ func (r *Runner) Do(s Step) {
 	c := r.client(s.On)
 	if c != nil && (s.Do == "send" || s.Do == "edit") { // the box is taken until the edited text is in it and sent again
 		w.Run(5*time.Second, func() bool { return !r.editing[c] })
+	}
+	if x := r.Chats[s.Chat]; c != nil && x != nil && s.Do != "start" { // nobody can do anything with a conversation that is not there yet
+		w.Run(10*time.Second, func() bool { return x.starting == nil || !x.starting.Running() })
 	}
 	switch s.Do {
 	case "send", "stop", "edit", "remove": // these go to whatever is on the screen
@@ -274,6 +295,9 @@ func (r *Runner) Do(s Step) {
 		}
 		r.submit(c, s, form)
 	case "send":
+		if chat != nil && chat.instead != 0 {
+			s.Chat = chat.instead
+		}
 		r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": orAuto(s.Mode)})
 	case "open":
 		if chat != nil && chat.ID != "" {
@@ -306,10 +330,17 @@ func (r *Runner) Do(s Step) {
 			r.act(c, map[string]any{"do": "archive", "session": r.refOf(chat)})
 		}
 	case "answer":
-		if s.When != nil && s.When.For > 0 { // the question may still be on its way
-			r.asks(c, ms2(int(s.When.For)))
+		if s.When == nil || s.When.For == 0 {
+			r.answer(c, s.N)
+			break
 		}
-		r.answer(c, s.N)
+		// The question may still be on its way, and be there before the client
+		// lets anybody answer it.
+		for end := w.Now() + ms2(int(s.When.For)) + time.Second; w.Now() < end; w.Run(50*time.Millisecond, nil) {
+			if r.asks(c, end-w.Now()); r.answer(c, s.N) {
+				break
+			}
+		}
 	case "remove", "edit":
 		r.pending(c, s)
 	case "kill":
@@ -320,6 +351,7 @@ func (r *Runner) Do(s Step) {
 		}
 	case "term":
 		r.stopHub(s, func(p *kernel.Proc) { w.K.Signal(p, syscall.SIGTERM) })
+	case "hold": // what goes on meanwhile is the model's
 	case "crash":
 		at := map[string]kernel.CrashPoint{"during": kernel.During, "after": kernel.After}[s.Mode]
 		if s.On == "hub" {
@@ -462,12 +494,20 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	}
 	if held := r.pressAgain(c, action["do"] == "start", x.Marker); held != "" {
 		x.Why = "the box still holds " + held
+		for _, y := range r.Sent {
+			if y.Marker == held && action["do"] == "start" {
+				r.Chats[s.Chat].instead = y.Chat
+			}
+		}
 		return
 	}
 	x.starting, x.boot = action["do"] == "start", c.Boot
 	taken, why, pending := c.Act(action)
 	note := func(taken bool, why string) {
 		x.Taken, x.Why = taken, why
+		if chat := r.Chats[s.Chat]; x.starting && chat != nil {
+			chat.starting = nil
+		}
 		if taken {
 			r.tookBy[x.Marker] = c
 		} else {
@@ -478,6 +518,9 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	if pending != "" {
 		x.Why = "the form never became ready"
 		r.acting[pending] = note
+		if chat := r.Chats[s.Chat]; x.starting && chat != nil {
+			chat.starting = c
+		}
 		return
 	}
 	note(taken, why)
@@ -501,7 +544,7 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 			text = v.Open.Draft.Text
 		}
 		m := markersIn(text)
-		if len(m) == 0 || m[0] == next {
+		if len(m) == 0 || m[0] == next || !starting && r.offered(r.chatOf(v.Open.Ref), m[0]) {
 			return ""
 		}
 		if by := r.tookBy[m[0]]; by != nil && by != c && by.Profile != "" && by.Profile == c.Profile {
@@ -512,6 +555,12 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 	held := left()
 	if held == "" {
 		return ""
+	}
+	// The client put this text back into the box and said that the message may
+	// still be queued. Who sees it in the conversation does not send it again.
+	if r.unsure[held] && c.shows(held) {
+		r.act(c, map[string]any{"do": "draft", "text": ""})
+		return left()
 	}
 	do := "send"
 	if starting {
@@ -616,6 +665,16 @@ func (c *Client) Look() *ViewState {
 	return v
 }
 
+// shows reports whether the open conversation holds a message, waiting or done.
+func (c *Client) shows(marker string) bool {
+	v := c.Look()
+	return v != nil && v.Open != nil && slices.ContainsFunc(slices.Concat(v.Open.Rows, v.Open.Pending), func(x Row) bool {
+		return slices.Contains(markersIn(x.Text), marker)
+	})
+}
+
+// answer picks an answer to the first question on the screen. It reports
+// whether the client sends it.
 func (r *Runner) answer(c *Client, pick int) bool {
 	if c == nil {
 		return false
@@ -628,7 +687,7 @@ func (r *Runner) answer(c *Client, pick int) bool {
 	for range v.Open.Questions[0].Questions {
 		answers = append(answers, []string{"left", "right"}[pick%2])
 	}
-	taken, _ := r.act(c, map[string]any{"do": "answer", "answers": answers})
+	taken, why := r.act(c, map[string]any{"do": "answer", "answers": answers})
 	if taken {
 		key := c.ID + " " + v.Open.Questions[0].Questions[0].Key
 		if at, ok := r.answered[key]; ok && r.calm(at, 10*time.Second, 5*time.Second) {
@@ -636,7 +695,7 @@ func (r *Runner) answer(c *Client, pick int) bool {
 		}
 		r.answered[key] = r.W.Now()
 	}
-	return taken
+	return taken || why == "pending"
 }
 
 func (r *Runner) pending(c *Client, s Step) {
@@ -659,12 +718,15 @@ func (r *Runner) pending(c *Client, s Step) {
 		if !taken {
 			return
 		}
+		delete(r.unsure, was)
 		r.withdraw(was, how)
 		if s.Do == "edit" {
 			r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
 		}
 	}
-	r.editing[c] = s.Do == "edit"
+	if s.Do == "edit" { // the box may hold the text before the hub has said that it left the queue
+		r.editing[c], r.unsure[was] = true, true
+	}
 	switch taken, why := r.actThen(c, action, done); {
 	case taken:
 		done(true, why)
@@ -708,8 +770,16 @@ func (r *Runner) await(s Step) time.Duration {
 		w.Run(limit, func() bool { return c.frames >= from+s.When.Op })
 		return time.Since(start)
 	}
+	if s.When.From != "" {
+		n := r.moments(s.When.From, s.Chat)
+		w.Run(limit, func() bool { return r.moments(s.When.From, s.Chat) > n })
+		if s.When.Op == 0 {
+			w.Run(ms2(int(s.When.For)), nil)
+			return time.Since(start)
+		}
+	}
 	var p *kernel.Proc
-	w.Run(limit, func() bool {
+	w.Run(limit-time.Since(start), func() bool {
 		switch p = w.Hub; {
 		case s.When.On == farHost && w.Far != nil:
 			p = w.Far.Hub()
@@ -719,7 +789,7 @@ func (r *Runner) await(s Step) time.Duration {
 				p = c.Daemon
 			}
 		}
-		return p == nil || !p.Exited && !p.Ending
+		return p == nil && !r.expected(s.Chat) || p != nil && !p.Exited && !p.Ending
 	})
 	if p == nil || p.Exited || p.Ending {
 		return time.Since(start)
@@ -736,6 +806,38 @@ func (r *Runner) await(s Step) time.Duration {
 		simrt.Stall(0, 0, 0, 0)
 	}
 	return time.Since(start)
+}
+
+// moments counts what has happened so far of a kind that When.From names.
+func (r *Runner) moments(kind string, slot int) int {
+	n := 0
+	if kind == "exit" {
+		for _, x := range r.W.Ran {
+			n += btoi(x.Ended)
+		}
+		return n
+	}
+	root := r.Chats[slot]
+	for _, x := range r.W.Provider.Calls {
+		if x.Side || !x.failed && (!x.Done || x.last == (kind == "called")) || x.failed && kind == "called" {
+			continue
+		}
+		if kind == "called" {
+			n++
+		} else if kind == "said" {
+			n += btoi(root != nil && x.Session == root.ID)
+		} else if !slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.ID == x.Session }) {
+			n++
+		}
+	}
+	return n
+}
+
+// expected reports whether a message was just sent to a conversation, so that
+// a daemon will be there for it soon.
+func (r *Runner) expected(slot int) bool {
+	now := r.W.Now().Microseconds()
+	return slices.ContainsFunc(r.Sent, func(x *Submission) bool { return x.Chat == slot && now-x.At < 3e6 })
 }
 
 // where names the functions of the program that a goroutine was in.
@@ -791,6 +893,6 @@ func (w *World) stopped() bool {
 	return false
 }
 
-func (r *Runner) refOf(c *Chat) string { return cmp.Or(c.Host, "local") + ":" + c.ID }
+func (r *Runner) refOf(c *Chat) string { return cmp.Or(c.Ref, cmp.Or(c.Host, "local")+":"+c.ID) }
 
 func base(path string) string { return filepath.Base(path) }
