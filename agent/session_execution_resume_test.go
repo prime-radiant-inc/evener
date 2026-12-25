@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -503,15 +504,35 @@ func crashImageAt(t *testing.T, s *Session, cut func(schema.Turn) bool) string {
 	s.SetTranscriptRecordedFunc(func(rec transcript.Record) {
 		if !taken && cut(rec.Turn) {
 			taken = true
-			copyCrashImage(t, s, image)
+			copyCrashImage(t, s.stateDir, image)
 		}
 	})
 	return image
 }
 
-func copyCrashImage(t *testing.T, s *Session, image string) {
+// copyCrashImage copies a running session's state directory as it stands. A
+// file that is gone before it is read was a temporary one.
+func copyCrashImage(t *testing.T, stateDir, image string) {
 	t.Helper()
-	if err := os.CopyFS(image, os.DirFS(s.stateDir)); err != nil {
+	if err := filepath.WalkDir(stateDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(stateDir, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(image, rel), 0o700)
+		}
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(image, rel), data, 0o600)
+	}); err != nil {
 		t.Errorf("copy the crash image: %v", err)
 	}
 }
@@ -771,7 +792,7 @@ func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 			s.registerTool("crash_point", "", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
 				tc.accept(t, s, cancel, ended)
 				if tc.cut == nil {
-					copyCrashImage(t, s, image)
+					copyCrashImage(t, s.stateDir, image)
 				}
 				return "ok", nil
 			})

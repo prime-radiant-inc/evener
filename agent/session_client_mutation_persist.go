@@ -284,6 +284,10 @@ func saveClientMutationSnapshotFS(
 		return false, fmt.Errorf("rename client mutation snapshot: %w", err)
 	}
 	renamed = true
+	// A snapshot whose directory entry is not confirmed can only be lost to the
+	// one it replaced; the next save confirms both. Memory and file agree
+	// meanwhile, so the save stands.
+	_ = fsatomic.SyncDirFS(fs, dir)
 	if kind == clientMutationWriteEffect && faults.AfterEffectSnapshotRename != nil {
 		if err := faults.AfterEffectSnapshotRename(); err != nil {
 			return true, err

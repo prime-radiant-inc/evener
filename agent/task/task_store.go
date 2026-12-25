@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm"
 )
 
@@ -21,6 +23,11 @@ var nextPublicationEpoch atomic.Uint64
 // load is not an empty authoritative list: callers must repair the file
 // externally and successfully Load it before mutating the store again.
 var ErrTaskStoreUnavailable = errors.New("task store unavailable after load failure")
+
+// ErrTaskListDamaged reports a saved task list that holds no JSON document: a
+// power cut or a failing disk left it empty, cut short or overwritten. A
+// document this build cannot decode is intact and is never reported as damaged.
+var ErrTaskListDamaged = errors.New("saved task list damaged")
 
 // TaskTemplate defines a default task in an agent's workflow. When a session
 // starts from such an agent, its templates seed the initial task list.
@@ -270,7 +277,10 @@ func (s *TaskStore) stamp() *time.Time {
 func (s *TaskStore) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadLocked()
+}
 
+func (s *TaskStore) loadLocked() error {
 	data, err := afero.ReadFile(s.fs, s.path)
 	if os.IsNotExist(err) {
 		s.tasks = nil
@@ -285,6 +295,9 @@ func (s *TaskStore) Load() error {
 
 	var tasks []Task
 	if err := json.Unmarshal(data, &tasks); err != nil {
+		if !json.Valid(data) {
+			err = errors.Join(ErrTaskListDamaged, err)
+		}
 		s.loadErr = fmt.Errorf("unmarshal tasks: %w", err)
 		return s.loadErr
 	}
@@ -315,6 +328,24 @@ func (s *TaskStore) Load() error {
 	return nil
 }
 
+// ReplaceDamaged saves tasks, known from other records, where the saved list is
+// damaged, and keeps the damaged file beside it. The store then holds what the
+// file says: a list that is whole again by now is loaded and left as it is.
+func (s *TaskStore) ReplaceDamaged(tasks []Task) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); !errors.Is(err, ErrTaskListDamaged) {
+		return err
+	}
+	if err := schema.KeepDamagedFile(s.fs, s.path); err != nil {
+		return err
+	}
+	if err := s.saveTasks(cloneTasksForReturn(tasks)); err != nil {
+		return err
+	}
+	return s.loadLocked()
+}
+
 // LoadError reports the unavailable fence left by a failed Load, if any.
 func (s *TaskStore) LoadError() error {
 	s.mu.Lock()
@@ -340,7 +371,8 @@ func (s *TaskStore) save() error {
 
 // saveTasks writes a supplied task snapshot atomically without changing the
 // in-memory store. It lets a combined mutation persist its fully validated
-// staged state before committing that state under the data lock.
+// staged state before committing that state under the data lock. The snapshot
+// is on disk when it returns; a refused one leaves the file as it was.
 func (s *TaskStore) saveTasks(tasks []Task) error {
 	dir := filepath.Dir(s.path)
 	if err := s.fs.MkdirAll(dir, 0o755); err != nil {
@@ -352,15 +384,26 @@ func (s *TaskStore) saveTasks(tasks []Task) error {
 		return fmt.Errorf("marshal tasks: %w", err)
 	}
 
-	tmp := s.path + ".tmp"
-	if err := afero.WriteFile(s.fs, tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write temp: %w", err)
+	previous, err := afero.ReadFile(s.fs, s.path)
+	first := os.IsNotExist(err)
+	if err != nil && !first {
+		return fmt.Errorf("read saved tasks: %w", err)
 	}
-	if err := s.fs.Rename(tmp, s.path); err != nil {
-		_ = s.fs.Remove(tmp)
-		return fmt.Errorf("rename: %w", err)
+	err = fsatomic.WriteFS(s.fs, s.path, data, 0o600)
+	published := err == nil || errors.Is(err, fsatomic.ErrPublished)
+	if err == nil && first {
+		// The name of a new directory is part of the first save.
+		err = fsatomic.SyncDirFS(s.fs, filepath.Dir(dir))
 	}
-	return nil
+	if err == nil {
+		return nil
+	}
+	if published && first {
+		_ = s.fs.Remove(s.path)
+	} else if published {
+		_ = fsatomic.WriteFS(s.fs, s.path, previous, 0o600)
+	}
+	return fmt.Errorf("save tasks: %w", err)
 }
 
 // cloneTasksForReturn returns a deep, non-nil copy of a store-owned task list.

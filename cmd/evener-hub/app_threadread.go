@@ -2534,7 +2534,7 @@ func persistedTaskAggregate(stateDir, sessionID string) *appwire.TaskAggregate {
 		return nil
 	}
 	tasks := taskpkg.NewTaskStore(stateDir, sessionID)
-	if err := tasks.Load(); err != nil {
+	if err := agent.LoadOrRebuildTasks(tasks, stateDir, sessionID); err != nil {
 		return nil
 	}
 	summary := taskpkg.Summarize(tasks.View())

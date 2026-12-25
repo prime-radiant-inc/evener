@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // bootGenerationSuffix names a session's boot counter beside its meta.
@@ -63,43 +65,8 @@ func NextBootGeneration(dir, id string, floor uint64) (uint64, error) {
 		return 0, fmt.Errorf("session %s boot generation overflow", id)
 	}
 	next := current + 1
-	if err := writeFileDurably(path, []byte(strconv.FormatUint(next, 10)+"\n")); err != nil {
+	if err := fsatomic.Write(path, []byte(strconv.FormatUint(next, 10)+"\n"), 0o600); err != nil {
 		return 0, fmt.Errorf("write boot generation: %w", err)
 	}
 	return next, nil
-}
-
-// writeFileDurably replaces path with data through a fsynced temp file and a
-// rename, then fsyncs the directory so the rename itself survives power loss.
-func writeFileDurably(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	syncErr := dir.Sync()
-	closeErr := dir.Close()
-	return errors.Join(syncErr, closeErr)
 }
