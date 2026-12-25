@@ -449,6 +449,15 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// Moves the target's parked Clears to recovery, where the person sends or
+    /// discards each (`MutationRecord.isUnansweredClear`): no daemon can answer
+    /// until something behind them starts one.
+    func setAsideUnansweredClears(_ targetRef: String) throws {
+        for row in outbox(for: targetRef) where row.payload.isClear && row.state == .blockedUnknown {
+            try transferToRecovery(row.clientMutationId, kind: .rejected, deliveryUncertain: true)
+        }
+    }
+
     /// Records a receipt. A pending receipt for an input-bearing message or a
     /// note keeps an accepted copy until a read shows it; anything else is
     /// retired from every store that holds it.
@@ -636,6 +645,24 @@ public final class MutationOutboxStore {
         return try commit { snapshot in
             snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
             snapshot.accepted.removeAll { $0.clientMutationId == clientMutationId }
+            return true
+        }
+    }
+
+    /// "Send now" on a Clear that got no answer: puts it at the back of its
+    /// target's line under its own id, so the session's journal replays it if
+    /// the first request landed.
+    @discardableResult
+    func releaseUnansweredClear(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        try commit { snapshot in
+            guard let index = snapshot.recovery.firstIndex(where: {
+                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef && $0.isUnansweredClear
+            }) else { return false }
+            let row = snapshot.recovery.remove(at: index)
+            _ = try insert(
+                MutationIntent(
+                    targetRef: targetRef, threadId: row.threadId, instanceId: row.instanceId, payload: row.payload),
+                state: .submitting, id: clientMutationId, into: &snapshot)
             return true
         }
     }

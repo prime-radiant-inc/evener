@@ -391,6 +391,10 @@ public final class MutationRuntime {
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)
                 }
+                // Only a message behind a parked Clear can start a stopped
+                // session, so there the Clear must not hold it. Saved history
+                // that stands in for a failed live read says nothing of a stop.
+                if notLoaded, !read.isHistoryFallback { try store.setAsideUnansweredClears(targetRef) }
             }
         } catch {
             settleFailed(targetRef)
@@ -661,6 +665,14 @@ public final class MutationRuntime {
     @discardableResult
     public func releaseCanceled(_ clientMutationId: String, on ref: String, barrier: MutationStopBarrier) throws -> Bool {
         let released = try store.releaseCanceled(clientMutationId, targetRef: ref, barrier: barrier)
+        if released { kick(ref) }
+        return released
+    }
+
+    /// "Send now" on a Clear that got no answer.
+    @discardableResult
+    func releaseUnansweredClear(_ clientMutationId: String, on ref: String) throws -> Bool {
+        let released = try store.releaseUnansweredClear(clientMutationId, targetRef: ref)
         if released { kick(ref) }
         return released
     }
