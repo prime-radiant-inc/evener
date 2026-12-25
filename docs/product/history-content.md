@@ -124,8 +124,15 @@ into the history it holds. `replacedHeldHistory` marks a full window that
 replaces the held history even under an unchanged identity. Both are gated by
 boot generation first and epoch second: a read from an older boot or an older
 epoch is discarded, while a restarted daemon's newer boot is applied even when
-its epoch restarts. A saved-index fallback stays additive to held history even
-when it names a replacement window. Ephemeral flush rows are re-delivered by
+its epoch restarts. When neither the read nor the held history names a boot
+generation, as with a hub that stamps none, a lower epoch does not prove an
+older read: a read that names another snapshot incarnation replaces the held
+history on the web and on both phone apps, so a session whose daemon died after
+a Clear shows its recorded state. Request order keeps old answers out: a client
+drops every answer to a request that a newer one superseded, or that it sent
+before the history was last invalidated. Live updates and older pages carry no
+request order, so a lower epoch still retires them. A saved-index fallback stays
+additive to held history even when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 

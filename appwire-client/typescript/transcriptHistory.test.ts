@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { decodeHistoryServingResponse, type HistoryServingFacts } from "./historyServing";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
 import { applyNotification } from "./reducer";
@@ -3248,6 +3248,97 @@ test("a restarted daemon's newer boot applies even when its epoch restarts", () 
   } as ThreadReadResponse;
   expect(applyReadResponse(restarted, { ...late, deltaOnly: true }, 3000)).toBe(restarted);
   expect(applyReadResponse(restarted, { ...late, replacedHeldHistory: true }, 3000)).toBe(restarted);
+});
+
+// A peer that stamps no boot generation leaves two boots of one daemon
+// indistinguishable, and epochs count again from zero in each.
+describe("a lower epoch where neither side names a boot generation", () => {
+  const cleared = () =>
+    hydrateThread(
+      {
+        ...historyRead(),
+        thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["half", 1]])] }),
+        snapshot: { incarnation: "inc-cleared", length: 2 },
+      },
+      "ref_t",
+      1000,
+    );
+  const saved = (over: Partial<ThreadReadResponse> = {}) =>
+    ({
+      ...historyRead(),
+      epoch: 0,
+      servedFrom: "saved-index",
+      snapshot: { incarnation: "inc-saved", length: 1 },
+      thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["recorded", 1]])] }),
+      ...over,
+    }) as ThreadReadResponse;
+  const resync = { method: "evener/thread/resync", params: { threadId: "thr_t", ref: "ref_t", epoch: 2 } } as const;
+
+  test("the newest read replaces history of another incarnation", () => {
+    const issued = issueLatestWindowRead(cleared());
+    const next = applyReadResponse(issued.model, saved({ requestGeneration: issued.requestGeneration }), 2000);
+    expect(itemIds(next)).toEqual(["recorded"]);
+    expect(next.history).toMatchObject({ epoch: 0, incarnation: "inc-saved" });
+  });
+
+  test("a read issued after an invalidation replaces, one issued before it does not", () => {
+    const inFlight = issueLatestWindowRead(cleared());
+    const invalid = applyNotification(inFlight.model, resync, 1500);
+    expect(invalid.history?.invalidatedAtGeneration).toBe(inFlight.requestGeneration);
+    expect(applyReadResponse(invalid, saved({ requestGeneration: inFlight.requestGeneration }), 2000)).toBe(invalid);
+    const issued = issueLatestWindowRead(invalid);
+    const next = applyReadResponse(issued.model, saved({ requestGeneration: issued.requestGeneration }), 2001);
+    expect(itemIds(next)).toEqual(["recorded"]);
+    expect(next.history?.invalidatedAtGeneration).toBeUndefined();
+  });
+
+  test("an answer to a superseded request stays discarded", () => {
+    const first = issueLatestWindowRead(cleared());
+    const second = issueLatestWindowRead(first.model);
+    expect(applyReadResponse(second.model, saved({ requestGeneration: first.requestGeneration }), 2000)).toBe(
+      second.model,
+    );
+  });
+
+  test("the held incarnation, or none, at a lower epoch stays discarded", () => {
+    const issued = issueLatestWindowRead(cleared());
+    const { requestGeneration } = issued;
+    const same = saved({ requestGeneration, snapshot: { incarnation: "inc-cleared", length: 5 } });
+    expect(applyReadResponse(issued.model, same, 2000)).toBe(issued.model);
+    expect(applyReadResponse(issued.model, saved({ requestGeneration, snapshot: undefined }), 2000)).toBe(issued.model);
+  });
+
+  test("a named boot generation still orders epochs", () => {
+    const held = hydrateThread({ ...historyRead(), bootGeneration: "3" }, "ref_t", 1000);
+    const issued = issueLatestWindowRead(held);
+    const late = saved({ bootGeneration: "3", requestGeneration: issued.requestGeneration });
+    expect(applyReadResponse(issued.model, late, 2000)).toBe(issued.model);
+  });
+
+  test("a live update of another incarnation stays ignored", () => {
+    const held = cleared();
+    const next = applyHistory(
+      held,
+      {
+        epoch: 0,
+        snapshot: { incarnation: "inc-before", length: 9 },
+        items: [{ id: "late", turnId: "turn_1", type: "agentMessage", version: 9 }],
+      },
+      2000,
+    );
+    expect(itemIds(next)).toEqual(["half"]);
+    expect(next.history?.invalidatedAtGeneration).toBeUndefined();
+  });
+
+  test("a hydrated read replaces live history, and invalid history only when it was issued after", () => {
+    const fresh = hydrateThread(saved(), "ref_t", 2000);
+    expect(itemIds(applyReadModel(cleared(), fresh))).toEqual(["recorded"]);
+    const invalid = applyNotification(cleared(), resync, 1500);
+    expect(applyReadModel(invalid, fresh)).toBe(invalid);
+    const next = applyReadModel(invalid, fresh, undefined, undefined, { issuedAfterInvalidation: true });
+    expect(itemIds(next)).toEqual(["recorded"]);
+    expect(next.history?.invalidatedAtGeneration).toBeUndefined();
+  });
 });
 
 test("a delta for another incarnation or a shorter snapshot is discarded", () => {
