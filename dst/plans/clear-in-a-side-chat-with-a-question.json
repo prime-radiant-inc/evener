@@ -1,0 +1,36 @@
+{
+ "seed": 1250031,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 264,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [ask]"
+  },
+  {
+   "at": 1416580,
+   "do": "fork",
+   "on": "ios-1",
+   "chat": 1,
+   "mode": "aside",
+   "n": 2
+  },
+  {
+   "at": 1419773,
+   "do": "clear",
+   "on": "ios-1",
+   "chat": 2
+  }
+ ],
+ "uses": [
+  "copies",
+  "pocket"
+ ]
+}
