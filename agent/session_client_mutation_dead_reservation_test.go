@@ -213,6 +213,137 @@ func TestDeadProcessQueueReservationDoesNotBlockRetirement(t *testing.T) {
 	})
 }
 
+// A request that holds no waiting message waits for its retry too: it owes the
+// session nothing until then, and the retry carries it out once.
+func TestDeadProcessRequestWaitsForItsRetry(t *testing.T) {
+	t.Parallel()
+	typed := []appwire.InputItem{{Type: "text", Text: "typed"}}
+	for method, send := range map[string]func(s *Session, linkID string) error{
+		clientMutationMethodStart: func(s *Session, _ string) error {
+			_, err := s.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "request", Input: typed})
+			return err
+		},
+		clientMutationMethodQueue: func(s *Session, _ string) error {
+			_, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "request", Input: typed})
+			return err
+		},
+		clientMutationMethodSteer: func(s *Session, _ string) error {
+			_, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "request", Input: typed})
+			return err
+		},
+		clientMutationMethodDrain: func(s *Session, _ string) error {
+			_, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{ClientMutationID: "request", Input: typed})
+			return err
+		},
+		clientMutationMethodUrlsRemove: func(s *Session, linkID string) error {
+			_, err := s.RemoveSessionURL("request", linkID)
+			return err
+		},
+	} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			dying := newQueuePersistTestSession(t, dir)
+			defer dying.Close()
+			link, err := dying.addSessionURL("https://example.test/a", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := dying.persistNotesMeta(); err != nil {
+				t.Fatal(err)
+			}
+			failNextReservation(dying)
+			if err := send(dying, link.ID); err == nil {
+				t.Fatal("the request outlived its process")
+			}
+
+			restored := restoreQueuePersistTestSession(t, dir, dying.ID())
+			defer restored.Close()
+			if record := restored.clientMutations.snapshot().Journal["request"]; record.OperationState != clientMutationOperationInFlight {
+				t.Fatalf("restored record = %+v, want the request open for a retry", record)
+			}
+			if blockers := restored.retirementInputBlockers(); len(blockers) != 0 {
+				t.Errorf("retirement blockers = %+v, want none", blockers)
+			}
+			failNextReservation(restored)
+			if err := send(restored, link.ID); err == nil {
+				t.Fatal("the stopped retry succeeded")
+			}
+			if blockers := restored.retirementInputBlockers(); len(blockers) == 0 {
+				t.Error("a request this process took over does not hold the daemon")
+			}
+
+			for range 2 {
+				if err := send(restored, link.ID); err != nil {
+					t.Fatalf("retry: %v", err)
+				}
+			}
+			snapshot := restored.clientMutations.snapshot()
+			messages := 0
+			for _, entry := range snapshot.InputQueue {
+				if entry.ClientMutationID == "request" {
+					messages++
+				}
+			}
+			if _, ok := snapshot.PendingExecutions["request"]; ok {
+				messages++
+			}
+			wantMessages, wantLinks := 1, 1
+			if method == clientMutationMethodUrlsRemove {
+				wantMessages, wantLinks = 0, 0
+			}
+			if links := len(restored.snapshotSessionURLsLocked()); messages != wantMessages || links != wantLinks {
+				t.Errorf("after the retries %d messages wait and %d links stand, want %d and %d", messages, links, wantMessages, wantLinks)
+			}
+		})
+	}
+}
+
+// A request whose effect the disk refused may never be retried either. An
+// attempt that still runs beside it is not let go with it.
+func TestRefusedRequestDoesNotBlockRetirement(t *testing.T) {
+	t.Parallel()
+	s := newQueuePersistTestSession(t, t.TempDir())
+	defer s.Close()
+	request, err := newClientMutationRequest(clientMutationMethodUrlsRemove, "running", struct{ ID string }{ID: "link"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := s.clientMutations.reserve(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steer := func() error {
+		_, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "steer", Input: []appwire.InputItem{{Type: "text", Text: "typed"}}})
+		return err
+	}
+	s.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return errors.New("no space left") }
+	if err := steer(); err == nil {
+		t.Fatal("the steer succeeded on a disk that refused it")
+	}
+	s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	if blockers := s.retirementInputBlockers(); len(blockers) == 0 {
+		t.Error("the running attempt does not hold the daemon")
+	}
+	if err := s.clientMutations.update(running.Lease, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+		rejectClientMutation(record, appwire.Conflict("no such link"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if blockers := s.retirementInputBlockers(); len(blockers) != 0 {
+		t.Errorf("retirement blockers = %+v, want none for the refused steer", blockers)
+	}
+	for range 2 {
+		if err := steer(); err != nil {
+			t.Fatalf("retry: %v", err)
+		}
+	}
+	if steering := s.clientMutations.snapshot().SteeringOrder; !slices.Equal(steering, []string{"steer"}) {
+		t.Errorf("steering = %v, want the steer once", steering)
+	}
+}
+
 // A person removed the message, so a restart completes the removal whether or
 // not a retry comes.
 func TestDeadProcessCancelRemovesItsMessage(t *testing.T) {

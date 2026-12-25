@@ -1587,21 +1587,18 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 	return false
 }
 
-// settleDeadQueueReservations decides the queue entries that in-flight records
-// hold when nobody carries those out: the process that reserved them is gone, or
-// they ended without their effect. No retry has to come. A cancel is carried out,
-// because the person removed its message; a retry that does come is a replay.
-// Every other record lets go of its entries but keeps their ids, so a retry acts
-// on the same messages or is refused. An in-flight turn/queue names only the
-// entry it has yet to add, so it holds none.
-func settleDeadQueueReservations(snapshot *clientMutationSnapshot, sessionID string) error {
+// settleDeadReservations decides the in-flight records that nobody carries out:
+// the process that reserved them is gone, or they ended without their effect.
+// owners holds the attempts that still run. No retry has to come. A cancel is
+// carried out, because the person removed its message; a retry that does come is
+// a replay. Every other record lets go of what it reserved but keeps the ids, so
+// a retry acts on the same messages or is refused.
+func settleDeadReservations(snapshot *clientMutationSnapshot, sessionID string, owners map[string]clientMutationOwner) error {
 	for id, record := range snapshot.Journal {
-		if record.OperationState != clientMutationOperationInFlight ||
-			record.Method == clientMutationMethodQueue ||
-			len(record.StableQueueEntryIDs) == 0 {
+		if _, owned := owners[id]; owned || record.OperationState != clientMutationOperationInFlight {
 			continue
 		}
-		if record.Method == clientMutationMethodCancel {
+		if record.Method == clientMutationMethodCancel && len(record.StableQueueEntryIDs) != 0 {
 			var response appwire.TurnCancelQueuedResponse
 			if err := applyCancelQueuedInput(sessionID, snapshot, &record, &response, nil); err != nil {
 				return fmt.Errorf("carry out queue cancellation %q: %w", id, err)

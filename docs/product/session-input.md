@@ -182,6 +182,11 @@ daemon dies between the two steps, the reservation ends with it:
   another request has reserved in the meantime stays with that request: a drain
   goes on without it, and a promote of it is refused as not accepted.
 
+Any other request that a daemon died over before carrying it out, such as a
+start, a queued message or a steer, waits for its retry as well. The retry
+carries it out once, and until it comes the request does not keep an idle daemon
+from retiring.
+
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. While either stands, delegates' reports to the session and the
 session's news for its idle delegates wait with them, and the retry that would
