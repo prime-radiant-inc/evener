@@ -54,7 +54,12 @@ export const V6_HISTORY_BASELINE = {
 	snapshot: { incarnation: "inc-1", length: 0 },
 } as const;
 
-export function makeConversation(over: Partial<MobileConversation> = {}, versioned = false): MobileConversation {
+// A fixture gives its rows either as model turns or as display rows, never both:
+// the rows of a fixture that gives turns are projected from them.
+type ConversationFixture = Omit<Partial<MobileConversation>, "items" | "turns"> &
+	({ turns?: MobileConversation["turns"]; items?: never } | { items?: MobileConversation["items"]; turns?: never });
+
+export function makeConversation(over: ConversationFixture = {}, versioned = false): MobileConversation {
 	// Hydrated through the package from a minimal wire Thread, so the fixture
 	// tracks hydrateThread's defaults instead of restating every model field.
 	const thread: Thread = {
