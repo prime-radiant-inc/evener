@@ -223,7 +223,7 @@ describe("ConversationStore", () => {
 		it("dedupes a live tail against a reread item by transcript key", async () => {
 			const service = new FakeConversationService();
 			const store = createConversationStore();
-			service.readProjectionResult = makeReadProjectionResult(makeThread());
+			service.readProjectionResult = makeReadProjectionResult(makeThread(), ALL_TRUE_CAPS, true);
 			await store.getState().openProjected(service, "ref-1");
 			store.getState().applyNotification(
 				historyUpdated({
@@ -232,12 +232,14 @@ describe("ConversationStore", () => {
 							...{
 								...userMessageItem("wire-live", "live"),
 								transcriptKey: "stable-live",
+								version: 1,
 							},
 							turnId: "t0",
 						},
 					],
 				}),
 			);
+			expect(rowById(store, "wire-live")).toBeDefined();
 			const ctrl = makeControlledRead(service);
 			service.readProjectionResult = makeReadProjectionResult(
 				makeThread({
@@ -247,20 +249,20 @@ describe("ConversationStore", () => {
 								{
 									...userMessageItem("wire-reread", "canonical"),
 									transcriptKey: "stable-live",
+									version: 2,
 								},
 							],
 						}),
 					],
 				}),
+				ALL_TRUE_CAPS,
+				{ length: 2 },
 			);
-			// The live frame requested its own reread, which coalesces behind the
-			// explicit one: both reads park, and the newer one commits.
 			const reread = store.getState().rehydrate(service);
-			await ctrl.ready(2);
-			ctrl.release();
+			await ctrl.ready(1);
 			ctrl.release();
 			await reread;
-			await ctrl.completed(2);
+			await ctrl.completed(1);
 			await yieldMicrotask();
 			const matches = (store.getState().conversation?.items ?? []).filter(
 				(item) => item.transcriptKey === "stable-live",
@@ -678,10 +680,10 @@ describe("ConversationStore", () => {
 		initial: Thread = makeThread(),
 	) {
 		const service = new FakeConversationService();
-		service.readProjectionResult = makeReadProjectionResult(initial);
+		service.readProjectionResult = makeReadProjectionResult(initial, ALL_TRUE_CAPS, true);
 		const store = createConversationStore();
 		await store.getState().openProjected(service, "ref-1");
-		service.readProjectionResult = makeReadProjectionResult(snapshot);
+		service.readProjectionResult = makeReadProjectionResult(snapshot, ALL_TRUE_CAPS, { epoch: 2 });
 		const ctrl = makeControlledRead(service);
 		store.getState().applyNotification(resyncFrame());
 		await ctrl.started(1);
@@ -965,7 +967,7 @@ describe("ConversationStore", () => {
 				evener: evenerWith({ activeTurnId: "t1" }),
 			});
 		it("clears modelRetry when the model's own output item completes", async () => {
-			const store = await openProjectedThread(withActiveTurn([agentMessageItem("a1", undefined, "inProgress")]));
+			const store = await openProjectedThread(withActiveTurn([agentMessageItem("a1", undefined, "inProgress")]), true);
 			store.getState().applyNotification({
 				method: "evener/thread/modelRetry",
 				params: { ...target, attempt: 1, maxAttempts: 3, delayMs: 10, groupElapsedMs: 5, attemptCap: 3, turnId: "t1" },
@@ -976,6 +978,7 @@ describe("ConversationStore", () => {
 					items: [{ ...agentMessageItem("a1", "done", "completed"), turnId: "t1" }],
 				}),
 			);
+			expect(rowById(store, "a1")).toMatchObject({ markdown: "done" });
 			expect(store.getState().conversation?.modelRetry).toBeUndefined();
 		});
 
@@ -1152,7 +1155,7 @@ describe("ConversationStore", () => {
 		// key-first identity — treated the surviving page history as unowned
 		// and an omitting rehydrate dropped it.
 		it("migrates a page item's claim to the transcript key a completion reissues it under", async () => {
-			const { service, store } = await openRunningTurn([], {});
+			const { service, store } = await openRunningTurn([], {}, true);
 			// The page fragment of the active turn carries a KEYLESS item: the
 			// ownership record claims its bare wire id.
 			store.setState({ olderCursor: "cursor-1" });
@@ -1192,7 +1195,7 @@ describe("ConversationStore", () => {
 					].map((it) => ({ ...it, turnId: it.turnId ?? "t1" })),
 				}),
 			);
-			expect(rowById(store, "X")).toBeDefined();
+			expect(rowById(store, "X")).toMatchObject({ markdown: "page answer settled" });
 			// The authoritative snapshot omits the item: the reissued copy is
 			// page history the model still holds, and the migrated claim — now
 			// covering the key the survivor carries — must keep it.
@@ -1200,6 +1203,8 @@ describe("ConversationStore", () => {
 				makeThread({
 					turns: [makeTurn({ id: "t1", status: "completed", items: [] })],
 				}),
+				ALL_TRUE_CAPS,
+				{ length: 2 },
 			);
 			await store.getState().rehydrate(service);
 			expect(rows(store).some((row) => row.id === "X")).toBe(true);
@@ -1224,8 +1229,8 @@ describe("ConversationStore", () => {
 		// other's bare-id claim and a frame that preserved both promoted the
 		// live item to page history; an omitting rehydrate then kept live
 		// content the wire had withdrawn.
-		it("keeps a same-id different-key item from adopting the bare-id claim another item owns", async () => {
-			const { service, store } = await openRunningTurn([], {});
+		it("keeps two items apart that share a wire id under different transcript keys", async () => {
+			const { service, store } = await openRunningTurn([], {}, true);
 			// The page fragment of t1 carries a KEYED item: the claim records the
 			// key and the bare wire id.
 			store.setState({ olderCursor: "cursor-1" });
@@ -1265,10 +1270,8 @@ describe("ConversationStore", () => {
 					],
 				}),
 			);
-			// t1's full completion preserves its own keyed item — the frame
-			// removes nothing, yet the settlement walk runs and must not
-			// promote the live copy: only the spelling an item's own identity
-			// carries decides whether it owns a claim.
+			// t1's completion reissues its own item under its own key: it must
+			// settle that copy and leave the live one alone.
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [
@@ -1280,16 +1283,15 @@ describe("ConversationStore", () => {
 					],
 					items: [
 						{
-							...agentMessageItem("X", "page answer", "completed"),
+							...agentMessageItem("X", "page answer settled", "completed"),
 							turnId: "t1",
 							transcriptKey: "K1",
 						} as ThreadItem,
 					].map((it) => ({ ...it, turnId: it.turnId ?? "t1" })),
 				}),
 			);
-			// The authoritative snapshot omits both X items: the page-owned
-			// copy stays as page history, and the live copy — unowned content
-			// the wire withdrew — must go.
+			// A snapshot that omits both withdraws neither: history only grows
+			// within one epoch.
 			service.readProjectionResult = makeReadProjectionResult(
 				makeThread({
 					turns: [
@@ -1301,10 +1303,18 @@ describe("ConversationStore", () => {
 						makeTurn({ id: "t2", status: "completed", items: [] }),
 					],
 				}),
+				ALL_TRUE_CAPS,
+				{ length: 2 },
 			);
 			await store.getState().rehydrate(service);
-			const xRows = rows(store).filter((row) => row.id === "X");
-			expect(xRows).toHaveLength(1);
+			expect(
+				rows(store)
+					.filter((row) => row.id === "X")
+					.map((row) => [row.transcriptKey, row.kind === "assistant" && row.markdown]),
+			).toEqual([
+				["K1", "page answer settled"],
+				["K2", "live answer"],
+			]);
 		});
 
 		// RoboRev round 4, review round 1: the contribution replay compared
@@ -1395,6 +1405,7 @@ describe("ConversationStore", () => {
 					],
 					evener: evenerWith({ activeTurnId: "t1" }),
 				}),
+				true,
 			);
 			// The older page carries the item's row before the live window
 			// holds it: page ownership registers (RoboRev round 17), and a
@@ -1403,9 +1414,10 @@ describe("ConversationStore", () => {
 			await loadFillerPage(store, service);
 			store.getState().applyNotification(
 				historyUpdated({
-					items: [{ ...agentMessageItem("item-a", "Hello", "inProgress"), turnId: "t1" }],
+					items: [{ ...agentMessageItem("item-a", "Hello", "inProgress"), turnId: "t1", version: 1 }],
 				}),
 			);
+			expect((rowById(store, "item-a") as { streaming?: boolean } | undefined)?.streaming).toBe(true);
 
 			// The reread's turn completed; its item carries no status of its
 			// own: the snapshot settles it, and the page-owned copy must settle
@@ -1416,10 +1428,12 @@ describe("ConversationStore", () => {
 						makeTurn({
 							id: "t1",
 							status: "completed",
-							items: [{ id: "item-a", turnId: "t1", type: "agentMessage", text: "Hello" } as ThreadItem],
+							items: [{ id: "item-a", turnId: "t1", type: "agentMessage", text: "Hello", version: 2 } as ThreadItem],
 						}),
 					],
 				}),
+				ALL_TRUE_CAPS,
+				{ length: 2 },
 			);
 			store.getState().applyNotification(resyncFrame());
 			await Promise.resolve();
@@ -1511,6 +1525,7 @@ describe("ConversationStore", () => {
 					turns: [makeTurn({ id: "tA", status: "inProgress", items: [] })],
 					evener: evenerWith({ activeTurnId: "tA" }),
 				}),
+				true,
 			);
 			await loadFillerPage(store, service);
 			for (const item of [
@@ -1523,6 +1538,7 @@ describe("ConversationStore", () => {
 					}),
 				);
 			}
+			expect(rowById(store, "live-1")).toBeDefined();
 			// The turn's completion is MISSED: the local model still names tA
 			// active.
 
@@ -1533,6 +1549,8 @@ describe("ConversationStore", () => {
 				makeThread({
 					turns: [makeTurn({ id: "t9", status: "completed", items: [userMessageItem("later", "fresh")] })],
 				}),
+				ALL_TRUE_CAPS,
+				{ epoch: 2 },
 			);
 			store.getState().applyNotification(resyncFrame());
 			await Promise.resolve();
@@ -1543,9 +1561,11 @@ describe("ConversationStore", () => {
 			// And no later row-changing frame projects it back.
 			store.getState().applyNotification(
 				historyUpdated({
+					epoch: 2,
 					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
 				}),
 			);
+			expect(store.getState().conversation?.turns.map((turn) => turn.id)).toEqual(["t9", "t2"]);
 			expect(rowById(store, "live-1")).toBeUndefined();
 		});
 
@@ -1775,6 +1795,7 @@ describe("ConversationStore", () => {
 						}),
 					],
 				}),
+				true,
 			);
 			store.setState({ olderCursor: "cursor-1" });
 			service.olderItems = {
@@ -1813,6 +1834,7 @@ describe("ConversationStore", () => {
 					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
 				}),
 			);
+			expect(store.getState().conversation?.turns.map((turn) => turn.id)).toContain("t2");
 			expect(failureRows()).toHaveLength(1);
 			expect(failureRows()[0]?.id).toBe("failure:t1");
 		});
@@ -2093,6 +2115,7 @@ describe("ConversationStore", () => {
 						}),
 					],
 				}),
+				true,
 			);
 			store.setState({ olderCursor: "cursor-1" });
 			service.olderItems = {
@@ -2163,6 +2186,7 @@ describe("ConversationStore", () => {
 					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
 				}),
 			);
+			expect(store.getState().conversation?.turns.map((turn) => turn.id)).toContain("t2");
 			expect(failureRows()).toHaveLength(1);
 			expect(failureRows()[0]?.id).toBe("failure:t1");
 		});
@@ -2328,7 +2352,7 @@ describe("ConversationStore", () => {
 			// the SAME own identity as the page's, so ownTimelineIdentities alone
 			// already catches it — this pins that the existing behavior holds once
 			// (d), below, adds a second path to the same drop.
-			const { store, service } = await openRunningTurn([]);
+			const { store, service } = await openRunningTurn([], {}, true);
 			store.setState({ olderCursor: "cursor-1" });
 			service.olderItems = {
 				items: [
@@ -2360,7 +2384,7 @@ describe("ConversationStore", () => {
 							...commandExecItem("wire-Z", "shell", "completed"),
 							transcriptKey: "key-Z",
 							output: "done",
-							outputImages: [{ source: "z", url: "https://example.com/z.png" }],
+							outputImages: [{ source: "z", url: "https://example.com/z-2.png" }],
 							turnId: "t1",
 						},
 					],
@@ -2368,7 +2392,9 @@ describe("ConversationStore", () => {
 			);
 
 			// The snapshot's own "wire-Z:attachments" supersedes the page's.
-			expect(rows(store).filter((item) => item.id === "wire-Z:attachments")).toHaveLength(1);
+			expect(rows(store).filter((item) => item.id === "wire-Z:attachments")).toEqual([
+				expect.objectContaining({ items: [expect.objectContaining({ src: "https://example.com/z-2.png" })] }),
+			]);
 		});
 
 		it("drops a page-owned attachment once the snapshot re-emits its source's attachment under a new wire id", async () => {

@@ -727,14 +727,18 @@ export const VALID_ASK_ARGS =
 export function makeReadProjectionResult(
 	thread: Thread,
 	capabilities: ThreadCapabilities = ALL_TRUE_CAPS,
-	versioned = false,
+	// A read taken at `length` recorded entries of `epoch`. The store discards a
+	// read shorter than what it holds, and a newer epoch replaces held history.
+	versioned: boolean | { epoch?: number; length?: number } = false,
 ): {
 	conversation: MobileConversation;
 	olderCursor: string | null;
 } {
+	const { epoch, length } = { epoch: 1, length: 0, ...(typeof versioned === "object" ? versioned : {}) };
+	const identity = { bootGeneration: "1", epoch, snapshot: { incarnation: "inc-1", length } };
 	return {
 		conversation: projectConversation(
-			hydrateThread(versioned ? { thread, ...V6_HISTORY_BASELINE } : { thread }, thread.evener.ref, 0),
+			hydrateThread(versioned ? { thread, ...identity } : { thread }, thread.evener.ref, 0),
 		),
 		olderCursor: null,
 	};

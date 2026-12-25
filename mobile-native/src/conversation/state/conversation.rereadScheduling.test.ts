@@ -686,7 +686,7 @@ describe("ConversationStore", () => {
 		// state that every timeline rebuild re-appends and every conversation
 		// transition clears, the lifetime main's live-owned rows gave it.
 		it("shows a warning that arrives with no active turn, and keeps it through rebuilds and transitions", async () => {
-			const store = await openProjectedThread(makeThread());
+			const store = await openProjectedThread(makeThread(), true);
 			store.getState().applyNotification(warningFrame({ title: "Provider", message: "careful" }));
 			// Displayed at once: title as its own field, the message as detail.
 			expect(rows(store)).toEqual([
@@ -703,6 +703,7 @@ describe("ConversationStore", () => {
 					turns: [{ id: "t1", itemsView: "default", status: "running" }],
 				}),
 			);
+			expect(store.getState().conversation?.turns.map((turn) => turn.id)).toEqual(["t1"]);
 			expect(rows(store).some((row) => row.kind === "failure" && row.title === "Provider")).toBe(true);
 			// A resync reread publishes a snapshot that does not carry the
 			// warning (warnings are never persisted) — the notice survives that

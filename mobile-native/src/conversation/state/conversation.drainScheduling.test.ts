@@ -1102,12 +1102,14 @@ describe("ConversationStore", () => {
 						makeTurn({ id: "t2", items: [], status: "inProgress" }),
 					],
 				}),
+				true,
 			);
 			store.getState().applyNotification(
 				historyUpdated({
 					items: [{ ...userMessageItem("answer-1", "I choose A"), turnId: "t2" }],
 				}),
 			);
+			expect(rowById(store, "answer-1")).toBeDefined();
 			// And it stays false as later frames fold: the flag is re-derived every
 			// publish, never carried forward from the model the projection wrote.
 			store.getState().applyNotification(
@@ -1131,6 +1133,7 @@ describe("ConversationStore", () => {
 					evener: evenerWith({ askPending: true, activeTurnId: "t1" }),
 					turns: [makeTurn({ id: "t1", items: [askUserItem("ask-1", VALID_ASK_ARGS)], status: "inProgress" })],
 				}),
+				true,
 			);
 
 			store.getState().applyNotification(
@@ -1138,6 +1141,7 @@ describe("ConversationStore", () => {
 					items: [{ ...userMessageItem("answer-1", "I choose A"), turnId: "t1" }],
 				}),
 			);
+			expect(rowById(store, "answer-1")).toBeDefined();
 			store.getState().applyNotification(statusChanged({ type: "active" }, { askPending: false }));
 
 			expect(store.getState().conversation?.askPending).toBe(false);
