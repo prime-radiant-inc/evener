@@ -10,9 +10,11 @@ clients converge on the same answered recap.
 it" and "Driving the web UI with superpowers-chrome:browsing". Three mechanism changes
 this card is rebuilt around, because they invert what it used to say:
 
-- **The reservation is a single `if`**: `AcceptClientMutationStart` rejects with
-  `Conflict("turn is already active")` when `snapshot.ActiveTurnID != ""`, inside the same
-  atomic execute that sets it (`agent/session_client_mutation.go:206-208`). The rejection
+- **The reservation is a single `if`**: `AcceptClientMutationStart` rejects a second
+  reply to a question with `Conflict("turn is already active")` while the first waits to
+  run or runs, inside the same atomic execute that accepts one
+  (`agent/session_client_mutation.go#answersQuestion`). Only a reply is rejected, by its
+  first line `[answers]`; any other message is accepted and runs next. The rejection
   is stamped `mutationOutcome: "notAccepted"`, `retryDisposition: "none"`
   (`agent/session_client_mutation_queue.go:184-185`) — "never auto-retried" is a wire
   field now, not a client convention.

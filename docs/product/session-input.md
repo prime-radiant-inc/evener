@@ -94,10 +94,12 @@ clients describe the timing as sending when the turn ends.
 
 What people send runs in the order the daemon accepted it, whether it arrived as
 `turn/start`, `turn/queue` or steering. Each acceptance reserves the next turn
-number, so the order also holds after a restart. A start accepted while another
-turn runs, ends or is being recovered waits for that turn, runs after the
-messages queued before it and ahead of those queued after it, and no goal
-continuation or notification turn goes in between. A Stop's hold is the one
+number, so the order also holds after a restart. A start that meets another
+turn, because a second client, a timer or a job notice began one at that moment,
+is accepted all the same. It waits for the turn that runs, ends or is being
+recovered, runs after the messages queued before it and ahead of those queued
+after it, and no goal continuation or notification turn goes in between. A
+Stop's hold is the one
 exception: the start that releases it runs first, and the parked messages and
 steers follow in their own order. Another session's message, a human-note edit
 and the daemon's own steering have no place in this order: they ride in
@@ -105,23 +107,46 @@ whichever turn runs next and get their own only when nothing else waits. The
 same goes for steering when the journal, written by an older version, does not
 say whether it or the waiting message came first.
 
+A start is refused as not accepted only when a later turn cannot give what it
+asked for. One that needs a session at rest (`requireIdle`, which scheduled runs
+send) is told that the session is busy, and its sender decides when to ask
+again. A question takes one reply: of two clients that answer it, the first
+answers, and the reply of the other goes back to its composer instead of running
+as a second message. A reply is a start whose text a question form composed (its
+first line is `[answers]`) or that names the revision of the open questions; it
+is refused while another start waits to answer or runs with the answer, and the
+second kind also when the open questions are no longer the ones it names. Any
+other text sent at that moment is an ordinary message and runs next. The turn
+limit of a session and a Stop that is being carried out refuse every start.
+
 A message sent to a stopped session wakes it, whether it was sent as a start, a
 queued message or a steer: a client may still show a turn whose daemon has just
 died, and the words belong in the session either way. A steer that finds no
 turn opens the next one. The daemon the hub starts for the message may first take
 what the last one left: a waiting message, or the turn it was
-running. The message then waits for that work and runs after it, exactly once.
-The hub names the message when it starts the daemon, so this also holds when the
-connection drops during the start and the client sends the message again. Any
-other start that meets a running turn gets the daemon's ordinary answer.
+running. The message then waits for that work and runs after it, exactly once,
+also when the connection drops during the start and the client sends the message
+again.
+
+Drain and promote act on the queue as it is when they arrive, so a turn that
+takes a message at that moment sends neither back to the person. A drain steers
+every message that still waits, whatever revision of the queue the client saw. A
+promote steers the message it names, wherever that stands now. A message a turn
+or another request took first is not sent twice, and no other message is steered
+in its place: a drain or promote that finds nothing left is applied with nothing
+to do and releases no hold. A drain is refused when the queue the client saw was
+empty and it brings no words of its own, and a promote when it names a message
+this session never queued. Cancel is refused when the message no longer stands
+where the client saw it.
 
 Drain, promote and cancel reserve the waiting messages they name before they
 take them, and nothing else runs or takes a message while it is reserved. If the
 daemon dies between the two steps, the reservation ends with it: after the
 restart the messages run in their order without a retry, and the interrupted
 request is not completed on its own. A later retry under the same id acts on the
-same messages if they all still wait and no other request reserved one;
-otherwise it is refused as not accepted.
+ones of those messages that still wait. A message that another request has
+reserved in the meantime stays with that request: a drain goes on without it, and
+a promote or cancel of it is refused as not accepted.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;

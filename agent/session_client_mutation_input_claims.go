@@ -206,7 +206,9 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 				return appwire.TargetBusy("target session is busy").NotAccepted(record.ClientMutationID)
 			}
 		}
-		if snapshot.ActiveTurnID != "" {
+		// A question takes one reply, as in Session.AcceptClientMutationStartAs.
+		// Everything else waits behind the turn that runs.
+		if answersQuestion(params) && (snapshot.ActiveTurnID != "" || startWaitsToRun(snapshot)) {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
@@ -309,12 +311,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 	var claim HeadlessInputClaim
 	found := false
 	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
-		if snapshot.InterruptFence != nil {
-			return nil
-		}
-		// A turn whose transcript is not yet recorded owns the active slot;
-		// never claim over it.
-		if owner := headlessActivePending(snapshot); owner != nil && owner.ExecutionState == "incorporated" {
+		if snapshot.InterruptFence != nil || !activeSlotFree(snapshot) {
 			return nil
 		}
 		// 1. Accepted turn/start. Selection mirrors native's oldest-first
@@ -322,9 +319,6 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 		startIDs := make([]string, 0, 1)
 		for id, pending := range snapshot.PendingExecutions {
 			if pending.Method != clientMutationMethodStart || pending.ExecutionState != "accepted" {
-				continue
-			}
-			if snapshot.ActiveTurnID != "" && snapshot.ActiveTurnID != pending.TurnID {
 				continue
 			}
 			startIDs = append(startIDs, id)
@@ -377,11 +371,6 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 			found = true
 			return nil
 		}
-		// A start that has not run holds the free slot only until something
-		// does, so it does not keep an older queue head or steer waiting.
-		if snapshot.ActiveTurnID != "" && len(startIDs) == 0 {
-			return nil
-		}
 		// 2. Claimable queue head.
 		if queueFirst {
 			entry, _, ok := claimQueueHeadInput(snapshot, queueHeadClaimOptions{reserveTurnID: true, setActiveTurnID: true})
@@ -424,21 +413,6 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessIn
 		return HeadlessInputClaim{}, false, err
 	}
 	return claim, found, nil
-}
-
-func headlessActivePending(snapshot *clientMutationSnapshot) *appwire.PendingMutation {
-	if snapshot.ActiveTurnID == "" {
-		return nil
-	}
-	for _, pending := range snapshot.PendingExecutions {
-		if (pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) &&
-			pending.TurnID == snapshot.ActiveTurnID &&
-			pending.ExecutionState == "incorporated" {
-			p := pending
-			return &p
-		}
-	}
-	return nil
 }
 
 // IncorporateClaim records that the claimed prompt's user and steering rows

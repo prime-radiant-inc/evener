@@ -1597,8 +1597,8 @@ func (s *Session) runnableUserSteeringLocked(steeringHeld bool) bool {
 // human rather than the daemon. Only that kind justifies starting a turn to
 // carry it: daemon-authored steering -- the current-task reminder, hook
 // context, a transcript pointer -- is context for whatever turn happens next,
-// and a turn started to deliver it would take the session's turn identity and
-// refuse the user's own first message with "turn is already active".
+// and a turn started to deliver it would run before the user's own first
+// message.
 func (s *Session) hasPendingUserSteering() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

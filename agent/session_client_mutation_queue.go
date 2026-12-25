@@ -506,14 +506,14 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 // is refused -- mirroring popQueueHead's QueueHeld gate (issue #174). The steer
 // stays in PendingExecutions/SteeringOrder; nothing moves, so its causal
 // provenance is never at risk (issue #146, Option C).
-//
-// A start accepted into a free slot names it before it runs, which closes
-// nothing: the order of acceptance says whether the steer or the start goes
-// first.
 func steeringCarrierRailOpen(snapshot *clientMutationSnapshot) bool {
-	if snapshot.InterruptFence != nil || snapshot.SteeringHeld {
-		return false
-	}
+	return snapshot.InterruptFence == nil && !snapshot.SteeringHeld && activeSlotFree(snapshot)
+}
+
+// activeSlotFree reports whether no turn holds the active slot. A start
+// accepted into a free slot names it before it runs, which holds nothing: the
+// order of acceptance says what runs first.
+func activeSlotFree(snapshot *clientMutationSnapshot) bool {
 	if snapshot.ActiveTurnID == "" {
 		return true
 	}
@@ -971,6 +971,9 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 	if err != nil {
 		return appwire.TurnDrainAsSteerResponse{}, err
 	}
+	if lookup.Disposition != clientMutationDispositionReplayed && lookup.Record.OperationState == clientMutationOperationTerminal {
+		return response, nil // Its messages left the queue before it came.
+	}
 	// Only a FRESH application unparks (see the queue accept's note).
 	if lookup.Disposition != clientMutationDispositionReplayed {
 		s.unparkRootDelegateAttention()
@@ -1286,6 +1289,9 @@ func (s *Session) AcceptClientMutationPromoteQueuedAsSteerAs(params appwire.Turn
 	if err != nil {
 		return appwire.TurnPromoteQueuedAsSteerResponse{}, err
 	}
+	if lookup.Disposition != clientMutationDispositionReplayed && lookup.Record.OperationState == clientMutationOperationTerminal {
+		return response, nil // Its messages left the queue before it came.
+	}
 	// Only a FRESH application unparks (see the queue accept's note).
 	if lookup.Disposition != clientMutationDispositionReplayed {
 		s.unparkRootDelegateAttention()
@@ -1544,17 +1550,22 @@ func releaseDeadQueueReservations(snapshot *clientMutationSnapshot) {
 	}
 }
 
-// retakeQueueReservation gives a retried record its queue entries back, or
-// rejects it when another mutation reserved one of them in the meantime.
-// Entries that already left the queue are the effect's to refuse.
+// retakeQueueReservation gives a retried record its queue entries back. A drain
+// goes on without the ones another mutation reserved in the meantime; a record
+// left with none is rejected. Entries that already left the queue are the
+// effect's to settle.
 func retakeQueueReservation(snapshot *clientMutationSnapshot, record *clientMutationRecord) {
-	for _, entryID := range record.StableQueueEntryIDs {
-		if clientMutationQueueEntryReserved(snapshot, entryID) {
-			rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
-			break
-		}
-	}
 	record.reservationReleased = false
+	free := slices.DeleteFunc(slices.Clone(record.StableQueueEntryIDs), func(entryID string) bool {
+		return clientMutationQueueEntryReserved(snapshot, entryID)
+	})
+	switch {
+	case len(free) == len(record.StableQueueEntryIDs):
+	case len(free) > 0 && record.Method == clientMutationMethodDrain:
+		record.StableQueueEntryIDs = free
+	default:
+		rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
+	}
 }
 
 func clientMutationQueueEntryIndex(entries []clientMutationQueueEntry, id string) int {
@@ -1566,27 +1577,18 @@ func clientMutationQueueEntryIndex(entries []clientMutationQueueEntry, id string
 	return -1
 }
 
-func takeClientMutationQueueEntries(
-	queue []clientMutationQueueEntry,
-	ids []string,
-) (selected []clientMutationQueueEntry, remaining []clientMutationQueueEntry, foundAll bool) {
-	selected = make([]clientMutationQueueEntry, 0, len(ids))
-	selectedIDs := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		index := clientMutationQueueEntryIndex(queue, id)
-		if index < 0 {
-			return nil, queue, false
-		}
-		selected = append(selected, queue[index])
-		selectedIDs[id] = struct{}{}
-	}
-	remaining = make([]clientMutationQueueEntry, 0, len(queue)-len(selected))
+// takeClientMutationQueueEntries splits queue into the entries ids names and
+// the rest, both in queue order. An id no entry has is not reported.
+func takeClientMutationQueueEntries(queue []clientMutationQueueEntry, ids []string) (selected, remaining []clientMutationQueueEntry) {
+	remaining = make([]clientMutationQueueEntry, 0, len(queue))
 	for _, entry := range queue {
-		if _, selected := selectedIDs[entry.ID]; !selected {
+		if slices.Contains(ids, entry.ID) {
+			selected = append(selected, entry)
+		} else {
 			remaining = append(remaining, entry)
 		}
 	}
-	return selected, remaining, true
+	return selected, remaining
 }
 
 func (s *Session) reflectDurableClientSteering() {
@@ -1686,9 +1688,7 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 // reconnect projections read the already-restored fields.
 func (s *Session) restoreDurableClientMutationQueues() {
 	// The turn this process inherited from the durable snapshot, and only when a
-	// client turn/start owns it. See the recoveredTurnID field doc: a
-	// queue-origin owner leaves it empty on purpose, so no follow-up start is
-	// admitted behind a turn the claim path would never take.
+	// client turn/start owns it (see the recoveredTurnID field).
 	s.recoveredTurnID = s.recoveredStartTurnID()
 	incorporated := make(map[string]string, len(s.restoredClientMutationTurns))
 	maps.Copy(incorporated, s.restoredClientMutationTurns)
@@ -2281,8 +2281,8 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 // returned before incorporating anything -- which is what a cancelled context
 // does, and a Stop is what cancels it. Without the second, the message leaves
 // the queue, never runs, and its turn id pins ActiveTurnID for the life of the
-// process, so every later turn/start is refused with "turn is already active"
-// (katas e519 + nss1).
+// process, so no steer gets a carrier and no turn of the daemon's own gets a
+// name (katas e519 + nss1).
 //
 // The record goes back to the not-yet-visible projection a fresh queue entry
 // starts in, not the reflected state a genuine incorporation earns: nothing was
