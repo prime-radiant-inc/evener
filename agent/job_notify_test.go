@@ -1373,6 +1373,7 @@ func TestJobNotificationFromRecordLabelFields(t *testing.T) {
 				JobID:       "job_A",
 				Type:        jobstore.JobShell,
 				Status:      jobstore.StatusCompleted,
+				TerminalGen: "gen_A",
 				Description: tt.description,
 				Command:     tt.command,
 				Task:        tt.task,
@@ -1383,6 +1384,9 @@ func TestJobNotificationFromRecordLabelFields(t *testing.T) {
 			}
 			if n.Intent != "caller's rationale" {
 				t.Fatalf("notification intent = %q, want the caller's rationale", n.Intent)
+			}
+			if n.TerminalGen != "gen_A" {
+				t.Fatalf("notification generation = %q, want the job's finish generation", n.TerminalGen)
 			}
 		})
 	}
