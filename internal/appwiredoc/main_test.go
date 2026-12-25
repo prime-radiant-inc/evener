@@ -38,6 +38,35 @@ func FuzzFieldsOf(f *testing.F) {
 	})
 }
 
+func TestFieldsOfOnlyDescribesStructs(t *testing.T) {
+	type sample struct {
+		Visible string `json:"visible,omitempty"`
+		Ignored string `json:"-"`
+		Default int
+		hidden  bool
+	}
+	_ = sample{}.hidden
+
+	for name, typ := range map[string]reflect.Type{
+		"nil":             nil,
+		"int":             reflect.TypeFor[int](),
+		"pointer":         reflect.TypeFor[*sample](),
+		"slice of struct": reflect.TypeFor[[]sample](),
+	} {
+		if got := fieldsOf(typ); got != nil {
+			t.Fatalf("fieldsOf(%s) = %+v, want nil", name, got)
+		}
+	}
+
+	want := []fieldView{
+		{JSON: "visible", GoType: "string", Omitempty: true},
+		{JSON: "Default", GoType: "int"},
+	}
+	if got := fieldsOf(reflect.TypeFor[sample]()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("fieldsOf(sample) = %+v, want %+v", got, want)
+	}
+}
+
 func TestRun(t *testing.T) {
 	stderr, err := os.CreateTemp(t.TempDir(), "stderr")
 	if err != nil {

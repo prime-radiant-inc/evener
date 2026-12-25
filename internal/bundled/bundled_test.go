@@ -32,6 +32,21 @@ func FuzzAssets(f *testing.F) {
 	})
 }
 
+func TestEmbeddedAssetRootsAreNonEmpty(t *testing.T) {
+	for name, root := range map[string]func() fs.FS{
+		"agents":  Agents,
+		"skills":  Skills,
+		"plugins": Plugins,
+	} {
+		t.Run(name, func(t *testing.T) {
+			entries, err := fs.ReadDir(root(), ".")
+			if err != nil || len(entries) == 0 {
+				t.Fatalf("embedded assets unavailable: entries=%d err=%v", len(entries), err)
+			}
+		})
+	}
+}
+
 func TestMustSubPanics(t *testing.T) {
 	old := subFS
 	subFS = func(fs.FS, string) (fs.FS, error) { return nil, errors.New("broken") }
