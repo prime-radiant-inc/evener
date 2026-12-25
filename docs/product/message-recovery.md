@@ -107,8 +107,10 @@ evidence row beside the live successor, and the wire's settlement or removal
 retires it with the rest. The live successor always owns the row and its
 controls, whether a press or an automatic history check requeued the message
 and wherever the evidence row sorts. When a daemon stops before it settles such
-a message, its saved session cannot prove the outcome: Retry stays disabled,
-and **Edit message** and **Remove from queue** let later messages move.
+a message, its saved session cannot prove the outcome. Retry stays disabled: the
+browser [sends the original again by itself](#a-message-whose-session-has-no-daemon).
+**Edit message** and **Remove from queue** stay available while the message is
+uncertain, and let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
@@ -249,9 +251,9 @@ has died, no daemon can answer, and only one of those messages would start one.
 
 A message can be on its way when the hub or the session's daemon goes. Its
 outcome is then unknown, and while no daemon runs the session no later read can
-tell: only a request starts one. The iPhone and the Android client therefore
-send the original again when a read establishes, as for a Stop, that no daemon
-runs the session. A note save goes the same way.
+tell: only a request starts one. The browser, the iPhone and the Android client
+therefore send the original again when a read establishes, as for a Stop, that no
+daemon runs the session. A note save goes the same way.
 
 - A message the read names, in the history or as
   [input the session still holds](#input-a-stopped-session-still-holds), is
@@ -262,11 +264,13 @@ runs the session. A note save goes the same way.
   This also holds when the first request arrives after all.
 - When no answer comes again, the client waits before it sends the message once
   more: 1 second, then doubling to every 30 seconds, for as long as it is
-  connected and whether or not a screen shows the session. It neither reads nor
-  sends once nothing is uncertain.
-- A Stop pressed after the message wins. The message is held like the others of
-  that Stop, with **Send now** and Discard or Cancel. A discarded message never
-  goes again.
+  connected and whether or not a screen shows the session. The browser starts at
+  2 seconds and doubles to a minute. A client neither reads nor sends once
+  nothing is uncertain.
+- A Stop pressed after the message wins. On the phones the message is held like
+  the others of that Stop, with **Send now** and Discard or Cancel. In the
+  browser it stays delivery-uncertain with its Edit and Remove, and the messages
+  behind it go on. A discarded or removed message never goes again.
 - A session that a person must resume keeps its messages until then, the
   uncertain ones too. A deleted session refuses the message and starts no
   daemon.

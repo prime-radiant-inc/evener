@@ -7,6 +7,7 @@ import {
   needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
+  servedWithoutDaemon,
   TURN_CONTINUATION_TEXT,
 } from "@evener/appwire-client";
 // threads.ts tracks the ThreadModel for every ref currently open in a pane,
@@ -2267,6 +2268,11 @@ export function notifyReadyForMutationDispatch(refs: Iterable<string>): void {
 export function transientRefusalRetryPending(targetRef: string): boolean {
   return transientRefusalCancels.has(targetRef);
 }
+
+// When the unanswered requests of a session no daemon runs may go out again,
+// per ref. Each may start a daemon, so while they stay unanswered the pauses
+// between them double up to a minute, the pace of an idle recovery scan.
+const daemonlessResends = new Map<string, { pauseMs: number; dueAt: number }>();
 
 function handleDiscoveredMutations(
   runtime: MutationRuntime,
@@ -6661,15 +6667,25 @@ async function publishAndReconcileThreadHydration(
         // Saved snapshots contain no authoritative daemon receipt history, even
         // after an incompatible daemon has been stopped. Persist uncertainty so
         // reopening that saved snapshot cannot release an already accepted send.
-        if (
-          !mutationStateAuthoritative ||
-          published.status.type === "restartRequired" ||
-          published.status.type === "notLoaded"
-        ) {
+        // Where the hub establishes that no daemon runs the session, no later
+        // read can tell either: only a request starts one, so the originals go
+        // out again. A session that waits to be resumed keeps them.
+        const live =
+          mutationStateAuthoritative &&
+          published.status.type !== "restartRequired" &&
+          published.status.type !== "notLoaded";
+        const resends =
+          !live &&
+          servedWithoutDaemon(hydration.response) &&
+          hydration.response.thread.evener.resumeRequired !== true &&
+          performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
+        if (live) {
+          daemonlessResends.delete(ref);
+        } else {
           await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
-            if (record.state === "submitting")
+            if (record.state === "submitting" && (!resends || record.method === "thread/clear"))
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
           }
           // Only a message behind a parked Clear can start a stopped session,
@@ -6690,7 +6706,8 @@ async function publishAndReconcileThreadHydration(
             }
           }
           notifyMutationPersistence([ref]);
-        } else {
+        }
+        if (live || resends) {
           // restoreProvenAbsent reopens EVERY blockedUnknown row of the ref
           // that this read did not name. A scoped caller must reopen only its
           // own record: every other blocked row joins the set this reopen
@@ -6721,6 +6738,10 @@ async function publishAndReconcileThreadHydration(
           // the fallback's own storage failure waives it - exactly the
           // storage-blocked waiver.
           const requeued = await runtime.dispatcher.restoreProvenAbsent(ref, reopenExcludedIds);
+          if (resends && requeued.length > 0) {
+            const pauseMs = Math.min(60_000, 2 * (daemonlessResends.get(ref)?.pauseMs ?? 1_000));
+            daemonlessResends.set(ref, { pauseMs, dueAt: performance.now() + pauseMs });
+          }
           noteCommittedOutboxRows(
             ref,
             requeued.map((row) => ({ clientMutationId: row.clientMutationId, undelivered: row.state !== "canceled" })),
@@ -7847,6 +7868,7 @@ async function handleReady(
 ): Promise<void> {
   const targetedResync = targetRef !== undefined;
   if (targetRef) dispatchableMutationRefs.delete(targetRef);
+  else daemonlessResends.clear();
   const runtime = getMutationRuntime();
   const discoveredPinnedRefs =
     runtime && !targetedResync
@@ -10092,6 +10114,7 @@ export function resetThreadsStoreForTests(): void {
   mutationStateGenerations.clear();
   discoveryReadGenerations.clear();
   dispatchableMutationRefs.clear();
+  daemonlessResends.clear();
   for (const cancelRetry of transientRefusalCancels.values()) cancelRetry();
   transientRefusalCancels.clear();
   for (const retry of resumeRetries.values()) retry.cancel?.();
