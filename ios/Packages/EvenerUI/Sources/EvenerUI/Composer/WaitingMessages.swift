@@ -3,9 +3,10 @@ import EvenerDesign
 import SwiftUI
 
 /// The person's messages that have not reached the agent and can still be
-/// acted on: queued behind the turn, held by a Stop, of unknown delivery, or
-/// refused by the hub. A message simply on its way is the transcript's to
-/// show; it has nothing to decide.
+/// acted on: queued behind the turn, held by a Stop, of unknown delivery,
+/// waiting for a history the hub could not read, or refused by the hub. A
+/// message simply on its way is the transcript's to show; it has nothing to
+/// decide.
 struct WaitingMessages: View {
     let scope: SessionScope
     let revealDraft: () -> Void
@@ -203,10 +204,13 @@ struct WaitingEntry: Identifiable, Hashable {
 
     enum State: Hashable {
         case queued
-        /// In the queue of a session a Stop put at rest.
+        /// In the queue of a session at rest: it goes with the next turn. Whether
+        /// a Stop left it there is not known here.
         case parked
         /// It went out and no read could confirm what became of it.
         case uncertain
+        /// It never left the phone: the hub could not read the conversation.
+        case awaitingHistory
         /// It never left the phone: a Stop came first.
         case heldByStop(canSend: Bool)
         case refused(reason: String?, sessionGone: Bool)
@@ -236,6 +240,7 @@ struct WaitingEntry: Identifiable, Hashable {
         source = .row(row)
         state =
             switch row.state {
+            case _ where row.awaitsHistory: .awaitingHistory
             case .queued, .sending, .nextTurn: .queued
             case .held: .parked
             case .uncertain: .uncertain
@@ -299,7 +304,7 @@ struct WaitingEntry: Identifiable, Hashable {
         if case .refused = source { return actions.contains(.steerNow) }
         return switch state {
         case .parked, .heldByStop: true
-        case .queued, .uncertain, .refused, .notSent: false
+        case .queued, .uncertain, .awaitingHistory, .refused, .notSent: false
         }
     }
 }
@@ -361,9 +366,11 @@ private struct WaitingRow: View {
         case .queued:
             Text("Queued · sends when this turn ends", comment: "Under a queued message.")
         case .parked:
-            Text("Held · you stopped this turn", comment: "Under a queued message a Stop left waiting.")
+            Text("Queued · sends with the next turn", comment: "Under a queued message while the session rests.")
         case .uncertain:
             Text("Sent · not confirmed yet", comment: "Under a message that went out with no answer back.")
+        case .awaitingHistory:
+            Text("Conversation couldn’t load")
         case .heldByStop(let canSend):
             if canSend {
                 Text("Not sent · you stopped the turn first", comment: "Under a message a Stop held before it left the phone.")

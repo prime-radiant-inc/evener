@@ -22,7 +22,6 @@ import {
   decideSteerRoute,
   type FileMentionTarget,
   hasForeignHarness,
-  markerText,
   mergeDraftText,
   mergeSlashCommands,
   NO_ACTIVE_TURN,
@@ -120,6 +119,7 @@ import { maskSkillAtoms, type SkillEditorValue } from "./skillDocument";
 import type { ComposerSourceState } from "./sourceState";
 import { recordStoplessComposer } from "./stoplessComposer";
 import { pushRecoveryRefusal, unbackedAttachmentRangesIn } from "./submitProtocol";
+import { UnbackedAttachmentNotice } from "./UnbackedAttachmentNotice";
 import { type ComposerSubmission, useBuiltinSubmission } from "./useBuiltinSubmission";
 import { resolveCompletionTokens, useFileCompletion } from "./useFileCompletion";
 import { useInlineStopReady } from "./useInlineStopReady";
@@ -1602,23 +1602,12 @@ function ComposerWithSubmission({
                 here would change a draft the person cannot see or reach. One
                 condition, not a second parallel check that could drift. */}
             {!askPending && hasUnbackedReference && (
-              <InlineNotice
-                tone="danger"
-                live="off"
+              <UnbackedAttachmentNotice
                 data-testid="composer-unbacked-image"
-                action={
-                  <Button size="sm" type="button" onClick={handleRemoveUnbackedMarkers}>
-                    Remove the reference
-                  </Button>
-                }
-              >
-                {`The attachment reference ${unbackedReferences
-                  .map((range) => markerText(range.marker, range.kind))
-                  .join(", ")} referred to here is not attached in this composer. `}
-                {acceptsAttachments
-                  ? "Attach the replacement beside it first, then use Remove the reference once the preview appears, before sending."
-                  : "Remove the reference to send your text."}
-              </InlineNotice>
+                references={unbackedReferences}
+                acceptsAttachments={acceptsAttachments}
+                onRemove={handleRemoveUnbackedMarkers}
+              />
             )}
             {!askPending && !acceptsAttachments && hasAttachments && (
               <InlineNotice tone="neutral" live="off">

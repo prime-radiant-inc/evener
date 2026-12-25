@@ -455,7 +455,7 @@ public final class ComposerStore {
             statusType: thread?.status.type ?? "",
             capabilities: thread?.capabilities ?? ThreadCapabilities(),
             queueDepth: thread?.queue?.depth ?? 0,
-            hasPendingSend: runtime.hasPendingSend(to: ref),
+            hasPendingSend: runtime.hasPendingSend(to: ref, on: thread),
             connected: runtime.isConnected,
             recovery: recovery,
             policy: .native,
@@ -599,14 +599,14 @@ public final class ComposerStore {
             verb = .send
         } else {
             verb = try self.verb(for: thread.sendDecision(
-                hasPendingSend: runtime.hasPendingSend(to: ref), connected: runtime.isConnected))
+                hasPendingSend: runtime.hasPendingSend(to: ref, on: thread), connected: runtime.isConnected))
         }
         let input = ComposerInput.build(text: text)
         return try runtime.submit(verb, to: MutationTarget(thread), input: input, composerText: text, barrier: barrier)
     }
 
     private func verb(for decision: SendQueueDecision) throws -> ComposerVerb {
-        guard let verb = ComposerVerb(decision) else { throw ComposerSubmitError.unavailable }
+        guard let verb = ComposerVerb(decision, recovery: recovery) else { throw ComposerSubmitError.unavailable }
         return verb
     }
 
@@ -645,6 +645,11 @@ public final class ComposerStore {
     /// with its attachments restaged, and drops the refused row.
     public func restoreRefused(_ clientMutationId: String) throws {
         guard let record = runtime.store.recovery(clientMutationId), record.targetRef == ref else { return }
+        try restore(record)
+        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
+    }
+
+    private func restore(_ record: MutationRecord) throws {
         guard record.canRestoreDraft else { throw WaitingMessageError.unavailable }
         let input = record.displayInput ?? []
         var restored: [ComposerAttachment] = []
@@ -692,7 +697,6 @@ public final class ComposerStore {
                 )
             }
         }
-        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
     }
 
     // MARK: Waiting messages
@@ -729,17 +733,21 @@ public final class ComposerStore {
     // Ported from mobile-native/src/session/ghosts.ts (queueGhosts,
     // whatCanActNow, ghostActionTarget) and the queued-message handlers of
     // mobile-native/src/screens.tsx (queuedGhostAction). Left out: edit and
-    // remove of a message still in this phone's own outbox, which the
-    // mutation runtime does not offer yet.
+    // remove of a message in this phone's own outbox that is on its way.
 
     /// What `row` can be asked to do now. A queued message's actions go to
     /// the session's daemon, so none are on offer while the hub is away or the
     /// session is shut down, and none for an entry the hub gave no id or that
     /// has left the queue. This phone's own message can only be dropped, and
-    /// only once its delivery is unknown.
+    /// only once its delivery is unknown; while the hub cannot read the
+    /// session's history, it can always be taken back.
     public func actions(for row: PendingRow) -> Set<WaitingMessageAction> {
         switch row.origin {
-        case .pending:
+        case .pending(let clientMutationId):
+            if runtime.historyUnreadable(ref),
+               let record = runtime.store.waitingInput(clientMutationId, targetRef: ref) {
+                return record.canRestoreDraft ? [.edit, .remove] : [.remove]
+            }
             return row.state == .uncertain ? [.remove] : []
         case .queue:
             guard runtime.isConnected, let thread = source.thread, !shutDownStatuses.contains(thread.status.type),
@@ -791,8 +799,8 @@ public final class ComposerStore {
         return (text, mentions, selections.filter { !inline.contains($0) })
     }
 
-    /// Steers a queued message into the work underway now, or sends one a
-    /// Stop parked. It goes through the outbox like any steer.
+    /// Steers a queued message into the work underway now, or sends one whose
+    /// session rests. It goes through the outbox like any steer.
     @discardableResult
     public func steerNow(_ row: PendingRow) throws -> MutationRecord {
         let barrier = runtime.stopBarrier(for: ref)
@@ -830,7 +838,8 @@ public final class ComposerStore {
         switch row.origin {
         case .pending(let clientMutationId):
             let removed = try takeBack(clientMutationId) {
-                try runtime.discardUndelivered(clientMutationId, on: ref)
+                try runtime.withdraw(clientMutationId, on: ref)
+                    || runtime.discardUndelivered(clientMutationId, on: ref)
             }
             guard removed else { throw WaitingMessageError.unavailable }
         case .queue:
@@ -850,7 +859,21 @@ public final class ComposerStore {
     /// draft before the message leaves, so a removal that fails never loses
     /// it; it then throws `movedButStillQueued`.
     public func edit(_ row: PendingRow) async throws {
-        guard actions(for: row).contains(.edit), let thread = source.thread,
+        guard actions(for: row).contains(.edit) else { throw WaitingMessageError.unavailable }
+        if case .pending(let clientMutationId) = row.origin {
+            guard var record = runtime.store.waitingInput(clientMutationId, targetRef: ref) else {
+                throw WaitingMessageError.unavailable
+            }
+            record.deliveryUncertain = record.attempted || record.state != .submitting
+            try restore(record)
+            do {
+                try takeBack(clientMutationId) { try runtime.withdraw(clientMutationId, on: ref) }
+            } catch {
+                throw WaitingMessageError.movedButStillQueued
+            }
+            return
+        }
+        guard let thread = source.thread,
             let entry = liveEntry(of: row, in: thread),
             let editable = editableDraft(at: entry.index, in: thread)
         else { throw WaitingMessageError.unavailable }
@@ -915,8 +938,8 @@ public final class ComposerStore {
 
 /// What a message waiting to reach the agent can be asked to do.
 public enum WaitingMessageAction: Hashable, Sendable {
-    /// Steer it into the work underway now; for a queue a Stop parked, send
-    /// it now.
+    /// Steer it into the work underway now; for the queue of a session at rest,
+    /// send it now.
     case steerNow
     /// Bring its text back into the draft and take it out of the queue.
     case edit

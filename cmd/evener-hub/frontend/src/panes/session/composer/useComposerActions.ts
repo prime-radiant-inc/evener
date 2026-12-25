@@ -79,7 +79,7 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
   const mutationAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(ref));
   const mutationWriteStalled = useThreadsStore((s) => s.mutationWriteStalled);
   const submitting = useComposerSubmitting(ref);
-  const pendingSendEntries = usePendingTurnEntries(ref, "send");
+  const pendingEntries = usePendingTurnEntries(ref);
   const toasts = useToasts();
   const {
     text,
@@ -166,7 +166,7 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
     recoveryOperationBusy ||
     builtinOperationBusy;
   const availability = model
-    ? composerAvailability(model, ownPendingSend(pendingSendEntries), recoveryRequired, {
+    ? composerAvailability(model, ownPendingSend(pendingEntries), recoveryRequired, {
         uncertainMessages: blockedMutations.length > 0,
         stopInFlight: stopping,
         queuedNonSend: hasQueuedNonSend(ref),
@@ -689,7 +689,7 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
     const state = threadsStore.getState();
     return composerAvailability(
       target,
-      ownPendingSend(pendingTurnEntries(targetRef, "send")),
+      ownPendingSend(pendingTurnEntries(targetRef)),
       state.restartBlockingObligations.has(targetRef),
       {
         uncertainMessages: hasBlockedUnknown(targetRef),

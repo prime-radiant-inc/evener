@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -29,25 +30,39 @@ type recordedRound struct {
 	// over is whether a reopen marker or a recorded failure followed the
 	// round, so that nothing in it ended the turn.
 	over bool
+	// spent is how many rounds with calls the execution recorded, this one
+	// included.
+	spent int
 }
 
-// lastRecordedRounds reads the last model round of every execution named true
-// in executions.
-func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], executions map[string]bool) map[string]*recordedRound {
-	rounds := map[string]*recordedRound{}
+// lastRecordedRounds reads the last model round of every execution unsettled
+// names, and which of them have their completion. A reopen marker takes the
+// completion before it back.
+func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], unsettled map[string]bool) (rounds map[string]*recordedRound, ended map[string]bool) {
+	rounds, ended = map[string]*recordedRound{}, map[string]bool{}
 	started := map[string]time.Time{}
 	for _, entry := range entries {
 		turn := entry.Turn
-		if turn.Format == 0 || turn.OriginalOrdinal != nil || !executions[turn.TurnID] {
+		if turn.Format == 0 || turn.OriginalOrdinal != nil || !unsettled[turn.TurnID] {
 			continue
 		}
 		if started[turn.TurnID].IsZero() || turn.Kind == schema.TurnReopen {
 			started[turn.TurnID] = turn.Timestamp
 		}
+		if turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnCompletion {
+			ended[turn.TurnID] = turn.Kind == schema.TurnCompletion
+		}
 		round := rounds[turn.TurnID]
 		switch {
 		case turn.Kind == schema.TurnAssistant:
-			rounds[turn.TurnID] = &recordedRound{started: started[turn.TurnID], assistant: turn, unresolved: assistantToolCalls(turn.Message)}
+			next := &recordedRound{started: started[turn.TurnID], assistant: turn, unresolved: assistantToolCalls(turn.Message)}
+			if round != nil {
+				next.spent = round.spent
+			}
+			if len(next.unresolved) > 0 {
+				next.spent++
+			}
+			rounds[turn.TurnID] = next
 		case round == nil:
 		case turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnFailure:
 			round.over = true
@@ -65,7 +80,7 @@ func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], executions map
 			}
 		}
 	}
-	return rounds
+	return rounds, ended
 }
 
 // answer is the entry that gave the round's final answer, or nil when the turn
@@ -137,6 +152,20 @@ func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
 	return message
 }
 
+// settleEndedInputs settles the client message of every turn ended names, whose
+// completion the transcript holds: that turn is over, and only the disk kept
+// its message owed.
+func (s *Session) settleEndedInputs(ended map[string]bool, failed func(error)) {
+	for _, turnID := range slices.Sorted(maps.Keys(ended)) {
+		if !ended[turnID] {
+			continue
+		}
+		if _, err := s.settleEndedInput(turnID); err != nil {
+			failed(unfinishedAnswer(err))
+		}
+	}
+}
+
 // finishAnsweredExecutions finishes every open execution whose final answer the
 // transcript holds in its last round: the user has that answer, so running the
 // turn again would give another. It marks each closed in executions and reports
@@ -146,7 +175,7 @@ func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
 // are written, as when a turn ends normally: a crash in between leaves an open
 // execution that owes no run, which the next restore finishes the same way. A
 // turn an accepted Stop names stays the Stop's to end.
-func (s *Session) finishAnsweredExecutions(rounds map[string]*recordedRound, executions map[string]bool) bool {
+func (s *Session) finishAnsweredExecutions(rounds map[string]*recordedRound, executions map[string]bool, failed func(error)) bool {
 	recorded := false
 	for _, turnID := range slices.Sorted(maps.Keys(rounds)) {
 		if !executions[turnID] {
@@ -157,24 +186,32 @@ func (s *Session) finishAnsweredExecutions(rounds map[string]*recordedRound, exe
 		if answer == nil {
 			continue
 		}
-		settled, err := s.settleAnsweredInput(turnID)
-		if settled {
-			executions[turnID] = false
-			var wrote bool
-			wrote, err = s.recordAnsweredTurnEnd(turnID, round, answer)
-			recorded = recorded || wrote
-		}
+		settled, err := s.settleEndedInput(turnID)
 		if err != nil {
-			s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: fmt.Sprintf("finishing an answered turn failed: %v", err)})
+			failed(unfinishedAnswer(err))
 		}
+		if !settled {
+			continue
+		}
+		executions[turnID] = false
+		wrote, err := s.recordAnsweredTurnEnd(turnID, round, answer)
+		if err != nil {
+			failed(unfinishedAnswer(err))
+		}
+		recorded = recorded || wrote
 	}
 	return recorded
 }
 
-// settleAnsweredInput retires the client message turnID ran for, if any. It
+func unfinishedAnswer(err error) error {
+	return fmt.Errorf("finishing an answered turn failed: %w", err)
+}
+
+// settleEndedInput retires the client message turnID ran for, if any. It
 // reports false when the turn is not this recovery's to finish: a Stop names
-// it, or its message is still in another state than running.
-func (s *Session) settleAnsweredInput(turnID string) (bool, error) {
+// it, or its message is still in another state than running. A settled message
+// the disk refused to save is an error beside true.
+func (s *Session) settleEndedInput(turnID string) (bool, error) {
 	if s.clientMutations == nil {
 		return true, nil
 	}
@@ -189,8 +226,8 @@ func (s *Session) settleAnsweredInput(turnID string) (bool, error) {
 		if !s.clientMutationUserTranscriptIncorporated(id, turnID) {
 			return false, nil
 		}
-		if err := s.completeClientMutationTurn(id); err != nil {
-			return false, err
+		if _, err := s.completeClientMutationTurnWithState(id, "terminal"); err != nil {
+			return errors.Is(err, errClientMutationUnsaved), err
 		}
 	}
 	return true, nil
@@ -240,23 +277,29 @@ func (s *Session) recordAnsweredTurnEnd(turnID string, round *recordedRound, ans
 	return recorded || rec.Recorded, err
 }
 
-// recordCutOffResults records what restore found missing from the last round of
-// turnID, whose reopen marker is recorded: a result for every call the round
-// left without one. The marker comes first, so readers know that the call's run
-// had ended and the result only explains it. A crash in between leaves the
-// round as it was, and the next restore finds the same calls again.
-func (s *Session) recordCutOffResults(turnID string) {
+// resumeCutOffRound goes on from the last round turnID recorded before it was
+// cut short, its reopen marker being recorded: the rounds it ran stay spent, and
+// every call that round left without a result gets one. The marker comes first,
+// so readers know that the call's run had ended and the result only explains it.
+// A crash in between leaves the round as it was, and the next restore finds the
+// same calls again. It returns the error of a write that did not record them.
+func (s *Session) resumeCutOffRound(turnID string) error {
 	s.mu.Lock()
 	round := s.cutOffRounds[turnID]
 	delete(s.cutOffRounds, turnID)
+	if round != nil {
+		s.execution.spentRounds = round.spent
+	}
 	s.mu.Unlock()
 	if round == nil {
-		return
+		return nil
 	}
 	round.over = true
-	if _, err := s.recordMissingResults(turnID, round); err != nil {
+	_, err := s.recordMissingResults(turnID, round)
+	if err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 	}
+	return err
 }
 
 // recordMissingResults records a result for every call of round that has none,

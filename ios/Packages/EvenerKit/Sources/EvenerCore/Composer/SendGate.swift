@@ -230,8 +230,9 @@ public struct SessionControls: Hashable, Sendable {
         statusType == ThreadStatusValue.idle || statusType == ThreadStatusValue.systemError
     }
 
-    /// A Stop parks the queue: the session rests with messages still queued,
-    /// which an unparked queue never does.
+    /// The session rests with messages still queued: a Stop parked them, or the
+    /// session cannot record its transcript and runs them by itself once it
+    /// can. Nothing here tells the two apart.
     public static func isQueueParked(statusType: String, queueDepth: Int) -> Bool {
         isResting(statusType: statusType) && queueDepth > 0
     }
@@ -392,11 +393,12 @@ extension ThreadModel {
 }
 
 extension ComposerVerb {
-    /// The verb a Send decision submits; nil when the decision offers none.
-    init?(_ decision: SendQueueDecision) {
+    /// The verb a Send decision submits on a session with that recovery face;
+    /// nil when the decision offers none.
+    init?(_ decision: SendQueueDecision, recovery: SendQueueRecovery) {
         switch decision.action {
-        case .send: self = decision.reason == .recoverySend ? .resumeAndSend : .send
-        case .queue: self = .queue
+        case .send: self = recovery == .sendResumes ? .resumeAndSend : .send
+        case .queue: self = recovery == .sendResumes ? .resumeAndQueue : .queue
         case .resume: self = .send
         case .none: return nil
         }

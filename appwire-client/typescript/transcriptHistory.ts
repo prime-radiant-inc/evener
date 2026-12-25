@@ -5,6 +5,7 @@
 
 import { compareBootGeneration, liveBootGeneration } from "./bootGeneration";
 import { historyFallback, historyReplacesWindow, historyServingFacts } from "./historyServing";
+import { isInProgressStatus } from "./itemFailure";
 import type { HistoryState, ItemModel, OlderFrontier, QuotaRetryOutputBaseline, ThreadModel, TurnModel } from "./model";
 import { comparePositions, SYSTEM_PRELUDE_TURN_ID } from "./model";
 import {
@@ -19,6 +20,7 @@ import {
   withOlderFrontier,
 } from "./olderFrontier";
 import { isQuietYield } from "./quietYield";
+import { SHUT_DOWN_STATUSES } from "./submitRouting";
 import { parseArgs, str } from "./toolCallText";
 import { liveCodeCallRaw } from "./toolEvidence";
 
@@ -943,8 +945,8 @@ function displayTurns(
   return turns;
 }
 
-// Applies the display filter while keeping the array's identity when nothing
-// was dropped, so unchanged turns stay referentially stable for readers.
+// Applies a display rule to every turn, keeping the array's identity when it
+// changed none, so unchanged turns stay referentially stable for readers.
 function visibleTurns(turns: TurnModel[], visible: (turn: TurnModel) => TurnModel): TurnModel[] {
   let changed = false;
   const shown = turns.map((turn) => {
@@ -953,6 +955,38 @@ function visibleTurns(turns: TurnModel[], visible: (turn: TurnModel) => TurnMode
     return next;
   });
   return changed ? shown : turns;
+}
+
+// Whether no daemon can finish a call this model shows as running: the session
+// is shut down, on the word of a read its owner's absence backs. A saved read
+// that stands in for an unanswered daemon says nothing about that daemon, and
+// neither does a model put together without a read, which has no status.
+function callsAreCutOff(model: ThreadModel): boolean {
+  return SHUT_DOWN_STATUSES.has(model.status?.type) && !historyFallback(model.servingFacts);
+}
+
+// Each turn is read once and keeps one settled object, itself when nothing in
+// it was cut off, so readers do not re-render unchanged turns.
+const cutOffTurns = new WeakMap<TurnModel, TurnModel>();
+
+// A cut-off call shows the status its interruption is recorded with once the
+// session is restored. History keeps the call as recorded: a client compares
+// versions, not statuses, and only the session's records settle it.
+function withCutOffCalls(turn: TurnModel): TurnModel {
+  let settled = cutOffTurns.get(turn);
+  if (!settled) {
+    const running = (item: ItemModel) => item.type === "commandExecution" && isInProgressStatus(item.status);
+    settled = turn.items.some(running)
+      ? {
+          ...turn,
+          items: turn.items.map((item) =>
+            running(item) ? copyItemTextPresence(item, { ...item, status: "interrupted" }) : item,
+          ),
+        }
+      : turn;
+    cutOffTurns.set(turn, settled);
+  }
+  return settled;
 }
 
 export function modelImageSessionRoute(model: ThreadModel): string | undefined {
@@ -972,18 +1006,19 @@ export function withDisplay<M extends ThreadModel>(
   overlay: Record<string, OverlayItem>,
 ): M & { history: HistoryState } {
   const shown = pruneCoveredOverlay(history.turns, overlay);
+  const turns = displayTurns(
+    history.turns,
+    shown,
+    model.turns,
+    modelImageSessionRoute(model),
+    model.runningTurnId,
+    olderHistoryExhausted(model),
+  );
   return {
     ...model,
     history,
     overlay: shown,
-    turns: displayTurns(
-      history.turns,
-      shown,
-      model.turns,
-      modelImageSessionRoute(model),
-      model.runningTurnId,
-      olderHistoryExhausted(model),
-    ),
+    turns: callsAreCutOff(model) ? visibleTurns(turns, withCutOffCalls) : turns,
   };
 }
 
@@ -1314,6 +1349,7 @@ export function applyReadResponse<M extends ThreadModel>(
     failureTitle: _previousFailureTitle,
     harnessFailure: _previousHarnessFailure,
     waitingInputUnknown: _previousWaitingInputUnknown,
+    startsDue: _previousStartsDue,
     ...base
   } = model;
   // The spread keeps any field this read omits. A snapshot that no longer
@@ -1886,6 +1922,7 @@ export function applyReadModel<M extends ThreadModel>(
     failureTitle: _previousFailureTitle,
     harnessFailure: _previousHarnessFailure,
     waitingInputUnknown: _previousWaitingInputUnknown,
+    startsDue: _previousStartsDue,
     ...base
   } = model;
   // Same rule as applyReadResponse: a freshly hydrated model that carries no
@@ -2089,13 +2126,28 @@ export function hydrateThread(
 }
 
 /** A read that could not tell what waits (`waitingInputUnknown`) leaves the
- * waiting input `held` shows for the same thread as it was. */
+ * waiting input `held` shows for the same thread as it was. A read that could
+ * keeps the starts `held` knows to be due while all of them still wait: a turn
+ * that began since would have taken the first. */
 export function withHeldWaitingInput<F extends Omit<ThreadModel, "turns">>(
   fresh: F,
   held: ThreadModel | null | undefined,
 ): F {
-  if (!fresh.waitingInputUnknown || held?.threadId !== fresh.threadId) return fresh;
-  return { ...fresh, queue: held.queue, pendingMutations: held.pendingMutations ?? [] };
+  if (held?.threadId !== fresh.threadId) return fresh;
+  if (!fresh.waitingInputUnknown) {
+    const { startsDue } = held;
+    const waits = (id: string) =>
+      fresh.pendingMutations?.some((row) => row.clientMutationId === id && row.executionState === "accepted");
+    return startsDue?.length && fresh.status.type !== "active" && startsDue.every(waits)
+      ? { ...fresh, startsDue }
+      : fresh;
+  }
+  return {
+    ...fresh,
+    queue: held.queue,
+    pendingMutations: held.pendingMutations ?? [],
+    ...(held.startsDue ? { startsDue: held.startsDue } : {}),
+  };
 }
 
 /** The first and last item positions of a read response's fresh window: the

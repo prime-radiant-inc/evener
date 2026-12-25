@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -992,7 +993,14 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 		_ = s.commitToolResultsSynced(liveTurn, persistedTurn, nil, false, lastGenID)
 		return
 	}
-	s.recordTurn(liveTurn, persistedTurn)
+	if slices.ContainsFunc(results, func(r tool.ExecResult) bool { return r.ToolName == askUserToolName && !r.IsError }) {
+		// The question of a canceled round is over. Recorded late, behind
+		// whatever ended it, its acknowledgement would ask it again after a
+		// restart.
+		s.recordTurn(liveTurn, persistedTurn)
+		return
+	}
+	_ = s.recordToolResults(transcript.DoorBuffered, liveTurn, persistedTurn)
 }
 
 func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, parts []llm.ContentPart) error {
@@ -1059,9 +1067,11 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 		} else if hasTerminalJobResult(calls, results) || slices.ContainsFunc(results, func(r tool.ExecResult) bool {
 			return r.ToolName == "display_html" && !r.IsError && len(r.ToolState) != 0
 		}) {
-			persistErr = s.appendToolResultsDurably(liveTurn, persistedTurn)
+			// These results settle state elsewhere once they are durable, so
+			// a refused write ends the turn although the results are kept.
+			persistErr = s.recordToolResults(transcript.DoorDurable, liveTurn, persistedTurn)
 		} else {
-			s.recordTurn(liveTurn, persistedTurn)
+			_ = s.recordToolResults(transcript.DoorBuffered, liveTurn, persistedTurn)
 		}
 		if persistErr != nil {
 			return
@@ -1233,20 +1243,6 @@ func (s *Session) takeDelegateDeliveryCommits(calls []llm.ToolCallData) []delega
 	return commits
 }
 
-// appendToolResultsDurably mirrors appendTurnWithDurableTranscriptMessage
-// (session.go) for terminal-job tool rounds.
-func (s *Session) appendToolResultsDurably(liveTurn, persistedTurn schema.Turn) error {
-	err := s.appendTurnAfterTranscriptWrite(
-		persistedTurn,
-		func() error { return s.writeTranscriptDurableLocked(persistedTurn) },
-		func() { s.history = append(s.history, liveTurn) },
-	)
-	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
-	}
-	return err
-}
-
 // commitToolResultsSynced persists a durability-owning TurnToolResults via
 // DoorSynced (delegate deliveries, use_skill carriers, and/or code_workspace
 // generation commits). It separates the transcript commit point from
@@ -1258,7 +1254,8 @@ func (s *Session) appendToolResultsDurably(liveTurn, persistedTurn schema.Turn) 
 //     promotion until sync is confirmed.
 //   - absent (err != nil): aborts delivery commits, clears the round-local
 //     staged head so subsequent cells restore from durable head.json, and
-//     surfaces the error.
+//     surfaces the error. The results are not kept for a later write: what they
+//     report is undone with them.
 func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, commits []delegateToolCallDeliveryCommit, hasSkillState bool, lastGenID string) error {
 	if len(commits) != 0 {
 		var deliveries []schema.DelegateDeliveryCommit

@@ -2130,7 +2130,7 @@ func (s *Session) parkRootDelegateAttention() {
 // promote). The re-engagement's commit cleared the holds the park lives in;
 // what remains is the rail's side of the release: deferred, not dropped,
 // pending IDs re-arm the wake so a notification turn delivers them after the
-// user's own.
+// user's own, and news held back from a delegate gets the wake it was refused.
 func (s *Session) unparkRootDelegateAttention() {
 	s.attentionMu.Lock()
 	shouldWake := len(s.rootAttentionWakeIDs) != 0 && !s.rootAttentionWake
@@ -2138,7 +2138,7 @@ func (s *Session) unparkRootDelegateAttention() {
 		s.rootAttentionWake = true
 	}
 	s.attentionMu.Unlock()
-	if shouldWake {
+	if shouldWake || s.delegateAttentionWakeOwed() {
 		s.notify()
 	}
 }
@@ -2302,6 +2302,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
+	divergence := s.fork.divergence
 	s.mu.Unlock()
 	if !ready || writer == nil || sessionID == "" || stateDir == "" {
 		s.attentionMu.Unlock()
@@ -2321,7 +2322,11 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 		s.attentionMu.Unlock()
 		return err
 	}
-	ids := fold.pendingIDs()
+	// Attention recorded before the divergence is owed by the session this one
+	// was copied from, which owns the delegates and jobs behind it. Here it is
+	// only history: the next turn reads and consumes it, and it starts none.
+	inherited := inheritedAttentionIDs(entries, divergence)
+	ids := slices.DeleteFunc(fold.pendingIDs(), func(id string) bool { return inherited[id] })
 	// A pending attention's model-visible turn can be missing from the
 	// resumed history: attention turns carry no fold-publication rewrite
 	// (they are deliberately excluded from the pair log — their durability
@@ -2351,6 +2356,18 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 		s.notify()
 	}
 	return nil
+}
+
+// inheritedAttentionIDs is the attention recorded in the prefix a fork or aside
+// copied from its source. divergenceTurn is schema.SessionMeta.DivergenceTurn.
+func inheritedAttentionIDs(entries *transcript.Entries, divergenceTurn int) map[string]bool {
+	ids := make(map[string]bool)
+	for i := range steeringOriginBoundary(divergenceTurn, entries.Len()) {
+		if id := entries.At(i).Turn.AttentionID; id != "" {
+			ids[id] = true
+		}
+	}
+	return ids
 }
 
 // foldDelegateAttentionEntries is the entries form of

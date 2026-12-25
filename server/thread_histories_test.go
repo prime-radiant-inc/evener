@@ -177,11 +177,11 @@ func TestThreadHistoriesEnsureDescendantOnlyForTheServedTree(t *testing.T) {
 	r := newTestThreadHistories(t)
 	r.detachExcept("old-root")
 	path := writeDelegateTranscript(t, "child", "c")
-	if h := r.ensureDescendant("old-root", "child", "local:child", path, "1", noopHistoryPublish, noopHistoryResync, nil); h == nil {
+	if h := r.ensureOwned("old-root", "child", "local:child", path, 0, 0, "1", noopHistoryPublish, noopHistoryResync, nil); h == nil {
 		t.Fatal("the served tree's descendant got no history")
 	}
 	closeHistories(r.detachExcept("new-root"))
-	if h := r.ensureDescendant("old-root", "late-child", "local:late-child", path, "1", noopHistoryPublish, noopHistoryResync, nil); h != nil {
+	if h := r.ensureOwned("old-root", "late-child", "local:late-child", path, 0, 0, "1", noopHistoryPublish, noopHistoryResync, nil); h != nil {
 		t.Fatal("a replaced tree's descendant got a history")
 	}
 	if r.get("late-child") != nil {
@@ -209,7 +209,7 @@ func TestThreadHistoriesRecreatedHistoryKeepsItsEpoch(t *testing.T) {
 	again.epoch = 5
 	again.mu.Unlock()
 	closeHistories([]*threadHistory{r.detach("child")})
-	if third := r.ensureDescendant("", "child", "local:child", path, "1", noopHistoryPublish, noopHistoryResync, nil); third == nil || third.Epoch() < 5 {
+	if third := r.ensureOwned("", "child", "local:child", path, 0, 0, "1", noopHistoryPublish, noopHistoryResync, nil); third == nil || third.Epoch() < 5 {
 		t.Fatalf("history recreated after a detach = %v", third)
 	}
 }
@@ -356,7 +356,7 @@ func TestThreadHistoriesRegisterNothingOnceClosing(t *testing.T) {
 	if created := r.ensure("new-root", "local:new-root", writeDelegateTranscript(t, "new-root", "x"), 0, 0, "1", noopHistoryPublish, noopHistoryResync, nil); created != nil {
 		t.Fatal("ensure registered a history while the registry was closing")
 	}
-	if created := r.ensureDescendant("new-root", "child", "local:child", writeDelegateTranscript(t, "child", "c"), "1", noopHistoryPublish, noopHistoryResync, nil); created != nil {
+	if created := r.ensureOwned("new-root", "child", "local:child", writeDelegateTranscript(t, "child", "c"), 0, 0, "1", noopHistoryPublish, noopHistoryResync, nil); created != nil {
 		t.Fatal("ensureDescendant registered a history while the registry was closing")
 	}
 	c.finish(t)

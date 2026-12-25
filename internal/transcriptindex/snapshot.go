@@ -145,6 +145,7 @@ func (x *Index) readAtLocked(length int64, fn func(*Snapshot) error) error {
 			view.outlinesEnabled = false
 			view.builder = newBuilder(view)
 			view.builder.global = map[string]string{}
+			view.builder.lastAssistantKnown = true // as in buildNew
 			if err := view.scan(length); err != nil {
 				return err
 			}
