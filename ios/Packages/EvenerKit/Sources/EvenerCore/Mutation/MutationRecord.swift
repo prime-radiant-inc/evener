@@ -106,6 +106,15 @@ public enum MutationPayload: Codable, Hashable, Sendable {
         return false
     }
 
+    /// Whether this carries a message and nothing of the conversation it was
+    /// written in. A drain or a promotion points at that conversation's queue.
+    var isPlainMessage: Bool {
+        switch self {
+        case .start, .steer, .queue: true
+        case .drain, .promote, .interrupt, .humanNote, .clear: false
+        }
+    }
+
     /// Whether a receipt for this mutation may name queue entries the
     /// transition itself consumed. The field means "consumed by this
     /// transition", so any other mutation's copy settles nothing.
@@ -275,6 +284,15 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
 
     public var id: String { clientMutationId }
 
+    /// Waits to go out, and no attempt of it is unresolved: the hub does not
+    /// have it.
+    public var isUnsent: Bool { state == .submitting && !attempted }
+
+    /// Whether the person can drop it from this phone: it has not gone out, a
+    /// Stop held it, or its delivery could not be confirmed. One that is out
+    /// may still be answered.
+    var isDiscardable: Bool { isUnsent || state == .blockedUnknown || state == .canceled }
+
     public var isQueueOnlySteer: Bool {
         if case .drain(let params) = payload { return params.input.isEmpty }
         return false
@@ -343,6 +361,14 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
         if displayInput != nil { return true }
         if case .humanNote = payload { return true }
         return false
+    }
+
+    /// Whether the person wrote this message after pressing `clear`, for the
+    /// conversation that `clear` names. A resend keeps the time of the message
+    /// it repeats, and that one may have been delivered before.
+    func follows(_ clear: MutationRecord) -> Bool {
+        clear.payload.isClear && payload.isPlainMessage && targetRef == clear.targetRef && instanceId == clear.instanceId
+            && intentSequence > clear.intentSequence && createdAt >= clear.createdAt
     }
 
     var isHumanNote: Bool {

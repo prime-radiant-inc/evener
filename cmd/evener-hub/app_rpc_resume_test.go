@@ -852,7 +852,9 @@ func TestHubRPCThreadResumeRelaysReturnedSourceThread(t *testing.T) {
 	}
 }
 
-func TestHubRPCTurnStartBlocksUnknownMutationWhenAutoResumeFails(t *testing.T) {
+// A turn/start whose session could not be started was taken by no daemon, so its
+// caller keeps it as unsent and offers it again.
+func TestHubRPCTurnStartIsNotAcceptedWhenAutoResumeFails(t *testing.T) {
 	oldResolve, oldResume := resolveTurnStartSource, resumeTurnStartThread
 	t.Cleanup(func() {
 		resolveTurnStartSource, resumeTurnStartThread = oldResolve, oldResume
@@ -908,20 +910,9 @@ func TestHubRPCTurnStartBlocksUnknownMutationWhenAutoResumeFails(t *testing.T) {
 				ClientMutationID: mutationID,
 			})
 
-			var wire appwire.WireError
-			if !errors.As(err, &wire) {
-				t.Fatalf("TurnStart error %T=%v, want WireError", err, err)
-			}
-			data, ok := wire.Data.(appwire.ErrorData)
-			if !ok ||
-				wire.Code != appwire.CodeInternalError ||
-				wire.Message != resumeMessage ||
-				data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown ||
-				data.ClientMutationID != mutationID ||
-				data.MutationOutcome != appwire.MutationOutcomeUnknown ||
-				data.RetryDisposition != appwire.RetryDispositionBlocked ||
-				data.Cause != "persistenceUnavailable" {
-				t.Fatalf("wire code=%d message=%q data=%#v", wire.Code, wire.Message, wire.Data)
+			requireUnsentForRetry(t, err, mutationID)
+			if wire, _ := errors.AsType[appwire.WireError](err); wire.Message != resumeMessage {
+				t.Fatalf("message=%q, want the resume's own", wire.Message)
 			}
 			if resumeCalls != 1 {
 				t.Fatalf("resume calls=%d, want 1", resumeCalls)

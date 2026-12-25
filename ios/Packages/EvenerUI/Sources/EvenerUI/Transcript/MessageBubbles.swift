@@ -74,13 +74,17 @@ struct PersonBubble: View, Equatable {
 struct PendingBubble: View, Equatable {
     let pending: PendingRow
     let model: ThreadModel?
+    let composer: ComposerStore
+    @State private var notDiscarded = false
 
     nonisolated static func == (lhs: PendingBubble, rhs: PendingBubble) -> Bool {
-        lhs.pending == rhs.pending && lhs.model == rhs.model
+        lhs.pending == rhs.pending && lhs.model == rhs.model && lhs.composer === rhs.composer
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous)
+        // Read here, in the body, so that a change draws this equatable view again.
+        let canDiscard = isLocal && composer.actions(for: pending).contains(.remove)
         VStack(alignment: .trailing, spacing: 4) {
             VStack(alignment: .leading, spacing: 5) {
                 if !pending.text.isEmpty {
@@ -93,6 +97,19 @@ struct PendingBubble: View, Equatable {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .overlay { shape.strokeBorder(Theme.edge, style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+                .contentShape(.contextMenuPreview, shape)
+                .contextMenu {
+                    if canDiscard {
+                        Button(role: .destructive, action: discard) {
+                            Label {
+                                Text("Discard", comment: "Action on a message that only this phone holds: drop it.")
+                            } icon: {
+                                Image(systemName: "trash")
+                            }
+                        }
+                        .accessibilityIdentifier("transcript.pending.discard")
+                    }
+                }
             Label {
                 state
             } icon: {
@@ -105,10 +122,31 @@ struct PendingBubble: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("transcript.pending")
+        .alert("Couldn't save that on this iPhone", isPresented: $notDiscarded) { Button("OK") {} }
+    }
+
+    /// The message is this phone's own or the session's pending input, not an
+    /// entry of the session's queue, whose actions are the dock's.
+    private var isLocal: Bool {
+        if case .pending = pending.origin { return true }
+        return false
+    }
+
+    private func discard() {
+        Task {
+            do {
+                try await composer.remove(pending)
+            } catch WaitingMessageError.unavailable {
+                // It went out before the press landed.
+            } catch {
+                notDiscarded = true
+            }
+        }
     }
 
     private var symbol: String {
         switch pending.state {
+        case _ where pending.awaitsHistory: "clock"
         case .sending: "arrow.up.circle"
         case .queued, .nextTurn, .held: "clock"
         case .uncertain: "questionmark.circle"
@@ -118,6 +156,7 @@ struct PendingBubble: View, Equatable {
     private var state: Text {
         let words: Text =
             switch pending.state {
+            case _ where pending.awaitsHistory: Text("Conversation couldn’t load")
             case .sending: Text("Sending", comment: "Under a message on its way to the hub.")
             case .queued: Text("Queued", comment: "Under a message waiting in the session's queue for the turn to end.")
             case .nextTurn: Text("Delivers with the next turn", comment: "Under a message the session has while no turn runs.")

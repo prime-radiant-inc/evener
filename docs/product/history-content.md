@@ -129,6 +129,24 @@ when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
+A session's own daemon and the hub beside it send a read's answer after every
+update the answer contains and before every later one. A hub that forwards the
+read to [another machine's hub](remote-sessions.md) gets answers and updates by
+separate paths, so later updates can reach a client before the older answer.
+The web client therefore keeps what arrives during a read.
+A `history/updated` of the answer's boot generation, epoch and incarnation with
+a greater `snapshot.length` is not in the answer. Once there is one, it folds
+everything that arrived during the read onto the answer in order, except the
+updates the answer contains and text appended to a live row that began before
+the read. Rows merge by version, so a repeated row changes nothing. Without such
+an update the answer alone stands. An answer from saved history gives no order
+against live updates and drops them. The shared rule is `notificationsPastRead`
+in the [reducer](../../appwire-client/typescript/reducer.ts), ported to the
+iPhone app's [reducer](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift).
+When the connection changes or notifications are lost during a read, rows can be
+missing between the updates and the answer, so the iPhone app folds none of them
+onto it.
+
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,
 and non-terminal `delegates`, omitting terminal `delegates`, `jobs`, `watches`,
@@ -284,7 +302,10 @@ continue from them.
 
 `evener/thread/history/read` and `evener/thread/history/turns/list` take the
 existing read and page parameters and add serving facts to their results.
-The shared browser/native client upgrades history requests to these methods.
+The shared browser/native client and the iPhone upgrade history requests to these
+methods. A hub that does not know them is asked with the plain ones for as long as
+that connection lasts; the next connection may lead to an updated hub, which is
+asked anew.
 Manager history reads use them too. Content selection and subscription rules
 above are unchanged.
 

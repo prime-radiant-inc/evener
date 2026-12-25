@@ -33,6 +33,18 @@ func (d passedDeadline) Err() error {
 	}
 }
 
+// running reports whether pid still executes. A killed process keeps its pid,
+// and answers signal 0, until its parent collects it; a container's first
+// process may take seconds to do that.
+func running(pid string) bool {
+	stat, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return false
+	}
+	_, state, _ := strings.Cut(string(stat), ") ")
+	return !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X")
+}
+
 // The command timeout must be a hard bound even when a descendant escapes
 // the process group and keeps the captured pipes open: the group SIGKILL
 // reaches the direct child, but a setsid'd grandchild survives it holding
@@ -107,7 +119,7 @@ func TestCommandTimeoutHardBoundDespiteEscapedDescendant(t *testing.T) {
 	if elapsed := returned.Sub(deadline); elapsed > 5*time.Second {
 		t.Fatalf("evaluate blocked %v; the timeout is not a hard bound", elapsed)
 	}
-	if exec.Command("kill", "-0", escapeePID).Run() != nil {
+	if !running(escapeePID) {
 		t.Fatalf("the escaped descendant (pid %s) did not outlive the run's group kill", escapeePID)
 	}
 }
@@ -148,9 +160,8 @@ func TestCommandWaitBoundedByDeadlinePlusDrain(t *testing.T) {
 func TestWaitDelayKillsLingeringGroup(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)
-	// The drain grace must sit strictly inside the run budget, or the
-	// context deadline fires first and the run reports the timeout instead.
-	commandTimeout = 800 * time.Millisecond
+	// Only the drain grace is shortened: a run that reaches its budget reports
+	// the timeout instead, and the budget includes the shell's own start.
 	drainGrace = 200 * time.Millisecond
 
 	script := filepath.Join(t.TempDir(), "linger.sh")
@@ -191,7 +202,6 @@ func TestWaitDelayKillsLingeringGroup(t *testing.T) {
 func TestWaitDelayKillsLingeringGroupOnNonzeroExit(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)
-	commandTimeout = 800 * time.Millisecond
 	drainGrace = 200 * time.Millisecond
 
 	script := filepath.Join(t.TempDir(), "linger.sh")
@@ -228,8 +238,6 @@ func TestWaitDelayKillsLingeringGroupOnNonzeroExit(t *testing.T) {
 func TestSuccessfulRunKillsLingeringGroup(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)
-	commandTimeout = 800 * time.Millisecond
-	drainGrace = 200 * time.Millisecond
 
 	dir := t.TempDir()
 	script := filepath.Join(dir, "linger-detached.sh")
@@ -261,8 +269,8 @@ func TestSuccessfulRunKillsLingeringGroup(t *testing.T) {
 	// The kill lands with the return; give the SIGKILL a moment to show.
 	sleeper := strings.TrimSpace(string(pid))
 	for range 20 {
-		if exec.Command("kill", "-0", sleeper).Run() != nil {
-			return // the group kill reaped it
+		if !running(sleeper) {
+			return // the group kill ended it
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
