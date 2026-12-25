@@ -13,6 +13,7 @@ import type {
   OverlayItem,
   ThreadItem,
   ThreadModel,
+  ThreadReadParams,
   ThreadReadResponse,
   ThreadTurnsListResponse,
   Turn,
@@ -799,7 +800,18 @@ describe("cached outline open", () => {
           await repair.promise;
           return responseFixture({
             snapshot: { incarnation: INCARNATION, length: keys.length + 1 },
-            response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items: [edited] } },
+            ...(params.heldSnapshot
+              ? {
+                  response: {
+                    requestGeneration: params.requestGeneration,
+                    deltaOnly: true,
+                    changes: { items: [edited] },
+                  },
+                }
+              : {
+                  response: { requestGeneration: params.requestGeneration },
+                  turns: turnsFromRows(keys.map((_, entry) => (entry === 2 ? edited : outlineRow(entry)))),
+                }),
           });
         });
       }
@@ -1928,6 +1940,87 @@ describe("cached outline open", () => {
     }
   });
 
+  it("keeps a joined reader's row when another tab saved it first and the tail trims past it", async () => {
+    resetThreadsStoreForTests();
+    const indexedDB = new IDBFactory();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
+    const rows = Array.from({ length: 90 }, (_, entry) => outlineRow(entry));
+    const later = [outlineRow(90), outlineRow(91)];
+    const opened = 45;
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () =>
+        responseFixture({
+          snapshot: { incarnation: INCARNATION, length: opened },
+          turns: turnsFromRows(rows.slice(0, opened)),
+        }),
+      ),
+    );
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const { result, unmount } = renderHook(() => useTranscript(REF));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    const otherTab = new IndexedDBTranscriptCachePort({ indexedDB });
+    try {
+      await act(() => result.current.loadOlder());
+      const session = liveSession();
+      const saved = await otherTab.putOutline({
+        hubScope: HUB,
+        cacheKey: session.cacheKey,
+        mode: "delta",
+        fence: session.fence,
+        sourceAuthority: { ...session.storedAuthority, snapshotLength: rows.length },
+        baseSnapshotLength: opened,
+        meta: metaFor(session.cacheKey, rows.length),
+        items: rows.slice(opened).map((row) => ({
+          transcriptKey: row.id,
+          position: row.position as NonNullable<ThreadItem["position"]>,
+          version: 1,
+          item: wireItemToModel(row),
+        })),
+        turns: [],
+      });
+      expect(saved).toBe("applied");
+      const readDelta = (length: number, items: ThreadItem[]) =>
+        act(async () => {
+          client.on("thread/read", (params) =>
+            responseFixture({
+              snapshot: { incarnation: INCARNATION, length },
+              response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items, turns: [] } },
+            }),
+          );
+          await threadsStore.getState().refreshThread(REF);
+          await settleOutlineWritesForTests();
+        });
+      await readDelta(opened + 1, rows.slice(opened, opened + 1));
+      expect(session.cacheSnapshotLength).toBe(opened);
+      expect(shown()?.at(-1)).toBe(rows[opened]?.id);
+      await act(async () => {
+        emitHistory(client, { length: rows.length, items: rows.slice(opened + 1) });
+        expect(await flushLiveWrite(session)).toBe("applied");
+      });
+      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.id).toBe(rows[50]?.id);
+      expect(shown()).toEqual(rows.map((row) => row.id));
+      // The tail still owns a temporary row that is present when it trims.
+      const preview = itemFixture({
+        id: "preview",
+        turnId: "turn",
+        position: { entry: 90, item: 0xffffffff },
+        ephemeralFlush: true,
+      });
+      await readDelta(91, [...later.slice(0, 1), preview]);
+      expect(shown()?.at(-1)).toBe(preview.id);
+      await act(async () => {
+        emitHistory(client, { length: 92, items: later.slice(1) });
+        expect(await flushLiveWrite(session)).toBe("applied");
+      });
+      expect(shown()).toEqual([...rows, ...later].map((row) => row.id));
+    } finally {
+      otherTab.close();
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
   it("retires a temporary communicate preview from pinned and paged readers and Find", async () => {
     resetThreadsStoreForTests();
     setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
@@ -1974,6 +2067,63 @@ describe("cached outline open", () => {
       }
     } finally {
       unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
+  it.each(["delta", "full"])("keeps the updates that overtake an older %s answer, also on disk", async (mode) => {
+    const rows = Array.from({ length: 5 }, (_, entry) => outlineRow(entry, entry + 1));
+    const snapshot = (length: number) => ({ incarnation: INCARNATION, length });
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () => responseFixture({ snapshot: snapshot(2), turns: turnsFromRows(rows.slice(0, 2)) })),
+    );
+    const shown = () =>
+      threadsStore
+        .getState()
+        .threads.get(REF)
+        ?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    try {
+      await threadsStore.getState().ensureThread(REF);
+      await settleOutlineWritesForTests();
+      const answer = deferred<ThreadReadResponse>();
+      let asked: ThreadReadParams | undefined;
+      client.on("thread/read", (params) => {
+        asked = params;
+        return answer.promise;
+      });
+      const refreshed = threadsStore.getState().refreshThread(REF);
+      await flushUntil(() => asked !== undefined, "the read");
+      // The source answered at 3 and recorded one more row, which arrives first.
+      emitHistory(client, { length: 3, items: rows.slice(2, 3) });
+      client.emitNotification({
+        method: "thread/status/changed",
+        params: { ref: REF, threadId: THREAD_ID, status: { type: "active" } },
+      });
+      emitHistory(client, { length: 4, items: rows.slice(3, 4) });
+      const requestGeneration = asked?.requestGeneration;
+      answer.resolve(
+        mode === "delta"
+          ? responseFixture({
+              snapshot: snapshot(3),
+              response: { requestGeneration, deltaOnly: true, changes: { items: rows.slice(2, 3), turns: [] } },
+            })
+          : responseFixture({
+              snapshot: snapshot(3),
+              turns: turnsFromRows(rows.slice(0, 3)),
+              response: { requestGeneration },
+            }),
+      );
+      await refreshed;
+      expect(shown()).toEqual(rows.slice(0, 4).map((row) => row.id));
+      expect(threadsStore.getState().threads.get(REF)?.status.type).toBe("active");
+      emitHistory(client, { length: 5, items: rows.slice(4) });
+      expect(shown()).toEqual(rows.map((row) => row.id));
+      await settleOutlineWritesForTests();
+      await flushLiveWrite(liveSession());
+      const saved = (await port.getSessionByRef(HUB, REF)).session;
+      expect(saved?.meta.snapshotLength).toBe(5);
+      expect(saved?.items.map((row) => row.transcriptKey).sort()).toEqual(rows.map((row) => row.id));
+    } finally {
       threadsStore.getState().releaseThread(REF);
     }
   });

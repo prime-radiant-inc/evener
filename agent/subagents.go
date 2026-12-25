@@ -1548,6 +1548,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.spawn.subscriberCount = subscriberCount
 	subCfg.spawn.forwardJobEvent = nil
 	subCfg.spawn.parentWatchGranted = false
+	subCfg.spawn.ownWorktree = false
 	if frozen != nil {
 		subCfg.spawn.rolePromptOverride = ""
 		subCfg.spawn.activatedSkillNames = nil
@@ -1557,6 +1558,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		subCfg.spawn.deniedToolNames = nil
 		subCfg.spawn.communicateOutputSchema = nil
 		subCfg.spawn.isolation = frozen.Isolation
+		subCfg.spawn.ownWorktree = frozen.Isolation == "worktree"
 		subCfg.spawn.delegationAllowance = frozen.DelegationAllowance
 	}
 	subCfg.spawn.parentSessionID = s.id
@@ -1812,6 +1814,7 @@ func (s *Session) applyCallerContext(ctx context.Context, subCfg *SessionConfig)
 	}
 	if isolation, ok := ctx.Value(ctxIsolation).(string); ok {
 		subCfg.spawn.isolation = isolation
+		subCfg.spawn.ownWorktree = isolation == "worktree"
 	}
 	// The granted delegation_allowance (validated by createDelegate against this
 	// session's own allowance) shapes the child's grant capability. The delegate
@@ -2188,7 +2191,7 @@ var driveRedriveMinInterval = 1 * time.Second
 // drive, or gated against one. The caller holds a.mu; the nil-session term
 // short-circuits before the committed-send check reads the session id.
 func (a *subagent) notificationDriveBlockedLocked(s *Session) bool {
-	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || s.childCommittedSendStart(a.sess.id)
+	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
 }
 
 // driveSubagentNotificationTurn returns true when it launches a drive turn
@@ -2335,6 +2338,11 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 		stopped := sub.driveStopped
 		sub.driveCancel, sub.driveStopped = nil, false
 		sub.mu.Unlock()
+		if stopped {
+			// A tool call already in flight when the Stop landed can have armed
+			// a timer behind it. The turn arms no more, so this ends the last.
+			childSess.endOwnTimers()
+		}
 		if err != nil && (!stopped || !errors.Is(err, context.Canceled)) {
 			if cleanupErr := sub.gateFatalRun(err); cleanupErr != nil {
 				childSess.emit(warningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))
@@ -2387,6 +2395,9 @@ func (a *subagent) gateFatalRun(err error) error {
 	// A failed child turn must not leave owned managed work alive. Preserve the
 	// retained run's error/state even if stopping races with a job-manager error.
 	if a.sess != nil {
+		// The gate refuses every turn a timer could start, so an armed one would
+		// hold the runtime without ever waking the delegate.
+		a.sess.endOwnTimers()
 		_, cleanupErr := a.sess.stopDelegateSubtreeAndWait(a.sess)
 		return cleanupErr
 	}
@@ -3029,11 +3040,18 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 	}
 	done := a.done
 	a.endEmitted = true
+	userStopped := a.userStopRequested
 	a.mu.Unlock()
 	if hook := a.sess.cfg.testOnly.subagentAfterFinalStatePublish; hook != nil {
 		hook(a)
 	}
 	if f.stableRun && a.sess.delegateController != nil {
+		// A tool call already in flight when the Stop landed can have armed a
+		// timer behind it. The run arms no more, so this ends the last one
+		// before the Stop reports itself complete.
+		if userStopped || a.sess.delegateController.stopPending(f.lease.delegateID) {
+			a.sess.endOwnTimers()
+		}
 		f.finish.endedAt = finalizeTime
 		// The report this finish queues carries this run's lineage, whatever
 		// delivery plan it gets: a report queued behind an undelivered head
@@ -3423,7 +3441,7 @@ func (a *subagent) delegateTerminalRunInputs(result string, runErr error) delega
 		}
 		controller.mu.Unlock()
 	}
-	inputs.worktree = reporter.descriptorWorktreeReport(descriptor)
+	inputs.worktree = reporter.descriptorWorktreeReport(descriptor, false)
 	// SessionScratchDir is a reporting-only accessor (never provisions), so this
 	// is safe to read even on an externally cancelled run — it costs nothing and
 	// carries no side effect, matching the worktree report above.
@@ -3558,6 +3576,7 @@ type delegateTerminalWorktreeReport struct {
 	HeadSHA      string `json:"head_sha"`
 	Ahead        int    `json:"ahead"`
 	Dirty        bool   `json:"dirty"`
+	Unchanged    bool   `json:"unchanged,omitempty"`
 	DisposalHint string `json:"disposal_hint,omitempty"`
 }
 
@@ -3707,6 +3726,7 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 			HeadSHA:      inputs.worktree.HeadSHA,
 			Ahead:        inputs.worktree.Ahead,
 			Dirty:        inputs.worktree.Dirty,
+			Unchanged:    inputs.worktree.Unchanged,
 			DisposalHint: inputs.worktree.DisposalHint,
 		}
 	}

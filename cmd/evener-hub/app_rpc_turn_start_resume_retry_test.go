@@ -93,22 +93,7 @@ func TestHubRPCTurnStartAfterSuccessfulResumeStaysCorrelated(t *testing.T) {
 		t.Fatalf("start calls=%d, want 2 (the original and the post-resume retry)", startCalls)
 	}
 
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("turn/start error %T=%v, want a WireError", err, err)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok {
-		t.Fatalf("wire data %#v is not appwire.ErrorData", wire.Data)
-	}
-	if data.ClientMutationID != mutationID {
-		t.Fatalf("the failure of a resumed session's retried send names clientMutationId %q, want %q: the caller cannot correlate it with the prompt it submitted (wire=%+v)",
-			data.ClientMutationID, mutationID, wire)
-	}
-	if data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown || data.RetryDisposition != appwire.RetryDispositionBlocked {
-		t.Fatalf("the failure must be reported as a blocked unknown outcome so the caller retains the input; got info=%q retryDisposition=%q",
-			data.EvenerErrorInfo, data.RetryDisposition)
-	}
+	requireUnsentForRetry(t, err, mutationID)
 }
 
 // TestHubRPCTurnStartRetryCorrelation covers what a turn/start that resumed an
@@ -1590,8 +1575,9 @@ func TestHubRPCTurnStartPreflightDeletionStampsCallerID(t *testing.T) {
 // TestMutationResumeFailureError pins the rule that decides what a mutation
 // reports when the resume it needed failed: a target deletion keeps its own
 // outcome and is named for this caller (an ID-LESS one stamped, one named in the
-// daemon's normalized form rewritten to the caller's own), while every other
-// resume failure keeps the blocked-unknown envelope untouched.
+// daemon's normalized form rewritten to the caller's own), a failure that can
+// pass leaves the mutation not accepted, and one that waits for a person keeps
+// the blocked-unknown envelope.
 func TestMutationResumeFailureError(t *testing.T) {
 	const verbatim = " mutation-padded "
 	const normalized = "mutation-padded"
@@ -1685,13 +1671,22 @@ func TestMutationResumeFailureError(t *testing.T) {
 			wantDisposition: appwire.RetryDispositionBlocked,
 		},
 		{
-			name:            "an ordinary resume failure stays blocked-unknown",
+			name:            "a session behind a recovery fence stays blocked-unknown",
 			callerID:        verbatim,
-			resumeErr:       appwire.InternalError("resume failed for an unrelated reason"),
+			resumeErr:       sessionResumeRequiredError(),
 			nilStore:        true,
 			wantID:          verbatim,
 			wantOutcome:     appwire.MutationOutcomeUnknown,
 			wantDisposition: appwire.RetryDispositionBlocked,
+		},
+		{
+			name:            "an ordinary resume failure leaves the mutation not accepted",
+			callerID:        verbatim,
+			resumeErr:       appwire.InternalError("resume failed for an unrelated reason"),
+			nilStore:        true,
+			wantID:          verbatim,
+			wantOutcome:     appwire.MutationOutcomeNotAccepted,
+			wantDisposition: appwire.RetryDispositionAutomatic,
 		},
 		{
 			name:      "an empty caller id hands the resume failure back unchanged",
@@ -1739,8 +1734,8 @@ func TestMutationResumeFailureError(t *testing.T) {
 // and the pre-dispatch resume (source resolution fails, so the handler resumes
 // before any attempt reached a source). A resume that fails because the target
 // was deleted must come back as that deletion, named for this caller; an ordinary
-// resume failure keeps blocked-unknown, and so does a deletion naming a different
-// mutation.
+// resume failure leaves the mutation not accepted, and a deletion naming a
+// different mutation keeps blocked-unknown.
 func TestHubRPCTurnStartResumeFailureKeepsDeletionOutcome(t *testing.T) {
 	const verbatim = " mutation-padded "
 	const normalized = "mutation-padded"
@@ -1812,11 +1807,11 @@ func TestHubRPCTurnStartResumeFailureKeepsDeletionOutcome(t *testing.T) {
 			wantStartCalls:  1,
 		},
 		{
-			name:            "an ordinary resume failure stays blocked-unknown",
+			name:            "an ordinary resume failure leaves the mutation not accepted",
 			resumeErr:       appwire.InternalError("resume failed for an unrelated reason"),
 			wantID:          verbatim,
-			wantOutcome:     appwire.MutationOutcomeUnknown,
-			wantDisposition: appwire.RetryDispositionBlocked,
+			wantOutcome:     appwire.MutationOutcomeNotAccepted,
+			wantDisposition: appwire.RetryDispositionAutomatic,
 			wantStartCalls:  1,
 		},
 	}
@@ -1934,8 +1929,8 @@ func TestHubRPCTurnStartResumeFailureKeepsDeletionOutcome(t *testing.T) {
 // clientMutationId), admission fences, ownership and roster errors. Returning
 // one raw leaves the client's record submitting with nothing to settle it, so the
 // path now goes through mutationResumeFailureError like every other resume site:
-// an unnamed failure keeps the blocked-unknown envelope carrying the caller's own
-// id, and a deletion is kept only when it is the caller's own target's (which the
+// an unnamed failure leaves the mutation not accepted under the caller's own id,
+// and a deletion is kept only when it is the caller's own target's (which the
 // retirement path's own fence reports, named for the caller).
 func TestHubRPCTurnStartRetirementResumeFailureIsCorrelated(t *testing.T) {
 	const verbatim = " mutation-padded "
@@ -1952,8 +1947,8 @@ func TestHubRPCTurnStartRetirementResumeFailureIsCorrelated(t *testing.T) {
 		{
 			name:            "an unnamed retiring resume failure is correlated for the caller",
 			wantID:          verbatim,
-			wantOutcome:     appwire.MutationOutcomeUnknown,
-			wantDisposition: appwire.RetryDispositionBlocked,
+			wantOutcome:     appwire.MutationOutcomeNotAccepted,
+			wantDisposition: appwire.RetryDispositionAutomatic,
 		},
 		{
 			name:            "a deletion of the caller's own target keeps the deletion outcome",

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"primeradiant.com/evener/gittest"
 )
 
 // A lane's Go cache save must not be gated behind the timing budget check.
@@ -47,6 +50,7 @@ func TestNoLaneSavesItsGoCacheAfterTheTimingBudget(t *testing.T) {
 var goCacheWorkflows = []string{".github/workflows/ci.yml", ".github/workflows/docs.yml"}
 
 type cacheWorkflowStep struct {
+	ID   string            `yaml:"id"`
 	Name string            `yaml:"name"`
 	Uses string            `yaml:"uses"`
 	If   string            `yaml:"if"`
@@ -61,6 +65,7 @@ type cacheWorkflowJob struct {
 	If          string            `yaml:"if"`
 	Env         map[string]string `yaml:"env"`
 	Permissions map[string]string `yaml:"permissions"`
+	Outputs     map[string]string `yaml:"outputs"`
 	Strategy    struct {
 		Matrix map[string]any `yaml:"matrix"`
 	} `yaml:"strategy"`
@@ -209,8 +214,13 @@ func TestEveryRestoredGoCacheKindIsSaved(t *testing.T) {
 						continue
 					}
 					saved[kind] = true
-					if step.With["modules"] == "true" {
+					if modules := step.With["modules"]; modules != "" {
 						moduleSavers = append(moduleSavers, path+" "+name)
+						// The entry stays until a dependency changes, so a job
+						// that stopped early must not save a partial one.
+						if modules != "${{ job.status == 'success' }}" {
+							t.Errorf("%s %s: go-cache-save modules %q saves after a failure", path, name, modules)
+						}
 					}
 				}
 			}
@@ -441,6 +451,31 @@ func TestCacheSavesRunAfterAFailedStep(t *testing.T) {
 		if !strings.Contains(step.If, "!cancelled()") {
 			t.Errorf("go-cache-save step %q: if %q lacks !cancelled()", step.Name, step.If)
 		}
+	}
+}
+
+// go-cache-save deletes a kind's entry before it saves the next one, so a job
+// that finds no build cache looks once more, for the same entry. cache-hit is
+// empty when there was no entry or its download failed, and "false" after a
+// prefix hit, which must not cost the wait.
+func TestMissingBuildCacheIsLookedForOnceMore(t *testing.T) {
+	steps := readActionSteps(t, ".github/actions/go-cache-restore/action.yml")
+	first := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.ID == "restore" })
+	again := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.ID == "restore-again" })
+	record := slices.IndexFunc(steps, func(s cacheWorkflowStep) bool { return s.Env["HIT"] != "" })
+	if first < 0 || again <= first || record <= again || !strings.HasPrefix(steps[again-1].Run, "sleep ") {
+		t.Fatalf("want restore, wait, second restore, hit record; the restores are steps %d and %d, the record %d", first, again, record)
+	}
+	if steps[again].Uses != steps[first].Uses || !maps.Equal(steps[again].With, steps[first].With) {
+		t.Errorf("the second restore looks for %v, want %v", steps[again].With, steps[first].With)
+	}
+	for _, step := range steps[again-1 : again+1] {
+		if step.If != "steps.restore.outputs.cache-hit == ''" {
+			t.Errorf("%q runs if %q, want only without a hit", step.Name, step.If)
+		}
+	}
+	if got, want := steps[record].Env["HIT"], "${{ steps.restore.outputs.cache-hit || steps.restore-again.outputs.cache-hit }}"; got != want {
+		t.Errorf("the recorded hit is %q, want %q", got, want)
 	}
 }
 
@@ -692,6 +727,50 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 		} else if at < deleted {
 			t.Errorf("go-cache-save saves %q at step %d, before the delete at %d", save, at, deleted)
 		}
+	}
+}
+
+// A lane that restores the module cache between go-cache-save's delete and its
+// save downloads every module, so the key must move with a dependency and never
+// with the commit, and an entry must be restored under the key it is saved under.
+func TestModuleCacheKeyFollowsDependencies(t *testing.T) {
+	steps := map[string]cacheWorkflowStep{}
+	for _, action := range []string{"restore", "save"} {
+		for _, step := range readActionSteps(t, ".github/actions/go-cache-"+action+"/action.yml") {
+			steps[step.Name] = step
+		}
+	}
+	for _, name := range []string{"Restore Go module cache", "Save Go module cache"} {
+		if got, want := steps[name].With["key"], "${{ env.GO_MODULES_CACHE_KEY }}"; got != want {
+			t.Errorf("%s: key %q, want %q", name, got, want)
+		}
+	}
+	// cache-prune skips a key that does not end in 40 hex digits.
+	exported := regexp.MustCompile(`(?m)^GO_MODULES_CACHE_KEY=(gomod-.+-[0-9a-f]{40})$`)
+	repo := t.TempDir()
+	gittest.Run(t, repo, "init", "-q")
+	keyAt := func(commit, changed string) string {
+		t.Helper()
+		writeTestFile(t, filepath.Join(repo, changed), []byte(commit), 0o644)
+		gittest.Run(t, repo, "add", "-A")
+		cmd := exec.Command("bash", "-eo", "pipefail", "-c", steps["Resolve Go cache keys"].Run)
+		cmd.Dir = repo
+		cmd.Env = append(gittest.Env(), "KIND=tests", "ImageOS=ubuntu24", "GITHUB_SHA="+commit, "GITHUB_OUTPUT=/dev/null", "GITHUB_ENV=/dev/stdout")
+		out, err := cmd.Output()
+		match := exported.FindSubmatch(out)
+		if err != nil || match == nil {
+			t.Fatalf("no module key exported: %v\n%s", err, out)
+		}
+		return string(match[1])
+	}
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	key := keyAt(first, "main.go")
+	for _, changed := range []string{"main.go", "go.mod", "go.sum", "agent/go.mod", "agent/go.sum", "go.work.sum"} {
+		next := keyAt(second, changed)
+		if moved := next != key; moved != (changed != "main.go") {
+			t.Errorf("a new commit that changes %s takes the module key from %q to %q", changed, key, next)
+		}
+		key = next
 	}
 }
 

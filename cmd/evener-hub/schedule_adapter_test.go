@@ -1088,6 +1088,7 @@ func TestScheduleAdapter_ClassifyTurnErrors(t *testing.T) {
 		{"resource_not_found", appwire.ResourceNotFound("session not found: peer-1:sess-start-classify"), schedule.ErrTargetMissing},
 		{"start_unknown_outcome_stays_retryable", appwire.WireError{Code: appwire.CodeConflict, Message: "turn outcome unknown", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, MutationOutcome: appwire.MutationOutcomeUnknown}}, nil},
 		{"remote_dead_session_stays_transient", appwire.SessionUnavailable("thread not found: sess-start-classify"), nil},
+		{"unserved_session_stays_retryable", unservedMutationError("mut-unserved", errors.New("resume: launch lock closed")), nil},
 		{"peer_disconnected_stays_transient", appwire.Unavailable("peer disconnected"), nil},
 	}
 	for _, tc := range cases {

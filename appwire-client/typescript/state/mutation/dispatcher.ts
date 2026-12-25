@@ -180,8 +180,14 @@ export interface MutationDispatcherOptions<A extends MutationAttachmentRef = Mut
   // May be async: the clear's model publication owns the response's side
   // effects (including any best-effort cleanup the host awaits before
   // publishing), and the attempt does not settle the clear's own record
-  // until that has happened.
-  onClearResponse?: (targetRef: string, response: ThreadClearResponse) => void | Promise<void>;
+  // until that has happened. The record names the instance the clear closed: a
+  // replayed response describes the replacement as it first stood, and the
+  // host may already hold something newer.
+  onClearResponse?: (
+    targetRef: string,
+    response: ThreadClearResponse,
+    record: MutationOutboxRecord<A>,
+  ) => void | Promise<void>;
   // Capture response authority immediately before each transport attempt,
   // after any reconnect hydration, rather than once at durable enqueue.
   prepareHumanNoteResponse?: (record: MutationOutboxRecord<A>) => (response: NotesHumanSetResponse) => void;
@@ -266,14 +272,15 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     return restored;
   }
 
+  // Resolves to the records it settled.
   async reconcileIdentities(
     clientMutationIds: Iterable<string>,
     options?: {
       retainDisplayCopy?: boolean;
       queueEntryIdsById?: ReadonlyMap<string, readonly string[]>;
     },
-  ): Promise<void> {
-    const targetRefs = new Set<string>();
+  ): Promise<MutationRecord<A>[]> {
+    const settled: MutationRecord<A>[] = [];
     await Promise.all(
       [...new Set(clientMutationIds)].map(async (clientMutationId) => {
         // The id an authoritative feed names may be a WIRE identity whose
@@ -293,10 +300,11 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         const record = await this.#storage.settleApplied(clientMutationId, settlementOptions);
         this.#forgetStop(record ? wireMutationId(record) : clientMutationId);
         if (record?.method === "notes/human/set") this.#onHumanNoteReconciled(record);
-        if (record) targetRefs.add(record.targetRef);
+        if (record) settled.push(record);
       }),
     );
-    if (targetRefs.size > 0) this.#onStorageChange([...targetRefs]);
+    if (settled.length > 0) this.#onStorageChange([...new Set(settled.map((record) => record.targetRef))]);
+    return settled;
   }
 
   // Settles the Stops with no answer that must not go out again. Their request
@@ -692,7 +700,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
       if (method === "thread/clear") {
         const response = clearResponse(result, record.targetRef);
         if (!response) return "stop";
-        await this.#onClearResponse(record.targetRef, response);
+        await this.#onClearResponse(record.targetRef, response, record);
       }
       if (method === "notes/human/set") {
         if (!result || typeof result !== "object" || !("note" in result) || typeof result.note !== "string")
