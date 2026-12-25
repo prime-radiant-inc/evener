@@ -1989,8 +1989,16 @@ This is not command failure. It is supervision loss.
 
 Restart loss is supervision loss, not shell command failure. A stable delegate
 remains addressable by `dlg_...`; missing or pruned retained state makes it
-non-resumable instead of triggering best-effort replay. Legacy delegate job
-rows or job-addressed watch rows do not block startup: they are ignored, kept in
+non-resumable instead of triggering best-effort replay. A child whose
+transcript does not exist, because its start failed or a power loss took the
+file, never takes its parent away. It holds no attention, a pending shell notice
+of its own commands stays undelivered, and a watch frame owed to it settles as
+dropped with that reason; the parent, its history and its other delegates
+restore. Until a restore records the closure, a saved-session read already
+reports the idle child as closed and non-resumable for its missing transcript.
+Only absence counts: a transcript that exists but cannot be read, or cannot be
+examined, fails the read or the restore, which can be retried. Legacy delegate
+job rows or job-addressed watch rows do not block startup: they are ignored, kept in
 the journal, and reported once per session start as a `legacy_delegate_state`
 warning. A retired delegate job that was still running ends as lost, as any job
 that did not survive the restart does.

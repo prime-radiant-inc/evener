@@ -97,7 +97,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 		{name: "closed delegate is ineligible", journalAttention: true, lifecycle: "closed", transcriptFailure: "missing"},
 		{name: "stopping delegate is ineligible", journalAttention: true, lifecycle: "stopping", transcriptFailure: "missing"},
 		{name: "permanently fenced delegate is ineligible", journalAttention: true, lifecycle: "fenced", transcriptFailure: "missing"},
-		{name: "eligible missing transcript is an error", transcriptFailure: "missing", wantColdError: true},
+		{name: "eligible missing transcript holds no attention", journalAttention: true, transcriptFailure: "missing"},
 		{name: "eligible unreadable transcript is an error", transcriptFailure: "unreadable", wantColdError: true},
 		{name: "owed generation is admitted before boolean repair", owed: true, journalAttention: true},
 	}
@@ -215,7 +215,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 			cold, _, coldErr := LoadSessionDelegateStatus(context.Background(), fixture.stateDir, fixture.meta.ID, fixture.meta)
 			if tt.wantColdError {
 				if coldErr == nil {
-					t.Fatal("cold delegate status accepted an eligible missing/unreadable transcript")
+					t.Fatal("cold delegate status accepted an eligible unreadable transcript")
 				}
 				return
 			}

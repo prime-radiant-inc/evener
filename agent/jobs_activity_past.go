@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -810,6 +811,10 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
 				fold, err := readExistingDelegateAttentionFold(transcriptPath, childSessionID)
+				if errors.Is(err, fs.ErrNotExist) {
+					rows[id] = captureLostTranscriptDelegate(aggregate)
+					continue
+				}
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
@@ -828,6 +833,22 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 		rows[id] = row
 	}
 	return rows, diagnostics, nil
+}
+
+// captureLostTranscriptDelegate projects a delegate whose child transcript does
+// not exist: it holds no attention, and an idle one reads as the closed,
+// non-resumable resource that restoring the root records
+// (missingDelegateRestoreInputs). A run the journal still has open may belong
+// to a child that is only now being constructed, so it keeps its journal state.
+func captureLostTranscriptDelegate(aggregate *delegatestore.Aggregate) delegateSnapshot {
+	lost := *aggregate
+	lost.NeedsAttention = false
+	if lost.Phase == delegatestore.PhaseIdle {
+		lost.Phase = delegatestore.PhaseClosed
+		lost.Resumable = false
+		lost.NotResumableReason = notResumableMissingChildTranscript
+	}
+	return captureDelegateSnapshot(&lost)
 }
 
 func activityRootIDFromMeta(sessionID string, meta schema.SessionMeta) string {

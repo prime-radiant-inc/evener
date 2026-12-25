@@ -177,7 +177,9 @@ A delegate row on the wire carries several facts from this machine:
   run is open, otherwise `idle`.
 - `outcome` is the last run's `delegateOutcome`.
 - `terminal` means an outcome exists and no run is open.
-- `resumable` means a new run may start.
+- `resumable` means a new run may start. An idle delegate whose child
+  transcript does not exist reads as `closed` and not resumable, in a saved
+  read as after a restore; its parent stays readable and resumable.
 
 A terminal row is read by its outcome, not by a stale phase. A delegate with
 delivered input it has not consumed yet carries `needsAttention`; that means

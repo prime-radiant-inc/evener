@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -105,7 +106,13 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		}
 		attentionID := stableShellAttentionID(record.JobID, record.TerminalGen)
 		content := stableShellAttentionContent(target.storePath, target.descriptor, record)
-		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, content, now(), open); err != nil {
+		_, err = appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, content, now(), open)
+		if errors.Is(err, fs.ErrNotExist) {
+			// Without a transcript the delegate can receive nothing. Its restore
+			// inputs are missing too, so bootstrap closes its resumability next.
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		if err := store.Append(jobstore.Event{
