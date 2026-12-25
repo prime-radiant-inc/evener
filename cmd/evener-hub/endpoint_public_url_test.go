@@ -171,8 +171,7 @@ func TestLoginURLCommand(t *testing.T) {
 	if code := Run([]string{"login-url", "--config", path}, nil, &out, &stderr); code != 0 {
 		t.Fatalf("CLI exit %d", code)
 	}
-	want := report.Running.LocalURL + "/auth/" + publicationToken + "\n"
-	if out.String() != want || bytes.Contains(stderr.Bytes(), []byte(publicationToken)) {
+	if !strings.HasPrefix(out.String(), report.Running.LocalURL+hubedge.SignInCodePath) || strings.Contains(out.String()+stderr.String(), publicationToken) {
 		t.Fatal("command did not return actual running instance's URL safely")
 	}
 	// Follow the deliberate link against the actual HTTP listener with a fresh cookie jar.
@@ -185,12 +184,12 @@ func TestLoginURLCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := client.Get(login.String())
+	response, err := client.Post(login.String(), "application/x-www-form-urlencoded", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusFound || len(jar.Cookies(login)) == 0 {
+	if response.StatusCode != http.StatusSeeOther || len(jar.Cookies(login)) == 0 {
 		t.Fatalf("browser login status %d", response.StatusCode)
 	}
 	api, err := client.Get(report.Running.LocalURL + "/api/debug/subscriptions")

@@ -1,13 +1,18 @@
 package google
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/internal/transport"
 )
 
 // interactionSteps builds the response "steps" array from step maps.
@@ -139,19 +144,43 @@ func TestInteractionUnknownSSEEventPassesThrough(t *testing.T) {
 	}
 }
 
-// A single SSE event larger than the limit is rejected rather than buffered
-// without bound, and the rejection names the limit.
+// An event that outgrows the parser's bound ends the stream. An unstored
+// interaction left nothing behind, so its request can be retried; a stored one
+// may still be running at Google, so it stays pending under its ID.
 func TestInteractionOversizedSSEEventFailsTheStream(t *testing.T) {
 	t.Parallel()
-	huge := strings.Repeat("x", maxInteractionStreamEventBytes)
-	sse := "event: step.revision\ndata: " + huge + "\n\n" +
+	sse := `data: {"event_type":"interaction.created","interaction":{"id":"int_huge","status":"in_progress"}}` + "\n\n" +
+		"event: step.revision\ndata: " + strings.Repeat("x", 65<<20) + "\n\n" +
 		`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}` + "\n\n"
-	_, _, err := runInteractionsSSETest(t, sse, "gemini-prod", "gemini-x", false)
-	if !errors.Is(err, llm.ErrSSEEventTooLarge) {
-		t.Fatalf("oversized event error = %v, want ErrSSEEventTooLarge", err)
-	}
-	if !strings.Contains(err.Error(), "exceeds") || !strings.Contains(err.Error(), "bytes") {
-		t.Fatalf("oversized event error = %v, want it to name the byte limit", err)
+	requireOversizedInteraction(t, sse, llm.ErrSSEEventTooLarge)
+}
+
+// requireOversizedInteraction decodes sse as an unstored and as a stored
+// interaction and requires both to fail with want: retryable when unstored,
+// pending under the interaction's ID when stored.
+func requireOversizedInteraction(t *testing.T, sse string, want error) {
+	t.Helper()
+	for _, stored := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		stream := llm.NewChanStream(cancel)
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(sse))}
+		go decodeInteractionStream(ctx, cancel, resp, stream, llm.Request{Model: "gemini-x"}, "gemini-prod", "gemini-x", "", llm.APILogCredentialMaterial{}, nil, false, stored, nil)
+		var err error
+		for ev := range stream.Events() {
+			if ev.Type == llm.StreamEventError {
+				err = ev.Err
+			}
+		}
+		cancel()
+		if !errors.Is(err, want) {
+			t.Fatalf("stored=%t: error = %v, want %v", stored, err, want)
+		}
+		if got := errors.Is(err, ErrPendingInteractionStatus); got != stored {
+			t.Fatalf("stored=%t: error = %v, pending = %t", stored, err, got)
+		}
+		if retryable := llm.Classify(err) == llm.ErrorClassRetryable; retryable == stored {
+			t.Fatalf("stored=%t: error = %v, retryable = %t", stored, err, retryable)
+		}
 	}
 }
 
@@ -162,4 +191,97 @@ func hardeningJSON(t *testing.T, v any) []byte {
 		t.Fatalf("marshal: %v", err)
 	}
 	return b
+}
+
+// A stream that opens steps without end fails like any other oversized
+// response, whether the steps arrive one by one or together in the closing event.
+func TestInteractionUnboundedStepsFailTheStream(t *testing.T) {
+	t.Parallel()
+	const created = `data: {"event_type":"interaction.created","interaction":{"id":"int_huge","status":"in_progress"}}` + "\n\n"
+	const completed = `data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}` + "\n\n"
+	const steps = maxInteractionSteps + 1
+	for _, tc := range []struct {
+		name string
+		body func(b *strings.Builder)
+	}{
+		{"streamed steps", func(b *strings.Builder) {
+			for i := range steps {
+				fmt.Fprintf(b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{}}\n\n", i)
+			}
+			b.WriteString(completed)
+		}},
+		{"closing event steps", func(b *strings.Builder) {
+			b.WriteString(`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed","steps":[{}`)
+			b.WriteString(strings.Repeat(",{}", steps))
+			b.WriteString("]}}\n\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var b strings.Builder
+			b.WriteString(created)
+			tc.body(&b)
+			requireOversizedInteraction(t, b.String(), transport.ErrResponseTooLarge)
+		})
+	}
+}
+
+// A very long real interaction completes: a thousand steps, and a reply at the
+// largest output-token limit held back behind a step that never closes.
+func TestInteractionLongRealStreamCompletes(t *testing.T) {
+	t.Parallel()
+	const steps, deltas = 1_000, 65_536
+	var b strings.Builder
+	b.WriteString(`data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}` + "\n\n")
+	for i := 1; i <= steps; i++ {
+		fmt.Fprintf(&b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{\"type\":\"google_search_call\",\"id\":\"s%d\"}}\n\n", i, i)
+		fmt.Fprintf(&b, "data: {\"event_type\":\"step.stop\",\"index\":%d}\n\n", i)
+	}
+	fmt.Fprintf(&b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{\"type\":\"model_output\"}}\n\n", steps+1)
+	b.WriteString(strings.Repeat(fmt.Sprintf("data: {\"event_type\":\"step.delta\",\"index\":%d,\"delta\":{\"type\":\"text\",\"text\":\"token \"}}\n\n", steps+1), deltas))
+	b.WriteString(`data: {"event_type":"interaction.completed","interaction":{"id":"int_long","status":"completed"}}` + "\n\n")
+	resp, _, err := runInteractionsSSETest(t, b.String(), "gemini-prod", "gemini-x", false)
+	if err != nil {
+		t.Fatalf("long interaction failed: %v", err)
+	}
+	if got, want := len(resp.Text()), deltas*len("token "); got != want {
+		t.Fatalf("reply holds %d bytes, want %d", got, want)
+	}
+}
+
+// Only events still waiting for an earlier step count toward the held-back
+// limit: events held past it are an oversized response, and releasing them
+// makes room again.
+func TestInteractionHeldBackEventsAreBoundedUntilReleased(t *testing.T) {
+	t.Parallel()
+	acc := newInteractionStreamAccumulator(llm.NewChanStream(nil), "gemini-prod", "gemini-x", "", false)
+	text := func(n int) map[string]any {
+		content := make([]any, n)
+		for i := range content {
+			content[i] = map[string]any{"type": "text", "text": "x"}
+		}
+		return map[string]any{"type": "model_output", "content": content}
+	}
+
+	acc.handleStepStart(0, map[string]any{"type": "google_search_call", "id": "s0"}, nil)
+	acc.handleStepStart(1, text(8), nil)
+	acc.handleStepStop(1, nil)
+	held := acc.deferredCount
+	if held < 8 {
+		t.Fatalf("held-back count = %d, want at least the 8 text events", held)
+	}
+	acc.handleStepStop(0, nil)
+	if acc.deferredCount != 0 {
+		t.Fatalf("held-back count after release = %d, want 0", acc.deferredCount)
+	}
+
+	acc.deferredCount = maxInteractionDeferredEvents - 1
+	acc.handleStepStart(2, map[string]any{"type": "google_search_call", "id": "s2"}, nil)
+	if err := acc.checkSize(len(acc.slots)); err != nil {
+		t.Fatalf("below the held-back limit: %v", err)
+	}
+	acc.handleStepStart(3, text(8), nil)
+	if err := acc.checkSize(len(acc.slots)); !errors.Is(err, transport.ErrResponseTooLarge) {
+		t.Fatalf("past the held-back limit: error = %v, want ErrResponseTooLarge", err)
+	}
 }

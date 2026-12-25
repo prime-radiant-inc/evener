@@ -21,7 +21,7 @@ A health reply only means the hub is running. `providers list` shows what's conf
 | What you see | Fix |
 | --- | --- |
 | Can't connect | Check that the hub is running, then your SSH tunnel or VPN and the address. |
-| Unauthorized | This is the hub's own sign-in, so provider keys won't help. Run `evener hub login-url` on the hub's machine and open the link. |
+| Unauthorized | This is the hub's own sign-in, so provider keys won't help. Run `evener hub login-url` on the hub's machine and open the link. Each link signs in one browser and lasts ten minutes. |
 | Another hub is running | Use it, or stop it through whatever started it. Don't delete `hub.lock`. |
 | Every page is a 503 | The hub was built from source without the web app. Build with `make build`. |
 | Sessions die when the service restarts | Set `KillMode=process`. See [Keep it running](evener-hub.md#keep-it-running). |

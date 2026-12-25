@@ -11,8 +11,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // signInBrowser opens the hub's sign-in link and returns the cookie it set.
@@ -69,6 +73,95 @@ func openBrowserSocket(t *testing.T, hubURL string, cookie *http.Cookie) *http.C
 		return set
 	}
 	return nil
+}
+
+// pressSignIn presses the button on a single-use link's page and returns the
+// cookie the hub set, or nil when the link no longer works.
+func pressSignIn(t *testing.T, client *http.Client, link string) *http.Cookie {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, link, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	for _, set := range resp.Cookies() {
+		return set
+	}
+	return nil
+}
+
+// dialBrowserRPC connects an AppWire client the way a signed-in tab does.
+func dialBrowserRPC(t *testing.T, hubURL string, cookie *http.Cookie) *appwire.Client {
+	t.Helper()
+	ws, err := appwire.DialWebSocketWithHeaders(t.Context(), strings.Replace(hubURL, "http://", "ws://", 1)+"/rpc", nil,
+		http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}, "Origin": {hubURL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(ws)
+	t.Cleanup(func() { _ = client.Close() })
+	client.Start(t.Context())
+	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func listSignIns(t *testing.T, client *appwire.Client) []appwire.SignInEntry {
+	t.Helper()
+	var resp appwire.SignInListResponse
+	if err := client.Request(t.Context(), appwire.MethodEvenerSignInList, appwire.EmptyParams{}, &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp.SignIns
+}
+
+func TestRevokingABrowserClosesItsOpenConnection(t *testing.T) {
+	root, state := endpointTestRoot(t)
+	path := endpointTestConfig(t, root, state, "127.0.0.1:0")
+	report, stop := startPublicationHub(t, path, state, io.Discard)
+	defer stop()
+	hubURL := report.Running.LocalURL
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}
+	operatorCookie := signInBrowser(t, client, hubURL)
+	operator := dialBrowserRPC(t, hubURL, operatorCookie)
+
+	var link appwire.SignInCreateLinkResponse
+	if err := operator.Request(t.Context(), appwire.MethodEvenerSignInCreateLink, appwire.EmptyParams{}, &link); err != nil {
+		t.Fatal(err)
+	}
+	lostCookie := pressSignIn(t, client, hubURL+link.Path)
+	if lostCookie == nil {
+		t.Fatal("the link from Settings did not sign a browser in")
+	}
+	lost := dialBrowserRPC(t, hubURL, lostCookie)
+
+	entries := listSignIns(t, operator)
+	if len(entries) != 2 || !entries[0].Current || entries[1].Current {
+		t.Fatalf("sign-ins = %+v, want the operator's browser marked and one other", entries)
+	}
+	if err := operator.Request(t.Context(), appwire.MethodEvenerSignInRevoke, appwire.SignInRevokeParams{ID: entries[1].ID}, &appwire.EmptyResponse{}); err != nil {
+		t.Fatal(err)
+	}
+
+	budget := time.After(testwait.Budget(t))
+	for open := true; open; {
+		select {
+		case _, open = <-lost.Notifications():
+		case <-budget:
+			t.Fatal("the revoked browser's socket stayed open")
+		}
+	}
+	if status, _ := browserGet(t, client, hubURL+"/api/debug/subscriptions", lostCookie); status != http.StatusUnauthorized {
+		t.Fatalf("revoked browser: status %d, want 401", status)
+	}
+	if remaining := listSignIns(t, operator); len(remaining) != 1 || !remaining[0].Current {
+		t.Fatalf("sign-ins after the revocation = %+v, want only the operator's", remaining)
+	}
 }
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

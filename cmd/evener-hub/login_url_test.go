@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,17 +15,17 @@ import (
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
-func TestLoginURLCanonicalOrigins(t *testing.T) {
+func TestBrowserLoginOriginIsCanonical(t *testing.T) {
 	for _, tc := range []struct{ name, public, bound, want string }{
-		{"IDNA default HTTPS port", "HTTPS://BÜCHER.EXAMPLE:443/", "127.0.0.1:9180", "https://xn--bcher-kva.example/auth/token"},
-		{"IPv6 nondefault port", "https://[2001:DB8::20]:9443/", "127.0.0.1:9180", "https://[2001:db8::20]:9443/auth/token"},
-		{"actual IPv6 listener", "", "[::1]:9180", "http://[::1]:9180/auth/token"},
-		{"fallback actual ephemeral port", "", "0.0.0.0:49318", "http://hub.test:49318/auth/token"},
+		{"IDNA default HTTPS port", "HTTPS://BÜCHER.EXAMPLE:443/", "127.0.0.1:9180", "https://xn--bcher-kva.example"},
+		{"IPv6 nondefault port", "https://[2001:DB8::20]:9443/", "127.0.0.1:9180", "https://[2001:db8::20]:9443"},
+		{"actual IPv6 listener", "", "[::1]:9180", "http://[::1]:9180"},
+		{"fallback actual ephemeral port", "", "0.0.0.0:49318", "http://hub.test:49318"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			link, err := browserLoginURL(hubendpoint.Record{PublicURL: tc.public, BoundAddr: tc.bound}, func() (string, error) { return "hub.test", nil }, "token")
-			if err != nil || link != tc.want {
-				t.Fatalf("login link: %q, %v; want %q", link, err, tc.want)
+			origin, err := browserLoginOrigin(hubendpoint.Record{PublicURL: tc.public, BoundAddr: tc.bound}, func() (string, error) { return "hub.test", nil })
+			if err != nil || origin != tc.want {
+				t.Fatalf("login origin: %q, %v; want %q", origin, err, tc.want)
 			}
 		})
 	}
@@ -32,38 +33,50 @@ func TestLoginURLCanonicalOrigins(t *testing.T) {
 
 func TestLoginURLCommandUsesRunningPublicURL(t *testing.T) {
 	root, state := endpointTestRoot(t)
-	path := endpointTestConfig(t, root, state, "127.0.0.1:0")
-	base, err := os.ReadFile(path)
+	configPath := endpointTestConfig(t, root, state, "127.0.0.1:0")
+	base, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	startConfig := append(bytes.Clone(base), []byte("public_url = \"https://running.example.test:9443\"\n")...)
-	if err := os.WriteFile(path, startConfig, 0600); err != nil {
+	if err := os.WriteFile(configPath, startConfig, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(state, hubedge.TokenFileName), []byte(publicationToken+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	report, stop := startPublicationHub(t, path, state, io.Discard)
+	report, stop := startPublicationHub(t, configPath, state, io.Discard)
 	defer stop()
 	if report.Running.PublicURL != "https://running.example.test:9443" {
 		t.Fatalf("running publication: %+v", report.Running)
 	}
 	edited := append(bytes.Clone(base), []byte("public_url = \"https://edited.example.test\"\n")...)
-	if err := os.WriteFile(path, edited, 0600); err != nil {
+	if err := os.WriteFile(configPath, edited, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if current := endpointCommand(t, path); current.PublicURL != "https://edited.example.test" || current.Running.PublicURL != "https://running.example.test:9443" {
+	if current := endpointCommand(t, configPath); current.PublicURL != "https://edited.example.test" || current.Running.PublicURL != "https://running.example.test:9443" {
 		t.Fatalf("current and running conflated: %+v", current)
 	}
 	var out, stderr bytes.Buffer
-	if err := runLoginURL([]string{"--config", path}, &out, &stderr, defaultMainDeps()); err != nil {
+	if err := runLoginURL([]string{"--config", configPath}, &out, &stderr, defaultMainDeps()); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "https://running.example.test:9443/auth/"+publicationToken+"\n" || strings.Contains(stderr.String(), publicationToken) {
-		t.Fatal("retrieval followed edited config, or leaked token to stderr")
+	path, isRunning := strings.CutPrefix(strings.TrimSuffix(out.String(), "\n"), "https://running.example.test:9443")
+	if !isRunning || strings.Contains(path, "\n") {
+		t.Fatalf("retrieval followed edited config: %q", out.String())
 	}
-	after, err := os.ReadFile(path)
+	if strings.Contains(out.String()+stderr.String(), publicationToken) || strings.Contains(stderr.String(), path) {
+		t.Fatal("retrieval printed the hub token, or the link outside stdout")
+	}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: noRedirect}
+	link := report.Running.LocalURL + path
+	if cookie := pressSignIn(t, client, link); cookie == nil {
+		t.Fatal("the printed link did not sign a browser in")
+	}
+	if cookie := pressSignIn(t, client, link); cookie != nil {
+		t.Fatal("the printed link signed in a second browser")
+	}
+	after, err := os.ReadFile(configPath)
 	if err != nil || !bytes.Equal(edited, after) {
 		t.Fatalf("retrieval modified selected config: %v", err)
 	}

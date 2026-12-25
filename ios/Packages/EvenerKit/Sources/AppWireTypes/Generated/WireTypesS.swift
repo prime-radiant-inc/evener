@@ -6117,6 +6117,157 @@ public struct SettingsStorageOverview: Codable, Hashable, Sendable {
     }
 }
 
+public struct SignInCreateLinkResponse: Codable, Hashable, Sendable {
+    /// Path is relative to the hub's origin. It signs in one browser, once.
+    public var path: String
+    /// ExpiresAt is Unix milliseconds.
+    public var expiresAt: Int
+
+    public init(
+        path: String = "",
+        expiresAt: Int = 0
+    ) {
+        self.path = path
+        self.expiresAt = expiresAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case expiresAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SignInCreateLinkResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        self.expiresAt = try container.decodeIfPresent(Int.self, forKey: .expiresAt) ?? 0
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.expiresAt, forKey: .expiresAt)
+    }
+}
+
+public struct SignInEntry: Codable, Hashable, Sendable {
+    /// ID names the sign-in for evener/signIn/revoke. It grants no access.
+    public var id: String
+    /// UserAgent is what the client called itself when it signed in.
+    public var userAgent: String
+    /// CreatedAt is Unix milliseconds.
+    public var createdAt: Int
+    /// LastUsedAt is Unix milliseconds, recorded at most once a day.
+    public var lastUsedAt: Int
+    /// Current marks the sign-in this connection was opened with.
+    public var current: Bool
+
+    public init(
+        id: String = "",
+        userAgent: String = "",
+        createdAt: Int = 0,
+        lastUsedAt: Int = 0,
+        current: Bool = false
+    ) {
+        self.id = id
+        self.userAgent = userAgent
+        self.createdAt = createdAt
+        self.lastUsedAt = lastUsedAt
+        self.current = current
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case userAgent
+        case createdAt
+        case lastUsedAt
+        case current
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SignInEntry()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.userAgent = try container.decodeIfPresent(String.self, forKey: .userAgent) ?? ""
+        self.createdAt = try container.decodeIfPresent(Int.self, forKey: .createdAt) ?? 0
+        self.lastUsedAt = try container.decodeIfPresent(Int.self, forKey: .lastUsedAt) ?? 0
+        self.current = try container.decodeIfPresent(Bool.self, forKey: .current) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.userAgent, forKey: .userAgent)
+        try container.encode(self.createdAt, forKey: .createdAt)
+        try container.encode(self.lastUsedAt, forKey: .lastUsedAt)
+        if self.current {
+            try container.encode(self.current, forKey: .current)
+        }
+    }
+}
+
+public struct SignInListResponse: Codable, Hashable, Sendable {
+    public var signIns: [SignInEntry]
+
+    public init(
+        signIns: [SignInEntry] = []
+    ) {
+        self.signIns = signIns
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case signIns
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SignInListResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.signIns = try container.decodeIfPresent([SignInEntry].self, forKey: .signIns) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.signIns, forKey: .signIns)
+    }
+}
+
+public struct SignInRevokeParams: Codable, Hashable, Sendable {
+    public var id: String
+
+    public init(
+        id: String = ""
+    ) {
+        self.id = id
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SignInRevokeParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+    }
+}
+
 public struct SkillDirsResponse: Codable, Hashable, Sendable {
     public var homeSkillsDir: String
     public var userSkillsDir: String

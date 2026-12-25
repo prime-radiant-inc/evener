@@ -276,6 +276,7 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	wirePluginStoreBroadcast(web.cfg.PluginManager, server)
 	registerProjectDeleteHandler(web.appRPC, web)
 	registerSessionDeleteHandler(web.appRPC, web.sessionDelete)
+	registerSignInHandlers(web.appRPC, web.browserSessions)
 	if deletionStoreErr == nil && recoveryStoreErr == nil {
 		_ = web.resumeProjectDeletions()
 	}
@@ -367,6 +368,7 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("/api/debug/subscriptions", s.handleAPIDebugSubscriptions)
 
 	mux.HandleFunc("/auth/", hubedge.HandleAuth(s.browserSessions))
+	mux.HandleFunc(hubedge.SignInCodePath, hubedge.HandleSignInCode(s.browserSessions))
 
 	auth := hubedge.AuthGuard(s.browserSessions)
 	// Optional opt-in (EVENER_RECORD_HTTP) inbound-request recorder for fuzz-corpus

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"primeradiant.com/evener/llm"
@@ -41,7 +40,7 @@ func Stream(parentCtx context.Context, c *Call, decode StreamDecoder) (llm.Strea
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer func() { _ = resp.Body.Close() }()
-		rawBytes, readErr := io.ReadAll(resp.Body)
+		rawBytes, readErr := readResponseBody(resp)
 		returned := c.classify(resp.StatusCode, resp.Header, rawBytes)
 		var raw map[string]any
 		decodeErr := json.Unmarshal(rawBytes, &raw)

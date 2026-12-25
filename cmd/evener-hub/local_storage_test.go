@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostlock"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
@@ -256,8 +257,8 @@ func TestLocalStoragePreservingMigration(t *testing.T) {
 	if err := runLoginURL([]string{"--config", path}, &link, io.Discard, defaultMainDeps()); err != nil {
 		t.Fatal(err)
 	}
-	if link.String() != origin.String()+"/auth/"+token+"\n" {
-		t.Fatal("login recovery changed credential or origin")
+	if !strings.HasPrefix(link.String(), origin.String()+hubedge.SignInCodePath) {
+		t.Fatal("login recovery changed origin")
 	}
 	reloaded, err := hubcore.NewDeletionStore(local)
 	if err != nil {

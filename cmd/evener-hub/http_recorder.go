@@ -65,10 +65,8 @@ func newHTTPRequestRecorder(stateRoot string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Path
-			segments := strings.Split(path, "/")
-			if len(segments) > 2 && segments[1] == "auth" {
-				segments[2] = "[redacted]"
-				path = strings.Join(segments, "/")
+			if strings.HasPrefix(path, "/auth/") { // every sign-in link carries its credential below here
+				path = "/auth/[redacted]"
 			}
 			query := r.URL.Query()
 			if _, ok := query["token"]; ok {

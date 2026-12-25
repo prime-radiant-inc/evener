@@ -42,6 +42,9 @@ export interface ConnectionBannerProps {
 // enough that a genuinely stuck connection tells the user promptly.
 const DEFAULT_DELAY_MS = 10_000;
 
+// How often a page that keeps redialing asks whether the hub refuses it.
+const REPROBE_DELAY_MS = 10_000;
+
 const RECONNECTING_MESSAGE = "Reconnecting to the server…";
 const CLOSED_MESSAGE = "Connection closed.";
 // A protocol close cannot be retried away: Retry builds a fresh client from
@@ -101,6 +104,7 @@ const ATTENTION_STATES: ReadonlySet<ConnectionState> = new Set(["reconnecting", 
  *     here would be redundant at best and could race a second attempt at
  *     worst. Tone is "attention" (amber, heads-up): the connection is
  *     self-healing and may need you only if it stalls past the reveal delay.
+ *     A hub that refuses this browser shows the sign-in prompt instead.
  *   - "closed": terminal from the client's own perspective (it never
  *     retries past this point) - offers Retry, which constructs and
  *     connects a genuinely fresh client (see handleRetry below) rather than
@@ -146,6 +150,10 @@ export function ConnectionBanner({
     return () => clearTimeout(timer);
   }, [state, delayMs]);
 
+  // A redial that outlasts the reveal delay may be one the hub refuses: this
+  // browser was signed out while its page stayed open.
+  const probing = state === "closed" || (state === "reconnecting" && visible);
+
   // Re-probes whenever `state` transitions into "closed" (from any other
   // state, same client) OR whenever the wired client's own IDENTITY changes
   // while still closed (a retry whose fresh client also ends up closed -
@@ -154,9 +162,11 @@ export function ConnectionBanner({
   // since the string can stay "closed" across the swap). `client` is
   // deliberately a trigger-only dependency here - never read inside the
   // effect body, purely so a client swap re-runs the probe.
+  // While reconnecting it also repeats: the hub may be unreachable at first and
+  // refuse this browser later, and redials report no state change in between.
   // biome-ignore lint/correctness/useExhaustiveDependencies: client is a deliberate trigger-only dep, see above
   useEffect(() => {
-    if (state !== "closed") {
+    if (!probing) {
       setClosedReason(null);
       return;
     }
@@ -168,17 +178,21 @@ export function ConnectionBanner({
       return;
     }
     let cancelled = false;
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const probe = async () => {
       const [auth, notBuilt] = await Promise.all([checkAuthStatus(), checkWebNotBuilt()]);
       if (cancelled) return;
       if (auth === "unauthenticated") setClosedReason("auth");
       else if (notBuilt === "not-built") setClosedReason("not-built");
       else setClosedReason(null);
-    })();
+      if (state === "reconnecting") timer = setTimeout(() => void probe(), REPROBE_DELAY_MS);
+    };
+    void probe();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [state, client]);
+  }, [probing, state, client]);
 
   async function handleRetry(): Promise<void> {
     setRetrying(true);
@@ -229,13 +243,11 @@ export function ConnectionBanner({
   // while the state prop and the store have briefly diverged is harmless
   // either way.
   if (state === "reconnecting") {
-    return (
-      <Banner
-        tone="attention"
-        message={RECONNECTING_MESSAGE}
-        action={{ label: "Retry now", onClick: () => client?.retryNow() }}
-      />
-    );
+    const action: BannerAction = { label: "Retry now", onClick: () => client?.retryNow() };
+    if (closedReason === "auth") {
+      return <Banner tone="danger" message={CLOSED_MESSAGES.auth} action={action} reason="auth" />;
+    }
+    return <Banner tone="attention" message={RECONNECTING_MESSAGE} action={action} />;
   }
 
   if (state !== "closed") return null;

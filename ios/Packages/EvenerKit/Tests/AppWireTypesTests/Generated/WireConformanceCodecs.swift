@@ -1057,6 +1057,14 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SettingsPastIndexOverview.self, from: json)
     case "SettingsStorageOverview":
         return try reencode(SettingsStorageOverview.self, from: json)
+    case "SignInCreateLinkResponse":
+        return try reencode(SignInCreateLinkResponse.self, from: json)
+    case "SignInEntry":
+        return try reencode(SignInEntry.self, from: json)
+    case "SignInListResponse":
+        return try reencode(SignInListResponse.self, from: json)
+    case "SignInRevokeParams":
+        return try reencode(SignInRevokeParams.self, from: json)
     case "SkillDirsResponse":
         return try reencode(SkillDirsResponse.self, from: json)
     case "SnapshotIdentity":
@@ -1515,6 +1523,12 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<DevicePairingApproveParams, DevicePairingStatus>.evenerDevicePairingApprove, named: method, from: json)
     case "evener/devicePairing/cancel":
         return try decodeParams(WireMethod<DevicePairingParams, DevicePairingStatus>.evenerDevicePairingCancel, named: method, from: json)
+    case "evener/signIn/list":
+        return try decodeParams(WireMethod<NoParams, SignInListResponse>.evenerSignInList, named: method, from: json)
+    case "evener/signIn/revoke":
+        return try decodeParams(WireMethod<SignInRevokeParams, EmptyResponse>.evenerSignInRevoke, named: method, from: json)
+    case "evener/signIn/createLink":
+        return try decodeParams(WireMethod<NoParams, SignInCreateLinkResponse>.evenerSignInCreateLink, named: method, from: json)
     case "evener/navigation/read":
         return try decodeParams(WireMethod<NavigationReadParams, NavigationReadResponse>.evenerNavigationRead, named: method, from: json)
     case "evener/favorite/set":
@@ -1888,6 +1902,12 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<DevicePairingApproveParams, DevicePairingStatus>.evenerDevicePairingApprove, named: method, from: json)
     case "evener/devicePairing/cancel":
         return try decodeResult(WireMethod<DevicePairingParams, DevicePairingStatus>.evenerDevicePairingCancel, named: method, from: json)
+    case "evener/signIn/list":
+        return try decodeResult(WireMethod<NoParams, SignInListResponse>.evenerSignInList, named: method, from: json)
+    case "evener/signIn/revoke":
+        return try decodeResult(WireMethod<SignInRevokeParams, EmptyResponse>.evenerSignInRevoke, named: method, from: json)
+    case "evener/signIn/createLink":
+        return try decodeResult(WireMethod<NoParams, SignInCreateLinkResponse>.evenerSignInCreateLink, named: method, from: json)
     case "evener/navigation/read":
         return try decodeResult(WireMethod<NavigationReadParams, NavigationReadResponse>.evenerNavigationRead, named: method, from: json)
     case "evener/favorite/set":
@@ -2759,6 +2779,10 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SettingsOverviewResponse? = nil
     let _: SettingsPastIndexOverview? = nil
     let _: SettingsStorageOverview? = nil
+    let _: SignInCreateLinkResponse? = nil
+    let _: SignInEntry? = nil
+    let _: SignInListResponse? = nil
+    let _: SignInRevokeParams? = nil
     let _: SkillDirsResponse? = nil
     let _: SnapshotIdentity? = nil
     let _: Source? = nil

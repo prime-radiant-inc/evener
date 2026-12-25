@@ -163,7 +163,7 @@ verify the new owner before retiring the old selection. Never serve both copies.
    listener, including a newly assigned port for `:0`. Discovery verifies
    token-free health. Use the retained credential privately to verify
    authenticated access, never log its value. `login-url` intentionally prints
-   a credential-bearing link, so do not redirect it to shared logs.
+   a link that signs in its first user, so do not redirect it to shared logs.
 7. Verify durable preferences, deletion fences, saved/archive visibility,
    favorites and pins. Check existing daemon/session routing and SSH attachment
    where used. Check host journal authority and allocator continuity before

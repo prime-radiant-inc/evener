@@ -71,12 +71,22 @@ func ArtifactPath(dir string, pid int) string {
 	return filepath.Join(dir, fmt.Sprintf("%d.json", pid))
 }
 
-func write(dir string, entry Entry) (string, error) {
+// EnsureDir creates dir if necessary and leaves it readable and searchable
+// only by its owner, so neither entries nor daemon sockets inside it are
+// reachable by another account.
+func EnsureDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("create rendezvous dir: %w", err)
+		return fmt.Errorf("create rendezvous dir: %w", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", fmt.Errorf("secure rendezvous dir: %w", err)
+		return fmt.Errorf("secure rendezvous dir: %w", err)
+	}
+	return nil
+}
+
+func write(dir string, entry Entry) (string, error) {
+	if err := EnsureDir(dir); err != nil {
+		return "", err
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {

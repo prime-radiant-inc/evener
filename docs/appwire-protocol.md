@@ -262,6 +262,9 @@ no router (reserved).
 | `evener/devicePairing/read` | hub | [DevicePairingParams](#devicepairingparams) | [DevicePairingStatus](#devicepairingstatus) | Lists pending device claims for explicit comparison. |
 | `evener/devicePairing/approve` | hub | [DevicePairingApproveParams](#devicepairingapproveparams) | [DevicePairingStatus](#devicepairingstatus) | Approves one device key for encrypted credential delivery. |
 | `evener/devicePairing/cancel` | hub | [DevicePairingParams](#devicepairingparams) | [DevicePairingStatus](#devicepairingstatus) | Revokes a device pairing invitation. |
+| `evener/signIn/list` | hub | [EmptyParams](#emptyparams) | [SignInListResponse](#signinlistresponse) | Lists the clients that hold their own hub sign-in, the requesting one first. |
+| `evener/signIn/revoke` | hub | [SignInRevokeParams](#signinrevokeparams) | [EmptyResponse](#emptyresponse) | Signs out one client and closes its open connections, the requesting one included. |
+| `evener/signIn/createLink` | hub | [EmptyParams](#emptyparams) | [SignInCreateLinkResponse](#signincreatelinkresponse) | Creates a short-lived link that signs in one browser. |
 | `evener/navigation/read` | hub | [NavigationReadParams](#navigationreadparams) | [NavigationReadResponse](#navigationreadresponse) | Reads one bounded, revisioned hub navigation resource as a normalized v3 snapshot or delta, optionally conditional on its exact base. |
 | `evener/favorite/set` | hub | [FavoriteSetParams](#favoritesetparams) | [FavoriteSetResponse](#favoritesetresponse) | Sets or clears a project favorite and returns the committed navigation invalidation targets. |
 | `evener/archive/set` | hub | [ArchiveParams](#archiveparams) | [ArchiveResponse](#archiveresponse) | Sets or clears an explicit project or session archive decision and returns its committed navigation receipt, or marks that receipt deferred when the decision persisted but its refresh deadline expired. |
@@ -5535,6 +5538,39 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `stateDir` | string | yes |  |
+
+
+### `SignInCreateLinkResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `path` | string |  |  |
+| `expiresAt` | int64 |  |  |
+
+
+### `SignInEntry`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `userAgent` | string |  |  |
+| `createdAt` | int64 |  |  |
+| `lastUsedAt` | int64 |  |  |
+| `current` | bool | yes |  |
+
+
+### `SignInListResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `signIns` | [][appwire.SignInEntry](#signinentry) |  |  |
+
+
+### `SignInRevokeParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
 
 
 ### `SkillDirsResponse`

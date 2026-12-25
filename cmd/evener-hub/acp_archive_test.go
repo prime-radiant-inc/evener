@@ -378,7 +378,7 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := strings.Fields(string(b))
-			want := []string{"serve", "--addr", "127.0.0.1:0", "--resume", id, "--dir", cwd, "--state-dir", filepath.Join(cfg.StateDir, "projects", "project-past-0000000000"), "--run-dir", cfg.RunDir, "--acp-harness", "fixture"}
+			want := []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", id, "--dir", cwd, "--state-dir", filepath.Join(cfg.StateDir, "projects", "project-past-0000000000"), "--run-dir", cfg.RunDir, "--acp-harness", "fixture"}
 			if !slices.Equal(args, want) {
 				t.Fatalf("resume argv = %q", args)
 			}
