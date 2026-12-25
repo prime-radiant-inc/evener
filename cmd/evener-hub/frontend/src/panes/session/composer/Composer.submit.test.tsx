@@ -230,7 +230,7 @@ test("a lost response never restores submitted content over a newer composer dra
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((call) => call.method === "turn/start")).toBe(true);
   expect(editor.textContent).toBe("nd");
-  expect(screen.queryByText(/reload before retrying/i)).toBeNull();
+  expect(toastKinds()).toEqual([]);
 });
 
 test("active session with queue capability: Send routes to turn/queue", async () => {
@@ -1329,8 +1329,8 @@ test("an indefinitely pending steer never emits a timeout warning or reload inst
   vi.useFakeTimers();
   await act(() => vi.advanceTimersByTimeAsync(60_000));
 
-  expect(screen.queryByText(/accepted.*view didn't update/i)).toBeNull();
-  expect(screen.queryByText(/reload/i)).toBeNull();
+  expect(toastKinds()).toEqual([]);
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("an explicit rejection returns to the sole Composer textarea", async () => {
@@ -1352,8 +1352,6 @@ test("an explicit rejection returns to the sole Composer textarea", async () => 
 
   await waitFor(() => expect(editor.textContent).toBe("rd"));
   expect(screen.getAllByRole("textbox")).toEqual([editor]);
-  expect(screen.queryByText("Recovery drafts")).toBeNull();
-  expect(screen.queryByRole("textbox", { name: "Recovered message" })).toBeNull();
 });
 
 test.each(["", "  ", "occupied draft"])(
