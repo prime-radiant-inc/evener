@@ -581,22 +581,17 @@ type Draft struct {
 
 // PaneState is one open conversation as shown.
 type PaneState struct {
-	Ref      string `json:"ref"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	Loading  bool   `json:"loading"`
-	Error    string `json:"error"`
-	Rows     []Row  `json:"rows"`
-	Pending  []Row  `json:"pending"`
-	Draft    Draft  `json:"draft"`
-	CanSend  bool   `json:"canSend"`
-	CanStop  bool   `json:"canStop"`
-	HasOlder bool   `json:"hasOlder"`
-	Model    string `json:"model"`
-	Goal     *struct {
-		Objective string `json:"objective"`
-		Status    string `json:"status"`
-	} `json:"goal"`
+	Ref       string `json:"ref"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	Loading   bool   `json:"loading"`
+	Error     string `json:"error"`
+	Rows      []Row  `json:"rows"`
+	Pending   []Row  `json:"pending"`
+	Draft     Draft  `json:"draft"`
+	CanSend   bool   `json:"canSend"`
+	CanStop   bool   `json:"canStop"`
+	HasOlder  bool   `json:"hasOlder"`
 	Questions []struct {
 		Batch     string `json:"batch"`
 		Sending   bool   `json:"sending"`

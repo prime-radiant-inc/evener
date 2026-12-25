@@ -36,7 +36,6 @@ type ask struct {
 	method, thread string
 	answer         bool
 	at             int64
-	change         *Change
 }
 
 // asked remembers what a client asked for on a connection.
@@ -47,24 +46,11 @@ func (c *Client) asked(s *socket, data string) {
 		Params struct {
 			Ref      string `json:"ref"`
 			Revision *int64 `json:"expectedAskRevision"`
-			Goal     string `json:"objective"`
-			Provider string `json:"modelProvider"`
-			Model    string `json:"model"`
 		} `json:"params"`
 	}
 	if json.Unmarshal([]byte(data), &m) == nil && m.ID != "" && m.Method != "" {
 		c.w.Asked[m.Method]++
-		a := ask{m.Method, m.Params.Ref, m.Params.Revision != nil, c.w.Now().Microseconds(), nil}
-		switch m.Method {
-		case "goal/set":
-			a.change = &Change{Ref: a.thread, Kind: "goal", To: m.Params.Goal, Asked: a.at}
-		case "thread/model/set":
-			a.change = &Change{Ref: a.thread, Kind: "model", To: m.Params.Provider + "/" + m.Params.Model, Asked: a.at}
-		}
-		if a.change != nil {
-			c.w.Changes = append(c.w.Changes, a.change)
-		}
-		s.asks[m.ID.String()] = a
+		s.asks[m.ID.String()] = ask{m.Method, m.Params.Ref, m.Params.Revision != nil, c.w.Now().Microseconds()}
 	}
 }
 
@@ -133,9 +119,6 @@ func (c *Client) answered(s *socket, data []byte) {
 	}
 	from := s.asks[m.ID.String()]
 	delete(s.asks, m.ID.String())
-	if from.change != nil {
-		from.change.Heard, from.change.Taken = c.w.Now().Microseconds(), m.Error == nil
-	}
 	if m.Error == nil {
 		if from.method == "turn/interrupt" {
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
