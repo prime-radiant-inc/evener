@@ -103,7 +103,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	// startBlockedLocked is the shared drive-guard predicate delegate_send reads
 	// through takeSendDriveGuard, so the two busy lists cannot drift. The
 	// attention-only extras are layered on top.
-	blocked := sub.startBlockedLocked() || sub.closed || sub.fatalRunGatedLocked() || s.childCommittedSendStart(sub.sess.id)
+	blocked := sub.startBlockedLocked() || sub.closed || sub.fatalRunGated && !sub.runBar.lifted() || s.childCommittedSendStart(sub.sess.id)
 	// Only the strand-shaped holds name a predicate in the refusal warning
 	// (#6330): a busy run, a concurrent drive claim or a disposal gate is
 	// presenting or about to present the attention itself, and a closed child

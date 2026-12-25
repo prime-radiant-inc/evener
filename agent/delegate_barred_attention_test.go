@@ -371,13 +371,16 @@ func TestHelperStaysBarredBehindAMessageTheDiskRefused(t *testing.T) {
 			}
 			h.settle(t, "the refused message to be over", func() bool { return h.owedReports() == 0 })
 			h.requireRest(t, time.Minute)
+			calls := h.calls.Load()
 
 			h.full.Store(false)
 			if !byDisk {
 				h.requireRest(t, time.Minute)
 				sendAndAcknowledge(t, h.Session, h.fixture.delegateID, "go on")
 			}
-			h.settle(t, "the helper to deal with its news", func() bool { return !h.owesNews() })
+			// The reply to a message carries the report; one that nobody waits for
+			// reaches the conversation in a turn of its own.
+			h.settle(t, "the helper to deal with its news and report", func() bool { return !h.owesNews() && (!byDisk || h.calls.Load() > calls) })
 			h.requireQuiet(t, time.Minute)
 			if h.asked.Load() != 2 {
 				t.Fatalf("the helper was asked %d times, want the cut call and one that settles its news", h.asked.Load())
@@ -545,7 +548,9 @@ func TestConversationRestsWhileAFullDiskRefusesAHelpersReport(t *testing.T) {
 			}
 
 			h.full.Store(false)
-			h.settle(t, "the helper to deal with everything it is owed", func() bool { return h.asked.Load() > asked && h.owedReports() == 0 && !h.owesNews() })
+			h.settle(t, "the helper to deal with everything it is owed", func() bool {
+				return h.asked.Load() > asked && h.calls.Load() > calls && h.owedReports() == 0 && !h.owesNews()
+			})
 			h.requireQuiet(t, time.Minute)
 		})
 	}
