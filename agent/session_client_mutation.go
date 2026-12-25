@@ -169,6 +169,10 @@ type clientMutationRecord struct {
 	// the payload names each file by content hash only, so the journal stays
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
+	// reservationReleased is process-local: it marks an in-flight record whose
+	// process died, which holds none of its StableQueueEntryIDs until a retry
+	// takes it over.
+	reservationReleased bool
 }
 
 type clientMutationFailure struct {
@@ -2225,6 +2229,7 @@ func newClientMutationStoreFS(fs afero.Fs, stateDir, sessionID string, faults cl
 	if err != nil {
 		return nil, err
 	}
+	releaseDeadQueueReservations(&state)
 	return &clientMutationStore{
 		fs:                          fs,
 		stateDir:                    stateDir,
@@ -2320,6 +2325,9 @@ func (s *clientMutationStore) executeAtomic(
 		}
 	} else {
 		next := cloneClientMutationSnapshot(s.state)
+		if current.reservationReleased {
+			retakeQueueReservation(&next, &current)
+		}
 		current.AttemptGeneration++
 		next.Journal[request.ClientMutationID] = current
 		next.ConversationRevision = s.state.ConversationRevision + 1
@@ -2327,6 +2335,12 @@ func (s *clientMutationStore) executeAtomic(
 			return clientMutationLookup{}, err
 		}
 		s.commitStateLocked(next)
+		if current.OperationState != clientMutationOperationInFlight {
+			return clientMutationLookup{
+				Disposition: clientMutationDispositionReserved,
+				Record:      cloneClientMutationRecord(current),
+			}, nil
+		}
 		if s.faults.AfterReservation != nil {
 			if err := s.faults.AfterReservation(); err != nil {
 				return clientMutationLookup{}, err

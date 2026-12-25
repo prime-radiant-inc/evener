@@ -105,6 +105,14 @@ The hub names the message when it starts the daemon, so this also holds when the
 connection drops during the start and the client sends the message again. Any
 other start that meets a running turn gets the daemon's ordinary answer.
 
+Drain, promote and cancel reserve the waiting messages they name before they
+take them, and nothing else runs or takes a message while it is reserved. If the
+daemon dies between the two steps, the reservation ends with it: after the
+restart the messages run in their order without a retry, and the interrupted
+request is not completed on its own. A later retry under the same id acts on the
+same messages if they all still wait and no other request reserved one;
+otherwise it is refused as not accepted.
+
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and
