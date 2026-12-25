@@ -1078,3 +1078,27 @@ func TestForceCompact_EmptyInstructionsSeeCheckpointedToolOutputsAndProse(t *tes
 		t.Fatalf("prompt length %d > 90_000", len(promptSeen))
 	}
 }
+
+// A session whose reply tool is not "communicate" names it on the manager, and
+// the checkpoint then records that tool's accepted calls as the agent's replies.
+func TestForceCompact_UsesTheConfiguredResultToolForAgentReplies(t *testing.T) {
+	cm := NewManager(testProfile("openai", "test", 100_000), nil, newAuxCaller(nil))
+	cm.PreserveRecentTurns = 2
+	cm.ResultToolName = "result"
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("start")),
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("r1", "result", `{"content":"REPLY_SENTINEL","end_turn":true}`)},
+		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("r1", "result", "delivered", false)},
+		schema.NewTurn(schema.TurnUserInput, llm.User("recent1")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+	}
+
+	cm.ForceCompact(context.Background(), &history, "", func(events.EventKind, events.EventData) {})
+
+	if history[0].Kind != schema.TurnCheckpoint {
+		t.Fatalf("head kind = %v, want a checkpoint", history[0].Kind)
+	}
+	if !strings.Contains(history[0].Message.Text(), "REPLY_SENTINEL") {
+		t.Fatalf("checkpoint lost the agent's reply sent through the configured tool:\n%s", history[0].Message.Text())
+	}
+}

@@ -42,7 +42,7 @@ func TestMergeEnabledPluginsReplacementAndPresence(t *testing.T) {
 	}
 }
 
-func checkMerge_ScalarPrecedence(t *testing.T) {
+func TestMerge_ScalarPrecedence(t *testing.T) {
 	g := Layer{Model: "g-model", FastCheapModel: "g-fast", ReasoningEffort: "low", OpenAIResponsesContinuation: "off"}
 	r := Layer{Model: "r-model", FastCheapModel: "r-fast"}
 	p := Layer{}
@@ -79,7 +79,7 @@ func checkMerge_ScalarPrecedence(t *testing.T) {
 // TestMerge_Sandbox: a global sandbox default is inherited when the launch layer
 // leaves it unset, but an explicit launch value overrides it — including overriding
 // a global restricted back to off. SandboxNet follows the non-nil-wins pointer rule.
-func checkMerge_Sandbox(t *testing.T) {
+func TestMerge_Sandbox(t *testing.T) {
 	// Global restricted + launch unset → inherit restricted.
 	got, _ := mergeLayers(map[LayerName]Layer{
 		LayerGlobal: {Sandbox: "restricted", SandboxNet: new(true)},
@@ -118,7 +118,7 @@ func checkMerge_Sandbox(t *testing.T) {
 // TestMerge_SandboxNetWithoutModeDiagnostic: an effective sandbox_net with no
 // (or off) sandbox mode is a silent no-op at evener serve, so mergeLayers emits a
 // diagnostic. A non-off mode (from ANY layer) suppresses the warning.
-func checkMerge_SandboxNetWithoutModeDiagnostic(t *testing.T) {
+func TestMerge_SandboxNetWithoutModeDiagnostic(t *testing.T) {
 	hasNetDiag := func(diags []Diagnostic) bool {
 		for _, d := range diags {
 			if d.Field == "sandbox_net" && strings.Contains(d.Message, "no effect") {
@@ -164,7 +164,7 @@ func checkMerge_SandboxNetWithoutModeDiagnostic(t *testing.T) {
 // would only fail at spawn (evener's ParseMode) with no launch-config pointer at the
 // typo. mergeLayers emits a diagnostic naming the bad value; the four real modes
 // (case/space-insensitive) and an unset value do not warn.
-func checkMerge_UnknownSandboxModeDiagnostic(t *testing.T) {
+func TestMerge_UnknownSandboxModeDiagnostic(t *testing.T) {
 	hasModeDiag := func(diags []Diagnostic) bool {
 		for _, d := range diags {
 			if d.Field == "sandbox" && strings.Contains(d.Message, "unknown sandbox mode") {
@@ -195,7 +195,7 @@ func checkMerge_UnknownSandboxModeDiagnostic(t *testing.T) {
 	}
 }
 
-func checkMerge_ScalarPointerSemantics(t *testing.T) {
+func TestMerge_ScalarPointerSemantics(t *testing.T) {
 	g := Layer{MaxRounds: new(200), NonInteractive: new(true)}
 	l := Layer{NonInteractive: new(false)}
 	got, _ := mergeLayers(map[LayerName]Layer{LayerGlobal: g, LayerLaunch: l})
@@ -207,7 +207,7 @@ func checkMerge_ScalarPointerSemantics(t *testing.T) {
 	}
 }
 
-func checkMergeLayers_SystemPromptModesOverrideByLayer(t *testing.T) {
+func TestMergeLayers_SystemPromptModesOverrideByLayer(t *testing.T) {
 	resolved, _ := mergeLayers(map[LayerName]Layer{
 		LayerGlobal:  {SystemPromptMode: "file", SystemPromptFile: "/global.md", SystemPromptAppendMode: "file", SystemPromptAppendFile: "/global-append.md"},
 		LayerProject: {SystemPromptMode: "inline", SystemPromptText: "project", SystemPromptAppendMode: "inline", SystemPromptAppendText: "project append"},
@@ -220,7 +220,7 @@ func checkMergeLayers_SystemPromptModesOverrideByLayer(t *testing.T) {
 	}
 }
 
-func checkMergeLayers_LegacySystemPromptAppendMigratesOneEntry(t *testing.T) {
+func TestMergeLayers_LegacySystemPromptAppendMigratesOneEntry(t *testing.T) {
 	resolved, diags := mergeLayers(map[LayerName]Layer{
 		LayerGlobal: {SystemPromptAppend: []string{"/legacy-append.md"}},
 	})
@@ -238,7 +238,7 @@ func checkMergeLayers_LegacySystemPromptAppendMigratesOneEntry(t *testing.T) {
 	}
 }
 
-func checkMergeLayers_LegacySystemPromptAppendMultiEntryUsesFirstWithDiagnostic(t *testing.T) {
+func TestMergeLayers_LegacySystemPromptAppendMultiEntryUsesFirstWithDiagnostic(t *testing.T) {
 	resolved, diags := mergeLayers(map[LayerName]Layer{
 		LayerProject: {SystemPromptAppend: []string{"/first.md", "/second.md"}},
 	})
@@ -256,7 +256,7 @@ func checkMergeLayers_LegacySystemPromptAppendMultiEntryUsesFirstWithDiagnostic(
 	}
 }
 
-func checkMergeLayers_ExplicitAppendModeBeatsLegacyAppendSameLayer(t *testing.T) {
+func TestMergeLayers_ExplicitAppendModeBeatsLegacyAppendSameLayer(t *testing.T) {
 	resolved, diags := mergeLayers(map[LayerName]Layer{
 		LayerLaunch: {
 			SystemPromptAppendMode: "inline",
@@ -275,7 +275,7 @@ func checkMergeLayers_ExplicitAppendModeBeatsLegacyAppendSameLayer(t *testing.T)
 	}
 }
 
-func checkMerge_ListAppendInLayerOrder(t *testing.T) {
+func TestMerge_ListAppendInLayerOrder(t *testing.T) {
 	g := Layer{SkillsDirs: []string{"/g1", "/g2"}}
 	r := Layer{SkillsDirs: []string{"/r1"}}
 	p := Layer{SkillsDirs: []string{"/p1"}}
@@ -289,7 +289,7 @@ func checkMerge_ListAppendInLayerOrder(t *testing.T) {
 	}
 }
 
-func checkMerge_EnvMapLastWriteWins(t *testing.T) {
+func TestMerge_EnvMapLastWriteWins(t *testing.T) {
 	g := Layer{Env: map[string]string{"A": "g", "B": "g"}}
 	p := Layer{Env: map[string]string{"A": "p"}}
 	got, _ := mergeLayers(map[LayerName]Layer{LayerGlobal: g, LayerProject: p})
@@ -301,7 +301,7 @@ func checkMerge_EnvMapLastWriteWins(t *testing.T) {
 	}
 }
 
-func checkMerge_MCPsAppendWithDuplicateDiagnostic(t *testing.T) {
+func TestMerge_MCPsAppendWithDuplicateDiagnostic(t *testing.T) {
 	g := Layer{MCPs: []MCPServerSpec{{Name: "x", Command: "x1"}}}
 	p := Layer{MCPs: []MCPServerSpec{{Name: "x", Command: "x2"}}}
 	got, diags := mergeLayers(map[LayerName]Layer{LayerGlobal: g, LayerProject: p})
@@ -319,7 +319,7 @@ func checkMerge_MCPsAppendWithDuplicateDiagnostic(t *testing.T) {
 	}
 }
 
-func checkMerge_ModelFallbacksReplaceNotAppend(t *testing.T) {
+func TestMerge_ModelFallbacksReplaceNotAppend(t *testing.T) {
 	// Kata cxw8: ModelFallbacks REPLACES rather than appends. Setting a
 	// fallback chain at a higher-precedence layer (e.g. launch) replaces
 	// any chain inherited from a lower layer.
@@ -335,7 +335,7 @@ func checkMerge_ModelFallbacksReplaceNotAppend(t *testing.T) {
 	}
 }
 
-func checkMerge_ModelFallbacksGlobalOnly(t *testing.T) {
+func TestMerge_ModelFallbacksGlobalOnly(t *testing.T) {
 	g := Layer{ModelFallbacks: &[]string{"openai/gpt-5.4"}}
 	got, _ := mergeLayers(map[LayerName]Layer{LayerGlobal: g})
 	want := []string{"openai/gpt-5.4"}
@@ -344,7 +344,7 @@ func checkMerge_ModelFallbacksGlobalOnly(t *testing.T) {
 	}
 }
 
-func checkMerge_EmptyModelFallbacksClearsInherited(t *testing.T) {
+func TestMerge_EmptyModelFallbacksClearsInherited(t *testing.T) {
 	g := Layer{ModelFallbacks: &[]string{"openai/gpt-5.4"}}
 	l := Layer{ModelFallbacks: &[]string{}}
 	got, _ := mergeLayers(map[LayerName]Layer{LayerGlobal: g, LayerLaunch: l})
@@ -359,7 +359,7 @@ func checkMerge_EmptyModelFallbacksClearsInherited(t *testing.T) {
 	}
 }
 
-func checkMerge_BlockedCredentialEnvKeys(t *testing.T) {
+func TestMerge_BlockedCredentialEnvKeys(t *testing.T) {
 	g := Layer{Env: map[string]string{"OPENAI_API_KEY": "leak"}}
 	got, diags := mergeLayers(map[LayerName]Layer{LayerGlobal: g})
 	if len(diags) == 0 || diags[0].Field != "env.OPENAI_API_KEY" {
@@ -370,7 +370,7 @@ func checkMerge_BlockedCredentialEnvKeys(t *testing.T) {
 	}
 }
 
-func checkMerge_CoversRemainingScalarAndListFields(t *testing.T) {
+func TestMerge_CoversRemainingScalarAndListFields(t *testing.T) {
 	g := Layer{
 		Agent:            "global-agent",
 		ContextStrategy:  "global-ctx",
@@ -405,7 +405,7 @@ func checkMerge_CoversRemainingScalarAndListFields(t *testing.T) {
 	}
 }
 
-func checkMerge_AppReplaySizeNonGlobalDiagnostic(t *testing.T) {
+func TestMerge_AppReplaySizeNonGlobalDiagnostic(t *testing.T) {
 	l := Layer{AppReplaySize: new(10)}
 	got, diags := mergeLayers(map[LayerName]Layer{LayerLaunch: l})
 	var seen bool
@@ -425,7 +425,7 @@ func checkMerge_AppReplaySizeNonGlobalDiagnostic(t *testing.T) {
 	}
 }
 
-func checkMerge_AppReplaySizeGlobalApplied(t *testing.T) {
+func TestMerge_AppReplaySizeGlobalApplied(t *testing.T) {
 	g := Layer{AppReplaySize: new(10)}
 	got, diags := mergeLayers(map[LayerName]Layer{LayerGlobal: g})
 	for _, d := range diags {
@@ -441,7 +441,7 @@ func checkMerge_AppReplaySizeGlobalApplied(t *testing.T) {
 	}
 }
 
-func checkIsCredentialEnvKey(t *testing.T) {
+func TestIsCredentialEnvKey(t *testing.T) {
 	cases := []struct {
 		key  string
 		want bool

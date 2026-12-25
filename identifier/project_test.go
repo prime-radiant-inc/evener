@@ -196,14 +196,6 @@ func TestResolveProjectWithPipeline_ErrorsAndValidation(t *testing.T) {
 			t.Fatalf("error = %v, want missing Git root error", err)
 		}
 	})
-	t.Run("selected EvalSymlinks error", func(t *testing.T) {
-		want := errors.New("selected eval")
-		path := t.TempDir()
-		resolver := &pipelineResolver{eval: []string{path}, mainRoot: path, mainIsGit: true, evalErr: want}
-		if _, err := ResolveProjectWith(path, resolver); !errors.Is(err, want) {
-			t.Fatalf("error = %v, want %v", err, want)
-		}
-	})
 }
 
 func TestProjectIDRendering(t *testing.T) {

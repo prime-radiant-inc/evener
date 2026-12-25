@@ -1,225 +1,87 @@
 package agent
 
 import (
+	"errors"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
-// TestExactLeaseLocked_NilAggregate covers the nil-aggregate branch.
-func TestExactLeaseLocked_NilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{durable: map[string]*delegatestore.Aggregate{}}
-	_, _, err := c.exactLeaseLocked(delegateLease{delegateID: "dlg_1", generation: 1})
-	if err == nil {
-		t.Fatal("expected error for nil aggregate")
-	}
-}
-
-// TestExactLeaseLocked_GenerationMismatch covers the generation-mismatch branch.
-func TestExactLeaseLocked_GenerationMismatch(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 2, CurrentRunOpen: true},
-		},
-	}
-	_, _, err := c.exactLeaseLocked(delegateLease{delegateID: "dlg_1", generation: 1})
-	if err == nil {
-		t.Fatal("expected error for generation mismatch")
-	}
-}
-
-// TestExactLeaseLocked_RunNotOpen covers the run-not-open branch.
-func TestExactLeaseLocked_RunNotOpen(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: false},
-		},
-	}
-	_, _, err := c.exactLeaseLocked(delegateLease{delegateID: "dlg_1", generation: 1})
-	if err == nil {
-		t.Fatal("expected error for run not open")
-	}
-}
-
-// TestExactLeaseLocked_NilLive covers the nil-live branch.
-func TestExactLeaseLocked_NilLive(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true},
-		},
-		live: map[string]*delegateLiveState{},
-	}
-	_, _, err := c.exactLeaseLocked(delegateLease{delegateID: "dlg_1", generation: 1})
-	if err == nil {
-		t.Fatal("expected error for nil live")
-	}
-}
-
-// TestExactLeaseLocked_NilBinding covers the nil-binding branch.
-func TestExactLeaseLocked_NilBinding(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: nil},
-		},
-	}
-	_, _, err := c.exactLeaseLocked(delegateLease{delegateID: "dlg_1", generation: 1})
-	if err == nil {
-		t.Fatal("expected error for nil binding")
-	}
-}
-
-// TestExactLeaseLocked_LeaseMismatch covers the binding-lease-mismatch branch.
-func TestExactLeaseLocked_LeaseMismatch(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: delegateLease{delegateID: "dlg_1", generation: 2}}},
-		},
-	}
-	_, _, err := c.exactLeaseLocked(delegateLease{delegateID: "dlg_1", generation: 1})
-	if err == nil {
-		t.Fatal("expected error for lease mismatch")
-	}
-}
-
-// TestExactLeaseLocked_Success covers the success path.
-func TestExactLeaseLocked_Success(t *testing.T) {
-	t.Parallel()
+// leaseAdmissionFixture is a controller holding one running delegate whose lease
+// is current, bound to a ready runtime, and admissible.
+func leaseAdmissionFixture() (*delegateTreeController, delegateLease) {
 	lease := delegateLease{delegateID: "dlg_1", generation: 1}
-	c := &delegateTreeController{
+	return &delegateTreeController{
 		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: lease}},
-		},
-	}
-	agg, live, err := c.exactLeaseLocked(lease)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if agg == nil || live == nil {
-		t.Fatal("expected non-nil aggregate and live")
-	}
-}
-
-// TestAdmitLeaseLocked_Closing covers the closing branch.
-func TestAdmitLeaseLocked_Closing(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		closing: true,
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: delegateLease{delegateID: "dlg_1", generation: 1}}},
-		},
-	}
-	_, _, err := c.admitLeaseLocked(delegateLease{delegateID: "dlg_1", generation: 1})
-	if err == nil {
-		t.Fatal("expected error for closing controller")
-	}
-}
-
-// TestAdmitLeaseLocked_ReclamationCovers covers the reclamation-covers branch.
-func TestAdmitLeaseLocked_ReclamationCovers(t *testing.T) {
-	t.Parallel()
-	lease := delegateLease{delegateID: "dlg_1", generation: 1}
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: lease}},
-		},
-		reclaiming: map[string]uint64{"dlg_1": 1},
-	}
-	_, _, err := c.admitLeaseLocked(lease)
-	if err == nil {
-		t.Fatal("expected error for reclamation covers")
-	}
-}
-
-// TestAdmitLeaseLocked_RecoveryRequired covers the recovery-required branch.
-func TestAdmitLeaseLocked_RecoveryRequired(t *testing.T) {
-	t.Parallel()
-	lease := delegateLease{delegateID: "dlg_1", generation: 1}
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true, Resumable: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: lease, ready: true}, recoveryRequired: true},
-		},
-	}
-	_, _, err := c.admitLeaseLocked(lease)
-	if err == nil {
-		t.Fatal("expected error for recovery required")
-	}
-}
-
-// TestAdmitLeaseLocked_PendingStopSeq covers the pending-stop-seq branch.
-func TestAdmitLeaseLocked_PendingStopSeq(t *testing.T) {
-	t.Parallel()
-	lease := delegateLease{delegateID: "dlg_1", generation: 1}
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true, Resumable: true, PendingStopSeq: 1},
+			"dlg_1": {Generation: 1, CurrentRunOpen: true, Resumable: true, Phase: delegatestore.PhaseRunning},
 		},
 		live: map[string]*delegateLiveState{
 			"dlg_1": {binding: &delegateRuntimeBinding{lease: lease, ready: true}},
 		},
-	}
-	_, _, err := c.admitLeaseLocked(lease)
-	if err == nil {
-		t.Fatal("expected error for pending stop seq")
+		reclaiming: map[string]uint64{},
+	}, lease
+}
+
+// A lease is exact only while its generation is the open one and the live
+// binding was made for that same lease. Each row breaks one of those facts.
+func TestExactLeaseLocked(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		spoil func(*delegateTreeController)
+	}{
+		{"unknown delegate", func(c *delegateTreeController) { delete(c.durable, "dlg_1") }},
+		{"later generation", func(c *delegateTreeController) { c.durable["dlg_1"].Generation = 2 }},
+		{"run already closed", func(c *delegateTreeController) { c.durable["dlg_1"].CurrentRunOpen = false }},
+		{"no live state", func(c *delegateTreeController) { delete(c.live, "dlg_1") }},
+		{"no binding", func(c *delegateTreeController) { c.live["dlg_1"].binding = nil }},
+		{"binding of another lease", func(c *delegateTreeController) { c.live["dlg_1"].binding.lease.generation = 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, lease := leaseAdmissionFixture()
+			if aggregate, live, err := c.exactLeaseLocked(lease); err != nil || aggregate != c.durable["dlg_1"] || live != c.live["dlg_1"] {
+				t.Fatalf("current lease = (%p, %p, %v), want the delegate's own state", aggregate, live, err)
+			}
+			tc.spoil(c)
+			if _, _, err := c.exactLeaseLocked(lease); !errors.Is(err, errDelegateStaleLease) {
+				t.Fatalf("err = %v, want errDelegateStaleLease", err)
+			}
+		})
 	}
 }
 
-// TestAdmitLeaseLocked_NotResumable covers the not-resumable branch.
-func TestAdmitLeaseLocked_NotResumable(t *testing.T) {
+// An exact lease is still refused while anything fences new work on the
+// delegate. Each row raises one fence on an otherwise admissible lease.
+func TestAdmitLeaseLocked(t *testing.T) {
 	t.Parallel()
-	lease := delegateLease{delegateID: "dlg_1", generation: 1}
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true, Resumable: false},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: lease, ready: true}},
-		},
-	}
-	_, _, err := c.admitLeaseLocked(lease)
-	if err == nil {
-		t.Fatal("expected error for not resumable")
-	}
-}
-
-// TestAdmitLeaseLocked_BindingNotReady covers the binding-not-ready branch.
-func TestAdmitLeaseLocked_BindingNotReady(t *testing.T) {
-	t.Parallel()
-	lease := delegateLease{delegateID: "dlg_1", generation: 1}
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Generation: 1, CurrentRunOpen: true, Resumable: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{lease: lease, ready: false}},
-		},
-	}
-	_, _, err := c.admitLeaseLocked(lease)
-	if err == nil {
-		t.Fatal("expected error for binding not ready")
+	for _, tc := range []struct {
+		name  string
+		fence func(*delegateTreeController)
+	}{
+		{"controller closing", func(c *delegateTreeController) { c.closing = true }},
+		{"runtime being reclaimed", func(c *delegateTreeController) { c.reclaiming["dlg_1"] = 1 }},
+		{"recovery required", func(c *delegateTreeController) { c.live["dlg_1"].recoveryRequired = true }},
+		{"stop pending", func(c *delegateTreeController) { c.durable["dlg_1"].PendingStopSeq = 1 }},
+		{"no longer resumable", func(c *delegateTreeController) { c.durable["dlg_1"].Resumable = false }},
+		{"runtime not ready", func(c *delegateTreeController) { c.live["dlg_1"].binding.ready = false }},
+		{"ancestor stopping", func(c *delegateTreeController) {
+			c.durable["dlg_1"].Descriptor.ParentDelegateID = "dlg_parent"
+			c.durable["dlg_parent"] = &delegatestore.Aggregate{Resumable: true, PendingStopSeq: 1}
+		}},
+		{"another phase", func(c *delegateTreeController) { c.durable["dlg_1"].Phase = delegatestore.PhaseStopping }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, lease := leaseAdmissionFixture()
+			if _, _, err := c.admitLeaseLocked(lease, delegatestore.PhaseRunning); err != nil {
+				t.Fatalf("unfenced lease refused: %v", err)
+			}
+			tc.fence(c)
+			if _, _, err := c.admitLeaseLocked(lease, delegatestore.PhaseRunning); !errors.Is(err, errDelegateTargetBusy) {
+				t.Fatalf("err = %v, want errDelegateTargetBusy", err)
+			}
+		})
 	}
 }
 

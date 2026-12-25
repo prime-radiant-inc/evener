@@ -15,6 +15,19 @@ func bindDelegateActivity(child *Session, controller *delegateTreeController, le
 	bindDelegateActivityToOwner(child, controller, lease, owner)
 }
 
+// parentReportBinding is how a delegate's child reports on the one run its lease
+// names. The controller refuses a report whose run is no longer current.
+type parentReportBinding struct {
+	// activity reports parent-observable progress.
+	activity func(phase string)
+	// intent states the newest tool-call intent: a stated line, or the explicit
+	// empty clear at an execution start. A call stating no intent reports nothing.
+	intent func(intent string)
+}
+
+// bindDelegateActivityToOwner points child's reports and job events at lease. The
+// child may be running a turn, which reads its config without a lock, so binding
+// leaves the config alone.
 func bindDelegateActivityToOwner(child *Session, controller *delegateTreeController, lease delegateLease, owner *Session) {
 	if child == nil || controller == nil {
 		return
@@ -23,18 +36,18 @@ func bindDelegateActivityToOwner(child *Session, controller *delegateTreeControl
 	if owner != nil && owner.jobManager != nil {
 		forward = owner.jobManager.forwardEvent
 	}
+	// Both closures bind to this child's own lease, the fence that keeps a
+	// descendant's reports off every other row: each child reports to its own
+	// delegate id, never its parent's.
+	child.parentReports.Store(&parentReportBinding{
+		activity: func(phase string) {
+			_ = controller.ReportActivityPhase(lease, child.sclock().Now(), phase)
+		},
+		intent: func(intent string) {
+			_ = controller.ReportIntent(lease, child.sclock().Now(), intent)
+		},
+	})
 	child.mu.Lock()
-	child.cfg.spawn.parentDelegateID = lease.delegateID
-	child.cfg.spawn.forwardJobEvent = forward
-	child.cfg.spawn.parentJobActivity = func(_ string, phase string) {
-		_ = controller.ReportActivityPhase(lease, child.sclock().Now(), phase)
-	}
-	// The intent closure binds to this child's own lease, the fence that keeps
-	// a descendant's tool calls off every other row: each child reports to its
-	// own delegate id, never its parent's.
-	child.cfg.spawn.parentJobIntent = func(_ string, intent string) {
-		_ = controller.ReportIntent(lease, child.sclock().Now(), intent)
-	}
 	jm := child.jobManager
 	child.mu.Unlock()
 	if jm != nil {
@@ -333,6 +346,10 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	}
 	if restored {
 		candidate := sub
+		// Bind before admission: once admitted, a wake can start the child's
+		// next generation, whose lease a later bind would replace. A resident
+		// child keeps the binding of its last start for the same reason.
+		bindDelegateActivityToOwner(candidate.sess, s.delegateController, started.lease, owner)
 		tracked, inserted, trackErr := owner.subagents.admitReconstructed(candidate, attach)
 		if trackErr != nil {
 			candidate.sess.discardRestoredCandidate()
@@ -351,7 +368,6 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	if restored && owner.delegateRestoreBeforeSideEffects != nil {
 		owner.delegateRestoreBeforeSideEffects(sub.sess)
 	}
-	bindDelegateActivityToOwner(sub.sess, s.delegateController, started.lease, owner)
 	if restored && len(gates) != 0 {
 		if err := gates[0].add(owner, sub, started); err != nil {
 			finishRestore(nil, err)
