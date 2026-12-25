@@ -135,7 +135,10 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	s.mu.Lock()
 	closed := s.closingOrClosedLocked()
 	s.mu.Unlock()
-	if closed {
+	// A shutdown cancels the context the whole tree lives under before it marks
+	// any session closing. A run started then ends unread, and its end would
+	// drive the same row again: the row stays queued for the close to settle.
+	if closed || sub.sess.sessionContext().Err() != nil {
 		return true
 	}
 	// The first read precedes the child claim. Another drive may present and
