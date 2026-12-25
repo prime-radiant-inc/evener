@@ -111,6 +111,8 @@ var _ = Register(&Feature{
 // leaveNotes has people leave the field again in pages that could not save the
 // note, as these ask them to.
 func (r *Runner) leaveNotes() {
+	defer func(was bool) { r.retries = was }(r.retries)
+	r.retries = true // most pages have nothing to save again
 	for _, c := range r.W.Clients {
 		if c.Host.Kind == "web" && c.Running() {
 			r.act(c, map[string]any{"do": "notes", "again": true})

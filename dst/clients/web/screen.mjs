@@ -534,6 +534,14 @@ async function transcript(s, pane) {
     const close = await s.unfold(() => list);
     for (const row of findAll(list, "[data-index]")) rows.set(Number(row.getAttribute("data-index")), lines(row));
     await close();
+    // What was opened can be so high that the rows below it were out of sight.
+    const unread = () => findAll(list, "[data-index]").find((row) => !rows.has(Number(row.getAttribute("data-index"))));
+    for (let row; (last || isAtEnd(port)) && (row = unread()) !== undefined; ) {
+      const index = row.getAttribute("data-index");
+      const shut = await s.unfold(() => find(list, `[data-index="${index}"]`));
+      rows.set(Number(index), lines(find(list, `[data-index="${index}"]`) ?? row));
+      await shut();
+    }
     if (last || isAtEnd(port)) break;
     // Closing what was open can move the page up by more than one step goes down.
     past = Math.max(past, port.scrollTop) + port.clientHeight / 2;
