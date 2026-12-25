@@ -76,6 +76,7 @@
     "hostRouting.ts",
     "hubOverview.ts",
     "hubUpdate.ts",
+    "imageRetry.ts",
     "model.ts",
     "chunkview.ts",
     "bootGeneration.ts",
