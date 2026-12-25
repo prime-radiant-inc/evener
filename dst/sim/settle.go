@@ -220,7 +220,12 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 	}
 	r.W.Run(3*time.Second, nil)
 	for _, c := range r.W.Clients {
-		out[c.ID] = r.scrollUp(c, chat)
+		first := c.Look()
+		v := r.scrollUp(c, chat)
+		if first != nil && first.Open != nil && v != nil && v.Open != nil { // what waits is at the end, and a page draws only what is on its screen
+			v.Open.Pending, v.Open.Questions = first.Open.Pending, first.Open.Questions
+		}
+		out[c.ID] = v
 	}
 	return out
 }
