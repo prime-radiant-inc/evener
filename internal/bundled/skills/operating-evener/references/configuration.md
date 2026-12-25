@@ -108,9 +108,9 @@ A project `launch.local.toml` with `reasoning_effort = "high"` changes only the 
 - `EVENER_MCP_OAUTH_STORE_ROOT`, in every layer.
 - The hub sets `EVENER_HUB_STATE_ROOT` and `EVENER_MCP_OAUTH_STORE_ROOT` itself.
 
-## Repository settings and trust
+## Paths in launch files
 
-The user reviews and trusts `launch.toml` and `launch.local.toml` in Project settings, under the same rules. Trust is tied to each file's content. Paths in either file can be absolute, or relative to the working directory without leading out of it; `~/` is refused. Paths in the user layer must be absolute. Invalid entries are dropped with a diagnostic.
+Paths in a project's `launch.toml` and `launch.local.toml` can be absolute, or relative to the working directory without leading out of it; `~/` is refused. Paths in the user layer must be absolute. Invalid entries are dropped with a diagnostic.
 
 ## Commit provenance
 
