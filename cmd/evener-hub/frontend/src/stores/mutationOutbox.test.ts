@@ -930,6 +930,32 @@ describe("MutationOutbox discovery", () => {
     expect(discoveries).toContainEqual({ targets: [TARGET], reason: "broadcast" });
   });
 
+  test("a peer without a connection discovers a commit broadcast by another tab", async () => {
+    const channels = new Set<TestBroadcastChannel>();
+    const createBroadcastChannel = (name: string) => new TestBroadcastChannel(name, channels);
+    const discoveries: Array<{ targets: string[]; reason: string }> = [];
+    const tabA = new MutationOutbox(new MutationOutboxIndexedDB({ indexedDB, databaseName }), {
+      getClient: () => null,
+      onDiscover: () => {},
+      createBroadcastChannel,
+    });
+    const tabB = new MutationOutbox(new MutationOutboxIndexedDB({ indexedDB, databaseName }), {
+      getClient: () => null,
+      onDiscover: (targets, reason) => {
+        discoveries.push({ targets, reason });
+      },
+      createBroadcastChannel,
+    });
+    await tabA.start();
+    await tabB.start();
+
+    await tabA.enqueueIntent(intent("written while away"));
+    await discovered(() => discoveries.some((entry) => entry.reason === "broadcast"));
+    await tabA.stop();
+    await tabB.stop();
+    expect(discoveries).toContainEqual({ targets: [TARGET], reason: "broadcast" });
+  });
+
   test("a retire that removed a recovery row wakes sibling tabs' discovery", async () => {
     const channels = new Set<TestBroadcastChannel>();
     const createBroadcastChannel = (name: string) => new TestBroadcastChannel(name, channels);
