@@ -285,7 +285,8 @@ func (c *delegateTreeController) stillFinalizing(delegateID string) bool {
 
 // finalizationRecoveryHolds reports whether delegateID's last generation failed
 // its finish append and is still held behind the recovery latch
-// (finalizationRecoveryRequired) or in a retry of it. The delegate's own run
+// (finalizationRecoveryRequired) or in a retry of it, or whether its committed
+// start failed and still owes that to the journal. The delegate's own run
 // flags read quiet in that window — the run ended and its finalize tail cleared
 // finalizing — yet the durable generation never left PhaseRunning, so the
 // delegate still owes drain
@@ -302,7 +303,7 @@ func (c *delegateTreeController) finalizationRecoveryHolds(delegateID string) bo
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	live := c.live[delegateID]
-	return live != nil && (live.finalizationRecoveryRequired || live.recoveryRunnerPending)
+	return live != nil && (live.finalizationRecoveryRequired || live.recoveryRunnerPending || live.failedStart != nil)
 }
 
 // finalizationRetryOwed reports whether lease's generation is held behind the
