@@ -256,12 +256,15 @@ type watchConfig struct {
 	// so the next tick retries the end instead of leaving a registered watch
 	// with a dead timer; the retry never fires again.
 	firedPendingEnd bool
-	timerSeconds    int
-	note            string
-	events          []string
-	eventKinds      map[events.EventKind]bool
-	wildcardEvents  bool
-	eventFilter     *watchEventFilter
+	// holdsRuntime marks a timer counted in jobManager.timerHolds: from its
+	// install until it can no longer fire. Guarded by jm.mu.
+	holdsRuntime   bool
+	timerSeconds   int
+	note           string
+	events         []string
+	eventKinds     map[events.EventKind]bool
+	wildcardEvents bool
+	eventFilter    *watchEventFilter
 	// every-Nth throttle: set from `every` + the single events[0] when every > 0.
 	triggerKind       events.EventKind
 	triggerEvery      int

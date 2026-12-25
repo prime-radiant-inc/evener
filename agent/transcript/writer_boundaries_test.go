@@ -387,16 +387,16 @@ func faultedOsWriter(t *testing.T, plan []byte) (*Writer, string) {
 	return w, path
 }
 
-// rollbackLostPositionPlan faults the entry sync (6) and the seek that closes
-// the rollback (8), letting the truncate between them succeed: the entry is
+// rollbackLostPositionPlan faults the entry sync (2) and the seek that closes
+// the rollback (4), letting the truncate between them succeed: the entry is
 // removed from the file while the writer's own position stays where the entry
 // ended, past the file's new end.
 func rollbackLostPositionPlan(extraFaults ...int) []byte {
 	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[6] = 0x00
-	plan[8] = 0x00
+	plan[created+2] = 0x00
+	plan[created+4] = 0x00
 	for _, op := range extraFaults {
-		plan[op] = 0x00
+		plan[created+op] = 0x00
 	}
 	return plan
 }
@@ -455,7 +455,7 @@ func TestAppend_RepositionsAfterRollbackLostTheFileEnd(t *testing.T) {
 // say so, and the writer must still know its end is unestablished so the next
 // attempt tries again rather than writing into the gap.
 func TestAppend_RetriesAfterAFailedReposition(t *testing.T) {
-	w, path := faultedOsWriter(t, rollbackLostPositionPlan(9))
+	w, path := faultedOsWriter(t, rollbackLostPositionPlan(5))
 
 	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("rolled back")), RecordOptions{Door: DoorDurable}); !errors.Is(err, ErrRollbackFailed) {
 		t.Fatalf("durable append error = %v, want the rollback failure that lost the position", err)
