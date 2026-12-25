@@ -720,9 +720,15 @@ func (r *Runner) about(x Refusal) string {
 // clearedAt reports whether somebody cleared the conversation at the moment
 // when x was sent, so that the person could not know.
 func (r *Runner) clearedAt(x Refusal) bool {
-	from := x.Asked - 3e6
+	asked := x.Asked
+	for _, s := range r.Sent { // the client asks again long after the person wrote it
+		if s.Client == x.Client && slices.Contains(strings.Fields(x.Marker), s.Marker) {
+			asked = min(asked, s.At)
+		}
+	}
+	from := asked - 3e6
 	for _, t := range r.W.troubles { // the hub or the client was away, and the client was told nothing
-		if t.to.Microseconds() > x.Asked-10e6 && t.from.Microseconds() < x.Asked {
+		if t.to.Microseconds() > asked-10e6 && t.from.Microseconds() < x.Asked {
 			from = min(from, t.from.Microseconds()-3e6)
 		}
 	}
