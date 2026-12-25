@@ -134,6 +134,9 @@ func TestControlPolicyGrantsRegistry(t *testing.T) {
 	if !isUnderAnyRoot(registry, ctrl.Spawned.WriteRoots) {
 		t.Errorf("control policy must grant the worktree registry %q writable: %v", registry, ctrl.Spawned.WriteRoots)
 	}
+	if !isUnderAnyRoot(registry, ctrl.FileTool.WriteRoots) {
+		t.Errorf("control policy must grant the file tools the worktree registry %q writable: %v", registry, ctrl.FileTool.WriteRoots)
+	}
 	// .git/config and hooks stay write-PROTECTED and must never be a write ROOT in
 	// their own right (the enforcement layers re-deny them even nested under the
 	// writable main-repo root; keep the resolved set honest too).
