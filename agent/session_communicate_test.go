@@ -967,7 +967,7 @@ func TestCommunicate_SchemaRejectsMalformedOutput(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
 	rawArgs, _ := json.Marshal(map[string]any{
-		"message": "output.message must be a string",
+		"content": "output.message must be a string",
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"output": map[string]any{
 			"message": false,
