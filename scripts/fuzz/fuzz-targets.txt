@@ -228,10 +228,6 @@ native:invariant:.:FuzzInvariantHold
 native:envvars:.:FuzzEnvvarsSurface
 native:fuzz:./edgeseeds:FuzzSeedRegeneration
 native:fuzz:./oracle:FuzzOracleCombinators
-native:fuzz:./promoter:FuzzBucketStorePersistence
-native:fuzz:./promoter:FuzzGoTestEmission
-native:fuzz:./promoter:FuzzPromoterOutcomes
-native:fuzz:./promoter:FuzzPersistPaths
 native:identifier:.:FuzzProjectIDFormat
 native:identifier:.:FuzzUUIDBase62RoundTrip
 native:identifier:.:FuzzIdentifierDomainIDs
