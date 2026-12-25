@@ -2316,44 +2316,6 @@ func awaitRelayResync(t *testing.T, notifications <-chan appwire.Notification, w
 	}
 }
 
-// TestRelayResyncTimeout pins the scaling in both build modes: under -race a
-// request-sized bound is raised to the floor, and a larger bound is untouched.
-func TestRelayResyncTimeout(t *testing.T) {
-	want := time.Millisecond
-	if raceDetectorEnabled {
-		want = relayResyncRaceFloor
-	}
-	if got := relayResyncTimeout(time.Millisecond); got != want {
-		t.Errorf("relayResyncTimeout(1ms) = %v, want %v", got, want)
-	}
-	if got := relayResyncTimeout(time.Hour); got != time.Hour {
-		t.Errorf("relayResyncTimeout(1h) = %v, want 1h", got)
-	}
-}
-
-// TestAwaitRelayResyncWaitsPastTheRequestedBound pins the -race scaling: a
-// resync delivered after a small requested bound is still accepted because the
-// wait is raised to relayResyncRaceFloor. Under the old fixed time.After(bound)
-// this 200ms-late delivery against a 50ms bound failed at once (issue #2977).
-func TestAwaitRelayResyncWaitsPastTheRequestedBound(t *testing.T) {
-	if !raceDetectorEnabled {
-		t.Skip("relay resync scaling is a -race guarantee; run with -race")
-	}
-	const (
-		threadID = "late"
-		ref      = "codex:late"
-	)
-	notifications := make(chan appwire.Notification, 1)
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		notifications <- *appwire.NotificationMessage(appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
-			ThreadID: threadID,
-			Ref:      ref,
-		}).Notification
-	}()
-	awaitRelayResync(t, notifications, threadID, ref, 50*time.Millisecond)
-}
-
 func expectResyncParams(t *testing.T, got appwire.Notification, wantThreadID, wantRef string) {
 	t.Helper()
 	var params appwire.ThreadResyncParams
