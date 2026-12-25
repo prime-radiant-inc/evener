@@ -40,7 +40,7 @@ env:
   # The verdict of every aggregate job below (web, static, race-root,
   # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
-  # cancelled run, or any skip in a merge group or on main, where changes
+  # cancelled run, or any skip on main or in a dispatched run, where changes
   # names none) fails the aggregate. The one exception is timing-budget, which
   # does not run in a merge group.
   REQUIRE_LANES: >-
@@ -54,17 +54,22 @@ jobs:
   # On a pull request, names the lanes the change cannot reach, as
   # cmd/evener-cilanes decides them (docs/developing-evener/testing.md, "Pull
   # Requests Skip Lanes a Change Cannot Reach"). `skip` lists whole jobs, and
-  # each exclude_* output lists matrix cells to drop. Every lane runs in a
-  # merge group and on main, where this job is skipped, and when it fails:
-  # its outputs are then empty, so nothing is skipped. Those runs keep
-  # main safe from a wrong skip, which can only bounce a pull request in the
-  # merge queue.
+  # each exclude_* output lists matrix cells to drop.
+  #
+  # In a merge group, names every lane if a full run that ahead.yml dispatched
+  # has passed on exactly the group's files. A dispatched run and a push to
+  # main do not run this job, so they run every lane: no pass rests on another
+  # pass, and main is always tested in full. So does a run in which this job
+  # fails, because its outputs are then empty.
   changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      skip: ${{ steps.plan.outputs.skip }}
+      skip: ${{ steps.plan.outputs.skip || steps.ahead.outputs.skip }}
       exclude_race_root_parts: ${{ steps.plan.outputs.exclude_race_root_parts }}
       exclude_race_module_shards: ${{ steps.plan.outputs.exclude_race_module_shards }}
       exclude_tests_parts: ${{ steps.plan.outputs.exclude_tests_parts }}
@@ -73,36 +78,40 @@ jobs:
       # The pull request's merge commit and its first parent, the base it
       # merges onto: HEAD^1...HEAD is exactly what the merge changes.
       - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
 
       - uses: actions/setup-go@v7.1.0
+        if: github.event_name == 'pull_request'
         with:
           go-version-file: go.work
           cache: false
 
       - id: plan
+        if: github.event_name == 'pull_request'
         run: go run ./cmd/evener-cilanes/bin --base HEAD^1 >> "$GITHUB_OUTPUT"
 
-  # Says whether a run that ahead.yml started has already passed on exactly this
-  # merge group's files. It only reports: every lane still runs, and none waits.
-  tested-ahead:
-    if: github.event_name == 'merge_group'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      actions: read
-    steps:
-      - continue-on-error: true
+      # A pass counts for a day, because the runner image, the date and the
+      # network change without a change to the files. A run that passed only
+      # when some jobs were repeated does not count.
+      - id: ahead
+        if: github.event_name == 'merge_group'
+        continue-on-error: true
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.merge_group.head_commit.tree_id }}
+          LANES: '["web-unit", "web-browser", "api-package", "static-build", "lint-golangci", "lint-tagged", "lint-repository",
+            "fuzz-checks", "go-dependency-review", "race-root-parts", "race-module-shards", "tests-parts", "hub-integration", "fuzz-parts"]'
         run: |
           set -euo pipefail
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100" |
-            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[]
-              | select((.head_branch | startswith("ahead/")) and .head_commit.tree_id == $tree).html_url) // ""')"
+            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[] | select((.head_branch | startswith("ahead/"))
+              and .head_commit.tree_id == $tree and .run_attempt == 1 and (.created_at | fromdate) > now - 86400).html_url) // ""')"
           echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ -n "$run" ] || exit 0
+          echo "skip=$LANES" >> "$GITHUB_OUTPUT"
 
   # Every job carries a timeout-minutes of about three times its slowest green
   # run, never under 20, so a hang ends in tens of minutes instead of at the
@@ -536,6 +545,8 @@ jobs:
           job-status: ${{ job.status }}
 
   lint-repository:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-repository') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
