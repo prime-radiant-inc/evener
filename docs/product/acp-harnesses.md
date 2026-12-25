@@ -420,7 +420,7 @@ If the owner cannot save the end of a turn, it shuts down the harness and keeps 
 
 If the journal write fails while handling Stop, the owner shuts down the harness. Earlier turns and their receipts stay readable; the owner withholds the uncertain turn and Stop receipts.
 
-If the owner exits after saving a send but before recording its text in history, the saved receipt stays pending. The client keeps its copy. Reopening the store restores the text from the journal, and retrying the same mutation ID does not dispatch another prompt.
+If the owner exits after saving a send but before recording its text in history, the saved receipt stays pending. The client keeps its copy. If the owner had begun the send's turn, reopening the store restores the text from the journal as an interrupted turn. A send that was still waiting, behind the turn the owner was running or for its own to begin, keeps waiting and runs once, in its order, when the thread is resumed. In both cases retrying the same mutation ID does not dispatch another prompt.
 
 Long assistant replies are saved in segments. Tool fields larger than 256 KiB are shown as previews or marked as omitted; the harness still receives its original inputs and results. Once a completed tool is saved, it no longer counts against the buffer. If an unfinished tool holds up history, the worker can retain up to 128 tool calls and 384 rows while it waits. Crossing either limit interrupts the harness and preserves the history already written.
 

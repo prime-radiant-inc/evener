@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -241,5 +244,164 @@ func TestHeadlessRecoveryCompletedTranscriptFinalizesWithoutOutcome(t *testing.T
 	}
 	if _, ok, err := reopened.ClaimNextTurn(false); err != nil || !ok {
 		t.Fatalf("ClaimNextTurn after recovery ok=%t err=%v, want the fresh queue entry", ok, err)
+	}
+}
+
+// A start that no owner had claimed is no part of the turn its owner died in. It
+// runs once, in the order of acceptance, unless a Stop named it.
+func TestHeadlessRecoveryLeavesAnUnclaimedStartWaiting(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, store *HeadlessClientMutationStore, id string) string {
+		t.Helper()
+		return acceptHeadlessStart(t, store, id, id, false).Turn.ID
+	}
+	queue := func(t *testing.T, store *HeadlessClientMutationStore, id string) {
+		t.Helper()
+		if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+			ClientMutationID: id, ExpectedInstanceID: headlessSessionID, Input: headlessTextInput(id),
+		}, schema.SessionActor{Kind: "human"}); err != nil {
+			t.Fatalf("queue %s: %v", id, err)
+		}
+	}
+	claim := func(t *testing.T, store *HeadlessClientMutationStore) HeadlessInputClaim {
+		t.Helper()
+		claimed, ok, err := store.ClaimNextTurn(false)
+		if err != nil || !ok {
+			t.Fatalf("claim = %+v ok=%t err=%v", claimed, ok, err)
+		}
+		return claimed
+	}
+	run := func(t *testing.T, store *HeadlessClientMutationStore) string {
+		t.Helper()
+		turnID := start(t, store, "running")
+		if err := store.IncorporateClaim(claim(t, store)); err != nil {
+			t.Fatal(err)
+		}
+		return turnID
+	}
+	// stop leaves the store as an owner does that died in a Stop of turnID.
+	stop := func(t *testing.T, store *HeadlessClientMutationStore, turnID string) {
+		t.Helper()
+		payload := []byte(`{"clientMutationId":"stop"}`)
+		hash := sha256.Sum256(payload)
+		if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
+			snapshot.QueueHeld = true
+			snapshot.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop", ExpectedTurnID: turnID}
+			snapshot.Journal["stop"] = clientMutationRecord{
+				ClientMutationID: "stop", Method: clientMutationMethodInterrupt,
+				OperationState: clientMutationOperationInFlight, ExecutionState: "interruptRequested",
+				ProjectionState: appwire.MutationProjectionReflected,
+				Payload:         payload, PayloadHash: hex.EncodeToString(hash[:]), AttemptGeneration: 1,
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		// leave brings the store to where its owner died and names the turns the
+		// transcript holds, by the message that opened each.
+		leave   func(t *testing.T, store *HeadlessClientMutationStore) map[string]string
+		settled []string
+		runs    []string
+	}{
+		"behind the turn its owner died in": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				running := run(t, store)
+				start(t, store, "first")
+				queue(t, store, "second")
+				start(t, store, "third")
+				return map[string]string{"running": running}
+			},
+			settled: []string{"running uncertain"},
+			runs:    []string{"first", "second", "third"},
+		},
+		"behind a claim that was never recorded": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				start(t, store, "running")
+				claim(t, store)
+				start(t, store, "first")
+				return nil
+			},
+			settled: []string{"running interrupted"},
+			runs:    []string{"first"},
+		},
+		"alone, naming the active slot": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				start(t, store, "first")
+				return nil
+			},
+			runs: []string{"first"},
+		},
+		"recorded all the same": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				return map[string]string{"first": start(t, store, "first")}
+			},
+			settled: []string{"first uncertain"},
+		},
+		"named by a Stop": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				stop(t, store, start(t, store, "first"))
+				return nil
+			},
+			settled: []string{"first interrupted"},
+		},
+		"behind a turn that a Stop named": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				running := run(t, store)
+				start(t, store, "first")
+				stop(t, store, running)
+				return map[string]string{"running": running}
+			},
+			settled: []string{"running interrupted"},
+			runs:    []string{"first"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+			index := HeadlessTranscriptIndex{Turns: map[string]HeadlessTranscriptTurn{}, Completions: map[string]HeadlessCompletion{}}
+			for id, turnID := range tc.leave(t, store) {
+				index.Turns[id] = HeadlessTranscriptTurn{TurnID: turnID, StableTurnID: turnID, User: true}
+			}
+
+			var settled, ran []string
+			// The second restart finds everything as the first one left it.
+			for range 2 {
+				reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				recovery, err := reopened.RecoverTranscribed(index)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, outcome := range recovery.Outcomes {
+					settled = append(settled, outcome.ClientMutationID+" "+outcome.Status)
+					if err := reopened.AcknowledgeRecoveryOutcome(outcome); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for {
+					next, ok, err := reopened.ClaimNextTurn(false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !ok {
+						break
+					}
+					ran = append(ran, next.ClientMutationID)
+					if err := reopened.IncorporateClaim(next); err != nil {
+						t.Fatal(err)
+					}
+					if err := reopened.CompleteTurn(next, "terminal"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if !slices.Equal(settled, tc.settled) || !slices.Equal(ran, tc.runs) {
+				t.Fatalf("recovery settled %q and ran %q, want %q and %q", settled, ran, tc.settled, tc.runs)
+			}
+		})
 	}
 }
