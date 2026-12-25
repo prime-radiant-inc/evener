@@ -20,6 +20,10 @@ Controls follow that ownership, not the preview text or connection status.
   only the local copy and leaves the daemon message queued. A refused queue
   cancellation stays visible as a dismissible control-failure row carrying the
   daemon's reason.
+- A steer of a queued message that the daemon refuses, as when the turn ends
+  first, never owned that message. The refusal stays while the message waits
+  and goes away by itself once the message has left the queue, delivered or
+  canceled. Only a copy the person has edited is kept.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
