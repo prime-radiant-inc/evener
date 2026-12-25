@@ -57,6 +57,14 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 		indexed = true
 	}
 	targets := []hubcore.DeletionTarget{{Ref: localAppRef(threadID), ThreadID: threadID}}
+	// The conversation is every session it moved through. Each one left behind
+	// would keep its messages, and the newest of them would take the row back.
+	for _, id := range s.cfg.Past.RootIndex().ConversationSessions(threadID) {
+		if entry, ok := s.cfg.Past.Find(id); ok && id != threadID {
+			stateDirs[id] = entry.StateDir
+			targets = append(targets, hubcore.DeletionTarget{Ref: localAppRef(id), ThreadID: id})
+		}
+	}
 	if params.IncludeChildren && indexed && pe.Row().ACPHarness != "" && !pe.Row().IsSubagent {
 		children, err := s.acpRootChildIDs(ctx, pe)
 		if err != nil {

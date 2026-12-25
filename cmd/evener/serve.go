@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -962,7 +963,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// history/updated extends. Preparation is the only fallible half; a
 	// transcript that belongs to another session is one this daemon must not
 	// serve.
-	workspaceRef := appwire.Ref{SourceID: "local", ThreadID: sess.ID()}.String()
+	workspaceRef := cmp.Or(sess.Meta().WorkspaceRef, appwire.LocalRef(sess.ID()).String())
 	prepared, err := deps.prepareAppIdentity("local", sess.ID(), workspaceRef, sess.TranscriptPath())
 	if err != nil {
 		sess.Close()
@@ -1178,6 +1179,12 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// only after a successful rendezvous registration) returns. Nil means no
 	// loop was started, so the shutdown path has nothing to join.
 	var retirementLoopDone chan struct{}
+	takeBackConversation := func() {
+		sess := live.session()
+		if err := schema.TakeBackConversation(sd, workspaceRef, sess.Meta()); err != nil {
+			serveLogf(diagOut, sess.ID(), "another session keeps its claim on %s: %v", workspaceRef, err)
+		}
+	}
 	drain := func() error {
 		<-inputLoopDone
 		// The idle-retirement loop is not part of the HTTP server or the input
@@ -1188,7 +1195,16 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			<-retirementLoopDone
 		}
 		live.closeForShutdown()
+		if live.claimLeft.Load() {
+			takeBackConversation()
+		}
 		return nil
+	}
+	// A daemon that died inside a thread/clear, or could not undo one, left the
+	// replacement's claim standing. This daemon serves the conversation, so what
+	// is written to it from here on must stay in view once the daemon is gone.
+	if resuming {
+		takeBackConversation()
 	}
 	if err := deps.register(rvRegistration, runDir, rvEntry); err != nil {
 		serveLogf(diagOut, live.session().ID(), "rendezvous write failed: %v", err)
