@@ -150,7 +150,12 @@ index up where they end. A live session's read waits for the rebuild and
 answers; a hub's read of a saved session answers `transcriptIndexRebuilding`
 while its background repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
-fragment read instead of an outline view. A hub forwarding an outline request
+fragment read instead of an outline view. After a resync that window names no
+changes to the older pages the iPhone holds. They stay on screen while the phone
+reads them again and merges what changed in place, and the reread stays owed
+until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
+cut before the missed frames names those changes, and a full read for message
+reconciliation does not stand in for it. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
@@ -961,7 +966,10 @@ fsync settles, and only a partial line poisons the writer — because a whole
 line is a record every reader finds. There is no per-outcome rule set and no
 poisoned-transcript dead end: the writer settles every rollback outcome
 itself, and reopening the transcript rebuilds the writer from the complete
-records the file still holds, truncating a torn tail a crash may have left. A
+records the file still holds, truncating a torn tail a crash may have left.
+Until then the transcript reads as it stands: wherever a crash ended it, inside
+a line or between a call and its result, readers serve its complete lines, and
+at most one index repair makes every later read work. A
 record whose sync waits for the writer's interval is synced when the interval
 ends, although nothing follows it: a tool that runs for minutes does not leave
 the answer before it exposed to a power loss. A disk that refuses that sync is
