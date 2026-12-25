@@ -330,8 +330,9 @@ export async function survey(page, of) {
   const s = new WebSurvey(page, of);
   const pane = () => find(doc, "[data-pane-scaffold-root]", (el) => el.getAttribute("data-pane-scaffold-root").startsWith("session:"));
   try {
-    // A card that shows under the pointer goes with it.
+    // A card that shows under the pointer or for the focus goes with it.
     page.point(null);
+    doc.activeElement?.blur?.();
     await s.rest();
     const left = pagesShown(window).map((name) => ({ name, was: read(page, name) }));
     if (s.wants("page")) for (const { name, was } of left) s.regions[`page ${name}`] = was;
