@@ -84,19 +84,23 @@ func Main(evener func()) {
 	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses, and report a difference as a problem")
 	shift := flag.Int("shift", 0, "waste this many bytes of memory first; with -steps, this shows where runs of -twice part")
 	limit := flag.Duration("limit", 0, "start no more runs after this long")
-	sumFile := flag.String("sum", "", "add the runs up in this file, and leave out the seeds that it has already; with files as arguments, run nothing and merge them into it")
+	sumFile := flag.String("sum", "", "add the runs up in this file, and leave out the seeds that it has already")
 	shard := flag.String("shard", "", "with I/N, run only the I-th of N equal parts of the seeds")
+	var seeds tally.Ranges
+	flag.TextVar(&seeds, "seeds", tally.Ranges{}, "run these seeds, such as 1-250,300, instead of those that -seed and -n name")
 	flag.Parse()
 	if flag.NArg() > 0 {
-		if err := merge(*sumFile, flag.Args()); err != nil {
-			fatal(err)
-		}
-		return
+		fatal(fmt.Errorf("unknown argument %s", flag.Arg(0)))
+	}
+	if !given("seeds") {
+		seeds = tally.Span(*seed, uint64(max(*runs, 0)))
 	}
 	if *shard != "" {
-		if err := cutShard(*shard, seed, runs); err != nil {
+		i, n, err := parseShard(*shard)
+		if err != nil {
 			fatal(err)
 		}
+		seeds = seeds.Shard(i, n)
 	}
 	if *use != "" {
 		only = strings.Split(*use, ",")
@@ -109,7 +113,6 @@ func Main(evener func()) {
 		if plans, err = readPlans(*planFile); err != nil {
 			fatal(err)
 		}
-		*runs *= len(plans)
 		if !given("clients") {
 			kinds = nil
 			for _, p := range plans {
@@ -131,8 +134,15 @@ func Main(evener func()) {
 			fatal(err)
 		}
 	}
+	if sum != nil {
+		seeds = seeds.Without(sum.part.Done)
+	}
+	left := int(seeds.Len())
+	if plans != nil {
+		left = *runs * len(plans)
+	}
 	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
-	if err := s.open(min(*jobs, max(*runs, 1)), o); err != nil {
+	if err := s.open(min(*jobs, max(left, 1)), o); err != nil {
 		fatal(err)
 	}
 	defer s.close()
@@ -144,7 +154,7 @@ func Main(evener func()) {
 		}
 		defer log.Close()
 	}
-	next, ran := 0, 0
+	ran := 0
 	bad, mute := 0, 0
 	began := simrt.RealNow()
 	var failed []*Result
@@ -156,23 +166,19 @@ func Main(evener func()) {
 			again = nil
 			return p, true
 		}
-		for sum != nil && next < *runs && sum.part.Done.Has(*seed+uint64(next)) {
-			next++
-		}
-		if next >= *runs || *limit > 0 && simrt.RealNow()-began > int64(*limit) {
+		if ran >= left || *limit > 0 && simrt.RealNow()-began > int64(*limit) {
 			return Plan{}, false
 		}
-		next++
-		ran++
 		p := Plan{}
 		if plans != nil {
-			p = plans[(next-1)%len(plans)]
+			p = plans[ran%len(plans)]
 		} else {
-			p = Generate(*seed+uint64(next-1), kinds)
+			p = Generate(seeds.At(uint64(ran)), kinds)
 			if *lag >= 0 {
 				p.Lag = *lag
 			}
 		}
+		ran++
 		if *twice {
 			again = &p
 		}
@@ -475,7 +481,7 @@ func (r *Runner) print() {
 
 func fatal(err error) {
 	fmt.Fprintln(os.Stderr, "dst:", err)
-	os.Exit(1)
+	os.Exit(2) // 1 says that a run had a problem
 }
 
 func hostCommand(dir, kind string) []string {

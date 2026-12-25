@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -29,15 +30,57 @@ func TestRangesHoldWhatWasAdded(t *testing.T) {
 		if back.Len() != uint64(len(in)) || len(back.First(1000)) != len(in) {
 			t.Fatalf("%s: %d seeds, want %d", b, back.Len(), len(in))
 		}
-		for seed := range uint64(100) {
-			if back.Has(seed) != in[seed] {
-				t.Fatalf("%s: Has(%d) = %v", b, seed, !in[seed])
+		for i, seed := range back.First(1000) {
+			if !in[seed] || back.At(uint64(i)) != seed {
+				t.Fatalf("%s: seed %d is number %d", b, seed, i)
 			}
 		}
 		for i := 1; i < len(back.r); i++ {
 			if back.r[i].from <= back.r[i-1].to+1 {
 				t.Fatalf("%s is not as short as it can be", b)
 			}
+		}
+	}
+}
+
+func TestShardsHoldEverySeedOnce(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(3, 4))
+	for range 100 {
+		var s Ranges
+		for range 40 {
+			s.Add(rnd.Uint64N(100))
+		}
+		var got []uint64
+		n := 1 + rnd.Uint64N(60) // also more parts than seeds
+		for i := range n {
+			part := s.Shard(i+1, n)
+			if size := part.Len(); size < s.Len()/n || size > s.Len()/n+1 {
+				t.Fatalf("part %d of %d of %s has %d seeds", i+1, n, s, size)
+			}
+			got = append(got, part.First(1000)...)
+		}
+		if want := s.First(1000); !slices.Equal(got, want) {
+			t.Fatalf("%d parts of %s hold %d", n, s, got)
+		}
+	}
+}
+
+func TestWithoutLeavesTheOthers(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(5, 6))
+	for range 500 {
+		var a, b Ranges
+		in := map[uint64]bool{}
+		for range rnd.Uint64N(60) {
+			a.Add(rnd.Uint64N(60))
+		}
+		for range rnd.Uint64N(60) {
+			seed := rnd.Uint64N(60)
+			b.Add(seed)
+			in[seed] = true
+		}
+		want := slices.DeleteFunc(a.First(1000), func(seed uint64) bool { return in[seed] })
+		if got := a.Without(b); !slices.Equal(got.First(1000), want) {
+			t.Fatalf("%s without %s is %s", a, b, got)
 		}
 	}
 }
@@ -131,6 +174,30 @@ func TestDifferentKindsStayApart(t *testing.T) {
 	}
 	if len(sum.Parts) != 3 {
 		t.Errorf("%d parts", len(sum.Parts))
+	}
+}
+
+func TestMixesTellWhichClientsFail(t *testing.T) {
+	p := (&Tally{}).Part(Kind{Commit: "c"})
+	for i, devices := range [][]string{{"web", "ios"}, {"ios", "web", "ios"}, {"ios"}} {
+		p.Add(Run{Seed: uint64(i), CPU: 1, ClientCPU: 2, Devices: devices, Problems: make([]Problem, i%2)})
+	}
+	if m := p.Mixes["ios+web"]; len(p.Mixes) != 2 || m == nil || *m != (Mix{Runs: 2, Failed: 1, CPU: 6}) {
+		t.Errorf("%+v", p.Mixes)
+	}
+}
+
+// A file that was cut or changed by hand must not enter a total.
+func TestCountsMustMatchTheSeeds(t *testing.T) {
+	x := &Tally{}
+	x.Part(Kind{Commit: "c"}).Add(run(1))
+	x.Parts[0].Runs++
+	file := filepath.Join(t.TempDir(), "sum")
+	if err := x.Write(file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(file); err == nil {
+		t.Error("two runs of one seed were read")
 	}
 }
 

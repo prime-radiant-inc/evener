@@ -45,10 +45,29 @@ type Part struct {
 	Events    uint64           `json:"events"`
 	Switches  uint64           `json:"switches"`
 	Devices   map[string]int64 `json:"devices"`  // kinds of clients
+	Mixes     map[string]*Mix  `json:"mixes"`    // runs by the kinds of clients that took part, such as "expo+web"
 	Features  map[string]int64 `json:"features"` // runs that had them
 	Steps     map[string]int64 `json:"steps"`    // what users and faults did
 	Known     map[string]int64 `json:"known"`    // runs that met a known case
 	Failures  []*Failure       `json:"failures"`
+}
+
+// Mix adds up the runs in which the same kinds of clients took part.
+type Mix struct {
+	Runs   uint64  `json:"runs"`
+	Failed uint64  `json:"failed"`
+	CPU    float64 `json:"cpu_s"` // with that of the clients
+}
+
+func (p *Part) mix(name string, m Mix) {
+	x := p.Mixes[name]
+	if x == nil {
+		x = &Mix{}
+		p.Mixes[name] = x
+	}
+	x.Runs += m.Runs
+	x.Failed += m.Failed
+	x.CPU += m.CPU
 }
 
 // Failure is a way to fail. Two problems are the same one if they differ only
@@ -84,7 +103,7 @@ func (t *Tally) Part(k Kind) *Part {
 			return p
 		}
 	}
-	p := &Part{Kind: k, Devices: map[string]int64{}, Features: map[string]int64{}, Steps: map[string]int64{}, Known: map[string]int64{}}
+	p := &Part{Kind: k, Devices: map[string]int64{}, Mixes: map[string]*Mix{}, Features: map[string]int64{}, Steps: map[string]int64{}, Known: map[string]int64{}}
 	t.Parts = append(t.Parts, p)
 	return p
 }
@@ -93,9 +112,12 @@ func (t *Tally) Part(k Kind) *Part {
 func (p *Part) Add(r Run) {
 	p.Done.Add(r.Seed)
 	p.Runs++
+	mix := Mix{Runs: 1, CPU: r.CPU + r.ClientCPU}
 	if len(r.Problems) > 0 {
 		p.Failed++
+		mix.Failed = 1
 	}
+	p.mix(strings.Join(slices.Compact(slices.Sorted(slices.Values(r.Devices))), "+"), mix)
 	if r.Full {
 		p.Full++
 	}
@@ -173,16 +195,25 @@ func cut(s string, n int) string {
 	return s
 }
 
-// Merge adds everything of o. It fails, and t is of no use any more, if both
-// have counted the same seed.
-func (t *Tally) Merge(o *Tally) error {
+// doubled returns the seeds that both have counted.
+func (t *Tally) doubled(o *Tally) (both Ranges) {
 	for _, q := range o.Parts {
 		p := t.Part(q.Kind)
-		for _, r := range q.Done.r {
-			if p.Done.meets(r) {
-				return fmt.Errorf("both have counted seeds between %d and %d", r.from, r.to)
-			}
+		alone := q.Done.Without(p.Done)
+		for _, x := range q.Done.Without(alone).r {
+			both.add(x)
 		}
+	}
+	return both
+}
+
+// Merge adds everything of o, which must not have counted a seed of t.
+func (t *Tally) Merge(o *Tally) error {
+	if both := t.doubled(o); both.Len() > 0 {
+		return fmt.Errorf("both have counted seeds %s", both)
+	}
+	for _, q := range o.Parts {
+		p := t.Part(q.Kind)
 		for _, r := range q.Done.r {
 			p.Done.add(r)
 		}
@@ -198,6 +229,9 @@ func (t *Tally) Merge(o *Tally) error {
 			for name, n := range x.from {
 				x.to[name] += n
 			}
+		}
+		for name, m := range q.Mixes {
+			p.mix(name, *m)
 		}
 		for _, f := range q.Failures {
 			p.fail(f)
@@ -218,6 +252,11 @@ func Read(file string) (*Tally, error) {
 	}
 	if err := json.Unmarshal(b, t); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	for _, p := range t.Parts {
+		if p.Runs != p.Done.Len() {
+			return nil, fmt.Errorf("%s: %d runs, but %d seeds", file, p.Runs, p.Done.Len())
+		}
 	}
 	return t, nil
 }
@@ -256,6 +295,17 @@ func (t *Tally) Print(w io.Writer) {
 				_, _ = fmt.Fprintf(w, " %s %d,", strings.TrimSpace(k), x.m[k])
 			}
 			_, _ = fmt.Fprintln(w)
+		}
+		for _, name := range slices.Sorted(maps.Keys(p.Mixes)) {
+			m := p.Mixes[name]
+			_, _ = fmt.Fprintf(w, "  with %s: %d runs, %d failed, %.1f processor hours\n", name, m.Runs, m.Failed, m.CPU/3600)
+		}
+		kinds := map[string]uint64{} // a run counts once for each kind of problem that it had
+		for _, f := range p.Failures {
+			kinds[f.Kind] += f.Seeds.Len()
+		}
+		for _, k := range slices.SortedFunc(maps.Keys(kinds), func(a, b string) int { return cmp.Or(cmp.Compare(kinds[b], kinds[a]), cmp.Compare(a, b)) }) {
+			_, _ = fmt.Fprintf(w, "  %s in %d runs\n", k, kinds[k])
 		}
 		for _, f := range p.Failures {
 			_, _ = fmt.Fprintf(w, "  %6d %s: %s\n         seeds %s\n", f.Seeds.Len(), f.Kind, f.What, cut(strings.Trim(fmt.Sprint(f.Seeds.First(8)), "[]"), 100))

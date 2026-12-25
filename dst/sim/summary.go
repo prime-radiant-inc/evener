@@ -5,7 +5,6 @@ package sim
 import (
 	"errors"
 	"fmt"
-	"os"
 	"runtime/debug"
 	"simrt"
 	"slices"
@@ -74,37 +73,12 @@ func (r *Result) addCost(o *Result) {
 	}
 }
 
-// merge adds up the tallies in files.
-func merge(into string, files []string) error {
-	if into == "" {
-		return errors.New("-sum says where the merged tally goes")
-	}
-	all := &tally.Tally{}
-	for _, f := range files {
-		if _, err := os.Stat(f); err != nil {
-			return err
-		}
-		t, err := tally.Read(f)
-		if err != nil {
-			return err
-		}
-		if err := all.Merge(t); err != nil {
-			return fmt.Errorf("%s: %w", f, err)
-		}
-	}
-	all.Print(os.Stdout)
-	return all.Write(into)
-}
-
-// cutShard cuts the range of seeds down to one of n parts.
-func cutShard(shard string, seed *uint64, runs *int) error {
-	var i, n int
+// parseShard reads "I/N".
+func parseShard(shard string) (i, n uint64, err error) {
 	if _, err := fmt.Sscanf(shard, "%d/%d", &i, &n); err != nil || i < 1 || i > n {
-		return fmt.Errorf("-shard %s: want I/N with I from 1 to N", shard)
+		return 0, 0, fmt.Errorf("-shard %s: want I/N with I from 1 to N", shard)
 	}
-	from, to := *runs*(i-1)/n, *runs*i/n
-	*seed, *runs = *seed+uint64(from), to-from
-	return nil
+	return i, n, nil
 }
 
 // commit names the state of the checkout that this program was built from.

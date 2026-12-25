@@ -70,19 +70,38 @@ started again with the same flags, the simulator goes on with the missing ones. 
 saved every 20 seconds, which is the most that an interruption can cost.
 
 `-shard I/N` takes the I-th of N equal parts of the seeds, so that many machines can
-share a range. With files as arguments, `-sum` runs nothing and merges them:
+share a range. `dsttally` adds their files up:
 
 ```bash
 /tmp/dst -clients web,expo -seed 1 -n 1000000 -shard 7/50 -j 4 -q -limit 5h -sum shard-7.json
-/tmp/dst -sum all.json shard-*.json                  # adds up and prints the total
+go run ./dst/cmd/dsttally -seeds 1-1000000 -o all.json shard-*.json
 ```
 
+It prints the runs and failures by clients, the failures by kind, every way to fail
+with its first seeds, and which of the wanted seeds are missing. `-seeds` of the
+simulator takes the missing ones as they are printed, so a search can go on later and
+elsewhere. A file that counts a seed for the second time, or whose counts do not match
+its seeds, is named and left out whole, and the exit status is 1. Totals can be added up
+again.
+
 Runs of another commit, of other clients or with other flags that change a run are
-kept apart in the file, and merging refuses to count a seed twice. Build from a clean
-checkout, or the commit is marked `with changes`. As always, the exit status is 1 if
-any run had a problem; merging succeeds whatever the runs found. Few long shards cost
-less than many short ones, because a client host takes about 5 seconds of processor
-time to get up to speed. `-results` still writes every run, about 5 KB each.
+kept apart. Build from a clean checkout, or the commit is marked `with changes`. The
+exit status of the simulator is 1 if any run had a problem and 2 if it could not go on.
+Few long shards cost less than many short ones, because a client host takes about 5
+seconds of processor time to get up to speed. `-results` still writes every run, about
+5 KB each.
+
+The workflow `Crash simulator campaign` does this on GitHub's runners. It starts only by
+hand (Actions, Run workflow), builds once, runs the shards and adds them up; the summary
+of the run shows the total, and the artifact `crash-sim-campaign-<run>` holds it. Runs
+that fail do not fail the workflow. To go on another evening, start it again with the same
+commit and clients and with the `missing` seeds in `seeds`, then add up the totals of all
+evenings:
+
+```bash
+gh run download <run> -n crash-sim-campaign-<run>
+go run ./dst/cmd/dsttally -seeds 1-10000000 -o all.json campaign-*.json
+```
 
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
 again. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
@@ -108,7 +127,8 @@ seeds, as the nightly CI run does.
 | `sim` | Plans, users, faults, the scripted model, the checks, shrinking, films |
 | `clients` | The client hosts and the protocol the simulator drives them with (`clients/PROTOCOL.md`) |
 | `real` | The same plans on real processes with a real browser |
-| `cmd` | The builder and the recall counter |
+| `cmd` | The builder, the recall counter and the command that adds up tallies |
+| `tally` | What very many runs add up to |
 
 Production code is not changed: the builder uses `go build -overlay`.
 

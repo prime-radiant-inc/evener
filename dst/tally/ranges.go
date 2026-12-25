@@ -29,19 +29,70 @@ func (s *Ranges) add(x span) {
 	s.r = slices.Replace(s.r, i, j, x)
 }
 
-// Has reports whether a seed is in the set.
-func (s *Ranges) Has(seed uint64) bool { return s.meets(span{seed, seed}) }
-
-func (s *Ranges) meets(x span) bool {
-	return slices.ContainsFunc(s.r, func(y span) bool { return x.from <= y.to && y.from <= x.to })
-}
-
 // Len is the number of seeds in the set.
 func (s *Ranges) Len() (n uint64) {
 	for _, x := range s.r {
 		n += x.to - x.from + 1
 	}
 	return n
+}
+
+// Span returns n seeds from the first on.
+func Span(first, n uint64) (s Ranges) {
+	if n > 0 {
+		s.add(span{first, first + n - 1})
+	}
+	return s
+}
+
+// At returns the seed that i others of the set are lower than.
+func (s *Ranges) At(i uint64) uint64 {
+	for _, x := range s.r {
+		if n := x.to - x.from + 1; i >= n {
+			i -= n
+			continue
+		}
+		return x.from + i
+	}
+	panic("the set has not that many seeds")
+}
+
+// Shard returns the i-th of n parts of the set. Their sizes differ by one at most.
+func (s *Ranges) Shard(i, n uint64) (part Ranges) {
+	all := s.Len()
+	from, to := all*(i-1)/n, all*i/n // the seeds from .. to-1 of the set
+	at := uint64(0)
+	for _, x := range s.r {
+		size := x.to - x.from + 1
+		if a, b := max(from, at), min(to, at+size); a < b {
+			part.add(span{x.from + a - at, x.from + b - at - 1})
+		}
+		at += size
+	}
+	return part
+}
+
+// Without returns the seeds that are not in o.
+func (s *Ranges) Without(o Ranges) (rest Ranges) {
+	for _, x := range s.r {
+		left := true
+		for _, y := range o.r {
+			if y.to < x.from || y.from > x.to {
+				continue
+			}
+			if y.from > x.from {
+				rest.add(span{x.from, y.from - 1})
+			}
+			if left = y.to < x.to; !left {
+				break
+			}
+			x.from = y.to + 1
+		}
+		if left {
+			rest.add(x)
+		}
+	}
+	return rest
 }
 
 // First returns the lowest seeds of the set, n at most.
