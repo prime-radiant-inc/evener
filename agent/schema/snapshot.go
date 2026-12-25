@@ -828,7 +828,7 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 		meta.Revision = 1
 		created = true
 	case errors.Is(err, ErrSessionMetaDamaged):
-		if err := KeepDamagedFile(fs, SessionMetaPath(dir, meta.ID)); err != nil {
+		if err := keepDamagedFile(fs, SessionMetaPath(dir, meta.ID)); err != nil {
 			return err
 		}
 		meta.Revision = 1

@@ -2127,44 +2127,32 @@ func TestProjectDeletionArtifactsRemoveEveryProjectionsIndexSidecar(t *testing.T
 	}
 }
 
-// What a damaged file held is the session's too: the copies kept beside the
-// metadata and the task list go with it, and another session's stay.
-func TestProjectDeletionArtifactsRemoveTheDamagedFilesKept(t *testing.T) {
+// What a damaged metadata file held is the session's too: the copies kept beside
+// it go with the session, and another session's stay.
+func TestProjectDeletionArtifactsRemoveTheDamagedMetadataKept(t *testing.T) {
 	const otherSessionID = "02wMz5Txv1C3Hut0M8GCeH"
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "projects", "p")
-	damaged := func(id string) []string {
-		return []string{schema.SessionMetaPath(stateDir, id), filepath.Join(stateDir, "tasks", id+".json")}
-	}
 	keptOf := func(id string) []string {
 		t.Helper()
-		var kept []string
-		for _, path := range damaged(id) {
-			beside, err := filepath.Glob(path + ".damaged*")
-			if err != nil {
-				t.Fatal(err)
-			}
-			kept = append(kept, beside...)
+		kept, err := filepath.Glob(filepath.Join(schema.SessionsDir(stateDir), id+schema.SessionMetaDamagedSuffix+"*"))
+		if err != nil {
+			t.Fatal(err)
 		}
 		return kept
 	}
 	for _, id := range []string{webTestSessionID, otherSessionID} {
 		writeSession(t, stateDir, id, root)
-		for _, path := range damaged(id) {
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		for _, contents := range []string{"", "{"} {
+			if err := os.WriteFile(schema.SessionMetaPath(stateDir, id), []byte(contents), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			for _, contents := range []string{"", "{"} {
-				if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if err := schema.KeepDamagedFile(afero.NewOsFs(), path); err != nil {
-					t.Fatal(err)
-				}
+			if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: id}); err != nil {
+				t.Fatal(err)
 			}
 		}
-		if kept := keptOf(id); len(kept) != 4 {
-			t.Fatalf("setup: %v are kept beside the damaged files", kept)
+		if kept := keptOf(id); len(kept) != 2 {
+			t.Fatalf("setup: %v are kept beside the metadata", kept)
 		}
 	}
 	web := NewWebServer(hubcore.WebConfig{HubStateRoot: root, StateDir: root, Roster: hubcore.NewRosterWithEntries()})
@@ -2175,7 +2163,7 @@ func TestProjectDeletionArtifactsRemoveTheDamagedFilesKept(t *testing.T) {
 	if kept := keptOf(webTestSessionID); len(kept) != 0 {
 		t.Errorf("%v survived the deletion", kept)
 	}
-	if kept := keptOf(otherSessionID); len(kept) != 4 {
+	if kept := keptOf(otherSessionID); len(kept) != 2 {
 		t.Errorf("another session keeps %v", kept)
 	}
 }

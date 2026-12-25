@@ -14,11 +14,11 @@ import (
 // it; further distinct ones carry a number after it.
 const damagedFileSuffix = ".damaged"
 
-// KeepDamagedFile copies the damaged file at path beside it, with its mode and
+// keepDamagedFile copies the damaged file at path beside it, with its mode and
 // the time it was written, before a save replaces it. The damaged file itself
 // stays in place until then, so an interrupted repair leaves the record damaged
 // rather than absent. Contents already kept are not copied again.
-func KeepDamagedFile(fs afero.Fs, path string) error {
+func keepDamagedFile(fs afero.Fs, path string) error {
 	data, err := readMetaFile(fs, path)
 	if err != nil {
 		return fmt.Errorf("read damaged file: %w", err)
