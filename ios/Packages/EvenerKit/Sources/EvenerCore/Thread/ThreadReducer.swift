@@ -42,6 +42,23 @@ func notificationsPastRead(
     }.map(\.element)
 }
 
+extension ThreadModel {
+    /// Whether the held queue is newer than the frame's, as after a read that
+    /// overtook the frame. Revisions order the queues of one conversation. A
+    /// daemon that numbers none sends 0.
+    func hasOvertaken(_ frame: ThreadQueueChangedParams) -> Bool {
+        guard let queue, frame.queue.revision != 0, frame.threadId.isEmpty || frame.threadId == threadId else { return false }
+        return frame.queue.revision < queue.revision
+    }
+
+    /// Whether the held provenance is newer than `provenance`. Revisions order
+    /// the states of one conversation instance.
+    func hasOvertaken(_ provenance: ConversationProvenanceState) -> Bool {
+        guard let held = conversationProvenance, held.instanceId == provenance.instanceId else { return false }
+        return provenance.revision < held.revision
+    }
+}
+
 extension ThreadSyncState {
     /// Folds `notification` at `now`. A notification about another thread
     /// changes nothing.
@@ -88,16 +105,18 @@ extension ThreadSyncState {
             applyOverlayChange(now: now) { $0.removing { $0.kind != .notice && $0.roundId == params.roundId } }
 
         case .queueChanged(let params):
+            let overtaken = model.hasOvertaken(params)
             update {
-                $0.queue = params.queue
+                if !overtaken { $0.queue = params.queue }
                 $0.lastFrameAt = now
             }
 
         case .provenanceChanged(let params):
             // The state names inputs that ended before reaching history: the
             // only durable evidence a pending row's message will never arrive.
+            let overtaken = params.provenance.map(model.hasOvertaken) == true
             update {
-                if let provenance = params.provenance { $0.conversationProvenance = provenance }
+                if let provenance = params.provenance, !overtaken { $0.conversationProvenance = provenance }
                 $0.lastFrameAt = now
             }
 

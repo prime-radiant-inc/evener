@@ -314,7 +314,7 @@ public final class ThreadStore {
             invalidatedAtGeneration = state.model.history?.invalidatedAtGeneration
             activeTurnId = state.model.activeTurnId
             turnsRevision = state.turnsRevision
-            if case .queueChanged(let frame) = notification, state.model.queue != frame.queue {
+            if case .queueChanged(let frame) = notification, state.model.queue != frame.queue, !state.model.hasOvertaken(frame) {
                 let inputs = QueuedMessageInputs(state.model.pendingMutations, local: [])
                 let queue = frame.queue
                 needsQueueInput = queue.ids.indices.contains { index in
