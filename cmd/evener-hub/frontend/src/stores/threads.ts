@@ -2344,7 +2344,11 @@ function handleDiscoveredMutations(
         runtime.idleRecovery.set(ref, last);
         return false;
       }
-      runtime.idleRecovery.set(ref, { key, retryAt: now + 60_000 });
+      // Only a read sends an unanswered request again, so one that waits out
+      // its pause is read when that ends. A resend re-queues under a new row,
+      // so a pause it starts always comes with a new key.
+      const dueAt = daemonlessResends.get(ref)?.dueAt ?? 0;
+      runtime.idleRecovery.set(ref, { key, retryAt: dueAt > now ? dueAt : now + 60_000 });
       return true;
     });
   } else {
