@@ -231,3 +231,13 @@ func (r *hubRelay) resyncThreadView(ctx context.Context, thread appwire.Thread) 
 		})
 	}
 }
+
+// broadcastLocalThread tells every client that has a local session open. A
+// client is subscribed under the identity its own read named: the session, or
+// the ref of a conversation the session took over.
+func broadcastLocalThread(server *appserver.Server, ref, threadID, method string, params any) {
+	server.Broadcast(ref, method, params)
+	if session := localAppRef(threadID); session != ref {
+		server.Broadcast(session, method, params)
+	}
+}

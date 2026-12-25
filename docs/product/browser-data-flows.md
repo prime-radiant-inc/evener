@@ -113,6 +113,11 @@ owner releases it. A later visit checks for moves
 and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
+The hub's list of pin sections decides which sections exist. Once every page of
+that list has been read, the store drops the rows it holds for a section the
+list leaves out and no longer asks for them. A list that failed, was not read or
+has more pages says nothing about the sections it does not name, so their rows
+are kept.
 [Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
 pins, archives and deletions with hub replies and invalidations. A successful
 session archive reply confirms the write. An empty target list does not mean
@@ -124,6 +129,11 @@ deadline covers confirmation, even if new broadcasts restart individual
 reads. A deferred, failed or timed-out refresh releases the temporary hide
 and leaves the cache alone. The sidebar can catch up on a later invalidation
 or reconnect without repeating the write.
+
+The rail shows a confirmed change, such as a new pin, before its refresh lands.
+If the refresh fails, the change stays shown until the hub's lists it affects
+have been read again. Then the rail shows what the hub answers, even when the
+hub no longer has the change.
 
 Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
@@ -295,8 +305,9 @@ for the background queue.
    open, the body is asked for again after pauses that grow from 1 to 30 seconds,
    and at once when the connection comes back. Closing the row or the
    conversation ends that. A position the hub reports missing is not asked for
-   again unless the row gets a newer version. Each session sends at most two
-   reads of 64 bodies at a time.
+   again unless the row gets a newer version. An open tool, thought, scaffold or
+   memory row then says that the step is no longer in the transcript, until a
+   body arrives. Each session sends at most two reads of 64 bodies at a time.
    If a local page fails to load in either direction, the reader keeps its
    place. Retry requests the same range without another scroll. Search Older
    can also retry a failed older page.
@@ -312,7 +323,9 @@ for the background queue.
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
-  retry reuses the launch ID. Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
+  retry reuses the launch ID, also after the hub refuses a retry because it
+  cannot reach the host while an earlier attempt's outcome is unknown.
+  Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
   A failed Start or Resume attaches the harness's full report to the request's
   error. For Start the [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
@@ -360,7 +373,11 @@ for the background queue.
   checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
-  hydrated tool results. It keeps choices by ref and sends ordinary text.
+  hydrated tool results. It keeps choices by ref and sends ordinary text. It
+  remembers in page memory which outbox row carried which answers, and offers
+  them again when the thread store reports that this page
+  [took that row back](session-questions.md#an-answer-that-is-taken-back)
+  before it left the browser, or that the hub refused it for good.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
   decisions resolve the named request directly. The session owns pending state.
 
@@ -374,7 +391,7 @@ for the background queue.
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
 | Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |
-| Other session views | Links, goals, notes and session details follow thread fields and updates. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
+| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
 
 ## Documents, browser storage and other clients
 
