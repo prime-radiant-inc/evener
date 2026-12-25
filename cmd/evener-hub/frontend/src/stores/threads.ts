@@ -2026,8 +2026,14 @@ async function applyClearResponse(
     // retryBlockedMutation's press-time refusal is what closes that residue.
     await discardCanceledMutations(targetRef);
   }
+  // Before anything behind the Clear can go out. A write that fails leaves the
+  // Clear unsettled, and its replayed answer comes back here.
+  await requireMutationRuntime().storage.moveMessagesBehindClear(response.receipt.clientMutationId, {
+    threadId: model.threadId,
+    instanceId: model.instanceId,
+  });
   forgetConsumedQueueRows(targetRef);
-  // Judged after the await: a read can publish the replacement during it.
+  // Judged after the awaits: a read can publish the replacement during them.
   const stateBefore = threadsStore.getState();
   const keepThread = pastClear(stateBefore.threads.get(targetRef));
   const keepWatched = pastClear(stateBefore.watchedThreads.get(targetRef));
@@ -5087,6 +5093,7 @@ async function composerMutationIntent(
   }: ComposerSubmission,
   compositionOwnerId?: string,
 ): Promise<MutationIntent> {
+  const createdAt = Date.now();
   const model = trackedThreadModel(ref);
   // The store-side half of the skillInput gate (Task 12 gates the hub's
   // forwarding the same way): a target that does not advertise the
@@ -5126,6 +5133,7 @@ async function composerMutationIntent(
     // cleanup and Retry can compare the fused identity (instanceId ??
     // threadId) the fence uses — see discardCanceledOfInstance.
     instanceId: model?.instanceId,
+    createdAt,
     attachments: durable,
     composerText: text,
     composerMentions: durableComposerMentions(mentions),
@@ -6927,10 +6935,14 @@ async function publishAndReconcileThreadHydration(
           if (published.status.type === "notLoaded" && !historyFallback(hydration.response)) {
             for (const record of await runtime.storage.listOutbox(ref)) {
               if (!current()) return;
-              if (record.method === "thread/clear" && record.state === "blockedUnknown")
-                await runtime.storage.transferToRecovery(record.clientMutationId, "rejected", undefined, {
-                  wireDeliveryUncertain: true,
-                });
+              if (record.method !== "thread/clear" || record.state !== "blockedUnknown") continue;
+              await runtime.storage.moveMessagesBehindClear(effectiveWireId(record), {
+                threadId: published.threadId,
+                instanceId: published.instanceId,
+              });
+              await runtime.storage.transferToRecovery(record.clientMutationId, "rejected", undefined, {
+                wireDeliveryUncertain: true,
+              });
             }
           }
           notifyMutationPersistence([ref]);
@@ -9794,9 +9806,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async clearThread(ref) {
+    const createdAt = Date.now();
     const runtime = requireMutationRuntime();
     await runtime.start;
-    await enqueueCommittedMutation(clearMutationIntent(ref));
+    await enqueueCommittedMutation({ ...clearMutationIntent(ref), createdAt });
     // A clear is fenced by the model's instance id, so it can dispatch while
     // an older resync read is in flight. applyClearResponse retires that read
     // and issues a fresh one.
