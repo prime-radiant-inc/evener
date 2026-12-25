@@ -13,31 +13,6 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func FuzzFieldsOf(f *testing.F) {
-	for _, seed := range []uint8{0, 1, 2} {
-		f.Add(seed)
-	}
-	type sample struct {
-		Visible string `json:"visible,omitempty"`
-		Ignored string `json:"-"`
-		Default int
-	}
-	f.Fuzz(func(t *testing.T, which uint8) {
-		var typ reflect.Type
-		switch which % 3 {
-		case 0:
-		case 1:
-			typ = reflect.TypeFor[int]()
-		default:
-			typ = reflect.TypeFor[sample]()
-		}
-		fields := fieldsOf(typ)
-		if typ != nil && typ.Kind() == reflect.Struct && len(fields) != 2 {
-			t.Fatalf("fieldsOf returned %+v", fields)
-		}
-	})
-}
-
 func TestFieldsOfOnlyDescribesStructs(t *testing.T) {
 	type sample struct {
 		Visible string `json:"visible,omitempty"`
