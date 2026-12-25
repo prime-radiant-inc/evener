@@ -27,7 +27,7 @@ func (r *Runner) checkCutTurns(records map[int]*Record) {
 			if e.Old || len(ms) == 0 || e.Kind != "USER_INPUT" && e.Kind != "STEERING" {
 				continue
 			}
-			if !slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == ms[0] && s.Taken }) || r.stoppedSince(c, e.At.Sub(Epoch).Microseconds()) {
+			if !slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == ms[0] && s.Taken }) || r.stoppedAt(c, e.At.Sub(Epoch).Microseconds()) {
 				continue
 			}
 			if !cutOff(rec.Entries[i:], e.Turn) || c.Daemon != nil && !c.Daemon.Exited && runs(e.Turn, rec) {
@@ -36,6 +36,15 @@ func (r *Runner) checkCutTurns(records map[int]*Record) {
 			r.W.fault("unanswered", fmt.Sprintf("message %s in chat %d began a turn at %.3fs that was cut off, and nothing finished it", ms[0], c.Slot, float64(e.At.Sub(Epoch))/float64(time.Second)))
 		}
 	}
+}
+
+// stoppedAt reports whether a Stop, or an end that a person chose, can have cut
+// off a turn that began at a time. A Stop may be carried out long after it was
+// pressed.
+func (r *Runner) stoppedAt(c *Chat, began int64) bool {
+	return r.stoppedSince(c, began) || slices.ContainsFunc(r.Ends, func(e End) bool {
+		return e.Session == c.ID && e.Why == "stopped" && r.heededAt(e) >= began
+	})
 }
 
 // cutOff reports whether a turn has neither come to an end of its own nor
