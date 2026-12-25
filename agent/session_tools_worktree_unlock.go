@@ -157,6 +157,7 @@ func (s *Session) unlockDelegateLane(ctx context.Context, lane delegateLaneAdmis
 		}
 		s.subagents.removeSession(state.descriptor.ChildSessionID, released)
 		s.delegateController.detachReleasedLaneRuntime(id, released)
+		s.publishReleasedWatchActivity(released)
 		evicted = true
 	}
 
