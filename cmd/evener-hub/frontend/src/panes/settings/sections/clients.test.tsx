@@ -1,6 +1,6 @@
 import { WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { cleanup, fireEvent, type RenderOptions, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, type RenderOptions, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
 import { captureInstallPrompt, resetInstallOfferForTests } from "../../../shell/installPrompt";
@@ -120,9 +120,9 @@ test("renders HTTP observation and reusable-capability warnings for a mixed-case
   expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
   expect(screen.getByTestId("clients-http-warning")).toBeTruthy();
   expect(screen.getByTestId("clients-reuse-warning")).toBeTruthy();
-  expect(client.calls.filter(({ method }) => method !== "evener/signIn/list")).toEqual([
-    { method: "evener/mobile/pairing", params: { origin: window.location.origin } },
-  ]);
+  for (const { method, params } of client.calls.filter(({ method }) => method !== "evener/signIn/list")) {
+    expect({ method, params }).toEqual({ method: "evener/mobile/pairing", params: { origin: window.location.origin } });
+  }
 });
 
 test("renders the reusable-capability warning for HTTPS without the HTTP observation warning", async () => {
@@ -171,6 +171,55 @@ test("shows the key-bearing hub link in full", async () => {
 
   expect(await screen.findByText(authURL)).toBeTruthy();
   expect(screen.getByText("http://192.168.1.20:9180")).toBeTruthy();
+});
+
+// Counts up, so each pairing request answers with a different link.
+function countedLinks() {
+  let links = 0;
+  client.on("evener/mobile/pairing", () => ({ authUrl: `https://hub.example.test/auth/secret-${++links}` }));
+}
+
+function shownLink(): string {
+  const link = document.querySelector('[data-field="hub-link"]')?.textContent?.match(/https:.*/)?.[0];
+  if (link === undefined) throw new Error("no link on screen");
+  return link;
+}
+
+test("gives the phone that scans the code a different sign-in from the copied link", async () => {
+  countedLinks();
+  renderClientsSection();
+  const code = await screen.findByRole("img", { name: "Pairing QR code" });
+  await waitFor(() => expect(code.querySelector("svg")).not.toBeNull());
+  const { QRCodeSVG } = await import("qrcode.react");
+  const modules = (root: Element) => Array.from(root.querySelectorAll("path"), (path) => path.getAttribute("d"));
+  const linkCode = render(<QRCodeSVG value={shownLink()} includeMargin level="M" />);
+  expect(modules(code)).not.toEqual(modules(linkCode.container));
+});
+
+test("replaces the link on screen before it stops working", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    countedLinks();
+    renderClientsSection();
+    await screen.findByRole("button", { name: "Copy link" });
+    const first = shownLink();
+    await act(() => vi.advanceTimersByTimeAsync(8 * 60_000));
+    expect(shownLink()).toBe(first);
+    await act(() => vi.advanceTimersByTimeAsync(2 * 60_000 - 1000));
+    expect(shownLink()).not.toBe(first);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("replaces the link when the hub comes back, because a restart forgets unused ones", async () => {
+  countedLinks();
+  renderClientsSection();
+  await screen.findByRole("button", { name: "Copy link" });
+  const first = shownLink();
+  act(() => client.emitStateChange("reconnecting"));
+  act(() => client.emitStateChange("ready"));
+  await waitFor(() => expect(shownLink()).not.toBe(first));
 });
 
 function installableEvent(outcome: "accepted" | "dismissed" = "accepted") {

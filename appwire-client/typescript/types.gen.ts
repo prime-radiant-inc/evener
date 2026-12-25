@@ -5723,7 +5723,8 @@ export interface SignInEntry {
    */
   id: string;
   /**
-   * UserAgent is what the client called itself when it signed in.
+   * UserAgent is what the client called itself when it signed in, or when its
+   * user approved it.
    */
   userAgent: string;
   /**

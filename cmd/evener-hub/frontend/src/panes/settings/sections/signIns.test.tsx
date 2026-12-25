@@ -134,6 +134,9 @@ test.each([
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
     ["iPhone"],
   ],
+  ["Evener/412 CFNetwork/3860.200.71 Darwin/25.1.0", ["iPhone"]],
+  ["okhttp/4.12.0", ["Android"]],
+  ["Playdate", ["Playdate"]],
   ["curl/8.7.1", ["curl/8.7.1"]],
 ])("names the browser and device in %s", (userAgent, parts) => {
   const name = describeUserAgent(userAgent);

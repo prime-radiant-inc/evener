@@ -6530,7 +6530,8 @@ public struct SignInCreateLinkResponse: Codable, Hashable, Sendable {
 public struct SignInEntry: Codable, Hashable, Sendable {
     /// ID names the sign-in for evener/signIn/revoke. It grants no access.
     public var id: String
-    /// UserAgent is what the client called itself when it signed in.
+    /// UserAgent is what the client called itself when it signed in, or when its
+    /// user approved it.
     public var userAgent: String
     /// CreatedAt is Unix milliseconds.
     public var createdAt: Int

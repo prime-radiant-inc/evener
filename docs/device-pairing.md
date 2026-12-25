@@ -4,13 +4,13 @@ The wire contract for a client that pairs with an Evener Hub. Pairing starts in 
 
 ## Trust and transports
 
-An invitation carries a Hub locator and a random short-lived secret, never the Hub's credential or Tailscale credentials. A device receives it as sound, or as the same bytes in a QR code. The Hub's **Clients** settings offer **This hub** (a sign-in link: reusable where the QR code is offered, single-use otherwise), **Install Evener** (the PWA), **Pair a phone** (a direct credential QR, no invitation) and **Pair using sound**. **Use another Hub address** opens manual QR invitation setup with an editable address; if discovery fails, **Enter Hub address** does the same. No browser camera or microphone is needed. In the iPhone app, **Settings → Current hub → Pair another client** issues the same invitation as a QR code, **Share invitation** text or **Play setup sound**.
+An invitation carries a Hub locator and a random short-lived secret, never the Hub's credential or Tailscale credentials. A device receives it as sound, or as the same bytes in a QR code. The Hub's **Clients** settings offer **This hub** (a sign-in link), **Install Evener** (the PWA), **Pair a phone** (a QR code that signs in the phone that scans it, no invitation) and **Pair using sound**. **Use another Hub address** opens manual QR invitation setup with an editable address; if discovery fails, **Enter Hub address** does the same. No browser camera or microphone is needed. In the iPhone app, **Settings → Current hub → Pair another client** issues the same invitation as a QR code, **Share invitation** text or **Play setup sound**.
 
 The client generates an ephemeral X25519 key, computes and displays the comparison code below, then claims the invitation at the advertised Hub. The operator picks the claim whose code matches the device (**Codes match · Approve device** on iPhone). **No credential is released before approval.** Approval selects one public key for the invitation; another device needs a new invitation. Someone who hears the sound can submit a competing claim but can't decrypt the chosen device's result.
 
 Closing setup cancels an untouched pending invitation. After approval is submitted, closing leaves the invitation retrievable until expiry, so a lost acknowledgement doesn't revoke an approval. The cancel method still revokes it.
 
-Expiry, cancellation and Hub restart stop retrieval; they **do not revoke** a Hub credential a device already has. For a lost phone or leaked credential, [rotate the shared token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). Every client then signs in again. Browsers can be [signed out one at a time](evener-hub.md#cut-off-a-lost-browser); paired devices cannot.
+Each paired device gets a credential of its own, never the Hub's token. Approval creates it, so a device can save it and first connect later. It works until someone [signs the device out](evener-hub.md#cut-off-a-lost-browser), which also closes its connections, until the Hub's token is replaced, or until the device goes unused for a year. Expiry, cancellation and Hub restart stop retrieval; they **do not revoke** a credential a device already has. Devices paired by an older Hub hold the shared token. They keep working, and [replacing the token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) is the only way to cut one off.
 
 The envelope protects credential delivery, not later AppWire traffic. HTTP over Tailscale relies on the tailnet for transport encryption; direct HTTPS uses platform certificate validation. Don't infer trust from the sound: the operator compares the Hub shown on the device, and the code, before approving.
 
@@ -29,11 +29,9 @@ Authenticated AppWire methods, acting on the connected Hub only (not forwarded t
 
 An explicit `origin` wins. An empty one uses the configured `public_url` or a discovered address. The advertised default is also the Hub's browser login origin; it doesn't change the listener or enable TLS. `evener hub login-url [--config PATH]` prints a link that signs in one browser. It is not a pairing link: native clients refuse it.
 
-Creating an invitation requires a Hub credential of 1–511 non-space printable ASCII bytes. An unsupported one is reported before anything is issued.
-
 `tailnet` marks a destination reached through Tailscale, and may use MagicDNS. HTTP and HTTPS accept a DNS or IP origin, including IPv6; the Hub doesn't resolve DNS during creation. Loopback, unspecified and interface-scoped IPv6 addresses are refused. An origin has no credentials, path, query or fragment. IPv4 is canonical dotted decimal; malformed or legacy numeric hosts are refused. Port is 1–65535. Clients report unsupported transports themselves: Playdate supports DNS/IPv4 and HTTP inside its tailnet stream; the phone app also supports IPv6 and HTTPS over Tailscale.
 
-A status has `state` `pending`, `approved` or `expired`. `claims` is an array of `{publicKey, client, comparison}` in arrival order. `client` is a 1–48 printable ASCII label and proves nothing. An approved status names `approvedKey`. Unknown or cancelled invitations read as expired. Approving the chosen key again is idempotent; approving a different key is an AppWire conflict.
+A status has `state` `pending`, `approved` or `expired`. `claims` is an array of `{publicKey, client, comparison}` in arrival order. `client` is a 1–48 printable ASCII label and proves nothing. An approved status names `approvedKey`. Unknown or cancelled invitations read as expired. Approving the chosen key again is idempotent and creates no second credential; approving a different key is an AppWire conflict. If the Hub can't store the credential, approval fails and can be tried again.
 
 ## Device bootstrap HTTP
 
@@ -65,6 +63,10 @@ A device must:
 - poll no faster than once per second and bound request time;
 - keep the pending key across network failures;
 - on cancel, stop polling and clear the ephemeral key, never a saved Hub or draft.
+
+## Direct pairing link
+
+`evener/mobile/pairing` returns `authUrl`, `<origin>/auth/<secret>`, without an invitation or a comparison. The secret is a new device credential, sent as `Authorization: Bearer <secret>` on `/rpc` and every other Hub route. If nothing uses it within ten minutes, or the client that asked for it is signed out first, or the Hub restarts, it stops working. Its first use makes it permanent. Every use of one link shares one sign-in, so ask for a new link for each device.
 
 ## Comparison code
 

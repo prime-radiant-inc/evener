@@ -28,7 +28,7 @@ Keep authentication on. The app accepts an `http://` address, but plain HTTP is 
 
 The phone saves the connection and opens the **Board**, its list of sessions.
 
-**Keep this code and its link private.** They give full access to your hub until you [rotate the hub token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device).
+**Keep this code and its link private.** They give full access to your hub. Unused, they stop working after ten minutes. Once your phone is paired, you can [sign it out](evener-hub.md#cut-off-a-lost-browser) from **Settings → Clients** in a browser.
 
 ### Use a different address
 
@@ -43,7 +43,7 @@ Invitations expire after ten minutes.
 
 Choose **Enter address** and give the hub's address and token. The token is in `auth-token` in the hub's state directory, `~/.local/state/evener/auth-token` by default. Transfer it privately. Without a scheme, the app tries HTTPS and then **falls back to HTTP**.
 
-To pair another device from your phone, use **Settings → Current hub → Pair another client**. Its **Direct sign-in link** is as sensitive as the hub token.
+To pair another device from your phone, use **Settings → Current hub → Pair another client**. Its **Direct sign-in link** gives full access without approval, and stops working after ten minutes if nobody uses it.
 
 ## Work from the phone
 
