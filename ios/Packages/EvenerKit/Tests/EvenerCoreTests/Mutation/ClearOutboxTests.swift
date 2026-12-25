@@ -54,7 +54,7 @@ struct ClearOutboxTests {
         let runtime = makeRuntime()
         connection.isConnected = false
         let written = try send("written before the clear", on: runtime)
-        try runtime.stop(testTarget)
+        try runtime.stop(testTarget, runningTurnId: nil)
         #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [written.clientMutationId])
 
         connection.isConnected = true
