@@ -379,9 +379,16 @@ func (r *Runner) recordOf(id string) string {
 // copy.
 func (e Entry) same() string { return fmt.Sprint(e.At.UnixNano(), e.Kind, e.Text) }
 
-// inherit marks the entries of a copy that come from its source.
+// inherit marks the entries of a copy that come from its source. Once the
+// source is deleted, they are those from before the copy was made.
 func inherit(rec, source *Record) {
-	if rec == nil || source == nil {
+	if rec == nil {
+		return
+	}
+	if source == nil {
+		for i, e := range rec.Entries {
+			rec.Entries[i].Old = e.At.Before(rec.Made)
+		}
 		return
 	}
 	has := map[string]bool{}

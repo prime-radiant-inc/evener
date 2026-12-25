@@ -15,7 +15,8 @@ import (
 // Record is a conversation as saved on disk.
 type Record struct {
 	Entries []Entry
-	Torn    bool // the last line was cut short
+	Torn    bool      // the last line was cut short
+	Made    time.Time // when the file was begun
 }
 
 // Entry is one saved line.
@@ -60,6 +61,11 @@ func ReadRecord(file string) (*Record, error) {
 	}
 	r := &Record{}
 	lines := bytes.Split(b, []byte("\n"))
+	var header struct {
+		Made time.Time `json:"created_at"`
+	}
+	_ = json.Unmarshal(lines[0], &header) // parseEntry reports a damaged line
+	r.Made = header.Made
 	for i, line := range lines {
 		if len(line) == 0 {
 			continue
