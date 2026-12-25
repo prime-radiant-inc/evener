@@ -22,7 +22,7 @@ type callInterval struct{ start, end time.Time }
 // goroutine is blocked. Calls launched together therefore cover the same
 // interval, and serialized calls abut exactly.
 func TestExecuteToolCallsRunsNeighbouringReadsTogetherAndTheRestAlone(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// groups holds the calls in order; the calls of one group run together,

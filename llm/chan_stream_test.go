@@ -7,7 +7,7 @@ import (
 )
 
 func TestChanStream_Close_UnblocksBlockedSend(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	// Not parallel: fails if a step takes longer than a real-time limit of under a second.
 	_, cancel := context.WithCancel(context.Background())
 	s := NewChanStream(cancel)
 
@@ -50,7 +50,7 @@ func TestChanStream_Close_UnblocksBlockedSend(t *testing.T) {
 }
 
 func TestChanStream_SendAfterClose_DoesNotPanic(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	_, cancel := context.WithCancel(context.Background())
 	s := NewChanStream(cancel)
 	s.CloseSend()
@@ -63,7 +63,7 @@ func TestChanStream_SendAfterClose_DoesNotPanic(t *testing.T) {
 // while the consumer reads Events() and triggers Close mid-stream. Confirms the
 // removed Send recover() was unnecessary — no race, no send-on-closed panic.
 func TestChanStream_NoRaceProducerVsConsumerClose(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	for range 50 {
 		_, cancel := context.WithCancel(context.Background())
 		s := NewChanStream(cancel)

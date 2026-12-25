@@ -87,7 +87,7 @@ func TestReasoningEffortVocabulary(t *testing.T) {
 }
 
 func TestNormalizeFinishReason(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	cases := []struct {
 		provider string
 		raw      string
@@ -134,7 +134,7 @@ func TestNormalizeFinishReason(t *testing.T) {
 }
 
 func TestContentPart_WebSearch_JSONRoundTrip(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	raw := json.RawMessage(`{"type":"web_search_call","id":"ws_1","action":{"type":"search","query":"go error handling"}}`)
 	part := ContentPart{
 		Kind: ContentWebSearch,
@@ -166,7 +166,7 @@ func TestContentPart_WebSearch_JSONRoundTrip(t *testing.T) {
 }
 
 func TestNormalizeFinishReason_PauseTurn(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	got := NormalizeFinishReason("anthropic", "pause_turn")
 	if got.Reason != FinishReasonPauseTurn {
 		t.Fatalf("Reason = %q, want %q", got.Reason, FinishReasonPauseTurn)
@@ -177,7 +177,7 @@ func TestNormalizeFinishReason_PauseTurn(t *testing.T) {
 }
 
 func TestAdapterTimeout_Defaults(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	at := DefaultAdapterTimeout()
 	if at.Connect != 10*time.Second {
 		t.Fatalf("Connect = %v, want 10s", at.Connect)
@@ -191,7 +191,7 @@ func TestAdapterTimeout_Defaults(t *testing.T) {
 }
 
 func TestToolCallData_Parse_PopulatesParsedArguments(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tc := ToolCallData{
 		ID:        "call_1",
 		Name:      "get_weather",
@@ -212,7 +212,7 @@ func TestToolCallData_Parse_PopulatesParsedArguments(t *testing.T) {
 }
 
 func TestToolCallData_Parse_EmptyArguments(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tc := ToolCallData{
 		ID:        "call_2",
 		Name:      "get_time",
@@ -230,7 +230,7 @@ func TestToolCallData_Parse_EmptyArguments(t *testing.T) {
 }
 
 func TestToolCallData_Parse_NilArguments(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tc := ToolCallData{
 		ID:   "call_3",
 		Name: "no_args",
@@ -247,7 +247,7 @@ func TestToolCallData_Parse_NilArguments(t *testing.T) {
 }
 
 func TestToolCallData_Parse_InvalidJSON(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tc := ToolCallData{
 		ID:        "call_4",
 		Name:      "broken",
@@ -259,7 +259,7 @@ func TestToolCallData_Parse_InvalidJSON(t *testing.T) {
 }
 
 func TestToolResultData_DurationMS_JSONRoundTrip(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tr := ToolResultData{
 		ToolCallID: "call_1",
 		Name:       "shell",
@@ -292,7 +292,7 @@ func TestToolResultData_DurationMS_JSONRoundTrip(t *testing.T) {
 }
 
 func TestToolResultData_DurationMS_OmittedWhenZero(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tr := ToolResultData{
 		ToolCallID: "call_1",
 		Content:    "hello",
@@ -327,7 +327,7 @@ func TestIsOpenAICompatReasoningFieldMatchesTheWireFieldNames(t *testing.T) {
 }
 
 func TestRequest_Validate_WithWebSearch(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	req := Request{
 		Model:     "test-model",
 		Messages:  []Message{User("hello")},
@@ -340,7 +340,7 @@ func TestRequest_Validate_WithWebSearch(t *testing.T) {
 
 // TestMessageConstructors covers the Developer and ToolResult constructors.
 func TestMessageConstructors(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	dev := Developer("guidance")
 	if dev.Role != RoleDeveloper || dev.Text() != "guidance" {
 		t.Fatalf("Developer() = %+v", dev)
@@ -361,7 +361,7 @@ func TestMessageConstructors(t *testing.T) {
 // TestReasoningTextJoinsBlocksWithBlankLine covers the blank-line separator arm
 // between multiple thinking blocks.
 func TestReasoningTextJoinsBlocksWithBlankLine(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	r := Response{Message: Message{Content: []ContentPart{
 		{Kind: ContentThinking, Thinking: &ThinkingData{Text: "first"}},
 		{Kind: ContentThinking, Thinking: &ThinkingData{Text: "second"}},
