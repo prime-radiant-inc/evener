@@ -58,9 +58,20 @@ describe("what Send does (spec 8.5)", () => {
 		expect(sendAction(session("systemError"), [pendingSend()], true)).toBe("queue");
 	});
 
-	it("ignores a send that Stop canceled and another client's send", () => {
+	it("queues behind the messages this phone queued while it was offline", () => {
+		const queued = pendingSend({ method: "queue" });
+		expect(sendAction(session("idle"), [queued], true)).toBe("queue");
+		// The resume the queued route drives is the same one a parked send gets.
+		expect(sendAction(session("idle", { resumeRequired: true }), [queued], true)).toBe("queue");
+		// What the session accepted is the session's to order.
+		const accepted = pendingSend({ method: "queue", state: "accepted", source: "authoritative" });
+		expect(sendAction(session("idle"), [accepted], true)).toBe("send");
+	});
+
+	it("ignores a send that Stop canceled and another client's accepted send", () => {
 		expect(sendAction(session("idle"), [pendingSend({ state: "canceled" })], true)).toBe("send");
-		expect(sendAction(session("idle"), [pendingSend({ fromThisClient: false })], true)).toBe("send");
+		const foreign = pendingSend({ state: "accepted", source: "authoritative", fromThisClient: false });
+		expect(sendAction(session("idle"), [foreign], true)).toBe("send");
 	});
 
 	it("resumes a fenced session instead of asking for a Resume press", () => {

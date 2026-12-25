@@ -1151,7 +1151,42 @@ test("an uncertain own send still routes the next message to queue", async () =>
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
 });
 
-// The canceled counterpart of the test above: a row Stop canceled was
+// The queued message was composed while the session was working and never went
+// out; the session has since read idle. It runs first and opens a turn, so the
+// next message waits behind it like it would behind a send.
+test("a queued message still in the outbox routes the next message to queue on an idle session", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const user = userEvent.setup();
+  const fake = await mountComposer("ref_a", {
+    status: { type: "idle" },
+    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 } },
+    turns: [],
+  });
+  const inFlight = deferred<never>();
+  fake.on("turn/queue", () => inFlight.promise);
+  await act(async () => {
+    const input = [{ type: "text", text: "first" }];
+    await storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thread_a",
+      method: "turn/queue",
+      payload: { ref: "ref_a", input },
+      attachments: [],
+      optimisticDisplay: { method: "turn/queue", input },
+    });
+    await refreshPendingTurnsProjection("ref_a");
+  });
+  await user.type(textarea(), "second");
+  await user.click(submitButton());
+  await flushPendingTurnsProjectionForTests();
+  const second = (await storage.listOutbox("ref_a")).find(
+    (record) => (record.payload.input as { text?: string }[] | undefined)?.[0]?.text === "second",
+  );
+  expect(second?.method).toBe("turn/queue");
+});
+
+// The canceled counterpart of the tests above: a row Stop canceled was
 // provably never sent - the durable cancel write IS the click moment
 // (stop-cancellation-outbox §4), so no turn can be running because of it.
 // Counting it for tier 6 parked the next message in queue mode behind a turn

@@ -5189,7 +5189,8 @@ export function resumeOnlyDispatchable(ref: string): boolean {
 // (isResumeOnly), whose resume the hub folds into turn/start, and the
 // Send-resumes face (isSendResumes), whose send parks and drives the
 // store's resume. A live Stop drain or a restartRequired daemon is neither and
-// still refuses it.
+// still refuses it. turn/queue is carved out for the Send-resumes face alone: a
+// message behind a waiting one parks and drives that resume too.
 const RECOVERY_FENCE_REFUSALS: Record<string, string> = {
   "turn/start": "Send isn't available until this session is resumed",
   "turn/steer": "Steer isn't available until this session is resumed",
@@ -5365,10 +5366,12 @@ async function enqueueMutationIntent(
     // (isSendResumes) is the broad complement: its only recovery action
     // used to be the standalone Resume button, and a send now drives that
     // resume in the store (resumeFencedForSend) with the button's protections,
-    // so its intent must be admitted to park rather than refused. turn/start on
-    // a live Stop drain or a restartRequired daemon is neither; every other
-    // fenced verb keeps the refusal unchanged.
-    !(intent.method === "turn/start" && sendDrivenModel(ref))
+    // so its intent must be admitted to park rather than refused. There a
+    // message behind a waiting one is a turn/queue, which parks and drives the
+    // same resume. turn/start on a live Stop drain or a restartRequired daemon
+    // is neither; every other fenced verb keeps the refusal unchanged.
+    !(intent.method === "turn/start" && sendDrivenModel(ref)) &&
+    !(intent.method === "turn/queue" && sendResumesModel(ref))
   )
     throw new Error(fenceRefusal);
   const client = requireClient();
@@ -9109,15 +9112,13 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     const release = markInputSubmission(ref);
     const stopBarrier = captureComposerStopBarrier(ref);
     try {
-      await enqueueMutationIntent(
+      await sendMutationIntent(
         await composerMutationIntent(
           ref,
           "queue",
           { text, attachments, skillNames, commandNames, mentions },
           compositionOwnerId,
         ),
-        undefined,
-        "enqueue",
         stopBarrier,
       );
     } finally {

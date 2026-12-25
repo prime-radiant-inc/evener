@@ -142,10 +142,10 @@ test("a merely-resumable local session with uncertain messages offers Send and d
 // resumeRequired overlay, send:false, and a delivery-uncertain row. Send is
 // offered on the follow-up card; one press durably enqueues the intent (it
 // parks), the store runs ONE thread/resume, its hydration reconciles the
-// uncertain row, and the dispatch tails drain exactly one turn/start carrying
-// the pressed text. No standalone Resume control anywhere, and Queue is never
-// offered in the fence window (the one send routes to turn/start).
-test("Send on a recovery-fenced session resumes, reconciles, and drains exactly one send", async () => {
+// uncertain row, and the dispatch tails drain exactly one turn/queue carrying
+// the pressed text: it was written behind the waiting row. No standalone Resume
+// control anywhere.
+test("Send behind a waiting message on a recovery-fenced session queues, resumes, and drains once", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const user = userEvent.setup();
@@ -193,7 +193,7 @@ test("Send on a recovery-fenced session resumes, reconciles, and drains exactly 
     return idleShape();
   });
   const drained = deferred<void>();
-  fake.on("turn/start", (params) => {
+  fake.on("turn/queue", (params) => {
     drained.resolve();
     return {
       receipt: {
@@ -202,7 +202,6 @@ test("Send on a recovery-fenced session resumes, reconciles, and drains exactly 
         threadId: `thr_${ref}`,
         projectionState: "reflected",
       },
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
     };
   });
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
@@ -233,24 +232,25 @@ test("Send on a recovery-fenced session resumes, reconciles, and drains exactly 
     await resumedOnce.promise;
   });
   await flushPendingTurnsProjectionForTests();
-  // Wait for the turn/start call itself rather than sampling the calls after
+  // Wait for the turn/queue call itself rather than sampling the calls after
   // a flush: this call is what the assertions below count.
   await act(async () => {
     await drained.promise;
   });
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
-  const starts = fake.calls.filter((call) => call.method === "turn/start");
-  expect(starts).toHaveLength(1);
-  expect(starts[0]?.params).toEqual(
+  const queued = fake.calls.filter((call) => call.method === "turn/queue");
+  expect(queued).toHaveLength(1);
+  expect(queued[0]?.params).toEqual(
     expect.objectContaining({ ref, input: [{ type: "text", text: "the pressed text" }] }),
   );
-  expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
 });
 
 // R09: a resume failure surfaces through the send path. The toast names the
 // reason; the pressed text survives as the parked outbox row and the draft
 // clears (the row is the preserved input); no turn/start dispatches; Send stays
-// offered. A later press re-drives the resume and the parked rows drain.
+// offered. A later press queues behind the parked row, re-drives the resume, and
+// both drain in order.
 test("a failed resume toasts, keeps the pressed row parked, and a later press re-drives it", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
@@ -292,20 +292,22 @@ test("a failed resume toasts, keeps the pressed row parked, and a later press re
     resumedAgain.resolve();
     return idleShape();
   });
-  let drainedStarts = 0;
-  const drainedTwice = deferred<void>();
-  fake.on("turn/start", (params) => {
-    drainedStarts += 1;
-    if (drainedStarts === 2) drainedTwice.resolve();
-    return {
-      receipt: {
-        clientMutationId: params.clientMutationId,
-        disposition: "applied",
-        threadId: `thr_${ref}`,
-        projectionState: "reflected",
-      },
-      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-    };
+  const drainedBoth = deferred<void>();
+  const reflected = (clientMutationId: string) => ({
+    receipt: {
+      clientMutationId,
+      disposition: "applied" as const,
+      threadId: `thr_${ref}`,
+      projectionState: "reflected" as const,
+    },
+  });
+  fake.on("turn/start", (params) => ({
+    ...reflected(params.clientMutationId),
+    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+  }));
+  fake.on("turn/queue", (params) => {
+    drainedBoth.resolve();
+    return reflected(params.clientMutationId);
   });
   await waitFor(() => expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true));
   const editor = textarea();
@@ -335,10 +337,13 @@ test("a failed resume toasts, keeps the pressed row parked, and a later press re
   });
   await flushPendingTurnsProjectionForTests();
   await act(async () => {
-    await drainedTwice.promise;
+    await drainedBoth.promise;
   });
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(2);
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(2);
+  expect(fake.calls.map((call) => call.method).filter((method) => /^turn\/(start|queue)$/.test(method))).toEqual([
+    "turn/start",
+    "turn/queue",
+  ]);
 });
 
 const REMOUNT_FAILURE_SHAPE = (ref: string) => ({
