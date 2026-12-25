@@ -125,11 +125,24 @@ func (r *Runner) turnedDown(x turndown) {
 // disturbed for a while. A person sees such a refusal as a malfunction.
 func (r *Runner) checkTurndowns() {
 	for _, x := range r.downs {
-		if x.message && x.asked-x.joined >= time.Second && r.deliverable(x.client, x.asked, x.at) ||
+		if x.message && x.asked-x.joined >= time.Second && r.deliverable(x.client, x.asked, x.at) && !r.outOfStep(x) ||
 			!x.message && x.at-x.joined >= 5*time.Second && r.calmFor(x.client, x.at, 10*time.Second, 0) {
 			r.W.faultAt(x.at, "refused", fmt.Sprintf("%s refused to %s: %s", x.client.ID, x.what, x.why))
 		}
 	}
+}
+
+// outOfStep reports whether a message could only have overtaken another. Without
+// its storage a client sends directly, but not past a message that is still on
+// its way (docs/product/message-recovery.md).
+func (r *Runner) outOfStep(x turndown) bool {
+	return slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
+		return t.what == "storage" && t.client == x.client && t.within(x.asked-time.Second, x.at)
+	}) && slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+		sent := time.Duration(s.At) * time.Microsecond
+		return s.Client == x.client.ID && s.Taken && sent < x.asked && sent > x.asked-time.Minute &&
+			!slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool { return c.Marker == s.Marker && c.At <= x.asked.Microseconds() })
+	})
 }
 
 // checkRefusals finds messages that a client took and then handed back or gave
