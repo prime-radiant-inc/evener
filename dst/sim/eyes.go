@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"primeradiant.com/evener/dst/kernel"
 )
 
 // noticed is how long something wrong has to stay on a screen for a person to
@@ -31,6 +33,8 @@ type gaze struct {
 	at        time.Duration
 	moved     time.Duration // when the client first did something after the last look, zero before that
 	ref       string
+	hub       *kernel.Proc             // the hub of the last look
+	afar      map[string]bool          // the sessions of another machine that this hub has yet to hear of
 	shown     map[string]*sighting     // by what identifies it to a person: a message's marker, a tool call, a session in the list
 	doubled   map[string]time.Duration // since when an answer has a piece of its text twice; 0 when that was told
 	order     []string                 // the messages and calls of the last look, from the top
@@ -113,6 +117,19 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 				if ch := r.chatOf(ref); p.Folded && n[ref] == 0 && (ch == nil || ch.Daemon == nil || ch.Daemon.Exited) {
 					hidden[ref] = true
 				}
+			}
+		}
+		// A hub that has just started knows the sessions of another machine once that is attached again.
+		if g.hub != r.W.Hub {
+			g.hub, g.afar = r.W.Hub, map[string]bool{}
+			for ref := range g.list {
+				g.afar[ref] = strings.HasPrefix(ref, farHost+":")
+			}
+		}
+		for ref := range g.afar {
+			if g.afar[ref] && n[ref] == 0 {
+				hidden[ref] = true
+				delete(g.afar, ref)
 			}
 		}
 		r.compareSights(c, g, "a session in the list", g.list, n, hidden, false, noticed)
