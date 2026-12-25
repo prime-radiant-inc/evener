@@ -4213,9 +4213,9 @@ func (s *Session) writeTranscriptDurableLocked(t schema.Turn) error {
 // the turn is recorded or not recorded exactly as through the durable door,
 // but a recorded turn is not fsynced on its own. It is the per-round door —
 // the assistant turn — because a turn with many tool rounds would otherwise
-// pay one fsync per round. The debt is settled by the next append that passes
-// the interval, a synced write (the turn's completion, a delivered message, a
-// terminal job result), or Close. A power crash can drop what the interval
+// pay one fsync per round. The debt is settled by the end of the interval, an
+// earlier synced write (the turn's completion, a delivered message, a terminal
+// job result), or Close. A power crash can drop what the interval
 // still covers; a process crash drops nothing handed to the OS.
 //
 // A turn whose loss a reader would see needs the durable or synced door
