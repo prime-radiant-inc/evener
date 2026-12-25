@@ -251,6 +251,7 @@ type hubRuntime struct {
 	sshStateInvalidatedNavigation func()
 	hostAttachedWakeup            func(host string)
 	hostManageEvents              func(sshconn.Event)
+	hubPeer                       func(host string) appwire.SessionHubClient
 
 	sessionCredentials *sessionCredentialWatch
 }
@@ -671,6 +672,7 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 	r.attachedHostsPersister = newAttachedHostsPersister(r.attachedHostsStore, r.logf)
 	r.sshManager = newSSHManager(r.hostRegistry, sshconn.Options{
 		SessionToolsHubID:    r.sessionToolsHubID,
+		SessionToolsPeer:     func(host string) appwire.SessionHubClient { return r.hubPeer(host) },
 		Logger:               r.logf,
 		BuildBinary:          deploy.buildBinary,
 		BuildSource:          deploy.buildSource,
@@ -889,6 +891,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 	if web.hostAdmin != nil {
 		r.hostAttachedWakeup = web.hostAdmin.hostAttached
 	}
+	r.hubPeer = web.schedules.operations.hubPeer
 	// Bind the host-management event recorder the same way: the sshconn
 	// manager fires lifecycle events, and the host rows retain attach state
 	// from them.

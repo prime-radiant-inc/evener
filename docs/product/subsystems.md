@@ -614,8 +614,8 @@ screenshot or report a tool named by path opens the same way on every client.
 
 ## Capabilities and configuration
 
-Every top-level session that is not a Manager can list its hub's other running
-sessions with `job_list`'s `peers` argument: ref, name, project, directory,
+Every top-level session that is not a Manager can list the other running
+sessions on its hub and on [connected hubs](remote-sessions.md#messages-between-hosts) with `job_list`'s `peers` argument: ref, name, project, directory,
 branch, status, task progress and whiteboard. S05 authenticates the caller by
 its daemon binding, and S06 answers from its roster without opening a
 transcript. Rows are the other sessions' own descriptions of their work and
