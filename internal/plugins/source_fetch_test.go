@@ -74,6 +74,21 @@ func TestFetchPluginSource_ARepositoryWithNoCommitFails(t *testing.T) {
 	}
 }
 
+// A marketplace whose clone fails has no directory to read a catalog from.
+func TestFetchMarketplaceContainer_AFailedCloneIsReported(t *testing.T) {
+	skipWithoutGit(t)
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, src := range []Source{
+		{Kind: SourceURL, URL: missing},
+		{Kind: SourceGitSubdir, URL: missing, Path: "marketplace"},
+	} {
+		dir, err := NewManager(t.TempDir()).fetchMarketplaceContainer(context.Background(), src, filepath.Join(t.TempDir(), "dst"))
+		if err == nil || dir != "" {
+			t.Errorf("%s: fetchMarketplaceContainer = %q, %v, want an error and no directory", src.Kind, dir, err)
+		}
+	}
+}
+
 // removeGitMetadata fails, rather than reporting the work tree clean, when it
 // cannot look at the entry.
 func TestRemoveGitMetadata_FailsWhenTheEntryCannotBeInspected(t *testing.T) {
