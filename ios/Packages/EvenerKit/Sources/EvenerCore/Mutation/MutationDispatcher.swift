@@ -47,6 +47,9 @@ final class MutationDispatcher {
     private let onBlocked: (_ targetRef: String) -> Void
     /// Called when the hub refused to steer a queued message for good.
     private let onRefusedPromotion: (_ targetRef: String) -> Void
+    /// Called when the hub refused a record for good and no attempt of it can
+    /// have landed.
+    private let onRefused: (_ record: MutationRecord) -> Void
 
     private var running: [String: Task<Void, Never>] = [:]
     private var requestedRuns: [String: Int] = [:]
@@ -61,13 +64,15 @@ final class MutationDispatcher {
         transport: @escaping (_ targetRef: String) -> (any MutationTransport)?,
         cleared: @escaping (_ clear: MutationRecord, _ replacement: MutationTarget?) -> Void,
         onBlocked: @escaping (_ targetRef: String) -> Void,
-        onRefusedPromotion: @escaping (_ targetRef: String) -> Void
+        onRefusedPromotion: @escaping (_ targetRef: String) -> Void,
+        onRefused: @escaping (_ record: MutationRecord) -> Void
     ) {
         self.store = store
         self.cleared = cleared
         self.transport = transport
         self.onBlocked = onBlocked
         self.onRefusedPromotion = onRefusedPromotion
+        self.onRefused = onRefused
     }
 
     /// Dispatches each target's waiting rows; returns when every target's
@@ -174,11 +179,14 @@ final class MutationDispatcher {
             return .stop
         case .recover(let kind, let reason):
             let uncertain = kind == .rejected && !isJournaledRejection(error)
-            guard (try? store.transferToRecovery(
+            guard let moved = try? store.transferToRecovery(
                 record.clientMutationId, kind: kind, reason: reason, deliveryUncertain: uncertain
-            )) != nil else {
+            ) else {
                 return .stop
             }
+            // A refusal settles its own attempt, so it is final when that was
+            // the only one, even where the session journaled nothing.
+            if kind == .rejected, !uncertain || moved.unresolvedAttempts == 1 { onRefused(moved) }
             if case .promote = record.payload { onRefusedPromotion(record.targetRef) }
             return .advance
         case .transientRefusal:

@@ -33,7 +33,8 @@ public final class QuestionStore {
     /// Keys whose answers this phone sent. They stay hidden even while the
     /// ask_user item is still the newest thing in the transcript, until the
     /// reply's echo moves the resolution boundary past them, unless the
-    /// person takes the reply back before it leaves the phone.
+    /// person takes the reply back before it leaves the phone or the hub
+    /// refuses it for good.
     @ObservationIgnored private var sentKeys: Set<AskQuestion.ID> = []
     /// The answers each sent reply carried, by the reply's message id.
     @ObservationIgnored private var sentAnswers: [String: [AskQuestion.ID: AskAnswer]] = [:]
@@ -149,9 +150,10 @@ public final class QuestionStore {
         return .sent
     }
 
-    /// Offers again, with the answers it gave, what a reply answered that the
-    /// person took back before it left the phone, as far as the session still
-    /// waits for it. A message that carried no answers changes nothing.
+    /// Offers again, with the answers it gave, what a reply answered that
+    /// provably did not reach the session (the person took it back before it
+    /// left the phone, or the hub refused it for good), as far as the session
+    /// still waits for it. A message that carried no answers changes nothing.
     func takeBack(_ messageID: String) {
         guard let given = sentAnswers.removeValue(forKey: messageID) else { return }
         sentKeys.subtract(given.keys)
