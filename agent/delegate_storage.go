@@ -1,0 +1,440 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/schema"
+)
+
+// delegateStorageRetryMaxDelay bounds how long healed storage goes unnoticed.
+// A look at damaged storage decodes a whole journal or transcript, so it is
+// longer than the ceiling of the in-memory retry rails.
+const delegateStorageRetryMaxDelay = time.Minute
+
+// delegateStorageError attributes a failure to the one delegate whose files
+// caused it, so a tree operation can go on without that delegate.
+type delegateStorageError struct {
+	delegateID string
+	err        error
+}
+
+func (e *delegateStorageError) Error() string { return e.err.Error() }
+func (e *delegateStorageError) Unwrap() error { return e.err }
+
+// delegateStorageFailure attributes err to delegateID. An empty delegateID is
+// the root, whose own storage failures are never set aside.
+func delegateStorageFailure(delegateID string, err error) error {
+	if err == nil || delegateID == "" {
+		return err
+	}
+	return &delegateStorageError{delegateID: delegateID, err: err}
+}
+
+// delegateUnavailableError refuses work that needs a delegate whose files
+// cannot be read right now. Nothing about the delegate has changed.
+type delegateUnavailableError struct {
+	delegateID string
+	reason     string
+}
+
+func (e *delegateUnavailableError) Error() string {
+	return fmt.Sprintf("delegate %s is temporarily unavailable because its saved files cannot be read: %s. Nothing was sent or changed. Evener keeps checking the files, restores the delegate when they are readable, and tells you when it is back.", e.delegateID, e.reason)
+}
+
+// delegateUnavailability is why a delegate is set aside and which sessions were
+// told, by session ID. It is process-local: the files themselves are the
+// durable authority, and every bootstrap looks at them again.
+type delegateUnavailability struct {
+	reason string
+	told   map[string]*Session
+}
+
+// noteStorageUnavailable sets delegateID aside with err as the reason. It
+// reports false when the delegate was already set aside, so a caller that
+// repeats its work after a new entry always ends.
+func (c *delegateTreeController) noteStorageUnavailable(delegateID string, err error) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.durable[delegateID] == nil {
+		return false
+	}
+	if c.unavailable[delegateID] != nil {
+		return false
+	}
+	if c.unavailable == nil {
+		c.unavailable = make(map[string]*delegateUnavailability)
+	}
+	reason := sanitizeWarningText(err.Error())
+	c.unavailable[delegateID] = &delegateUnavailability{reason: reason, told: make(map[string]*Session)}
+	slog.Warn("delegate storage unavailable", "session", c.rootSessionID, "delegate", delegateID, "error", reason)
+	return true
+}
+
+// noteStorageFailure sets aside the delegate err is attributed to. It reports
+// false for an error no delegate newly answers for.
+func (c *delegateTreeController) noteStorageFailure(err error) bool {
+	failure, ok := errors.AsType[*delegateStorageError](err)
+	return ok && c.noteStorageUnavailable(failure.delegateID, failure.err)
+}
+
+func (c *delegateTreeController) storageUnavailable(delegateID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unavailable[delegateID] != nil
+}
+
+// unavailableDelegateIDs is a copy of the set, for work done without the lock.
+func (c *delegateTreeController) unavailableDelegateIDs() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unavailableDelegateIDsLocked()
+}
+
+func (c *delegateTreeController) unavailableDelegateIDsLocked() map[string]bool {
+	ids := make(map[string]bool, len(c.unavailable))
+	for id := range c.unavailable {
+		ids[id] = true
+	}
+	return ids
+}
+
+// awaitedDelegatesLocked is the set of unavailable delegates that can take work
+// again. A closed delegate cannot, so nothing waits for its files.
+func (c *delegateTreeController) awaitedDelegatesLocked() map[string]struct{} {
+	ids := make(map[string]struct{}, len(c.unavailable))
+	for id := range c.unavailable {
+		if aggregate := c.durable[id]; aggregate != nil && aggregate.Phase != delegatestore.PhaseClosed {
+			ids[id] = struct{}{}
+		}
+	}
+	return ids
+}
+
+// storageBlockLocked is the refusal for a delegate that cannot run because its
+// own files, or those of a delegate above it, cannot be read. A delegate runs
+// only under a resident parent.
+func (c *delegateTreeController) storageBlockLocked(delegateID string) error {
+	seen := make(map[string]bool)
+	for id := delegateID; id != "" && !seen[id]; {
+		seen[id] = true
+		if entry := c.unavailable[id]; entry != nil {
+			return &delegateUnavailableError{delegateID: id, reason: entry.reason}
+		}
+		aggregate := c.durable[id]
+		if aggregate == nil {
+			break
+		}
+		id = aggregate.Descriptor.ParentDelegateID
+	}
+	return nil
+}
+
+// delegateFilesReadable reports whether every file a delegate needs can be read
+// and lets it resume. The root asks it while it runs, when a missing file can be
+// one that is just being put back, so a missing file is not readable yet: only a
+// start decides anything from a file's absence.
+func (s *Session) delegateFilesReadable(descriptor delegatestore.Descriptor) bool {
+	storePath := filepath.Join(jobsDir(s.stateDir, descriptor.ChildSessionID), "jobs.jsonl")
+	if info, err := os.Stat(storePath); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if _, err := s.delegateController.shellEvidence.read(storePath); err != nil {
+		return false
+	}
+	missing, err := missingDelegateRestoreInputReason(s.stateDir, descriptor, s.delegateRestoreStat, s.delegateRestoreReadFile)
+	return err == nil && missing == ""
+}
+
+// delegateStorageNotice is one message for one agent about its delegates.
+// subject opens every message about the same delegate.
+type delegateStorageNotice struct {
+	delegateID string
+	subject    string
+	text       string
+}
+
+// takeUnavailableNotices lists the delegates below listener (all of them for
+// the root) that it has not been told about, and marks them told. A closed
+// delegate takes no more work, so no agent is told about it.
+func (c *delegateTreeController) takeUnavailableNotices(listener *Session) []delegateStorageNotice {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var below map[string]struct{}
+	if listener.owningDelegateID != "" {
+		below = c.subtreeMembersLocked(listener.owningDelegateID)
+	}
+	var notices []delegateStorageNotice
+	for id := range c.awaitedDelegatesLocked() {
+		if _, member := below[id]; id == listener.owningDelegateID || below != nil && !member {
+			continue
+		}
+		entry := c.unavailable[id]
+		if entry.told[listener.id] == nil {
+			notices = append(notices, delegateUnavailableNotice(id, c.durable[id].Descriptor.Name, entry.reason))
+		}
+		entry.told[listener.id] = listener
+	}
+	slices.SortFunc(notices, func(a, b delegateStorageNotice) int { return strings.Compare(a.delegateID, b.delegateID) })
+	return notices
+}
+
+func delegateNotice(delegateID, name, text string) delegateStorageNotice {
+	subject := "Delegate " + delegateID
+	if name = strings.TrimSpace(name); name != "" {
+		subject = fmt.Sprintf("Delegate %s (%s)", delegateID, name)
+	}
+	return delegateStorageNotice{delegateID: delegateID, subject: subject, text: systemReminder(subject + text)}
+}
+
+func delegateUnavailableNotice(delegateID, name, reason string) delegateStorageNotice {
+	return delegateNotice(delegateID, name, fmt.Sprintf(" is temporarily unavailable because its saved files cannot be read: %s. "+
+		"It has not finished, and its identity, files, history and unfinished work are kept. "+
+		"A command it started before the restart may still be running and changing the workspace. "+
+		"Evener keeps checking the files, restores the delegate when they are readable, and tells you when it is back. "+
+		"Your other work can continue. If a step needs this delegate's result, you can wait, investigate the files, or choose another way within the task.", reason))
+}
+
+func delegateAvailableNotice(delegateID, name string) delegateStorageNotice {
+	return delegateNotice(delegateID, name, " is available again. Its saved files are readable, and it kept its history and unfinished work.")
+}
+
+// tellUnavailableDelegates queues, for this session's agent, which of its
+// delegates are set aside and why. The message joins the next turn; it starts
+// none.
+func (s *Session) tellUnavailableDelegates() {
+	if s == nil || s.delegateController == nil {
+		return
+	}
+	for _, notice := range s.delegateController.takeUnavailableNotices(s) {
+		s.steerDelegateStorageNotice(notice)
+	}
+}
+
+// steerDelegateStorageNotice queues notice, unless it is what the agent last
+// heard about the delegate, in this process or an earlier one.
+func (s *Session) steerDelegateStorageNotice(notice delegateStorageNotice) {
+	s.mu.Lock()
+	heard := ""
+	for _, turn := range slices.Backward(s.history) {
+		if text := turn.Message.Text(); turn.Kind == schema.TurnSteering && strings.Contains(text, notice.subject+" is ") {
+			heard = text
+			break
+		}
+	}
+	for _, entry := range s.steeringQueue {
+		if entry.Kind == events.SteeringKindNotification && strings.Contains(entry.Text, notice.subject+" is ") {
+			heard = entry.Text
+		}
+	}
+	s.mu.Unlock()
+	if strings.Contains(heard, notice.text) {
+		return
+	}
+	if err := s.steerKind(notice.text, events.SteeringKindNotification); err != nil {
+		slog.Warn("delegate storage notice not queued", "session", s.id, "delegate", notice.delegateID, "error", err.Error())
+	}
+}
+
+// scheduleDelegateStorageRetry arms the next look at the files of the
+// unavailable delegates. The root owns it, so it runs for as long as the tree
+// is open, whether or not any agent works.
+func (s *Session) scheduleDelegateStorageRetry() {
+	if s == nil || s.delegateController == nil {
+		return
+	}
+	c := s.delegateController
+	c.mu.Lock()
+	root := c.rootRuntime
+	if root == nil || c.closing || len(c.awaitedDelegatesLocked()) == 0 || c.storageRetry.active {
+		c.mu.Unlock()
+		return
+	}
+	delay, generation := c.storageRetry.arm()
+	c.mu.Unlock()
+	root.sclock().AfterFunc(delay, func() {
+		c.mu.Lock()
+		current := !c.closing && c.storageRetry.fire(generation)
+		c.mu.Unlock()
+		if !current {
+			return
+		}
+		root.recoverUnavailableDelegates()
+		c.mu.Lock()
+		c.storageRetry.settle(len(c.awaitedDelegatesLocked()) != 0, delay, delegateStorageRetryMaxDelay)
+		c.mu.Unlock()
+		root.scheduleDelegateStorageRetry()
+	})
+}
+
+// recoverUnavailableDelegates brings back every unavailable delegate whose
+// files can be read again, parents before their children.
+func (s *Session) recoverUnavailableDelegates() {
+	s.mu.Lock()
+	if s.closingOrClosedLocked() {
+		s.mu.Unlock()
+		return
+	}
+	s.sendersWG.Add(1)
+	s.mu.Unlock()
+	defer s.sendersWG.Done()
+	release, err := s.beginRetirementMutation("delegate_restore")
+	if err != nil {
+		return
+	}
+	defer release()
+	c := s.delegateController
+	c.mu.Lock()
+	ids := c.memberIDsLeafFirstLocked(c.awaitedDelegatesLocked())
+	c.mu.Unlock()
+	for _, id := range slices.Backward(ids) {
+		s.recoverUnavailableDelegate(id)
+	}
+}
+
+// recoverUnavailableDelegate does for one delegate, once its files can be read,
+// what the bootstrap left undone, and tells the agents that were told it was
+// away. The rest of the tree is live by now, so work that reaches a resident
+// receiver goes through the delegate's own restored runtime.
+func (s *Session) recoverUnavailableDelegate(delegateID string) {
+	c := s.delegateController
+	c.mu.Lock()
+	entry, aggregate := c.unavailable[delegateID], c.durable[delegateID]
+	if entry == nil || aggregate == nil || c.closing || c.stop != nil || c.storageBlockLocked(aggregate.Descriptor.ParentDelegateID) != nil {
+		c.mu.Unlock()
+		return
+	}
+	descriptor := cloneDelegateStartDescriptor(aggregate.Descriptor)
+	c.mu.Unlock()
+	if !s.delegateFilesReadable(descriptor) || s.repairRecoveredDelegateShells(delegateID, descriptor) != nil {
+		return
+	}
+	c.mu.Lock()
+	delete(c.unavailable, delegateID)
+	c.evidenceVersion++
+	c.mu.Unlock()
+	err := s.resumeRecoveredDelegate(delegateID)
+	c.mu.Lock()
+	again := c.unavailable[delegateID]
+	if live := c.live[delegateID]; again != nil || err != nil && (live == nil || live.runtime == nil) {
+		// The return failed half way, so the same agents still wait for it.
+		if again != nil {
+			entry.reason = again.reason
+		}
+		c.unavailable[delegateID] = entry
+		c.mu.Unlock()
+		return
+	}
+	listeners := slices.Collect(maps.Values(entry.told))
+	c.mu.Unlock()
+	if err != nil {
+		s.emit(warningDataFromError("resume a delegate whose files can be read again", err))
+	}
+	for _, listener := range listeners {
+		listener.steerDelegateStorageNotice(delegateAvailableNotice(delegateID, descriptor.Name))
+	}
+	s.scheduleDelegateAttentionRetry()
+	s.notify()
+}
+
+// repairRecoveredDelegateShells settles the commands the delegate's lost
+// runtime left open, while the delegate is still set aside and nothing else can
+// touch its journal.
+func (s *Session) repairRecoveredDelegateShells(delegateID string, descriptor delegatestore.Descriptor) error {
+	c := s.delegateController
+	evidence, err := c.shellEvidence.read(filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl"))
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	plan := c.shellRepairPlanLocked(delegateID, evidence)
+	c.mu.Unlock()
+	if plan == nil {
+		return nil
+	}
+	return executeDelegateShellRepair(*plan, c.now())
+}
+
+// resumeRecoveredDelegate returns the delegate, and the delegates that could
+// not run without it, to the work they owe.
+func (s *Session) resumeRecoveredDelegate(delegateID string) error {
+	c := s.delegateController
+	c.mu.Lock()
+	returned := make(map[string]struct{})
+	for id := range c.subtreeMembersLocked(delegateID) {
+		if c.storageBlockLocked(id) == nil {
+			returned[id] = struct{}{}
+		}
+	}
+	c.mu.Unlock()
+	if err := s.admitOwedDelegateAttentionStartsFor(returned); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.unavailable[delegateID] != nil {
+		c.mu.Unlock()
+		return nil
+	}
+	deliveries := c.replayDeliveriesForOwnerLocked(delegateID)
+	c.mu.Unlock()
+	if err := s.executeDelegateMutationPlans(delegateMutationPlans{deliveries: deliveries}); err != nil {
+		return err
+	}
+	// The delegate's own restore delivers the watch frames and command
+	// completions its journal still holds.
+	if c.residentDelegateRuntime(delegateID) != nil {
+		return nil
+	}
+	_, _, err := s.restoreColdDelegateAttentionRuntime(delegateID)
+	return err
+}
+
+// delegateStopHistory knows, from the events of the delegate journal, which
+// delegates have not run since a stop completed over them, and when it did. A
+// stop completes over an unavailable delegate without seeing what it owes, so
+// what is found there later is measured against this.
+type delegateStopHistory struct {
+	parents     map[string]string
+	requestedAt time.Time
+	completedAt map[string]time.Time
+}
+
+func (h *delegateStopHistory) apply(event delegatestore.Event) {
+	switch {
+	case event.Created != nil:
+		h.parents[event.DelegateID] = event.Created.Descriptor.ParentDelegateID
+	case event.SubtreeStopRequested != nil:
+		h.requestedAt = event.TS
+	case event.SubtreeStopCompleted != nil:
+		at := event.TS
+		if at.IsZero() {
+			at = h.requestedAt
+		}
+		for id := range h.parents {
+			for above, steps := id, 0; above != "" && steps <= len(h.parents); above, steps = h.parents[above], steps+1 {
+				if above == event.DelegateID {
+					h.completedAt[id] = at
+					break
+				}
+			}
+		}
+	case event.RunStarted != nil:
+		delete(h.completedAt, event.DelegateID)
+	}
+}
+
+// covers reports whether a stop that completed over delegateID settled what the
+// delegate got at that time.
+func (h *delegateStopHistory) covers(delegateID string, at time.Time) bool {
+	stopped, ok := h.completedAt[delegateID]
+	return ok && !at.After(stopped)
+}

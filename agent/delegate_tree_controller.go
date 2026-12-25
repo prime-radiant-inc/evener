@@ -86,7 +86,13 @@ type delegateTreeController struct {
 	// state and no open run. Guarded by mu; see sessionSubtreeStatuses.
 	settledStatuses map[string]settledDelegateStatus
 	shellEvidence   shellEvidenceMemo
-	activityKeys    []sessionActivityKey
+	// unavailable holds the delegates whose files cannot be read, by delegate
+	// ID. Every step that needs such a delegate's files or runtime leaves it
+	// alone and goes on with the rest of the tree. Guarded by mu.
+	unavailable  map[string]*delegateUnavailability
+	storageRetry backoffTimer
+	stopHistory  delegateStopHistory
+	activityKeys []sessionActivityKey
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64
 	activityAdmission  uint64
@@ -536,9 +542,11 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		releasing:           make(map[string]*Session),
 		reconcileOrder:      delegateOpenRunOrder(events, durable),
 		runStarts:           runStarts,
+		stopHistory:         delegateStopHistory{parents: make(map[string]string), completedAt: make(map[string]time.Time)},
 		owedAdmission:       true,
 	}
 	for _, event := range events {
+		c.stopHistory.apply(event)
 		if event.Created != nil {
 			c.noteActivityAdmissionLocked(event)
 		}
@@ -570,6 +578,7 @@ func (c *delegateTreeController) appendLocked(events ...delegatestore.Event) ([]
 	}
 	c.durable = next
 	for _, event := range appended {
+		c.stopHistory.apply(event)
 		if event.RunStarted != nil {
 			c.runStarts[delegateLease{delegateID: event.DelegateID, generation: event.RunStarted.Generation}] = event.RunStarted.Trigger
 		}

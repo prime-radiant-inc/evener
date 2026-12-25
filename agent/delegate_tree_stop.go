@@ -405,6 +405,13 @@ func (c *delegateTreeController) stopSubtreeLocked(actor delegateActor, targetID
 	if err := c.authorizeMutationLocked(actor, targetID); err != nil {
 		return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
 	}
+	// A stop settles its target's commands and owed attention, which an
+	// unavailable target cannot show. A stop of a delegate above it goes on, and
+	// so does one that was under way before the target became unavailable;
+	// stopHistory settles the rest when the delegate returns.
+	if entry := c.unavailable[targetID]; entry != nil {
+		return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, &delegateUnavailableError{delegateID: targetID, reason: entry.reason}
+	}
 	members := c.subtreeMembersLocked(targetID)
 	previousLifecycle, outcome := classifyDelegateStopAdmission(c.durable, targetID, members)
 	appended, err := c.appendLocked(delegatestore.Event{
@@ -898,8 +905,20 @@ func (c *delegateTreeController) closeRuntimeTree(ctx context.Context) error {
 		c.mu.Lock()
 		aggregate := c.durable[rootID]
 		missing := aggregate == nil
+		var cancels []context.CancelFunc
+		if !missing && c.stop == nil {
+			cancels = c.cancelsAboveUnavailableLocked(rootID)
+		}
 		c.mu.Unlock()
 		if missing {
+			continue
+		}
+		if cancels != nil {
+			// A stop here would discard what the unavailable delegate still
+			// owes. The next bootstrap settles this subtree instead.
+			for _, cancel := range cancels {
+				cancel()
+			}
 			continue
 		}
 		result, cancelPlan, _, err := c.stopSubtreeForClose(ctx, rootID)
@@ -930,6 +949,27 @@ func (c *delegateTreeController) closeRuntimeTree(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// cancelsAboveUnavailableLocked is nil for a subtree without a delegate whose
+// return is awaited, and otherwise the cancels of its open runs, possibly none.
+func (c *delegateTreeController) cancelsAboveUnavailableLocked(rootID string) []context.CancelFunc {
+	members := c.subtreeMembersLocked(rootID)
+	unavailable := false
+	for id := range c.awaitedDelegatesLocked() {
+		_, member := members[id]
+		unavailable = unavailable || member
+	}
+	if !unavailable {
+		return nil
+	}
+	cancels := []context.CancelFunc{}
+	for _, id := range c.memberIDsLeafFirstLocked(members) {
+		if live := c.live[id]; live != nil && live.binding != nil && live.binding.cancel != nil {
+			cancels = append(cancels, live.binding.cancel)
+		}
+	}
+	return cancels
 }
 
 func (c *delegateTreeController) stopSubtreeForClose(ctx context.Context, targetID string) (delegateStopResult, delegateCancelPlan, delegateMutationPlans, error) {
