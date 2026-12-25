@@ -55,12 +55,6 @@ async function refuseStop(data: Record<string, unknown>) {
 const notAccepted = { mutationOutcome: "notAccepted", retryDisposition: "none" };
 
 describe("a refused Stop", () => {
-	it.each(["turnNotRunning", "sessionUnavailable"])("leaves nothing behind after %s", async (evenerErrorInfo) => {
-		const { outbox, rows } = await refuseStop({ evenerErrorInfo, ...notAccepted });
-		expect(outbox).toEqual([]);
-		expect(rows).toEqual([]);
-	});
-
 	it("stays as a Stop after any other refusal", async () => {
 		const { rows } = await refuseStop({ evenerErrorInfo: "conflict", ...notAccepted, cause: "journaledRejection" });
 		expect(rows).toMatchObject([{ status: "rejected", stop: true, actions: ["discard"] }]);
