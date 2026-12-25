@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -250,8 +251,18 @@ func TestParseAskQuestions_OneRecommended(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseAskQuestions: %v", err)
 	}
-	if len(parsed) != 1 {
-		t.Fatalf("expected 1 question, got %d", len(parsed))
+	if len(parsed) != 1 || !slices.Equal(parsed[0].Options, []string{"A", "B"}) {
+		t.Fatalf("one recommended option must be accepted with its labels, got %+v", parsed)
+	}
+}
+
+// TestParseAskQuestions_TwoRecommended covers the rejection that makes the
+// recommended flag count: a second recommended option fails the whole call.
+func TestParseAskQuestions_TwoRecommended(t *testing.T) {
+	t.Parallel()
+	parsed, err := parseAskQuestions(askUserArgsTwoRecommended())
+	if err == nil {
+		t.Fatalf("two recommended options must be rejected, got %+v", parsed)
 	}
 }
 
