@@ -306,6 +306,12 @@ since restarted, or that the session cannot take, never leaves the phone; it
 waits with the refused messages, saying why, for the person to edit or
 discard. A Stop holds provisional rows exactly as it holds other unsent ones.
 
+When the settle read finds that the session was deleted, or that its history
+failed for good, no later read can send or settle what the phone still has for
+it. Every such message then waits with the refused ones, whether it was unsent,
+sent without an answer, or accepted and not yet recorded. One that had gone out
+keeps its uncertain delivery.
+
 The share extension saves text, links, photos and files to the App Group.
 If another sheet is open, the destination chooser waits until the reader
 closes it. Choosing Later keeps the items available from the Board.
