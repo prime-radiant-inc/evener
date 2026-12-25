@@ -26,13 +26,14 @@ export function ShellJobScreen({ route }: NativeStackScreenProps<Routes, "ShellJ
 	const { palette } = useColors();
 	const scale = useTextScale();
 	const { snapshot, client } = useFollowedSubagentTree(hubId, coordinator.ref, coordinator.threadId);
+	const coordinatorTitle = snapshot.coordinatorName ?? coordinator.title;
 
 	const row = useMemo(
 		() =>
 			snapshot.tree
-				? flattenJobs(snapshot.tree, coordinator.title).find((job) => job.id === jobId && job.job.ownerRef === ownerRef)
+				? flattenJobs(snapshot.tree, coordinatorTitle).find((job) => job.id === jobId && job.job.ownerRef === ownerRef)
 				: undefined,
-		[snapshot.tree, coordinator.title, jobId, ownerRef],
+		[snapshot.tree, coordinatorTitle, jobId, ownerRef],
 	);
 	// Taken when the tree changes, so the screen runs no clock (ruling 7).
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new snapshot is what moves the clock

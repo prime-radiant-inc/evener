@@ -26,6 +26,8 @@ export interface SubagentTreeSnapshot {
 	missing: string[];
 	hasMore: boolean;
 	coordinatorModel: string | null;
+	/** What the coordinator is called now, once a read or a rename has said. */
+	coordinatorName: string | null;
 }
 
 export class SubagentTree {
@@ -37,6 +39,10 @@ export class SubagentTree {
 	private retained: SessionActivitySnapshot | null = null;
 	private coordinatorModel: string | null = null;
 	private modelGeneration = 0;
+	private coordinatorName: string | null = null;
+	/** Counts the renames heard, so a read sent before one can't undo it. */
+	private renames = 0;
+	private stopRenames: (() => void) | null = null;
 	private observedSessionID: string | null = null;
 	private followedBootGeneration: string | undefined;
 	/** The generation the retained rows wear while no store is connected. */
@@ -66,6 +72,8 @@ export class SubagentTree {
 		this.detachStore = null;
 		this.stopActivity.forEach((stop) => stop());
 		this.stopActivity = [];
+		this.stopRenames?.();
+		this.stopRenames = null;
 		this.retained = this.store?.retainedSnapshot() ?? this.retained;
 		// retainedSnapshot() returns the store's own state when it strips no
 		// hold; a distinct snapshot means a row lost an unattributable wait.
@@ -113,6 +121,7 @@ export class SubagentTree {
 				if (this.observedSessionID && next.context.sessionId !== this.observedSessionID) {
 					this.presentation = null;
 					this.coordinatorModel = null;
+					this.coordinatorName = null;
 					this.modelGeneration += 1;
 				}
 				this.observedSessionID = next.context.sessionId;
@@ -121,6 +130,14 @@ export class SubagentTree {
 			// replacement supplies membership evidence, including a proven empty set.
 			if (next.tree && (state.delegates.rows.length > 0 || state.jobs.rows.length > 0 || next.complete))
 				this.presentation = next;
+			this.publish();
+		});
+		this.stopRenames = client.onNotification((notification) => {
+			if (notification.method !== "evener/thread/name/changed") return;
+			const { ref, threadId, name } = notification.params;
+			if (ref !== this.ref && threadId !== (this.observedSessionID ?? this.threadId)) return;
+			this.renames += 1;
+			this.coordinatorName = name || null;
 			this.publish();
 		});
 		store.start();
@@ -182,6 +199,7 @@ export class SubagentTree {
 	async follow(): Promise<void> {
 		const client = this.client;
 		const modelGeneration = this.modelGeneration;
+		const renames = this.renames;
 		if (!client) return;
 		this.followLease ??= acquireThreadSubscription(client, this.ref);
 		try {
@@ -193,6 +211,7 @@ export class SubagentTree {
 			) {
 				this.adoptFollowedBootGeneration(response.bootGeneration);
 				this.coordinatorModel = response.thread.modelProvider || null;
+				if (renames === this.renames) this.coordinatorName = response.thread.name || null;
 				this.publish();
 			}
 		} catch {
@@ -229,6 +248,7 @@ export class SubagentTree {
 			missing,
 			hasMore: !!state && (state.delegates.hasMore || state.jobs.hasMore),
 			coordinatorModel: this.coordinatorModel,
+			coordinatorName: this.coordinatorName,
 		};
 	}
 	private publish(): void {

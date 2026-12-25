@@ -1220,3 +1220,31 @@ it("says there are no shell jobs when the delegates read fails", async () => {
 	expect(notices(jobs)).toEqual(["empty"]);
 	expect(text(jobs)).toContain("No shell jobs yet.");
 });
+
+it("names the coordinator as it is called now, not as it was when the list opened", async () => {
+	let answer: (name: string) => void = () => {};
+	client.on(
+		"thread/read",
+		() =>
+			new Promise((resolve) => {
+				answer = (name) =>
+					resolve({ thread: { id: "coord", name, modelProvider: "m", status: { type: "active" } } } as never);
+			}) as never,
+	);
+	await mount();
+	const renamed = (name: string) => ({
+		method: "evener/thread/name/changed" as const,
+		params: { ref: COORDINATOR.ref, threadId: COORDINATOR.threadId, name },
+	});
+	act(() => client.emitNotification(renamed("Second name")));
+	expect(headerTitle()).toContain("Second name");
+	// The read that opened the list was sent before the rename.
+	answer(COORDINATOR.title);
+	await settle();
+	expect(headerTitle()).toContain("Second name");
+	// Another session's rename says nothing about this one.
+	act(() =>
+		client.emitNotification({ ...renamed("Elsewhere"), params: { ref: "local:x", threadId: "x", name: "Elsewhere" } }),
+	);
+	expect(headerTitle()).toContain("Second name");
+});

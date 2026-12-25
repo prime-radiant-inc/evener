@@ -82,7 +82,7 @@ const KINDS: Record<
 };
 
 export function ActivityScreen({ route, navigation }: NativeStackScreenProps<Routes, "Activity">) {
-	const { hubId, ref, threadId, title, kind } = route.params;
+	const { hubId, ref, threadId, kind } = route.params;
 	const { palette } = useColors();
 	const scale = useTextScale();
 	const { width } = useWindowDimensions();
@@ -92,6 +92,7 @@ export function ActivityScreen({ route, navigation }: NativeStackScreenProps<Rou
 	const split = detailPaneWidth !== null;
 	const paneWidth = detailPaneWidth ?? width;
 	const { tree, snapshot } = useFollowedSubagentTree(hubId, ref, threadId);
+	const title = snapshot.coordinatorName ?? route.params.title;
 
 	const activity = useMemo(() => (snapshot.tree ? flattenActivity(snapshot.tree, title) : []), [snapshot.tree, title]);
 	// One pass over the tree's rows splits them by kind. Each list shows one
