@@ -52,7 +52,7 @@ export function lines(root, skip = () => false) {
       // What a control says about itself its own texts need not say again.
       const line = text !== "" && label === undefined && says(said, text) ? null : lineOf(el, text, place);
       if (line !== null) out.push(line);
-      if (label !== undefined) said = `${said} ${label}`;
+      if (label !== undefined) said = `${said} ${clocks(el, squeeze(label))}`;
       if (el.type === "Text" || el.type === "Markdown") return;
     }
     for (const child of el.children ?? []) visit(child, said, place);
@@ -286,8 +286,10 @@ export async function survey(phone, of, open) {
   }
 }
 
-// The screen in front, without the messages and the composer, whose controls come and go with its focus.
-const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isJump(el));
+// The screen in front, without the messages and the composer, whose controls come and go with its focus, as the offer
+// of the next session does.
+const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isJump(el) || isNext(el));
+const isNext = (el) => el.type === "Pressable" && /^Next, /.test(labelOf(el));
 // The offer to scroll down to the latest message.
 const isJump = (el) => el.type === "Pressable" && / new below, /.test(labelOf(el));
 async function list(s) {
