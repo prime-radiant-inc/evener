@@ -86,3 +86,10 @@ export function changes(early, late) {
 
 // The lines of a page left open that are not on it any more when it is opened anew and read with everything in it open.
 export const outdated = (was, now) => (now === undefined ? [] : changes(was, now).filter((line) => line.startsWith("was ")));
+
+// What reopening a page put right. A part of it that folds by itself then is not gone: `all` is the page with everything
+// unfolded, read after it was opened anew.
+export function reopened(was, now, all = []) {
+  const there = new Set(all.map((line) => `was ${line}`));
+  return changes(was, now).filter((line) => !there.has(line));
+}

@@ -5,7 +5,7 @@
 
 import * as events from "../lib/events.mjs";
 import { describe } from "../lib/pictures.mjs";
-import { changes, outdated, Survey } from "../lib/survey.mjs";
+import { changes, outdated, reopened, Survey } from "../lib/survey.mjs";
 import { button, find, findAll, hidden, propsAbove, visible } from "./page.mjs";
 
 // ---- reading ----
@@ -376,7 +376,7 @@ export async function survey(page, of) {
       await s.rest();
       // What more of a page was brought on screen is folded again when the page is opened anew.
       const folded = realm.visited?.name === name && realm.visited.more > 0;
-      found.push(...(folded ? outdated(was, s.regions[name]) : changes(was, read(page, name))));
+      found.push(...(folded ? outdated(was, s.regions[name]) : reopened(was, read(page, name), s.regions[name])));
     }
     if (s.wants("corrected")) s.regions.corrected = found;
   } finally {
