@@ -177,8 +177,9 @@ journal holds and the transcript does not.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: nothing else would carry it.
-- The Swift iPhone client shows other held input, such as a message that was
-  starting a turn, in the transcript. It offers no actions on it.
+- The Swift iPhone client shows the held queue and other held input, such as a
+  message that was starting a turn, in the transcript. It offers no actions on
+  them.
 
 ## The order of a client's own messages
 
