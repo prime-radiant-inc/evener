@@ -255,6 +255,7 @@ func (jm *jobManager) installWatch(a watchArgs, key watchKey, cfg *watchConfig, 
 	}
 	stop := cfg.initProgressStop()
 	jm.watches[key] = cfg
+	jm.holdRuntimeForTimerLocked(cfg)
 	result := watchResultFromConfig(cfg, false)
 	scanData, scan, prepErr := jm.prepareAttachScanLocked(cfg, jm.running[key.Target])
 	jm.mu.Unlock()

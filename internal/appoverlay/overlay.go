@@ -115,6 +115,10 @@ type call struct {
 	covered bool
 	// resultTool also suppresses end events that predate the result-tool flag.
 	resultTool bool
+	// reused reports that a call of an earlier round had the same id. Entries
+	// come ahead of events, so an event outside this call's round can still
+	// be the earlier call's.
+	reused bool
 }
 
 type slot struct {
@@ -348,6 +352,12 @@ func (o *Overlay) learnCalls(rec transcript.Record) {
 			continue
 		}
 		learned[content.ToolCall.ID] = true
+		if earlier, ok := o.calls.get(content.ToolCall.ID); ok && entry.RoundID != "" && earlier.roundID != entry.RoundID {
+			// A provider can reuse a call's id in a later round. The new call
+			// takes nothing over from the earlier one.
+			o.calls.delete(content.ToolCall.ID)
+			o.calls.put(content.ToolCall.ID, &call{roundID: entry.RoundID, reused: true})
+		}
 		c := o.call(content.ToolCall.ID)
 		if entry.RoundID != "" {
 			c.roundID = entry.RoundID
@@ -356,18 +366,24 @@ func (o *Overlay) learnCalls(rec transcript.Record) {
 	}
 }
 
-// toolCall is the call a tool event may update: not settled by a recorded
-// entry, and either known or arriving while a round is open. A tool event for
-// an unknown call with no open round belongs to a round that already ended
-// (its overlay/end sent, its memory forgotten or evicted as it aged out), so
-// it must not bring state back; streams and previews follow the same rule
-// by needing an open round.
+// toolCall is the call a tool event may update: one that takes events, and
+// either known or arriving while a round is open. A tool event for an unknown
+// call with no open round belongs to a round that already ended (its
+// overlay/end sent, its memory forgotten or evicted as it aged out), so it
+// must not bring state back; streams and previews follow the same rule by
+// needing an open round.
 func (o *Overlay) toolCall(callID string) (*call, bool) {
 	if _, known := o.calls.get(callID); !known && o.roundID == "" {
 		return nil, false
 	}
 	c := o.call(callID)
-	return c, !c.covered
+	return c, o.takesEvents(c)
+}
+
+// takesEvents reports whether an event that names c's id may change c's live
+// state: no recorded entry settled c, and the event is not an earlier call's.
+func (o *Overlay) takesEvents(c *call) bool {
+	return !c.covered && (!c.reused || c.roundID == o.roundID)
 }
 
 // call is the overlay's record of callID, created in the open round.
@@ -474,7 +490,7 @@ func (o *Overlay) startPreview(callID string, authorship *schema.TranscriptAutho
 		return nil
 	}
 	key := previewKey(callID)
-	if _, ok := o.slots[key]; ok || o.call(callID).covered {
+	if _, ok := o.slots[key]; ok || !o.takesEvents(o.call(callID)) {
 		return nil
 	}
 	return o.upsert(o.newSlot(appwire.OverlayItem{

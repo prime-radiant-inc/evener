@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -164,15 +165,20 @@ func TestAPITreeSourcesReportsOfflineSource(t *testing.T) {
 	}
 }
 
-// A cached remote row from an offline source still contributes to metas (so it
-// stays visible), but is not appended to the live input set. A row from an
-// online source stays live.
-func TestNavigationSnapshotOfflineSourceRowsNotLive(t *testing.T) {
+// The hub cannot know that a session ended because its source is offline, so
+// its cached row stays in the live input set, marked. A row of a source that
+// was removed is in metas only.
+func TestNavigationSnapshotOfflineSourceRowsStayLive(t *testing.T) {
 	cache := &hubcore.RemoteThreadCache{}
-	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{
+	cached := remoteThreadSnapshotForTest([]appwire.Thread{
 		{ID: "offline-thread", Source: "remote-offline", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
 		{ID: "online-thread", Source: "remote-online", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
-	}, true), nil)
+		{ID: "removed-thread", Source: "remote-removed", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
+	}, true)
+	removed := cached.Sources["remote-removed"]
+	removed.Tombstoned = true
+	cached.Sources["remote-removed"] = removed
+	cache.Store(cached, nil)
 	registry := appsource.NewRegistry()
 	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-offline"}, online: false})
 	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-online"}, online: true})
@@ -190,20 +196,20 @@ func TestNavigationSnapshotOfflineSourceRowsNotLive(t *testing.T) {
 	if !metaIDs["remote-online:online-thread"] {
 		t.Fatalf("online row missing from metas: %#v", snapshot.metas)
 	}
-	liveIDs := make(map[string]bool, len(snapshot.live))
+	if !metaIDs["remote-removed:removed-thread"] {
+		t.Fatalf("removed row missing from metas: %#v", snapshot.metas)
+	}
+	offline := make(map[string]bool, len(snapshot.live))
 	for _, entry := range snapshot.live {
-		liveIDs[entry.ThreadID] = true
+		offline[entry.ThreadID] = entry.HostOffline
 	}
-	if liveIDs["offline-thread"] {
-		t.Fatalf("offline source row appeared live: %#v", snapshot.live)
-	}
-	if !liveIDs["online-thread"] {
-		t.Fatalf("online source row missing from live: %#v", snapshot.live)
+	if want := map[string]bool{"offline-thread": true, "online-thread": false}; !maps.Equal(offline, want) {
+		t.Fatalf("live rows and whether their source is offline = %v, want %v", offline, want)
 	}
 }
 
 // A padded source id must resolve to the registered host instead of missing the
-// registry and fail-opening an offline source's rows as live. Source and
+// registry and fail-opening an offline source's rows as online. Source and
 // decision code normalize with TrimSpace, so this lookup must too; an
 // unregistered id still fails open.
 func TestSourceOnlineTrimsPaddedRegisteredID(t *testing.T) {
@@ -224,9 +230,9 @@ func TestSourceOnlineTrimsPaddedRegisteredID(t *testing.T) {
 }
 
 // The padded spelling survives into the live projection too: a cached row from
-// an offline source must not appear live just because its Source carries
+// an offline source must not appear online just because its Source carries
 // surrounding whitespace.
-func TestNavigationSnapshotPaddedOfflineSourceRowNotLive(t *testing.T) {
+func TestNavigationSnapshotPaddedOfflineSourceRowIsMarked(t *testing.T) {
 	cache := &hubcore.RemoteThreadCache{}
 	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{
 		{ID: "padded-thread", Source: " remote-offline ", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
@@ -237,9 +243,7 @@ func TestNavigationSnapshotPaddedOfflineSourceRowNotLive(t *testing.T) {
 	web.sources = registry
 
 	snapshot := web.navigationSnapshotInputs(t.Context())
-	for _, entry := range snapshot.live {
-		if entry.ThreadID == "padded-thread" {
-			t.Fatalf("padded offline source row appeared live: %#v", snapshot.live)
-		}
+	if len(snapshot.live) != 1 || snapshot.live[0].ThreadID != "padded-thread" || !snapshot.live[0].HostOffline {
+		t.Fatalf("live = %#v, want the padded row alone, marked offline", snapshot.live)
 	}
 }
