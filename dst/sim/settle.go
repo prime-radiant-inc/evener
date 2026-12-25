@@ -144,17 +144,24 @@ func (r *Runner) settled() {
 	r.files.look()
 }
 
-// scrollUp loads the older part of a long conversation, page by page.
+// scrollUp loads the older part of a long conversation, page by page. A page
+// that the client asked for with an outdated cursor brings no rows but a fresh
+// cursor, so a person scrolls again, and on a slow line waits longer.
 func (r *Runner) scrollUp(c *Client, chat *Chat) *ViewState {
 	v := c.Look()
+	idle := 0
 	for range 30 {
 		if v == nil || v.Open == nil || !v.Open.HasOlder {
 			return v
 		}
 		had := len(v.Open.Rows)
 		taken, why := r.act(c, map[string]any{"do": "load-older"})
-		r.W.Run(time.Second, nil)
-		if v = c.Look(); v != nil && v.Open != nil && v.Open.HasOlder && len(v.Open.Rows) <= had {
+		r.W.Run(time.Second+time.Duration(idle)*5*time.Second, nil)
+		if v = c.Look(); v == nil || v.Open == nil || !v.Open.HasOlder || len(v.Open.Rows) > had {
+			idle = 0
+			continue
+		}
+		if idle++; idle == 3 {
 			r.W.fault("stuck", fmt.Sprintf("%s cannot load the older part of chat %d above %d rows (%v %s)", c.ID, chat.Slot, had, taken, why))
 			return v
 		}
