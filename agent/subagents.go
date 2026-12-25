@@ -3226,9 +3226,7 @@ func (a *subagent) scheduleFinalizationRetry(f subagentFinalize, delay time.Dura
 // finished before the delegate is ready for a send, and no successor starts
 // ahead of the result.
 func (a *subagent) announceFinishedGeneration(lease delegateLease, announcements delegateMutationPlans) {
-	if err := a.sess.executeDelegateMutationPlans(announcements); err != nil {
-		a.sess.emit(warningDataFromError("delegate result delivery incomplete", err))
-	}
+	a.sess.announceSettledGeneration(announcements)
 	if hook := a.sess.cfg.testOnly.subagentBeforeGenerationReleased; hook != nil {
 		hook(a, lease)
 	}
