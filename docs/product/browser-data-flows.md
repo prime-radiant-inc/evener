@@ -159,6 +159,12 @@ shares an [upstream connection](../internals/evener-hub-web-routing.md#session-s
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
 
+A session whose daemon speaks another protocol is read from saved history, and
+that read withholds every action. When that daemon is gone, by a forced shutdown,
+an exit or a crash, or a daemon of the hub's own version serves the session
+instead, the hub sends `evener/thread/resync` to the readers of the session and of
+its delegates, and they read again.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
