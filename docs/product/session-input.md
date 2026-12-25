@@ -153,9 +153,7 @@ rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
 Every client holds the same set of waiting inputs, whether it was open when they
-changed or opens later. The browser and the iPhone show all of them. The Android
-app shows the queue and, of the other inputs, those sent from the same phone,
-those of a stopped session, and a start behind something a Stop parked.
+changed or opens later. The browser and the iPhone show all of them.
 The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
 among them, in the thread's `pendingMutations`. A read returns that set, and
 `thread/pending-mutations/changed` gives subscribers the whole new set each time

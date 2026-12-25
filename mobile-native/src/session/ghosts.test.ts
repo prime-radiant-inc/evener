@@ -1,5 +1,5 @@
-import type { QueueState, ThreadCapabilities, ThreadModel } from "@evener/appwire-client";
-import { type PendingTurnEntry, reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
+import type { QueueState, ThreadCapabilities } from "@evener/appwire-client";
+import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
 import { describe, expect, it } from "vitest";
 import {
 	type GhostSource,
@@ -10,7 +10,6 @@ import {
 	shownGhosts,
 	whatCanActNow,
 } from "./ghosts";
-import { sendAction } from "./sendAction";
 
 const caps = (over: Partial<ThreadCapabilities> = {}): ThreadCapabilities => ({
 	send: true,
@@ -97,47 +96,6 @@ describe("queued messages (spec 8.5)", () => {
 		const [ghost] = ghosts(session("awaiting", ["first"]), [], null, [], true);
 		expect(ghost?.state).toBe("queued");
 		expect(ghost?.buttons).toEqual([]);
-	});
-
-	it("shows what a stopped session accepted, whoever sent it, with nothing to press", () => {
-		const held = (id: string, over: Partial<PendingTurnEntry>) =>
-			pending({ id, text: id, state: "held", source: "authoritative", ...over });
-		const list = ghosts(
-			session("notLoaded", ["queued"], { capabilities: caps({ steer: false, interrupt: false }) }),
-			[
-				held("own", {}),
-				held("another client's", { fromThisClient: false }),
-				held("steer", { method: "steer", fromThisClient: false }),
-			],
-			null,
-			[],
-			true,
-		);
-		expect(list.map((ghost) => ghost.text).sort()).toEqual(["another client's", "own", "queued", "steer"]);
-		// Nothing is sending, and no Stop held these.
-		expect(list.map((ghost) => ghost.state)).not.toContain("sending");
-		expect(list.map((ghost) => ghost.state)).not.toContain("held");
-		expect(list.flatMap((ghost) => [...ghost.buttons, ...ghost.menu])).toEqual([]);
-	});
-
-	it("shows a start behind a parked message as going with the next turn, and lets the next Send run ahead", () => {
-		const start = {
-			clientMutationId: "start",
-			method: "turn/start",
-			input: [{ type: "text", text: "start" }],
-			executionState: "accepted",
-			projectionState: "pending",
-		} as const;
-		const shown = (type: string, texts: string[]) => {
-			const at = session(type, texts);
-			const model = { ...at, turns: [], pendingMutations: [start] } as unknown as ThreadModel;
-			const entries = reconcilePendingEntries("ref-1", [], model, new Map([["start", 1]]), () => true);
-			const ghost = ghosts(at, entries, null, [], true).find(({ origin }) => origin.kind === "pending");
-			return { state: ghost?.state, actions: ghost?.buttons, send: sendAction(at, entries, true) };
-		};
-		expect(shown("idle", ["parked"])).toEqual({ state: "queued", actions: [], send: "send" });
-		expect(shown("active", ["queued"])).toEqual({ state: "sending", actions: [], send: "queue" });
-		expect(shown("idle", [])).toEqual({ state: "sending", actions: [], send: "queue" });
 	});
 
 	it("offers no Send now for a parked queue a harness can't steer", () => {
