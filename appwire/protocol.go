@@ -418,7 +418,7 @@ func ValidateMutationParams(method string, raw json.RawMessage) error {
 // fields at all declare EmptyParams, so "no payload" and "payload
 // undescribed" read differently. The constant NotifyEvenerContextPressure is
 // intentionally absent — it is defined but emitted by nothing (context
-// pressure rides on the Thread snapshot instead).
+// pressure rides on the Thread snapshot and ThreadStatusChangedParams.Meters).
 var Notifications = []NotificationSpec{
 	{NotificationRuntimeSessionObservation, SessionRuntimeObservation{}, "Targeted private bound-connection status observation or consumer end. Not a durable job_watch delivery."},
 	{NotifyThreadStarted, ThreadStartedParams{}, "Session started; carries the initial Thread snapshot."},

@@ -537,6 +537,23 @@ journal or change lifecycle state. Shell managers, delegate controllers and watc
 managers remain the mutation authorities described by [job control](../internals/job-control.md).
 Derived activity indexes are disposable; losing one does not lose the work.
 
+## Context, tokens, cost and work time
+
+A client that has a session open shows the context, token, cost and work
+figures a new client would read, without reading the thread again. Every
+`thread/status/changed` of the served session carries them complete as `meters`,
+so the status that ends a turn brings that turn's figures and the one that
+starts a turn brings the start of its work clock. An ordinary turn costs no
+extra frame. When the figures move with no turn running, because a turn's last
+events arrive after its status, or because of a compaction or a model change,
+the daemon sends the resting status once more to carry them. A session watch
+does not deliver such a repeat, nor a waiting question a second time with it,
+because nothing changed since the watch's last status or snapshot.
+
+While a turn runs, an open client keeps the figures from its start, and they
+settle when it ends. A frame without `meters`, from an older daemon or for a
+subagent, changes none of them.
+
 ## Context, counts and incomplete evidence
 
 Each response identifies the resolved session, controller root, parent and

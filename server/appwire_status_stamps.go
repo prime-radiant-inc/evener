@@ -2,7 +2,9 @@ package server
 
 import (
 	"maps"
+	"reflect"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -79,6 +81,56 @@ func (s *Server) failureCountMovedLocked() bool {
 		return false
 	}
 	return s.appPushedFailedToolCalls == nil || *s.appPushedFailedToolCalls != *current
+}
+
+// metersLocked is the context, token, cost and work figures of the root as the
+// envelope holds them: what a thread/read answers, and what every root
+// thread/status/changed carries. Callers hold s.mu.
+func (s *Server) metersLocked() appwire.ThreadMeters {
+	context := s.appEnvelope.ContextMetrics
+	usage := s.appEnvelope.Usage
+	return appwire.ThreadMeters{
+		ContextPressure:     s.appEnvelope.ContextPressure,
+		ContextUsed:         context.Used,
+		ContextWindow:       context.Window,
+		ContextAssumed:      context.Assumed,
+		CompactionThreshold: context.CompactionThreshold,
+		Usage:               usage,
+		// Usage accrued on the committed model; an advertised pick that
+		// has not applied must not reprice it.
+		Cost:                appwire.EstimateCost(s.costFor(s.status.CommittedProfile+"/"+s.status.CommittedModel), usage),
+		WorkMillis:          s.appEnvelope.WorkMillis,
+		ActiveTurnStartedAt: s.appEnvelope.ActiveTurnStartedAt,
+	}
+}
+
+// stampMetersOnStatusChange rides the figures along on every
+// thread/status/changed, so a client that is already open shows what a read
+// returns. A turn's figures settle at its end, and both ends of a turn are
+// status transitions.
+func (s *Server) stampMetersOnStatusChange(method string, params any) any {
+	if method != appwire.NotifyThreadStatusChanged {
+		return params
+	}
+	status, ok := params.(appwire.ThreadStatusChangedParams)
+	if !ok {
+		return params
+	}
+	s.mu.Lock()
+	meters := s.metersLocked()
+	s.appPushedMeters = meters
+	s.mu.Unlock()
+	status.Meters = &meters
+	return status
+}
+
+// metersMovedAtRestLocked reports that the figures moved past what the root's
+// statuses last carried while nothing runs: a turn's last events can arrive
+// after its settled status, and compaction or a new model moves them between
+// turns. No status transition follows, so the move is pushed as its own status.
+// A running turn's figures wait for the status that ends it. Callers hold s.mu.
+func (s *Server) metersMovedAtRestLocked() bool {
+	return !s.processing && s.status.State != string(agent.SessionClosed) && !reflect.DeepEqual(s.metersLocked(), s.appPushedMeters)
 }
 
 // stampAskPendingOnStatusChange rides the pending-ask flag along on every
