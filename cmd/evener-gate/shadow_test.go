@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 	"primeradiant.com/evener/gittest"
 )
 
@@ -457,7 +458,7 @@ func TestATreeWithItsOwnMachineryReusesNothing(t *testing.T) {
 		"scripts/gate/run.sh": true, "cmd/evener-gate/lanes.go": true, "cmd/evener-cilanes/lanes.go": true,
 		"go.mod": false, "cmd/evener-dev/bin/main.go": false, "cmd/evener-gateway/main.go": false, "docs/scripts/run.sh": false,
 	} {
-		if (change{path: file}).isMachinery() != want {
+		if isMachinery(reach.Change{Path: file}) != want {
 			t.Errorf("%s decides which checks run: want %t", file, want)
 		}
 	}

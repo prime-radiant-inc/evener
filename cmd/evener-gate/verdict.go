@@ -52,7 +52,7 @@ func (a *analysis) results(o *observed) map[string][]result {
 	found := map[string][]result{}
 	if o.Unread != "" {
 		for _, l := range catalog {
-			found[l.id()] = []result{{o, apiJob{CompletedAt: o.Run.CreatedAt}, unread}}
+			found[l.ID()] = []result{{o, apiJob{CompletedAt: o.Run.CreatedAt}, unread}}
 		}
 		return found
 	}
@@ -73,7 +73,7 @@ func (a *analysis) results(o *observed) map[string][]result {
 		var decisive *apiJob
 		complete := true
 		for name, id := range a.lanes {
-			if id != l.id() {
+			if id != l.ID() {
 				continue
 			}
 			job, ok := latest[name]
@@ -83,7 +83,7 @@ func (a *analysis) results(o *observed) map[string][]result {
 			}
 		}
 		if complete && decisive != nil {
-			found[l.id()] = append(found[l.id()], result{o, *decisive, a.outcomeOf(*decisive)})
+			found[l.ID()] = append(found[l.ID()], result{o, *decisive, a.outcomeOf(*decisive)})
 		}
 	}
 	return found
@@ -117,8 +117,8 @@ func (a *analysis) outcomeOf(job apiJob) outcome {
 // job does not say in a way this reads: every cancelled job has then failed.
 func (a *analysis) timeLimit(name string) time.Duration {
 	for _, l := range catalog {
-		if l.id() == a.lanes[name] {
-			minutes, _ := a.jobs[l.job]["timeout-minutes"].(int)
+		if l.ID() == a.lanes[name] {
+			minutes, _ := a.jobs[l.Job]["timeout-minutes"].(int)
 			return time.Duration(minutes) * time.Minute
 		}
 	}
@@ -192,20 +192,20 @@ func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time
 			if known && !lanes[lane] {
 				continue
 			}
-			for _, r := range results[l.id()] {
+			for _, r := range results[l.ID()] {
 				if r.outcome != failed && r.at().After(now.Add(clockTolerance)) {
 					r.outcome = unread
 				}
-				if r.outcome == failed || r.outcome == unread || known && l.provedBy == anyRun {
-					byCheck[l.id()] = append(byCheck[l.id()], r)
+				if r.outcome == failed || r.outcome == unread || known && !slices.Contains(neverReused, l.Job) {
+					byCheck[l.ID()] = append(byCheck[l.ID()], r)
 				}
 			}
 		}
 	}
 	var checks []checkVerdict
 	for _, l := range catalog {
-		check := checkVerdict{Check: l.id(), Decision: mustRun}
-		results := byCheck[l.id()]
+		check := checkVerdict{Check: l.ID(), Decision: mustRun}
+		results := byCheck[l.ID()]
 		slices.SortStableFunc(results, func(a, b result) int { return b.at().Compare(a.at()) })
 		first := func(is func(result) bool) *citation {
 			i := slices.IndexFunc(results, is)
@@ -223,7 +223,7 @@ func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time
 		started := first(func(r result) bool { return r.outcome == running })
 		unknown := first(func(r result) bool { return r.outcome == unread })
 		switch {
-		case l.provedBy != anyRun:
+		case slices.Contains(neverReused, l.Job):
 			check.Reason = "never-reused"
 		case failure != nil && pass != nil:
 			check.Decision, check.Reason, check.Cites = disputed, "disputed", failure

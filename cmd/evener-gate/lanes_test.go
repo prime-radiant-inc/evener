@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 )
 
 // matrixKeys names the matrix variable of each job the catalog lists by cell.
@@ -47,7 +49,7 @@ func readRealWorkflow(t *testing.T) (map[string]workflowJob, map[string]map[stri
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	jobs, err := readWorkflowJobs(memoryTree(map[string]string{workflowFile: string(data)}))
+	jobs, err := readWorkflowJobs(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +67,7 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 	workflow, jobs := readRealWorkflow(t)
 	byJob := map[string][]string{}
 	for _, l := range catalog {
-		byJob[l.job] = append(byJob[l.job], l.cell)
+		byJob[l.Job] = append(byJob[l.Job], l.Cell)
 	}
 	for job, cells := range byJob {
 		if _, ok := jobs[job]; !ok {
@@ -101,17 +103,13 @@ var neutral = []string{"github.sha", "github.run_id", "github.run_attempt", "git
 // cache.
 var harmless = []string{"Record pull request candidate identity", "actions/cache/save@v6"}
 
-// Every lane says whose pass stands for its own. One whose job looks at the
-// event, the pull request or an input is not the same in every run, and must
-// say so.
-func TestEveryLaneSaysWhoProvesIt(t *testing.T) {
+// A pass stands for another run's when every run asks the lane the same. One
+// whose job looks at the event, the pull request or an input asks each its own.
+func TestALaneThatLooksOutsideTheTreeIsNeverReused(t *testing.T) {
 	_, jobs := readRealWorkflow(t)
 	for _, l := range catalog {
-		if !slices.Contains([]provers{anyRun, noRun}, l.provedBy) {
-			t.Errorf("%s does not say who proves it", l.id())
-		}
 		var outside []string
-		steps, _ := jobs[l.job]["steps"].([]any)
+		steps, _ := jobs[l.Job]["steps"].([]any)
 		for _, value := range steps {
 			step, _ := value.(map[string]any)
 			// Main's push runs reuse nothing, so what only they do is owed to
@@ -128,11 +126,11 @@ func TestEveryLaneSaysWhoProvesIt(t *testing.T) {
 				}
 			}
 		}
-		if condition := fmt.Sprint(jobs[l.job]["if"]); strings.Contains(condition, "event_name") && condition != outsideMergeGroups {
-			t.Errorf("%s runs if %s, which the verdict does not know", l.id(), condition)
+		if condition := fmt.Sprint(jobs[l.Job]["if"]); strings.Contains(condition, "event_name") && condition != outsideMergeGroups {
+			t.Errorf("%s runs if %s, which the verdict does not know", l.ID(), condition)
 		}
-		if len(steps) == 0 || (len(outside) == 0) != (l.provedBy == anyRun) {
-			t.Errorf("%s is proved by %q, and its %d steps look at %q", l.id(), l.provedBy, len(steps), outside)
+		if len(steps) == 0 || (len(outside) == 0) == slices.Contains(neverReused, l.Job) {
+			t.Errorf("%s: never reused %t, and its %d steps look at %q", l.ID(), slices.Contains(neverReused, l.Job), len(steps), outside)
 		}
 	}
 }
@@ -168,8 +166,8 @@ func TestTheShadowGateCannotReachAnotherJob(t *testing.T) {
 		t.Errorf("%s waits for %q", judgeJob, needs)
 	}
 	for _, l := range catalog {
-		if !slices.Contains(workflow[recordJob].Needs, l.job) {
-			t.Errorf("%s does not wait for %s", recordJob, l.job)
+		if !slices.Contains(workflow[recordJob].Needs, l.Job) {
+			t.Errorf("%s does not wait for %s", recordJob, l.Job)
 		}
 	}
 }
@@ -203,5 +201,27 @@ func TestEveryLaneHasADisplayNameOfItsOwn(t *testing.T) {
 		if !slices.Contains(named, id) {
 			t.Errorf("%s has no display name", id)
 		}
+	}
+}
+
+func allLaneIDs() []string {
+	var ids []string
+	for _, l := range catalog {
+		ids = append(ids, l.ID())
+	}
+	return ids
+}
+
+// The gate binary runs the web unit checks, and the tests of every lane that
+// splits them, whichever package those are of.
+func TestTheGateBinaryIsReadByTheLanesItRuns(t *testing.T) {
+	var without []string
+	for i, reads := range newLedger(t).analyze("HEAD").ws.LanesReading(reach.Change{Path: "internal/gatekit/gatekit.go"}) {
+		if !reads {
+			without = append(without, catalog[i].ID())
+		}
+	}
+	if want := []string{"web-browser", "native", "api-package", "hub-integration"}; !slices.Equal(without, want) {
+		t.Errorf("%q do not read a package of the binary, want %q", without, want)
 	}
 }

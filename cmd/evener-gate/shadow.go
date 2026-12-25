@@ -107,8 +107,8 @@ func (job shadowJob) judge(v *verdict) error {
 	if err != nil {
 		return err
 	}
-	if i := slices.IndexFunc(differ[trusted], change.isMachinery); i >= 0 {
-		return refuse(machineryDiffers, fmt.Errorf("%s is not as main has it", differ[trusted][i].path))
+	if i := slices.IndexFunc(differ[trusted], isMachinery); i >= 0 {
+		return refuse(machineryDiffers, fmt.Errorf("%s is not as main has it", differ[trusted][i].Path))
 	}
 	listed, err := job.github.runs(job.now.Add(-passLifetime), job.now)
 	if err != nil {
@@ -290,8 +290,8 @@ func (job shadowJob) compare(s *shadow, own apiRun) (a *analysis, v verdict, err
 		awaited[check.Cites.Run] = a.results(&ahead)
 	}
 	for _, l := range catalog {
-		check := decided[l.id()]
-		c := shadowCheck{Check: l.id(), Decision: check.Decision, Reason: check.Reason, Cites: check.Cites}
+		check := decided[l.ID()]
+		c := shadowCheck{Check: l.ID(), Decision: check.Decision, Reason: check.Reason, Cites: check.Cites}
 		for _, r := range results[c.Check] {
 			if r.outcome != running && c.Outcome != failed {
 				c.Outcome = r.outcome

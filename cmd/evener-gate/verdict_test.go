@@ -188,7 +188,7 @@ func (g *ledger) requireDecisions(rev string, want map[decision][]string) verdic
 }
 
 func isNeverReused(id string) bool {
-	return slices.ContainsFunc(catalog, func(l lane) bool { return l.id() == id && l.provedBy == noRun })
+	return slices.Contains(neverReused, id)
 }
 
 // reusable are the lanes that some run can prove, but for these.

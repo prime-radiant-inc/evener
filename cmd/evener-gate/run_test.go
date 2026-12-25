@@ -1,9 +1,13 @@
 package gate
 
 import (
+	"maps"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
+	"primeradiant.com/evener/cmd/evener-cilanes/reach/reachtest"
 	"primeradiant.com/evener/gittest"
 )
 
@@ -21,13 +25,30 @@ func TestGitRunsIsolated(t *testing.T) {
 	gittest.RequireIsolated(t, git)
 }
 
-// commitFixture writes the fixture into a real repository and commits it,
-// returning the repository root.
+// commitFixture commits the fixture, and returns the repository's root.
 func commitFixture(t *testing.T) string {
 	t.Helper()
-	root := writeFixture(t, fixtureFiles())
-	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "add", "-A")
-	gittest.Run(t, root, "commit", "-q", "-m", "base")
-	return root
+	files := reachtest.Files()
+	files[workflowFile] = fixtureWorkflow()
+	return reachtest.Commit(t, files)
+}
+
+// fixtureWorkflow is a ci.yml with every job and matrix cell of the catalog,
+// each matrix job naming its cells the way ci.yml does. Its jobs may take 30
+// minutes.
+func fixtureWorkflow() string {
+	cells := map[string][]string{}
+	for _, l := range catalog {
+		cells[l.Job] = append(cells[l.Job], l.Cell)
+	}
+	var out strings.Builder
+	out.WriteString("name: CI\njobs:\n")
+	for _, job := range slices.Sorted(maps.Keys(cells)) {
+		out.WriteString("  " + job + ":\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n")
+		if key, ok := matrixKeys[job]; ok {
+			out.WriteString("    name: " + job + " / ${{ matrix." + key + " }}\n")
+			out.WriteString("    strategy:\n      matrix:\n        " + key + ": [" + strings.Join(cells[job], ", ") + "]\n")
+		}
+	}
+	return out.String()
 }

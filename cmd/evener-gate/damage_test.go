@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 	"primeradiant.com/evener/gittest"
 )
 
@@ -75,8 +76,8 @@ func TestWhatIsUnknownOfARunStaysWithItsFiles(t *testing.T) {
 	run := s.prove("HEAD", 1)
 	jobs := s.session(run)
 	var same, differ []string
-	for lane, holds := range s.analyze("HEAD").holds([]change{{path: "mobile-native/src/app.tsx"}}) {
-		if id := catalog[lane].id(); holds && !isNeverReused(id) {
+	for lane, holds := range s.analyze("HEAD").holds([]reach.Change{{Path: "mobile-native/src/app.tsx"}}) {
+		if id := catalog[lane].ID(); holds && !isNeverReused(id) {
 			same = append(same, id)
 		} else if !holds && !isNeverReused(id) {
 			differ = append(differ, id)

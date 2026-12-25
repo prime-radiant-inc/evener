@@ -1,149 +1,16 @@
-package gate
+package reach
 
 import (
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
+
+	"primeradiant.com/evener/cmd/evener-cilanes/reach/reachtest"
 )
-
-// fixtureFiles is a small workspace shaped like the real one: a root module
-// holding the hub, the dev binary and the evener command, a separate agent
-// module, a llm module that nothing in the root module imports, and the
-// TypeScript trees beside them.
-func fixtureFiles() map[string]string {
-	return map[string]string{
-		"go.work": "go 1.27.0\n\nuse (\n\t.\n\t./agent\n\t./llm\n)\n",
-		"go.mod":  "module fixture.test/repo\n\ngo 1.27.0\n",
-		"evener_test.go": `package repo_test
-
-import "os"
-
-var _, _ = os.ReadFile("README.md")
-`,
-		"cmd/evener-hub/hub.go": `package hub
-
-import "fixture.test/repo/agent/session"
-
-var _ = session.Name
-`,
-		"cmd/evener-hub/webnext.go": `package hub
-
-import "embed"
-
-//go:embed frontend/dist
-var dist embed.FS
-`,
-		"cmd/evener-hub/hub_test.go": `package hub
-
-import (
-	"os"
-	"os/exec"
-	"path/filepath"
-)
-
-var _ = exec.Command("go", "build", "-o", "bin", "./cmd/evener/")
-var _, _ = os.ReadFile(filepath.Join("frontend", "src", "turn.ts"))
-`,
-		"cmd/evener/main.go": `package main
-
-import (
-	_ "fixture.test/repo/cmd/evener-hub"
-	"fixture.test/repo/cmd/evener/internal/cli"
-)
-
-func main() { cli.Run() }
-`,
-		// Like internal/devtool/shardrun: production code naming the
-		// command it builds, which agent tests import.
-		"internal/prebuilt/prebuilt.go": "package prebuilt\n\nconst Target = \"./cmd/evener\"\n",
-		"agent/leaf/leaf_test.go": `package leaf
-
-import "fixture.test/repo/internal/prebuilt"
-
-var _ = prebuilt.Target
-`,
-		"agent/session/session_test.go":  "package session\n",
-		"cmd/evener/internal/cli/cli.go": "package cli\n\nfunc Run() {}\n",
-		"cmd/evener-dev/bin/main.go": `package main
-
-import "fixture.test/repo/agent/tool"
-
-func main() { tool.Use() }
-`,
-		"cmd/evener-dev/gatebin/main.go": `package main
-
-import "fixture.test/repo/internal/gatekit"
-
-func main() { gatekit.Run() }
-`,
-		"internal/gatekit/gatekit.go":         "package gatekit\n\nfunc Run() {}\n",
-		"cmd/evener-doctor/doctor.go":         "package doctor\n",
-		"cmd/evener-hub/testdata/fixture.go":  "package fixture\n",
-		"cmd/evener-hub/testdata/fixture.txt": "data\n",
-		"agent/go.mod":                        "module fixture.test/repo/agent\n\ngo 1.27.0\n",
-		"agent/session/session.go":            "package session\n\nconst Name = \"s\"\n",
-		"agent/tool/tool.go":                  "package tool\n\nfunc Use() {}\n",
-		"agent/leaf/leaf.go":                  "package leaf\n\nimport \"strings\"\n\nvar _ = strings.Split(\"a.b\", \".\")\nvar _ = \"..\"\nvar _ = \"main.go\"\n",
-		"agent/testdata/task/go.mod":          "module task\n",
-		"agent/testdata/task/task.go":         "package task\n",
-		"llm/go.mod":                          "module fixture.test/repo/llm\n\ngo 1.27.0\n",
-		"llm/llm.go":                          "package llm\n",
-		"llm/llm_test.go": `package llm
-
-import (
-	"os"
-	"path/filepath"
-)
-
-var _, _ = os.ReadFile(filepath.Join("..", "mobile-native", "app.json"))
-`,
-		"tools/standalone/go.mod":                         "module standalone\n",
-		"tools/standalone/main.go":                        "package main\n",
-		"cmd/evener-hub/frontend/src/turn.ts":             "export {};\n",
-		"cmd/evener-hub/frontend/src/other.ts":            "export {};\n",
-		"cmd/evener-hub/frontend/dist/PLACEHOLDER":        "\n",
-		"appwire-client/typescript/src/index.ts":          "export {};\n",
-		"mobile-native/app.json":                          "{}\n",
-		"mobile-native/src/app.tsx":                       "export {};\n",
-		"docs/developing-evener/testing.md":               "# Testing\n",
-		"scripts/gate/run.go":                             "package main\n",
-		"scripts/gate/run.sh":                             "#!/bin/sh\n",
-		"make/testing.mk":                                 "test:\n",
-		"Makefile":                                        "include make/*.mk\n",
-		".github/workflows/ci.yml":                        fixtureWorkflow(),
-		".tool-versions":                                  "golang 1.27.0\n",
-		"go.sum":                                          "",
-		"cmd/evener-hub/frontend/scripts/guard/run.mjs":   "export {};\n",
-		"cmd/evener-hub/frontend/src/dev/fixtures/tsv.go": "package fixtures\n",
-	}
-}
-
-// fixtureWorkflow is a ci.yml with every job and matrix cell of the catalog,
-// each matrix job naming its cells the way ci.yml does. Its jobs may take 30
-// minutes.
-func fixtureWorkflow() string {
-	cells := map[string][]string{}
-	for _, l := range catalog {
-		cells[l.job] = append(cells[l.job], l.cell)
-	}
-	var out strings.Builder
-	out.WriteString("name: CI\njobs:\n")
-	for _, job := range slices.Sorted(maps.Keys(cells)) {
-		out.WriteString("  " + job + ":\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n")
-		if key, ok := matrixKeys[job]; ok {
-			out.WriteString("    name: " + job + " / ${{ matrix." + key + " }}\n")
-			out.WriteString("    strategy:\n      matrix:\n        " + key + ": [" + strings.Join(cells[job], ", ") + "]\n")
-		}
-	}
-	return out.String()
-}
 
 // memoryTree is a tree of the files, with their contents' digests for blob
 // ids.
-func memoryTree(files map[string]string) *tree {
+func memoryTree(files map[string]string) *Tree {
 	entries, contents := map[string]treeFile{}, map[string][]byte{}
 	for name, content := range files {
 		blob := digest([]byte(content))
@@ -160,33 +27,17 @@ func memoryTree(files map[string]string) *tree {
 	})
 }
 
-// writeFixture writes the files under a temporary root and returns the root.
-func writeFixture(t *testing.T, files map[string]string) string {
-	t.Helper()
-	root := t.TempDir()
-	for name, content := range files {
-		full := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return root
-}
-
 // reached are the lanes that read one of the changed files, by id.
 type reached map[string]bool
 
 func (r reached) runs(id string) bool { return r[id] }
 
-func reachedBy(ws *workspace, changed []string) reached {
+func reachedBy(ws *Workspace, changed []string) reached {
 	r := reached{}
 	for _, file := range changed {
-		for i, reads := range ws.lanesReading(file) {
+		for i, reads := range ws.LanesReading(Change{Path: file}) {
 			if reads {
-				r[catalog[i].id()] = true
+				r[Catalog[i].ID()] = true
 			}
 		}
 	}
@@ -202,9 +53,9 @@ func reach(t *testing.T, changed ...string) reached {
 // reachWith is what a change reaches in the fixture plus extra files.
 func reachWith(t *testing.T, extra map[string]string, changed ...string) reached {
 	t.Helper()
-	files := fixtureFiles()
+	files := reachtest.Files()
 	maps.Copy(files, extra)
-	ws, err := loadWorkspace(memoryTree(files))
+	ws, err := Load(memoryTree(files), Catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,8 +64,8 @@ func reachWith(t *testing.T, extra map[string]string, changed ...string) reached
 
 func allLaneIDs() []string {
 	var ids []string
-	for _, l := range catalog {
-		ids = append(ids, l.id())
+	for _, l := range Catalog {
+		ids = append(ids, l.ID())
 	}
 	return ids
 }
@@ -229,9 +80,9 @@ func requireRuns(t *testing.T, p reached, want ...string) {
 			got = append(got, id)
 		}
 	}
-	for _, l := range catalog {
-		if l.wholeTree {
-			want = append(want, l.id())
+	for _, l := range Catalog {
+		if l.WholeTree {
+			want = append(want, l.ID())
 		}
 	}
 	slices.Sort(got)
@@ -386,15 +237,12 @@ func TestDevBinaryDependencyRunsWebBrowser(t *testing.T) {
 	}, fuzzLanes, agentTestLanes, agentRaceLanes, restPartLanes, goSourceLanes)...)
 }
 
-// The gate binary runs the web unit checks, and the tests of every lane that
-// splits them, whichever package those are of.
-func TestGateBinaryDependencyRunsTheLanesItRuns(t *testing.T) {
-	split := slices.DeleteFunc(allLaneIDs(), func(id string) bool {
-		return !strings.HasPrefix(id, "race-") && !strings.HasPrefix(id, "tests-parts/")
-	})
+// The web unit gate runs on the gate binary, so the packages it imports reach
+// the web-unit lane.
+func TestGateBinaryDependencyRunsWebUnit(t *testing.T) {
 	requireRuns(t, reach(t, "internal/gatekit/gatekit.go"), slices.Concat([]string{
 		"web-unit",
-	}, fuzzLanes, split, goSourceLanes)...)
+	}, fuzzLanes, internalPartLanes, restPartLanes, goSourceLanes)...)
 }
 
 // The hub's tests build ./cmd/evener, and agent/leaf's tests import

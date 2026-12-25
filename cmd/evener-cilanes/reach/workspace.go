@@ -1,4 +1,4 @@
-package gate
+package reach
 
 import (
 	"bytes"
@@ -17,9 +17,9 @@ import (
 	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 )
 
-// workspace is the Go side of the repository: the go.work modules and, for
+// Workspace is the Go side of the repository: the go.work modules and, for
 // each package, the packages and paths it depends on.
-type workspace struct {
+type Workspace struct {
 	cilanes.Modules
 	packages map[string]*goPackage
 	// wholeTreeTesters are packages whose tests read the whole repository:
@@ -44,8 +44,10 @@ type workspace struct {
 	// builders index the packages by what their build names, and testers by
 	// what only their tests name.
 	builders, testers dependents
-	// lanesOf holds the answers lanesWhere has worked out.
-	lanesOf map[string][]bool
+	catalog           []Lane
+	// placed holds the answers LanesReading has worked out by path, and
+	// lanesOf those lanesWhere has.
+	placed, lanesOf map[string][]bool
 }
 
 // readTreeLiteral matches a quoted string that holds the path of a read tree
@@ -125,7 +127,7 @@ func readTypeScript(data []byte) (sourceFacts, error) {
 // readNamedByTypeScript records what a TypeScript tree's source names,
 // resolved from the naming file's directory, from its tree (where the tree's
 // tests run), and from the repository root.
-func (ws *workspace) readNamedByTypeScript(t *tree) error {
+func (ws *Workspace) readNamedByTypeScript(t *Tree) error {
 	var sources []string
 	for _, file := range t.paths {
 		if cilanes.TypeScriptTreeOf(file) != "" && slices.Contains(cilanes.TypeScriptSourceExts, path.Ext(file)) {
@@ -212,10 +214,11 @@ func (d dependents) ofPackage(dir string) []string {
 	}
 }
 
-// loadWorkspace reads go.work, the go.mod of each module it uses, and every
-// Go file in the tree that is a workspace package's own source.
-func loadWorkspace(t *tree) (*workspace, error) {
-	workData, err := t.readFile("go.work")
+// Load reads go.work, the go.mod of each module it uses, and every
+// Go file in the tree that is a workspace package's own source. catalog lists
+// the lanes to answer for.
+func Load(t *Tree, catalog []Lane) (*Workspace, error) {
+	workData, err := t.ReadFile("go.work")
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +226,7 @@ func loadWorkspace(t *tree) (*workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	ws := &workspace{
+	ws := &Workspace{
 		Foreign:           map[string]bool{},
 		packages:          map[string]*goPackage{},
 		wholeTreeTesters:  map[string]bool{},
@@ -231,6 +234,8 @@ func loadWorkspace(t *tree) (*workspace, error) {
 		linked:            map[string]bool{},
 		builders:          dependents{map[string][]string{}, map[string][]string{}},
 		testers:           dependents{map[string][]string{}, map[string][]string{}},
+		catalog:           catalog,
+		placed:            map[string][]bool{},
 		lanesOf:           map[string][]bool{},
 	}
 	if err := ws.readLinks(t); err != nil {
@@ -242,7 +247,7 @@ func loadWorkspace(t *tree) (*workspace, error) {
 	modulePaths := map[string]string{}
 	for _, use := range work.Use {
 		dir := path.Clean(use.Path)
-		data, err := t.readFile(path.Join(dir, "go.mod"))
+		data, err := t.ReadFile(path.Join(dir, "go.mod"))
 		if err != nil {
 			return nil, err
 		}
@@ -296,20 +301,15 @@ func loadWorkspace(t *tree) (*workspace, error) {
 	return ws, nil
 }
 
-const (
-	linkMode      = "120000"
-	submoduleMode = "160000"
-)
-
-func (ws *workspace) readLinks(t *tree) error {
+func (ws *Workspace) readLinks(t *Tree) error {
 	for _, file := range t.paths {
 		mode := t.files[file].mode
-		if mode != linkMode && mode != submoduleMode {
+		if !leadsElsewhere(mode) {
 			continue
 		}
 		ws.linked[file] = true
 		if mode == linkMode {
-			target, err := t.readFile(file)
+			target, err := t.ReadFile(file)
 			if err != nil {
 				return err
 			}
@@ -321,7 +321,7 @@ func (ws *workspace) readLinks(t *tree) error {
 
 // isLinked reports whether a link leads to file or to a directory holding
 // it.
-func (ws *workspace) isLinked(file string) bool {
+func (ws *Workspace) isLinked(file string) bool {
 	for p := file; ; p = path.Dir(p) {
 		if ws.linked[p] {
 			return true
@@ -532,7 +532,7 @@ func pathCandidates(s, pkgDir, moduleDir string) []string {
 // named paths. testSeeds are packages whose tests alone changed. A package's
 // tests are reached when its build is, when they change, or when they depend
 // on a reached package's build.
-func (ws *workspace) affected(buildSeeds, testSeeds []string) (built, tested map[string]bool) {
+func (ws *Workspace) affected(buildSeeds, testSeeds []string) (built, tested map[string]bool) {
 	built = map[string]bool{}
 	for queue := slices.Clone(buildSeeds); len(queue) > 0; queue = queue[1:] {
 		if dir := queue[0]; !built[dir] {

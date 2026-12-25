@@ -8,50 +8,45 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 )
 
 const workflowFile = ".github/workflows/ci.yml"
 
 // analysis answers questions about the lanes of one tree.
 type analysis struct {
-	tree *tree
-	ws   *workspace
+	ws   *reach.Workspace
 	jobs map[string]map[string]any
 	// lanes maps each display name of the lanes' jobs to the lane's id.
 	lanes map[string]string
-	// readers holds the answers readersOf has worked out, by path.
-	readers map[string][]bool
 }
 
 // analyze reads the tree of rev in repo.
 func analyze(repo, rev string) (*analysis, error) {
-	t, err := readGitTree(repo, rev)
+	t, err := reach.ReadTree(repo, rev)
 	if err != nil {
 		return nil, err
 	}
-	return analyzeTree(t)
-}
-
-func analyzeTree(t *tree) (*analysis, error) {
-	ws, err := loadWorkspace(t)
+	ws, err := reach.Load(t, catalog)
 	if err != nil {
 		return nil, err
 	}
-	jobs, err := readWorkflowJobs(t)
+	data, err := t.ReadFile(workflowFile)
+	if err != nil {
+		return nil, err
+	}
+	jobs, err := readWorkflowJobs(data)
 	if err != nil {
 		return nil, err
 	}
 	lanes, err := laneNames(jobs)
-	return &analysis{tree: t, ws: ws, jobs: jobs, lanes: lanes, readers: map[string][]bool{}}, err
+	return &analysis{ws: ws, jobs: jobs, lanes: lanes}, err
 }
 
 // readWorkflowJobs reads the jobs of ci.yml by id, with YAML anchors
 // resolved.
-func readWorkflowJobs(t *tree) (map[string]map[string]any, error) {
-	data, err := t.readFile(workflowFile)
-	if err != nil {
-		return nil, err
-	}
+func readWorkflowJobs(data []byte) (map[string]map[string]any, error) {
 	var workflow struct {
 		Jobs map[string]map[string]any `yaml:"jobs"`
 	}
@@ -116,24 +111,24 @@ func laneNames(jobs map[string]map[string]any) (map[string]string, error) {
 		return nil
 	}
 	for _, l := range catalog {
-		job, ok := jobs[l.job]
+		job, ok := jobs[l.Job]
 		if !ok {
 			continue
 		}
-		cells, err := displayNames(l.job, job)
+		cells, err := displayNames(l.Job, job)
 		if err != nil {
 			return nil, err
 		}
 		for cell, name := range cells {
-			if l.cell == "" || l.cell == cell {
-				if err := add(name, l.id()); err != nil {
+			if l.Cell == "" || l.Cell == cell {
+				if err := add(name, l.ID()); err != nil {
 					return nil, err
 				}
 			}
 		}
 	}
 	for id, job := range jobs {
-		if slices.ContainsFunc(catalog, func(l lane) bool { return l.job == id }) {
+		if slices.ContainsFunc(catalog, func(l reach.Lane) bool { return l.Job == id }) {
 			continue
 		}
 		name, _ := job["name"].(string)

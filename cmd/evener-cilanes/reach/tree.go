@@ -1,4 +1,4 @@
-package gate
+package reach
 
 import (
 	"bufio"
@@ -20,11 +20,11 @@ import (
 // treeFile is one file of a git tree: its git mode and the id of its content.
 type treeFile struct{ mode, blob string }
 
-// tree is the content of one git tree. The rules read trees, never a
+// Tree is the content of one git tree. The rules read trees, never a
 // checkout, so a merge candidate nobody has checked out is planned the same
 // way as HEAD, and an uncommitted file cannot change an answer.
-type tree struct {
-	id    string
+type Tree struct {
+	rev   string
 	files map[string]treeFile
 	// paths are the files' slash-separated paths in byte order.
 	paths []string
@@ -32,18 +32,13 @@ type tree struct {
 	readBlobs func(ids []string, each func(id string, data []byte) error) error
 }
 
-func newTree(id string, files map[string]treeFile, readBlobs func([]string, func(string, []byte) error) error) *tree {
-	return &tree{id: id, files: files, paths: slices.Sorted(maps.Keys(files)), readBlobs: readBlobs}
+func newTree(rev string, files map[string]treeFile, readBlobs func([]string, func(string, []byte) error) error) *Tree {
+	return &Tree{rev: rev, files: files, paths: slices.Sorted(maps.Keys(files)), readBlobs: readBlobs}
 }
 
-// readGitTree lists the tree of rev, a commit or a tree, in repo.
-func readGitTree(repo, rev string) (*tree, error) {
-	id, err := git(repo, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
-	if err != nil {
-		return nil, err
-	}
-	id = strings.TrimSpace(id)
-	entries, err := cilanes.GitPaths(repo, "ls-tree", "-r", "-z", "--full-tree", id)
+// ReadTree lists the tree of rev, a commit or a tree, in repo.
+func ReadTree(repo, rev string) (*Tree, error) {
+	entries, err := cilanes.GitPaths(repo, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", rev)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +52,7 @@ func readGitTree(repo, rev string) (*tree, error) {
 		}
 		files[name] = treeFile{mode: fields[0], blob: fields[2]}
 	}
-	return newTree(id, files, func(ids []string, each func(string, []byte) error) error {
+	return newTree(rev, files, func(ids []string, each func(string, []byte) error) error {
 		return catBlobs(repo, ids, each)
 	}), nil
 }
@@ -113,11 +108,11 @@ func catBlobs(repo string, ids []string, each func(id string, data []byte) error
 	return cmd.Wait()
 }
 
-// readFile returns one file's content.
-func (t *tree) readFile(name string) ([]byte, error) {
+// ReadFile returns one file's content.
+func (t *Tree) ReadFile(name string) ([]byte, error) {
 	file, ok := t.files[name]
 	if !ok {
-		return nil, fmt.Errorf("%s: no such file in tree %s", name, t.id)
+		return nil, fmt.Errorf("%s: no such file in %s", name, t.rev)
 	}
 	var content []byte
 	err := t.readBlobs([]string{file.blob}, func(_ string, data []byte) error {
@@ -148,7 +143,7 @@ type sourceFacts struct {
 type sourceReader func(data []byte) (sourceFacts, error)
 
 // facts reads the named files, by name, parsing on every core.
-func (t *tree) facts(read sourceReader, names []string) (map[string]sourceFacts, error) {
+func (t *Tree) facts(read sourceReader, names []string) (map[string]sourceFacts, error) {
 	blobs := make([]string, 0, len(names))
 	namesOf := map[string][]string{}
 	for _, name := range names {

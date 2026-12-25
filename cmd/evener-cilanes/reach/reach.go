@@ -1,4 +1,4 @@
-package gate
+package reach
 
 import (
 	"cmp"
@@ -11,10 +11,35 @@ import (
 	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 )
 
-// lanesReading reports, for each lane of the catalog in order, whether the
-// lane's result can depend on what is, or is not, at file. The tree need not
-// have the file: a lane that lists a directory, matches a pattern or builds a
-// package looks for files that are not there too.
+const (
+	linkMode      = "120000"
+	submoduleMode = "160000"
+)
+
+func leadsElsewhere(mode string) bool { return mode == linkMode || mode == submoduleMode }
+
+// A Change is a path at which another tree differs from the workspace's, and
+// the file's git mode in each: 000000 where there is none.
+type Change struct{ Path, Here, There string }
+
+// LanesReading reports, for each lane of the catalog in order, whether the
+// lane's result can depend on what is, or is not, at the path. A link or a
+// submodule is read by every lane in whichever tree it is.
+func (ws *Workspace) LanesReading(c Change) []bool {
+	if leadsElsewhere(c.Here) || leadsElsewhere(c.There) {
+		return slices.Repeat([]bool{true}, len(ws.catalog))
+	}
+	lanes, ok := ws.placed[c.Path]
+	if !ok {
+		lanes = ws.place(c.Path)
+		ws.placed[c.Path] = lanes
+	}
+	return lanes
+}
+
+// place works out LanesReading for a file. The tree need not have it: a lane
+// that lists a directory, matches a pattern or builds a package looks for files
+// that are not there too.
 //
 // So one tree's rules say whether a result on another tree holds for it. A
 // lane that runs on this tree looks at the paths it reads and at nothing else.
@@ -39,11 +64,11 @@ import (
 //
 // A whole-tree lane, and a lane that runs a package whose tests read the
 // whole repository, reads every file.
-func (ws *workspace) lanesReading(file string) []bool {
+func (ws *Workspace) place(file string) []bool {
 	tree := treeOf(file)
 	pkgDir, isPackageSource := ws.PackageSource(file)
 	if steersEveryLane(file) || ws.isLinked(file) || ws.isCompiledIntoGo(file) || (strings.HasSuffix(file, ".go") && !isPackageSource) || (tree == "" && !isPackageSource) {
-		return ws.lanesWhere("every", func(lane) bool { return true }, nil, nil)
+		return ws.lanesWhere("every", func(Lane) bool { return true }, nil, nil)
 	}
 	typeScript := cilanes.TypeScriptTreeOf(file) != "" ||
 		slices.ContainsFunc(ws.goNamedByTypeScript, func(ending string) bool { return strings.HasSuffix("/"+file, ending) })
@@ -78,8 +103,8 @@ func (ws *workspace) lanesReading(file string) []bool {
 	// Files with the same seeds have the same readers, and most of a
 	// package's files do.
 	class := fmt.Sprint(isSource, typeScript, buildSeeds, testSeeds)
-	return ws.lanesWhere(class, func(l lane) bool {
-		return l.wholeTree || (l.goSource && isSource) || (l.typeScript && typeScript)
+	return ws.lanesWhere(class, func(l Lane) bool {
+		return l.WholeTree || (l.GoSource && isSource) || (l.TypeScript && typeScript)
 	}, buildSeeds, testSeeds)
 }
 
@@ -90,22 +115,22 @@ var compiledIntoGo = []string{
 	".s", ".S", ".sx", ".swig", ".swigcxx", ".syso",
 }
 
-func (ws *workspace) isCompiledIntoGo(file string) bool {
+func (ws *Workspace) isCompiledIntoGo(file string) bool {
 	return ws.packages[path.Dir(file)] != nil && slices.Contains(compiledIntoGo, path.Ext(file))
 }
 
 // lanesWhere reports which lanes match, or run or build a package that a
 // change to the seeds reaches. class names the answer, which is worked out once.
-func (ws *workspace) lanesWhere(class string, matches func(lane) bool, buildSeeds, testSeeds []string) []bool {
+func (ws *Workspace) lanesWhere(class string, matches func(Lane) bool, buildSeeds, testSeeds []string) []bool {
 	if lanes, ok := ws.lanesOf[class]; ok {
 		return lanes
 	}
 	built, tested := ws.affected(buildSeeds, slices.Concat(testSeeds, slices.Collect(maps.Keys(ws.wholeTreeTesters))))
-	lanes := make([]bool, len(catalog))
-	for i, l := range catalog {
-		lanes[i] = matches(l) || slices.ContainsFunc(l.builds, func(dir string) bool { return built[dir] })
+	lanes := make([]bool, len(ws.catalog))
+	for i, l := range ws.catalog {
+		lanes[i] = matches(l) || slices.ContainsFunc(l.Builds, func(dir string) bool { return built[dir] })
 		for dir := range tested {
-			lanes[i] = lanes[i] || l.runsPackage != nil && l.runsPackage(dir, ws.ModuleOf(dir))
+			lanes[i] = lanes[i] || l.RunsPackage != nil && l.RunsPackage(dir, ws.ModuleOf(dir))
 		}
 	}
 	ws.lanesOf[class] = lanes

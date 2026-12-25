@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 )
 
 var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -79,14 +80,10 @@ func (s store) holding(a *analysis, tip string, commits []string) (holds map[str
 	return holds, gone, err
 }
 
-// change is a path at which another tree differs from this one, and the file's
-// mode in each: 000000 where there is none.
-type change struct{ path, here, there string }
-
 // changes lists, for each commit, the paths at which it differs from tip.
-func (s store) changes(tip string, commits []string) (map[string][]change, error) {
+func (s store) changes(tip string, commits []string) (map[string][]reach.Change, error) {
 	pairs := make([]string, len(commits))
-	found := make(map[string][]change, len(commits))
+	found := make(map[string][]reach.Change, len(commits))
 	for i, commit := range commits {
 		// The second commit takes the place of the first one's parent, so
 		// git prints the change from tip to commit.
@@ -108,7 +105,7 @@ func (s store) changes(tip string, commits []string) (map[string][]change, error
 		if raw, ok := strings.CutPrefix(fields[i], ":"); ok && commit != "" && i+1 < len(fields) {
 			modes := strings.Fields(raw)
 			i++
-			found[commit] = append(found[commit], change{path: fields[i], here: modes[0], there: modes[1]})
+			found[commit] = append(found[commit], reach.Change{Path: fields[i], Here: modes[0], There: modes[1]})
 			continue
 		}
 		commit = fields[i]
@@ -122,13 +119,13 @@ func (s store) changes(tip string, commits []string) (map[string][]change, error
 // holds reports, for each lane of the catalog in order, whether a result from
 // a tree with these differences holds for this one: whether no path that
 // differs, added, changed or deleted, is one the lane reads.
-func (a *analysis) holds(changes []change) []bool {
+func (a *analysis) holds(changes []reach.Change) []bool {
 	lanes := make([]bool, len(catalog))
 	for i := range lanes {
 		lanes[i] = true
 	}
 	for _, c := range changes {
-		reads := a.readersOf(c)
+		reads := a.ws.LanesReading(c)
 		for i := range lanes {
 			lanes[i] = lanes[i] && !reads[i]
 		}
@@ -136,23 +133,9 @@ func (a *analysis) holds(changes []change) []bool {
 	return lanes
 }
 
-// readersOf are the lanes that read a path at which another tree differs. A
-// link or a submodule is read by every lane in whichever tree it is.
-func (a *analysis) readersOf(c change) []bool {
-	if slices.ContainsFunc([]string{c.here, c.there}, func(mode string) bool { return mode == linkMode || mode == submoduleMode }) {
-		return slices.Repeat([]bool{true}, len(catalog))
-	}
-	lanes, ok := a.readers[c.path]
-	if !ok {
-		lanes = a.ws.lanesReading(c.path)
-		a.readers[c.path] = lanes
-	}
-	return lanes
-}
-
 // isMachinery reports whether the path decides which checks run and how.
-func (c change) isMachinery() bool {
-	return slices.ContainsFunc(machinery, func(p string) bool { return cilanes.AtOrUnder(c.path, p) })
+func isMachinery(c reach.Change) bool {
+	return slices.ContainsFunc(machinery, func(p string) bool { return cilanes.AtOrUnder(c.Path, p) })
 }
 
 // commitsOf are the commits the runs tested, those that are known.
