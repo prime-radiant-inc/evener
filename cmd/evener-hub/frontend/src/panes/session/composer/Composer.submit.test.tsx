@@ -22,7 +22,7 @@ import {
   threadsStore,
 } from "../../../stores/threads";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts, resetToastStoreForTests, subscribe } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { hoverForTooltip } from "../../../widgets/tooltip/tooltipTestUtils";
 import { createTestComposerSource } from "../testing/composerSource";
@@ -1308,7 +1308,7 @@ test("Shift+Enter on an idle session, where no Steer button renders at all, stil
   expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(0);
 });
 
-test("an indefinitely pending steer never emits a timeout warning or reload instruction", async () => {
+test("an indefinitely pending steer never raises a toast or an alert", async ({ onTestFinished }) => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
     status: { type: "active" },
@@ -1322,14 +1322,22 @@ test("an indefinitely pending steer never emits a timeout warning or reload inst
   fake.on("turn/steer", () => new Promise<never>(() => undefined));
 
   await user.type(textarea(), "ps");
-  await user.click(steerButton());
+  // A toast dismisses itself long before the minute is up, so record each one
+  // as it is raised, and fake the clock before the press can arm a timer.
+  const raised = new Set<string>();
+  onTestFinished(
+    subscribe(() => {
+      for (const toast of getToasts()) raised.add(toast.kind);
+    }),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  fireEvent.click(steerButton());
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((call) => call.method === "turn/steer")).toBe(true);
 
-  vi.useFakeTimers();
   await act(() => vi.advanceTimersByTimeAsync(60_000));
 
-  expect(toastKinds()).toEqual([]);
+  expect([...raised]).toEqual([]);
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
