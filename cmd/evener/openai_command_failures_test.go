@@ -19,12 +19,7 @@ import (
 
 // hasField reports whether the key=value output line carries the exact field.
 func hasField(line, field string) bool {
-	for _, f := range strings.Fields(line) {
-		if f == field {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Fields(line), field)
 }
 
 // plantUnreadableRecord writes bytes the auth store cannot parse where
@@ -314,7 +309,7 @@ func TestOpenAILoginFailureReturnsTheErrorWithoutAStatusLine(t *testing.T) {
 		if !errors.Is(err, errLogin) {
 			t.Errorf("login %s error = %v, want the login failure", flag, err)
 		}
-		for _, f := range strings.Fields(stdout.String()) {
+		for f := range strings.FieldsSeq(stdout.String()) {
 			if strings.HasPrefix(f, "state=") {
 				t.Errorf("login %s printed a status line %q after failing", flag, stdout.String())
 			}
