@@ -164,9 +164,13 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	if slices.Contains(p.Uses, "pages") || slices.Contains(p.Uses, "crowd") {
 		looked = 75
 	}
-	looks := rng(mix(seed ^ 0xe7e5))
+	looks, fills := rng(mix(seed^0xe7e5)), rng(mix(seed^0xf111))
+	full := fills.one(12) && !slices.Contains(p.Uses, "lone")
+	if full {
+		looked = 75
+	}
 	for _, f := range features {
-		if f.Asked && (slices.Contains(only, f.Name) || slices.Contains(with, f.Name) || f == eyes && len(only) == 0 && looks.one(looked)) {
+		if f.Asked && (slices.Contains(only, f.Name) || slices.Contains(with, f.Name) || len(only) == 0 && (f == eyes && looks.one(looked) || f == plenty && full)) {
 			p.Uses = append(p.Uses, f.Name)
 		}
 	}
@@ -202,6 +206,9 @@ func Generate(seed uint64, kinds Kinds) Plan {
 		g.run()
 	}
 	p.Wake = r.one(50)
+	if p.uses(plenty.Name) {
+		p.fill(&fills)
+	}
 	haste := rng(mix(seed ^ 0x4a57e))
 	p.hurry(&haste)
 	stalls := rng(mix(seed ^ 0x57a11))
