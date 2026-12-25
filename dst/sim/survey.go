@@ -72,6 +72,9 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 				continue
 			}
 			a, b := readable(fresh[region], old), readable(own[region], old)
+			if r.versions.lacked("facts") || r.versions.lacked("seen") {
+				a, b = unmarked(a), unmarked(b)
+			}
 			if d := diff(a, b); d != "" {
 				w.fault("disagree", fmt.Sprintf("%s, chat %d open: %q of a fresh client and of this one: %s", c.ID, chat.Slot, region, d))
 			}
@@ -93,6 +96,18 @@ var meters = []string{"overview about", "overview session info"}
 
 // sending are the pages of the phone that say how the next message will go out.
 var sending = []string{"session", "transcript waiting"}
+
+// unmarked leaves out what is unread. Without the end of the last turn from the
+// hub, each browser alone knows what it has not shown yet.
+func unmarked(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(l), "rail-row-unread-label") {
+			out = append(out, strings.Replace(l, "[unread]", "", 1))
+		}
+	}
+	return out
+}
 
 func readable(lines []string, old bool) []string {
 	var out []string
