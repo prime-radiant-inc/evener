@@ -297,8 +297,9 @@ function useTranscriptInternal(
     // A background owner can commit edits while this reader is unmounted.
     if (!session || saved?.storedAuthority === session.storedAuthority) return saved;
   });
-  // A write can trim the shared tail before this pane has asked for a page.
-  // Carry only the range this view actually displayed, never a replacement.
+  // A write can trim the shared tail before this pane has asked for a page, or
+  // while it replaces the page this pane held. Carry only the tail this view
+  // last rendered with, never a later replacement.
   const displayed = useRef<{ viewId: string; turns: TurnModel[] } | undefined>(undefined);
   const previous = displayed.current;
   const trimmed =
@@ -331,10 +332,10 @@ function useTranscriptInternal(
   const restoring =
     retained?.session.ref === ref && retained.viewId === view?.id && (!tail || session) ? retained : undefined;
   useLayoutEffect(() => {
-    displayed.current = !restoring && !held && tail?.history ? { viewId, turns: tail.history.turns } : undefined;
+    displayed.current = !restoring && tail?.history ? { viewId, turns: tail.history.turns } : undefined;
     const next = covered ?? trimmed;
     if (next) setPage(next);
-  }, [restoring, held, viewId, tail?.history, covered, trimmed]);
+  }, [restoring, viewId, tail?.history, covered, trimmed]);
   useLayoutEffect(() => view?.setReaderPage(held ?? restoring), [view, held, restoring]);
   useLayoutEffect(() => {
     if (!restoring) {

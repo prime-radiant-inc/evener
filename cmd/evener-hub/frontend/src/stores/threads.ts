@@ -4596,8 +4596,15 @@ async function readThreadHydration(
     const repair = pausedOutlineSession(ref);
     if (repair && !renewsOlderCursor) {
       // Replay the failed batch from the last committed cut the display still holds.
+      // A hub that cannot page by position reaches the rows a trim left to the
+      // disk copy only from the cursor of a full window.
+      const { first } = outlineBounds(pending.baseModel?.history?.turns ?? []);
+      const trimmed = comparePositions(repair.oldest, first) < 0;
       held =
-        repair.cacheWritten && held?.incarnation === repair.incarnation && held.length >= repair.cacheSnapshotLength
+        (!trimmed || pending.baseModel?.capabilities?.pageBefore) &&
+        repair.cacheWritten &&
+        held?.incarnation === repair.incarnation &&
+        held.length >= repair.cacheSnapshotLength
           ? { incarnation: repair.incarnation, length: repair.cacheSnapshotLength }
           : undefined;
     }
