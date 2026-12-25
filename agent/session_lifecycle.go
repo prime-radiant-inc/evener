@@ -580,6 +580,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// session in the per-session API log. callModelWithFallback layers its
 	// per-attempt metadata on top before provider dispatch.
 	ctx = llm.WithAPILogContext(ctx, s.id)
+	served := s.servedByDaemon()
 	// Reset so SESSION_END can fire at the end of this input's processing.
 	s.mu.Lock()
 	if s.closingOrClosedLocked() {
@@ -624,6 +625,17 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	if s.steeringParked && autonomous && s.hasPendingUserSteeringLocked() {
 		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
+		return "", nil
+	}
+	// And while a prompt stands that a hook kept from the model, which would read
+	// it in the notice's turn. News for a delegate takes no such turn. A session
+	// that is not served has no next input that the notice could wait for.
+	if s.hookStoppedInput && autonomous && kind == EntryNotification && served {
+		s.keepRefusedNotificationWakeLocked(kind)
+		s.mu.Unlock()
+		if s.delegateAttentionWakeOwed() {
+			s.drivePendingDelegateAttention()
+		}
 		return "", nil
 	}
 	s.rearmSessionEndLocked()

@@ -179,6 +179,21 @@ func TestNewsOwedToADelegateGoesOutBehindTheAnsweredQuestion(t *testing.T) {
 	}
 }
 
+// News that comes for a delegate while the session waits behind a prompt that a
+// hook stopped goes out, and the session's own model is not asked for it.
+func TestNewsOwedToADelegateGoesOutBehindAStoppedPrompt(t *testing.T) {
+	t.Parallel()
+	r := restoreOwedNewsRoot(t, newOwedNewsFixture(t), nil)
+	r.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
+	r.mu.Lock()
+	r.hookStoppedInput = true
+	r.mu.Unlock()
+	r.requireTold(t)
+	if calls := r.calls.Load(); calls != 0 {
+		t.Errorf("the session's own model was asked %d times", calls)
+	}
+}
+
 // A Stop holds a delegate's news back with everything else, also over a restart;
 // whatever the person sends next releases it.
 func TestStopHoldsNewsOwedToADelegateUntilThePersonSpeaks(t *testing.T) {

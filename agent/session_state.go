@@ -211,6 +211,25 @@ func (s *Session) notificationWakeOwed() bool {
 	return s.turnToGoOn() != nil || s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
 }
 
+// endsWithStoppedPrompt reports whether the last thing said in entries is a message
+// that a hook kept from the model: its turn completed without a reply.
+func endsWithStoppedPrompt(entries *transcript.Entries) bool {
+	completed := false
+	for _, entry := range entries.Backward() {
+		switch turn := entry.Turn; turn.Kind {
+		case schema.TurnUserInput:
+			return completed
+		case schema.TurnAssistant, schema.TurnFailure:
+			return false
+		case schema.TurnCompletion:
+			if completed = turn.Completion.Status == schema.TurnCompleted; !completed {
+				return false
+			}
+		}
+	}
+	return false
+}
+
 // delegateAttentionWakeOwed reports whether a notification input of the root
 // would wake a delegate for news now. News a Stop holds back waits for the
 // person, and a delegate that already runs with its news unread needs no wake.
