@@ -33,17 +33,26 @@ func lockSessionMetaCrossProcess(fs afero.Fs, dir, id string) (func(), bool, err
 	default:
 		return func() {}, false, nil
 	}
-	lockPath := filepath.Join(SessionsDir(dir), id+SessionMetaLockSuffix)
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	release, err := LockFile(filepath.Join(SessionsDir(dir), id+SessionMetaLockSuffix))
+	return release, true, err
+}
+
+// LockFile waits for the exclusive advisory lock on the file at path, which it
+// creates when absent, so that processes sharing a store can each read, change
+// and replace it whole. Lock a file beside the store: a rename gives the store
+// itself a new inode, which the old lock does not cover. release gives the lock
+// back and leaves the file in place.
+func LockFile(path string) (release func(), err error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		_ = f.Close()
-		return nil, true, err
+		return nil, err
 	}
 	return func() {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
-	}, true, nil
+	}, nil
 }

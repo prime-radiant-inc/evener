@@ -11,15 +11,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-type pendingWatchSendDrainFaultKey struct{}
-
-func (s *Session) drainPendingWatchSendsAtBoundary(ctx context.Context) error {
-	if err, _ := ctx.Value(pendingWatchSendDrainFaultKey{}).(error); err != nil {
-		return err
-	}
-	return s.drainPendingWatchSends(ctx)
-}
-
 func repairOrphanedToolResults(history []schema.Turn) ([]schema.Turn, int) {
 	out, repairs, _ := repairOrphanedToolResultsIndexed(history)
 	return out, repairs
@@ -72,11 +63,6 @@ func repairOrphanedToolResultsIndexed(history []schema.Turn) ([]schema.Turn, int
 	}
 
 	for i, turn := range history {
-		if turn.Kind.TranscriptOnly() {
-			// Never model history; resume keeps these out. One that got here
-			// keeps its place and interrupts no tool round.
-			continue
-		}
 		switch turn.Kind {
 		case schema.TurnAssistant:
 			flushPending(i)
@@ -87,13 +73,10 @@ func repairOrphanedToolResultsIndexed(history []schema.Turn) ([]schema.Turn, int
 					removePending(part.ToolResult.ToolCallID)
 				}
 			}
-		case schema.TurnHookCompleted, schema.TurnAttentionResolution, schema.TurnSteering:
-			// Presentational markers and client steering can legally be recorded
-			// while a tool is still running. Preserve their chronological order
-			// without treating the pending call as interrupted. expandHistory
-			// keeps model-visible steering after the matching result on the wire.
 		default:
-			flushPending(i)
+			if !keepsToolRoundOpen(turn.Kind) {
+				flushPending(i)
+			}
 		}
 	}
 	flushPending(len(history))
@@ -112,6 +95,23 @@ func repairOrphanedToolResultsIndexed(history []schema.Turn) ([]schema.Turn, int
 		invariant.Hold(again == 0, "repairOrphanedToolResults left %d orphaned tool call(s) after repair", again)
 	}
 	return out, repairs, insertedAt
+}
+
+// keepsToolRoundOpen reports whether a turn of this kind can stand between a
+// tool call and its result in history.
+func keepsToolRoundOpen(kind schema.TurnKind) bool {
+	switch kind {
+	case schema.TurnHookCompleted, schema.TurnAttentionResolution, schema.TurnSteering:
+		// Presentational markers and client steering can legally be recorded
+		// while a tool is still running. Preserve their chronological order
+		// without treating the pending call as interrupted. expandHistory
+		// keeps model-visible steering after the matching result on the wire.
+		return true
+	default:
+		// Never model history; resume keeps these out. One that got here
+		// keeps its place and interrupts no tool round.
+		return kind.TranscriptOnly()
+	}
 }
 
 func assistantToolCalls(msg llm.Message) []llm.ToolCallData {
@@ -196,7 +196,7 @@ func (s *Session) repairOrphanedToolResults(ctx context.Context, reason string) 
 }
 
 func (s *Session) retryPendingCallerWatchSendsAfterRepair(ctx context.Context) {
-	if err := s.drainPendingWatchSendsAtBoundary(ctx); err != nil {
+	if err := s.drainPendingWatchSends(ctx); err != nil {
 		s.emit(events.WarningData{Message: "watch send retry after history repair failed: " + err.Error()})
 	}
 }

@@ -1,6 +1,6 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../../../shell/useIsMobile";
 import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
@@ -20,6 +20,10 @@ beforeEach(() => {
   delete document.body.dataset.transcriptMeasure;
   resetPrefsStoreForTests();
   resetToastStoreForTests();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 /** Waits for a success toast naming the theme value just chosen. */
@@ -46,6 +50,9 @@ describe("Color theme", () => {
   });
 
   test("choosing System after a concrete theme removes data-theme and does not toast a stale value", async () => {
+    vi.stubGlobal("matchMedia", (media: string) =>
+      Object.assign(new EventTarget(), { media, matches: media === "(prefers-color-scheme: dark)" }),
+    );
     const user = userEvent.setup();
     renderWithToasts(<ThemeSection />);
     await user.click(screen.getByRole("radio", { name: "Dark" }));

@@ -504,7 +504,7 @@ describe("projectedRow — item entries", () => {
 	});
 
 	it("keeps another session's message as conversation, on its notification card", () => {
-		const text = '<session-notification from="local:sender" name="Reader rows">\nTouching it?\n</session-notification>';
+		const text = '<agent-peer-message from="local:sender" name="Reader rows">\nTouching it?\n</agent-peer-message>';
 		expect(
 			projectedRow(itemEntry(item({ type: "steering", text, source: "peer", steeringKind: "session-message" }))),
 		).toMatchObject({ kind: "notice", fromAgent: true, notifications: [{ kind: "notification" }] });

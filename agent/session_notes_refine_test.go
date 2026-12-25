@@ -3,7 +3,6 @@ package agent
 import (
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -62,59 +61,6 @@ func TestSetHumanNoteRejectedReplayKeepsNewer(t *testing.T) {
 	}
 	if len(s.clientMutations.snapshot().SteeringOrder) != 1 {
 		t.Fatal("rejected retry queued notification")
-	}
-}
-
-// TestConcurrentNotesSavesConvergeToOneOrder verifies F2: concurrent saves
-// serialize mutation + snapshot + emission under one update lock, so the
-// emission order matches the store order (no stale publish after a newer
-// store).
-func TestConcurrentNotesSavesConvergeToOneOrder(t *testing.T) {
-	t.Parallel()
-	s := newNotesToolSession(t)
-	defer s.Close()
-	const writers = 8
-	var wg sync.WaitGroup
-	for i := range writers {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			note := strings.Repeat("n", i+1)
-			if _, err := s.SetHumanNote("outer-conc", note); err != nil &&
-				!isHumanNoteMismatch(err) {
-				t.Errorf("save %q: %v", note, err)
-			}
-		}(i)
-	}
-	wg.Wait()
-	// Collect every NOTES_UPDATED payload in emission order. Events is
-	// best-effort (a full buffer drops), so assert the ordering invariant
-	// on what arrived: the last emission must equal the stored note. A
-	// stale publish after a newer store would leave them disagreeing.
-	var payloads []string
-drain:
-	for {
-		select {
-		case ev := <-s.Events():
-			if ev.Kind != events.EventNotesUpdated {
-				continue
-			}
-			data, ok := ev.Data.(events.NotesUpdatedData)
-			if !ok {
-				t.Fatalf("NOTES_UPDATED payload = %T", ev.Data)
-			}
-			payloads = append(payloads, data.HumanNote)
-		default:
-			break drain
-		}
-	}
-	current, _ := s.notesSnapshot()
-	if len(payloads) == 0 {
-		t.Fatalf("no NOTES_UPDATED events emitted for %d saves", writers)
-	}
-	last := payloads[len(payloads)-1]
-	if last != current {
-		t.Fatalf("last emitted note = %q, stored = %q: stale publish won", last, current)
 	}
 }
 

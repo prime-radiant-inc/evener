@@ -2,6 +2,7 @@ package jobstore
 
 import (
 	"testing"
+	"time"
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/fuzz/fault"
@@ -9,9 +10,8 @@ import (
 
 // FuzzStoreFaultTolerance drives Store.Append/AppendBatch/reopen while a
 // fuzzer-driven fault.Schedule injects filesystem errors (failed writes, reads,
-// stats, renames) into the store's afero seam. It proves what the afero
-// differential (FuzzStorePersistence) structurally cannot, because MemMapFs never
-// fails:
+// stats, renames) into the store's afero seam. MemMapFs never fails on its own,
+// so the schedule is what exercises the error paths:
 //
 //  1. no injected I/O error makes the store panic; and
 //  2. transient faults leave the log RECOVERABLE — after the program, reopening
@@ -21,8 +21,7 @@ import (
 //     state, would trip this.
 //
 // This drives the rollbackAppendLocked and trailing-recovery branches under
-// adversarial failure timing — error paths the unit tests and the mem-only
-// differential leave at 0% fuzz. It is the first consumer of fuzz/fault: the
+// adversarial failure timing. It is the first consumer of fuzz/fault: the
 // whole fault rig is the single fault.FS wrap below.
 //
 // SAFETY: pure in-memory (MemMapFs) under a fault wrapper; no disk, network, or
@@ -91,4 +90,90 @@ func FuzzStoreFaultTolerance(f *testing.F) {
 			t.Fatalf("log unrecoverable after transient faults: loadOrderedForTest: %v", err)
 		}
 	})
+}
+
+// op codes for the fault-tolerance program.
+const (
+	opAppend byte = iota
+	opBatch
+	opReopen
+)
+
+// progReader reads the fuzz program one byte at a time, yielding 0 past the end.
+type progReader struct {
+	b   []byte
+	pos int
+}
+
+func (r *progReader) more() bool { return r.pos < len(r.b) }
+
+func (r *progReader) next() byte {
+	if r.pos >= len(r.b) {
+		return 0
+	}
+	v := r.b[r.pos]
+	r.pos++
+	return v
+}
+
+var (
+	fuzzJobIDs   = []string{"job_1", "job_2", "job_3"}
+	fuzzSessions = []string{"s1", "s2"}
+	fuzzStatuses = []Status{StatusCompleted, StatusFailed, StatusCancelled, StatusStopped}
+	fuzzEpoch    = time.Unix(1_700_000_000, 0).UTC()
+)
+
+// drawEvent builds one legal Event from the program bytes with a deterministic
+// timestamp.
+func drawEvent(r *progReader, ec *int) Event {
+	*ec++
+	e := Event{
+		TS:    fuzzEpoch.Add(time.Duration(*ec) * time.Second),
+		JobID: fuzzJobIDs[int(r.next())%len(fuzzJobIDs)],
+	}
+	sess := fuzzSessions[int(r.next())%len(fuzzSessions)]
+	switch r.next() % 10 {
+	case 0:
+		e.Kind = EventJobStarted
+		e.Type = JobShell
+		e.Command = "cmd"
+		e.OwnerSessionID = sess
+		e.VisibleToSession = sess
+	case 1:
+		e.Kind = EventJobNotificationConsumed
+		e.TerminalGen = "tg1"
+	case 2:
+		e.Kind = EventJobStarted
+		e.Type = JobShell
+		e.Command = "cmd-alt"
+		e.OwnerSessionID = sess
+		e.VisibleToSession = sess
+	case 3:
+		e.Kind = EventJobFinished
+		e.Status = fuzzStatuses[int(r.next())%len(fuzzStatuses)]
+		e.TerminalGen = "tg1"
+	case 4:
+		e.Kind = EventJobNotificationPending
+		e.TerminalGen = "tg1"
+	case 5:
+		e.Kind = EventJobNotificationDelivered
+		e.TerminalGen = "tg1"
+	case 6:
+		e.Kind = EventWatchRegistered
+		e.WatchID = "watch_" + sess
+		e.Watch = &WatchEvent{Generation: "wg1", OwnerSessionID: sess, VisibleSessionID: sess, Target: "job_target", ConfigHash: "h1"}
+	case 7:
+		e.Kind = EventWatchCleared
+		e.WatchID = "watch_" + sess
+		e.Watch = &WatchEvent{Generation: "wg1", EndReason: "done"}
+	case 8:
+		e.Kind = EventWatchSendPending
+		e.WatchSend = &WatchSendState{
+			Key:        WatchSendKey{VisibleSessionID: sess, WatchID: "watch_" + sess, WatchTarget: "job_t", ResolvedWatchedIdentity: "job_t", ResolvedSendTo: sess, WatchGeneration: "wg1"},
+			DeliveryID: "wd1",
+			UpdateSeq:  uint64(*ec),
+			Frame:      "m",
+		}
+	}
+	return e
 }

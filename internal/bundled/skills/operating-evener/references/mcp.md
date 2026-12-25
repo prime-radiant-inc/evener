@@ -16,13 +16,13 @@ Later entries replace a whole server entry of the same name; fields are not merg
 The project file is used only after the user approves its exact content, because its servers run on their machine. Until then a session starts without them and shows a warning. The user approves it in **Project settings** with **Trust this file**, or in a terminal:
 
 ```sh
-evener mcp trust                  # show the file and its hash
+evener mcp trust                  # show each file and its hash
 evener mcp trust --approve HASH   # approve that content
 ```
 
-After you add or change a project server, tell the user the file is waiting for their review; approving it is their decision. For unattended runs, `evener --trust-project-mcp "task"` or `evener serve --trust-project-mcp` accepts the file for that run and records nothing.
+After you add or change a project server, tell the user the file is waiting for their review; approving it is their decision. For unattended runs, `evener --trust-project-mcp "task"` or `evener serve --trust-project-mcp` accepts the project's MCP files for that run and records nothing.
 
-A missing global or project file is fine, and `logout` reads the project file without approval. A malformed one is skipped with a warning. A bad `--mcp-config` file or `--mcp` value stops the run. `EVENER_NO_USER_SKILLS=1` also turns off the global file. Plugins add servers from `.mcp.json` and the manifest's `mcpServers` (the manifest wins), named `plugin_<plugin>_<server>`.
+A missing global or project file is fine, and `logout` reads the project file without approval. A malformed one is skipped with a warning. A bad `--mcp-config` file or `--mcp` value stops the run. A file inside the project that only its launch settings name in `mcp_configs` follows the project file's rules instead: approval first, no `$(command)`, and skipped with a warning if missing or malformed. `EVENER_NO_USER_SKILLS=1` also turns off the global file. Plugins add servers from `.mcp.json` and the manifest's `mcpServers` (the manifest wins), named `plugin_<plugin>_<server>`.
 
 **Settings → Extensions → MCP servers** also edits two lists for a host: **MCP config files** (absolute paths, `mcp_configs`) and **Inline MCP servers** (`name command args...`, with spaces and no colon).
 
@@ -57,9 +57,9 @@ Variables must be set on the session host before launch; for the web app, in the
 
 ## Expansion and sandbox
 
-String fields expand `$NAME`, `${NAME}`, `${NAME:-default}` (used when unset or empty), and `$$` (a literal dollar). An unresolved variable fails that file. The global file and `--mcp-config` files also expand `$(command)`, which **runs on the host when the config loads**. Project and plugin files reject `$(command)`.
+String fields expand `$NAME`, `${NAME}`, `${NAME:-default}` (used when unset or empty), and `$$` (a literal dollar). An unresolved variable drops only that server from the global file, with a warning; elsewhere it normally fails the whole file. The global file and `--mcp-config` files also expand `$(command)`, which **runs on the host when the config loads**. Project and plugin files reject `$(command)`.
 
-With a sandbox on, `stdio` servers run inside it, so the executable must be readable there. The sandbox removes secret environment variables; values in `env` are passed in. A project file grants no extra filesystem access.
+With a sandbox on, `stdio` servers run inside it, so the executable must be readable there. The sandbox removes secret environment variables; values in `env` are passed in. `.evener/mcp.json` grants no extra filesystem access.
 
 ## Tools and failures
 

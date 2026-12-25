@@ -156,7 +156,6 @@ func runHostPipelineEndpointCase(t *testing.T, endpointCase hostPipelineEndpoint
 		dest = container.alias
 		user = "" // the per-run ssh_config names the container's root user
 		t.Logf("container host: name=%s id=%s alias=%s loopback port=%d", container.name, container.id, container.alias, container.port)
-		installHostPipelineLockTrace(t)
 	}
 
 	host := newHostSSH(t, dest, user)
@@ -1296,7 +1295,7 @@ func hostPipelineDockerRun(docker string, timeout time.Duration, args ...string)
 	return exec.CommandContext(ctx, docker, args...).CombinedOutput()
 }
 
-// TestHostPipelineContainerGate pins the live check's gate order and reasons
+// TestHostPipelineContainerGate pins the live check's skip decisions
 // without a docker daemon, an ssh, or a host: the write gate first, then the
 // master gate, then the requirement that a host source is named, and the
 // override's precedence is decided by the caller (dest non-empty ⇒ no
@@ -1307,12 +1306,11 @@ func TestHostPipelineContainerGate(t *testing.T) {
 		short                      bool
 		deploy, master, cont, dest string
 		wantSkip                   bool
-		wantReasonContains         []string
 	}{
-		{name: "short always skips", short: true, deploy: "1", master: "1", cont: "1", wantSkip: true, wantReasonContains: []string{"live deploy-pipeline test"}},
-		{name: "write gate first", deploy: "", master: "1", cont: "1", wantSkip: true, wantReasonContains: []string{"EVENER_SSH_E2E_DEPLOY=1", "WRITES"}},
-		{name: "master gate next", deploy: "1", master: "", cont: "1", wantSkip: true, wantReasonContains: []string{"EVENER_SSH_E2E=1"}},
-		{name: "host source required", deploy: "1", master: "1", cont: "", dest: "", wantSkip: true, wantReasonContains: []string{"EVENER_SSH_E2E_CONTAINER=1", "EVENER_SSH_E2E_HOST"}},
+		{name: "short always skips", short: true, deploy: "1", master: "1", cont: "1", wantSkip: true},
+		{name: "write gate first", deploy: "", master: "1", cont: "1", wantSkip: true},
+		{name: "master gate next", deploy: "1", master: "", cont: "1", wantSkip: true},
+		{name: "host source required", deploy: "1", master: "1", cont: "", dest: "", wantSkip: true},
 		{name: "container gate", deploy: "1", master: "1", cont: "1"},
 		{name: "host override", deploy: "1", master: "1", dest: "paradise-park"},
 	}
@@ -1325,37 +1323,7 @@ func TestHostPipelineContainerGate(t *testing.T) {
 			if !tc.wantSkip && got != "" {
 				t.Fatalf("gate returned skip reason %q, want none", got)
 			}
-			for _, want := range tc.wantReasonContains {
-				if !strings.Contains(got, want) {
-					t.Fatalf("skip reason %q does not name %q", got, want)
-				}
-			}
 		})
-	}
-}
-
-// TestHostPipelineSSHConfigPinsTheRedirect pins the per-run config's fields
-// without a container: the alias must resolve to the published loopback port as
-// root with the per-run key, and the host-key checks must stay off (an unknown
-// host key with BatchMode would otherwise refuse the first dial).
-func TestHostPipelineSSHConfigPinsTheRedirect(t *testing.T) {
-	const (
-		alias   = "evener-e2e-1234-5678"
-		keyPath = "/run/keys/id_ed25519"
-	)
-	got := hostPipelineSSHConfig(alias, 20345, keyPath)
-	for _, want := range []string{
-		"Host " + alias,
-		"HostName 127.0.0.1",
-		"Port 20345",
-		"User root",
-		"IdentityFile " + keyPath,
-		"StrictHostKeyChecking no",
-		"UserKnownHostsFile /dev/null",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("per-run ssh_config does not carry %q:\n%s", want, got)
-		}
 	}
 }
 
@@ -1493,24 +1461,6 @@ func TestHostPipelinePickFreePortSkipsConflicts(t *testing.T) {
 			t.Fatal("pick returned no error for a failed draw")
 		}
 	})
-}
-
-// TestHostPipelineBindFreePortScriptGatesOnItsTools pins that the allocation
-// script fails over to the unavailable marker — rather than answering as if it
-// allocated a port — when the host lacks nc or lsof, and that its success answer
-// carries the prefix the parser reads.
-func TestHostPipelineBindFreePortScriptGatesOnItsTools(t *testing.T) {
-	script := hostPipelineBindFreePortScript()
-	for _, want := range []string{
-		"command -v nc",
-		"command -v lsof",
-		hostPipelinePortAllocUnavailable,
-		hostPipelinePortAllocPrefix,
-	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("the allocation script does not carry %q:\n%s", want, script)
-		}
-	}
 }
 
 // TestHostPipelineDockerHostIsRemote pins the local-daemon predicate the

@@ -39,8 +39,6 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-var exitProcess = os.Exit
-
 // configureHermeticRunEnv hides the operator's user-global sources from every
 // run: it sets EVENER_NO_USER_SKILLS so neither an in-process live session
 // nor a spawned evener child advertises the operator's home skills, user
@@ -73,7 +71,7 @@ func configureHermeticRunEnv(inheritOperatorEnv bool) {
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "evener-fluency:", err)
-		exitProcess(1)
+		os.Exit(1)
 	}
 }
 
@@ -816,7 +814,7 @@ func computeProbeMetrics(ctx context.Context, stateDir string, wireNames map[str
 		return m, nil //nolint:nilerr // absent root session is a classified no-run state, not a metrics failure
 	}
 	seenReadTargets := map[string]bool{}
-	tr, err := runnerReadTranscript(ctx, stateDir, rootID, doctor.TranscriptOpts{})
+	tr, err := doctor.Transcript(ctx, stateDir, rootID, doctor.TranscriptOpts{})
 	if err != nil {
 		return m, err
 	}
@@ -1188,7 +1186,6 @@ type liveKick struct {
 
 var runnerLoadClient = cmdutil.LoadClient
 var runnerAttachAPILogger = cmdutil.AttachAPILogger
-var runnerMarshalEvent = json.Marshal
 var runnerProbeSandboxHost = func() sandbox.HostFacts { return sandbox.RealProber{}.Probe() }
 
 // liveProbeSandboxHost scopes the live harness's sandbox to the probe's WorkDir:
@@ -1346,7 +1343,7 @@ func runLiveProbe(ctx context.Context, cfg runConfig, probe probeFile, res *prob
 	go func() {
 		defer close(eventsDone)
 		for ev := range sess.Events() {
-			line, err := runnerMarshalEvent(ev)
+			line, err := json.Marshal(ev)
 			if err != nil {
 				continue
 			}
@@ -1502,7 +1499,7 @@ func walkTranscripts(ctx context.Context, stateDir string, opts doctor.Transcrip
 		if !ok || id == "" {
 			continue
 		}
-		tr, err := runnerReadTranscript(ctx, stateDir, id, opts)
+		tr, err := doctor.Transcript(ctx, stateDir, id, opts)
 		if err != nil {
 			return err
 		}
@@ -1668,8 +1665,6 @@ func allTranscriptToolCounts(ctx context.Context, stateDir string) (map[string]i
 	}
 	return counts, nil
 }
-
-var runnerReadTranscript = doctor.Transcript
 
 func rootSessionID(stateDir string) (string, error) {
 	matches, err := filepath.Glob(filepath.Join(schema.SessionsDir(stateDir), "*"+schema.SessionMetaSuffix))
@@ -1953,7 +1948,7 @@ func writeProbeResult(outDir string, res probeResult) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := runnerMarshalProbeResult(res, "", "  ")
+	data, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -1962,7 +1957,7 @@ func writeProbeResult(outDir string, res probeResult) error {
 	}
 	jsonl := filepath.Join(outDir, "results.jsonl")
 	line, _ := json.Marshal(res)
-	f, err := runnerOpenResultAppend(jsonl, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(jsonl, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
@@ -1973,19 +1968,6 @@ func writeProbeResult(outDir string, res probeResult) error {
 		return err
 	}
 	return f.Close()
-}
-
-type resultAppendFile interface {
-	Write([]byte) (int, error)
-	Close() error
-}
-
-var runnerMarshalProbeResult = func(res probeResult, prefix, indent string) ([]byte, error) {
-	return json.MarshalIndent(res, prefix, indent)
-}
-
-var runnerOpenResultAppend = func(name string, flag int, perm os.FileMode) (resultAppendFile, error) {
-	return os.OpenFile(name, flag, perm)
 }
 
 func writeSummary(outDir string, results []probeResult) error {
@@ -2000,14 +1982,12 @@ func writeSummary(outDir string, results []probeResult) error {
 	for _, res := range results {
 		rows = append(rows, row{Probe: res.Probe, Tool: res.Tool, Model: res.Model, Status: res.Status, Findings: len(res.Findings)})
 	}
-	data, err := runnerMarshalSummary(rows, "", "  ")
+	data, err := json.MarshalIndent(rows, "", "  ")
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(outDir, "summary.json"), append(data, '\n'), 0o644)
 }
-
-var runnerMarshalSummary = json.MarshalIndent
 
 func formatCounts(counts map[string]int) string {
 	if len(counts) == 0 {

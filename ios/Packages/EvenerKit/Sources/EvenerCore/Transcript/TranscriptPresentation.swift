@@ -1151,9 +1151,7 @@ public final class TranscriptPresentation {
     /// person sent it, and wants to see it go.
     private func noticeSends(_ rows: [PendingRow], firstArrangement: Bool) {
         var waiting = Set<String>()
-        for row in rows {
-            if case .pending = row.origin { waiting.insert(row.id) }
-        }
+        for row in rows where row.sentHere { waiting.insert(row.id) }
         if !firstArrangement, !waiting.isSubset(of: ownWaiting) { sends += 1 }
         ownWaiting = waiting
     }
