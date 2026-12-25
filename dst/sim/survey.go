@@ -5,6 +5,7 @@ package sim
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -59,6 +60,9 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 		var s map[string][]string
 		_ = json.Unmarshal(c.do(map[string]any{"op": "screen"}), &s)
 		screens[c.ID] = s
+		if b, err := json.MarshalIndent(s, "", " "); err == nil && w.Keep {
+			_ = os.WriteFile(w.path(fmt.Sprintf("log/%s.screen%d.json", c.ID, chat.Slot)), b, 0o600)
+		}
 	}
 	for _, c := range asked {
 		fresh, own := screens[freshOf(c)], screens[c.ID]

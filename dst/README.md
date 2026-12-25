@@ -42,7 +42,8 @@ sources refuses to start.
 Useful flags: `-twice` (run each plan again at other memory addresses and report a
 difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these
 features), `-want REGEX` (with `-shrink`: the problem to keep), `-keep` (copy the disk to
-`ROOT/kept`; client wire logs are in `kept/log/<client>.jsonl`, daemon logs in
+`ROOT/kept`; client wire logs are in `kept/log/<client>.jsonl`, what each client showed at the
+end in `kept/log/<client>.screen<chat>.json`, daemon logs in
 `kept/home/.local/state/evener/run/logs`), `-show` (what each client shows at the
 end), `-results FILE` (one JSON line per run), `-limit 60s`, `-root DIR` (a
 directory of its own for each simulator that runs at the same time).
