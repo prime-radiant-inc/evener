@@ -957,9 +957,10 @@ func (r *Runner) endedByDisk(rec *Record, c *Call) bool {
 // disturbed reports whether the daemon that asked for this answer was killed
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
-	saving := int64(3e5)
-	if r.Plan.Lag > 0 {
-		saving += 4e6 // a goroutine may get no processor for that long
+	saving, late := int64(3e5), int64(underWay)
+	if r.Plan.Lag > 0 { // a goroutine, of the provider too, may get no processor for that long
+		saving += 4e6
+		late += 4e6
 	}
 	for _, s := range r.Plan.Steps { // a daemon that is held has not come to write it
 		if s.When != nil && s.When.On == "daemon" {
@@ -968,7 +969,7 @@ func (r *Runner) disturbed(c *Call) bool {
 	}
 	for _, d := range r.Ends {
 		// A request on its way outlives the daemon that sent it.
-		from, until := c.At-underWay, d.At
+		from, until := c.At-late, d.At
 		if d.Why == "died" && d.chat != nil && !slices.ContainsFunc(d.chat.daemons, func(p *kernel.Proc) bool {
 			began := time.Unix(0, p.Start).Sub(r.W.Start).Microseconds()
 			return began >= d.At && began <= c.At
@@ -1047,6 +1048,9 @@ func (r *Runner) checkMemory() {
 	seen := map[string][]string{} // by conversation: what the request before held
 	for _, c := range r.W.Provider.Calls {
 		if c.Side || len(c.Users) == 0 {
+			continue
+		}
+		if r.Plan.Lag > 0 && r.disturbed(c) { // noted late, it can be older than the one before it
 			continue
 		}
 		before := seen[c.Session]
