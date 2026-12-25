@@ -731,6 +731,23 @@ struct ThreadStoreTests {
         handle.release()
     }
 
+    @Test func aHistoryStaysUnreadableThroughAnotherFailureUntilAReadLands() async throws {
+        let handle = try await openedThenHistoryFailed()
+        #expect(handle.store.historyUnreadable)
+        wire.fail(historyRead, with: HubConnectionError.connectionLost)
+        clock.advance(by: .seconds(1))
+        await settled(handle.store, reads: 3)
+        #expect(handle.store.readFailure == ThreadReadFailure(errorInfo: nil, permanent: false))
+        #expect(handle.store.historyUnreadable)
+
+        serve([K.turn("t1", 1, [K.item("t1", 0)])])
+        await clock.waitForSleeper()
+        clock.advance(by: .seconds(2))
+        await settled(handle.store, reads: 4)
+        #expect(!handle.store.historyUnreadable)
+        handle.release()
+    }
+
     @Test func anEventThatReadsAFailedHistoryEndsItsRetry() async throws {
         let handle = try await openedThenHistoryFailed()
         serve([K.turn("t1", 1, [K.item("t1", 0)])])

@@ -26,10 +26,6 @@ extension ThreadStore: MutationThreadSource {
         return model.map(MutationTarget.init) ?? restoredTarget ?? MutationTarget(ref: ref, threadId: "", instanceId: nil)
     }
 
-    public var historyUnreadable: Bool {
-        readFailure?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue
-    }
-
     public func reread() async throws -> ThreadHistoryReadResponse {
         try await readLatestWindow()
     }
