@@ -128,6 +128,7 @@ function intentFor(request: NativeMutationRequest): MutationIntent {
 	}
 	const composer = request.composer;
 	const input = request.display ?? request.input;
+	const sourceMutationId = request.kind === "promote" ? request.queueEntry.clientMutationId : undefined;
 	return {
 		targetRef: nativeMutationTargetKey(request.hubId, request.targetRef),
 		threadId: request.threadId,
@@ -148,7 +149,8 @@ function intentFor(request: NativeMutationRequest): MutationIntent {
 					...(composer.mentions === undefined ? {} : { composerMentions: composer.mentions }),
 				}),
 		...(request.draftCaptureToken === undefined ? {} : { draftCaptureToken: request.draftCaptureToken }),
-		optimisticDisplay: request.kind === "interrupt" ? { method } : { method, input },
+		optimisticDisplay:
+			request.kind === "interrupt" ? { method } : { method, input, ...(sourceMutationId ? { sourceMutationId } : {}) },
 	};
 }
 
@@ -336,6 +338,14 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		const discarded = await this.storage.discardRecovery(clientMutationId, targetRef);
 		this.#notifyStorageChange([targetRef]);
 		return discarded;
+	}
+
+	// Refused promotes whose message arrived after all (deliveredIds, the
+	// transcript's proof). It notifies only for a row it retired: the screen
+	// asks again on every storage change while one is left.
+	async retireDeliveredPromotes(targetRef: string, deliveredIds: ReadonlySet<string>): Promise<void> {
+		const retired = await this.storage.retireDeliveredPromoteRecoveries(targetRef, deliveredIds);
+		if (retired.length > 0) this.#notifyStorageChange([targetRef]);
 	}
 
 	async editQueuedMessage(id: string, targetKey: string): Promise<MutationRecoveryRecord | undefined> {

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { MutationOutbox, type MutationIntent } from "@evener/appwire-client/state/mutation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { MutationOutboxSQLite, type Row } from "./mutationOutboxStorage";
+import { MutationOutboxSQLite, refusedPromoteSource, type Row } from "./mutationOutboxStorage";
 import type { SqliteSync } from "./sqliteSync";
 import { openSqliteSyncDouble, type SqliteDoubleDatabase } from "./sqliteSync.testkit";
 
@@ -1684,4 +1684,17 @@ test("a failed accepted_at backfill rolls the column back, so the next start mig
 	openStorage();
 
 	await expect(storage.pruneUnlistedAccepted(TARGET, 1000, new Set())).resolves.toEqual(["mutation-old"]);
+});
+
+test("a refused promote names its message only while nobody edited it", () => {
+	const refused = {
+		targetRef: "target",
+		clientMutationId: "promote",
+		method: "turn/promoteQueuedAsSteer",
+		recoveryKind: "rejected",
+		optimisticDisplay: { method: "turn/promoteQueuedAsSteer", input: [], sourceMutationId: "source" },
+	} as unknown as Parameters<typeof refusedPromoteSource>[0];
+	expect(refusedPromoteSource(refused)).toBe("source");
+	expect(refusedPromoteSource({ ...refused, compositionRevision: 1 })).toBeUndefined();
+	expect(refusedPromoteSource({ ...refused, optimisticDisplay: null })).toBeUndefined();
 });

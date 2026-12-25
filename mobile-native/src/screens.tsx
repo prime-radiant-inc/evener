@@ -1,6 +1,6 @@
 import { canWriteSharedNotes, sessionHosts } from "@evener/appwire-client";
 import { isValidTranscriptRef } from "@evener/appwire-client";
-import { reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
+import { deliveredSourceIds, reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
 import type { FileReference } from "@evener/appwire-client/docContent";
 import { ownPendingTurnInput } from "@evener/appwire-client/state/mutation";
 import { useHeaderHeight } from "@react-navigation/elements";
@@ -73,6 +73,7 @@ import { canComposeFor, conversationControls, queueActionRefusal } from "./conve
 import { submitGoalCommand } from "./goalCommand";
 import type { HubRoutes } from "./hub/hubSheetContext";
 import { ImageAttachments } from "./ImageAttachments";
+import { refusedPromoteSource } from "./mutationOutboxStorage";
 import { projectNativeMutationRecovery, RecoveryFailure, useRecoveryPanel } from "./MutationRecoveryPanel";
 import { useNativePreferences } from "./NativePreferencesProvider";
 import { useComposerDraft } from "./session/useComposerDraft";
@@ -3093,9 +3094,27 @@ function ConversationScreenView({
 		...parkedRecoveryIds,
 		...(draft.record.completedCommandRecoveryIds ?? []),
 	];
-	const recoveryRows = projectNativeMutationRecovery(recovery.targetKey, recovery.snapshot).filter(
-		(row) => row.status !== "editing" || !representedRecoveryIds.includes(row.clientMutationId),
+	// A refused steer whose message the transcript shows is not undelivered
+	// work: it leaves the screen at once, and storage behind it.
+	const steerRefused = recovery.snapshot?.recovery.some((row) => refusedPromoteSource(row) !== undefined) ?? false;
+	const deliveredIds = useMemo(
+		() => (steerRefused && conversation ? deliveredSourceIds(conversation) : new Set<string>()),
+		[steerRefused, conversation],
 	);
+	const steerArrived = (row: Parameters<typeof refusedPromoteSource>[0]) =>
+		deliveredIds.has(refusedPromoteSource(row) ?? "");
+	const someSteerArrived = recovery.snapshot?.recovery.some(steerArrived) ?? false;
+	useEffect(() => {
+		if (!someSteerArrived) return;
+		// A failed write leaves the row in storage for the next change to retire.
+		void getNativeMutationRuntime()
+			.retireDeliveredPromotes(recovery.targetKey, deliveredIds)
+			.catch(() => undefined);
+	}, [someSteerArrived, deliveredIds, recovery.targetKey, recovery.snapshot]);
+	const recoveryRows = projectNativeMutationRecovery(recovery.targetKey, recovery.snapshot).filter((row) => {
+		if (steerArrived(row.record)) return false;
+		return row.status !== "editing" || !representedRecoveryIds.includes(row.clientMutationId);
+	});
 	// Primitive draft dependencies leave ordinary typing alone. Storage changes,
 	// readiness and explicit Retry re-enter the serialized coordinator, which
 	// uses fresh exact-source proof, never absence from an outbox projection.
@@ -3357,7 +3376,9 @@ function ConversationScreenView({
 		threadId: string,
 		instanceId: string,
 		texts: readonly string[],
-		request: { kind: "promote"; queueEntry: QueueEntryRef } | { kind: "steer"; expectedQueueRevision: number },
+		request:
+			| { kind: "promote"; queueEntry: QueueEntryRef & { clientMutationId?: string } }
+			| { kind: "steer"; expectedQueueRevision: number },
 	): Promise<boolean> {
 		try {
 			await mutationSubmitter.submit({
@@ -3393,7 +3414,7 @@ function ConversationScreenView({
 			if (queueActionRefusal(live, "promote") !== null) return STEER_FAILED;
 			const promoted = await steerWithQueued(live.threadId, instanceId, [queuedMessageText(live.queue, target.index)], {
 				kind: "promote",
-				queueEntry: target,
+				queueEntry: { ...target, clientMutationId: live.queue?.clientMutationIds?.[target.index] },
 			});
 			return promoted ? null : STEER_FAILED;
 		}

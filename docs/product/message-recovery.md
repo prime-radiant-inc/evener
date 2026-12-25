@@ -51,6 +51,11 @@ Controls follow that ownership, not the preview text or connection status.
   Removing a local promotion leaves its original daemon queue entry intact.
   Editing a content-bearing drain restores its composer input, not the daemon
   queue preview.
+- In the mobile app, a refused promotion names the queued message it was for,
+  and its unedited row leaves the screen and local storage once the transcript
+  shows that message. The row stays while the message is still queued, when the
+  queue entry was removed instead of delivered, and when the person edited it.
+  A promotion that names no source message stays until discarded.
 - Unattempted rows appear once as the transcript's pending row in the
   live-edge trailing region, never twice. In-flight and remote rows remain. A
   move back to the local queue after an explicit refusal is not announced as

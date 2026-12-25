@@ -34,6 +34,7 @@ import {
 	acceptedRecord,
 	canEditQueuedMessage,
 	canRemoveQueuedMessage,
+	COMPOSER_METHODS,
 	createSecureUUID,
 	matchesQueuedMessageSnapshot,
 	PENDING_TURN_METHODS,
@@ -48,6 +49,15 @@ import { type SqliteSync, type SqliteSyncRunResult, withSavepoint } from "./sqli
 // of a bare Web Crypto global React Native does not guarantee.
 export function nativeRandomSource(): SecureRandomSource {
 	return { randomUUID: Crypto.randomUUID, getRandomValues: Crypto.getRandomValues };
+}
+
+/** The message an unedited, refused promote was for, by its own mutation id;
+ * undefined for any other record, and for a promote that doesn't name one. */
+export function refusedPromoteSource(record: MutationRecoveryRecord<MutationAttachmentRef>): string | undefined {
+	if (record.recoveryKind !== "rejected" || record.method !== COMPOSER_METHODS.promote) return undefined;
+	if ((record.compositionRevision ?? 0) > 0) return undefined;
+	const source = (record.optimisticDisplay as { sourceMutationId?: unknown } | null)?.sourceMutationId;
+	return typeof source === "string" ? source : undefined;
 }
 
 function changedRows(result: SqliteSyncRunResult): number {
@@ -938,15 +948,8 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		if (settledSourceIds.size === 0) return [];
 		const retired: string[] = [];
 		for (const record of await this.listRecovery(targetRef)) {
-			if (record.recoveryKind !== "rejected") continue;
-			if (record.method !== "turn/promoteQueuedAsSteer") continue;
-			if ((record.compositionRevision ?? 0) > 0) continue;
-			const display = record.optimisticDisplay;
-			const displaySource: Record<string, unknown> | undefined =
-				display !== null && typeof display === "object" ? (display as Record<string, unknown>) : undefined;
-			const sourceMutationId =
-				typeof displaySource?.sourceMutationId === "string" ? displaySource.sourceMutationId : undefined;
-			if (sourceMutationId === undefined || !settledSourceIds.has(sourceMutationId)) continue;
+			const source = refusedPromoteSource(record);
+			if (source === undefined || !settledSourceIds.has(source)) continue;
 			await this.discardRecovery(record.clientMutationId, targetRef);
 			retired.push(record.clientMutationId);
 		}

@@ -38,7 +38,12 @@ interface ConversationMutationTarget extends ConversationMutationContext {
 export type ConversationMutationRequest = ConversationMutationTarget &
 	(
 		| { readonly kind: "send" | "steer" | "queue" | "interrupt" }
-		| { readonly kind: "promote"; readonly queueEntry: { readonly index: number; readonly id: string } }
+		| {
+				readonly kind: "promote";
+				/** clientMutationId is the queued message's own, when the queue
+				 * names it: it tells later whether the message arrived. */
+				readonly queueEntry: { readonly index: number; readonly id: string; readonly clientMutationId?: string };
+		  }
 	);
 
 export type ConversationMutationKind = ConversationMutationRequest["kind"];
