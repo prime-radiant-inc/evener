@@ -414,9 +414,7 @@ func TestWatchSendForAReceiverThatIsAwayLetsItsSourceBeStopped(t *testing.T) {
 	}
 	finished, _ := stoppedGenerationFinishEvent(delegateLease{delegateID: "dlg_source", generation: 2}, nil, time.Unix(300, 0).UTC())
 	appendControllerEvents(t, c, finished)
-	ctx, cancel := context.WithTimeout(tripwireCtx(t), 5*time.Second)
-	defer cancel()
-	if err := c.drainStop(ctx, stop, fixture.root); err != nil {
+	if err := c.drainStop(tripwireCtx(t), stop, fixture.root); err != nil {
 		t.Fatalf("the stop of the source did not complete: %v", err)
 	}
 }

@@ -472,7 +472,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 			}
 			return false, appendErr
 		}
-		if err := jm.armAcceptedStableWatchFrame(controller, receiver, takerID, cfg, state, attentionID); err != nil {
+		if err := jm.armAcceptedStableWatchFrame(controller, receiver, takerID, cfg, state); err != nil {
 			return false, err
 		}
 		if err := jm.settleWatchSendDelivered(cfg, state); err != nil {
@@ -484,7 +484,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	if appendErr != nil {
 		return false, appendErr
 	}
-	if err := jm.armAcceptedStableWatchFrame(controller, receiver, takerID, cfg, state, attentionID); err != nil {
+	if err := jm.armAcceptedStableWatchFrame(controller, receiver, takerID, cfg, state); err != nil {
 		return false, err
 	}
 	if err := jm.settleWatchSendDelivered(cfg, state); err != nil {
@@ -523,8 +523,8 @@ func (jm *jobManager) noteUnsettledWatchSend(cfg *watchConfig, state jobstore.Wa
 // durably taken. A failed arm notes the frame like a failed acknowledgement:
 // while it stays pending a redelivery re-arms it, and once a replacement
 // coalesces over it the settlement retry arms and acknowledges it.
-func (jm *jobManager) armAcceptedStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID string, cfg *watchConfig, state jobstore.WatchSendState, attentionID string) error {
-	err := jm.armStableWatchFrame(controller, receiver, receiverDelegateID, attentionID)
+func (jm *jobManager) armAcceptedStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID string, cfg *watchConfig, state jobstore.WatchSendState) error {
+	err := jm.armStableWatchFrame(controller, receiver, receiverDelegateID, cfg, state)
 	if err != nil {
 		jm.noteUnsettledWatchSend(cfg, state, true)
 	}
@@ -533,13 +533,32 @@ func (jm *jobManager) armAcceptedStableWatchFrame(controller *delegateTreeContro
 
 // armStableWatchFrame arms a stable watch frame's attention on its receiver,
 // failing as stableWatchArmFailure says when a test sets it.
-func (jm *jobManager) armStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID, attentionID string) error {
+func (jm *jobManager) armStableWatchFrame(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID string, cfg *watchConfig, state jobstore.WatchSendState) error {
+	attentionID := stableWatchAttentionID(state)
 	if jm.stableWatchArmFailure != nil {
 		if err := jm.stableWatchArmFailure(attentionID); err != nil {
 			return err
 		}
 	}
-	return armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
+	if receiverDelegateID == "" {
+		return armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
+	}
+	controller.noteNewsSavedAt(attentionID, watchNewsSavedAt(cfg, state))
+	err := armStableWatchAttention(controller, receiver, receiverDelegateID, attentionID)
+	if err == nil {
+		controller.forgetNewsSavedAt(attentionID)
+	}
+	return err
+}
+
+// watchNewsSavedAt is when the news of a send arose. The end notice of a watch
+// that this process never ran is written by a restart and tells of the process
+// before it, so its own time says nothing.
+func watchNewsSavedAt(cfg *watchConfig, state jobstore.WatchSendState) time.Time {
+	if state.EndNotice && cfg.createdAt.IsZero() {
+		return time.Time{}
+	}
+	return state.UpdatedAt
 }
 
 func armStableWatchAttention(controller *delegateTreeController, receiver delegateDeliveryReceiver, receiverDelegateID, attentionID string) error {
