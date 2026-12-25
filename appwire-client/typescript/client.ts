@@ -246,6 +246,7 @@ const FEATURE_OPTIONAL_KEYS = [
   "transcriptDisplaySettings",
   "keybindingsSettings",
   "threadStartIdempotency",
+  "threadForkIdempotency",
   "fileInput",
   "mutationStatusV1",
   "historyOutlineV1",
