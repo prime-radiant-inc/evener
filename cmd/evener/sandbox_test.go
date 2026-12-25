@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -548,5 +549,21 @@ func TestReconcileClearSandboxClearsTheCarrierWithoutEnforcement(t *testing.T) {
 	reconcileClearSandbox(&resolvedOff, env)
 	if resolvedOff.Sandbox != "" || resolvedOff.SandboxNet != nil {
 		t.Errorf("an environment resolved to off left the carrier: Sandbox %q, SandboxNet %v", resolvedOff.Sandbox, resolvedOff.SandboxNet)
+	}
+}
+
+// The production host probe describes this host: the facts the sandbox
+// resolves a mode against name the operating system and home it runs on.
+func TestDefaultSandboxHostProbeDescribesThisHost(t *testing.T) {
+	facts := probeSandboxHost()
+	if facts.OS != runtime.GOOS {
+		t.Errorf("probed OS = %q, want %q", facts.OS, runtime.GOOS)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.Home != home {
+		t.Errorf("probed home = %q, want %q", facts.Home, home)
 	}
 }

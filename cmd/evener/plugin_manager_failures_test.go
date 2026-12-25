@@ -22,7 +22,13 @@ type recordingPluginManager struct {
 	err     error
 	seedErr error
 	updated []plugins.UpgradedPlugin
-	calls   []string
+	// entry answers Install and Upgrade, entries answers UpdateAll, removed
+	// answers Gc and location answers a marketplace add.
+	entry    plugins.InstallEntry
+	entries  []plugins.InstallEntry
+	removed  []string
+	location string
+	calls    []string
 }
 
 func (m *recordingPluginManager) record(format string, args ...any) error {
@@ -39,11 +45,11 @@ func (m *recordingPluginManager) ListMarketplaces(context.Context) (plugins.Mark
 }
 
 func (m *recordingPluginManager) AddMarketplace(_ context.Context, _ string, src plugins.Source) (plugins.MarketplaceRef, error) {
-	return plugins.MarketplaceRef{}, m.record("AddMarketplace %s %s%s", src.Kind, src.Repo, src.URL)
+	return plugins.MarketplaceRef{InstallLocation: m.location}, m.record("AddMarketplace %s %s%s", src.Kind, src.Repo, src.URL)
 }
 
 func (m *recordingPluginManager) ReplaceMarketplace(_ context.Context, _ string, src plugins.Source) (plugins.MarketplaceRef, error) {
-	return plugins.MarketplaceRef{}, m.record("ReplaceMarketplace %s %s%s", src.Kind, src.Repo, src.URL)
+	return plugins.MarketplaceRef{InstallLocation: m.location}, m.record("ReplaceMarketplace %s %s%s", src.Kind, src.Repo, src.URL)
 }
 
 func (m *recordingPluginManager) RemoveMarketplace(_ context.Context, name string) error {
@@ -63,7 +69,7 @@ func (m *recordingPluginManager) List(context.Context) ([]plugins.ListItem, erro
 }
 
 func (m *recordingPluginManager) Install(_ context.Context, plugin, marketplace string) (plugins.InstallEntry, error) {
-	return plugins.InstallEntry{}, m.record("Install %s %s", plugin, marketplace)
+	return m.entry, m.record("Install %s %s", plugin, marketplace)
 }
 
 func (m *recordingPluginManager) Remove(_ context.Context, plugin, marketplace string) error {
@@ -75,11 +81,11 @@ func (m *recordingPluginManager) SetEnabled(_ context.Context, plugin, marketpla
 }
 
 func (m *recordingPluginManager) UpdateAll(context.Context) ([]plugins.InstallEntry, error) {
-	return nil, m.record("UpdateAll")
+	return m.entries, m.record("UpdateAll")
 }
 
 func (m *recordingPluginManager) Upgrade(_ context.Context, plugin, marketplace string) (plugins.InstallEntry, error) {
-	return plugins.InstallEntry{}, m.record("Upgrade %s %s", plugin, marketplace)
+	return m.entry, m.record("Upgrade %s %s", plugin, marketplace)
 }
 
 func (m *recordingPluginManager) SetAutoUpgrade(_ context.Context, plugin, marketplace string, on bool) error {
@@ -87,7 +93,7 @@ func (m *recordingPluginManager) SetAutoUpgrade(_ context.Context, plugin, marke
 }
 
 func (m *recordingPluginManager) Gc(context.Context) ([]string, error) {
-	return nil, m.record("Gc")
+	return m.removed, m.record("Gc")
 }
 
 func (m *recordingPluginManager) Doctor() ([]plugins.DoctorFinding, error) {
@@ -368,5 +374,36 @@ func TestPluginMarketplaceTableIsSortedByName(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"alpha", "bravo", "charlie"}) {
 		t.Fatalf("marketplace rows = %v, want name order", names)
+	}
+}
+
+// What a command reports is what the store did: the install location, the
+// versions reached and the directories removed come from the store's answer,
+// not from the command's own state.
+func TestPluginCommandsReportWhatTheStoreDid(t *testing.T) {
+	tests := []struct {
+		name  string
+		store recordingPluginManager
+		args  []string
+		want  []string
+	}{
+		{"marketplace add", recordingPluginManager{location: "/store/marketplaces/acme"}, []string{"marketplace", "add", "--yes", "acme/plugins"}, []string{"/store/marketplaces/acme"}},
+		{"install", recordingPluginManager{entry: plugins.InstallEntry{Version: "1.2.3", InstallPath: "/store/widget", Note: "restart-required"}}, []string{"install", "--yes", "widget@acme"}, []string{"1.2.3", "/store/widget", "restart-required"}},
+		{"upgrade", recordingPluginManager{entry: plugins.InstallEntry{Version: "2.0.1"}}, []string{"upgrade", "widget@acme"}, []string{"widget@acme", "2.0.1"}},
+		{"upgrade all", recordingPluginManager{entries: []plugins.InstallEntry{{Version: "3.1.4"}, {Version: "5.9.2"}}}, []string{"upgrade", "--all"}, []string{"3.1.4", "5.9.2"}},
+		{"gc", recordingPluginManager{removed: []string{"/store/cache/one", "/store/cache/two"}}, []string{"gc"}, []string{"/store/cache/one", "/store/cache/two"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, err := drivePlugin(t, &tc.store, tc.args...)
+			if err != nil {
+				t.Fatalf("runPlugin(%v): %v\n%s", tc.args, err, stderr)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("stdout = %q, want it to report %q", stdout, want)
+				}
+			}
+		})
 	}
 }

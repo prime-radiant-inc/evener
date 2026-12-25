@@ -7,12 +7,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/llm"
 )
@@ -290,4 +293,46 @@ func TestRunAppliesReasoningEffortToFreshAndResumedSessions(t *testing.T) {
 			t.Fatalf("resumed session reasoning effort = %q, want low", got)
 		}
 	})
+}
+
+// A sandboxed launch announces what its environment enforces on stderr, before
+// the turn; an unsandboxed launch announces nothing.
+func TestRunAnnouncesWhatTheSandboxEnforces(t *testing.T) {
+	runLaunch := func(t *testing.T, sandboxMode string) (announced, stderr string) {
+		t.Helper()
+		armRunSteps(t, "")
+		home := t.TempDir()
+		host := sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/bin/true", BwrapCapable: true}
+		inner := runProvisionSandbox
+		var provisioned *execenv.LocalExecutionEnvironment
+		runProvisionSandbox = func(env *execenv.LocalExecutionEnvironment, cfg *agent.SessionConfig, cwd string) error {
+			provisioned = env
+			if sandbox.ModeIsOff(cfg.Sandbox) {
+				return inner(env, cfg, cwd)
+			}
+			return cmdutil.ProvisionSandboxWithHost(env, cfg, cwd, host)
+		}
+		dir := t.TempDir()
+		var errOut bytes.Buffer
+		err := run(context.Background(), runConfig{
+			prompt: "ping", model: "openai/gpt-test", workDir: dir, stateDir: dir, sandboxMode: sandboxMode,
+			noDefaultMarketplaces: true, stdout: io.Discard, stderr: &errOut,
+		})
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		return sandboxEnforcementLine(provisioned), errOut.String()
+	}
+
+	line, stderr := runLaunch(t, "read-only")
+	if line == "" {
+		t.Fatal("the read-only environment has no enforcement line to announce")
+	}
+	if !strings.Contains(stderr, line) {
+		t.Errorf("stderr = %q, want the enforcement line %q", stderr, line)
+	}
+
+	if line, _ := runLaunch(t, ""); line != "" {
+		t.Errorf("an unsandboxed environment has the line %q", line)
+	}
 }
