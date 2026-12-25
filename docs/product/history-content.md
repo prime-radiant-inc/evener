@@ -141,10 +141,14 @@ present. Full delegate, job, and watch history stays on the
 A stored outline belongs to the projection that produced it, so a projection
 bump that changes a stored outline rebuilds the index from the journal
 and transcript instead of serving the older row. The whole index is derived:
-a read that meets damaged records, through any view, has it thrown away and
-rebuilt. A live session's read waits for the rebuild and answers; a hub's read
-of a saved session answers `transcriptIndexRebuilding` while its background
-repair runs. The transcript itself is only read.
+a read that meets damage, through any view, has it thrown away and rebuilt.
+Damage is a record or a string it names that is blank or lies past what the
+index counts, and a call id other than the one in the transcript entry it was
+taken from, without which a finished command would go on running. What an
+interrupted extension left past those counts is none: the next one takes the
+index up where they end. A live session's read waits for the rebuild and
+answers; a hub's read of a saved session answers `transcriptIndexRebuilding`
+while its background repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
@@ -218,8 +222,10 @@ process is left to that process.
 A daemon can also die after the swap and before it announces the replacement.
 Its marker then names the replacement, so the hub reads that session's record
 before it tells subscribers to read again. Subscriptions belong to the ref or
-thread a client named, not to the session that answers, and a resync reaches
-both.
+thread a client named, not to the session that answers. Whatever the hub itself
+tells the readers of a conversation, such as a resync or a new name, reaches both.
+A new name for a replacement that was cleared in turn is news to the readers of
+that session alone.
 
 A daemon from before `workspace_ref` drops the record when it resumes a
 replacement and saves it. The conversation then returns to the newest session
@@ -429,6 +435,14 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+A subagent that is used again, after its idle runtime was unloaded or its
+session closed, continues the history its readers hold. The daemon's updates go
+on from the last row it sent for that subagent, so they include the message the
+subagent was given, although that is recorded before the new runtime's first
+event. Readers keep what they hold and are not asked to read again. The
+[history registry](../../server/thread_histories.go) carries that position from
+one runtime to the next.
+
 Recording an entry also drops the live fragments the daemon has yet to publish
 for it. A reply recorded before its first fragment is published has no live
 preview, and readers see it once, from `history/updated`.
@@ -503,7 +517,7 @@ retired together.
 A client holds an unbroken run of rows down from the live end and one cursor
 for what is older. A latest-window read that merges into held rows returns a
 cursor of its own, for the rows below its window. One rule decides which of
-the two continues, on the web and in the Expo app
+the two continues
 ([`olderFrontier.ts`](../../appwire-client/typescript/olderFrontier.ts)):
 
 - The held cursor, or the held end of history, continues while held rows reach
@@ -533,11 +547,7 @@ which moves the cursor past them. Any other hub pages down through them, and
 each row merges into the copy already held.
 
 When a page or a read comes from the saved index as a fallback, the live cursor
-is kept for the live view's return. In the Expo app a saved view pages by
-position on a hub that advertises `pageBefore`. On any other hub, as for a
-session on another machine, it pages by the saved index's own cursor, and a
-page without one ends it. A refused saved cursor re-reads like a live one, and
-the scroll goes on in whichever view that read brings.
+is kept for the live view's return.
 
 ## Browser transcript cache
 
@@ -733,7 +743,9 @@ its version is current. It never writes into the thread model: callers layer
 resident bodies over outline items. Pins keep a body resident for a viewport,
 an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
-leaves the outline row readable and retries on the next demand. Fetched bodies
+leaves the outline row readable. An open disclosure
+[keeps asking](browser-data-flows.md#from-recorded-history-to-pixels);
+other rows ask again on their next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees. Outline capture compares the accepted model with the
 previous accepted model, skipping shared turns and item arrays and queueing

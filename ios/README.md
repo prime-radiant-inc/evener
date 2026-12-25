@@ -505,6 +505,8 @@ has no room to show, is in the transcript.
 A steer the session accepted while no turn runs, or one a Stop parked, is in the
 transcript too and says that it delivers with the next turn. Messages the
 session has accepted show on every phone, whichever client sent them.
+The queue of a session that has shut down is there as well, without **Edit**,
+**Remove** or **Steer now** until the session resumes.
 This leaves any text you are composing in place.
 Available photo previews stay with a message through **Steer now**.
 **Edit** restores the full text and its skill and command selections to the
