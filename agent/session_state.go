@@ -200,15 +200,15 @@ func (s *Session) nonMutationWorkPending() bool {
 }
 
 // notificationWakeOwed reports whether a notification wake has something to pass
-// on: a report for this session, news for one of its delegates, or the notice of
-// a job or a watch. Whoever sends such a wake for work already owed, or sends one
-// again that was turned away, asks this.
+// on: a turn that waits to go on, a report for this session, news for one of its
+// delegates, or the notice of a job or a watch. Whoever sends such a wake for
+// work already owed, or sends one again that was turned away, asks this.
 //
 // A prompt that a hook kept from the model (hookStoppedTheInput) holds back what
 // takes a turn of this session, because the model would read the prompt in that
 // turn. It waits for the person's next input.
 func (s *Session) notificationWakeOwed() bool {
-	return s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
+	return s.turnToGoOn() != nil || s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
 }
 
 // delegateAttentionWakeOwed reports whether a notification input of the root

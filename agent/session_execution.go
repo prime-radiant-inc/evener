@@ -86,13 +86,18 @@ func executionTurnID(name string) string {
 // execution-started func and EventExecutionStarted learn its TurnID first.
 func (s *Session) beginExecution(name string) {
 	turnID := executionTurnID(name)
+	cut := s.failedClosed.cutTurn.Load()
+	waited := cut != nil && cut.name == turnID
+	if waited {
+		cut.waits.Store(false)
+	}
 	s.mu.Lock()
 	announced := s.sessionStarted
 	s.conversation.generation++
 	s.conversation.active = nil
 	s.execution = executionState{running: true, turnID: turnID, slotID: name, announced: announced, startedAt: s.sclock().Now()}
-	// A turn already recorded runs again only when recovery reclaims it: it
-	// reopens, and stays open until its next completion.
+	// A turn already recorded runs again only when recovery reclaims it or it
+	// waited: it reopens, and stays open until its next completion.
 	reopen := s.recordedExecutions[turnID]
 	started := s.executionStarted
 	s.mu.Unlock()
@@ -109,8 +114,6 @@ func (s *Session) beginExecution(name string) {
 	s.attachedTranscript().BeginExecution(turnID, reopen)
 	if reopen {
 		var err error
-		cut := s.failedClosed.cutTurn.Load()
-		waited := cut != nil && cut.name == turnID
 		if !waited || !cut.reopened.Swap(false) {
 			_, err = s.recordTranscriptOnlyThrough(schema.Turn{Kind: schema.TurnReopen}, transcript.DoorBuffered, transcript.PlaceSession)
 		}
@@ -224,10 +227,10 @@ func (s *Session) noteRecordedLocked(rec transcript.Record) {
 // again (every other execution runs under a fresh id), but every client-
 // mutation-spelled TurnID recorded is kept here for the life of the session,
 // including turn_m<N> names minted for a continuation or a notification wake
-// that never recur (mintRunningTurnID) — those are inserted and never
-// reclaimed, so the set grows with the session rather than staying bounded by
-// its client turns. Reopen still answers correctly (every TurnID is unique);
-// the cost is memory, slowly, over a very long session. Callers hold s.mu.
+// (mintRunningTurnID) — those run again only when they were cut short, so the
+// set grows with the session rather than staying bounded by its client turns.
+// Reopen still answers correctly (every TurnID is unique); the cost is memory,
+// slowly, over a very long session. Callers hold s.mu.
 func (s *Session) noteRecordedExecutionLocked(turnID string) {
 	if _, ok := clientMutationStartSequence(turnID); !ok {
 		return
@@ -360,12 +363,11 @@ func descendantRecordedHook(fn func(sessionID string, rec transcript.Record), se
 // closeCrashedExecutions ends every execution that a crash, or a stop the disk
 // caused, left open in entries: one that had given its final answer is finished,
 // completed, and the rest record an interrupted completion, except the turns
-// pending client work will run again: recovery reclaims those, they reopen, and
-// the results their last round misses are recorded then. It also settles the
-// client message of an execution that had ended. It runs while no execution
-// does: at restore, after the writer is attached, and before such a stop ends.
-// It tells failed what it could not record or save, and reports whether it
-// recorded anything.
+// that will run again (turnsPendingWork): those reopen, and the results their
+// last round misses are recorded then. It also settles the client message of an
+// execution that had ended. It runs while no execution does: at restore, after
+// the writer is attached, and before such a stop ends. It tells failed what it
+// could not record or save, and reports whether it recorded anything.
 func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry], failed func(error)) bool {
 	executions := transcript.ExecutionTurns(entries)
 	unsettled := s.turnsPendingWork()
@@ -406,6 +408,82 @@ func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry
 		recorded = recorded || rec.Recorded
 	}
 	return recorded
+}
+
+// reclaimWakeTurn lets the turn that entries end with wait, if a wake had begun
+// it and a crash, or a disk that took no entry, cut it short: nothing else would
+// answer the news or the steer that it holds. entries are the session's own: a
+// turn it inherited goes on in the session it was copied from. It runs before
+// closeCrashedExecutions, on the session's daemon alone.
+func (s *Session) reclaimWakeTurn(entries iter.Seq2[int, transcript.Entry]) error {
+	var last lastExecution
+	for _, entry := range entries {
+		last.note(entry.Turn)
+	}
+	name := last.cutWakeTurn()
+	if name == "" || s.clientMutations == nil || stopEndsTurn(s.clientMutations.committed(), name) {
+		return nil
+	}
+	held := false
+	if err := s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
+		if held = activeSlotFree(snapshot); held {
+			snapshot.ActiveTurnID = name
+		}
+		return nil
+	}); err != nil && !errors.Is(err, errClientMutationUnsaved) {
+		return fmt.Errorf("reclaim the turn %s: %w", name, err)
+	}
+	if held {
+		cut := &cutTurn{name: name, kind: EntryNotification}
+		cut.waits.Store(true)
+		s.failedClosed.cutTurn.Store(cut)
+	}
+	return nil
+}
+
+// lastExecution follows a transcript, entry by entry, to the execution it ends
+// with.
+type lastExecution struct {
+	id string
+	// woken is whether a notice or a client's steer began it: one stands before
+	// any message, goal prompt and reply (begun).
+	woken, begun, open bool
+	// steers are the clients' steers it holds, by mutation ID.
+	steers []string
+}
+
+func (l *lastExecution) note(turn schema.Turn) {
+	if turn.Format == 0 || turn.OriginalOrdinal != nil {
+		return
+	}
+	if turn.TurnKind == schema.TurnSpanExecution {
+		*l = lastExecution{id: turn.TurnID, open: true}
+	}
+	if l.id == "" || turn.TurnID != l.id {
+		return
+	}
+	switch {
+	case turn.Kind == schema.TurnCompletion, turn.Kind == schema.TurnReopen:
+		l.open = turn.Kind == schema.TurnReopen
+	case turn.Kind == schema.TurnUserInput, turn.Kind == schema.TurnAssistant, turn.GoalContinuation != nil:
+		l.begun = true
+	case turn.Kind == schema.TurnSteering:
+		steer := turn.ClientMutationID != ""
+		l.woken = l.woken || !l.begun && (steer || turn.SteeringKind == events.SteeringKindNotification)
+		if steer {
+			l.steers = append(l.steers, turn.ClientMutationID)
+		}
+	}
+}
+
+// cutWakeTurn names the execution when it is open and a notice or a client's
+// steer began it, "" otherwise. A goal's own turn is left out: after a restart
+// the goal waits for the person.
+func (l *lastExecution) cutWakeTurn() string {
+	if _, named := clientMutationStartSequence(l.id); !named || !l.open || !l.woken {
+		return ""
+	}
+	return l.id
 }
 
 // closeAbandonedExecutions closes, interrupted, every execution left open for
@@ -493,10 +571,13 @@ func closeCrashedExecutionTargets(executions map[string]bool, pending map[string
 	return targets
 }
 
-// turnsPendingWork names the turns the client-mutation store still owes a
-// run, which restart recovery reclaims under the same TurnID.
+// turnsPendingWork names the turns that will run again under the same TurnID:
+// those the client-mutation store still owes a run, and the one that waits.
 func (s *Session) turnsPendingWork() map[string]bool {
 	pending := map[string]bool{}
+	if cut := s.turnToGoOn(); cut != nil {
+		pending[cut.name] = true
+	}
 	if s.clientMutations == nil {
 		return pending
 	}

@@ -1013,7 +1013,7 @@ func startParked(snapshot *clientMutationSnapshot, pending appwire.PendingMutati
 // start behind something a Stop parked waits with it (startParked).
 func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot, steering steeringSample) []string {
 	steering.noStartRunner = false // The question is what a runner would claim.
-	if queueHeadClaimable(snapshot, steering) {
+	if steering.turnWaits || queueHeadClaimable(snapshot, steering) {
 		return nil
 	}
 	startIDs := make([]string, 0, len(snapshot.PendingExecutions))
@@ -1634,8 +1634,9 @@ func (s *Session) InterruptClientMutation(
 		return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")
 	}
 	defer lookup.Lease.Release()
-	if cut := s.failedClosed.cutTurn.Load(); cut != nil {
-		cut.reply.Store(nil) // the Stop ends the turn that waits with it
+	if cut := s.failedClosed.cutTurn.Load(); cut != nil { // the Stop ends the turn that waits
+		cut.waits.Store(false)
+		cut.reply.Store(nil)
 	}
 
 	s.stopRequestedCompaction()

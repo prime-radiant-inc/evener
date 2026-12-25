@@ -210,7 +210,8 @@ func unfinishedAnswer(err error) error {
 // settleEndedInput retires the client message turnID ran for, if any. It
 // reports false when the turn is not this recovery's to finish: a Stop names
 // it, or its message is still in another state than running. A settled message
-// the disk refused to save is an error beside true.
+// the disk refused to save is an error beside true. A turn that waited for no
+// message waits no longer.
 func (s *Session) settleEndedInput(turnID string) (bool, error) {
 	if s.clientMutations == nil {
 		return true, nil
@@ -230,24 +231,38 @@ func (s *Session) settleEndedInput(turnID string) (bool, error) {
 			return errors.Is(err, errClientMutationUnsaved), err
 		}
 	}
+	s.endWait(turnID)
 	return true, nil
 }
 
 // stopEndsTurn reports whether an accepted Stop ends turnID: its fence names
 // the turn, or it has already settled the turn's message as interrupted, which
 // comes before the turn's completion is recorded. The Stop's own record proves
-// nothing: a message it put back on the queue runs again under the same name.
+// it only for a turn no message is named after: a message the Stop put back on
+// the queue, or a steer it left pending, runs again under the same name.
 func stopEndsTurn(snapshot clientMutationSnapshot, turnID string) bool {
 	if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == turnID {
 		return true
 	}
-	for _, record := range snapshot.Journal {
-		if record.StableTurnID == turnID && record.ExecutionState == "interrupted" &&
-			(record.Method == clientMutationMethodStart || record.Method == clientMutationMethodQueue) {
-			return true
+	stopped, named := false, false
+	for id, record := range snapshot.Journal {
+		if record.StableTurnID != turnID {
+			continue
+		}
+		interrupted := record.ExecutionState == "interrupted"
+		switch _, pending := snapshot.PendingExecutions[id]; {
+		case record.Method == clientMutationMethodInterrupt:
+			stopped = stopped || interrupted
+		case record.Method == clientMutationMethodStart || record.Method == clientMutationMethodQueue:
+			if interrupted {
+				return true
+			}
+			named = true
+		default:
+			named = named || pending
 		}
 	}
-	return false
+	return stopped && !named
 }
 
 // recordAnsweredTurnEnd records what the crash cut off after answer: the

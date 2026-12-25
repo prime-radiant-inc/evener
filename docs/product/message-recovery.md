@@ -300,16 +300,19 @@ The sender of an accepted message holds a receipt and does not send it again.
 When the session's daemon dies first, the hub therefore
 [starts the session again](../../cmd/evener-hub/crash_restart.go) without anyone
 acting, and the new daemon runs the messages in their order, each once. A turn
-the crash cut off counts as such a message, and is finished as after any resume.
-It can therefore repeat a command whose effect had already happened.
+the crash cut off counts as such a message, also one that a steer began, and is
+finished as after any resume. It can therefore repeat a command whose effect had
+already happened.
 
 - Only a crash counts: the daemon's process is gone and its rendezvous file is
   still there. A daemon that shuts down removes the file, whatever made it shut
   down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
 - Only input that would run counts, by the
-  [journal](../../agent/session_client_mutation_persist.go) alone. An idle
-  session stays stopped, and so does one whose waiting messages a Stop parked,
-  one whose journal makes no sense, and one with nothing but a goal to continue.
+  [journal](../../agent/session_client_mutation_persist.go), and by the transcript
+  for a steer a turn had already taken. An idle session stays stopped, and so does
+  one whose waiting messages a Stop parked, one whose journal makes no sense, and
+  one with nothing but a goal to continue or a job's notice to answer. The turn of
+  such a notice [goes on](lifecycles.md#turn) once somebody opens the session.
 - A session that a person force-stopped, shut down, archived, cleared or deleted
   stays stopped. So does one whose Stop
   [found no daemon](#a-stop-whose-session-has-no-daemon). The hub remembers that

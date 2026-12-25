@@ -1855,6 +1855,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	warnUnclosed := func(err error) {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
 	}
+	if tw != nil && !s.cfg.TurnEndsProcess && restoreCfg.spawn.parentSessionID == "" {
+		inherited := steeringOriginBoundary(meta.DivergenceTurn, transcriptEntries.Len())
+		if err := s.reclaimWakeTurn(transcriptEntries.From(inherited)); err != nil {
+			warnUnclosed(err)
+		}
+	}
 	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All(), warnUnclosed) {
 		if err := readAppended("closing crashed executions"); err != nil {
 			return nil, err

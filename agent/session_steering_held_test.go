@@ -1020,8 +1020,8 @@ func TestAParkedSteerSurvivesACrashDuringANoticeTurn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if _, _, err := restored.ProcessClientMutationStart(context.Background(), nil); err != nil {
-		t.Fatalf("ProcessClientMutationStart: %v", err)
+	if err := serveWakesOf(restored).run(t); err != nil { // the notice's turn goes on first
+		t.Fatalf("the session did not go on: %v", err)
 	}
 	if got := deliveredSteers(restored); !slices.Equal(got, []string{"steer-parked"}) {
 		t.Fatalf("delivered steers = %v, want the parked one once", got)

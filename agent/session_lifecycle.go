@@ -608,7 +608,10 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// must reach the model rather than wait behind a question the user has
 	// already moved past.
 	//
-	if len(s.askPending) > 0 && kind != EntryUserInput {
+	// The wake of a turn that waits to go on is accepted too: that turn was let in
+	// before, and what the person says meanwhile runs behind it.
+	autonomous := kind != EntryUserInput && s.turnToGoOn() == nil
+	if len(s.askPending) > 0 && autonomous {
 		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
 		return "", nil
@@ -618,7 +621,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// steer under its own turn id, not the receipt's. Its wake source keeps
 	// its work, and the ladder behind the external wake that carries the
 	// steer runs it.
-	if s.steeringParked && kind != EntryUserInput && s.hasPendingUserSteeringLocked() {
+	if s.steeringParked && autonomous && s.hasPendingUserSteeringLocked() {
 		s.keepRefusedNotificationWakeLocked(kind)
 		s.mu.Unlock()
 		return "", nil
@@ -712,6 +715,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				}
 			}
 			return strings.Join(outputs, "\n"), err
+		}
+		// A turn that waits goes on ahead of what a wake brings, which stays owed
+		// behind it.
+		if cut := s.turnToGoOn(); cut != nil && (nextKind == EntryNotification || nextKind.isContinuation()) {
+			next, nextImages, nextKind, nextProvenance = "", nil, cut.kind, nil
 		}
 		// Capture the kind actually being processed this iteration before the
 		// follow-up reset below; the goal gate needs it to know whether the turn
@@ -1423,6 +1431,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 
 	// Derive a context that cancels when either the caller's ctx or the session
 	// ctx cancels, or the session fails closed.
+	callerCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer s.trackExecutionCancel(cancel)()
 	go func() {
@@ -1520,10 +1529,22 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// time, so this one defer covers whichever branch below does the minting.
 	var runningTurnID string
 	defer func() {
+		turn := &cutTurn{name: runningTurnID, kind: kind, news: rootAttentionIDs}
+		if queuedIdentity.SteeringCarrier && s.executionRecorded(queuedIdentity.StableTurnID) {
+			// The steer is in the turn now, and no claim runs it again: a wake does.
+			turn = &cutTurn{name: queuedIdentity.StableTurnID, kind: EntryNotification}
+		}
+		err = s.keepTurnCutByDisk(callerCtx, turn, err)
 		s.releaseRunningTurnID(runningTurnID)
 	}()
 
-	if kind == EntryNotification {
+	var waited *cutTurn
+	if kind == EntryNotification || kind.isContinuation() {
+		waited = s.turnToGoOn()
+	}
+	if waited != nil {
+		runningTurnID, rootAttentionIDs = waited.name, waited.news
+	} else if kind == EntryNotification {
 		// A Stop parked this rail: stand down BEFORE minting or consuming
 		// any wake state — the same ordering the name refusal below keeps.
 		// Job notifications are not the user's to stop mid-delivery, so a
@@ -1618,7 +1639,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// A notification wake took its name above, before it consumed any
 	// wake state, so that a wake it cannot name stands down while standing
 	// down is still free.
-	if kind.isContinuation() {
+	if waited == nil && kind.isContinuation() {
 		runningTurnID, _ = s.mintRunningTurnID()
 	}
 
@@ -1631,7 +1652,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	}
 	s.beginExecution(executionName)
 
-	if kind.isContinuation() {
+	if waited != nil {
+		s.goOnWithTurn(runningTurnID, kind)
+		rootAttentionAccepted = true
+	} else if kind.isContinuation() {
 		renderedInput, proceed, evalErr := s.evaluateDueGoalProgressAtContinuationStart(ctx, input, kind == EntryGoalContinuation)
 		if evalErr != nil {
 			return "", false, evalErr
@@ -2962,6 +2986,27 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 	s.captureTurnBaseline()
 	s.injectDrainedSteering()
 	return true
+}
+
+// goOnWithTurn opens a turn again that waited (turnToGoOn). Nothing new begins
+// it: its news, prompt or steer is recorded already. News that came since joins at
+// a later round, and is owed a wake of its own when there is none.
+func (s *Session) goOnWithTurn(turnID string, kind EntryKind) {
+	fromReply := s.goesOnFromReply()
+	if !fromReply { // the calls of such a reply have yet to run
+		s.repairOrphanedToolResults(context.Background(), "before a turn goes on")
+	}
+	if kind == EntryNotification {
+		s.captureExecutionAwaitingAnswerOrigin()
+	}
+	s.emit(events.TurnStartedData{TurnID: turnID})
+	s.mu.Lock()
+	s.keepRefusedNotificationWakeLocked(EntryNotification)
+	s.mu.Unlock()
+	s.captureTurnBaseline()
+	if !fromReply {
+		s.injectDrainedSteering()
+	}
 }
 
 func (s *Session) acceptDelegateAttentionInput() {
