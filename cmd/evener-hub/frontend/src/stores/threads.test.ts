@@ -1,7 +1,7 @@
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { appliedReceipt } from "../mutationReceiptTestUtils";
 import { connectFakeClient } from "../testing/connectionTestUtils";
-import { ALL_CAPABILITIES as CAPABILITIES, type TestThreadOverrides, testThread } from "../threadTestUtils";
+import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../threadTestUtils";
 import { acquireSessionActivity } from "./sessionActivity";
 import { activitySummary } from "./sessionActivityTestUtils";
 import "fake-indexeddb/auto";
@@ -87,64 +87,6 @@ function nextHandledRequest<M extends MethodName>(
 // this task's report - which fires each owner-wait arm and requires the
 // matching test to fail - is what would catch it.
 const settleCallerContinuations = nextMacrotask;
-
-// readResponse derives the wire thread id as thr_<ref>. The routing-index
-// tests need models with known and sometimes SHARED thread ids (a lean watch
-// of a ref that is also pane-owned resolves to the same thread id), so this
-// variant pins the id explicitly.
-function _readResponseWithId(ref: string, threadId: string, overrides: TestThreadOverrides = {}): ThreadReadResponse {
-  const base = readResponse(ref, overrides);
-  return { thread: { ...base.thread, id: threadId } };
-}
-
-function _sameEpochReconnectFixture() {
-  const authoritativeSnapshot = readResponse("ref_a", {
-    status: { type: "active", activeFlags: ["streaming"] },
-    turns: [
-      {
-        id: "turn_1",
-        status: "completed",
-        itemsView: "full",
-        items: [{ type: "commandExecution", id: "item_1", turnId: "turn_1", output: "done", status: "completed" }],
-      },
-    ],
-    evener: { ref: "ref_a", capabilities: CAPABILITIES, queue: { revision: 0 } },
-  });
-  const completion = {
-    method: "history/updated",
-    params: {
-      threadId: "thr_ref_a",
-      ref: "ref_a",
-      bootGeneration: "1",
-      epoch: 1,
-      snapshot: { incarnation: "inc-1", length: 1 },
-      items: [
-        {
-          ...{
-            type: "commandExecution" as const,
-            id: "item_1",
-            turnId: "turn_1",
-            output: "done",
-            status: "completed" as const,
-          },
-          turnId: "turn_1",
-        },
-      ],
-    },
-  } as AnyNotification;
-  const turnCompleted = {
-    method: "history/updated",
-    params: {
-      threadId: "thr_ref_a",
-      ref: "ref_a",
-      bootGeneration: "1",
-      epoch: 1,
-      snapshot: { incarnation: "inc-1", length: 1 },
-      turns: [{ id: "turn_1", status: "completed", itemsView: "" }],
-    },
-  } as AnyNotification;
-  return { authoritativeSnapshot, completion, turnCompleted };
-}
 
 function connectMutationClient(): FakeClient {
   const fake = new FakeClient("ready");

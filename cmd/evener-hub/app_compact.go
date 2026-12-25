@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"strings"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -28,22 +30,59 @@ func compactThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources
 	return err
 }
 
+// clearThreadWithResume relays thread/clear to the owning source. A Clear keeps
+// the ref and replaces the instance behind it, so once the instance this Clear
+// names is gone, this Clear may be what replaced it. Only the daemon's journal
+// can tell, and it answers whether or not the replacement can be cleared now.
 func clearThreadWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadClearParams) (appwire.ThreadClearResponse, error) {
-	return relayWithResume(ctx, cfg, sources, params.Ref, params.ClientMutationID, "clear",
-		func(source appsource.Source) (appwire.ThreadClearResponse, error) {
-			return source.ClearThread(ctx, params)
-		})
+	return withSessionResume(ctx, cfg, sources, params.Ref, params.ClientMutationID, nil, func() (appwire.ThreadClearResponse, error) {
+		source, err := sourceForThread(sources, params.Ref, "")
+		if err != nil {
+			return appwire.ThreadClearResponse{}, err
+		}
+		resp, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: params.Ref, IncludeTurns: false})
+		if err != nil {
+			return appwire.ThreadClearResponse{}, err
+		}
+		instance := cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.ID)
+		if instance == "" || instance == strings.TrimSpace(params.ExpectedInstanceID) {
+			if err := threadActionRefusal(resp.Thread, "clear", params.ClientMutationID); err != nil {
+				return appwire.ThreadClearResponse{}, err
+			}
+		}
+		return source.ClearThread(ctx, params)
+	})
 }
 
-func ensureThreadActionAvailable(ctx context.Context, source appsource.Source, ref, threadID, action string) error {
-	resp, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID, IncludeTurns: false})
+// ensureThreadActionAvailable refuses an action the thread does not advertise.
+// clientMutationID names the mutation that asks for it, or is empty.
+func ensureThreadActionAvailable(ctx context.Context, source appsource.Source, ref, clientMutationID, action string) error {
+	resp, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: false})
 	if err != nil {
 		return err
 	}
-	if threadActionAvailable(resp.Thread.Evener.Capabilities, action) {
+	return threadActionRefusal(resp.Thread, action, clientMutationID)
+}
+
+// threadActionRefusal is why thread cannot take action now, or nil. Nothing ran
+// yet, so the refusal of a named mutation says that it was not accepted: a
+// client keeps its later work behind one it hears nothing certain about. A
+// closed session is the exception that passes by itself, because its daemon is
+// exiting and the next offer resumes the session.
+func threadActionRefusal(thread appwire.Thread, action, clientMutationID string) error {
+	if threadActionAvailable(thread.Evener.Capabilities, action) {
 		return nil
 	}
-	return appwire.Unavailable(action + " is not available for this session")
+	refusal := appwire.Unavailable(action + " is not available for this session")
+	if clientMutationID == "" {
+		return refusal
+	}
+	disposition := appwire.RetryDispositionNone
+	if thread.Status.Type == appwire.ThreadStatusClosed {
+		disposition = appwire.RetryDispositionAutomatic
+	}
+	refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, disposition)
+	return refusal
 }
 
 func threadActionAvailable(caps appwire.ThreadCapabilities, action string) bool {

@@ -52,8 +52,8 @@ func pinnedToolchainTree() map[string]string {
 	return map[string]string{
 		"cmd/evener-hub/frontend/package.json":   `{"devDependencies":{"@biomejs/biome":"2.5.5","vitest":"4.1.11","typescript":"6.0.3","vite":"^8.1.5"},"dependencies":{"react":"19.2.7"}}`,
 		"cmd/evener-hub/frontend/biome.jsonc":    `{"$schema":"https://biomejs.dev/schemas/2.5.5/schema.json"}`,
-		"mobile-native/package.json":             `{"devDependencies":{"@biomejs/biome":"2.5.5","vitest":"4.1.11","typescript":"6.0.3"},"dependencies":{"react":"19.2.3","zustand":"^5.0.15"}}`,
-		"mobile-native/biome.jsonc":              `{"$schema":"https://biomejs.dev/schemas/2.5.5/schema.json"}`,
+		"docs-site/package.json":                 `{"devDependencies":{"@biomejs/biome":"2.5.5","vitest":"4.1.11","typescript":"6.0.3"},"dependencies":{"react":"19.2.3","zustand":"^5.0.15"}}`,
+		"docs-site/biome.jsonc":                  `{"$schema":"https://biomejs.dev/schemas/2.5.5/schema.json"}`,
 		"appwire-client/typescript/package.json": `{"devDependencies":{"typescript":"6.0.3"}}`,
 	}
 }
@@ -72,11 +72,11 @@ func TestJSToolchainPinsRejectsSkewAndRanges(t *testing.T) {
 		content string
 		offends string
 	}{
-		{"caret range", "mobile-native/package.json", `{"devDependencies":{"@biomejs/biome":"^2.5.5"}}`, "mobile-native/package.json"},
+		{"caret range", "docs-site/package.json", `{"devDependencies":{"@biomejs/biome":"^2.5.5"}}`, "docs-site/package.json"},
 		{"tilde range", "appwire-client/typescript/package.json", `{"devDependencies":{"typescript":"~6.0.3"}}`, "appwire-client/typescript/package.json"},
-		{"different minor", "mobile-native/package.json", `{"devDependencies":{"vitest":"5.0.0"}}`, "vitest"},
+		{"different minor", "docs-site/package.json", `{"devDependencies":{"vitest":"5.0.0"}}`, "vitest"},
 		{"react range", "cmd/evener-hub/frontend/package.json", `{"dependencies":{"react":"^19.2.7"}}`, "react"},
-		{"stale biome schema", "mobile-native/biome.jsonc", `{"$schema":"https://biomejs.dev/schemas/2.5.12/schema.json"}`, "mobile-native/biome.jsonc"},
+		{"stale biome schema", "docs-site/biome.jsonc", `{"$schema":"https://biomejs.dev/schemas/2.5.12/schema.json"}`, "docs-site/biome.jsonc"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

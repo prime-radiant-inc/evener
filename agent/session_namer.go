@@ -528,11 +528,10 @@ func (s *Session) handleCompactionTurn(t schema.Turn) {
 }
 
 // handleCompactionTurnEffects runs a compaction turn's post-write side
-// effects. writeErr is the outcome of the turn's transcript append — a fold
-// publisher performs that append inside its publication transaction's
-// transcript-commit phase (under attentionMu, where emitting is unsafe) and
-// hands the error here; the OnCompactionTurn fallback path above writes and
-// reports in one step. The one sanctioned emission under that door is
+// effects. writeErr is the outcome of the turn's transcript append in the
+// OnCompactionTurn fallback path above. A fold publisher records its turns in
+// its publication transaction's one commit (under attentionMu, where emitting
+// is unsafe), reports that commit's failure itself and hands nil here. The one sanctioned emission under that door is
 // appendEnvironmentContext's EventEnvironment, which publishes under the door
 // so the entry is in history before the event exists, and pays a single emit
 // for it; the effects this function runs stay outside because they are
@@ -541,8 +540,8 @@ func (s *Session) handleCompactionTurn(t schema.Turn) {
 // already flushed its deferred effects: the last-write-wins compaction naming
 // is skipped so a stale parked flush cannot overwrite the newer fold's; the
 // compaction-turn event still runs because it describes published work.
-// withheld marks a turn whose marker a failed staged-tail write took back
-// out: the in-memory fold still stands, so the notes and memory projection
+// withheld marks a turn whose marker the fold's failed commit left out of the
+// transcript: the in-memory fold still stands, so the notes and memory projection
 // resets still run — the turns the fold folded away are gone from what the
 // model sees, and the change gates must forget the last projected state so
 // the next request re-emits it — while the compaction-turn event and the

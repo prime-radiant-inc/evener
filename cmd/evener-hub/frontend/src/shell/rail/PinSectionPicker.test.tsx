@@ -287,7 +287,7 @@ describe("PinSectionPicker", () => {
   });
 
   test("renders as a bottom Sheet on mobile, keeping the centered Dialog on desktop", async () => {
-    // Desktop first: jsdom has no matchMedia at all, so useIsMobile is false.
+    // Desktop first: jsdom's window is 1024px wide, so useIsMobile is false.
     const desktop = render(<PinSectionPicker {...props()} />);
     await screen.findByRole("dialog", { name: /pin session one/i });
     expect(screen.getByRole("dialog").className.split(" ")).not.toContain(sheetStyles.bottom);

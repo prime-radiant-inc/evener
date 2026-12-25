@@ -26,7 +26,7 @@ import {
 import { useEffect } from "react";
 import { Chip, EmptyState, isDisclosureOpen, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { useBodyHydration, useHydratedItem } from "../bodyHydration";
+import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "../bodyHydration";
 import { itemScopeKey } from "../tools/subagentModuleStore";
 import styles from "./memorycontextitem.module.css";
 import { SteeringDivider } from "./SteeringDivider";
@@ -57,10 +57,19 @@ function MemorySource({ text }: { text: string }) {
 export function MemoryContextBody({
   item,
   observation,
+  missing = false,
 }: {
   item: ItemModel;
   observation: MemoryContextObservation | undefined;
+  missing?: boolean;
 }) {
+  if (missing) {
+    return (
+      <div className={CLASS.body} data-testid="memory-context-body">
+        <MissingBody />
+      </div>
+    );
+  }
   if (!observation) {
     // Decode failure: the compact notification stays, and opening shows the
     // complete original Text.
@@ -117,6 +126,7 @@ export function MemoryContextDisclosure({ item, sessionRef }: { item: ItemModel;
   const open = isDisclosureOpen(disclosureKey, false, { ignoreBaseline: true });
   const hydrator = useBodyHydration();
   const hydratedItem = useHydratedItem(item, hydrator);
+  const bodyMissing = useBodyMissing(hydratedItem, hydrator);
   const omittedBody = item.bodyOmitted === true;
   const transcriptKey = item.transcriptKey;
   useEffect(() => {
@@ -143,7 +153,7 @@ export function MemoryContextDisclosure({ item, sessionRef }: { item: ItemModel;
       sessionRef={sessionRef}
       ignoreBaseline
       qualifiers={qualifier}
-      body={<MemoryContextBody item={hydratedItem} observation={observation} />}
+      body={<MemoryContextBody item={hydratedItem} observation={observation} missing={bodyMissing} />}
     />
   );
 }
