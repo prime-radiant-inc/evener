@@ -123,7 +123,9 @@ Older history is read from the host's hub while it is connected, because a
 recorded command or turn can still change after it was first read. A page the
 controller has already read in full is served from its retained window while the
 host is detached, so continuing that page keeps working; only a page outside the
-retained window needs the connection back.
+retained window needs the connection back. The window holds each item, and each
+turn's status and usage, as last observed: a page that reaches only part of a turn
+updates that turn for all of its retained items.
 
 ## Related
 
