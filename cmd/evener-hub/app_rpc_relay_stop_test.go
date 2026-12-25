@@ -13,25 +13,26 @@ import (
 	"primeradiant.com/evener/internal/appserver"
 )
 
+// subscribeForbiddenSource fails the test when asked to subscribe, so a
+// recovery that ignores its cancelled context cannot hide behind a source that
+// honors the context itself.
+type subscribeForbiddenSource struct {
+	appsource.Source
+	t *testing.T
+}
+
+func (s subscribeForbiddenSource) SubscribeThread(context.Context, appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
+	s.t.Error("canceled relay supervisor subscribed again")
+	return nil, nil
+}
+
 func TestHubRelayCanceledRecoveryDoesNotSubscribeAgain(t *testing.T) {
 	const threadID = "th_stop_no_resubscribe"
-	results := make(chan relaySubscribeResult)
-	subscribeCalls := make(chan struct{})
-	source := &scriptedRelaySource{
-		thread:         codexRelayThread(threadID),
-		results:        results,
-		subscribeCalls: subscribeCalls,
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := subscribeRelayRecovery(ctx, source, appwire.ThreadReadParams{Ref: "codex:" + threadID})
+	_, err := subscribeRelayRecovery(ctx, subscribeForbiddenSource{t: t}, appwire.ThreadReadParams{Ref: "codex:" + threadID})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("recovery subscribe error=%v, want context canceled", err)
-	}
-	select {
-	case <-subscribeCalls:
-		t.Fatal("canceled relay supervisor subscribed again")
-	default:
 	}
 }
 

@@ -1,6 +1,11 @@
 import { type Deferred, deferred } from "@evener/appwire-client/testing/deferred";
 import "../session/testing/editorGeometry";
-import type { HostForwardedResult, HostRequestParams, ThreadStartParams } from "@evener/appwire-client";
+import type {
+  HostForwardedResult,
+  HostRequestParams,
+  LaunchConfigLayer,
+  ThreadStartParams,
+} from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -31,6 +36,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  startResponse,
   workingDir,
 } from "./spawnTestUtils";
 
@@ -1011,6 +1017,116 @@ test("a directory pick does not re-seed the picked directory's own draft", async
   await setWorkingDir(user, "/srv/app");
   await settled();
   expectWorkingDir("/srv/app");
+});
+
+// The folder browser lists the selected host's folders, so its answer names a
+// folder on that host: the launch goes there with the harness chosen for it,
+// whether the folder is new to the form or already has a draft of its own.
+test.each(["new", "drafted for the local host"])(
+  "a folder picked on the selected host starts there with the chosen harness (%s)",
+  async (folder) => {
+    const user = setupUser();
+    seedSources([
+      { id: "local", label: "Local", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+    ]);
+    const fake = readyClient((f) => {
+      f.on("evener/path/validate", ({ path }) => ({ path, valid: path === "/tmp/local-app" }));
+      f.on("evener/host/request", (params) => {
+        const forwarded = params as HostRequestParams;
+        if (forwarded.method === "evener/path/validate") {
+          return { path: (forwarded.params as { path: string }).path, valid: true };
+        }
+        return routedDiscoveryDefault(forwarded.method);
+      });
+      f.on("thread/start", () => startResponse("buildbox:abc123"));
+    });
+    if (folder !== "new") {
+      selectSpawnDirectory("/srv/app").fields.setState({
+        prompt: "folder draft",
+        pluginSelection: { mode: "explicit", names: ["local-only"] },
+      });
+    }
+    window.history.pushState({}, "", "/new?dir=/tmp/local-app");
+    renderSpawn(fake);
+    await settled();
+
+    await chooseHost("buildbox");
+    await settled();
+    await user.click(screen.getByText("Advanced"));
+    await user.selectOptions(screen.getByLabelText("Harness"), "external");
+    await setWorkingDir(user, "/srv/app");
+    await settled();
+    expectWorkingDir("/srv/app");
+    // Each folder keeps its own prompt; only the launch target follows the pick.
+    expect(promptField().textContent).toBe(folder === "new" ? "" : "folder draft");
+    if (folder === "new") await fillPrompt(user, "work there");
+    await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByTestId("spawn-submit"));
+    await settled();
+
+    const locallyValidated = fake.calls
+      .filter((call) => call.method === "evener/path/validate")
+      .map((call) => (call.params as { path: string }).path);
+    expect(locallyValidated).not.toContain("/srv/app");
+    const started = fake.calls.filter((call) => call.method === "thread/start").map((call) => call.params);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({ source: "buildbox", cwd: "/srv/app", harness: "external" });
+    expect((started[0] as ThreadStartParams).launchOverrides ?? {}).toEqual({});
+  },
+);
+
+test("a folder picked on the local host starts locally even when its draft last targeted another host", async () => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = readyClient((f) => {
+    f.on("evener/launch/schema", () => SCHEMA_MEMORY_AND_PATH);
+    f.on("evener/path/validate", ({ path }) => ({ path, valid: path !== "buildbox-agent" }));
+    f.on("thread/start", () => startResponse("local:abc123"));
+  });
+  // What the other host vouched for: a path it has and a plugin it offers.
+  selectSpawnDirectory("/srv/app").fields.setState({
+    source: "buildbox",
+    pluginSelection: { mode: "explicit", names: ["buildbox-plugin"] },
+    advancedValues: { agentCommand: { value: "buildbox-agent", invalid: false } },
+    advancedOverrides: { agentCommand: "buildbox-agent" } as LaunchConfigLayer,
+  });
+  window.history.pushState({}, "", "/new?dir=/tmp/local-app");
+  renderSpawn(fake);
+  await settled();
+
+  await setWorkingDir(user, "/srv/app");
+  await settled();
+  await fillPrompt(user, "work here");
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+  await user.click(screen.getByTestId("spawn-submit"));
+  await settled();
+
+  const started = fake.calls.filter((call) => call.method === "thread/start").map((call) => call.params);
+  expect(started).toHaveLength(1);
+  expect(started[0]).toMatchObject({ cwd: "/srv/app" });
+  expect(started[0]).not.toHaveProperty("source");
+  expect((started[0] as ThreadStartParams).launchOverrides ?? {}).toEqual({});
+});
+
+test("returning to a folder on the same host keeps the harness chosen for that folder", async () => {
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/folder-a");
+  renderSpawn(readyClient());
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  const harness = () => (screen.getByLabelText("Harness") as HTMLSelectElement).value;
+  await user.selectOptions(screen.getByLabelText("Harness"), "external");
+  await setWorkingDir(user, "/tmp/folder-b");
+  await settled();
+  expect(harness()).toBe("external");
+  await user.selectOptions(screen.getByLabelText("Harness"), "evener");
+  await setWorkingDir(user, "/tmp/folder-a");
+  await settled();
+  expect(harness()).toBe("external");
 });
 
 // The other half of the same rule: a directory the SELECTED host itself

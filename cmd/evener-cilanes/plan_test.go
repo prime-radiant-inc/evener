@@ -244,11 +244,13 @@ var (
 	agentTestLanes = []string{"tests-parts/agent-1", "tests-parts/agent-2", "tests-parts/nonroot-rest"}
 	agentRaceLanes = []string{
 		"race-module-shards/agent-1", "race-module-shards/agent-2", "race-module-shards/agent-3",
+		"race-module-shards/agent-4", "race-module-shards/agent-5", "race-module-shards/agent-6",
 		"race-module-shards/agent-subpackages",
 	}
 	hubPartLanes = []string{
 		"tests-parts/root-hub-1", "tests-parts/root-hub-2",
 		"race-root-parts/hub-1", "race-root-parts/hub-2", "race-root-parts/hub-3", "race-root-parts/hub-4",
+		"race-root-parts/hub-5", "race-root-parts/hub-6", "race-root-parts/hub-7", "race-root-parts/hub-8",
 	}
 	cliPartLanes      = []string{"tests-parts/root-cli", "race-root-parts/cli"}
 	repoPartLanes     = []string{"tests-parts/root-repo", "race-root-parts/repo"}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostlock"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
@@ -115,7 +116,10 @@ func TestLoginURLCommandUnreadableTokenAndUnavailable(t *testing.T) {
 	defer release()
 	out.Reset()
 	stderr.Reset()
-	err = runLoginURL([]string{"--config", path}, &out, &stderr, defaultMainDeps())
+	// The wait for the hub ends at the same instant as one of its polls.
+	synctest.Test(t, func(*testing.T) {
+		err = runLoginURL([]string{"--config", path}, &out, &stderr, defaultMainDeps())
+	})
 	if !errors.Is(err, ErrLoginURLUnavailable) || out.Len() != 0 || strings.Contains(stderr.String(), publicationToken) {
 		t.Fatalf("starting hub: err=%v, output bytes=%d", err, out.Len())
 	}

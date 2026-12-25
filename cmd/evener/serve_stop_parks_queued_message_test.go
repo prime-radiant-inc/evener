@@ -25,6 +25,8 @@ import (
 // observable rather than merely slow.
 type stopParkAdapter struct {
 	modelCalls chan string
+	// firstEnded closes when the held first call sees its context end.
+	firstEnded chan struct{}
 	mu         sync.Mutex
 	calls      int
 }
@@ -32,7 +34,7 @@ type stopParkAdapter struct {
 func newStopParkAdapter() *stopParkAdapter {
 	// Buffered: an unexpected call must be RECORDED, not blocked. A blocked
 	// send would hold the very turn the test is trying to catch.
-	return &stopParkAdapter{modelCalls: make(chan string, 8)}
+	return &stopParkAdapter{modelCalls: make(chan string, 8), firstEnded: make(chan struct{})}
 }
 
 func (a *stopParkAdapter) Name() string { return "openai" }
@@ -52,6 +54,7 @@ func (a *stopParkAdapter) Complete(ctx context.Context, req llm.Request) (llm.Re
 	a.modelCalls <- last
 	if n == 1 {
 		<-ctx.Done()
+		close(a.firstEnded)
 		return llm.Response{}, ctx.Err()
 	}
 	return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant("done")}, nil
@@ -177,6 +180,48 @@ func (d *stopParkDaemon) queueDepth(t *testing.T) int {
 // this is three orders of magnitude past that, and it is only ever spent when
 // the test is about to pass.
 const stopParkObservationWindow = 2 * time.Second
+
+// TestRunServeStopEndsATurnTheUserDidNotStartDirectly pins Stop for the turns
+// the serve loop starts by itself: one for a message queued on an idle session,
+// one for a goal. Stop answers only after the running model call has ended.
+func TestRunServeStopEndsATurnTheUserDidNotStartDirectly(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		begin func(*stopParkDaemon) error
+	}{
+		{"queued message", func(d *stopParkDaemon) error {
+			return appwiretest.TurnQueue(d.ctx, d.client, appwire.TurnQueueParams{
+				ClientMutationID:   "queued-on-idle",
+				ExpectedInstanceID: strings.TrimPrefix(d.ref, "local:"),
+				Ref:                d.ref,
+				Input:              []appwire.InputItem{{Type: "text", Text: "queued work"}},
+			})
+		}},
+		{"goal", func(d *stopParkDaemon) error {
+			return d.client.Request(d.ctx, appwire.MethodGoalSet, appwire.GoalSetParams{Ref: d.ref, Objective: "goal work"}, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemon := startStopParkDaemon(t)
+			if err := tc.begin(daemon); err != nil {
+				t.Fatal(err)
+			}
+			daemon.awaitModelCall(t, "the turn's model call")
+			if err := appwiretest.TurnInterrupt(daemon.ctx, daemon.client, appwire.TurnInterruptParams{
+				ClientMutationID:   "stop",
+				ExpectedInstanceID: strings.TrimPrefix(daemon.ref, "local:"),
+				Ref:                daemon.ref,
+			}); err != nil {
+				t.Fatalf("TurnInterrupt: %v", err)
+			}
+			select {
+			case <-daemon.adapter.firstEnded:
+			default:
+				t.Fatal("Stop answered while the turn's model call was still running")
+			}
+		})
+	}
+}
 
 // TestRunServeStopParksTheQueuedMessageUntilTheUserActs is wms7's ruling at the
 // daemon seam. The session-level half of it (a Stop leaves the queue head

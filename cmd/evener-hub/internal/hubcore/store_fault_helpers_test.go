@@ -59,6 +59,7 @@ var (
 	lockedTxQueryFails  atomic.Int64 // number of Query calls INSIDE a tx to fail
 	lockedTxCommitFails atomic.Int64 // number of Commit calls to fail
 	lockedTxActive      atomic.Bool  // true while a tx is active on the conn
+	lockedTxRollback    func()       // runs before a tx's rollback when set
 	errInjectedLock     error        // the real driver error injected as the lock failure
 )
 
@@ -181,6 +182,9 @@ func (t *lockedTx) Commit() error {
 
 func (t *lockedTx) Rollback() error {
 	lockedTxActive.Store(false)
+	if lockedTxRollback != nil {
+		lockedTxRollback()
+	}
 	return t.real.Rollback()
 }
 

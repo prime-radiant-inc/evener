@@ -374,7 +374,13 @@ function addLocal<A extends MutationAttachmentRef>(
   const family = families.get(id) ?? {};
   if ("recoveryKind" in record) family.recovery = record as MutationRecoveryRecord<A>;
   else if ("state" in record && record.state === "accepted") family.optimistic = record as MutationOptimisticRecord<A>;
-  else family.outbox = record as MutationOutboxRecord<A>;
+  else {
+    // A reopened send's live record keeps its place in the order, so its
+    // retired copy can come after it. The live record owns the row and its
+    // controls.
+    const outbox = record as MutationOutboxRecord<A>;
+    if (outbox.state !== "superseded" || !family.outbox) family.outbox = outbox;
+  }
   families.set(id, family);
 }
 

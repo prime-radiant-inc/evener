@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -38,7 +39,9 @@ func TestRestoreSession_SanitizesReasoningEffort(t *testing.T) {
 			c.Register(f)
 
 			meta := schema.SessionMeta{
-				ID:        "01RESTOREEFFORT000000001",
+				// Unpersisted sessions of one process share a state root, and each
+				// removes its own work dir when it closes.
+				ID:        identifier.MustNewSessionID(),
 				ProfileID: "openai",
 				Model:     "gpt-5.2",
 				Config:    schema.ConfigSnapshot{ReasoningEffort: tc.persisted},

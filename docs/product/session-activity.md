@@ -519,6 +519,14 @@ overlays can update an admitted row's status or output length, but cannot establ
 eligibility. The clients consume the same filtered pages and counts without
 reconstructing eligibility from notifications or navigation.
 
+A session's journal also holds copies of the jobs its delegates ran. Pages and
+counts attribute each job to the session its record names; a record naming none
+belongs to the journal's session. Session scope excludes the copies. Subtree
+scope shows each job once, from its owner's journal, and falls back to the copy
+only when no owner journal it read holds the job. A fallback row's
+`ownerSessionId` names the session that ran the job, while its `ownerRef` names
+the session whose copy answers detail and output reads.
+
 Complete diagnostic job history and direct saved output and job transcript reads
 remain available. Activity reads neither change historical journals nor infer
 background evidence from transcripts. Filtering precedes page admission; excluded
@@ -597,6 +605,13 @@ Summary `issues` identify unavailable physical sources encountered in the curren
 Watch state is `armed`, `ended` or `unknown`. A retained registration alone does
 not prove that its runtime still has an armed watch. Recorded delivery counts
 and end reasons remain useful, and retained watch history has a bounded lifetime.
+Releasing a settled delegate's runtime while its session continues leaves the
+watches it held `unknown` and the watch counts of their receivers unknown.
+Restoring the runtime ends those watches; it does not arm them again. Disposing
+the delegate's worktree ends them too. Each of these changes invalidates
+`watches` for every affected receiver and its ancestors, once a read already
+returns the new state, so an open client agrees with one that has just
+connected. A runtime that held no watch sends nothing.
 
 ## Delegate reports and run identity
 
@@ -744,6 +759,16 @@ rows current. A released ancestor gets no live updates; its next thread read
 lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
 
+A delegate is recorded before its own transcript exists, so a process lost in
+between, or a full disk, leaves a delegate with no transcript, or with a file
+that has no complete header. The transcript of a delegate that ran can also be
+lost later. A saved thread read still lists that delegate, with only the
+attention the delegate journal queues, and the conversation stays readable. The
+delegate's own diagnostics say that its transcript is missing. A transcript that
+has its header but cannot be read fails the read: its attention is unknown, not
+absent. The next daemon start closes a delegate that has no transcript or header
+as not resumable and keeps the session.
+
 The [delegate projection](../../agent/session_activity_delegates.go),
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
 and [phone outcome adapter](../../mobile-native/src/subagents/subagentModel.ts)
@@ -807,7 +832,16 @@ owns summary and collection demand, request coalescing, cursor recovery,
 reconnects and stale-result rejection. Opening a collection observes it; closing
 it releases that demand. Paging follows visible demand. Unknown summary counts
 alone do not demand collection reads. The first page that makes progress schedules
-a refresh of observed unknown counts. Later pages share that deadline. A summary with
+a refresh of observed unknown counts. Later pages share that deadline. A page that
+completes its list always counts as progress: the saved session that answers after
+a daemon died has no counts until a list read builds them, and its list can be as
+complete as the one already shown. A summary requested before such a page and
+answered after it is read once more when it still names the count unknown or
+answers from another source epoch, so an open client ends with the counts a new
+client reads. A page from another source epoch than the summary's refreshes the
+summary even when its counts are known. A page also disproves a refusal that the
+session has no source to answer, so a summary refused that way is asked for once
+more; one whose request itself is refused is not. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 
@@ -976,8 +1010,19 @@ the routing and subscription key throughout recovery.
 The [thread subscription lease](../../appwire-client/typescript/threadSubscription.ts)
 shares membership by actual client object and requested ref. A first transcript
 read can acquire membership while obtaining its rich response. Membership
-acquisition and final release are ordered. On a same-thread resync, session and
-subtree activity owners share one pending metadata refresh. Each scope publishes
+acquisition and final release are ordered. A reader that waits on another's
+first read shares its failure, unless the source refused only the outline view or
+held snapshot that read asked for: that says nothing about the session, so the
+waiting reader subscribes for itself or joins the owner's next read. A failure
+that arrives after a newer read subscribed is ignored. A refused subscription
+says nothing about the summary or lists it kept from being read: when any owner's
+read later subscribes, the activity store asks once more for each one it
+observes, and for a closed list when it next opens. A list or summary that the
+hub itself refused is not asked for again by a subscription. A list served after
+the hub refused the summary asks for the summary once more. Refused again, the
+summary causes no list read, so it rests until a list is served for another
+reason. On a same-thread resync, session and subtree activity owners share one
+pending metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
 retires the pending refresh. Ordinary reads, including transcript reads, remain
 independent. Only the last holder unsubscribes. Transcript and activity
