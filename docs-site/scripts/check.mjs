@@ -149,6 +149,7 @@ function localLinks(tree) {
 // contributor docs, component READMEs, and maintained scenario cards.
 export async function checkDocLinks({ root = repositoryRoot } = {}) {
   const problems = [];
+  const report = (file, kind, url, description = `${kind.replaceAll("-", " ")} ${url}`) => problems.push({ file, kind, url, description });
   const targets = new Map();
   const rootReal = await realpath(root);
 
@@ -179,7 +180,7 @@ export async function checkDocLinks({ root = repositoryRoot } = {}) {
       // A same-page fragment resolves against this file, not a sibling.
       if (!pathname) {
         if (hash && !anchorCache.get(file).has(decodeURIComponent(hash.slice(1)))) {
-          problems.push(`${file}: missing fragment ${url}`);
+          report(file, "missing-fragment", url);
         }
         continue;
       }
@@ -187,7 +188,7 @@ export async function checkDocLinks({ root = repositoryRoot } = {}) {
       try {
         decoded = decodeURIComponent(pathname);
       } catch {
-        problems.push(`${file}: undecodable path ${url}`);
+        report(file, "undecodable-path", url);
         continue;
       }
       const relativeTarget = decoded.startsWith("/")
@@ -196,7 +197,7 @@ export async function checkDocLinks({ root = repositoryRoot } = {}) {
       // Reject anything that leaves the repository before touching the disk.
       // Normalizing first is what catches "/docs/../../x" as well as "../x".
       if (relativeTarget.startsWith("../") || posix.isAbsolute(relativeTarget)) {
-        problems.push(`${file}: target outside repository ${url}`);
+        report(file, "target-outside-repository", url);
         continue;
       }
       const absolute = join(root, relativeTarget);
@@ -204,16 +205,16 @@ export async function checkDocLinks({ root = repositoryRoot } = {}) {
       // repository would read that file. Resolve and re-check.
       const resolved = await realpath(absolute).catch(() => null);
       if (!resolved) {
-        problems.push(`${file}: missing target ${url}`);
+        report(file, "missing-target", url);
         continue;
       }
       if (resolved !== rootReal && !resolved.startsWith(rootReal + sep)) {
-        problems.push(`${file}: target outside repository ${url}`);
+        report(file, "target-outside-repository", url);
         continue;
       }
       const found = await target(relativeTarget);
       if (!found.kind) {
-        problems.push(`${file}: missing target ${url}`);
+        report(file, "missing-target", url);
         continue;
       }
       if (!hash) continue;
@@ -225,24 +226,27 @@ export async function checkDocLinks({ root = repositoryRoot } = {}) {
         const first = Number(fragment.slice(1).split("-L")[0]);
         const last = Number(fragment.includes("-L") ? fragment.split("-L")[1] : first);
         if (first < 1 || last < first || last > lineCount) {
-          problems.push(`${file}: line range ${fragment} outside ${relativeTarget} (${lineCount} lines)`);
+          report(file, "line-range", url, `line range ${fragment} outside ${relativeTarget} (${lineCount} lines)`);
         }
         continue;
       }
       // A fragment on a directory target would need the rendered README;
       // report it rather than letting it pass unchecked.
       if (found.kind === "directory") {
-        problems.push(`${file}: fragment on directory target ${url}`);
+        report(file, "fragment-on-directory-target", url);
         continue;
       }
       if (found.kind !== "file" || !relativeTarget.endsWith(".md")) continue;
       const foundAnchors = (found.anchors ??= headings(processor.parse((await text(relativeTarget)).text)));
       if (!foundAnchors.has(fragment)) {
-        problems.push(`${file}: missing fragment ${url}`);
+        report(file, "missing-fragment", url);
       }
     }
   }
-  if (problems.length) throw new Error(`Broken documentation links:\n${problems.join("\n")}`);
+  if (problems.length) {
+    const lines = problems.map(({ file, description }) => `${file}: ${description}`);
+    throw Object.assign(new Error(`Broken documentation links:\n${lines.join("\n")}`), { problems });
+  }
 }
 
 export async function checkTutorialAssets({root=repositoryRoot, assetRoot=join(root, "docs/assets/tutorials"), publication}={}) {
