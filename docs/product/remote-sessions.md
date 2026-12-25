@@ -156,10 +156,11 @@ host applied it.
 Older history is read from the host's hub while it is connected, because a
 recorded command or turn can still change after it was first read. A page the
 controller has already read in full is served from its retained window while the
-host is detached, so continuing that page keeps working; only a page outside the
-retained window needs the connection back. The window holds each item, and each
-turn's status and usage, as last observed: a page that reaches only part of a turn
-updates that turn for all of its retained items. Work that ended on the host
+host is detached, so continuing that page keeps working, also from a smaller page
+read out of it since; only a page outside the retained window needs the
+connection back. The window holds each item, and each turn's status and usage, as
+last observed: a page that reaches only part of a turn updates that turn for all
+of its retained items. Work that ended on the host
 meanwhile still shows as running there. When the host is back, the controller
 tells subscribed clients to read again; the iPhone then corrects the older pages
 it holds [in place](history-content.md).
