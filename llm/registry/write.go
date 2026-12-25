@@ -239,7 +239,7 @@ func WriteConfigFile(path string, l *Layer) error {
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("providers.toml: resolve: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return fmt.Errorf("providers.toml: mkdir: %w", err)
 	}
 	// A 0600 providers.toml (a literal api_key) must not widen to a new file's 0644.

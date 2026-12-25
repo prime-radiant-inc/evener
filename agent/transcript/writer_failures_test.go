@@ -133,7 +133,7 @@ func TestWriterDoesNotCountAnEntryThatFailedToLand(t *testing.T) {
 		}
 	})
 	t.Run("rolled-back write", func(t *testing.T) {
-		w, err := newWriterFS(fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(5))), faultTranscriptPath, faultTestHeader(), true)
+		w, err := newWriterFS(fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(created+1))), faultTranscriptPath, faultTestHeader(), true)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -68,6 +68,40 @@ struct SessionCommandsTests {
         await wire.close()
     }
 
+    /// A daemon of an older version answers a compaction when it ends, which
+    /// can take longer than a call waits.
+    @Test func aCompactionThatOutlastsItsCallIsNotAFailure() async throws {
+        let ref = "local:session"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.evener.capabilities.compact = true
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self),
+            "ping": "{}",
+        ])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        try await settled("the session supports compaction") { handle.scope.supports(.compact) }
+        try handle.scope.composer.setText("/compact")
+        let compacting = Task { try await handle.scope.submitComposer() }
+        _ = try #require(await wire.next("thread/compact/start"))
+        // The connection starts the call's limit after its frame has gone out,
+        // and time must not move before that.
+        await until { wire.clock.hasSleeper(until: .seconds(30)) }
+        wire.clock.advance(by: .seconds(20))
+        // The hub answered the heartbeat, so the connection outlasts the call.
+        await until { wire.clock.hasSleeper(until: .seconds(40)) }
+        wire.clock.advance(by: .seconds(10))
+        #expect(try await compacting.value == nil)
+        #expect(handle.scope.composer.draft.text.isEmpty)
+        #expect(wire.session.isConnected)
+        await wire.close()
+    }
+
     @Test func slashPrefixedTextGoesToALiveForeignHarnessAsAPlainPrompt() async throws {
         let ref = "builder:session"
         var history = Kit.read([])

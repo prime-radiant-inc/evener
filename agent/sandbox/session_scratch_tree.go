@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // sessionScratchTreePrefix names a root session's scratch tree in a scratch
@@ -410,10 +412,10 @@ func SessionScratchTreeBases(extra ...string) []string {
 	return bases
 }
 
-// ensureOwnedScratchDir creates dir 0700, or accepts an existing real
-// directory this process owns.
+// ensureOwnedScratchDir creates dir 0700 with its name on the disk, or accepts
+// an existing real directory this process owns.
 func ensureOwnedScratchDir(dir string) error {
-	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+	if err := fsatomic.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("sandbox: create session scratch %q: %w", dir, err)
 	}
 	info, err := os.Lstat(dir)

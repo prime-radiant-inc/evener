@@ -765,26 +765,13 @@ func TestProgressTimerFiresPeriodically(t *testing.T) {
 
 	// Collect 3 fires to prove the timer is periodic, not one-shot. The 10 ms
 	// interval completes 3 ticks in ~30 ms; the 2 s per-fire bound gives ~66x
-	// headroom and fails fast on a genuine hang. (Unrolled to three explicit
-	// receives so a source-level guard can confirm the test reads `fired` at
-	// least three times; a single loop body would read it once.)
-	select {
-	case <-fired:
-		// periodic fire 1/3
-	case <-time.After(2 * time.Second): // TRIPWIRE: 10ms interval × 3 ≈ 30ms; 2s only fires on a genuine hang.
-		t.Fatal("progress timer fire 1/3 did not arrive within 2s")
-	}
-	select {
-	case <-fired:
-		// periodic fire 2/3
-	case <-time.After(2 * time.Second): // TRIPWIRE: 10ms interval × 3 ≈ 30ms; 2s only fires on a genuine hang.
-		t.Fatal("progress timer fire 2/3 did not arrive within 2s")
-	}
-	select {
-	case <-fired:
-		// periodic fire 3/3
-	case <-time.After(2 * time.Second): // TRIPWIRE: 10ms interval × 3 ≈ 30ms; 2s only fires on a genuine hang.
-		t.Fatal("progress timer fire 3/3 did not arrive within 2s")
+	// headroom and fails fast on a genuine hang.
+	for fire := 1; fire <= 3; fire++ {
+		select {
+		case <-fired:
+		case <-time.After(2 * time.Second): // TRIPWIRE: 10ms interval × 3 ≈ 30ms; 2s only fires on a genuine hang.
+			t.Fatalf("progress timer fire %d/3 did not arrive within 2s", fire)
+		}
 	}
 }
 

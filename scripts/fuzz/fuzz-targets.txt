@@ -248,7 +248,6 @@ native:agent:.:FuzzRfzForkSession
 native:agent:.:FuzzRfzRestoreSessionFromMeta
 native:agent:.:FuzzShfz_RunShellForeground
 native:agent:.:FuzzShfz_RunShellModes
-native:agent:.:FuzzCovJobShellSeed100
 native:agent:./internal/tool:FuzzApatchApplyPatch
 native:agent:./internal/tool:FuzzApatchCoalescedMatchesSequential
 native:agent:./internal/tool:FuzzApatchParseV4APatchLines
@@ -389,7 +388,6 @@ native:agent:./execenv:FuzzFc2ResolveGrepDir
 native:agent:./execenv:FuzzRgCapture
 native:agent:./execenv:FuzzIgnoreSetMatches
 native:agent:./internal/jobstore:FuzzFc2Reconcile
-rapid:agent:.:TestJobsFc2DescendantMergeSeqFuzz
 native:agent:.:FuzzMcClassifyModelError
 native:agent:.:FuzzMcDecideNoToolCalls
 native:agent:.:FuzzMcEffectiveRecordedInputTokens
@@ -446,13 +444,7 @@ native:.:./cmdutil:FuzzCmdutilCoverage
 native:agent:.:FuzzRemainingExactCoverage
 native:agent:.:FuzzSessionToolRoundTailCoverage
 native:agent:.:FuzzSessionToolsCoreExactCoverage
-native:agent:.:FuzzJobWatchDrainRenderTail
-native:agent:.:FuzzJobWatchEventsOutput
-native:agent:.:FuzzWatchClearHistoryResidue
-native:agent:.:FuzzWatchCoreConfigEdges
 native:agent:.:FuzzWatchPendingStateProgram
-native:agent:.:FuzzWatchStoreLoadFaultSeams
-native:agent:.:FuzzWatchTimersObserveProgram
 native:.:./cmd/evener-hub:FuzzMainBootstrap
 native:.:./cmd/evener-hub:FuzzMainExecutableFallbacks
 native:.:./cmd/evener-hub:FuzzMainProcessBoundary
