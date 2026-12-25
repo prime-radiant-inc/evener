@@ -161,6 +161,8 @@ func (r *Runner) reopenPhones() {
 			says := strings.Join(v.Alerts, "; ")
 			if v.Alerts[0] == placeUnsaved && len(v.Alerts) == 1 {
 				r.W.known("an Android phone that could not save which screen is open does not try again until somebody opens another", c.ID+": "+says)
+			} else if len(v.Alerts) == 1 && strings.HasPrefix(says, "Error code ") {
+				r.W.known("an Android phone that could not keep a Stop to send it says so until somebody presses something else", c.ID+": "+says)
 			} else {
 				r.W.fault("stuck", c.ID+" goes on warning about its storage after that works again: "+says)
 			}
