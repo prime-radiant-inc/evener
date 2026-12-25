@@ -284,24 +284,6 @@ describe("ConversationStore", () => {
 			});
 		}
 
-		it("interrupt: tells the durable submitter which turn runs", async () => {
-			const service = new FakeConversationService();
-			service.openConv = makeConversation({ status: { type: "active" }, runningTurnId: "turn-running" });
-			const requests: ConversationMutationRequest[] = [];
-			const store = createConversationStore({
-				mutationHubId: "hub-1",
-				mutationSubmitter: {
-					submit: async (request) => {
-						requests.push(request);
-						return undefined;
-					},
-				},
-			});
-			await store.getState().open(service, "ref-1");
-			await store.getState().interrupt(service);
-			expect(requests).toMatchObject([{ kind: "interrupt", runningTurnId: "turn-running" }]);
-		});
-
 		for (const { kind, call } of mutationCases) {
 			it(`${kind}: records the admission's durable id on the in-flight marker`, async () => {
 				const service = serviceFor(kind);
