@@ -95,12 +95,6 @@ without reopening the picker or reloading the page. Only that hub's rows are
 affected; another hub's cached list and the controller's own models keep their
 cache behavior.
 
-The Android session screen names the model from the same list, which it reads
-when the session opens. A resync that overtakes that read drops its answer. The
-screen then asks again, once, when a read of the session has landed, so the
-model does not keep its raw id while the screen stays open. A list the hub
-refused is not asked for again by a resync.
-
 ## Starting a session on a remote host
 
 The iPhone's New session form reads the chosen host's models, launch defaults,

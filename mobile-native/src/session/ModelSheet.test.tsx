@@ -120,7 +120,6 @@ function fakeControls(calls: string[], over: Partial<ControlsState> = {}) {
 		notice: null,
 		catalog: CATALOG,
 		loadingModels: false,
-		catalogOwed: false,
 		modelError: null,
 		unread: { model: null, vision: null },
 		...over,

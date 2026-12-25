@@ -36,7 +36,7 @@ import type {
 import * as projectModule from "../../projectedRows";
 import { SessionControls } from "../../sessionControls";
 import { createConversationStore } from "../state/conversation";
-import { createConversationService, type LiveConversationService, ModelCatalogUnboundError } from "./conversation";
+import { createConversationService, type LiveConversationService } from "./conversation";
 
 // Script the same lifecycle-capable client surface used by native consumers.
 class FakeAppwireClient extends FakeClient {
@@ -1756,6 +1756,7 @@ describe("ConversationService", () => {
 			async (moment) => {
 				const { client, service } = setup();
 				client.on("thread/model/set", () => EMPTY_RESPONSE);
+				client.on("evener/thread/name/set", () => EMPTY_RESPONSE);
 				service.subscribeNotifications(() => {});
 				await service.readProjection("ref-1");
 				const read = Promise.withResolvers<ThreadReadResponse>();
@@ -1777,6 +1778,7 @@ describe("ConversationService", () => {
 				await service.changeModel("openai", "next");
 				expect(sent(client, "thread/model/set")).toHaveLength(1);
 				await expect(service.rename("name")).rejects.toThrow();
+				expect(sent(client, "evener/thread/name/set")).toHaveLength(0);
 			},
 		);
 
@@ -1822,7 +1824,42 @@ describe("ConversationService", () => {
 			read.resolve(makeReadResponse({ ...thread, cwd: "/elsewhere" }));
 			await reread;
 			list.resolve({ data: [] });
-			await expect(catalog).rejects.toBeInstanceOf(ModelCatalogUnboundError);
+			await expect(catalog).rejects.toThrow();
+		});
+
+		// A session read, a catalog asked for, and then a read out for `ref`.
+		async function askingThenReading(ref: string) {
+			const { client, service, thread } = setup();
+			await service.readProjection("ref-1");
+			const list = Promise.withResolvers<{ data: [] }>();
+			client.on("model/list", () => list.promise);
+			const catalog = service.models();
+			const read = Promise.withResolvers<ThreadReadResponse>();
+			client.on("thread/read", () => read.promise);
+			const reread = service.readProjection(ref);
+			return { client, service, thread, list, catalog, read, reread };
+		}
+
+		it.each(["during", "after"] as const)("takes a catalog answered %s the read, from one request", async (moment) => {
+			const { client, thread, list, catalog, read, reread } = await askingThenReading("ref-1");
+			if (moment === "after") {
+				read.resolve(makeReadResponse(thread));
+				await reread;
+			}
+			list.resolve({ data: [] });
+			await expect(catalog).resolves.toEqual({ data: [] });
+			read.resolve(makeReadResponse(thread));
+			await reread;
+			expect(sent(client, "model/list")).toHaveLength(1);
+		});
+
+		it.each(["another session opened", "the service closed"] as const)("drops a catalog once %s", async (left) => {
+			const { service, thread, list, catalog, read, reread } = await askingThenReading("ref-2");
+			if (left === "the service closed") service.close();
+			read.resolve(makeReadResponse(thread));
+			await reread;
+			list.resolve({ data: [] });
+			await expect(catalog).rejects.toThrow();
 		});
 	});
 
