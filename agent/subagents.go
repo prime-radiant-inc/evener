@@ -2335,6 +2335,11 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 		stopped := sub.driveStopped
 		sub.driveCancel, sub.driveStopped = nil, false
 		sub.mu.Unlock()
+		if stopped {
+			// A tool call already in flight when the Stop landed can have armed
+			// a timer behind it. The turn arms no more, so this ends the last.
+			childSess.endOwnTimers()
+		}
 		if err != nil && (!stopped || !errors.Is(err, context.Canceled)) {
 			if cleanupErr := sub.gateFatalRun(err); cleanupErr != nil {
 				childSess.emit(warningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))

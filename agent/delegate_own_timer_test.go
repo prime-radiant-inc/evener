@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -386,6 +388,23 @@ func TestDelegateOwnTimer_HoldsTheSubtreeAboveIt(t *testing.T) {
 func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 	t.Parallel()
 	const repeat = `{"operation":"create","repeat_seconds":60}`
+	arm := func(t *testing.T, jm *jobManager) {
+		t.Helper()
+		if _, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: runtimeMessageAliasCaller, RepeatSeconds: 60}); err != nil {
+			t.Error(err)
+		}
+	}
+	startNotificationTurn := func(t *testing.T, f *ownTimerFixture, d delegateResult) *subagent {
+		t.Helper()
+		sub := f.root.subagents.get(d.ChildSessionID)
+		settled := f.adapter.requestCount()
+		enqueueCompletedJobNotification(t, sub.sess, "job_before_stop")
+		if !f.root.driveSubagentNotificationTurn(sub) {
+			t.Fatal("the notification turn did not start")
+		}
+		testwait.Until(t, "the notification turn to call the model", func() bool { return f.adapter.requestCount() > settled })
+		return sub
+	}
 	requireEnded := func(t *testing.T, f *ownTimerFixture, d delegateResult) {
 		t.Helper()
 		f.awaitStopped(t, d)
@@ -435,15 +454,50 @@ func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 			open := f.adapter.holdTurns(t)
 			d := f.start(t, "")
 			testwait.Until(t, "the delegate's turn to start", func() bool { return f.adapter.requestCount() == 1 })
-			jm := f.root.subagents.get(d.ChildSessionID).sess.jobManager
 			stop(t, f, d)
-			if _, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: runtimeMessageAliasCaller, RepeatSeconds: 60}); err != nil {
-				t.Fatal(err)
-			}
+			arm(t, f.root.subagents.get(d.ChildSessionID).sess.jobManager)
+			open()
+			requireEnded(t, f, d)
+		})
+		t.Run(name+" a notification turn", func(t *testing.T) {
+			t.Parallel()
+			f := newOwnTimerFixture(t)
+			d := f.rest(t, "")
+			open := f.adapter.holdTurns(t)
+			sub := startNotificationTurn(t, f, d)
+			stop(t, f, d)
+			arm(t, sub.sess.jobManager)
 			open()
 			requireEnded(t, f, d)
 		})
 	}
+	// The turn arms its timer and ends while the Stop is still recording the
+	// end of an earlier one.
+	t.Run("user stop overtaken by the end of a notification turn", func(t *testing.T) {
+		t.Parallel()
+		f := newOwnTimerFixture(t)
+		d := f.rest(t, repeat)
+		open := f.adapter.holdTurns(t)
+		sub := startNotificationTurn(t, f, d)
+		jm := sub.sess.jobManager
+		appendEvents := jm.appendEvents
+		overtaken := new(atomic.Bool)
+		jm.appendEvents = func(batch []jobstore.Event) error {
+			if overtaken.CompareAndSwap(false, true) {
+				arm(t, jm)
+				open()
+				testwait.Until(t, "the notification turn to end", func() bool { return !driving(sub) })
+			}
+			return appendEvents(batch)
+		}
+		if _, err := f.root.StopDelegateRun(d.DelegateID); err != nil {
+			t.Fatal(err)
+		}
+		if !overtaken.Load() {
+			t.Fatal("the stop recorded no end")
+		}
+		requireEnded(t, f, d)
+	})
 }
 
 // No automatic turn follows a run that failed for good, so a timer of the
