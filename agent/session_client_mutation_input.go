@@ -162,9 +162,10 @@ func nameConversationInputsOf(snapshot *clientMutationSnapshot, record *clientMu
 // order they were accepted. A start that waits is a message that waits, and one
 // left behind would run after words accepted later.
 //
-// Two kinds of start keep their own turn: the one that runs next anyway, whose
-// prompt the drained words follow, and the reply to a question, which settles
-// that question alone. So does one whose id carries no place in the order of
+// Three kinds of start keep their own turn: the one that runs next anyway, whose
+// prompt the drained words follow; the reply to a question, which settles that
+// question alone; and the one with a voice presentation, which is evidence about
+// its own words alone. So does one whose id carries no place in the order of
 // acceptance.
 func takeWaitingStarts(snapshot *clientMutationSnapshot, queued []clientMutationQueueEntry) []clientMutationQueueEntry {
 	place := func(id string) (uint64, bool) {
@@ -193,7 +194,8 @@ func takeWaitingStarts(snapshot *clientMutationSnapshot, queued []clientMutation
 			return ordered && sequence < start
 		})
 		pending, record := snapshot.PendingExecutions[id], snapshot.Journal[id]
-		if runsNext || answersQuestion(appwire.TurnStartParams{Input: pending.Input, ExpectedAskRevision: record.Preconditions.ExpectedAskRevision}) {
+		spoken := slices.ContainsFunc(pending.Input, func(item appwire.InputItem) bool { return item.VoicePresentation != nil })
+		if runsNext || spoken || answersQuestion(appwire.TurnStartParams{Input: pending.Input, ExpectedAskRevision: record.Preconditions.ExpectedAskRevision}) {
 			continue
 		}
 		index := slices.IndexFunc(messages, func(entry clientMutationQueueEntry) bool {
