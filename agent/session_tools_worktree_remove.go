@@ -72,7 +72,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err := guardRemoveDirty(run, target, forceDirty); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	discardWarning, err := guardRemoveUnreferencedCommits(run, target, force)
+	discardWarning, err := guardRemoveUnreferencedCommits(run, porcelain, target, force)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
@@ -304,21 +304,20 @@ func guardRemoveDirty(run worktree.GitRunner, target string, forceDirty bool) er
 	return nil
 }
 
-// guardRemoveUnreferencedCommits refuses to remove a lane whose HEAD holds
-// commits no branch, tag or remote ref does: the folder's HEAD is their only
-// record. force removes it anyway and gets a warning naming the HEAD to recover
-// them from. A missing folder or an unborn HEAD has nothing to check.
-func guardRemoveUnreferencedCommits(run worktree.GitRunner, target string, force bool) (warning string, err error) {
-	if _, err := os.Stat(target); os.IsNotExist(err) {
+// guardRemoveUnreferencedCommits refuses to remove a lane whose worktree record
+// alone holds commits, whether or not its folder still exists. force removes it
+// anyway and gets a warning naming the HEAD to recover them from.
+func guardRemoveUnreferencedCommits(run worktree.GitRunner, porcelain []worktree.PorcelainEntry, target string, force bool) (warning string, err error) {
+	entry, ok := porcelainEntryAt(porcelain, target)
+	if !ok {
 		return "", nil
 	}
-	n, err := unreferencedCommitCount(run, "HEAD", "-C", target)
+	n, err := recordOnlyCommits(run, entry)
 	if err != nil {
-		// An unborn HEAD fails the count and has nothing to lose.
-		if _, headErr := run("-C", target, "rev-parse", "--verify", "--quiet", "HEAD"); headErr == nil && !force {
-			return "", fmt.Errorf("manage_worktree remove: checking for commits held only by HEAD: %w", err)
+		if force {
+			return "", nil //nolint:nilerr // force discards whether or not they can be counted
 		}
-		n = 0
+		return "", fmt.Errorf("manage_worktree remove: checking for commits held only by HEAD: %w", err)
 	}
 	if n == 0 {
 		return "", nil
@@ -326,17 +325,22 @@ func guardRemoveUnreferencedCommits(run worktree.GitRunner, target string, force
 	if !force {
 		return "", fmt.Errorf("manage_worktree remove: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", target, n)
 	}
-	head, err := run("-C", target, "rev-parse", "HEAD")
-	if err != nil {
-		return "", fmt.Errorf("manage_worktree remove: resolving the HEAD being discarded: %w", err)
+	return fmt.Sprintf("Discarded %d commit(s) that no branch holds; recover them from %s.", n, entry.Head), nil
+}
+
+// recordOnlyCommits counts the commits a worktree's record alone holds: those of
+// a detached HEAD that no branch, tag or remote ref reaches.
+func recordOnlyCommits(run worktree.GitRunner, entry worktree.PorcelainEntry) (int, error) {
+	if !entry.Detached {
+		return 0, nil
 	}
-	return fmt.Sprintf("Discarded %d commit(s) that no branch holds; recover them from %s.", n, strings.TrimSpace(head)), nil
+	return unreferencedCommitCount(run, entry.Head)
 }
 
 // unreferencedCommitCount counts the commits reachable from rev that no branch,
-// tag or remote ref holds. gitArgs precede the rev-list command.
-func unreferencedCommitCount(run worktree.GitRunner, rev string, gitArgs ...string) (int, error) {
-	out, err := run(append(gitArgs, "rev-list", "--count", rev, "--not", "--branches", "--tags", "--remotes")...)
+// tag or remote ref holds.
+func unreferencedCommitCount(run worktree.GitRunner, rev string) (int, error) {
+	out, err := run("rev-list", "--count", rev, "--not", "--branches", "--tags", "--remotes")
 	if err != nil {
 		return 0, err
 	}

@@ -117,3 +117,45 @@ func (r *wtRepo) createExitedLane(t *testing.T) string {
 	}
 	return created["path"].(string)
 }
+
+// With the folder moved away, the worktree record is the only thing holding the
+// commits, and removing the lane drops it.
+func TestWorktreeRemove_MissingFolderDetachedCommitsNeedForce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		force   bool
+		removed bool
+	}{
+		{name: "refused"},
+		{name: "force discards", force: true, removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			lanePath := r.createExitedLane(t)
+			wtGit(t, lanePath, "checkout", "--detach")
+			commitStableLaneChange(t, lanePath)
+			tip := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
+			if err := os.Rename(lanePath, lanePath+".moved"); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := r.removeOp(t, map[string]any{"name": "lane", "force_dirty": true, "force": tc.force})
+
+			recorded := strings.Contains(wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"), "HEAD "+tip)
+			if tc.removed {
+				if err != nil || recorded {
+					t.Fatalf("remove: err=%v, record present=%t, want removed", err, recorded)
+				}
+				if warning, _ := out["warning"].(string); !strings.Contains(warning, tip) {
+					t.Errorf("warning = %q, want the discarded HEAD %s", warning, tip)
+				}
+				return
+			}
+			if err == nil || !recorded {
+				t.Fatalf("remove: err=%v, record present=%t, want a refusal", err, recorded)
+			}
+		})
+	}
+}

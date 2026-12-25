@@ -842,14 +842,12 @@ func pruneGitRegistry(run worktree.GitRunner, projectDir string) (ran bool, skip
 		}
 		// With the folder gone, the registry record is all that holds a
 		// detached HEAD.
-		if e.Detached {
-			n, err := unreferencedCommitCount(run, e.Head)
-			if err != nil {
-				return false, fmt.Sprintf("cannot check the detached HEAD %s of %s: %v", e.Head, e.Path, err), nil
-			}
-			if n > 0 {
-				return false, fmt.Sprintf("%s holds %d commit(s) at %s that no branch holds; put them on a branch, then prune again", e.Path, n, e.Head), nil
-			}
+		n, err := recordOnlyCommits(run, e)
+		if err != nil {
+			return false, fmt.Sprintf("cannot check the detached HEAD %s of %s: %v", e.Head, e.Path, err), nil
+		}
+		if n > 0 {
+			return false, fmt.Sprintf("%s holds %d commit(s) at %s that no branch holds; put them on a branch, then prune again", e.Path, n, e.Head), nil
 		}
 	}
 	if _, err := run("worktree", "prune"); err != nil {
