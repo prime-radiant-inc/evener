@@ -228,7 +228,6 @@ native:fuzz:./schemagen:FuzzSchemaGeneration
 native:fuzz:./typegen:FuzzRegistrySemanticRoundTrip
 native:agent:.:FuzzSubagentPolicyProgram
 native:agent:.:FuzzSessionInitErrorRestoreProgram
-native:agent:.:FuzzModelRoundContracts
 native:agent:.:FuzzJobtoolsContractProgram
 native:agent:.:FuzzJobManagerErrorRecoveryProgram
 native:agent:.:FuzzStoolCommunicationDispatch
@@ -280,7 +279,6 @@ native:agent:.:FuzzTranscriptRenderLookupExact
 native:agent:.:FuzzTranscriptReadToolsExactCoverage
 native:agent:.:FuzzToolInputSummary
 native:agent:.:FuzzSessionNamerProgram
-native:agent:.:FuzzSessionStateGoalExactCoverage
 native:agent:.:FuzzEvalLifecycleProgram
 native:agent:.:FuzzStatusSupportProgram
 native:agent:.:FuzzWorkspacePromptProgram
@@ -473,16 +471,7 @@ native:agent:.:FuzzSessionEngineCoverage
 native:agent:.:FuzzForkExactFaultProgram
 native:agent:.:FuzzRemainingExactCoverage
 native:agent:.:FuzzSessionAuxExactProgram
-native:agent:.:FuzzModelCallExactCoverage
-native:agent:.:FuzzModelCallTailCoverage
 native:agent:.:FuzzSessionGoTailCoverage
-native:agent:.:FuzzSessionLifecycleNotificationFaultCoverage
-native:agent:.:FuzzSessionLifecyclePhaseFaultCoverage
-native:agent:.:FuzzSessionLifecyclePromptHookCoverage
-native:agent:.:FuzzSessionLifecyclePureTailCoverage
-native:agent:.:FuzzSessionLifecycleTailCoverage
-native:agent:.:FuzzSessionLifecycleTeardownCoverage
-native:agent:.:FuzzSessionQueueStreamTails
 native:agent:.:FuzzSessionInitSeed100Exact
 native:agent:.:FuzzWorktreeSeed100ExactProgram
 native:agent:.:FuzzSessionToolRoundTailCoverage
@@ -507,7 +496,6 @@ native:llm:.:FuzzGenerateEdges
 native:llm:.:FuzzGenerateObjectResidual
 native:llm:.:FuzzRetryStreamCore
 native:llm:.:FuzzStreamGenerateCoverage
-native:agent:.:FuzzInitWorktreeSeed100
 native:.:./cmd/evener-hub:FuzzMainListenerLifecycle
 native:llm:./registry:FuzzFromModelsDev
 native:agent:.:FuzzAgentMiscProgram

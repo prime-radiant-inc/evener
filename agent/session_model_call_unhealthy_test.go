@@ -344,6 +344,32 @@ func TestShouldRetryResponsesContinuationAsFullHistory_UnhealthyVerdict(t *testi
 	}
 }
 
+// A request that is not a delta from an anchor has no continuation to recover,
+// and an error that is not a provider error names no missing anchor, so none of
+// them earns the full-history retry.
+func TestContinuationRecovery_SkippedWhenThePreconditionsDoNotHold(t *testing.T) {
+	t.Parallel()
+	anchorMissing := llm.ErrorFromHTTPStatus("openai", 404, "previous_response resp_anchor not found", nil, nil)
+	notADelta := continuationRecoveryRequest()
+	notADelta.HistoryMode = llm.HistoryModeFullHistory
+	noAnchor := continuationRecoveryRequest()
+	noAnchor.PreviousResponseID = "  "
+	for _, tc := range []struct {
+		name string
+		req  llm.Request
+		err  error
+	}{
+		{"full-history request", notADelta, anchorMissing},
+		{"delta without an anchor", noAnchor, anchorMissing},
+		{"non-provider error", continuationRecoveryRequest(), errors.New("plain")},
+		{"nil error", continuationRecoveryRequest(), nil},
+	} {
+		if shouldRetryResponsesContinuationAsFullHistory(tc.req, tc.err) {
+			t.Errorf("%s: continuation recovery fired", tc.name)
+		}
+	}
+}
+
 // TestContinuationRecovery_SkippedWithoutRetainedHistory pins the retry's own
 // precondition: the rebuilt request sends the history the round retained, so a
 // delta paired with none must decline rather than dispatch a message-less
