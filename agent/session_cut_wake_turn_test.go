@@ -759,3 +759,35 @@ func TestAWokenTurnThatWasOverDoesNotGoOnAfterACrash(t *testing.T) {
 		})
 	}
 }
+
+// A daemon that its supervisor stops leaves such a turn to the next one, as a
+// daemon that died does.
+func TestATurnAWakeBeganGoesOnAfterAnOrderlyShutdown(t *testing.T) {
+	r := newDiskRun(t)
+	signalCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	r.adapter.script(func(ctx context.Context) (llm.Response, error) {
+		stop()
+		<-ctx.Done()
+		return llm.Response{}, ctx.Err()
+	})
+	wakes["a finished job"](t, r.Session)
+	if _, err := r.ProcessInputKind(WithSignalShutdown(signalCtx, signalCtx), "", nil, EntryNotification); err == nil {
+		t.Fatal("setup: the shutdown did not cut the turn short")
+	}
+	r.served.settle(r.Session)
+	asked := 0
+	w := serveWakesOf(restoreExecutionSessionWith(t, r.stateDir, r.ID(), countingAdapter(&asked)))
+	if err := w.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 {
+		t.Errorf("%d model calls after the restart, want 1", asked)
+	}
+	requireNothingOwed(t, w.Session)
+	turns := transcriptTurnsOf(t, w.Session)
+	notice := slices.IndexFunc(turns, recordedKind(schema.TurnSteering))
+	if got := completionsOf(turns, turns[notice].TurnID); !slices.Equal(got, []schema.TurnCompletionStatus{schema.TurnCompleted}) {
+		t.Errorf("completions of the turn = %v, want one completed", got)
+	}
+}

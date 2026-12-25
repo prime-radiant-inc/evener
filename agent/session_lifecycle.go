@@ -775,10 +775,12 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// must leave the queue head parked (wms7's ruling) rather than run the
 		// very message the user just stopped.
 		stopSettledThisTurn := false
+		if (ranClientMutation.ClientMutationID != "" || ranKind == EntryNotification && s.servedByDaemon()) &&
+			err != nil && isTurnCancellation(processCtx, err) && signalShutdownCancelled(processCtx) {
+			// The next daemon goes on with the turn, as after a crash.
+			return strings.Join(outputs, "\n"), err
+		}
 		if ranClientMutation.ClientMutationID != "" {
-			if err != nil && isTurnCancellation(processCtx, err) && signalShutdownCancelled(processCtx) {
-				return strings.Join(outputs, "\n"), err
-			}
 			terminalState := "terminal"
 			if err != nil {
 				terminalState = "failed"
