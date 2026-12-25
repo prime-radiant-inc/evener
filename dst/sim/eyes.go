@@ -93,7 +93,7 @@ func (r *Runner) keepLooking() {
 // lookAway forgets what a client showed, since its user goes elsewhere.
 func (r *Runner) lookAway(c *Client) {
 	if g := r.gazes[c]; g != nil {
-		g.ref = ""
+		g.ref, g.pages, g.lengths = "", nil, nil // a page that stays open beside it follows the conversation
 	}
 }
 
