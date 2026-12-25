@@ -645,6 +645,11 @@ public final class ComposerStore {
     /// with its attachments restaged, and drops the refused row.
     public func restoreRefused(_ clientMutationId: String) throws {
         guard let record = runtime.store.recovery(clientMutationId), record.targetRef == ref else { return }
+        try restore(record)
+        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
+    }
+
+    private func restore(_ record: MutationRecord) throws {
         guard record.canRestoreDraft else { throw WaitingMessageError.unavailable }
         let input = record.displayInput ?? []
         var restored: [ComposerAttachment] = []
@@ -692,7 +697,6 @@ public final class ComposerStore {
                 )
             }
         }
-        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
     }
 
     // MARK: Waiting messages
@@ -736,10 +740,15 @@ public final class ComposerStore {
     /// the session's daemon, so none are on offer while the hub is away or the
     /// session is shut down, and none for an entry the hub gave no id or that
     /// has left the queue. This phone's own message can only be dropped, while
-    /// it has not gone out or once its delivery is unknown.
+    /// it has not gone out or once its delivery is unknown; while the hub cannot
+    /// read the session's history, it can always be taken back.
     public func actions(for row: PendingRow) -> Set<WaitingMessageAction> {
         switch row.origin {
         case .pending(let clientMutationId):
+            if runtime.historyUnreadable(ref),
+               let record = runtime.store.waitingInput(clientMutationId, targetRef: ref) {
+                return record.canRestoreDraft ? [.edit, .remove] : [.remove]
+            }
             // The row can be older than what the phone knows of its message.
             return runtime.store.outbox(clientMutationId)?.isDiscardable == true ? [.remove] : []
         case .queue:
@@ -831,7 +840,8 @@ public final class ComposerStore {
         switch row.origin {
         case .pending(let clientMutationId):
             let removed = try takeBack(clientMutationId) {
-                try runtime.discardUndelivered(clientMutationId, on: ref)
+                try runtime.withdraw(clientMutationId, on: ref)
+                    || runtime.discardUndelivered(clientMutationId, on: ref)
             }
             guard removed else { throw WaitingMessageError.unavailable }
         case .queue:
@@ -851,7 +861,21 @@ public final class ComposerStore {
     /// draft before the message leaves, so a removal that fails never loses
     /// it; it then throws `movedButStillQueued`.
     public func edit(_ row: PendingRow) async throws {
-        guard actions(for: row).contains(.edit), let thread = source.thread,
+        guard actions(for: row).contains(.edit) else { throw WaitingMessageError.unavailable }
+        if case .pending(let clientMutationId) = row.origin {
+            guard var record = runtime.store.waitingInput(clientMutationId, targetRef: ref) else {
+                throw WaitingMessageError.unavailable
+            }
+            record.deliveryUncertain = record.attempted || record.state != .submitting
+            try restore(record)
+            do {
+                try takeBack(clientMutationId) { try runtime.withdraw(clientMutationId, on: ref) }
+            } catch {
+                throw WaitingMessageError.movedButStillQueued
+            }
+            return
+        }
+        guard let thread = source.thread,
             let entry = liveEntry(of: row, in: thread),
             let editable = editableDraft(at: entry.index, in: thread)
         else { throw WaitingMessageError.unavailable }

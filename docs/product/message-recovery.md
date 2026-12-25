@@ -235,6 +235,17 @@ including one pressed after the reconnect and before the session has been read.
 The tabs of a browser share one outbox and send it in one order, so a message
 that waits there counts in every tab, whichever tab wrote it.
 
+- In the browser, a Send, Queue or Steer pressed while the connection to the hub
+  is away goes into the outbox at once and leaves the box. Its row offers Edit
+  and Remove like any unsent message, and it goes out after the reconnect, also
+  when the page was reloaded meanwhile. A session that needs a resume is resumed
+  once the hub is back; after a reload it keeps the message until a person
+  resumes it.
+- The browser refuses such a press, and the words stay in the box, when the
+  connection has ended and does not redial, or when its storage cannot keep the
+  message. Actions that depend on what the session is doing now, such as Stop,
+  Clear, the queue actions and Retry of a failed turn, are refused while the
+  connection is away.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
   releases it. In the browser, a queued message that the session accepted and
@@ -416,11 +427,18 @@ Each authoritative read of an open conversation on the iPhone also retires the
 copies accepted before that read started which it does not name. A read of only
 the changed rows counts the rows the phone holds as named.
 
-When the settle read finds that the session was deleted, or that its history
-failed for good, no later read can send or settle what the phone still has for
-it. Every such message then waits with the refused ones, whether it was unsent,
-sent without an answer, or accepted and not yet recorded. One that had gone out
-keeps its uncertain delivery.
+When the settle read finds that the session was deleted, no later read can send
+or settle what the phone still has for it. Every such message then waits with
+the refused ones, whether it was unsent, sent without an answer, or accepted and
+not yet recorded. One that had gone out keeps its uncertain delivery.
+
+When the hub cannot read the session's history, the app reads again by itself
+and the messages keep waiting. The first read that lands sends what was unsent
+and settles what had gone out. Until then the row of an unsent message says that
+the conversation couldn't load, and one that had gone out keeps its uncertain
+delivery. Each offers Edit and Discard the whole time, so a history that stays
+damaged holds nobody's text. A message in the session's own queue remains the
+daemon's.
 
 The share extension saves text, links, photos and files to the App Group.
 If another sheet is open, the destination chooser waits until the reader
