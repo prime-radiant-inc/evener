@@ -69,8 +69,34 @@ var _ = Register(&Feature{
 			}
 			return s, true
 		}},
+		{20, func(g *generator, c int) (Step, bool) { // the answer to a start is lost, and the person presses Start again
+			if g.chats >= 4 {
+				return Step{}, false
+			}
+			g.start(c)
+			start := len(g.p.Steps) - 1
+			if s := &g.p.Steps[start]; s.Do != "start" {
+				return Step{}, false // the conversation was there before
+			}
+			g.p.Steps[start].Host = farHost
+			at, id := g.p.Steps[start].At, g.p.Clients[c].ID
+			cut := Step{At: at, Do: "cut", On: "ssh", Mode: "silent", For: int64(g.r.in(1, 200))}
+			cut.When = &When{On: g.r.pick(farHost, farHost, "hub"), Op: g.r.in(1, 40), After: g.r.one(50), For: int64(g.r.in(1, 900)), Limit: 1500}
+			away := g.r.span(2_000, 60_000)
+			g.p.Steps = append(g.p.Steps, cut, Step{At: at + 1, Do: g.r.pick("stall", "cut"), On: "ssh", For: away})
+			if last := &g.p.Steps[len(g.p.Steps)-1]; last.Do == "cut" {
+				last.Mode = "reset"
+			}
+			g.at = max(g.at, at+2)
+			for range g.r.in(0, 2) {
+				g.at += g.r.span(100, int(away))
+				g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: "press", On: id})
+			}
+			g.at += g.r.span(100, int(away))
+			return Step{Do: "press", On: id}, true
+		}},
 	},
-	Do: map[string]func(r *Runner, c *Client, s Step){"far-hub": stopFarHub, "reboot": reboot},
+	Do: map[string]func(r *Runner, c *Client, s Step){"far-hub": stopFarHub, "reboot": reboot, "press": pressStart},
 })
 
 // away is how long the other machine cannot be reached, in ms: often longer
@@ -214,4 +240,11 @@ func reboot(r *Runner, _ *Client, s Step) {
 			w.fault("harness", "the other machine does not boot: "+err.Error())
 		}
 	})
+}
+
+// pressStart presses Start once more in a form that still holds its text.
+func pressStart(r *Runner, c *Client, _ Step) {
+	if c != nil && c.Running() {
+		r.pressAgain(c, true, "")
+	}
 }
