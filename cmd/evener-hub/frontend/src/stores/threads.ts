@@ -5788,6 +5788,7 @@ async function enqueueMutation(
   optimisticDisplay: unknown,
   attachments?: readonly MutationAttachment[],
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
+  onCommitted?: (record: MutationOutboxRecord) => void,
 ): Promise<void> {
   await enqueueCommittedMutation(
     {
@@ -5799,7 +5800,7 @@ async function enqueueMutation(
       attachments: [...(attachments ?? [])],
       optimisticDisplay,
     },
-    undefined,
+    onCommitted,
     durableWrite,
   );
   notifyMutationPersistence([ref]);
@@ -6722,8 +6723,13 @@ async function publishAndReconcileThreadHydration(
           performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
         if (live) {
           daemonlessResends.delete(ref);
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, true, () =>
+            runtime.storage.listOutbox(ref),
+          );
         } else {
-          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, false, () =>
+            runtime.storage.listOutbox(ref),
+          );
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
             if (record.state !== "submitting") continue;
@@ -9283,6 +9289,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async interrupt(ref) {
+    const runningTurnId = trackedThreadModel(ref)?.runningTurnId;
     cancelPendingUserIntents(ref);
     // Same mid-swap reach as forceStop's cancel above: a Stop pressed on the
     // old ref while a resume is moving its rows to the resumed ref must cancel
@@ -9293,7 +9300,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // the session started for itself, a boundary between two turns of one
     // drain, a cold client -- and stale in the race where a turn rolls over
     // between the click and the request. Neither refusal is what the button
-    // means. "Stop" means stop what you are doing.
+    // means. "Stop" means stop what you are doing. The page keeps the turn for
+    // itself: a Stop that got no answer must not go again to a later one.
     await enqueueMutation(
       ref,
       "turn/interrupt",
@@ -9304,6 +9312,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // ref's non-attempted rows turn "canceled" in the same transaction that
       // enqueues the interrupt, so both are durable or neither is.
       "interruptAndCancel",
+      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record.clientMutationId, runningTurnId),
     );
   },
 

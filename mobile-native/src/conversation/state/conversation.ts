@@ -2794,7 +2794,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				// I1: Capture error-owner revision AFTER installing pending+error-clear.
 				const entryErrorRev = errorOwnerRev;
 				try {
-					const admission = await dispatchMutation(service, "interrupt", opBinding, state.conversation, []);
+					const { runningTurnId } = state.conversation;
+					const admission = await dispatchMutation(service, "interrupt", opBinding, state.conversation, [], {
+						...(runningTurnId === undefined ? {} : { runningTurnId }),
+					});
 					// C1: Recheck the exact operation binding after the await.
 					if (!isBindingCurrent(opBinding)) return;
 					recordAdmittedMutation(admission, mutationId, "interrupt");

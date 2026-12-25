@@ -441,18 +441,21 @@ public final class MutationOutboxStore {
 
     // MARK: Settlement
 
-    /// Retires the target's Stops that went out, got no answer and hold a
-    /// record behind them that is still to be done, as their receipts would.
-    /// One behind them that went out before is there because the person
-    /// released it after the Stop. What they held stays held.
-    func settleUnansweredStops(_ targetRef: String) throws {
+    /// Retires the target's Stops that went out, got no answer and that
+    /// `settles` names, as their receipts would. `holdsWork` tells it whether a
+    /// record behind the Stop is still to be done. One behind it that went out
+    /// before is there because the person released it after the Stop. What the
+    /// Stops held stays held.
+    func settleUnansweredStops(
+        _ targetRef: String, where settles: (_ stop: MutationRecord, _ holdsWork: Bool) -> Bool
+    ) throws {
         try commit { snapshot in
             let lastWaiting = snapshot.outbox
                 .filter { $0.targetRef == targetRef && !$0.payload.isStop && $0.holdsItsPlace }
                 .map(\.intentSequence).max()
             snapshot.outbox.removeAll { row in
-                guard let lastWaiting, row.targetRef == targetRef, row.payload.isStop else { return false }
-                return row.attempted && row.intentSequence < lastWaiting
+                guard row.targetRef == targetRef, row.payload.isStop, row.attempted else { return false }
+                return settles(row, lastWaiting.map { row.intentSequence < $0 } ?? false)
             }
         }
     }

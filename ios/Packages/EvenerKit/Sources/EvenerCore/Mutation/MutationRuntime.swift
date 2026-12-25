@@ -157,6 +157,10 @@ public final class MutationRuntime {
     /// Targets whose last read found no daemon and left only Stops to answer.
     /// The scan does not read them again: only something else starts a daemon.
     @ObservationIgnored private var restingStops: Set<String> = []
+    /// The turn that ran when the person pressed each waiting Stop, where the
+    /// phone knew it. No record holds it, so it is unknown after a restart of
+    /// the app.
+    @ObservationIgnored private var stoppedTurns: [String: String] = [:]
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
 
     /// How often waiting work is looked at again while connected.
@@ -391,6 +395,7 @@ public final class MutationRuntime {
         do {
             try dispatcher.reconcileIdentities(ids)
             if read.thread.evener.mutationStateAuthoritative, !restartRequired, !notLoaded, !resumeRequired {
+                try store.settleUnansweredStops(targetRef) { stop, _ in isStale(stop, by: read) }
                 // The projection is complete: a parked row it does not name
                 // never landed, and an accepted copy it does not name has.
                 try store.restoreProvenAbsent(targetRef, authoritativeIds: ids)
@@ -401,9 +406,13 @@ public final class MutationRuntime {
                 // of unknown outcome; it waits for a read that can tell. A
                 // Stop that holds a message still to be done settles once no
                 // daemon runs the session: only that message can start one.
-                // Any other Stop stays: the turn it was to end runs again
-                // when the session next starts, and the Stop then ends it.
-                if read.servedWithoutDaemon { try store.settleUnansweredStops(targetRef) }
+                // Any other Stop whose turn is known stays: that turn runs
+                // again when the session next starts, and the Stop ends it.
+                if read.servedWithoutDaemon {
+                    try store.settleUnansweredStops(targetRef) { stop, holdsWork in
+                        holdsWork || isStale(stop, by: read)
+                    }
+                }
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)
                 }
@@ -473,6 +482,15 @@ public final class MutationRuntime {
         openTargets[targetRef] = generation
         settles[targetRef] = nil
         await dispatcher.dispatch([targetRef])
+    }
+
+    /// Whether a Stop with no answer must not go out again: its request names
+    /// no turn, so it could end a later one when its own turn is over or
+    /// unknown. One whose request is still out waits for that answer.
+    private func isStale(_ stop: MutationRecord, by read: ThreadHistoryReadResponse) -> Bool {
+        guard !dispatcher.attempting.contains(stop.clientMutationId) else { return false }
+        guard let turnId = stoppedTurns[stop.clientMutationId] else { return true }
+        return !read.servedWithoutDaemon && read.showsEnd(ofTurn: turnId)
     }
 
     /// No later read of a deleted session can open the target or confirm an
@@ -694,14 +712,18 @@ public final class MutationRuntime {
 
     /// Stop, as one durable step: cancels the target's messages that never
     /// went out, raises its stop epoch, and enqueues the interrupt.
+    /// `runningTurnId` is the turn the person saw running, nil when the phone
+    /// knew none.
     @discardableResult
-    public func stop(_ target: MutationTarget) throws -> MutationRecord {
+    public func stop(_ target: MutationTarget, runningTurnId: String?) throws -> MutationRecord {
         let record = try store.enqueueInterruptAndCancel(MutationIntent(
             targetRef: target.ref,
             threadId: target.threadId,
             instanceId: target.expectedInstanceId,
             payload: .interrupt(TurnInterruptParams(ref: target.ref, expectedInstanceId: target.expectedInstanceId))
         ))
+        stoppedTurns = stoppedTurns.filter { store.outbox($0.key) != nil }
+        stoppedTurns[record.clientMutationId] = runningTurnId
         kick(target.ref)
         return record
     }
