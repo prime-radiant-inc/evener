@@ -13,6 +13,8 @@ import (
 // waiting until the person writes again (docs/product/session-input.md). A turn
 // that begins before the daemon has heard of the Stop is what the Stop ends.
 // Background work goes on after a Stop, and its reports have turns of their own.
+// So has the start that a program sent while the stopped turn ran: it begins at
+// once, unless a message from before it now waits.
 func (r *Runner) checkStops() {
 	for _, e := range r.Ends {
 		if e.Why != "stopped" {
@@ -38,9 +40,23 @@ func (r *Runner) checkStops() {
 			waited := slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 				return s.Marker == p.Marker && time.Duration(s.At)*time.Microsecond < stop-2*time.Second
 			})
-			if waited && r.calm(stop, 10*time.Second, at-stop) {
+			if waited && !r.nextStart(p) && r.calm(stop, 10*time.Second, at-stop) {
 				r.W.fault("unheeded", fmt.Sprintf("message %s began %v after Stop, though nobody had asked for more", p.Marker, at-stop))
 			}
 		}
 	}
+}
+
+// nextStart reports whether p is a turn that a program asked for with a start,
+// and nothing that was sent before it still waits.
+func (r *Runner) nextStart(p *Call) bool {
+	i := slices.IndexFunc(r.Sent, func(s *Submission) bool { return s.Marker == p.Marker })
+	if i < 0 || r.Sent[i].Client != "peer" || r.Sent[i].Mode != "" {
+		return false
+	}
+	start := r.Sent[i]
+	return !slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+		return s.Chat == start.Chat && s.At < start.At && s.Taken && s.Mode != "steer" && s.Withdrawn == "" &&
+			!slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool { return c.Marker == s.Marker && c.At <= p.At })
+	})
 }
