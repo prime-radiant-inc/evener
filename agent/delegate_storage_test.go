@@ -722,6 +722,53 @@ func TestDelegateStorage_UnavailableSubtreeDoesNotHoldRetirement(t *testing.T) {
 	}
 }
 
+// Neither the looks at the damaged files nor the notice that waits for the next
+// turn is work, so an idle root with an unavailable delegate retires on time.
+func TestDelegateStorage_AnUnavailableDelegateLetsTheProcessRetire(t *testing.T) {
+	fixture := newReturnableDelegateFixture(t)
+	appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+	replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+	clk := agenttest.NewFakeClock()
+	root := restoreWithDelegateStorage(t, fixture, clk)
+	defer root.Close()
+	if len(delegateStorageNotices(root, fixture.delegateID)) != 1 {
+		t.Fatal("no notice waits, so the test shows nothing")
+	}
+	const idle = time.Hour
+	c, err := NewRetirementController(idle, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AttachRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	// The one sweep of the worktree lanes after a start is work and comes first.
+	clk.Advance(idle)
+	clk.Drain()
+	c.mu.Lock()
+	since := clk.Now()
+	c.eligibleSince = since
+	c.mu.Unlock()
+	for range 4 {
+		retryDelegateStorage(clk)
+	}
+	clk.Advance(2 * idle)
+	clk.Drain()
+	if !root.delegateController.storageUnavailable(fixture.delegateID) {
+		t.Fatal("the delegate returned, so the test shows nothing")
+	}
+	c.mu.Lock()
+	kept := c.eligibleSince.Equal(since)
+	c.mu.Unlock()
+	if !kept {
+		t.Error("a look at the damaged files started the idle time again")
+	}
+	claim, state, err := c.TryClaim(false)
+	if err != nil || claim == nil {
+		t.Fatalf("the idle process does not retire: %+v %v", state, err)
+	}
+}
+
 // A closed delegate takes no more work, so its unreadable files keep neither
 // the retry running nor the end of the root from settling its relatives.
 func TestDelegateStorage_ClosedDelegateHoldsNothingBack(t *testing.T) {

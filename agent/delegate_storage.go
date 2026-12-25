@@ -216,10 +216,20 @@ func (c *delegateTreeController) takeUnavailableNotices(listener *Session) []del
 	return notices
 }
 
+// isDelegateStorageNotice reports whether entry is a message about a delegate's
+// files. Such a message is no input: it asks for no turn, and the next process
+// tells what its agent did not read.
+func isDelegateStorageNotice(entry steeringMessage) bool {
+	return entry.Kind == events.SteeringKindNotification && strings.HasPrefix(entry.Text, "<system-reminder>"+delegateNoticeSubject)
+}
+
+// delegateNoticeSubject opens every message about a delegate's files.
+const delegateNoticeSubject = "Delegate "
+
 func delegateNotice(delegateID, name, text string) delegateStorageNotice {
-	subject := "Delegate " + delegateID
+	subject := delegateNoticeSubject + delegateID
 	if name = strings.TrimSpace(name); name != "" {
-		subject = fmt.Sprintf("Delegate %s (%s)", delegateID, name)
+		subject = fmt.Sprintf("%s%s (%s)", delegateNoticeSubject, delegateID, name)
 	}
 	return delegateStorageNotice{delegateID: delegateID, subject: subject, text: systemReminder(subject + text)}
 }
@@ -311,11 +321,6 @@ func (s *Session) recoverUnavailableDelegates() {
 	s.sendersWG.Add(1)
 	s.mu.Unlock()
 	defer s.sendersWG.Done()
-	release, err := s.beginRetirementMutation("delegate_restore")
-	if err != nil {
-		return
-	}
-	defer release()
 	c := s.delegateController
 	c.mu.Lock()
 	ids := c.memberIDsLeafFirstLocked(c.awaitedDelegatesLocked())
@@ -328,7 +333,8 @@ func (s *Session) recoverUnavailableDelegates() {
 // recoverUnavailableDelegate does for one delegate, once its files can be read,
 // what the bootstrap left undone, and tells the agents that were told it was
 // away. The rest of the tree is live by now, so work that reaches a resident
-// receiver goes through the delegate's own restored runtime.
+// receiver goes through the delegate's own restored runtime. The look at the
+// files is no work, so only the return itself holds the retirement of the process.
 func (s *Session) recoverUnavailableDelegate(delegateID string) {
 	c := s.delegateController
 	c.mu.Lock()
@@ -339,14 +345,22 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 	}
 	descriptor := cloneDelegateStartDescriptor(aggregate.Descriptor)
 	c.mu.Unlock()
-	if !s.delegateFilesReadable(descriptor) || s.repairRecoveredDelegateShells(delegateID, descriptor) != nil {
+	if !s.delegateFilesReadable(descriptor) {
+		return
+	}
+	release, err := s.beginRetirementMutation("delegate_restore")
+	if err != nil {
+		return
+	}
+	defer release()
+	if s.repairRecoveredDelegateShells(delegateID, descriptor) != nil {
 		return
 	}
 	c.mu.Lock()
 	delete(c.unavailable, delegateID)
 	c.evidenceVersion++
 	c.mu.Unlock()
-	err := s.settleCopiesOfRecovered(descriptor)
+	err = s.settleCopiesOfRecovered(descriptor)
 	if err == nil {
 		err = s.resumeRecoveredDelegate(delegateID)
 	}
