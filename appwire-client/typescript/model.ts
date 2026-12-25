@@ -575,6 +575,9 @@ export interface ThreadModel {
   runningTurnId?: string;
   queue: QueueState | null;
   pendingMutations?: PendingMutation[];
+  /** The read behind this model could not tell which input still waits
+   * (withHeldWaitingInput). */
+  waitingInputUnknown?: boolean;
   // The daemon's materialized conversation provenance. `retiredInputs` names
   // inputs that ended before reaching canonical history (a canceled or
   // failed-before-recording message), which is the only durable evidence a

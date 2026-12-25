@@ -51,10 +51,24 @@ public protocol MutationThreadSource: AnyObject {
     /// Lets the runtime hear latest-window read failures, including those
     /// started by the conversation's own resync reads.
     func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?)
+    /// Lets the runtime hear every latest-window read once `thread` holds it,
+    /// with a moment no later than the read's start.
+    func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?)
 }
 
 public extension MutationThreadSource {
     func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {}
+    func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?) {}
+}
+
+private extension ThreadHistoryReadResponse {
+    /// Whether the read lists all input that still waits, so that a message
+    /// it does not name waits no longer.
+    var listsAllWaitingInput: Bool {
+        thread.evener.mutationStateAuthoritative && !thread.evener.resumeRequired
+            && thread.status.type != ThreadStatusValue.restartRequired
+            && thread.status.type != ThreadStatusValue.notLoaded
+    }
 }
 
 /// The identity a mutation is sent against.
@@ -216,15 +230,19 @@ public final class MutationRuntime {
     public func attach(
         _ source: any MutationThreadSource, to ref: String, refused: (@MainActor (String) -> Void)? = nil
     ) {
-        sources[ref]?.source?.observeReadFailures(nil)
+        detach(ref)
         sources[ref] = WeakSource(source: source, refused: refused)
         source.observeReadFailures { [weak self] error in
             self?.recoverTerminalReadFailure(error, for: ref)
+        }
+        source.observeReads { [weak self] read, started in
+            self?.readLanded(read, started: started, for: ref)
         }
     }
 
     public func detach(_ ref: String) {
         sources[ref]?.source?.observeReadFailures(nil)
+        sources[ref]?.source?.observeReads(nil)
         sources[ref] = nil
     }
 
@@ -362,7 +380,7 @@ public final class MutationRuntime {
         let resumeRequired = read.thread.evener.resumeRequired
         do {
             try dispatcher.reconcileIdentities(ids)
-            if read.thread.evener.mutationStateAuthoritative, !restartRequired, !notLoaded, !resumeRequired {
+            if read.listsAllWaitingInput {
                 // The projection is complete: a parked row it does not name
                 // never landed, and an accepted copy it does not name has.
                 try store.restoreProvenAbsent(targetRef, authoritativeIds: ids)
@@ -430,6 +448,21 @@ public final class MutationRuntime {
         if error.mutationOutcome == .targetDeleted { return .orphaned }
         if error.evenerErrorInfo == ErrorInfo.transcriptHistoryFailed.rawValue { return .rejected }
         return nil
+    }
+
+    /// Retires the accepted copies that an open conversation's own read shows
+    /// are no longer waiting. A delta names only changed rows, so the rows the
+    /// phone holds count as named too.
+    private func readLanded(_ read: ThreadHistoryReadResponse, started: Date, for targetRef: String) {
+        guard !closed, read.listsAllWaitingInput, read.thread.evener.ref == targetRef,
+            !store.accepted(for: targetRef).isEmpty else { return }
+        var ids = authoritativeMutationIds(thread: read.thread, changes: read.changes)
+        if read.deltaOnly {
+            let held = sources[targetRef]?.source?.thread?.history?.turns ?? []
+            ids.formUnion(held.flatMap(\.items).compactMap(\.clientMutationId))
+        }
+        // Display copies only: a write that fails leaves them for the next read.
+        _ = try? store.pruneUnlistedAccepted(targetRef, acceptedBefore: started, authoritativeIds: ids)
     }
 
     /// Makes unsent or unconfirmed messages actionable when no read can serve

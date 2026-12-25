@@ -185,6 +185,14 @@ human-note edits use the same steering rail, with daemon-sourced task steering
 rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
+While no daemon runs the session, the hub answers a read from the saved journal,
+so what waits stays on every screen until the next daemon takes it. When the
+journal cannot be read, or a daemon may be changing it, the answer carries
+`waitingInputUnknown` beside an empty queue and set. History is served all the
+same, and a client keeps the waiting inputs it shows until a read or a frame can
+tell. One that has none yet shows none: nothing can name them to it before a
+daemon runs.
+
 Every client holds the same set of waiting inputs, whether it was open when they
 changed or opens later. The browser and the iPhone show all of them.
 The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
