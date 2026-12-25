@@ -488,7 +488,7 @@ func (r *Runner) Do(s Step) {
 func (r *Runner) pressStop(c *Client, chat *Chat, action map[string]any, tries int) {
 	stopped := func(taken bool, _ string) {
 		if taken && chat != nil {
-			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat})
+			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat, 0})
 		}
 	}
 	for {

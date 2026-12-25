@@ -324,7 +324,7 @@ func (r *Runner) checkWork(last bool) (open bool) {
 					r.W.fault("stuck", fmt.Sprintf("%s of %s runs for ever", id, names[session]))
 				} else if w.pending && !w.told && session != c.ID && w.began.UnixNano() < c.Daemon.Start {
 					r.W.known("helper's lost command", fmt.Sprintf("%s sleeps and has yet to be told that %s ended", names[session], id))
-				} else if w.pending && !w.told {
+				} else if w.pending && !w.told && c.Gone != "cleared" {
 					r.W.fault("stuck", fmt.Sprintf("%s was never told that %s ended", names[session], id))
 				}
 			}

@@ -99,7 +99,7 @@ func (r *Runner) recite(chat *Chat, lines []string) {
 			l.said.Taken, l.said.Why = l.outcome == agreed, cmp.Or(end.why, l.outcome)
 		}
 		if l.verb == "stop" && l.outcome == agreed {
-			r.Ends = append(r.Ends, End{chat.ID, x.at.Microseconds(), "stopped", chat})
+			r.Ends = append(r.Ends, End{chat.ID, x.at.Microseconds(), "stopped", chat, 0})
 		}
 		w.K.Trace.Note("script", l.verb, markerOf(l.rest)+" "+l.outcome)
 	})

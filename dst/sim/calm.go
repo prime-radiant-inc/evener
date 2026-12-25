@@ -148,6 +148,9 @@ func (r *Runner) checkRefusals(kept map[string]string) {
 				(x.queueMoved() || x.Method == "turn/start" && x.Info == "conflict" && (r.together(x) || r.woke(x)))
 		})
 		at := time.Duration(s.At) * time.Microsecond
+		excused = excused || slices.ContainsFunc(r.chats(), func(c *Chat) bool { // it was meant for what the client still showed
+			return c.Gone == "cleared" && c.Of == s.Chat && at-c.Born < 5*time.Second
+		})
 		if !excused && r.deliverable(r.client(s.Client), at, at+5*time.Second) {
 			r.W.fault("refused", fmt.Sprintf("message %s of %s for chat %d was given back to the person: %s", s.Marker, s.Client, s.Chat, how))
 		}

@@ -81,7 +81,7 @@ var _ = Register(&Feature{
 			note, saved := "", stateOf(c)
 			for _, x := range rec.Entries {
 				for _, call := range x.Calls {
-					if !call.Result && call.Name == "notes_agent_set" {
+					if !call.Result && !x.Old && call.Name == "notes_agent_set" { // a copy begins without a note
 						note = noteMark.FindString(x.Raw)
 					}
 				}
@@ -161,8 +161,8 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 				r.W.fault("repeated", fmt.Sprintf("notice %s was delivered %d times to chat %d", id, n, c.Slot))
 			}
 		}
-		if c.Daemon.Exited || rec.asking() {
-			continue // delivered when the session is resumed, or has its answer
+		if c.Daemon.Exited || rec.asking() || c.Gone == "cleared" {
+			continue // delivered when the session is resumed, or has its answer; nobody goes on with a cleared one
 		}
 		text := plain.Replace(told.String())
 		for _, x := range rec.Entries {
@@ -170,7 +170,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 				continue
 			}
 			for _, call := range x.Calls {
-				if !call.Result {
+				if !call.Result || x.Old { // jobs and helpers of its source do not report to a copy
 					continue
 				}
 				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) && !sawEnd(text, m[1]) {
