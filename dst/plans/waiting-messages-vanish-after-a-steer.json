@@ -52,7 +52,8 @@
 			"when": {
 				"on": "web-1",
 				"op": 1,
-				"limit": 2000
+				"limit": 20000,
+				"line": "\"queueEntryIds\":[\"queue_1\",\"queue_2\"]"
 			}
 		},
 		{

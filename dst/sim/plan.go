@@ -85,7 +85,7 @@ type When struct {
 	On    string `json:"on"` // hub, the daemon of the step's conversation, or a client
 	Op    int    `json:"op"` // the write to stop in; for a client, how many messages reach it first
 	File  string `json:"file,omitempty"`
-	Line  string `json:"line,omitempty"`  // count only writes in which this stands
+	Line  string `json:"line,omitempty"`  // count only writes, or messages to the client, in which this stands
 	Quiet int64  `json:"quiet,omitempty"` // count only after it has been idle for so many ms
 	Owed  int    `json:"owed,omitempty"`  // count only from when so many helpers of the conversation are still to be told something. With op 0 the step comes For ms after that, and nothing is held
 	From  string `json:"from,omitempty"`  // count only from the next: "said" last word of the model in a turn, "helper" the same of a helper, "called" the model wants tools, there or in a helper, "exit" end of a command. With op 0 the step comes For ms after that, and nothing is held

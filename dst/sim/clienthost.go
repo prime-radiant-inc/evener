@@ -184,8 +184,10 @@ type Client struct {
 	changed  bool            // something was done to it since it was last filmed
 	did      int             // how often something was done to it
 	acts     int             // how often its user did something that may change what a list of it shows
-	frames   int             // messages that reached it
+	lines    int             // messages that reached it since a step waits for them
+	line     []byte          // what stands in those
 	wrote    []time.Duration // when its user wrote or answered something
+	taken    []*taking       // steers that took waiting messages, until the hub names them
 }
 
 type socket struct {
@@ -476,7 +478,9 @@ func (c *Client) connect(e Effect) {
 				done(code, "")
 				return
 			}
-			c.frames++
+			if bytes.Contains(data, c.line) {
+				c.lines++
+			}
 			c.answered(s, data)
 			event(map[string]any{"event": "message", "data": string(data)})
 		}

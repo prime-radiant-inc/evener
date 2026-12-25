@@ -3,7 +3,7 @@ import type { ThreadModel } from "../../model";
 import { hydrateThread } from "../../transcriptHistory";
 import type { PendingMutation, QueueState, ThreadItem, ThreadReadResponse } from "../../types.gen";
 import { type ConsumedQueueEntry, type PendingMessage, projectPendingMessages } from "./pendingMessages";
-import type { MutationOptimisticRecord } from "./records";
+import type { MutationOptimisticRecord, MutationOutboxRecord, MutationRecoveryRecord } from "./records";
 
 const REF = "local:s1";
 const QUEUE: QueueState = {
@@ -66,12 +66,13 @@ function rows(
   optimistic: MutationOptimisticRecord[],
   consumedQueueEntries: ConsumedQueueEntry[] = [],
   previousMessages: PendingMessage[] = [],
+  sent: { outbox?: MutationOutboxRecord[]; recovery?: MutationRecoveryRecord[] } = {},
 ): PendingMessage[] {
   return projectPendingMessages({
     ref: REF,
-    outbox: [],
+    outbox: sent.outbox ?? [],
     optimistic,
-    recovery: [],
+    recovery: sent.recovery ?? [],
     consumedQueueEntries,
     previousMessages,
     model,
@@ -139,6 +140,32 @@ describe("messages an accepted steer took from the queue", () => {
     } as unknown as ThreadItem;
 
     expect(rows(session({ queue, items: [recorded] }), [drain], consumed)).toEqual([]);
+  });
+
+  it("keep their place and actions while the steer is under way, and after it was refused", () => {
+    const { queueEntryIds: _ids, optimisticDisplay: _display, ...sent } = drain;
+    const outbox = { ...sent, state: "submitting" } as unknown as MutationOutboxRecord;
+    const refused = { ...sent, recoveryKind: "definiteRejection" } as unknown as MutationRecoveryRecord;
+    const waiting = rows(session({}), []);
+    const queued = (messages: PendingMessage[]) =>
+      messages
+        .filter((row) => row.method === "queue")
+        .map(({ text, state, queueIndex, queueEntryId }) => ({ text, state, queueIndex, queueEntryId }));
+
+    expect(queued(waiting)).toHaveLength(2);
+    expect(queued(rows(session({}), [], [], waiting, { outbox: [outbox] }))).toEqual(queued(waiting));
+    expect(queued(rows(session({}), [], [], waiting, { recovery: [refused] }))).toEqual(queued(waiting));
+  });
+
+  it("leave a message alone that the steer did not take", () => {
+    const partly = rows(session({}), [accepted("turn/drainAsSteer", "TYPED", ["entry-1"])]);
+
+    expect(partly.find((row) => row.text === "FIRST")).toMatchObject({ state: "delivering" });
+    expect(partly.find((row) => row.text === "SECOND")).toMatchObject({
+      state: "queued",
+      queueIndex: 1,
+      queueEntryId: "entry-2",
+    });
   });
 
   it("shows a promoted message once, as its own steer", () => {

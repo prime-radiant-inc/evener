@@ -1148,8 +1148,8 @@ func (r *Runner) await(s Step) time.Duration {
 			}
 			return time.Since(start)
 		}
-		from := c.frames
-		if w.Run(limit, func() bool { return c.frames >= from+s.When.Op }) {
+		c.line, c.lines = []byte(s.When.Line), 0
+		if w.Run(limit, func() bool { return c.lines >= s.When.Op }) {
 			came()
 		}
 		return time.Since(start)

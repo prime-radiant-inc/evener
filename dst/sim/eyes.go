@@ -39,6 +39,7 @@ type gaze struct {
 	pages     map[string]map[string]*sighting // the rows of the pages that stand open
 	lengths   map[string]*length              // how much of each of them was loaded
 	away      time.Duration                   // when the client was last seen without its hub
+	offers    map[string]time.Duration        // since when it offers to change a message that a steer has taken; 0 when that was told
 }
 
 // length is how many rows of an open list its user has loaded.
@@ -124,7 +125,7 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 	g.pages = pages
 	r.compareLengths(c, g, v)
 	if v.Open == nil || v.Open.Ref != g.ref {
-		g.ref, g.shown, g.order, g.asks = "", map[string]*sighting{}, nil, nil
+		g.ref, g.shown, g.order, g.asks, g.offers = "", map[string]*sighting{}, nil, nil, nil
 		if v.Open == nil {
 			return
 		}
@@ -183,6 +184,7 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 			}
 		}
 	}
+	r.checkOffers(c, g, v)
 	if m := markersIn(v.Open.Draft.Text); len(m) > 0 && g.shown["message "+m[0]] != nil && n["message "+m[0]] == 0 {
 		add("message " + m[0]) // it is back in the box
 	}
@@ -219,6 +221,30 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		}
 	}
 	g.order = order
+}
+
+// checkOffers reports a message that a client goes on offering to edit or
+// remove although it was told that a steer took it.
+func (r *Runner) checkOffers(c *Client, g *gaze, v *ViewState) {
+	offers := map[string]time.Duration{}
+	for _, m := range slices.Sorted(maps.Keys(g.offers)) {
+		if since := g.offers[m]; since > 0 && r.W.Now()-since >= noticed {
+			r.W.fault("stale", fmt.Sprintf("%s, chat %s: message %s could be edited or removed for %v after a steer had taken it", c.ID, g.ref, m, r.W.Now()-since))
+			g.offers[m] = 0 // told
+		}
+	}
+	for _, x := range v.Open.Pending {
+		m := markerOf(x.Text)
+		if len(x.Controls) == 0 || !slices.ContainsFunc(c.taken, func(t *taking) bool { return slices.Contains(t.markers, m) }) {
+			continue
+		}
+		since, before := g.offers[m]
+		if !before {
+			since = r.W.Now()
+		}
+		offers[m] = since
+	}
+	g.offers = offers
 }
 
 // piece is what the model's answers are made of: their mark, and parts that

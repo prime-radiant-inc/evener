@@ -49,6 +49,60 @@ type ask struct {
 	set                            *Decision
 }
 
+// taking is a steer that took messages out of the queue, as its answer says.
+type taking struct {
+	mutation string
+	boot     int
+	markers  []string
+}
+
+// takes remembers under which entry of the queue a message waits, and which of
+// them a steer took.
+func (c *Client) takes(from ask, data []byte) {
+	if from.method != "turn/queue" && from.method != "turn/drainAsSteer" {
+		return
+	}
+	var m struct {
+		Result struct {
+			Receipt struct {
+				Mutation string   `json:"clientMutationId"`
+				Entries  []string `json:"queueEntryIds"`
+			} `json:"receipt"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return
+	}
+	x := &taking{mutation: m.Result.Receipt.Mutation, boot: c.Boot}
+	for _, id := range m.Result.Receipt.Entries {
+		key := from.thread + " " + id
+		if from.method == "turn/queue" {
+			c.w.waits[key] = markerOf(firstText(from.params))
+		} else if marker := c.w.waits[key]; marker != "" {
+			x.markers = append(x.markers, marker)
+		}
+	}
+	if len(x.markers) > 0 {
+		c.taken = append(c.taken, x)
+	}
+}
+
+// firstText is the first text of a request that sends a message.
+func firstText(params string) string {
+	var p struct {
+		Input []struct {
+			Text string `json:"text"`
+		} `json:"input"`
+	}
+	_ = json.Unmarshal([]byte(params), &p)
+	for _, x := range p.Input {
+		if x.Text != "" {
+			return x.Text
+		}
+	}
+	return ""
+}
+
 // Decision is something about a conversation that a person has set.
 type Decision struct {
 	What   string        `json:"what"`
@@ -289,6 +343,9 @@ func (c *Client) answered(s *socket, data []byte) {
 		}
 	}
 	c.w.entries(c.ID, data)
+	c.taken = slices.DeleteFunc(c.taken, func(x *taking) bool {
+		return x.boot != c.Boot || bytes.Contains(data, []byte(x.mutation))
+	})
 	tail := data[max(len(data)-40, 0):] // where an older hub writes the number
 	if !bytes.Contains(head, []byte(`"id":`)) && !bytes.Contains(tail, []byte(`"id":`)) || json.Unmarshal(data, &m) != nil || m.ID == "" {
 		return
@@ -309,6 +366,7 @@ func (c *Client) answered(s *socket, data []byte) {
 			}
 		}
 		c.joined = true
+		c.takes(from, data)
 		if from.method == "turn/interrupt" {
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
 		}
