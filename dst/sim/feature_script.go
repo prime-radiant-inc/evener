@@ -132,8 +132,8 @@ func (r *Runner) checkRecitals(e *Evidence) {
 		}
 		var last, first *line
 		for _, l := range x.lines {
-			if l.verb == "stop" { // what waits is held, and somebody else may go first
-				last = nil
+			if l.verb == "stop" { // what waits is held, and what comes later may go first
+				last, first = nil, nil
 			}
 			if l.said == nil || l.outcome != agreed || place[l.said.Marker] == 0 {
 				continue
@@ -194,8 +194,10 @@ func (r *Runner) checkTitles(e *Evidence) {
 // namedSince reports whether somebody named the conversation at the time of a
 // script or later, other than the script itself.
 func (r *Runner) namedSince(x *recital) bool {
+	ref := r.refOf(x.chat) // it outlives a Clear, the conversation's id does not
+	address := ref[strings.LastIndex(ref, ":")+1:]
 	return slices.ContainsFunc(r.W.Decided, func(d *Decision) bool {
-		return d.What == "title" && d.Of == x.chat.ID && !d.No && (d.At == 0 || d.At > x.at) &&
+		return d.What == "title" && (d.Of == x.chat.ID || d.Of == address) && !d.No && (d.At == 0 || d.At > x.at) &&
 			!(d.Client == "peer" && slices.ContainsFunc(x.lines, func(l *line) bool { return l.rest == d.Value }))
 	})
 }
