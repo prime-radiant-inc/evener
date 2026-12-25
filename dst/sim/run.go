@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -343,11 +344,9 @@ func (r *Runner) Do(s Step) {
 	case "start":
 		r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text), Host: s.Host}
 		form := map[string]any{"do": "start", "text": s.Text, "cwd": w.path("home/work")}
-		if w.Far != nil {
-			form["host"], form["cwd"] = cmp.Or(s.Host, "local"), filepath.Join(w.Root, s.Host, "home/work")
-		}
+		maps.Copy(form, w.machineOf(s.Host))
 		// These forms ask for a model only by refusing to start.
-		if c != nil && (c.Host.Kind == "expo" || c.Host.Kind == "web" && s.Host != "") {
+		if c != nil && c.Host.Kind == "expo" {
 			form["model"] = "sim/sim-1"
 		}
 		r.submit(c, s, form)
@@ -654,6 +653,19 @@ func (r *Runner) press(c *Client, x *Submission, action map[string]any, tries in
 	note(taken, why)
 }
 
+// machineOf is what a person chooses in the form of a new session that shall
+// run on a machine, when there is more than one.
+func (w *World) machineOf(host string) map[string]any {
+	if w.Far == nil {
+		return nil
+	}
+	form := map[string]any{"host": cmp.Or(host, "local"), "cwd": filepath.Join(w.Root, host, "home/work")}
+	if host != "" { // the form forgets the model with the machine, and asks for one only by refusing to start
+		form["model"] = "sim/sim-1"
+	}
+	return form
+}
+
 // pressAgain sends the text that an earlier send left in the box, as the
 // person who typed it would before typing anything else. It returns the marker
 // of the text that is still there. The text of next is what the person wants to
@@ -702,11 +714,16 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 			}
 		}
 	}
-	do := "send"
-	if starting {
-		do = "start"
+	press := map[string]any{"do": "send"}
+	if starting { // the form may have turned to another machine meanwhile
+		press["do"] = "start"
+		for _, chat := range r.Chats {
+			if chat.First == held {
+				maps.Copy(press, r.W.machineOf(chat.Host))
+			}
+		}
 	}
-	r.act(c, map[string]any{"do": do})
+	r.act(c, press)
 	r.W.Run(100*time.Millisecond, nil)
 	again := left()
 	for _, x := range r.Sent {

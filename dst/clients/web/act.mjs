@@ -245,6 +245,8 @@ async function start(page, { text, images = [], host, cwd, model }) {
     const reason = await chooseHost(page, host);
     if (reason !== null) return refused(reason);
   }
+  const machine = () => find(doc, "[data-testid=spawn-host-summary]")?.textContent;
+  const chosen = machine();
   if (cwd !== undefined) {
     const shown = find(doc, "[data-testid=spawn-cwd-value]")?.getAttribute("title") ?? "";
     if (shown !== cwd) {
@@ -268,6 +270,8 @@ async function start(page, { text, images = [], host, cwd, model }) {
   const submit = () => find(doc, "[data-testid=spawn-submit]");
   await realm.until(() => submit() === null || enabled(submit()), PATIENCE);
   if (submit() === null || !enabled(submit())) return refused(find(doc, "[data-testid=spawn-start-reason]")?.textContent ?? "Start is disabled");
+  // The form turns to the hub's own machine when the chosen one goes offline. Nobody presses Start for that unseen.
+  if (host !== undefined && machine() !== chosen) return refused("the form has turned to another machine");
   await page.click(submit());
   return taken;
 }
