@@ -1836,6 +1836,8 @@ function replaceUndeliveredMutations(ref: string, clientMutationIds: Iterable<st
 // read's snapshot be discarded by an older one.
 const mutationStateGenerations = new Map<string, number>();
 function noteMutationStateChange(ref: string): void {
+  // The last journal ask did not cover a copy accepted since.
+  acceptedCopyReplayKeys.delete(ref);
   mutationStateGenerations.set(ref, (mutationStateGenerations.get(ref) ?? 0) + 1);
 }
 // The mutation-state generation a ref's last authoritative read covered.
@@ -6595,12 +6597,17 @@ function publishThreadHydration(
 }
 
 // The identity set each ref last replayed with. A repository read that proves
-// the same set again has nothing new to ask the journal, and these reads are
+// the same set again has nothing new to ask the journal until the ref's outbox
+// state changes (noteMutationStateChange), and these reads are
 // frequent (every end/final/repair read), each costing a full optimistic-store
 // scan when it runs.
 const acceptedCopyReplayKeys = new Map<string, string>();
 
+// A page without any row says nothing about delivery: the session may not have
+// loaded its history yet. A page of rows does, also when it names no input,
+// because one long turn's tool rows can fill it.
 function shouldReplayAcceptedCopies(ref: string, response: ThreadReadResponse, model: ThreadModel): boolean {
+  if (!model.turns.some((turn) => turn.items.length > 0)) return false;
   const ids = [...authoritativeMutationIds(response, model)].sort();
   const key = ids.join("\u0000");
   if (acceptedCopyReplayKeys.get(ref) === key) return false;
@@ -6630,20 +6637,17 @@ function reconcileAcceptedReadRecovery(ref: string, response: ThreadReadResponse
   // no storage runtime: the registry is in-memory.
   if (authoritative) pruneConsumedQueueRows(ref, model);
   if (runtime && authoritative && shouldReplayAcceptedCopies(ref, response, model)) {
-    const recorded = transcriptMutationIds(model);
     // An older daemon can omit consumed ids for a promotion. These reads are
     // accepted history, so they are the same boundary as a tracked hydration:
     // ask the journal whether an absent retained source was delivered. An
     // overlapping tracked publication re-asks for the same ref; the
     // dispatcher coalesces that.
-    if (recorded.size > 0) {
-      void runtime.dispatcher.reconcileAcceptedCopies(ref, authoritativeMutationIds(response, model)).catch(() => {
-        // A replay that failed (transient backpressure on the journal ask)
-        // resolved nothing: a later read with the SAME identities must ask
-        // again, not skip on the memo this pass already claimed.
-        acceptedCopyReplayKeys.delete(ref);
-      });
-    }
+    void runtime.dispatcher.reconcileAcceptedCopies(ref, authoritativeMutationIds(response, model)).catch(() => {
+      // A replay that failed (transient backpressure on the journal ask)
+      // resolved nothing: a later read with the SAME identities must ask
+      // again, not skip on the memo this pass already claimed.
+      acceptedCopyReplayKeys.delete(ref);
+    });
   }
   if (runtime && authoritative) {
     // A copy accepted before another client replaced this session cannot be
@@ -7031,8 +7035,10 @@ async function publishAndReconcileThreadHydration(
       // An older daemon can omit consumed ids. A complete snapshot that
       // already records a user item is the point to ask the journal whether
       // an absent retained source was delivered, so storage and routing
-      // retire alongside the projection.
-      if (recorded.size > 0) {
+      // retire alongside the projection. A page of rows that names no input
+      // asks once per set of identities. The ask that reconcileAcceptedReadRecovery
+      // makes finds no client while this reconciliation runs, and frees its claim.
+      if (recorded.size > 0 || shouldReplayAcceptedCopies(ref, hydration.response, published)) {
         void runtime.dispatcher
           .reconcileAcceptedCopies(ref, authoritativeMutationIds(hydration.response, published))
           .catch(() => acceptedCopyReplayKeys.delete(ref));

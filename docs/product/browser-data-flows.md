@@ -372,6 +372,9 @@ for the background queue.
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
+  An accepted message that an authoritative page of rows does not name, such as
+  one filled by a long turn's tool calls, is settled by the daemon journal's
+  answer. The store asks once until the outbox or the named messages change.
   A late read cannot discard a newer local commit. Reconnect reconciles
   pending refs before dispatch.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
