@@ -213,12 +213,19 @@ same vocabulary without `running`.
 `cancelled` and `stopped` as neutral.
 
 A start is recorded before the delegate is built, so one that then fails ends its
-run `failed`. When the journal refuses that end, the run stays `running` and the
-daemon [retries](../../agent/delegate_create.go) with backoff until the journal
-takes it, or until a stop or close takes over the run; a restart settles it
-otherwise. The owner gets the failure as the run's report, once, however the run
-was settled. The error in the call that started the delegate describes the start
-and does not replace the report.
+run `failed`. The owner gets that failure as the run's report, once; the error in
+the call that started the delegate describes the start and does not replace the
+report. A stop that settles the run first ends it `stopped`, and the owner's
+report says so.
+
+An end the journal refuses is written once the journal takes writes again,
+whoever owes it. Until then the run stays `running`, or stopping, and the daemon
+retries with backoff: a finished run and a failed launch
+[keep their outcome](../../agent/subagents.go), a failed start
+[its failure](../../agent/delegate_create.go), and a stop
+[goes on](../../agent/delegate_tree_stop.go) to its completion. A stop takes the
+end of the runs it covers over from their own retries, and a close takes over
+from both. A restart settles what a lost process left open.
 
 ### Watch
 
