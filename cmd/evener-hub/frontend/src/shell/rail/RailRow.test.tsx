@@ -31,7 +31,7 @@ import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { registerPaneForTests } from "../paneRegistry";
-import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { railUnreadClassifier } from "./liveBands";
 import {
@@ -180,6 +180,13 @@ test.each([
 });
 
 beforeEach(() => {
+  // A desktop window tall enough for the whole session card.
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    matches: media === FINE_HOVER_POINTER_QUERY,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
   resetWorkspaceStoreForTests();
   resetNavigationStoreForTests();
   resetThreadsStoreForTests();
