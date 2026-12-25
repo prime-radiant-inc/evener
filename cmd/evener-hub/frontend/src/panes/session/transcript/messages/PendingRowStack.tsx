@@ -33,7 +33,7 @@ import type {
   MutationOutboxRecord,
   MutationRecoveryRecord,
 } from "../../../../stores/mutationOutbox";
-import { isUnansweredClear } from "../../../../stores/mutationOutbox";
+import { isUnansweredClear, mayHaveRunInQueue } from "../../../../stores/mutationOutbox";
 import { ownerHandoffRef } from "../../../../stores/recoveryFence";
 import {
   threadsStore,
@@ -65,6 +65,7 @@ import {
   truncateForDisplay,
 } from "../../composer/queue/queueDisplay";
 import {
+  consumeQueueRowRestore,
   requestQueueRowRestore,
   useActiveRecoveryIds,
   useComposerBusy,
@@ -478,25 +479,21 @@ export function PendingRowStack({
     }
   }
 
-  // Edit a daemon queue row: loser-safe order (the retired strip's own) -
-  // the row's full text reaches the composer FIRST (through the restore
-  // seam; Composer owns the merge and the caret), then the queued copy is
-  // removed. A failure on the remove half leaves the user's text in the
-  // composer and an honest toast, never a silently duplicated message. A
-  // seat with no mounted composer never consumes the request, so the
-  // remove half only runs after the text provably landed somewhere.
+  // Edit a daemon queue row. The message stays in the queue, and out of the
+  // composer, until the daemon has handed it back: one that has already begun
+  // runs, and a copy of it would run twice. A refusal's own row says why.
   async function handleEdit(
     index: number,
     entryId: string,
-    fullText: string,
+    text: string,
     skillNames?: readonly string[],
     commandNames?: readonly string[],
     mentions?: readonly ComposerMention[],
     knownAttachments = false,
   ): Promise<void> {
     if (guardQueuePress()) return;
-    // Recheck attachment counts against live queue state before restoring or
-    // canceling so a row carrying images or files can never lose its uploads.
+    // Recheck attachment counts against live queue state before canceling so a
+    // row carrying images or files can never lose its uploads.
     if (knownAttachments) return;
     const liveQueue = threadsStore.getState().threads.get(sessionRef)?.queue;
     if (liveQueue) {
@@ -507,25 +504,18 @@ export function PendingRowStack({
     }
     setRowBusy(entryId, true);
     try {
-      requestQueueRowRestore(
-        sessionRef,
-        mentions
-          ? { text: fullText, skillNames, commandNames, mentions, target: paneId ?? null }
-          : { text: fullText, skillNames, commandNames, target: paneId ?? null },
-      );
-      const composerTookIt = await waitForQueueRowRestoreConsumed(sessionRef);
-      if (!composerTookIt) {
-        // No composer of this ref consumed the request: leave the queued
-        // entry where it is rather than removing a message whose text
-        // landed nowhere.
-        toasts.push("error", "Open the session composer to edit this message");
-      } else {
-        try {
-          await threadsStore.getState().cancelQueued(sessionRef, index, entryId);
-        } catch (err) {
-          toasts.push("error", `Moved to the composer, but couldn't remove it from the queue: ${errorText(err)}`);
-        }
-      }
+      const message = await threadsStore.getState().editQueued(sessionRef, index, entryId, {
+        text,
+        skillNames,
+        commandNames,
+        mentions,
+      });
+      if (!message) return;
+      requestQueueRowRestore(sessionRef, { recoveryRecord: message, target: paneId ?? null });
+      // With no composer to open it, the message keeps its own row here.
+      if (!(await waitForQueueRowRestoreConsumed(sessionRef))) consumeQueueRowRestore(sessionRef);
+    } catch (err) {
+      toasts.push("error", sessionActionError("Couldn't take this message out of the queue", err));
     } finally {
       setRowBusy(entryId, false);
     }
@@ -552,7 +542,7 @@ export function PendingRowStack({
     const id = record.clientMutationId;
     if (localActions.current.has(id)) return;
     if (action === "edit") {
-      requestQueueRowRestore(sessionRef, { text: "", outboxRecord: record, target: paneId ?? null });
+      requestQueueRowRestore(sessionRef, { outboxRecord: record, target: paneId ?? null });
       return;
     }
     localActions.current.add(id);
@@ -624,7 +614,7 @@ export function PendingRowStack({
     }
   }
 
-  async function handleCopy(record: MutationRecoveryRecord): Promise<void> {
+  async function handleCopy(record: MutationOutboxRecord): Promise<void> {
     setRowBusy(record.clientMutationId, true);
     try {
       const { text, skillNames, commandNames } = outboxRecordPreview(record);
@@ -914,9 +904,17 @@ export function PendingRowStack({
       return;
     const rowBusy = busyEntryIds.has(record.clientMutationId);
     const retryError = retryErrors.get(record.clientMutationId);
+    const text = recordPreview(record);
     const actions = (
       <>
         {renderLocalActions(record, rowBusy)}
+        {/* The message of an edit that nobody has answered: its words can be
+            kept, but not changed while it may still run. */}
+        {record.method === "turn/cancelQueued" && text !== "" && (
+          <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleCopy(record)}>
+            Copy
+          </Button>
+        )}
         <RetryButton record={record} busy={rowBusy} onRetry={() => void handleRetry(record)} />
       </>
     );
@@ -929,7 +927,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(record.clientMutationId, recordPreview(record), message.images, message.files)}
+        item={pendingItem(record.clientMutationId, text, message.images, message.files)}
         provisional={label}
         footer={
           <>
@@ -951,6 +949,9 @@ export function PendingRowStack({
     // got no answer from a stopped session offers Retry as well.
     const unansweredClear = isUnansweredClear(record);
     const isControlFailure = message.interrupt === true;
+    // A message whose edit ended without an answer may have run, so its words are
+    // there to copy.
+    const editUnanswered = mayHaveRunInQueue(record);
     const reason = record.recoveryReason;
     if (record.recoveryKind === "orphaned") {
       // The merged projection's recovery row is built from the family's own
@@ -978,10 +979,21 @@ export function PendingRowStack({
       <PendingRow
         key={message.displayId ?? message.id}
         item={pendingItem(record.clientMutationId, recoveryPreview(record), message.images, message.files)}
-        provisional={unansweredClear ? "Delivery uncertain" : reason ? `Not delivered · ${reason}` : "Not delivered"}
+        provisional={
+          unansweredClear || editUnanswered
+            ? "Delivery uncertain"
+            : reason
+              ? `Not delivered · ${reason}`
+              : "Not delivered"
+        }
         footer={
-          isControlFailure ? (
+          isControlFailure || editUnanswered ? (
             <>
+              {editUnanswered && (
+                <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleCopy(record)}>
+                  Copy
+                </Button>
+              )}
               {unansweredClear && (
                 <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleRetryClear(record)}>
                   Retry
@@ -1008,9 +1020,7 @@ export function PendingRowStack({
               // reason stays reachable from the keyboard.
               disabled={rowBusy || composerBusy}
               disabledReason={composerBusy ? "Wait for the current message to finish sending" : ""}
-              onClick={() =>
-                requestQueueRowRestore(sessionRef, { text: "", recoveryRecord: record, target: paneId ?? null })
-              }
+              onClick={() => requestQueueRowRestore(sessionRef, { recoveryRecord: record, target: paneId ?? null })}
             />
           )
         }

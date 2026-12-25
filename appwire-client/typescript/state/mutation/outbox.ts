@@ -113,7 +113,15 @@ export interface MutationOutboxStorage<A extends MutationAttachmentRef = Mutatio
   // any of the three rejects in the same transaction - rolling the record's
   // sequence allocation back with it - and never silently regenerates the id
   // unless a host deliberately chooses that policy.
-  enqueueIntent(intent: MutationIntent<A>, barrier?: MutationStopBarrier): Promise<MutationOutboxRecord<A>>;
+  //
+  // takenBack is the queued message a queue cancel takes back for editing. A
+  // host that edits through its outbox saves it in the same transaction, tied
+  // to the cancel: it is the person's again only once the cancel is accepted.
+  enqueueIntent(
+    intent: MutationIntent<A>,
+    barrier?: MutationStopBarrier,
+    takenBack?: MutationIntent<A>,
+  ): Promise<MutationOutboxRecord<A>>;
   // Stop's combined durable write: cancel the ref's non-attempted rows and
   // enqueue the interrupt record in one transaction — both or neither.
   // The generated id obeys enqueueIntent's cross-store uniqueness invariant.
@@ -397,8 +405,9 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
     intent: MutationIntent<A>,
     onCommitted?: (record: MutationOutboxRecord<A>) => void,
     barrier?: MutationStopBarrier,
+    takenBack?: MutationIntent<A>,
   ): Promise<MutationOutboxRecord<A>> {
-    const record = await this.#storage.enqueueIntent(intent, barrier);
+    const record = await this.#storage.enqueueIntent(intent, barrier, takenBack);
     this.#announceCommit(record, onCommitted);
     return record;
   }

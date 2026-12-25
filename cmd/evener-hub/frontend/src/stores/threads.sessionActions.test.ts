@@ -2782,6 +2782,67 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
       expectedEntryId: "entry_1",
     });
   });
+
+  test("editQueued gives the message back once the daemon let it go, and hides it until then", async () => {
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    const answer = deferred<void>();
+    fake.on("turn/cancelQueued", async (params) => {
+      await answer.promise;
+      return { removedText: "queued message", receipt: mutationReceipt(params.clientMutationId) };
+    });
+
+    const edited = threadsStore.getState().editQueued("ref_a", 1, "entry_2", { text: "queued message" });
+    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/cancelQueued"));
+    expect((await readMutationPersistence("ref_a")).recovery).toEqual([]);
+
+    answer.resolve();
+    const message = await edited;
+    expect(message?.composerText).toBe("queued message");
+    expect((await readMutationPersistence("ref_a")).recovery).toEqual([message]);
+  });
+
+  test("editQueued ends without the message when a Stop holds its request", async () => {
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    const answer = deferred<void>();
+    fake.on("turn/steer", async (params) => {
+      await answer.promise;
+      return { receipt: mutationReceipt(params.clientMutationId) };
+    });
+    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+    await threadsStore.getState().steer("ref_a", "first");
+    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/steer"));
+    const edited = threadsStore.getState().editQueued("ref_a", 0, "entry_1", { text: "queued message" });
+    await flushIndexedDBUntil(async () => (await readMutationPersistence("ref_a")).outbox.length === 2);
+
+    await threadsStore.getState().interrupt("ref_a");
+
+    await expect(edited).resolves.toBeUndefined();
+    expect(fake.calls.some((call) => call.method === "turn/cancelQueued")).toBe(false);
+    answer.resolve();
+    await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/interrupt"));
+  });
+
+  test("editQueued leaves a message that has already begun to the daemon", async () => {
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/cancelQueued", (params) => {
+      throw new WireError("message has already begun", -32013, {
+        evenerErrorInfo: "conflict",
+        clientMutationId: params.clientMutationId,
+        mutationOutcome: "notAccepted",
+        retryDisposition: "none",
+      });
+    });
+
+    await expect(
+      threadsStore.getState().editQueued("ref_a", 0, "entry_1", { text: "queued message" }),
+    ).resolves.toBeUndefined();
+    expect((await readMutationPersistence("ref_a")).recovery.map((record) => record.method)).toEqual([
+      "turn/cancelQueued",
+    ]);
+  });
 });
 
 test("promoteQueuedAsSteer keeps an already-translated marker literal in its optimistic input", async () => {

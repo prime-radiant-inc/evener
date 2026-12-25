@@ -51,7 +51,7 @@ import { PendingRowStack } from "../transcript/messages/PendingRowStack";
 import { askDockStore, resetAskDockStoreForTests } from "./askDock/askDockStore";
 import { ackAskUserCall } from "./askDock/askDockTestUtils";
 import { Composer as ComposerView } from "./Composer";
-import { stampRecoveryOwner } from "./composerTestUtils";
+import { openedComposition, stampRecoveryOwner } from "./composerTestUtils";
 import { readComposerDraft, readDraft, writeComposerDraft } from "./draft";
 import { usePendingTurnEntries } from "./queue";
 import { resetPendingTurnsStoreForTests, subscribeComposerSubmissionCommitted } from "./queue/pendingTurnsStore";
@@ -1715,8 +1715,8 @@ test("queue edit restores inline selections that a nonempty composer drain sends
   if (!edit) throw new Error("missing queued message edit control");
   await user.click(edit);
   const editor = screen.getByRole("textbox", { name: "Message" });
-  expect(editor.textContent).toBe(text);
-  expect(readComposerDraft("ref_a")).toEqual({ text, skillNames });
+  await waitFor(() => expect(editor.textContent).toBe(text));
+  expect(await openedComposition("ref_a")).toMatchObject({ text, skillNames });
   expect(
     within(editor)
       .getAllByTestId("composer-skill-chip")
@@ -1767,12 +1767,14 @@ test("editing a selection-only queued entry keeps its selection as a visible chi
   // the sentence, so the reference is written out rather than the selection
   // dropped on the way in.
   const editor = screen.getByRole("textbox", { name: "Message" });
-  expect(
-    within(editor)
-      .getAllByTestId("composer-skill-chip")
-      .map((chip) => chip.textContent),
-  ).toEqual(["/probe"]);
-  expect(readComposerDraft("ref_a")).toEqual({ text: "/probe", skillNames: ["probe"] });
+  await waitFor(() =>
+    expect(
+      within(editor)
+        .getAllByTestId("composer-skill-chip")
+        .map((chip) => chip.textContent),
+    ).toEqual(["/probe"]),
+  );
+  expect(await openedComposition("ref_a")).toMatchObject({ text: "/probe", skillNames: ["probe"] });
 });
 
 test("queue edit restores inline selections when the composer already holds a draft", async () => {
@@ -1807,13 +1809,13 @@ test("queue edit restores inline selections when the composer already holds a dr
   if (!edit) throw new Error("missing queued message edit control");
   await user.click(edit);
 
-  expect(editor.textContent).toBe(merged);
+  await waitFor(() => expect(editor.textContent).toBe(merged));
   expect(
     within(editor)
       .getAllByTestId("composer-skill-chip")
       .map((chip) => chip.textContent),
   ).toEqual(["/skill-1", "/skill-2"]);
-  expect(readComposerDraft("ref_a")).toEqual({ text: merged, skillNames: ["skill-1", "skill-2"] });
+  expect(await openedComposition("ref_a")).toMatchObject({ text: merged, skillNames: ["skill-1", "skill-2"] });
 });
 
 test("clicking Edit on a queued entry whose daemon skillNames slot is null restores the text and still cancels it", async () => {
@@ -1845,8 +1847,7 @@ test("clicking Edit on a queued entry whose daemon skillNames slot is null resto
 
   await user.click(screen.getByRole("button", { name: /edit message/i }));
 
-  expect((textarea() as HTMLDivElement).textContent).toBe("plain queued text");
-  await flushPendingTurnsProjectionForTests();
+  await waitFor(() => expect((textarea() as HTMLDivElement).textContent).toBe("plain queued text"));
   expect(fake.calls.some((c) => c.method === "turn/cancelQueued")).toBe(true);
 });
 
@@ -1868,7 +1869,46 @@ test("clicking Edit appends the restored text after a blank line when the compos
   await user.type(textarea() as HTMLDivElement, "mine");
   await user.click(screen.getByRole("button", { name: /edit message/i }));
 
-  expect((textarea() as HTMLDivElement).textContent).toBe("mine\n\nqueued copy");
+  await waitFor(() => expect((textarea() as HTMLDivElement).textContent).toBe("mine\n\nqueued copy"));
+});
+
+test("a queued message stays out of the composer until the daemon hands it back, and for good once it has begun", async () => {
+  const user = userEvent.setup();
+  const fake = await mountComposer("ref_a", {
+    evener: {
+      ref: "ref_a",
+      capabilities: FULL_CAPABILITIES,
+      queue: { revision: 0, depth: 1, ids: ["q1"], texts: ["queued copy"], preview: ["queued copy"] },
+      activeTurnId: "turn_1",
+    },
+  });
+  const answer = deferred<void>();
+  const asked = vi.fn();
+  fake.on("turn/cancelQueued", async (params) => {
+    asked();
+    await answer.promise;
+    throw new WireError("message has already begun", -32013, {
+      evenerErrorInfo: "conflict",
+      clientMutationId: params.clientMutationId,
+      mutationOutcome: "notAccepted",
+      retryDisposition: "none",
+    });
+  });
+
+  await user.type(textarea() as HTMLDivElement, "mine");
+  await user.click(screen.getByRole("button", { name: /edit message/i }));
+  await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+  await flushPendingTurnsProjectionForTests();
+  expect((textarea() as HTMLDivElement).textContent).toBe("mine");
+
+  answer.resolve();
+  const storage = new MutationOutboxIndexedDB();
+  await waitFor(async () =>
+    expect((await storage.listRecovery("ref_a")).map((record) => record.method)).toEqual(["turn/cancelQueued"]),
+  );
+  storage.close();
+  await flushPendingTurnsProjectionForTests();
+  expect((textarea() as HTMLDivElement).textContent).toBe("mine");
 });
 
 test("clicking a queued row's cancel button fires turn/cancelQueued with that row's expectedEntryId", async () => {
@@ -2506,8 +2546,7 @@ test("queuing a message end to end: queue -> strip renders -> edit restores text
   }));
   await user.click(screen.getByRole("button", { name: /edit message/i }));
 
-  expect((textarea() as HTMLDivElement).textContent).toBe("fq"); // restored into the (now empty) composer
-  await flushPendingTurnsProjectionForTests();
+  await waitFor(() => expect((textarea() as HTMLDivElement).textContent).toBe("fq"));
   const call = fake.calls.find((c) => c.method === "turn/cancelQueued");
   expect(call?.params).toMatchObject({ ref: "ref_a", index: 0, expectedEntryId: "q1" });
 });
@@ -2562,11 +2601,11 @@ test("two composers of one ref keep independent recovery exclusions", async () =
   // each round trip is act-wrapped the way the restore journeys above wrap
   // their effect-driving steps.
   await act(async () => {
-    requestQueueRowRestore("root", { text: "", recoveryRecord: recoveryA, target: "pane_a" });
+    requestQueueRowRestore("root", { recoveryRecord: recoveryA, target: "pane_a" });
     await waitForQueueRowRestoreConsumed("root");
   });
   await act(async () => {
-    requestQueueRowRestore("root", { text: "", recoveryRecord: recoveryB, target: "pane_b" });
+    requestQueueRowRestore("root", { recoveryRecord: recoveryB, target: "pane_b" });
     await waitForQueueRowRestoreConsumed("root");
   });
   // BOTH recoveries are excluded from the pending rows: a stack reads the

@@ -313,22 +313,44 @@ func prepareCancelQueuedInput(
 	record *clientMutationRecord,
 	params *appwire.TurnCancelQueuedParams,
 ) error {
-	if params.Index < 0 || params.Index >= len(snapshot.InputQueue) {
-		rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue index %d out of range (depth %d)", params.Index, len(snapshot.InputQueue))))
+	// The entry id names the message the person chose, and the index only where
+	// it stood when they chose it.
+	entryID := params.ExpectedEntryID
+	if entryID == "" {
+		if params.Index < 0 || params.Index >= len(snapshot.InputQueue) {
+			rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue index %d out of range (depth %d)", params.Index, len(snapshot.InputQueue))))
+			return nil
+		}
+		entryID = snapshot.InputQueue[params.Index].ID
+	} else if clientMutationQueueEntryIndex(snapshot.InputQueue, entryID) < 0 {
+		rejectClientMutation(record, appwire.Conflict(queueDepartureReason(snapshot, entryID)))
 		return nil
 	}
-	entry := snapshot.InputQueue[params.Index]
-	if params.ExpectedEntryID != "" && entry.ID != params.ExpectedEntryID {
-		rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue entry at index %d no longer matches the snapshot (queue changed)", params.Index)))
-		return nil
-	}
-	if clientMutationQueueEntryReserved(snapshot, entry.ID) {
+	if clientMutationQueueEntryReserved(snapshot, entryID) {
 		rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
 		return nil
 	}
-	record.StableQueueEntryIDs = []string{entry.ID}
+	record.StableQueueEntryIDs = []string{entryID}
 	record.ExecutionState = "accepted"
 	return nil
+}
+
+// queueDepartureReason says what became of a message the queue no longer holds.
+func queueDepartureReason(snapshot *clientMutationSnapshot, entryID string) string {
+	for _, record := range snapshot.Journal {
+		if record.Method != clientMutationMethodQueue || !slices.Contains(record.StableQueueEntryIDs, entryID) {
+			continue
+		}
+		switch record.ExecutionState {
+		case "canceled":
+			return "the message was already removed from the queue"
+		case "transformed":
+			return "the message was already sent as a steer"
+		default:
+			return "the message has already started"
+		}
+	}
+	return "the queue holds no such message"
 }
 
 func applyCancelQueuedInput(

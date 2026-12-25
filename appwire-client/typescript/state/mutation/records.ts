@@ -205,7 +205,9 @@ export interface MutationOutboxRecord<A extends MutationAttachmentRef = Mutation
   // thing most likely queued behind it is the Stop's own interrupt, which the
   // daemon must receive for the session to stop. A row parked for any other
   // reason (an attempt whose outcome nobody can vouch for) carries no stamp
-  // and keeps the queue closed behind it - the conservative direction.
+  // and keeps the queue closed behind it - the conservative direction. The web
+  // stamps one more row: a queue cancel that only a daemon can settle, refused
+  // where none runs, because a message behind it is what starts one.
   // Absent on rows written before the field existed and on rows native owns.
   stopFenced?: boolean;
 }

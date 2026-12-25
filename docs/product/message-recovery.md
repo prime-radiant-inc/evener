@@ -164,6 +164,33 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+
+## Editing a message in the daemon's queue
+
+The daemon decides whether an edit comes in time. A message that has begun runs,
+and a copy of it in the composer would run a second time. In the browser:
+
+- Edit asks for the message by its entry id, wherever it now stands in the
+  queue. Its text comes into the composer, after the current draft, once the
+  daemon has confirmed that the message left the queue. If the message has begun,
+  the composer stays as it is and the client says that the message could not be
+  taken out.
+- The text is saved as a recovery row together with the request, so it outlives
+  a reload. No tab offers the row while the request is open. A refusal removes
+  it, and with an acceptance it is an editable row like any other.
+- Only a daemon can say what became of a request that got no answer: it repeats
+  its first answer from the session's journal. The request stays open and goes
+  again under its own id until then. The hub's refusal for want of a daemon
+  settles only a request that never went out before, and a read settles none: the
+  message may still wait, and its text would run a second time.
+- An open request that waits for a daemon holds no later message back, since such
+  a message is what starts one. Its row shows the words to copy, not to edit.
+- With its conversation cleared, no queue holds the message any more and no
+  daemon can answer, so the open request ends. Whether the message ran is not
+  known: its row says that delivery is uncertain and offers Copy and Dismiss.
+- A Stop holds only a request that never went out. One that did goes again after
+  the Stop, since it starts no turn, and the Stop does not wait for its answer.
+
 ## A Clear among a client's messages
 
 The browser and the iPhone send a Clear from the same durable line as the

@@ -1338,18 +1338,18 @@ type TurnPromoteQueuedAsSteerResponse struct {
 	Receipt MutationReceipt `json:"receipt"`
 }
 
-// TurnCancelQueuedParams is the wire shape for turn/cancelQueued (issue
-// #23): removes the queued follow-up at Index so it is never consumed. It
-// is also the removal half of the web UI's edit action (edit = restore the
-// full text from QueueState.Texts into the composer, then cancel the queued
-// copy). ExpectedEntryID plays the same review-F1 role as on
-// turn/promoteQueuedAsSteer: when non-empty it must match the id the daemon
-// minted for the entry at Index, so a queue that shifted under the client's
-// snapshot is a Conflict rather than removing the wrong message. Unlike
-// promote, cancel does NOT require an in-flight turn — a queued entry is
-// cancellable whenever it is still queued. The daemon returns Conflict when
-// the index is out of range (e.g. the entry was already consumed) or the
-// expected id no longer matches.
+// TurnCancelQueuedParams is the wire shape for turn/cancelQueued: removes one
+// queued follow-up so it is never consumed. It is also the removal half of the
+// clients' edit action, which takes the full text into the composer once the
+// daemon has removed the queued copy. ExpectedEntryID is the id the daemon
+// minted for the entry, and names it wherever it stands in the queue; Index is
+// where the client saw it, and an older daemon refuses the request when
+// another entry stands there now. A repeat under the same ClientMutationID gets
+// the first answer, whatever Index it names. Unlike promote, cancel does NOT
+// require an in-flight turn — a queued entry is cancellable whenever it is
+// still queued.
+// The daemon returns Conflict, saying what became of the message, when the
+// queue no longer holds it.
 type TurnCancelQueuedParams struct {
 	Ref                string `json:"ref"`
 	Index              int    `json:"index"`

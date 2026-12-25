@@ -26,8 +26,10 @@ import {
   acceptedRecord,
   carriesOptimisticInput,
   effectiveWireId,
+  messagesInQueue,
   retainsAcceptedCopy,
   settlementRetiresRecovery,
+  takenBackMessageId,
 } from "./mutationOutbox";
 import { trackProjectionWork } from "./projectionWork";
 import { createSecureUUID } from "./secureUUID";
@@ -442,15 +444,48 @@ interface TargetSequence {
 // reported in-flight/uncertain, not canceled. A row missing the flag entirely -
 // the pre-#936 shape, before markAttempted existed - has unknown attempt state
 // too, so it gets the same conservative treatment rather than a cancellation
-// the client cannot honor.
+// the client cannot honor. A queue cancel that repeats one with no answer has
+// not gone out itself, and still has to: only its answer frees the message.
 function isCancelableByStop(record: MutationOutboxRecord): boolean {
-  return (record.state === "submitting" || record.state === "blockedUnknown") && record.attempted === false;
+  return (
+    (record.state === "submitting" || record.state === "blockedUnknown") &&
+    record.attempted === false &&
+    !isUnansweredCancel(record)
+  );
+}
+
+// Whether a cancel may take its message out of the queue, or have done so,
+// although one of its attempts did not: an attempt before that one got no
+// answer, or the row that superseded this cancel sends it again.
+function mayHaveTakenMessage(cancel: MutationOutboxRecord): boolean {
+  return (
+    cancel.state === "superseded" ||
+    priorUnresolvedAttempts(cancel) > 1 ||
+    effectiveWireId(cancel) !== cancel.clientMutationId
+  );
+}
+
+// Whether a queue cancel has gone out and nobody has said what became of it: an
+// attempt of it got no answer, or it repeats one that got none.
+function isUnansweredCancel(row: MutationOutboxRecord): boolean {
+  return (
+    row.method === "turn/cancelQueued" &&
+    (row.state === "blockedUnknown" || priorUnresolvedAttempts(row) > 0 || mayHaveTakenMessage(row))
+  );
 }
 
 // Stop fences the attempted send, not the interrupt that follows it. Only
 // genuine delivery uncertainty closes the FIFO behind a blocked row.
 function holdsDispatchPosition(row: MutationOutboxRecord): boolean {
   return row.state === "submitting" || (row.state === "blockedUnknown" && !row.stopFenced);
+}
+
+// The row of one target that goes out next, or that the others wait for. A Stop
+// waits for no answer to a queue cancel, which starts no turn.
+function dispatchHead(rows: MutationOutboxRecord[]): MutationOutboxRecord | undefined {
+  const waiting = rows.filter(holdsDispatchPosition).sort((left, right) => left.intentSequence - right.intentSequence);
+  const next = waiting.find((row) => !isUnansweredCancel(row));
+  return next?.method === "turn/interrupt" && next.state === "submitting" ? next : waiting[0];
 }
 
 // A silent peer can add work to an existing ref, edit a recovery in place,
@@ -471,11 +506,7 @@ function idleRecoveryKeys(
     add(row.targetRef, parts);
     if (row.displayedRef) add(row.displayedRef, parts);
   };
-  const heads = new Map<string, MutationOutboxRecord>();
   for (const row of outbox) {
-    const head = heads.get(row.targetRef);
-    if (holdsDispatchPosition(row) && (!head || row.intentSequence < head.intentSequence))
-      heads.set(row.targetRef, row);
     addRow(row, [row.clientMutationId, row.state, row.intentSequence, row.attempted, row.unresolvedAttempts]);
   }
   for (const row of optimistic) add(row.targetRef, [row.clientMutationId, row.state, row.queueEntryIds]);
@@ -484,7 +515,8 @@ function idleRecoveryKeys(
   }
   const keys = new Map<string, string>();
   for (const [ref, entries] of rows) {
-    if (heads.get(ref)?.state !== "submitting") keys.set(ref, JSON.stringify(entries));
+    const head = dispatchHead(outbox.filter((row) => row.targetRef === ref));
+    if (head?.state !== "submitting") keys.set(ref, JSON.stringify(entries));
   }
   return keys;
 }
@@ -577,7 +609,11 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
     this.#retiredIdsListener = listener;
   }
 
-  async enqueueIntent(intent: MutationIntent, barrier?: MutationStopBarrier): Promise<MutationOutboxRecord> {
+  async enqueueIntent(
+    intent: MutationIntent,
+    barrier?: MutationStopBarrier,
+    takenBack?: MutationIntent,
+  ): Promise<MutationOutboxRecord> {
     if (!intent.targetRef.trim()) throw new Error("targetRef is required");
     return this.#write(ENQUEUE_STORES, "enqueueIntent", async (transaction) => {
       // §4's stop barrier: a Stop whose cancel transaction committed while
@@ -605,6 +641,20 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         stopEpochAtEnqueue: stopEpoch,
       };
       await requestResult(transaction.objectStore(OUTBOX_STORE).add(record));
+      if (takenBack) {
+        const messageId = takenBackMessageId(clientMutationId);
+        const message: VersionedMutationRecoveryRecord = {
+          ...record,
+          ...takenBack,
+          payload: { ...takenBack.payload, clientMutationId: messageId },
+          clientMutationId: messageId,
+          createdAt: record.createdAt,
+          state: "submitting",
+          recoveryKind: "editing",
+          compositionRevision: 0,
+        };
+        await requestResult(transaction.objectStore(RECOVERY_STORE).add(message));
+      }
       return record;
     });
   }
@@ -742,13 +792,14 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   // away; this is the going-away half, called when a clear lands or the hub's
   // deletion fence proves the ref is gone. Returns the deleted ids.
   async discardCanceled(targetRef: string): Promise<string[]> {
-    return this.#write(OUTBOX_STORE, "discardCanceled", async (transaction) => {
+    return this.#write([OUTBOX_STORE, RECOVERY_STORE], "discardCanceled", async (transaction) => {
       const store = transaction.objectStore(OUTBOX_STORE);
       const records = await requestResult<MutationOutboxRecord[]>(store.getAll());
       const discarded: string[] = [];
       for (const record of records) {
         if (record.targetRef !== targetRef || record.state !== "canceled") continue;
         await requestResult(store.delete(record.clientMutationId));
+        await this.#endEdit(transaction, record, mayHaveTakenMessage(record));
         discarded.push(record.clientMutationId);
       }
       return discarded;
@@ -757,16 +808,18 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
 
   // §6's cross-tab removal: clear in one tab, observe in another. A published
   // replacement instance proves the superseded instance is gone, so its
-  // canceled rows leave in whichever tab observes the transition. Rows of any
+  // canceled rows leave in whichever tab observes the transition, and with them
+  // the queue cancels that only its daemon could answer. Rows of any
   // other instance - including the current one, whose explicit Retry is still
   // the user's to make - are never touched.
   async discardCanceledOfInstance(targetRef: string, supersededInstanceId: string): Promise<string[]> {
-    return this.#write(OUTBOX_STORE, "discardCanceled", async (transaction) => {
+    return this.#write([OUTBOX_STORE, RECOVERY_STORE], "discardCanceled", async (transaction) => {
       const store = transaction.objectStore(OUTBOX_STORE);
       const records = await requestResult<MutationOutboxRecord[]>(store.getAll());
       const discarded: string[] = [];
       for (const record of records) {
-        if (record.targetRef !== targetRef || record.state !== "canceled") continue;
+        const unanswered = isUnansweredCancel(record);
+        if (record.targetRef !== targetRef || (record.state !== "canceled" && !unanswered)) continue;
         // The fused identity the fence uses (instanceId ?? threadId), never
         // threadId alone: a replacement can rotate the instance while
         // retaining the thread id, and the rows such a replacement obsoletes
@@ -775,6 +828,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         // what a model with no instanceId presents.
         if ((record.instanceId ?? record.threadId) !== supersededInstanceId) continue;
         await requestResult(store.delete(record.clientMutationId));
+        await this.#endEdit(transaction, record, unanswered);
         discarded.push(record.clientMutationId);
       }
       return discarded;
@@ -983,11 +1037,10 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         };
         const bySequence = <T extends { intentSequence: number }>(records: T[]) =>
           records.sort((left, right) => left.intentSequence - right.intentSequence);
-        const eligibleOutbox = bySequence(
-          (await requestResult<MutationOutboxRecord[]>(outboxStore.getAll())).filter(
-            (record) => record.targetRef === fromRef && record.state !== "canceled",
-          ),
+        const outboxHere = (await requestResult<MutationOutboxRecord[]>(outboxStore.getAll())).filter(
+          (record) => record.targetRef === fromRef,
         );
+        const eligibleOutbox = bySequence(outboxHere.filter((record) => record.state !== "canceled"));
         // The accepted-but-unreflected copies follow whether or not their outbox
         // row is still present: the resumed ref's reconciliation settles them by
         // clientMutationId, and the new ref's pending stack renders them.
@@ -1000,10 +1053,14 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         // fused-identity check compares the row's instanceId ?? threadId against
         // the press model's, so under the superseded ref it can never be retried
         // and the identity rewrite below is what makes it reachable under the
-        // resumed one.
+        // resumed one. A message whose queue cancel stays behind stays with it.
+        const inQueue = messagesInQueue(
+          outboxHere.filter((record) => record.state === "canceled"),
+          [],
+        );
         const eligibleRecovery = bySequence(
           (await requestResult<MutationRecoveryRecord[]>(recoveryStore.getAll())).filter(
-            (record) => record.targetRef === fromRef,
+            (record) => record.targetRef === fromRef && !inQueue.has(record.clientMutationId),
           ),
         );
         const outbox: MutationOutboxRecord[] = [];
@@ -1951,7 +2008,28 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
     return this.#write([OUTBOX_STORE, RECOVERY_STORE], "transferToRecovery", async (transaction) => {
       const outbox = transaction.objectStore(OUTBOX_STORE);
       const record = await requestResult<MutationOutboxRecord | undefined>(outbox.get(clientMutationId));
-      if (!record) return undefined;
+      if (!record) {
+        // Another tab, which knows nothing of the message, moved the cancel.
+        const moved =
+          recoveryKind === "rejected" && !options?.wireDeliveryUncertain
+            ? await requestResult<MutationRecoveryRecord | undefined>(
+                transaction.objectStore(RECOVERY_STORE).get(clientMutationId),
+              )
+            : undefined;
+        if (moved) await this.#endEdit(transaction, moved, false);
+        return undefined;
+      }
+      if (record.method === "turn/cancelQueued" && recoveryKind === "rejected") {
+        // Only a daemon can say whether an attempt with no answer took the
+        // message out. Until one does the cancel stays open, and the queue
+        // passes it: where no daemon runs, a later message is what starts one.
+        if (options?.wireDeliveryUncertain && mayHaveTakenMessage(record)) {
+          if (record.state !== "superseded")
+            await requestResult(outbox.put({ ...record, state: "blockedUnknown", stopFenced: true }));
+          return undefined;
+        }
+        await this.#endEdit(transaction, record, false);
+      } else await this.#endEdit(transaction, record, true);
       // Note saves own their recovery state and can re-transfer the same row;
       // only a composer composition may not be replaced once edited.
       if (record.method !== "notes/human/set") {
@@ -1997,6 +2075,20 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
       await requestResult(outbox.delete(clientMutationId));
       return recovery;
     });
+  }
+
+  // Ends the edit whose cancel the daemon will not answer with the message. The
+  // message still runs, so a copy of it would run twice. When the cancel may have
+  // taken it out, the copy may be the only one: it stays, marked as one that may
+  // have arrived. A copy the person has already changed is theirs.
+  async #endEdit(transaction: IDBTransaction, cancel: MutationOutboxRecord, mayBeTaken: boolean): Promise<void> {
+    if (cancel.method !== "turn/cancelQueued") return;
+    const store = transaction.objectStore(RECOVERY_STORE);
+    const messageId = takenBackMessageId(effectiveWireId(cancel));
+    const message = await requestResult<VersionedMutationRecoveryRecord | undefined>(store.get(messageId));
+    if (!message || !settlementRetiresRecovery(message)) return;
+    if (mayBeTaken) await requestResult(store.put({ ...message, state: "blockedUnknown" }));
+    else await requestResult(store.delete(messageId));
   }
 
   async editQueuedMessage(
@@ -2408,6 +2500,11 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         sweepRecovery: false,
       });
       await requestResult(store.delete(clientMutationId));
+      // A refused cancel that still has its message hides it, so nobody has seen
+      // the message: it ends with the cancel unless the queue may have let it go.
+      const { wireDeliveryUncertain } = record as VersionedMutationRecoveryRecord;
+      if (record.recoveryKind === "rejected")
+        await this.#endEdit(transaction, record, wireDeliveryUncertain === true && mayHaveTakenMessage(record));
       return { retiredIds };
     });
     if (!outcome) return false;
@@ -2670,7 +2767,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   }
 
   async nextDispatchable(targetRef: string): Promise<MutationOutboxRecord | undefined> {
-    const head = (await this.listOutbox(targetRef)).find(holdsDispatchPosition);
+    const head = dispatchHead(await this.listOutbox(targetRef));
     return head?.state === "submitting" ? head : undefined;
   }
 
@@ -2855,7 +2952,8 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   // optional epochs hand the predicate readings the caller's own transaction
   // already took (the reauthorization path validates and refreshes against
   // one read per ref), so folding a site here costs no extra sequence-store
-  // reads.
+  // reads. A Stop does not cross a queue cancel: it starts no turn, and only
+  // the answer to its repeat says whose the message is.
   // Whether a newer save for the same note is already queued or waiting in
   // the outbox: the reconcile mint's ordering guard. "The same note" is the
   // session's human note - one note per target ref. A newer REJECTED save
@@ -2878,6 +2976,7 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
     record: MutationOutboxRecord,
     epochs?: { stopEpoch?: number; displayedStopEpoch?: number },
   ): Promise<boolean> {
+    if (record.method === "turn/cancelQueued") return false;
     const stopEpoch = epochs?.stopEpoch ?? (await this.#stopEpochOf(transaction, record.targetRef));
     if (stopEpoch > (record.stopEpochAtEnqueue ?? 0)) return true;
     if (record.displayedRef === undefined) return false;
@@ -2974,6 +3073,24 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
     delete record.unresolvedAttempts;
     delete record.stopFenced;
     await requestResult(transaction.objectStore(OUTBOX_STORE).add(record));
+    if (source.method === "turn/cancelQueued" && !inheritWireId) {
+      // The message a cancel takes back stays tied to the row that asks for it.
+      const recovery = transaction.objectStore(RECOVERY_STORE);
+      const message = await requestResult<MutationRecoveryRecord | undefined>(
+        recovery.get(takenBackMessageId(inheritedWireId)),
+      );
+      if (message) {
+        const messageId = takenBackMessageId(clientMutationId);
+        await requestResult(recovery.delete(message.clientMutationId));
+        await requestResult(
+          recovery.add({
+            ...message,
+            clientMutationId: messageId,
+            payload: { ...message.payload, clientMutationId: messageId },
+          }),
+        );
+      }
+    }
     // Round-10 Medium: the generation bound lives at the mint - the one
     // place the accumulation is created. While the daemon's journal write
     // keeps failing, each reconcile cycle (and each explicit Retry) settles

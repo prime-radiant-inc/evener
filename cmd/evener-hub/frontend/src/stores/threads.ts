@@ -158,6 +158,9 @@ import {
   type MutationRecoveryRecord,
   type MutationStopBarrier,
   type MutationStopCapture,
+  mayHaveRunInQueue,
+  messagesInQueue,
+  takenBackMessageId,
 } from "./mutationOutbox";
 import {
   type DisplayedRecoveryStopCapture,
@@ -528,6 +531,15 @@ export interface ThreadsStoreState {
   // shifted under the caller's snapshot) is a Conflict. The authoritative removal result is owned by the asynchronous dispatcher;
   // this resolves once the intent itself is durably committed.
   cancelQueued(ref: string, index: number, expectedEntryId: string): Promise<void>;
+  // The same removal for a message the person wants to change. Resolves once
+  // the daemon has answered: with the recovery row that now holds the message,
+  // or undefined when the message stays with the daemon.
+  editQueued(
+    ref: string,
+    index: number,
+    expectedEntryId: string,
+    message: ComposerSubmission,
+  ): Promise<MutationRecoveryRecord | undefined>;
   setModel(ref: string, modelProvider: string, model: string): Promise<void>;
   setReasoningEffort(ref: string, level: string): Promise<void>;
   setVisionModel(ref: string, visionModel: string): Promise<void>;
@@ -2662,7 +2674,44 @@ export async function readMutationPersistence(targetRef?: string): Promise<Mutat
     left.intentSequence - right.intentSequence;
   merged.sort(bySequence);
   mergedRecovery.sort(bySequence);
-  return { outbox: merged, optimistic, recovery: mergedRecovery };
+  const inQueue = messagesInQueue(merged, mergedRecovery);
+  const waiting = new Map(
+    mergedRecovery
+      .filter((record) => inQueue.has(record.clientMutationId))
+      .map((record) => [record.clientMutationId, record]),
+  );
+  return {
+    // A message that nobody may offer shows its words in the row of its cancel.
+    outbox: merged.map((record) => {
+      const message =
+        record.method === "turn/cancelQueued" ? waiting.get(takenBackMessageId(effectiveWireId(record))) : undefined;
+      return message
+        ? { ...record, optimisticDisplay: { method: record.method, input: message.payload.input } }
+        : record;
+    }),
+    optimistic,
+    recovery: mergedRecovery.filter((record) => !waiting.has(record.clientMutationId)),
+  };
+}
+
+// Waits until a queue cancel that asked for its message back is answered, held
+// by a Stop, or ended with its conversation. A message that may have run stays a
+// row for the person to look at.
+function takenBackMessage(ref: string, messageId: string): Promise<MutationRecoveryRecord | undefined> {
+  return new Promise((resolve) => {
+    const look = async () => {
+      const { outbox, recovery } = await readMutationPersistence(ref);
+      const message = recovery.find((record) => record.clientMutationId === messageId);
+      const asking = outbox.filter((record) => record.state !== "canceled");
+      if (!message && messagesInQueue(asking, []).has(messageId)) return;
+      unsubscribe();
+      resolve(message && !mayHaveRunInQueue(message) ? message : undefined);
+    };
+    // A read that fails leaves the answer to the next change.
+    const lookQuietly = () => void look().catch(() => {});
+    const unsubscribe = subscribeMutationPersistence(lookQuietly);
+    lookQuietly();
+  });
 }
 
 const userIntentStopGenerations = new Map<string, number>();
@@ -5394,6 +5443,7 @@ async function enqueueMutationIntent(
   onCommitted?: (record: MutationOutboxRecord) => void,
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
   capturedStopBarrier?: Promise<number>,
+  takenBack?: MutationIntent,
 ): Promise<MutationOutboxRecord | undefined> {
   const ref = intent.targetRef;
   // The recovery fence, enforced at the one funnel every durable action
@@ -5476,7 +5526,7 @@ async function enqueueMutationIntent(
     // The click-time capture, awaited at the write it fences, and the durable
     // enqueue behind it, retried once on a storage timeout (see
     // enqueueDurableMutation).
-    record = await enqueueDurableMutation(runtime, intent, onCommitted, durableWrite, barrierRead);
+    record = await enqueueDurableMutation(runtime, intent, onCommitted, durableWrite, barrierRead, takenBack);
   } catch (error) {
     // This click's write has settled; only OTHER enqueues remain counted.
     releaseInflightDurableEnqueue(ref);
@@ -5629,6 +5679,7 @@ async function enqueueDurableMutation(
   onCommitted: ((record: MutationOutboxRecord) => void) | undefined,
   durableWrite: "enqueue" | "interruptAndCancel",
   barrierRead: Promise<number> | undefined,
+  takenBack?: MutationIntent,
 ): Promise<MutationOutboxRecord> {
   const barrier: MutationStopBarrier | undefined =
     barrierRead === undefined ? undefined : { stopEpoch: await barrierRead };
@@ -5636,7 +5687,7 @@ async function enqueueDurableMutation(
     try {
       return durableWrite === "interruptAndCancel"
         ? await runtime.outbox.enqueueInterruptAndCancel(intent, onCommitted)
-        : await runtime.outbox.enqueueIntent(intent, onCommitted, barrier);
+        : await runtime.outbox.enqueueIntent(intent, onCommitted, barrier, takenBack);
     } catch (error) {
       if (!isStorageTimeout(error) || attempt >= MUTATION_DURABLE_WRITE_ATTEMPTS) throw error;
       await new Promise((resolve) => setTimeout(resolve, MUTATION_DURABLE_WRITE_RETRY_DELAY_MS));
@@ -5782,8 +5833,9 @@ async function enqueueCommittedMutation(
   intent: MutationIntent,
   onCommitted?: (record: MutationOutboxRecord) => void,
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
+  takenBack?: MutationIntent,
 ): Promise<MutationOutboxRecord> {
-  const record = await enqueueMutationIntent(intent, onCommitted, durableWrite);
+  const record = await enqueueMutationIntent(intent, onCommitted, durableWrite, undefined, takenBack);
   if (record === undefined) {
     throw new Error(`threads store: ${intent.method} unexpectedly took the direct send fallback`);
   }
@@ -6706,6 +6758,15 @@ async function publishAndReconcileThreadHydration(
           performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
         if (live) {
           daemonlessResends.delete(ref);
+          // The daemon of a conversation that replaced another cannot answer for
+          // that one's queue. Nothing waits there any more, but whether a message
+          // that an open cancel asked for ran is not known.
+          const instance = threadInstanceID(published);
+          const asked = (await runtime.storage.listOutbox(ref))
+            .filter((record) => record.method === "turn/cancelQueued" && record.state === "blockedUnknown")
+            .map((record) => record.instanceId ?? record.threadId);
+          for (const ended of new Set(asked))
+            if (ended !== undefined && ended !== instance) discardSupersededInstanceCanceled(ref, ended);
         } else {
           await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
           for (const record of await runtime.storage.listOutbox(ref)) {
@@ -9381,6 +9442,25 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       { ref, index, expectedInstanceId: expectedInstanceID(ref), expectedEntryId },
       { method: "turn/cancelQueued", index, expectedEntryId },
     );
+  },
+
+  async editQueued(ref, index, expectedEntryId, message) {
+    const takenBack = await composerMutationIntent(ref, "queue", message);
+    const cancel = await enqueueCommittedMutation(
+      {
+        targetRef: ref,
+        threadId: takenBack.threadId,
+        instanceId: takenBack.instanceId,
+        method: "turn/cancelQueued",
+        payload: { ref, index, expectedInstanceId: expectedInstanceID(ref), expectedEntryId },
+        attachments: [],
+        optimisticDisplay: { method: "turn/cancelQueued", index, expectedEntryId },
+      },
+      undefined,
+      "enqueue",
+      takenBack,
+    );
+    return takenBackMessage(ref, takenBackMessageId(cancel.clientMutationId));
   },
 
   async setModel(ref, modelProvider, model) {
