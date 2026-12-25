@@ -324,10 +324,10 @@ extension ThreadSyncState {
     /// Folds one backfill page. Returns false when the page carried no
     /// snapshot identity or the model holds no versioned history, which this
     /// port does not merge (the reference's unversioned turn merge is left
-    /// out).
-    mutating func mergeOlderItemPage(_ page: ThreadHistoryTurnsListResponse) -> Bool {
+    /// out). A page read again keeps the held older cursor.
+    mutating func mergeOlderItemPage(_ page: ThreadHistoryTurnsListResponse, takeCursor: Bool = true) -> Bool {
         guard model.history != nil, page.snapshot != nil else { return false }
-        mergeVersionedPage(page, takeCursor: true)
+        mergeVersionedPage(page, takeCursor: takeCursor)
         return true
     }
 

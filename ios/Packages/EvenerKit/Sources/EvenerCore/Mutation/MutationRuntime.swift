@@ -369,7 +369,12 @@ public final class MutationRuntime {
                 try store.pruneUnlistedAccepted(targetRef, acceptedBefore: readStarted, authoritativeIds: ids)
             } else {
                 // Without a complete projection, a request that went out is
-                // of unknown outcome; it waits for a read that can tell.
+                // of unknown outcome; it waits for a read that can tell. A
+                // Stop that holds an unsent message settles once no daemon
+                // runs the session, because only that message can start one.
+                // Any other Stop stays: the turn it was to end runs again
+                // when the session next starts, and the Stop then ends it.
+                if read.servedWithoutDaemon { try store.settleUnansweredStops(targetRef) }
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)
                 }

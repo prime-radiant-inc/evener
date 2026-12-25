@@ -23,6 +23,9 @@ Controls follow that ownership, not the preview text or connection status.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
+- A Stop that got no answer settles by itself once an unsent message waits
+  behind it and the hub establishes that no daemon runs its session; see
+  [A Stop whose session has no daemon](#a-stop-whose-session-has-no-daemon).
 - A repeated Clear gets the receipt of the first, also after its daemon
   restarted, and never clears twice. The receipts are in
   `thread-clear-journal.json`, which the daemons of a project share: each
@@ -170,6 +173,30 @@ slash prose does not create or restore a selection.
 Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
+
+## Input a stopped session still holds
+
+A daemon can stop after it accepted a message and before it recorded it. The
+message then exists only in the session's mutation journal, and a client's own
+copy is already settled by the acceptance. The hub's saved read reports it: when
+no daemon runs the session, `pendingMutations` and `queue` carry what the
+journal holds and the transcript does not.
+
+- The answer is the one a resume would give. The hub and the restoring daemon
+  settle the journal against the transcript with the same code, so recorded,
+  failed and Stop-ended input is not reported, and a claim that never ran waits
+  again. Reading saves nothing and starts nothing.
+- A running daemon is the only authority over its input. The hub reports the
+  journal only while its roster establishes that no daemon owns the session.
+- A journal that is missing, torn or from another version reports no input. The
+  read still serves the history.
+- The browser's rows show this input as waiting for the next turn,
+  whichever client sent it, once per mutation ID. The recorded message replaces
+  the row after a resume. Queue rows offer no Edit, Remove or Steer now until
+  then, because changing the queue takes the daemon.
+- The composer stays usable. A client whose own message is held queues the next
+  one, which resumes the session and keeps their order. Where a face offers an
+  explicit resume, held input never blocks it: nothing else would carry it.
 
 ## A Clear among a client's messages
 
@@ -328,6 +355,34 @@ stopped by then, the message resumes it like any other.
 A message is delivery-uncertain only once its request was on the way to that
 machine and no answer came back.
 
+## A Stop whose session has no daemon
+
+A Stop that went out and got no answer keeps its place in front of the
+client's later messages until its outcome is known. When its session's daemon
+has died, no daemon can answer, and only one of those messages would start one.
+
+- The browser and the iPhone settle a Stop that has an unsent message behind it
+  when a read establishes that no daemon runs the session: its
+  status is `notLoaded` and its
+  [serving facts](history-content.md#serving-facts-and-status-comparison) name
+  the saved index without a fallback reason. The messages behind the Stop go out
+  as they would after its answer.
+- A Stop with nothing behind it stays. The session's unfinished turn runs again
+  when the session next runs, and the client sends the Stop again on its next
+  live read, which ends that turn. A message written in the meantime makes the
+  client read the session again and settles the Stop as above.
+- What the Stop held stays held, and the Stop epoch stays where the press put it.
+- Any other read leaves the Stop in its place, because the daemon may still run:
+  one that failed, such as for a machine that is away; saved history that stands
+  in for a failed live read; a session whose daemon must be restarted; and a hub
+  that sends no serving facts.
+- Settling the Stop resumes nothing and passes no resume fence. A session that a
+  person must resume keeps its messages waiting for that.
+- The daemon may have died before it recorded a Stop that settles this way. Its
+  unfinished turn then runs again ahead of the message, and a new Stop ends it.
+- Only a Stop settles this way. A message, a Clear or a note save asks for
+  something that is still to be done, so it stays delivery-uncertain.
+
 ## Owners and checks
 
 - Shared policy and composition: `appwire-client/typescript/state/mutation` and
@@ -339,6 +394,11 @@ machine and no answer came back.
   `appwire-client/typescript/state/mutation/pendingMessages.ts` and
   `panes/session/pending/PendingMessageStack.tsx`. Presentation filtering does
   not change submission routing.
+- Input a stopped session holds: `ReadPersistedClientMutationProjection` in
+  [`agent/session_client_mutation_persist.go`](../../agent/session_client_mutation_persist.go),
+  stamped on the saved read by `stampUnfinishedInput` in
+  [`cmd/evener-hub/app_threadread.go`](../../cmd/evener-hub/app_threadread.go).
+  Its check compares the projection with a restored session at each crash point.
 - Pane lifetime and durable recovery owner: `composer/sourceState.ts`.
 - Controls: `transcript/messages/PendingRowStack.tsx` (the transcript's
   pending rows) and `composer/Composer.tsx`, joined by the restore seam
