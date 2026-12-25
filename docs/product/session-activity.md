@@ -281,8 +281,10 @@ A daemon that resumed a session loads a resting subagent only when there is work
 for it. Until then a card reads the subagent's saved history. When a subagent
 that somebody has open starts, its parent's update makes the hub ask the daemon
 which subagents it serves, and every reader of a newly listed one is told to
-read again. Without a relay of the parent, the hub notices at its next check of
-the daemons, at most about five seconds later.
+read again. A reader that was being answered from saved history while the listing
+came is told right after its answer. Without a relay of the parent, and for a
+subagent of a subagent, the hub notices at its next check of the daemons, at most
+about five seconds later.
 The count leaves out a turn that ended before it recorded anything, as a page of
 history does.
 

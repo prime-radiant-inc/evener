@@ -5,15 +5,20 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -21,12 +26,17 @@ import (
 type listingProber struct {
 	session string
 	serves  atomic.Pointer[[]string]
+	fenced  atomic.Bool
 	probes  atomic.Int32
 }
 
 func (p *listingProber) Probe(rendezvous.Entry) hubcore.ProbeResult {
 	p.probes.Add(1)
-	return hubcore.ProbeResult{OK: true, SessionID: p.session, Status: appwire.ThreadStatusActive, RunningSubagentIDs: *p.serves.Load(), SubagentsListed: true}
+	status := appwire.ThreadStatusActive
+	if p.fenced.Load() {
+		status = appwire.ThreadStatusRestartRequired
+	}
+	return hubcore.ProbeResult{OK: true, SessionID: p.session, Status: status, RunningSubagentIDs: *p.serves.Load(), SubagentsListed: true}
 }
 
 // A resumed daemon loads a resting delegate only when there is work for it. A
@@ -152,5 +162,103 @@ func TestReadersOfADelegateHearThatADaemonServesIt(t *testing.T) {
 	}
 	if ids := told(); len(ids) != 0 {
 		t.Fatalf("told to read %v again a second time", ids)
+	}
+}
+
+// A client can ask for a delegate just before a daemon lists it, and subscribe
+// just after. It then hears of the listing with its answer, and a daemon that it
+// knew of already makes no read ask for another.
+func TestAReaderThatSubscribesBehindTheListingHearsOfIt(t *testing.T) {
+	const (
+		session = "0324xDAOrBlzzevXqwIzP1"
+		helper  = "0324xDB9q0bfRL3ndarAo3"
+	)
+	projects := t.TempDir()
+	stateDir := filepath.Join(projects, "project-0123456789")
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: helper, ParentSessionID: session, CreatedAt: time.Unix(1, 0), UpdatedAt: time.Unix(1, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(schema.SessionsDir(stateDir), helper+schema.SessionTranscriptSuffix)
+	saved, err := transcript.NewWriterNoSync(path, transcript.Header{SessionID: helper, CreatedAt: time.Unix(1, 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.Close(); err != nil {
+		t.Fatal(err)
+	}
+	index, err := transcriptindex.Open(path, transcriptindex.DirFor(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := index.Close(); err != nil {
+		t.Fatal(err)
+	}
+	past := hubcore.NewPastIndex(filepath.Join(projects, "*"))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	run := t.TempDir()
+	if _, err := rendezvous.Write(run, rendezvous.Entry{PID: os.Getpid(), SessionID: session, ThreadID: session, StateDir: stateDir, Endpoint: "ws://127.0.0.1:1", Protocol: appwire.ProtocolVersion}); err != nil {
+		t.Fatal(err)
+	}
+	prober := &listingProber{session: session}
+	prober.serves.Store(&[]string{})
+	roster := hubcore.NewRoster(run, prober)
+	roster.Refresh()
+	cfg := hubcore.WebConfig{Roster: roster, Past: past}
+	server := newHubAppServer(cfg, newHubSourceRegistry(cfg))
+	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+	server.SetBeforeSubscriptionGate(func() {
+		prober.serves.Store(&[]string{helper})
+		roster.Refresh()
+	})
+	web := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
+	t.Cleanup(web.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	transport, err := appwire.DialWebSocket(ctx, "ws"+strings.TrimPrefix(web.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(ctx)
+	t.Cleanup(func() { _ = client.Close() })
+	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+	const last = "test/last"
+	toldBy := func(read func() error) int {
+		t.Helper()
+		if err := read(); err != nil {
+			t.Fatal(err)
+		}
+		server.BroadcastAll(last, struct{}{})
+		told := 0
+		for {
+			select {
+			case <-ctx.Done():
+				t.Fatal("the connection delivered nothing more")
+			case n := <-client.Notifications():
+				switch n.Method {
+				case last:
+					return told
+				case appwire.NotifyEvenerThreadResync:
+					told++
+				}
+			}
+		}
+	}
+	read := func() error {
+		var answer appwire.ThreadReadResponse
+		return client.Request(ctx, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: localAppRef(helper), IncludeTurns: true, Subscribe: true}, &answer)
+	}
+	if told := toldBy(read); told != 1 {
+		t.Fatalf("told to read again %d times, want once", told)
+	}
+	// A daemon that needs a restart leaves its delegates to saved history.
+	prober.fenced.Store(true)
+	roster.Refresh()
+	if told := toldBy(read); told != 0 {
+		t.Fatalf("told to read again %d times by a daemon that was known", told)
 	}
 }
