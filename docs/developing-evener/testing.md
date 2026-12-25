@@ -1572,8 +1572,9 @@ breach, most often the runner's load, would remove every member from the queue.
 A slowdown is caught by the pull request's own run before the queue. One that
 only the merged result shows, or that a pull request's run skipped the lanes to
 measure, is caught after the merge by main's run of the same commit, which turns
-red. When every measuring part was skipped there are no rows, and the check
-passes; a part that ran and left none still fails.
+red. A broken measurement (a package that ran tests but has no CPU row, an
+unreadable web report) is caught on the pull request and on main too, and not in
+the merge group.
 
 The frontend's row is one number for the whole suite, so it cannot say which
 test file grew. Each vitest part of `web-unit` keeps the JSON report the number was

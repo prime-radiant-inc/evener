@@ -339,8 +339,8 @@ func compareTimingBudget(o timingCompareOptions, stdout, stderr io.Writer) int {
 					slowed++
 				}
 			}
-			if factor := item.ratios.slowdown(""); factor > timingWarnRatio && slowed > 0 {
-				c.lines = append(c.lines, fmt.Sprintf("NOTE  the packages in %s sit at a median %.2fx of their %s budgets: its runner is slow, so the %s failure limits of %d of the %d it measured are scaled, each by the median of the others", filepath.Base(part.path), factor, item.what, item.what, slowed, len(item.measured)))
+			if slowed > 0 {
+				c.lines = append(c.lines, fmt.Sprintf("NOTE  the packages in %s sit at a median %.2fx of their %s budgets, so the %s failure limits of %d of the %d it measured are scaled, each by the median of the others", filepath.Base(part.path), item.ratios.slowdown(""), item.what, item.what, slowed, len(item.measured)))
 			}
 		}
 	}

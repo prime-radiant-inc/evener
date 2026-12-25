@@ -497,7 +497,7 @@ func TestCILintLanesRunTheWholeLintOnce(t *testing.T) {
 
 // runTimingBudgetStep runs the timing-budget job's check over the rows files in
 // dir, given the results of the lanes that measure.
-func runTimingBudgetStep(t *testing.T, dir, testsResult, webResult string) (string, error) {
+func runTimingBudgetStep(t *testing.T, dir, webResult string) (string, error) {
 	t.Helper()
 	job := readCacheWorkflow(t, ".github/workflows/ci.yml")["timing-budget"]
 	index := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool { return step.Env["ROWS_DIR"] != "" })
@@ -505,7 +505,7 @@ func runTimingBudgetStep(t *testing.T, dir, testsResult, webResult string) (stri
 		t.Fatal("timing-budget has no step reading ROWS_DIR")
 	}
 	cmd := exec.Command("bash", "-e", "-c", job.Steps[index].Run)
-	cmd.Env = timingScriptEnv(t, t.TempDir(), "ROWS_DIR="+dir, "TESTS_RESULT="+testsResult, "WEB_RESULT="+webResult)
+	cmd.Env = timingScriptEnv(t, t.TempDir(), "ROWS_DIR="+dir, "WEB_RESULT="+webResult)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -513,8 +513,8 @@ func runTimingBudgetStep(t *testing.T, dir, testsResult, webResult string) (stri
 // A package split over runners is held to its whole budget: each part's rows
 // are within it, and only their sum shows the breach. The same holds for the
 // frontend suite's reports, and a lane that ran without leaving its rows
-// fails the check instead of leaving its tests out of the sum, while a skipped
-// one owes it none. A slow runner scales the limits of what it measured itself,
+// fails the check instead of leaving its tests out of the sum. The frontend's
+// suite owes none when it was skipped. A slow runner scales the limits of what it measured itself,
 // whatever the other parts' runners measured, and one part far slower than its
 // peers still fails.
 func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
@@ -550,35 +550,30 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 			share*budget.WallPackages["web"]*1000)
 	}
 	for _, tc := range []struct {
-		name                   string
-		files                  map[string]string
-		testsResult, webResult string
-		wantOK                 bool
+		name      string
+		files     map[string]string
+		webResult string
+		wantOK    bool
 	}{
-		{"parts within the budget together", map[string]string{hub1: hubPart(0.5), hub2: hubPart(0.5)}, "success", "skipped", true},
-		{"parts over the budget only together", map[string]string{hub1: hubPart(0.9), hub2: hubPart(0.9)}, "success", "skipped", false},
-		{"a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1.4, 1.6)}, "success", "skipped", true},
-		{"a dearer package on a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1.4, 2.3)}, "success", "skipped", false},
-		{"a dearer package on a normal runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1, 1.6)}, "success", "skipped", false},
-		{"one slow part on a slow runner's run", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(1.8), nonrootRest: restPart(1.4, 1.4)}, "success", "skipped", false},
-		{"one slow part", map[string]string{rootRest: rootPackages, agent1: agentPart(0.3), agent2: agentPart(1.3), nonrootRest: restPart(0.9, 0.9)}, "success", "skipped", false},
-		{"reports within the budget together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.5), "2.json": webPart(0.5)}, "success", "success", true},
-		{"reports over the budget only together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.9), "2.json": webPart(0.9)}, "success", "success", false},
-		{"no reports from a suite that ran", map[string]string{hub1: hubPart(0.5)}, "success", "success", false},
-		{"no rows from the tests that ran", nil, "success", "skipped", false},
-		{"no rows from tests that failed", nil, "failure", "skipped", false},
-		{"no rows from the tests beside a suite's reports", map[string]string{"1.json": webPart(0.5)}, "success", "success", false},
-		{"reports alone, the tests skipped", map[string]string{"1.json": webPart(0.5)}, "skipped", "success", true},
-		{"reports over the budget, the tests skipped", map[string]string{"1.json": webPart(1.8)}, "skipped", "success", false},
-		{"no reports from a suite that ran alone", nil, "skipped", "success", false},
-		{"every lane skipped", nil, "skipped", "skipped", true},
+		{"parts within the budget together", map[string]string{hub1: hubPart(0.5), hub2: hubPart(0.5)}, "skipped", true},
+		{"parts over the budget only together", map[string]string{hub1: hubPart(0.9), hub2: hubPart(0.9)}, "skipped", false},
+		{"a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1.4, 1.6)}, "skipped", true},
+		{"a dearer package on a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1.4, 2.3)}, "skipped", false},
+		{"a dearer package on a normal runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1, 1.6)}, "skipped", false},
+		{"one slow part on a slow runner's run", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(1.8), nonrootRest: restPart(1.4, 1.4)}, "skipped", false},
+		{"one slow part", map[string]string{rootRest: rootPackages, agent1: agentPart(0.3), agent2: agentPart(1.3), nonrootRest: restPart(0.9, 0.9)}, "skipped", false},
+		{"reports within the budget together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.5), "2.json": webPart(0.5)}, "success", true},
+		{"reports over the budget only together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.9), "2.json": webPart(0.9)}, "success", false},
+		{"no reports from a suite that ran", map[string]string{hub1: hubPart(0.5)}, "success", false},
+		{"no rows from the tests that ran", nil, "skipped", false},
+		{"no rows from the tests beside a suite's reports", map[string]string{"1.json": webPart(0.5)}, "success", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, content := range tc.files {
 				writeTestFile(t, filepath.Join(dir, name), []byte(content), 0o644)
 			}
-			out, err := runTimingBudgetStep(t, dir, tc.testsResult, tc.webResult)
+			out, err := runTimingBudgetStep(t, dir, tc.webResult)
 			if (err == nil) != tc.wantOK {
 				t.Errorf("timing budget: %v, want success = %v\n%s", err, tc.wantOK, out)
 			}

@@ -193,8 +193,8 @@ func TestTimingCompareJudgesEachRunnerByItsOwnRows(t *testing.T) {
 
 // TestTimingCompareScalesOnlyByWhatOneRunnerMeasured pins which rows speak for a
 // runner's speed when a package is judged: at least three others, each budgeted
-// above the floor and measured on that runner alone. The report calls a runner
-// slow only when that scaled a limit.
+// above the floor and measured on that runner alone. The report explains the
+// scaling whenever a limit was scaled, however little, and only then.
 func TestTimingCompareScalesOnlyByWhatOneRunnerMeasured(t *testing.T) {
 	const budget = `{"metric":"package-cpu-seconds","packages":{"a":10,"b":10,"c":10,"d":10,"split":10,"tiny1":2,"tiny2":2,"tiny3":2}}`
 	const slow = "CPU\ta\t20\nCPU\tb\t20\nCPU\tc\t20\n"
@@ -207,6 +207,8 @@ func TestTimingCompareScalesOnlyByWhatOneRunnerMeasured(t *testing.T) {
 		{"four packages on a slow runner", []string{slow + "CPU\td\t20\n"}, true, true},
 		{"three packages", []string{slow}, false, false},
 		{"three packages within their budgets", []string{"CPU\ta\t12\nCPU\tb\t12\nCPU\tc\t12\n"}, true, false},
+		{"a dearer package on a slightly slow runner", []string{"CPU\ta\t10.5\nCPU\tb\t10.5\nCPU\tc\t10.5\nCPU\td\t16\n"}, false, true},
+		{"a runner no slower than the budgets", []string{"CPU\ta\t10\nCPU\tb\t10\nCPU\tc\t10\nCPU\td\t16\n"}, false, false},
 		{"packages on the budget floor", []string{slow + "CPU\ttiny1\t4\nCPU\ttiny2\t4\nCPU\ttiny3\t4\n"}, false, true},
 		{"a package another runner shares", []string{slow + "CPU\tsplit\t9\n", "CPU\tsplit\t0.5\n"}, false, true},
 		{"a slow runner beside a normal one", []string{slow + "CPU\td\t20\nCPU\tsplit\t10\n", "CPU\tsplit\t5\n"}, true, true},
@@ -218,7 +220,7 @@ func TestTimingCompareScalesOnlyByWhatOneRunnerMeasured(t *testing.T) {
 				t.Errorf("exit %d, want success = %v\n%s", code, tc.wantOK, out)
 			}
 			if got := strings.Contains(out, "NOTE  "); got != tc.wantNote {
-				t.Errorf("reported a slow runner = %v, want %v\n%s", got, tc.wantNote, out)
+				t.Errorf("reported scaled limits = %v, want %v\n%s", got, tc.wantNote, out)
 			}
 		})
 	}
@@ -226,7 +228,7 @@ func TestTimingCompareScalesOnlyByWhatOneRunnerMeasured(t *testing.T) {
 
 // TestTimingCompareFailureNamesTheLimitItApplied pins that a failure on a slow
 // runner reports the limit scaled for that runner, for a package and for a named
-// test, so that it cannot contradict the report that the runner is slow.
+// test, so that it cannot contradict the note that says limits are scaled.
 func TestTimingCompareFailureNamesTheLimitItApplied(t *testing.T) {
 	const budget = `{"metric":"package-cpu-seconds","perTestCeiling":{"TestClassed":20},"packages":{"a":10,"b":10,"c":10,"d":10},"wallPackages":{"a":10,"b":10,"c":10,"d":10}}`
 	const slow = "CPU\ta\t12\nCPU\tb\t12\nCPU\tc\t12\nSUM\ta\t14\nSUM\tb\t14\nSUM\tc\t14\nSUM\td\t14\n"

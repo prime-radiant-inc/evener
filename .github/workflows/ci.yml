@@ -1147,9 +1147,9 @@ jobs:
   #
   # A merge group skips it, so `web` and `tests` do not wait for it there. A
   # breach would remove the whole group from the queue, bystanders included, for
-  # what is most often the runner's load. Every member's own pull-request run
-  # already enforced the budget, and main's run of the same commit does after the
-  # merge.
+  # what is most often the runner's load. Each member's own pull request was held
+  # to the budget by the parts its change could affect, and main's run of the
+  # merged commit holds every part to it.
   timing-budget:
     needs: [web-unit, tests-parts]
     if: ${{ !cancelled() && github.event_name != 'merge_group' }}
@@ -1178,18 +1178,16 @@ jobs:
       - name: Timing budget (the rows of every part, added up)
         env:
           ROWS_DIR: /tmp/gate-timing
-          TESTS_RESULT: ${{ needs.tests-parts.result }}
           WEB_RESULT: ${{ needs.web-unit.result }}
         run: |
           . scripts/lib/timing-tsv-lib.sh
-          # A lane that ran and left nothing fails here, because its pattern
-          # then names no file. A skipped lane has nothing to judge.
+          # A lane that left nothing fails here, because its pattern then names
+          # no file. Every change runs some part of the Go tests; one that
+          # reaches no web lane skips the frontend's suite and its reports.
           measured=()
-          if [ "$TESTS_RESULT" != skipped ]; then
-            for rows in "$ROWS_DIR"/*.tsv; do
-              measured+=(--measured "$rows")
-            done
-          fi
+          for rows in "$ROWS_DIR"/*.tsv; do
+            measured+=(--measured "$rows")
+          done
           if [ "$WEB_RESULT" != skipped ]; then
             for report in "$ROWS_DIR"/*.json; do
               vitest_json_to_tsv "$report" > "$report.tsv"
@@ -1197,9 +1195,7 @@ jobs:
             done
           fi
           status=0
-          if [ "${#measured[@]}" -gt 0 ]; then
-            scripts/gate/test-timing-budget.sh --check --strict "${measured[@]}" || status=1
-          fi
+          scripts/gate/test-timing-budget.sh --check --strict "${measured[@]}" || status=1
           [ "$status" -eq 0 ] || echo "::notice::Re-running failed jobs judges these rows again. To measure a package again, re-run the job of the part that tests it."
           exit "$status"
 
