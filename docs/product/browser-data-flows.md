@@ -293,6 +293,9 @@ for the background queue.
   drain, promotion, queue cancellation, interrupt, Clear and human notes use
   this path. Only the [four ordinary send verbs](../../appwire-client/typescript/state/mutation/composerMethods.ts)
   can go directly on storage failure, subject to ordering and admission checks.
+  An earlier message holds them back until its delivery is proven, by its receipt
+  or by the session's history. The page keeps that proof in memory while storage
+  refuses the settle, and the settle lands once storage works again.
 - **Deliver.** The [dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
   orders work per target, restores [attachment bytes](session-input.md), and
   checks receipts against the wire mutation ID. The daemon journal deduplicates

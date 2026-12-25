@@ -1362,3 +1362,152 @@ test("a storage-blocked ref refuses a queued record's Retry press", async () => 
   expect((await wedge.readOutbox("ref_a")).map((row) => row.state)).toEqual(["canceled"]);
   expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
 });
+
+// One message is on the wire when the origin fills up: every write is refused
+// from then on, and reads keep answering. `answer` settles the hub's reply to
+// that message; the hub answers later requests at once. `delivered` lists what
+// the hub took, once per mutation id, in the order it took it.
+async function fillOriginBehindFirst(method: "turn/start" | "turn/drainAsSteer") {
+  let minted = 0;
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => `durable-${++minted}` });
+  // The queued message that a drain consumes; its display copy is still kept.
+  const queued = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    method: "turn/queue",
+    payload: { ref: "ref_a", input: [{ type: "text", text: "queued" }] },
+    attachments: [],
+    optimisticDisplay: { method: "turn/queue", input: [{ type: "text", text: "queued" }] },
+  });
+  await storage.settleReceipt(queued.clientMutationId, "pending");
+  setMutationStorageForTests(storage);
+
+  const origin = { full: false, refusedWrites: 0 };
+  for (const name of ["add", "put", "delete"] as const) {
+    const write = IDBObjectStore.prototype[name] as (...args: unknown[]) => IDBRequest;
+    vi.spyOn(IDBObjectStore.prototype, name).mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+      if (!origin.full) return write.apply(this, args) as never;
+      origin.refusedWrites += 1;
+      throw new DOMException("storage full", "QuotaExceededError");
+    });
+  }
+
+  const fake = connectMutationClient();
+  if (method === "turn/start") await threadsStore.getState().ensureThread("ref_a");
+  else await ensureActiveMutationTarget(fake, "ref_a");
+  const answer = deferred<void>();
+  const taken = new Set<string>();
+  const delivered: string[] = [];
+  const take = async (params: { clientMutationId: string; input?: unknown }) => {
+    const text = (params.input as Array<{ text?: string }>)[0]?.text ?? "";
+    if (text === "first") await answer.promise;
+    if (taken.has(params.clientMutationId)) return;
+    taken.add(params.clientMutationId);
+    delivered.push(text);
+  };
+  fake.on("turn/start", async (params) => {
+    await take(params);
+    return {
+      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+      receipt: mutationReceipt(params.clientMutationId),
+    };
+  });
+  fake.on("turn/drainAsSteer", async (params) => {
+    await take(params);
+    return {
+      receipt: {
+        ...mutationReceipt(params.clientMutationId),
+        consumedClientMutationIds: [queued.clientMutationId],
+      },
+    };
+  });
+  const send = async (text: string): Promise<void> => {
+    if (method === "turn/start") await threadsStore.getState().send("ref_a", text);
+    else await threadsStore.getState().drainAsSteer("ref_a", text);
+  };
+
+  await send("first");
+  await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === method));
+  origin.full = true;
+  return { fake, storage, origin, answer, delivered, send };
+}
+
+test.each(["turn/start", "turn/drainAsSteer"] as const)(
+  "a delivered %s whose settle a full origin refuses holds back no later send, and settles once writes work",
+  async (method) => {
+    const { storage, origin, answer, delivered, send } = await fillOriginBehindFirst(method);
+    answer.resolve();
+    await flushIndexedDBUntil(() => origin.refusedWrites > 0);
+    await settleCallerContinuations();
+
+    await send("second");
+    expect(delivered).toEqual(["first", "second"]);
+
+    // The durable row still stands as undelivered when the outbox is read again.
+    await threadsStore.getState().refreshThread("ref_a");
+    expect((await storage.listOutbox("ref_a")).map((row) => row.state)).toEqual(["submitting"]);
+    await send("third");
+    expect(delivered).toEqual(["first", "second", "third"]);
+
+    origin.full = false;
+    await threadsStore.getState().refreshThread("ref_a");
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length === 0);
+    expect(await storage.listOutbox("ref_a")).toEqual([]);
+    expect(delivered).toEqual(["first", "second", "third"]);
+  },
+);
+
+test("a delivery that only the transcript proves frees later sends although a full origin refuses its settle", async () => {
+  const { fake, storage, origin, answer, delivered, send } = await fillOriginBehindFirst("turn/start");
+  const [row] = await storage.listOutbox("ref_a");
+  // The reply is lost; the session's history names the message.
+  answer.reject(new Error("connection lost"));
+  await settleCallerContinuations();
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      turns: [
+        {
+          id: "turn_1",
+          status: "completed",
+          itemsView: "",
+          items: [{ id: "item_1", type: "userMessage", text: "first", clientMutationId: row?.clientMutationId }],
+        },
+      ],
+    }),
+  );
+  await threadsStore
+    .getState()
+    .refreshThread("ref_a")
+    .catch(() => undefined);
+  await flushIndexedDBUntil(() => origin.refusedWrites > 0);
+  await settleCallerContinuations();
+  await send("second");
+  expect(delivered).toEqual(["second"]);
+});
+
+test.each([
+  { outcome: "no answer", settle: () => undefined },
+  {
+    outcome: "a lost answer",
+    settle: (answer: { reject(error: unknown): void }) => answer.reject(new Error("connection lost")),
+  },
+  {
+    outcome: "a refusal",
+    settle: (answer: { reject(error: unknown): void }) =>
+      answer.reject(
+        new WireError("refused", -32000, {
+          clientMutationId: "durable-2",
+          mutationOutcome: "notAccepted",
+          retryDisposition: "none",
+        }),
+      ),
+  },
+])("with $outcome to an earlier message a full origin still refuses the next send", async ({ settle }) => {
+  const { answer, delivered, send } = await fillOriginBehindFirst("turn/start");
+  settle(answer);
+  await settleCallerContinuations();
+  await expect(send("second")).rejects.toBeInstanceOf(MutationStorageError);
+  // A read of the outbox proves no delivery either.
+  await threadsStore.getState().refreshThread("ref_a");
+  await expect(send("second")).rejects.toBeInstanceOf(MutationStorageError);
+  expect(delivered).toEqual([]);
+});
