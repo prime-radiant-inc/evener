@@ -827,6 +827,13 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			w.known("a daemon died while its disk took nothing", what)
 			continue
 		}
+		ended := time.Duration(c.Ended) * time.Microsecond
+		if w.hadBadDisk(ended, ended+time.Second) && slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool {
+			return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try
+		}) {
+			w.known("asked again as the disk took nothing", what)
+			continue
+		}
 		if r.cutInTurn(c) {
 			w.known("between syncs", what)
 			continue
