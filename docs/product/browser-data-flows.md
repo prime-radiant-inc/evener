@@ -377,6 +377,11 @@ for the background queue.
   drain, promotion, queue cancellation, interrupt, Clear and human notes use
   this path. Only the [four ordinary send verbs](../../appwire-client/typescript/state/mutation/composerMethods.ts)
   can go directly on storage failure, subject to ordering and admission checks.
+  Send, Queue and Steer are also stored
+  [while the hub is away](message-recovery.md#the-order-of-a-clients-own-messages),
+  and the reconnect sends them.
+  Send becomes a queued message while a turn runs or an earlier message of this
+  browser [still waits in the outbox](message-recovery.md#the-order-of-a-clients-own-messages).
 - **Deliver.** The [dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
   orders work per target, restores [attachment bytes](session-input.md), and
   checks receipts against the wire mutation ID. The daemon journal deduplicates

@@ -123,7 +123,8 @@ target's storage-blocked fence — so a fenced target keeps Retry disabled
 exactly as its press would refuse.
 
 Every resume trigger — a composer, palette or ask-dock send on a fenced
-session, a recovery resend, the session notice's own Resume button — runs the
+session, a message the composer queues behind waiting ones there, a recovery
+resend, the session notice's own Resume button — runs the
 store's one resume sequence (`resumeSession`, whose `runResumeFencedForSend`
 in `cmd/evener-hub/frontend/src/stores/threads.ts` is the only production
 `resumeThread` caller), with one in-flight drive per ref: a press that
@@ -222,6 +223,36 @@ journal holds and the transcript does not.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: nothing else would carry it.
+
+## The order of a client's own messages
+
+Messages go out in the order they were written, and the session starts a turn
+only when none runs. A message the client still holds opens a turn when it
+arrives, whether it was written as a send, a queued message or a steer. The next
+message is therefore queued behind it even when the session reads idle. This
+covers messages written while the hub or the session's machine was away,
+including one pressed after the reconnect and before the session has been read.
+The tabs of a browser share one outbox and send it in one order, so a message
+that waits there counts in every tab, whichever tab wrote it.
+
+- In the browser, a Send, Queue or Steer pressed while the connection to the hub
+  is away goes into the outbox at once and leaves the box. Its row offers Edit
+  and Remove like any unsent message, and it goes out after the reconnect, also
+  when the page was reloaded meanwhile. A session that needs a resume is resumed
+  once the hub is back; after a reload it keeps the message until a person
+  resumes it.
+- The browser refuses such a press, and the words stay in the box, when the
+  connection has ended and does not redial, or when its storage cannot keep the
+  message. Actions that depend on what the session is doing now, such as Stop,
+  Clear, the queue actions and Retry of a failed turn, are refused while the
+  connection is away.
+- Once the session has accepted a queued message, the session orders it. A
+  queue a Stop parked does not hold back a plain Send, which runs first and
+  releases it. In the browser, a queued message that the session accepted and
+  does not show yet still counts as waiting.
+- A message that Stop held before it left never counts: no turn can come of it.
+- A Send on a session that needs a resume still resumes it when it is queued
+  behind waiting messages.
 
 ## A Clear among a client's messages
 
