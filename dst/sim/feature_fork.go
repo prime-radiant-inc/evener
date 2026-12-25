@@ -5,6 +5,7 @@ package sim
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,6 +30,17 @@ var _ = Register(&Feature{
 		}},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){"fork": (*Runner).fork},
+	Settle: func(r *Runner) { // a hub or client that stopped right after the copy showed nobody the fork
+		for _, id := range slices.Sorted(maps.Keys(r.copied)) {
+			if !slices.ContainsFunc(r.chats(), func(x *Chat) bool { return x.ID == id }) {
+				for _, c := range r.W.Clients {
+					if r.adopt(c, id) != nil {
+						break
+					}
+				}
+			}
+		}
+	},
 	Check: func(r *Runner, _ *Evidence) {
 		for _, c := range r.chats() {
 			if c.From != 0 {

@@ -48,7 +48,11 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 		w.Run(time.Second, nil)
 	}
 	screens := map[string]map[string][]string{}
+	held := map[string]bool{} // clients whose messages wait for one that did not go out
 	for _, c := range asked {
+		if v := c.Look(); v != nil && v.Open != nil {
+			held[c.ID] = slices.ContainsFunc(v.Open.Pending, func(p Row) bool { return p.State == "waiting" || p.State == "uncertain" })
+		}
 		if !ended[c] {
 			w.fault("stuck", fmt.Sprintf("%s: not everything of chat %d opens", c.ID, chat.Slot))
 			continue
@@ -64,7 +68,7 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 		}
 		for _, region := range regionsOf(fresh, own) {
 			old := r.versions.lacked("meters")
-			if old && slices.Contains(meters, region) {
+			if old && slices.Contains(meters, region) || held[c.ID] && slices.Contains(sending, region) {
 				continue
 			}
 			a, b := readable(fresh[region], old), readable(own[region], old)
@@ -82,6 +86,9 @@ var contextUse = regexp.MustCompile(`(Context: )\d+( of \d+K? tokens used, )\d+(
 
 // meters are the pages that show those figures together with tokens and times.
 var meters = []string{"overview about", "overview session info"}
+
+// sending are the pages of the phone that say how the next message will go out.
+var sending = []string{"session", "transcript waiting"}
 
 func readable(lines []string, old bool) []string {
 	if !old {

@@ -3,7 +3,7 @@
 
 import { changes, outdated, Survey } from "../lib/survey.mjs";
 import { describe } from "../lib/pictures.mjs";
-import { button, enabled, find, findAll, labelOf, modals, propsAbove, screens, testId, textOf } from "./screen.mjs";
+import { button, enabled, find, findAll, keyAbove, labelOf, modals, propsAbove, screens, testId, textOf } from "./screen.mjs";
 import { isRow, moreQueued, transcript } from "./view.mjs";
 
 // ---- reading ----
@@ -39,7 +39,7 @@ export function lines(root, skip = () => false) {
   const out = [];
   const visit = (el, said, place) => {
     // Notices go away by themselves.
-    if (el.tag === "TEXT" || el.isHidden || idOf(el).startsWith("toast:") || skip(el)) return;
+    if (el.tag === "TEXT" || el.isHidden || idOf(el).startsWith("toast:") || isUnsent(el) || skip(el)) return;
     const { props } = el;
     const label = props.accessibilityLabel;
     if (props.testID === "composer-card") place = "composer";
@@ -59,6 +59,9 @@ export function lines(root, skip = () => false) {
   visit(root, "", null);
   return out;
 }
+// A message that did not go out is shown only on the phone it was written on.
+const UNSENT = new Set(["ghost:refused", "ghost:unconfirmed", "ghost:parked"]);
+const isUnsent = (el) => UNSENT.has(idOf(el)) || (idOf(el).startsWith("ghost:") && propsAbove(el, (p) => p.ghost?.state !== undefined)?.ghost.localQueued === true) || (el.type === "Pressable" && keyAbove(el, (k) => k === "ghost:moreQueued") !== null); // what it counts is compared on its own page
 // A draft is this phone's: its pictures and their marks in the composer, and the tag on its session's row.
 const DRAFT = { composer: /^(?:(?:Remove image|Image) \d+: |\[image \d+\]$)/, row: /^Draft$/ };
 
@@ -286,7 +289,9 @@ export async function survey(phone, of, open) {
 }
 
 // The screen in front, without the messages and the composer, whose controls come and go with its focus.
-const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card");
+const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isPill(el));
+// The count of what came while this phone showed an older place.
+const isPill = (el) => el.type === "Pressable" && propsAbove(el, (p) => Object.keys(p).sort().join() === "count,onPress") !== null;
 async function list(s) {
   const { phone } = s;
   if (s.wants("sessions")) await s.read("sessions", () => (phone.route?.name === "Sessions" ? phone.screen : null));
@@ -295,14 +300,14 @@ async function list(s) {
 async function session(s) {
   const { phone, regions } = s;
   const at = () => (phone.route?.name === "Conversation" ? phone.screen : null);
-  const isTranscript = (el) => el === transcript(at());
+  const isOwn = (el) => el === transcript(at()) || isPill(el);
   if (s.wants("session")) {
     // The composer shows its controls once it is touched.
     const field = find(at(), testId("composer-message"))?.props.input;
     const focused = field !== undefined && phone.device.focused === field;
     field?.focus();
     await phone.settled();
-    await s.read("session", at, isTranscript);
+    await s.read("session", at, isOwn);
     if (!focused) field?.blur();
     await phone.settled();
   }

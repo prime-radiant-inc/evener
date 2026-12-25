@@ -180,7 +180,12 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 	}
 	r.W.Run(3*time.Second, nil)
 	for _, c := range r.W.Clients {
-		out[c.ID] = r.scrollUp(c, chat)
+		end := c.Look()
+		v := r.scrollUp(c, chat)
+		if v != nil && v.Open != nil && end != nil && end.Open != nil && len(v.Open.Pending) == 0 { // it is drawn only at the end of the list
+			v.Open.Pending = end.Open.Pending
+		}
+		out[c.ID] = v
 	}
 	return out
 }

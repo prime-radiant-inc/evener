@@ -492,7 +492,7 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 		if taken {
 			r.tookBy[x.Marker] = c
 			now := r.onScreen(c, x.Chat)
-			if action["do"] == "fork" { // the text went into the fork that opened first
+			if action["do"] == "fork" && now != r.Chats[s.Chat].From { // the text went into the fork that opened first
 				x.Chat = now
 			}
 			x.moved = action["do"] == "send" && x.Chat != now
