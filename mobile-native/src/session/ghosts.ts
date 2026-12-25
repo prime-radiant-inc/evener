@@ -9,7 +9,6 @@ import {
 	hasForeignHarness,
 	isQueueParked,
 	isTurnActive,
-	SHUT_DOWN_STATUSES,
 	sessionControls,
 	type ThreadModel,
 } from "@evener/appwire-client";
@@ -114,10 +113,6 @@ const CAPTIONS: Record<GhostState, string> = {
 	refused: "Couldn't send this",
 };
 
-/** What a stopped session accepted runs when a message resumes it. */
-const RUNS_ON_RESUME = "Queued · sends with the next turn";
-const STEERS_ON_RESUME = "Steering · sends with the next turn";
-
 const STEER_REFUSED = "Couldn't steer with this";
 const QUEUE_CHANGED = "The queue has changed since, so this can't be sent as it was.";
 
@@ -141,9 +136,8 @@ export function ghosts(
 	local?: LocalQueuedMessages,
 	parkedDrafts?: readonly ParkedDraft[],
 ): Ghost[] {
-	// Another client's rows aren't yours to watch, unless the session stopped
-	// before running them: nothing else says that message still waits.
-	const own = (pending ?? []).filter((entry) => entry.fromThisClient || entry.state === "held");
+	// Another client's rows aren't yours to watch.
+	const own = (pending ?? []).filter((entry) => entry.fromThisClient);
 	const localRecord = (entry: PendingTurnEntry) =>
 		local?.records.find(
 			(record) =>
@@ -155,16 +149,14 @@ export function ghosts(
 		);
 	const confirmButtons: GhostAction[] = connected ? ["check", "discard"] : ["discard"];
 	const steering = (entry: PendingTurnEntry) =>
-		STEERS.has(entry.method) && (entry.state === "accepted" || entry.state === "claimed" || entry.state === "held");
+		STEERS.has(entry.method) && (entry.state === "accepted" || entry.state === "claimed");
 	const steeringCaption =
 		session !== null && hasForeignHarness(session)
 			? isTurnActive(session.status.type)
 				? "Steering · sends when this turn ends"
-				: STEERS_ON_RESUME
+				: "Steering · sends with the next turn"
 			: CAPTIONS.steering;
-	const out: Ghost[] = own
-		.filter(steering)
-		.map((entry) => pendingGhost(entry, "steering", [], entry.state === "held" ? STEERS_ON_RESUME : steeringCaption));
+	const out: Ghost[] = own.filter(steering).map((entry) => pendingGhost(entry, "steering", [], steeringCaption));
 	// A queued message this phone is steering with shows once, as its steer:
 	// a promote names its message, and a drain takes the queue at the revision
 	// it names (anything queued after that is still queued).
@@ -220,7 +212,6 @@ export function ghosts(
 					: pendingGhost(entry, "held", ["sendNow", "cancel"]),
 			);
 		} else if (entry.state === "blockedUnknown") out.push(pendingGhost(entry, "unconfirmed", confirmButtons));
-		else if (entry.state === "held") out.push(pendingGhost(entry, "queued", [], RUNS_ON_RESUME));
 		else {
 			const ghost = pendingGhost(entry, "sending", []);
 			out.push(connected ? ghost : { ...ghost, caption: WAITING_TO_SEND });
@@ -292,8 +283,6 @@ function queueGhosts(session: GhostSource): Ghost[] {
 	const queue = session.queue;
 	const depth = queue?.depth ?? 0;
 	const held = isQueueParked(session.status.type, depth);
-	// Changing the queue of a stopped session takes the runtime it lost.
-	const stopped = SHUT_DOWN_STATUSES.has(session.status.type);
 	const canDrain = sessionControls(session.status.type, session.capabilities, depth).drain;
 	const state: GhostState = held ? "held" : "queued";
 	return Array.from({ length: depth }, (_, index): Ghost => {
@@ -315,9 +304,9 @@ function queueGhosts(session: GhostSource): Ghost[] {
 			key: `queue:${id ?? `index-${index}`}`,
 			state,
 			text,
-			caption: stopped ? RUNS_ON_RESUME : CAPTIONS[state],
-			buttons: id && !stopped ? buttons : [],
-			menu: id && !stopped ? menu : [],
+			caption: CAPTIONS[state],
+			buttons: id ? buttons : [],
+			menu: id ? menu : [],
 			origin: { kind: "queue", entry: { index, id: id ?? "" } },
 		};
 	});

@@ -166,7 +166,7 @@ journal holds and the transcript does not.
   journal only while its roster establishes that no daemon owns the session.
 - A journal that is missing, torn or from another version reports no input. The
   read still serves the history.
-- Browser and shared-client rows show this input as waiting for the next turn,
+- The browser's rows show this input as waiting for the next turn,
   whichever client sent it, once per mutation ID. The recorded message replaces
   the row after a resume. Queue rows offer no Edit, Remove or Steer now until
   then, because changing the queue takes the daemon.
