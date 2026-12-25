@@ -176,6 +176,9 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 				if (c.Daemon == nil || c.Daemon.Exited) && slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] }) {
 					continue // it runs when the session is resumed
 				}
+				if x.State == "queued" && r.parked(c) {
+					continue // somebody pressed Stop
+				}
 				if x.State == "sending" || x.State == "queued" {
 					w.fault("stuck", fmt.Sprintf("%s: message %q in chat %d is %s for ever", id, x.Text, c.Slot, x.State))
 				}
@@ -485,6 +488,23 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 // ended, from some moment on.
 func (r *Runner) endedSince(c *Chat, from int64) bool {
 	return slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.At >= from })
+}
+
+// parked reports whether a Stop holds back what waits in a conversation, until
+// somebody sends the next message there.
+func (r *Runner) parked(c *Chat) bool {
+	for _, root := range r.W.roots() {
+		some, _ := filepath.Glob(filepath.Join(root, "home/.local/state/evener/projects/*/mutations", c.ID+".json"))
+		for _, f := range some {
+			var j struct {
+				Held bool `json:"queue_held"`
+			}
+			if data, err := os.ReadFile(f); err == nil && json.Unmarshal(data, &j) == nil && j.Held {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // accepted returns the messages that daemons have taken over but not finished,
