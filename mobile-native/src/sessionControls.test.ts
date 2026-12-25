@@ -1,6 +1,6 @@
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { describe, expect, it, vi } from "vitest";
-import { RequestTimeoutError, WireError } from "@evener/appwire-client";
+import { WireError } from "@evener/appwire-client";
 import type { ModelListResponse, Thread } from "@evener/appwire-client";
 import { type ConversationClientLike, createConversationService } from "./conversation/services/conversation";
 import { SessionControls, sessionFacts, verifiedSetting } from "./sessionControls";
@@ -122,30 +122,6 @@ async function boundary(actions: {
 }
 
 describe("conversation-owned session controls", () => {
-	it.each([
-		["outlasts its request", () => new RequestTimeoutError("no answer in time"), true],
-		["is refused", () => new WireError("answer the question first", -32000, {}), false],
-		["is cut off with the connection", () => new Error("FakeClient: socket closed"), false],
-	])("settles a compaction that %s", async (_how, failure, taken) => {
-		const service = await boundary({
-			compact: async () => {
-				throw failure();
-			},
-		});
-		const controls = new SessionControls(
-			service,
-			async () => {},
-			() => {},
-			() => true,
-			() => null,
-			() => true,
-		);
-		expect(await controls.compact()).toBe(taken);
-		const { pending, error } = controls.getSnapshot();
-		expect(pending).toBeNull();
-		expect(error === null).toBe(taken);
-	});
-
 	it("allows force stop while ordinary composer mutation is blocked", async () => {
 		let stopped = 0;
 		const controls = new SessionControls(

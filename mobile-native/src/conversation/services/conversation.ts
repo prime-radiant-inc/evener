@@ -37,12 +37,7 @@ import type {
 	TranscriptDisplayConfigV1,
 	TurnCancelQueuedResponse,
 } from "@evener/appwire-client";
-import {
-	acquireThreadSubscription,
-	hydrateThread,
-	isStaleCursorError,
-	RequestTimeoutError,
-} from "@evener/appwire-client";
+import { acquireThreadSubscription, hydrateThread, isStaleCursorError } from "@evener/appwire-client";
 import type { MobileConversation } from "../../projectedRows";
 import { projectConversation } from "../../projectedRows";
 
@@ -878,13 +873,7 @@ export function createConversationService<ReadLease = unknown>(
 		async compact() {
 			requireCap("compact", "compact");
 			const threadRef = requireRef();
-			try {
-				await client.request("thread/compact/start", { ref: threadRef });
-			} catch (error) {
-				// The answer comes when the compaction ends, however long that
-				// takes. The thread's status shows it running and over.
-				if (!(error instanceof RequestTimeoutError)) throw error;
-			}
+			await client.request("thread/compact/start", { ref: threadRef });
 		},
 
 		async clear() {
