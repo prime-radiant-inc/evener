@@ -1433,6 +1433,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		workMillis:               meta.WorkMillis,
 		lastTurnEndedAt:          meta.LastTurnEndedAt,
 		lastMessage:              meta.LastMessage,
+		workspaceRef:             meta.WorkspaceRef,
 		fork: forkInfo{
 			parentID:   meta.ParentSessionID,
 			divergence: meta.DivergenceTurn,
