@@ -192,6 +192,17 @@ export class DraftRepository {
 		return record;
 	}
 
+	/** The destination whose uncertain submission carries this token. A resume
+	 * can move the message to another session while the draft stays, so the
+	 * message's own target does not name it. */
+	captureDestination(token: string): DraftDestination | undefined {
+		const row = this.db.getFirstSync<{ hub_id: string; session_ref: string }>(
+			"SELECT hub_id, session_ref FROM drafts WHERE unconfirmed_capture_token = ?",
+			token,
+		);
+		return row ? { hubId: row.hub_id, sessionRef: row.session_ref } : undefined;
+	}
+
 	private readParks(destination: DraftDestination, value: string): DraftParkedComposition[] {
 		const parsed = JSON.parse(value) as unknown;
 		const entries = Array.isArray(parsed) ? parsed : [parsed];

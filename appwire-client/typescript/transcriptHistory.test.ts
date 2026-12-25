@@ -3263,7 +3263,7 @@ describe("a lower epoch where neither side names a boot generation", () => {
       "ref_t",
       1000,
     );
-  const saved = (over: Partial<ThreadReadResponse> = {}) =>
+  const saved = (over: Partial<ThreadReadResponse> & { servedFrom?: string } = {}) =>
     ({
       ...historyRead(),
       epoch: 0,
@@ -3300,12 +3300,54 @@ describe("a lower epoch where neither side names a boot generation", () => {
     );
   });
 
-  test("the held incarnation, or none, at a lower epoch stays discarded", () => {
+  test.each([
+    ["grew", 5],
+    ["lost its unsynced end", 1],
+  ])("a resumed daemon's read replaces history of the same incarnation when the record %s", (_how, length) => {
+    // The hub announces the resumed daemon without an epoch, and the daemon's
+    // first update can come before the read it asks for.
+    let model = applyNotification(
+      cleared(),
+      { method: "evener/thread/resync", params: { threadId: "thr_t", ref: "ref_t" } },
+      1500,
+    );
+    const update = (id: string, at: number) => ({
+      epoch: 0,
+      snapshot: { incarnation: "inc-cleared", length: at },
+      items: [{ id, turnId: "turn_1", type: "agentMessage", version: at, position: { entry: at, item: 0 } }],
+    });
+    model = applyHistory(model, update("early", length), 1600);
+    const issued = issueLatestWindowRead(model);
+    const next = applyReadResponse(
+      issued.model,
+      saved({
+        requestGeneration: issued.requestGeneration,
+        servedFrom: "live-daemon",
+        snapshot: { incarnation: "inc-cleared", length },
+      }),
+      2000,
+    );
+    expect(itemIds(next)).toEqual(["recorded"]);
+    expect(next.history).toMatchObject({ epoch: 0, incarnation: "inc-cleared", length });
+    expect(itemIds(applyHistory(next, update("later", length + 5), 2100))).toEqual(["recorded", "later"]);
+  });
+
+  test("a read that names no record at a lower epoch stays discarded", () => {
     const issued = issueLatestWindowRead(cleared());
     const { requestGeneration } = issued;
-    const same = saved({ requestGeneration, snapshot: { incarnation: "inc-cleared", length: 5 } });
-    expect(applyReadResponse(issued.model, same, 2000)).toBe(issued.model);
     expect(applyReadResponse(issued.model, saved({ requestGeneration, snapshot: undefined }), 2000)).toBe(issued.model);
+  });
+
+  test("a delta over the epoch before a restart stays discarded", () => {
+    const issued = issueLatestWindowRead(cleared());
+    const delta = saved({
+      requestGeneration: issued.requestGeneration,
+      servedFrom: "live-daemon",
+      snapshot: { incarnation: "inc-cleared", length: 5 },
+      deltaOnly: true,
+      changes: { items: [], turns: [] },
+    });
+    expect(applyReadResponse(issued.model, delta, 2000)).toBe(issued.model);
   });
 
   test("a named boot generation still orders epochs", () => {
@@ -3333,6 +3375,8 @@ describe("a lower epoch where neither side names a boot generation", () => {
   test("a hydrated read replaces live history, and invalid history only when it was issued after", () => {
     const fresh = hydrateThread(saved(), "ref_t", 2000);
     expect(itemIds(applyReadModel(cleared(), fresh))).toEqual(["recorded"]);
+    const resumed = hydrateThread(saved({ snapshot: { incarnation: "inc-cleared", length: 5 } }), "ref_t", 2000);
+    expect(itemIds(applyReadModel(cleared(), resumed))).toEqual(["recorded"]);
     const invalid = applyNotification(cleared(), resync, 1500);
     expect(applyReadModel(invalid, fresh)).toBe(invalid);
     const next = applyReadModel(invalid, fresh, undefined, undefined, { issuedAfterInvalidation: true });
@@ -3819,7 +3863,7 @@ test("applyReadModel replaces held history when the read reports replacedHeldHis
   const stale = hydrateThread(
     {
       thread: testThread({ turns: [positionedFragmentTurn("replacement-turn", [["replacement-page", 1]])] }),
-      bootGeneration: "",
+      bootGeneration: "3",
       epoch: 0,
       snapshot: { incarnation: "inc-1", length: 2 },
       replacedHeldHistory: true,
@@ -3827,7 +3871,8 @@ test("applyReadModel replaces held history when the read reports replacedHeldHis
     "ref_t",
     3000,
   );
-  expect(applyReadModel(held, stale, undefined, undefined, { replacedHeldHistory: true })).toBe(held);
+  const named: ThreadModel = { ...held, history: { ...held.history!, bootGeneration: "3" } };
+  expect(applyReadModel(named, stale, undefined, undefined, { replacedHeldHistory: true })).toBe(named);
 });
 
 test("applyReadModel preserves held turns and older cursor through an empty delta", () => {

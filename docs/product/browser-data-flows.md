@@ -176,6 +176,12 @@ re-read subscribes it to the new daemon. The hub does not subscribe on a
 client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
+A session whose daemon speaks another protocol is read from saved history too,
+and that read withholds every action. When that daemon is gone, by a forced
+shutdown, an exit or a crash, or a daemon of the hub's own version serves the
+session instead, the hub sends the same resync to the readers of the session and
+of its delegates.
+
 A hub that relays a session of a remote host is a subscriber of that host's
 hub, and its clients' re-reads reach the host as snapshots. Its
 [remote source](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
@@ -367,9 +373,10 @@ for the background queue.
   IndexedDB before they go out.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
-  consumers. A fork without an answer keeps its `clientMutationId` in page
-  memory; the same fork asked again sends that id, so the hub returns the session
-  it already made. Force Stop uses a separate recovery socket. Resume can change
+  consumers. A [compaction](lifecycles.md#requested-compaction) that outlasts its
+  request is no failure; the thread's status follows it. A fork without an
+  answer keeps its `clientMutationId` in page memory; the same fork asked again
+  sends that id, so the hub returns the session it already made. Force Stop uses a separate recovery socket. Resume can change
   the ref; the store moves affected work and checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and

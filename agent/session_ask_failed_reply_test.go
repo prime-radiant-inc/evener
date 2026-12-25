@@ -37,7 +37,8 @@ func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedRep
 		},
 	})
 	dir := t.TempDir()
-	f.Session = newSession(t, withClient(client), withDir(dir), withConfig(SessionConfig{StateDir: dir}))
+	// The clock stands still, so no backoff timer adds a wake of its own.
+	f.Session = newSession(t, withClient(client), withDir(dir), withClock(agenttest.NewFakeClock()), withConfig(SessionConfig{StateDir: dir}))
 	f.SetNotifyFunc(func() { f.wakes.Add(1) })
 	driveAsk(t, f.Session)
 	return f

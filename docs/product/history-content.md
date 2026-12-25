@@ -125,13 +125,17 @@ replaces the held history even under an unchanged identity. Both are gated by
 boot generation first and epoch second: a read from an older boot or an older
 epoch is discarded, while a restarted daemon's newer boot is applied even when
 its epoch restarts. When neither the read nor the held history names a boot
-generation, as with a hub that stamps none, a lower epoch does not prove an
-older read: a read that names another snapshot incarnation replaces the held
-history on the web and on both phone apps, so a session whose daemon died after
-a Clear shows its recorded state. Request order keeps old answers out: a client
-drops every answer to a request that a newer one superseded, or that it sent
-before the history was last invalidated. Live updates and older pages carry no
-request order, so a lower epoch still retires them. A saved-index fallback stays
+generation, as with a hub that stamps none, a lower epoch is the count of a
+restarted daemon, not an older read: a full window replaces the held history on
+the web and on both phone apps and brings its own epoch. That holds for another
+snapshot incarnation, as after a Clear whose daemon died, and for the same one,
+whether the resumed record grew or lost its unsynced end. A `deltaOnly` answer
+across two epochs is discarded, and the full read that follows it replaces.
+Request order keeps old answers out: a client drops every answer to a request
+that a newer one superseded, or that it sent before the history was last
+invalidated. Live updates and older pages carry no request order, so a lower
+epoch still retires them; the resync the hub sends ahead of a resumed daemon's
+updates asks for the read that brings their rows. A saved-index fallback stays
 additive to held history even when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
@@ -235,8 +239,8 @@ process is left to that process.
 A daemon can also die after the swap and before it announces the replacement.
 Its marker then names the replacement, so the hub reads that session's record
 before it tells subscribers to read again. Subscriptions belong to the ref or
-thread a client named, not to the session that answers, and a resync reaches
-both.
+thread a client named, not to the session that answers. Whatever the hub itself
+tells the readers of a conversation, such as a resync or a new name, reaches both.
 
 A daemon from before `workspace_ref` drops the record when it resumes a
 replacement and saves it. The conversation then returns to the newest session
@@ -993,6 +997,10 @@ records the file still holds, truncating a torn tail a crash may have left.
 Until then the transcript reads as it stands: wherever a crash ended it, inside
 a line or between a call and its result, readers serve its complete lines, and
 at most one index repair makes every later read work. A
+record whose sync waits for the writer's interval is synced when the interval
+ends, although nothing follows it: a tool that runs for minutes does not leave
+the answer before it exposed to a power loss. A disk that refuses that sync is
+reported once and asked again, at a growing distance, until the debt is settled. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
 history; the fold's replay tail and merged-back turns are re-appended only

@@ -3,7 +3,7 @@ import type { DraftDestination, DraftRepository } from "./draftRepository";
 
 export type DraftStorage = Pick<
 	DraftRepository,
-	"read" | "write" | "transfer" | "removeHub" | "imageInputs" | "refsWithDrafts"
+	"read" | "write" | "transfer" | "removeHub" | "imageInputs" | "refsWithDrafts" | "captureDestination"
 >;
 
 /** One document per destination keeps pending work coherent across navigation. */
@@ -33,6 +33,15 @@ export class DraftLibrary {
 			sessions.set(destination.sessionRef, document);
 		}
 		return document;
+	}
+
+	/** Clear the uncertain copy of a submission the outbox holds under this
+	 * token, whether or not a screen has its session open. It throws when the
+	 * draft storage refuses, so the caller keeps the message as the proof. */
+	releaseCapture(token: string): void {
+		const destination = this.repository().captureDestination(token);
+		if (destination && !this.open(destination).releaseAdmittedCapture(token))
+			throw new Error("The draft of an admitted message could not be saved.");
 	}
 
 	/** Hand a destination's complete draft, image bytes and settlement markers

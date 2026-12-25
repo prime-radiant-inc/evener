@@ -65,6 +65,10 @@ export interface MutationOutboxSQLiteOptions {
 	// per enqueue rather than captured at construction - a client swap must not
 	// retroactively change who submitted an already-queued record.
 	getOwnClientId?: () => string | undefined;
+	// Clears the draft's uncertain copy of the submission this token names, if
+	// one still holds it. It throws when that write is refused, and the record
+	// then stays: the token on it is the only proof that the copy went out.
+	releaseDraftCapture?: (token: string) => void;
 }
 
 export interface RecoveryResendCommit {
@@ -190,6 +194,7 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 	readonly #createMutationId: () => string;
 	readonly #now: () => number;
 	readonly #getOwnClientId: () => string | undefined;
+	readonly #releaseDraftCapture: (token: string) => void;
 
 	constructor(db: SqliteSync, options: MutationOutboxSQLiteOptions = {}) {
 		this.db = db;
@@ -197,6 +202,7 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		this.#createMutationId = options.createMutationId ?? (() => createSecureUUID(randomSource));
 		this.#now = options.now ?? Date.now;
 		this.#getOwnClientId = options.getOwnClientId ?? (() => undefined);
+		this.#releaseDraftCapture = options.releaseDraftCapture ?? (() => undefined);
 		const schema = (table: string) => `CREATE TABLE IF NOT EXISTS ${table} (
 			client_mutation_id TEXT PRIMARY KEY, version INTEGER NOT NULL,
 			origin_client_id TEXT, target_ref TEXT NOT NULL, thread_id TEXT, instance_id TEXT, method TEXT NOT NULL,
@@ -542,6 +548,18 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		);
 	}
 
+	// Drafts live in another database, so the two writes cannot be one. The
+	// draft's comes first: a death between them leaves a record that settles
+	// again, never an uncertain copy that nothing can prove.
+	private releaseDraftOf(clientMutationId: string): void {
+		for (const table of Object.values(TABLES)) {
+			const token = this.get(table, clientMutationId)?.draftCaptureToken;
+			if (token === undefined) continue;
+			this.#releaseDraftCapture(token);
+			return;
+		}
+	}
+
 	// Moves a receipt-settled record out of whichever table currently holds it
 	// (outbox, or - a receipt for an already-transferred record - recovery or
 	// optimistic): a pending receipt whose optimisticDisplay still carries
@@ -554,6 +572,7 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		projectionState: string,
 		queueEntryIds?: readonly string[],
 	): Promise<boolean> {
+		this.releaseDraftOf(clientMutationId);
 		return this.transaction("mutation_outbox_settle_receipt", () => {
 			const outboxRecord = this.get<MutationOutboxRecord<A>>(TABLES.outbox, clientMutationId);
 			const recoveryRecord = this.get<MutationRecoveryRecord<A>>(TABLES.recovery, clientMutationId);
@@ -593,6 +612,7 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 	// the id settled - the shared port contract that makes the settlement
 	// the one home of id resolution for its callers.
 	async settleApplied(clientMutationId: string): Promise<MutationRecord<A> | undefined> {
+		this.releaseDraftOf(clientMutationId);
 		return this.transaction("mutation_outbox_settle_applied", () => {
 			const outboxRecord = this.get<MutationOutboxRecord<A>>(TABLES.outbox, clientMutationId);
 			const optimisticRecord = this.get<MutationOptimisticRecord<A>>(TABLES.optimistic, clientMutationId);
@@ -1126,6 +1146,7 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 			);
 			const unlisted = prunable.filter((row) => !authoritativeIds.has(row.client_mutation_id));
 			if (unlisted.length === 0) return [];
+			for (const row of unlisted) this.releaseDraftOf(row.client_mutation_id);
 			const removed = this.db.getAllSync<{ client_mutation_id: string; intent_sequence: number }>(
 				`DELETE FROM ${TABLES.optimistic}
 				 WHERE client_mutation_id IN (${unlisted.map(() => "?").join(", ")})

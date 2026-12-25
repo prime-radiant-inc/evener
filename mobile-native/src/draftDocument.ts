@@ -743,6 +743,17 @@ export class DraftDocument {
 		}
 	}
 
+	/** The outbox holds this submission, so the draft's uncertain copy of it is
+	 * no longer needed. A resent recovery's copy also names the sources it
+	 * consumed and waits for its own receipt (settleEditedResend). */
+	releaseAdmittedCapture(token: string): boolean {
+		if (!this.snapshot.loaded) this.retry();
+		const { record, loaded } = this.snapshot;
+		if (!loaded) return false;
+		if (record.unconfirmedCaptureToken === token && record.unconfirmedComposer?.recoveryIds?.length) return true;
+		return this.clearMatchingUnconfirmedCapture(token);
+	}
+
 	/** Remove only IDs whose exact-target deletion attempts completed. */
 	finishCompletedCommandRecovery(ids: readonly string[]): boolean {
 		const { record, loaded, error } = this.snapshot;
