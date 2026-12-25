@@ -814,8 +814,10 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// message runs in its accepted order. The reply to a question is the
 		// exception. A question takes one reply, so a second one, from a client
 		// that has not seen the first, goes back instead of running as a message
-		// about a question nobody asks any more.
-		if answersQuestion(params) && (startWaitsToRun(snapshot) || snapshot.ActiveTurnID != "" && !questionOpen) {
+		// about a question nobody asks any more. Only a start can have been the
+		// first: a message queued before the question answers nothing, though
+		// its turn may run while the person replies.
+		if answersQuestion(params) && (startWaitsToRun(snapshot) || startRuns(snapshot) && !questionOpen) {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
@@ -872,14 +874,8 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 // recoveredStartTurnID returns the durable ActiveTurnID when a client
 // turn/start owns it, and "" otherwise (see Session.recoveredTurnID).
 func (s *Session) recoveredStartTurnID() string {
-	snapshot := s.clientMutations.committed()
-	if snapshot.ActiveTurnID == "" {
-		return ""
-	}
-	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method == clientMutationMethodStart && pending.TurnID == snapshot.ActiveTurnID {
-			return snapshot.ActiveTurnID
-		}
+	if snapshot := s.clientMutations.committed(); startRuns(&snapshot) {
+		return snapshot.ActiveTurnID
 	}
 	return ""
 }
@@ -908,6 +904,19 @@ func startWaitsToRun(snapshot *clientMutationSnapshot) bool {
 	for _, pending := range snapshot.PendingExecutions {
 		if pending.Method == clientMutationMethodStart &&
 			(pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed") {
+			return true
+		}
+	}
+	return false
+}
+
+// startRuns reports whether a turn/start opened the turn that runs.
+func startRuns(snapshot *clientMutationSnapshot) bool {
+	if snapshot.ActiveTurnID == "" {
+		return false
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodStart && pending.TurnID == snapshot.ActiveTurnID {
 			return true
 		}
 	}
