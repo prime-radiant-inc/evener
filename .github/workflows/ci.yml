@@ -332,12 +332,14 @@ jobs:
         run: GOOS=windows make vet
 
       # Building and vetting every GO_MODULES module downloads the modules
-      # nearly every kind needs, so this lane saves the shared module cache.
+      # nearly every kind needs, so this lane saves the shared module cache,
+      # and only when it passed: an entry stays until a dependency changes, so
+      # one from a run that stopped early would leave every lane downloading.
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() && matrix.part == 'build' }}
         with:
           job-status: ${{ job.status }}
-          modules: "true"
+          modules: ${{ job.status == 'success' }}
 
   # A change to a package most others import re-analyzes the workspace once per
   # GOOS, however warm the caches, so each GOOS has its own runner.
@@ -1266,9 +1268,10 @@ jobs:
 
   # The repository's Actions cache holds 10GB and evicts the least recently
   # accessed entries beyond it. Every main push saves a new entry for each Go
-  # cache kind, the golangci-lint analysis caches, the shared module cache and
-  # the iOS qualification workflow's DerivedData build tree, all keyed by
-  # commit, and runs restore only the newest entry per key prefix. This job
+  # cache kind, the golangci-lint analysis caches and the iOS qualification
+  # workflow's DerivedData build tree, all keyed by commit, and one for the
+  # shared module cache when a dependency changed. Runs restore only the newest
+  # entry per key prefix. This job
   # is the backstop for that one generation: each saving job already deletes
   # its kind's predecessor before it saves (#7025), and this job collects what
   # those deletes skipped, such as an exact-hit re-run or a failed save. Once
