@@ -221,11 +221,15 @@ keeps those of a start that failed, and `pendingMutations` carries them with
 `executionState` `failureRecording`: every client shows that they did not run,
 not that they are on their way or waiting. A disk that refuses the record holds
 up neither the Stop nor the opening of the session. The daemon tries again as it
-does for its other owed records. Everything sent since waits behind the message,
-and so does what the session starts by itself: a wake and the next step of a goal
-come again once the disk has taken it, and input that another part of the daemon
-hands in goes back to it with the error. A Stop pressed while the record is
-written stops the next message, not the one that has ended.
+does for its other owed records. The turn stays open meanwhile, and repeated
+tries add nothing to the transcript: a turn that had an entry before is reopened
+in the same write as its next one. What follows the message, the note of the
+Stop or the failure and then the end of the turn, is owed with it and written
+once, also when the daemon dies in between. Everything sent since waits behind
+the message, and so does what the session starts by itself: a wake and the next
+step of a goal come again once the disk has taken it, and input that another
+part of the daemon hands in goes back to it with the error. A Stop pressed while
+the record is written stops the next message, not the one that has ended.
 
 Every client shows the same waiting inputs, whether it was open when they
 changed or opens later. The daemon keeps the accepted inputs no turn has

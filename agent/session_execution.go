@@ -115,6 +115,11 @@ func (s *Session) beginExecution(name string) {
 		// that already finished.
 		s.noteParentJobIntent("")
 	}
+	if reopen && s.turnAwaitsMessage(turnID) {
+		// The disk may refuse the message for long, and each try is a run.
+		s.attachedTranscript().ReopenExecution(turnID)
+		return
+	}
 	s.attachedTranscript().BeginExecution(turnID, reopen)
 	if reopen {
 		var err error
@@ -130,6 +135,40 @@ func (s *Session) beginExecution(name string) {
 			_ = s.failClosed(fmt.Errorf("a turn could not go on: %w", refused))
 		}
 	}
+}
+
+// turnAwaitsMessage reports whether turnID is the turn of a message that the
+// transcript may not hold yet.
+func (s *Session) turnAwaitsMessage(turnID string) bool {
+	if s.clientMutations == nil {
+		return false
+	}
+	for _, pending := range s.clientMutations.committed().PendingExecutions {
+		if pending.TurnID == turnID && pending.ExecutionState != "incorporated" &&
+			(pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) {
+			return true
+		}
+	}
+	return false
+}
+
+// leaveExecutionOpen ends the running execution without a completion: its turn
+// is owed a record, and goes on with it. status is how the run ended.
+func (s *Session) leaveExecutionOpen(status schema.TurnCompletionStatus) {
+	execution := s.takeExecution()
+	s.announceExecutionEnd(execution, status)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noteOpenPendingExecutionLocked(execution.turnID)
+}
+
+// noteOpenPendingExecutionLocked marks turnID as an open execution that pending
+// work will finish. Callers hold s.mu.
+func (s *Session) noteOpenPendingExecutionLocked(turnID string) {
+	if s.openPendingExecutions == nil {
+		s.openPendingExecutions = map[string]bool{}
+	}
+	s.openPendingExecutions[turnID] = true
 }
 
 // completeExecution records the running execution's completion entry. status
@@ -397,10 +436,7 @@ func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry
 	for turnID, open := range executions {
 		s.noteRecordedExecutionLocked(turnID)
 		if open && pending[turnID] {
-			if s.openPendingExecutions == nil {
-				s.openPendingExecutions = map[string]bool{}
-			}
-			s.openPendingExecutions[turnID] = true
+			s.noteOpenPendingExecutionLocked(turnID)
 		}
 	}
 	s.mu.Unlock()
