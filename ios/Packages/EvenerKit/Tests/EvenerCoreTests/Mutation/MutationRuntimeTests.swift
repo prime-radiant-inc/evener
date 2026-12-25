@@ -1042,7 +1042,7 @@ struct MutationRuntimeTests {
         connection.isConnected = false
         let held = try runtime.submit(
             .send, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
-        try runtime.stop(testTarget)
+        try runtime.stop(testTarget, runningTurnId: nil)
         connection.handlers["evener/thread/history/read"] = { _ in throw try self.terminalReadError(failure) }
         connection.isConnected = true
         await runtime.connected(generation: connection.generation)
