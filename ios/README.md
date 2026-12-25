@@ -508,6 +508,8 @@ session has accepted show on every phone, whichever client sent them.
 The queue of a session that has shut down is there as well, without **Edit**,
 **Remove** or **Steer now** until the session resumes.
 This leaves any text you are composing in place.
+Touch and hold a message that has not gone out, such as while the hub is out of
+reach or its session cannot start, to discard it.
 Available photo previews stay with a message through **Steer now**.
 **Edit** restores the full text and its skill and command selections to the
 draft before removing the queue entry. Entries with attachments, inline
@@ -700,6 +702,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.watch.notifies`, `.created`, `.ended` | A watch's facts on its details: whom it notifies (this session; absent if the receiver is any other), when it was created, why it ended |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message on its way to the hub. Also a waiting one, and the count of queued ones not shown, while the dock has no room for its cards |
+| `transcript.pending.discard` | Discard, on touch and hold of a message that has not gone out |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history; absent while a question's or approval's card is on screen |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
