@@ -31,10 +31,23 @@ type searchWord struct {
 // where the index matched: a query like "settle_race" arrives as "settle" and
 // "race" and marks both. With no such word the snippet is the message's
 // opening.
-func searchSnippet(text string, tokens []string) []appwire.SearchSnippetPart {
+//
+// A quoted phrase (phrase, the words of hubcore.SearchPhrase) moves the
+// excerpt to the phrase's first occurrence: an earlier word that only shares
+// a prefix with one of the phrase's words is not the match the person asked
+// for, and the phrase must not fall outside the excerpt behind it.
+func searchSnippet(text string, tokens, phrase []string) []appwire.SearchSnippetPart {
 	line := []rune(appwire.Excerpt(text, len(text)))
 	words := searchWords(line, tokens)
 	first := slices.IndexFunc(words, func(word searchWord) bool { return word.match })
+	// The anchored match's last word: itself, or a phrase's last word. The cut
+	// below never lands inside the match.
+	last := first
+	if len(phrase) > 0 {
+		if at := searchPhraseAt(line, words, phrase); at >= 0 {
+			first, last = at, at+len(phrase)-1
+		}
+	}
 	start := 0
 	if first >= 0 && words[first].start > searchSnippetLead {
 		// Back up searchSnippetLead runes, then forward to a word's start.
@@ -47,13 +60,13 @@ func searchSnippet(text string, tokens []string) []appwire.SearchSnippetPart {
 		// first match's end.
 		cut, foundCut := end, false
 		for _, word := range slices.Backward(words) {
-			if word.end <= cut && (first < 0 || word.end >= words[first].end) {
+			if word.end <= cut && (first < 0 || word.end >= words[last].end) {
 				end = word.end
 				foundCut = true
 				break
 			}
 		}
-		if !foundCut && first >= 0 && words[first].end > cut {
+		if !foundCut && first >= 0 && words[last].end > cut {
 			// The first match's own word runs past the ordinary cut (a hash,
 			// a URL, a line with no spaces): keep it whole rather than
 			// cutting inside it and silently losing its mark below.
@@ -122,4 +135,24 @@ func searchWords(line []rune, tokens []string) []searchWord {
 		words = append(words, searchWord{start: start, end: i, match: match})
 	}
 	return words
+}
+
+// searchPhraseAt is where phrase's words first run consecutively through
+// words, or -1. The index matches a phrase as exactly such a run, letter case
+// aside, so that run is where the search matched.
+func searchPhraseAt(line []rune, words []searchWord, phrase []string) int {
+	for i := 0; i+len(phrase) <= len(words); i++ {
+		runs := true
+		for k, want := range phrase {
+			word := words[i+k]
+			if strings.ToLower(string(line[word.start:word.end])) != want {
+				runs = false
+				break
+			}
+		}
+		if runs {
+			return i
+		}
+	}
+	return -1
 }

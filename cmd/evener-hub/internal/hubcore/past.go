@@ -1645,6 +1645,21 @@ func SearchTokens(q string) []string {
 	})
 }
 
+// SearchPhrase is the words of q's first quoted span, as SearchTokens reads
+// them, or nil when q quotes no word. ftsQuery matches them as one phrase, so
+// a hit's snippet anchors on them rather than on an earlier word that merely
+// shares a prefix with one of them.
+func SearchPhrase(q string) []string {
+	// The odd spans sit between the first and second quote, the third and
+	// fourth, and so on, exactly as ftsQuery reads them.
+	for i, span := range strings.Split(q, `"`) {
+		if tokens := SearchTokens(span); i%2 == 1 && len(tokens) > 0 {
+			return tokens
+		}
+	}
+	return nil
+}
+
 // pastSearchTokens splits a past-session search into words the way the trigram
 // mirror indexes them: SearchTokens' letter/digit runs, with every Unicode mark
 // — nonspacing and spacing alike — kept attached to the letter it modifies.

@@ -736,3 +736,41 @@ func TestHubSearchRootExcludesNestedForkOriginalsBeforeLimits(t *testing.T) {
 		}
 	}
 }
+
+// A quoted phrase's hit carries a snippet that shows the phrase, anchored on
+// it rather than on an earlier word that shares a prefix with one of its words.
+func TestHubSearchInSessionsAnchorsAQuotedPhrasesSnippetOnThePhrase(t *testing.T) {
+	now := time.Now()
+	projectsRoot := filepath.Join(t.TempDir(), "projects")
+	seedSearchSession(t, projectsRoot, "alpha", now.Add(-time.Hour), schema.NewTurn(schema.TurnUserInput, llm.User(
+		"settling the ledgers first, "+strings.Repeat("background ", 24)+"and then the settle, race was run.",
+	)))
+	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
+	index, err := hubcore.OpenMessageSearch(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+	if _, err := index.Refresh(context.Background(), messageSearchSessions(past.All())); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := hubSearch(context.Background(), hubcore.WebConfig{Past: past, MessageSearch: index}, appwire.SearchParams{Query: `"settle race"`}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.InSessions) != 1 || len(resp.InSessions[0].Hits) != 1 {
+		t.Fatalf("inSessions = %+v, want one session with one hit", resp.InSessions)
+	}
+	var text strings.Builder
+	var matched []string
+	for _, part := range resp.InSessions[0].Hits[0].Snippet {
+		text.WriteString(part.Text)
+		if part.Match {
+			matched = append(matched, part.Text)
+		}
+	}
+	if !reflect.DeepEqual(matched, []string{"settle", "race"}) || !strings.Contains(text.String(), "settle, race") {
+		t.Fatalf("snippet %q marks %q, want the phrase settle, race shown with its words marked", text.String(), matched)
+	}
+}

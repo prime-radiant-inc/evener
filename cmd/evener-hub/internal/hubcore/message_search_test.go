@@ -355,6 +355,21 @@ func TestMessageSearchMatchesAQuotedPhrase(t *testing.T) {
 			t.Errorf("Match(%q) matched %d messages, want %d", c.query, got, c.want)
 		}
 	}
+
+	// The phrase's two hits are the first message (words as typed) and the last
+	// (a comma between them), entries 1 and 5 behind the header: a word the
+	// phrase only starts never counts.
+	matches, err := index.Match(ctx, `"search party"`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []uint64
+	for _, hit := range matches["s1"].Hits {
+		entries = append(entries, hit.Position.Entry)
+	}
+	if want := []uint64{5, 1}; !slices.Equal(entries, want) {
+		t.Errorf("Match(%q) hit entries %v, want %v, newest first", `"search party"`, entries, want)
+	}
 }
 
 // A session keeps its newest hits and counts the rest.
