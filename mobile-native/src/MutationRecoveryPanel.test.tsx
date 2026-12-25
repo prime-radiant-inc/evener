@@ -7,7 +7,7 @@
 // shared native testkit so a green run is proof about the real component.
 
 import { act } from "react-test-renderer";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type {
 	MutationAttachmentRef,
 	MutationPersistenceSnapshot,
@@ -579,4 +579,76 @@ it("ignores a stale discard rejection that lands after a newer discard", async (
 
 it("returns a string error's own message", () => {
 	expect(recoveryFailureMessage("boom")).toBe("boom");
+});
+
+it.each(["open", "read"] as const)(
+	"tries a failed %s again by itself with growing pauses, until storage works",
+	async (step) => {
+		vi.useFakeTimers();
+		onTestFinished(() => void vi.useRealTimers());
+		const wait = (ms: number) =>
+			act(async () => {
+				await vi.advanceTimersByTimeAsync(ms);
+			});
+		let failing = true;
+		let tries = 0;
+		const attempt = () => {
+			tries += 1;
+			if (failing) throw new Error("unable to open database file");
+		};
+		const working = fakeRuntime();
+		const runtime = fakeRuntime({
+			read: async (targetKey) => {
+				if (step === "read") attempt();
+				return working.read(targetKey);
+			},
+		});
+		const acquire = () => {
+			if (step === "open") attempt();
+			return runtime;
+		};
+		const { result, unmount } = renderHook(() => useRecoveryPanel({ hubId: "hub-a", targetRef: "ref-a", acquire }));
+		await settle();
+		for (const pause of [1000, 2000, 4000]) {
+			const before = tries;
+			await wait(pause - 1);
+			expect(tries).toBe(before);
+			await wait(1);
+			expect(tries).toBe(before + 1);
+			expect(result.current.failed).toBe(true);
+		}
+		failing = false;
+		await wait(8000);
+		expect(result.current.failed).toBe(false);
+		expect(recoveryRowCount(result.current)).toBe(1);
+
+		const settled = tries;
+		await wait(120_000);
+		expect(tries).toBe(settled);
+		failing = true;
+		act(() => result.current.retry());
+		await settle();
+		unmount();
+		const last = tries;
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(tries).toBe(last);
+	},
+);
+
+it("keeps a failed discard on screen, and does not discard again by itself", async () => {
+	vi.useFakeTimers();
+	onTestFinished(() => void vi.useRealTimers());
+	const discardRecovery = vi.fn(async () => {
+		throw new Error("database or disk is full");
+	});
+	const runtime = fakeRuntime({ discardRecovery });
+	const { result } = renderHook(() => useRecoveryPanel({ hubId: "hub-a", targetRef: "ref-a", acquire: () => runtime }));
+	await settle();
+	act(() => result.current.discard(projectNativeMutationRecovery(TARGET_A, result.current.snapshot)[0]));
+	await settle();
+	await act(async () => {
+		await vi.advanceTimersByTimeAsync(120_000);
+	});
+	expect(result.current.failed).toBe(true);
+	expect(discardRecovery).toHaveBeenCalledOnce();
 });

@@ -218,7 +218,9 @@ import { groupTimeline, type TimelineRow } from "./timeline";
 import { hasUsageLines, projectNativeTranscript } from "./transcriptPresentation";
 import { refreshLoadedArchivedLists } from "./archivedLists";
 import { SymbolView } from "expo-symbols";
+import { isSqliteStorageFailure } from "./sqliteSync";
 import { Copy, ErrorMessage, styles, useColors, useTextScale } from "./ui";
+import { useStorageRetry } from "./useStorageRetry";
 import { useDisplayChoices } from "./display/displayContext";
 import { haptic } from "./haptics";
 import { Button } from "./sheet/Grouped";
@@ -733,6 +735,10 @@ function ConversationScreenView({
 	const localThread = localIdentity?.threadId;
 	const localInstance = localIdentity?.instanceId;
 	const identityFailure = savedIdentity?.key === identityKey ? savedIdentity.error : null;
+	// Storage that failed can work later; a record that makes no sense stays so.
+	useStorageRetry(isSqliteStorageFailure(identityFailure) ? "refused" : "working", identityKey, () =>
+		retryIdentity((value) => value + 1),
+	);
 	useEffect(() => {
 		if (!recoveryAvailable || !localThread || !localInstance) return;
 		return getNativeMutationRuntime().registerTarget(route.params.hubId, route.params.ref, null, {

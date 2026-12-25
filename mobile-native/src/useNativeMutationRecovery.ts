@@ -18,6 +18,7 @@
 
 import type { MutationAttachmentRef, MutationPersistenceSnapshot } from "@evener/appwire-client/state/mutation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { reconnectDelay } from "./hubConnection";
 import type { NativeMutationPersistenceRead, NativeMutationStorageListener } from "./nativeMutationRuntime";
 
 // The runtime surface the recovery projection needs: the landed scoped
@@ -84,42 +85,40 @@ export function useNativeMutationRecovery(
 			};
 		}
 
+		// A failed read is read again after useStorageRetry's pauses: storage
+		// announces its changes, never that it works again. The error stays in view
+		// until a read lands.
+		let failures = 0;
+		let nextRead: ReturnType<typeof setTimeout> | undefined;
+		const fail = (error: unknown) => {
+			setState({ owner: runtime, targetKey, snapshot: null, loading: false, error });
+			failures += 1;
+			nextRead = setTimeout(read, reconnectDelay(failures));
+		};
 		const read = () => {
+			clearTimeout(nextRead);
 			const request = ++latestRequest;
 			let pending: Promise<MutationPersistenceSnapshot<MutationAttachmentRef>>;
 			try {
 				pending = runtime.read(targetKey);
 			} catch (error) {
-				if (current(request))
-					setState({
-						owner: runtime,
-						targetKey,
-						snapshot: null,
-						loading: false,
-						error,
-					});
+				if (current(request)) fail(error);
 				return;
 			}
 			void pending.then(
 				(snapshot) => {
-					if (current(request))
-						setState({
-							owner: runtime,
-							targetKey,
-							snapshot,
-							loading: false,
-							error: null,
-						});
+					if (!current(request)) return;
+					failures = 0;
+					setState({
+						owner: runtime,
+						targetKey,
+						snapshot,
+						loading: false,
+						error: null,
+					});
 				},
 				(error) => {
-					if (current(request))
-						setState({
-							owner: runtime,
-							targetKey,
-							snapshot: null,
-							loading: false,
-							error,
-						});
+					if (current(request)) fail(error);
 				},
 			);
 		};
@@ -130,6 +129,7 @@ export function useNativeMutationRecovery(
 		read();
 		return () => {
 			disposed = true;
+			clearTimeout(nextRead);
 			unsubscribe();
 		};
 	}, [runtime, targetKey]);

@@ -65,6 +65,12 @@ export interface NativePreferencesSnapshot {
 	transcriptMobile: TranscriptMobilePreferenceState;
 }
 
+/** Whether the phone's storage failed, so another try can work. A record that
+ * was read and makes no sense stays that way until a person discards it. */
+export function storageRefused(state: Pick<PreferenceState<unknown>, "storageUnavailable" | "draftUnreadable">) {
+	return state.storageUnavailable && !state.draftUnreadable;
+}
+
 const KEYBINDINGS_LOAD_ERROR_MESSAGE =
 	"The hub could not load its saved shortcuts. Repair the hub settings file before editing.";
 
@@ -225,6 +231,17 @@ export class NativePreferences {
 		await Promise.all([
 			this.keybindings.getState().refreshOverrides(),
 			this.transcripts.getState().refreshHubDefaults(),
+		]);
+	}
+
+	/** Reads again each draft the phone's storage refused, and then the hub's
+	 * values, which wait on that draft. A store whose draft is known is left
+	 * alone. */
+	async retryStorage(): Promise<void> {
+		if (this.disposed) return;
+		await Promise.all([
+			storageRefused(this.state.keybindings) && this.keybindings.getState().refreshOverrides(),
+			storageRefused(this.state.transcriptMobile) && this.transcripts.getState().refreshHubDefaults(),
 		]);
 	}
 
