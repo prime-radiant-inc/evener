@@ -132,3 +132,27 @@ func TestRemoveFlatProjectSessionArtifactsRemovesACheckpointWrittenMeanwhile(t *
 	requireFlatArtifactGone(t, transcript)
 	requireFlatArtifactGone(t, checkpoint)
 }
+
+// Only the deleted session's own dotted artifacts go: another session's
+// files, and files that merely share its characters, stay.
+func TestRemoveFlatProjectSessionArtifactsKeepsFilesOfOtherNames(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sessionID := newFlatArtifactsSessionID(t)
+	otherSession := filepath.Join(dir, newFlatArtifactsSessionID(t)+schema.SessionTranscriptSuffix)
+	sharedPrefix := filepath.Join(dir, sessionID+"-notes.txt")
+	unrelated := filepath.Join(dir, "operator-notes.txt")
+	transcript := filepath.Join(dir, sessionID+schema.SessionTranscriptSuffix)
+	for _, path := range []string{otherSession, sharedPrefix, unrelated, transcript} {
+		writeFlatArtifact(t, path)
+	}
+
+	if err := removeFlatProjectSessionArtifacts(dir, sessionID); err != nil {
+		t.Fatal(err)
+	}
+
+	requireFlatArtifactGone(t, transcript)
+	requireFlatArtifactExists(t, otherSession)
+	requireFlatArtifactExists(t, sharedPrefix)
+	requireFlatArtifactExists(t, unrelated)
+}

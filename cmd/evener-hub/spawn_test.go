@@ -113,14 +113,16 @@ func TestBuildSpawnArgsEmptyRequestOmitsOptionalFlags(t *testing.T) {
 func TestBuildResumeArgsPassesDirectoriesAndDropsModels(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		req  hubcore.ResumeRequest
-		want []string
+		name   string
+		req    hubcore.ResumeRequest
+		want   []string
+		absent []string
 	}{
 		{
-			name: "session only",
-			req:  hubcore.ResumeRequest{SessionID: "session-1"},
-			want: []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", "session-1"},
+			name:   "session only",
+			req:    hubcore.ResumeRequest{SessionID: "session-1"},
+			want:   []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", "session-1"},
+			absent: []string{"--dir", "--state-dir", "--run-dir", "--app-replay-size"},
 		},
 		{
 			name: "directories and replay size",
@@ -147,9 +149,9 @@ func TestBuildResumeArgsPassesDirectoriesAndDropsModels(t *testing.T) {
 			if len(got) < len(tc.want) || !slices.Equal(got[:len(tc.want)], tc.want) {
 				t.Fatalf("buildResumeArgs = %v, want it to start with %v", got, tc.want)
 			}
-			for _, flag := range []string{"--model", "--fast-cheap-model"} {
+			for _, flag := range append([]string{"--model", "--fast-cheap-model"}, tc.absent...) {
 				if hasArg(got, flag) {
-					t.Fatalf("buildResumeArgs = %v, passed the saved session's %s", got, flag)
+					t.Fatalf("buildResumeArgs = %v, passed %s without a value to pass", got, flag)
 				}
 			}
 		})
