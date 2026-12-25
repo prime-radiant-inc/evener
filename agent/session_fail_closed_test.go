@@ -1439,3 +1439,85 @@ func TestRetainedCompletionSettlesAfterTheWriterIsReopenedMidRetry(t *testing.T)
 		t.Fatalf("%d fail-closed diagnostics, want 0: the reopened writer settled durability", got)
 	}
 }
+
+// A served session whose transcript could not be created at launch goes on once
+// the disk takes the file, without a restart: it creates the transcript with
+// what it recorded meanwhile, and runs the messages it accepted.
+func TestAServedSessionCreatesItsTranscriptOnceTheDiskTakesIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refused, retries int
+		diagnostics      int
+	}{
+		"before the first message": {},
+		"behind a message":         {refused: 1, diagnostics: 1},
+		"after a long outage":      {refused: 1, retries: 5, diagnostics: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			var healed atomic.Bool
+			s, adapter := newFailClosedSessionWithClock(t, func(point string) error {
+				if point == "new_transcript" && !healed.Load() {
+					return syscall.ENOSPC
+				}
+				return nil
+			}, clk)
+			served := serveFailClosedSession(s)
+			wakes := countWakes(s)
+			calls := 0
+			for range 3 {
+				adapter.script(func(context.Context) (llm.Response, error) {
+					calls++
+					return agenttest.CommunicateResponse(true, "the answer"), nil
+				})
+			}
+			noted := schema.NewTurn(schema.TurnSteering, llm.User("noted before the transcript"))
+			s.recordTurn(noted, noted)
+			acceptStart(t, s, "first")
+			for range tc.refused {
+				if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) {
+					t.Fatalf("input without a transcript = %v, want the fail-closed refusal", err)
+				}
+			}
+			for range tc.retries {
+				clk.Advance(jobNotificationRetryMaxDelay)
+				clk.Drain()
+			}
+			healed.Store(true)
+			wakes.sent.Store(0)
+			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Drain()
+			if tc.refused > 0 && wakes.sent.Load() == 0 {
+				t.Error("the disk takes the transcript, but nothing woke the message")
+			}
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatalf("the message did not run: %v", err)
+			}
+			if calls != 1 {
+				t.Errorf("%d model calls, want 1", calls)
+			}
+			requireNothingOwed(t, s)
+			if got := failClosedDiagnostics(served.settle(s)); got != tc.diagnostics {
+				t.Errorf("%d fail-closed diagnostics, want %d", got, tc.diagnostics)
+			}
+
+			turns := transcriptTurnsOf(t, s)
+			var before, users int
+			for _, turn := range turns {
+				switch {
+				case turn.Kind == schema.TurnUserInput:
+					users++
+				case turn.Kind == schema.TurnSteering && users == 0 && turn.Message.Text() == noted.Message.Text():
+					before++
+				}
+			}
+			if before != 1 || users != 1 {
+				t.Errorf("the transcript holds the earlier entry %d times and the message %d times, want each once and in order", before, users)
+			}
+			messageTurns(t, s, "first")
+			restored := restoreExecutionSession(t, s.stateDir, s.ID())
+			if len(sessionHistory(restored)) == 0 {
+				t.Error("a restart reads no history")
+			}
+		})
+	}
+}

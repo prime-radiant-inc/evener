@@ -1199,7 +1199,7 @@ func (s *Session) endInputAtTurnFailure() {
 // the closed or repaired handle a reopen left behind cannot refuse a healthy
 // session. A genuinely closed or poisoned current writer still refuses.
 func (s *Session) refuseTurnOnUnhealthyTranscript(ctx context.Context) error {
-	s.failClosedOnTranscriptCreation()
+	s.failClosedOnMissingTranscript()
 	refusal := s.refuseOnCurrentUnhealthyTranscript()
 	if refusal == nil {
 		return nil
