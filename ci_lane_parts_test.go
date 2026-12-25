@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 )
 
 // These tests run each matrix cell's own step from ci.yml against a stand-in
@@ -303,9 +306,86 @@ func TestCIWebUnitLanesRunTheWholeGateOnce(t *testing.T) {
 	}
 }
 
-// npmRunScripts lists the scripts a package.json script runs, and fails when it
-// runs anything else.
-func npmRunScripts(t *testing.T, dir, script string) []string {
+// The web lanes build commands and test none of their packages, so the catalog
+// has them read what the commands are built from, and not the tests. Each step is
+// run with stand-ins for go and for the frontend's tools. A step that has go do
+// anything but build what the catalog names has to change the catalog.
+func TestCIWebLanesHaveGoBuildTheCatalogsCommandsAndNothingElse(t *testing.T) {
+	workflow := readCacheWorkflow(t, ".github/workflows/ci.yml")
+	// Copies, because a script finds the frontend beside itself.
+	scripts, err := filepath.Glob("scripts/*/*.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const frontend = "cmd/evener-hub/frontend"
+	lanes := slices.DeleteFunc(slices.Clone(reach.Catalog), func(l reach.Lane) bool { return l.Builds == nil })
+	if len(lanes) != 2 {
+		t.Errorf("%d lanes build commands, want the two of the frontend", len(lanes))
+	}
+	for _, lane := range lanes {
+		for _, cell := range matrixCells(workflow[lane.Job]) {
+			root := makefileFixture(t)
+			for _, script := range scripts {
+				data, err := os.ReadFile(script)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeTestFile(t, filepath.Join(root, script), data, 0o755)
+			}
+			writeTestFile(t, filepath.Join(root, "bin", "go"), []byte(`#!/bin/sh
+printf '%s\t' "$@" >>"$GO_CALLS"
+echo >>"$GO_CALLS"
+while [ $# -gt 0 ]; do
+	if [ "$1" = -o ]; then
+		printf '#!/bin/sh\n' >"$2" && chmod +x "$2"
+	fi
+	shift
+done
+`), 0o755)
+			writeTestFile(t, filepath.Join(root, "bin", "npm"), []byte("#!/bin/sh\n"), 0o755)
+			writeTestFile(t, filepath.Join(root, frontend, "package-lock.json"), []byte("{}\n"), 0o644)
+			for _, tool := range []string{"tsc", "playwright"} {
+				writeTestFile(t, filepath.Join(root, frontend, "node_modules", ".bin", tool), []byte("#!/bin/sh\necho Version 0\n"), 0o755)
+			}
+			calls := filepath.Join(root, "go-calls")
+			for _, step := range workflow[lane.Job].Steps {
+				if step.Run != "" && stepRunsInCell(step, cell) {
+					laneCell{name: lane.Job, step: step, cell: cell}.run(t, root, "GO_CALLS="+calls, "PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+				}
+			}
+			data, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatalf("%s %v never ran go: %v", lane.Job, cell, err)
+			}
+			var built []string
+			for call := range strings.Lines(string(data)) {
+				args := strings.Fields(call)
+				if args[0] != "build" {
+					t.Errorf("%s %v runs go %s", lane.Job, cell, args[0])
+				}
+				for _, arg := range args {
+					if strings.HasPrefix(arg, "./") {
+						built = append(built, path.Clean(arg))
+					}
+				}
+			}
+			slices.Sort(built)
+			if want := slices.Sorted(slices.Values(lane.Builds)); !slices.Equal(slices.Compact(built), want) {
+				t.Errorf("%s %v builds %q, and the catalog says %q", lane.Job, cell, built, want)
+			}
+		}
+	}
+	// npm is a stand-in above, so what it runs is looked at here. That the gate
+	// binary runs these scripts alone is pinned beside its parts
+	// (cmd/evener-dev/webchecks_test.go).
+	for name, script := range packageScripts(t, frontend) {
+		if regexp.MustCompile(`\bgo\s`).MatchString(script) {
+			t.Errorf("the frontend's %s script runs go: %s", name, script)
+		}
+	}
+}
+
+func packageScripts(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
@@ -317,10 +397,18 @@ func npmRunScripts(t *testing.T, dir, script string) []string {
 	if err := json.Unmarshal(data, &pkg); err != nil {
 		t.Fatal(err)
 	}
-	body, ok := strings.CutPrefix(pkg.Scripts[script], "sh -c '")
+	return pkg.Scripts
+}
+
+// npmRunScripts lists the scripts a package.json script runs, and fails when it
+// runs anything else.
+func npmRunScripts(t *testing.T, dir, script string) []string {
+	t.Helper()
+	source := packageScripts(t, dir)[script]
+	body, ok := strings.CutPrefix(source, "sh -c '")
 	body, _, closed := strings.Cut(body, "'")
 	if !ok || !closed {
-		t.Fatalf("%s script %q is not one sh -c command", script, pkg.Scripts[script])
+		t.Fatalf("%s script %q is not one sh -c command", script, source)
 	}
 	var names []string
 	for command := range strings.SplitSeq(body, " && ") {
