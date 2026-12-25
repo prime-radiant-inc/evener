@@ -173,7 +173,7 @@ private enum BubbleWords {
             case .sending: "Sending"
             case .queued: "Queued"
             case .nextTurn: "Delivers with the next turn"
-            case .held: "Held in the queue"
+            case .held: "Queued · sends with the next turn"
             case .uncertain: "Sent, not confirmed"
             case .ended: "Did not run"
             }
