@@ -156,8 +156,14 @@ export interface MutationDispatcherOptions<A extends MutationAttachmentRef = Mut
   // May be async: the clear's model publication owns the response's side
   // effects (including any best-effort cleanup the host awaits before
   // publishing), and the attempt does not settle the clear's own record
-  // until that has happened.
-  onClearResponse?: (targetRef: string, response: ThreadClearResponse) => void | Promise<void>;
+  // until that has happened. The record names the instance the clear closed: a
+  // replayed response describes the replacement as it first stood, and the
+  // host may already hold something newer.
+  onClearResponse?: (
+    targetRef: string,
+    response: ThreadClearResponse,
+    record: MutationOutboxRecord<A>,
+  ) => void | Promise<void>;
   // Capture response authority immediately before each transport attempt,
   // after any reconnect hydration, rather than once at durable enqueue.
   prepareHumanNoteResponse?: (record: MutationOutboxRecord<A>) => (response: NotesHumanSetResponse) => void;
@@ -618,7 +624,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
       if (method === "thread/clear") {
         const response = clearResponse(result, record.targetRef);
         if (!response) return "stop";
-        await this.#onClearResponse(record.targetRef, response);
+        await this.#onClearResponse(record.targetRef, response, record);
       }
       if (method === "notes/human/set") {
         if (!result || typeof result !== "object" || !("note" in result) || typeof result.note !== "string")
