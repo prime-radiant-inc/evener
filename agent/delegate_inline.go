@@ -1002,6 +1002,8 @@ func (h *sessionCodeAgentHost) stopHandleGeneration(ctx context.Context, handle 
 	}
 	h.session.delegateController.emitDelegateUpdates(plans)
 	executeDelegateCancelPlan(cancelPlan)
+	h.session.stopSubtreeDrives(handle.DelegateID)
+	h.session.endSubtreeOwnTimers(handle.DelegateID)
 	if res.done != nil {
 		select {
 		case <-res.done:
@@ -1164,7 +1166,7 @@ func (s *Session) inspectDelegateWorktree(delegateID string) *delegateWorktreeRe
 	if err != nil {
 		return nil
 	}
-	return s.descriptorWorktreeReport(snap.descriptor)
+	return s.descriptorWorktreeReport(snap.descriptor, false)
 }
 
 // disposeAbortedInlineWorktree retires an aborted/stopped InlineOnly child's
@@ -1175,7 +1177,7 @@ func (s *Session) disposeAbortedInlineWorktree(ctx context.Context, delegateID, 
 	if s == nil || delegateID == "" {
 		return ""
 	}
-	res, err := s.worktreeDispose(ctx, delegateID, false, false)
+	res, err := s.worktreeDispose(ctx, delegateID, disposeOptions{})
 	if err == nil && !laneWorktreePresent(res.LanePath) {
 		return ""
 	}

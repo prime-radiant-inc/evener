@@ -21,6 +21,7 @@ import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
   installHydrationRetrySchedulerForTests,
+  installResumeRetrySchedulerForTests,
   notifyReadyForMutationDispatch,
   resendRecoveryMutation,
   resetThreadsStoreForTests,
@@ -179,6 +180,86 @@ test("a second send while the Send-resumes drive is in flight parks and rides th
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   const parked = await storage.listOutbox(ref);
   expect(parked.filter((record) => record.method === "turn/start")).toHaveLength(2);
+});
+
+// The resume needs the hub, so a press made while the hub is away stores the
+// message and leaves the resume to the paced retry.
+test("a send on a Send-resumes ref while the hub is away waits, then resumes and goes out once", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const retries: Array<{ attempt: number; retry: () => void }> = [];
+  const restoreResumeRetryScheduler = installResumeRetrySchedulerForTests((attempt, retry) => {
+    retries.push({ attempt, retry });
+    return () => {};
+  });
+  try {
+    const fake = connectMutationClient();
+    const ref = "local:away-fenced";
+    fake.on("thread/read", () => resumeOnlySnapshot(ref));
+    await threadsStore.getState().ensureThread(ref);
+    await refreshPendingTurnsProjection(ref);
+    fake.emitStateChange("reconnecting");
+
+    await threadsStore.getState().send(ref, "written while away");
+    await vi.waitFor(() => expect(retries).toHaveLength(1));
+    expect(await storage.listOutbox(ref)).toMatchObject([{ method: "turn/start", attempted: false }]);
+    // A retry that finds the hub still away is no failure either: nothing is
+    // reported, and the wait after the reconnect stays the shortest one.
+    retries[0]?.retry();
+    await vi.waitFor(() => expect(retries).toHaveLength(2));
+    retries[1]?.retry();
+    await vi.waitFor(() => expect(retries).toHaveLength(3));
+    expect(threadsStore.getState().resumeFailures.has(ref)).toBe(false);
+    expect(retries.map(({ attempt }) => attempt)).toEqual([1, 1, 1]);
+
+    fake.emitReady();
+    await vi.waitFor(() => expect(pendingTurnEntries(ref)).toHaveLength(1));
+    expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+    fake.on("thread/resume", () => {
+      fake.on("thread/read", () => readResponse(ref));
+      return readResponse(ref);
+    });
+    fake.on("turn/start", (params) => ({
+      receipt: mutationReceipt(params.clientMutationId),
+      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+    }));
+    retries[2]?.retry();
+    await waitFor(async () => expect(await storage.listOutbox(ref)).toEqual([]));
+    expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
+  } finally {
+    restoreResumeRetryScheduler();
+  }
+});
+
+// A message written behind a waiting one goes out as a queued message. Nothing
+// else would bring the session back, so it resumes it as a Send does.
+test("a queued message on a Send-resumes ref parks and drives the resume", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  const ref = "local:queue-fenced";
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "notLoaded" },
+      evener: {
+        ref,
+        capabilities: { ...CAPABILITIES, send: false },
+        mutationStateAuthoritative: false,
+        resumeRequired: true,
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  await threadsStore.getState().ensureThread(ref);
+  const resumeRequested = nextHandledRequest(fake, "thread/resume", () => new Promise<never>(() => {}));
+  await threadsStore.getState().queue(ref, "behind the waiting one");
+  await resumeRequested;
+  expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
+  expect((await storage.listOutbox(ref)).map((record) => record.method)).toEqual(["turn/queue"]);
+  // The session's first read still refreshes the projection, which would start
+  // the storage runtime again after the reset.
+  await flushPendingTurnsProjectionForTests();
 });
 
 // The parked rows keep their FIFO order when the resume drains them: the ref's

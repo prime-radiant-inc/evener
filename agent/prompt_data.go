@@ -21,6 +21,8 @@ type promptData struct {
 	// forked root): delegates get their own delegation guidance and none of
 	// the root-only sections.
 	IsSubagent bool
+	// SuppliedWorktree marks a delegate working in a worktree of its own.
+	SuppliedWorktree bool
 	// InteractiveEntityLinks is true for an interactive human-partner root
 	// session (isInteractiveRoot); one-shot/headless sessions (including
 	// --ask-responder) and subagents never receive this guidance.
