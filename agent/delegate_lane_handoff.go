@@ -144,19 +144,36 @@ func (c *delegateTreeController) beginRuntimeReleaseInFlight(entries []delegateR
 
 // endRuntimeReleaseInFlight clears the exact release entries
 // beginRuntimeReleaseInFlight recorded. A newer release of a replacement
-// runtime survives an older release's completion.
+// runtime survives an older release's completion. A watch send that a released
+// runtime still held has only its journal now, and what it waited for can be over.
 func (c *delegateTreeController) endRuntimeReleaseInFlight(entries []delegateRuntimeReclamationEntry) {
 	if c == nil {
 		return
 	}
+	var owing []string
+	for _, entry := range entries {
+		if entry.runtime == nil || entry.runtime.jobManager == nil {
+			continue
+		}
+		if len(entry.runtime.jobManager.pendingWatchSendDeliveries(nil)) != 0 {
+			owing = append(owing, entry.delegateID)
+		}
+	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, entry := range entries {
 		if c.releasing[entry.delegateID] == entry.runtime {
 			delete(c.releasing, entry.delegateID)
 		}
 	}
+	for _, id := range owing {
+		c.noteColdWatchOwedLocked(id, nil)
+	}
+	owed := len(c.coldWatchOwed) != 0
 	c.evidenceVersion++
+	c.mu.Unlock()
+	if owed {
+		c.wakeOwedWatchSources()
+	}
 }
 
 // laneHandoffCoveredByAncestorLocked reports whether an in-flight handoff

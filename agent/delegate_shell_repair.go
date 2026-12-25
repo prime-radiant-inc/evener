@@ -34,35 +34,42 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 		return errors.New("stable shell bootstrap controller is nil")
 	}
 	c.mu.Lock()
-	stateDir := c.stateDir
-	now := c.now
-	open := c.attentionOpen
 	targets := make([]stableShellAttentionBootstrapTarget, 0, len(c.durable))
 	for delegateID, aggregate := range c.durable {
 		if aggregate == nil || !aggregate.Resumable || aggregate.PendingStopSeq != 0 || aggregate.Phase == delegatestore.PhaseClosed || c.unavailable[delegateID] != nil {
 			continue
 		}
-		descriptor := cloneDelegateStartDescriptor(aggregate.Descriptor)
 		targets = append(targets, stableShellAttentionBootstrapTarget{
 			delegateID: delegateID,
-			descriptor: descriptor,
-			storePath:  filepath.Join(jobsDir(stateDir, descriptor.ChildSessionID), "jobs.jsonl"),
+			descriptor: cloneDelegateStartDescriptor(aggregate.Descriptor),
 		})
 	}
 	c.mu.Unlock()
 	slices.SortFunc(targets, func(a, b stableShellAttentionBootstrapTarget) int { return cmp.Compare(a.delegateID, b.delegateID) })
+	for _, target := range targets {
+		if err := c.handOverShellCompletions(target.delegateID, target.descriptor); err != nil {
+			c.noteStorageUnavailable(target.delegateID, err)
+		}
+	}
+	return nil
+}
+
+// handOverShellCompletions writes the command completions that the delegate's
+// journal still owes it to its transcript. No runtime of the delegate may have
+// the two open.
+func (c *delegateTreeController) handOverShellCompletions(delegateID string, descriptor delegatestore.Descriptor) error {
+	now, open := c.now, c.attentionOpen
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	if open == nil {
 		open = transcript.OpenWriterForSession
 	}
-	for _, target := range targets {
-		if err := repairStableShellAttentionTarget(target, stateDir, now, open); err != nil {
-			c.noteStorageUnavailable(target.delegateID, err)
-		}
-	}
-	return nil
+	return repairStableShellAttentionTarget(stableShellAttentionBootstrapTarget{
+		delegateID: delegateID,
+		descriptor: descriptor,
+		storePath:  filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl"),
+	}, c.stateDir, now, open)
 }
 
 func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget, stateDir string, now func() time.Time, open delegateAttentionWriterOpener) (err error) {
@@ -357,7 +364,7 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 			copies[jobID] = record
 		}
 	}
-	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, plan.closedOwners, now)
 	if err != nil {
 		return err
 	}

@@ -1,5 +1,7 @@
 package agent
 
+import "slices"
+
 // beginRetirementMutation must be called before any owner lock or first effect.
 // Ordinary sessions have no process controller and preserve their existing path.
 func (s *Session) beginRetirementMutation(category string) (func(), error) {
@@ -28,7 +30,7 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	if s.state == SessionProcessing || s.goalInTurn || !s.turnStartedAt.IsZero() {
 		blockers = append(blockers, RetirementBlocker{Category: "turn", SessionID: s.id})
 	}
-	if len(s.inputQueue) != 0 || len(s.steeringQueue) != 0 {
+	if len(s.inputQueue) != 0 || slices.ContainsFunc(s.steeringQueue, func(entry steeringMessage) bool { return !isDelegateStorageNotice(entry) }) {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	s.mu.Unlock()

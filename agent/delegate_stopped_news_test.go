@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -260,7 +262,8 @@ func TestNewsSavedBeforeTheStartWaitsForNewNews(t *testing.T) {
 	if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
 		t.Fatal(err)
 	}
-	f.requireNoRun(t, root, 1)
+	f.requireNoRun(t, root, 0)
+	requireOwedWatchSends(t, root, "wd_old")
 
 	f.clk.Advance(time.Minute)
 	f.news(t, root, "new")
@@ -278,7 +281,7 @@ func TestNewsSavedBeforeTheStartAndDeliveredLaterStartsNoRun(t *testing.T) {
 	root := f.start(t, nextStart)
 	defer root.Close()
 	f.clk.Advance(time.Minute)
-	var owed []string
+	owed := []string{"wd_old"}
 	for i, at := range []time.Time{nextStart.Add(-time.Minute), {}} {
 		state := watchSendOwedTo(f.idleDelegateRestoreInputFixture, []string{"late", "undated"}[i], 0)
 		state.CreatedAt, state.UpdatedAt = at, at
@@ -286,8 +289,9 @@ func TestNewsSavedBeforeTheStartAndDeliveredLaterStartsNoRun(t *testing.T) {
 		if err := root.drainPendingWatchSends(tripwireCtx(t)); err != nil {
 			t.Fatal(err)
 		}
-		f.requireNoRun(t, root, 1)
+		f.requireNoRun(t, root, 0)
 		owed = append(owed, state.DeliveryID)
+		slices.Sort(owed)
 		requireOwedWatchSends(t, root, owed...)
 	}
 }
@@ -457,6 +461,273 @@ func TestNewsThatWaitedForADelegateGoesToTheRootWhenItIsClosed(t *testing.T) {
 	}
 }
 
+// News that already waited when the process started is no less owed: a closure
+// in the new process sends it on at once.
+func TestNewsSavedBeforeTheStartGoesToTheRootWhenItsDelegateIsClosed(t *testing.T) {
+	for _, restarts := range []int{1, 2} {
+		t.Run(fmt.Sprintf("restarts %d", restarts), func(t *testing.T) {
+			f := newStoppedNewsFixture(t)
+			source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+			start := time.Unix(1_700_001_000, 0)
+			root := f.start(t, start)
+			f.stop(t, root)
+			f.clk.Advance(time.Minute)
+			state := f.sendOf(source, f.idleDelegateRestoreInputFixture)
+			saveWatchSend(t, delegateCommandJournal(source), state)
+			for range restarts {
+				root.Close()
+				start = start.Add(time.Hour)
+				root = f.start(t, start)
+			}
+			f.close(t, root)
+			if _, err := root.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.rootReceived(t, state); got != 1 {
+				t.Errorf("the root has the news %d times after the closure, want once", got)
+			}
+			root.Close()
+			root = f.start(t, start.Add(time.Hour))
+			defer root.Close()
+			if got := f.rootReceived(t, state); got != 1 {
+				t.Fatalf("the root has the news %d times after the next start, want once", got)
+			}
+		})
+	}
+}
+
+// sendOf is a send of source to receiver, saved now.
+func (f *stoppedNewsFixture) sendOf(source, receiver idleDelegateRestoreInputFixture) jobstore.WatchSendState {
+	state := watchSendOwedTo(receiver, "waited", 0)
+	state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+	state.CreatedAt, state.UpdatedAt = f.clk.Now(), f.clk.Now()
+	return state
+}
+
+// A delegate below a closed one takes no turn any more, so its own loop cannot
+// send on what it owes the closed one, whether it owes it at the closure or
+// saves it later.
+func TestNewsOwedByADelegateBelowTheClosedOneGoesToTheRoot(t *testing.T) {
+	for _, owedAtClosure := range []bool{true, false} {
+		t.Run(fmt.Sprintf("owed at the closure %t", owedAtClosure), func(t *testing.T) {
+			f := newStoppedNewsFixture(t)
+			source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", f.delegateID)
+			start := time.Unix(1_700_001_000, 0)
+			root := f.start(t, start)
+			f.stop(t, root)
+			f.clk.Advance(time.Minute)
+			_, sub, err := root.restoreColdDelegateAttentionRuntime(source.delegateID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := f.sendOf(source, f.idleDelegateRestoreInputFixture)
+			if owedAtClosure {
+				oweWatchSend(t, sub.sess, state)
+				f.close(t, root)
+				if got := f.rootReceived(t, state); got != 1 {
+					t.Fatalf("the root has the news %d times after the closure, want once", got)
+				}
+			} else {
+				f.close(t, root)
+				oweWatchSend(t, sub.sess, state)
+			}
+			sub.sess.Close()
+			root.Close()
+			root = f.start(t, start.Add(time.Hour))
+			defer root.Close()
+			if got := f.rootReceived(t, state); got != 1 {
+				t.Fatalf("the root has the news %d times after the next start, want once", got)
+			}
+		})
+	}
+}
+
+// A run that uses up the last turn of its delegate closes it, and with it the
+// ones below, whose news then has no next run to wait for.
+func TestNewsGoesToTheRootWhenARunClosesTheDelegateAbove(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+	receiver := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_nested", f.delegateID)
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	f.stop(t, root)
+	f.clk.Advance(time.Minute)
+	state := f.sendOf(source, receiver)
+	saveWatchSend(t, delegateCommandJournal(source), state)
+	_, sub, err := root.restoreColdDelegateAttentionRuntime(f.delegateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.sess.mu.Lock()
+	sub.sess.cfg.MaxTurns, sub.sess.turns = 1, 1
+	sub.sess.mu.Unlock()
+	_ = (delegateRuntime{owner: root}).send(tripwireCtx(t), f.delegateID, "go on", 0)
+	c := root.delegateController
+	testwait.Until(t, "the run to close the delegate", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return !c.durable[f.delegateID].Resumable && !c.durable[f.delegateID].CurrentRunOpen
+	})
+	testwait.Until(t, "the news to leave its source", func() bool {
+		stored, err := jobstore.ReadEvents(delegateCommandJournal(source))
+		return err == nil && len(jobstore.FoldWatchSends(stored).Pending) == 0
+	})
+	testwait.Until(t, "the root to receive the news", func() bool {
+		if _, err := root.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+			t.Fatal(err)
+		}
+		return f.rootReceived(t, state) == 1
+	})
+}
+
+// The root takes over the news of a closed delegate, also when the process ended
+// between its taking the news and the record of that at the source.
+func TestNewsOfAClosedDelegateReachesOnlyTheRootAfterACrash(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+	receiver := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_nested", f.delegateID)
+	state := watchSendOwedTo(receiver, "waited", 0)
+	state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+	saveWatchSend(t, delegateCommandJournal(source), state)
+	appendToDelegateJournal(t, &f.idleDelegateRestoreInputFixture, delegatestore.Event{
+		Kind:               delegatestore.EventDelegateResumabilityClosed,
+		TS:                 state.UpdatedAt.Add(time.Minute),
+		DelegateID:         receiver.delegateID,
+		ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: sharedWorkspaceLaneRemovalReason},
+	})
+	if _, err := appendColdDelegateNotificationDurablyWithOpen(transcriptPath(f.stateDir, f.meta.ID), f.meta.ID, stableWatchAttentionID(state), stableWatchNotificationContent(state.Frame), state.UpdatedAt, transcript.OpenWriterForSession); err != nil {
+		t.Fatal(err)
+	}
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	if got := f.rootReceived(t, state); got != 1 {
+		t.Fatalf("the root has the news %d times, want once", got)
+	}
+	requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, state, 0)
+}
+
+// A closed delegate that had read the news leaves only its record owed, so a
+// start gives the news to nobody else.
+func TestNewsThatADelegateReadBeforeItWasClosedStaysItsOwn(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+	receiver := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_nested", f.delegateID)
+	state := watchSendOwedTo(receiver, "read", 0)
+	state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+	saveWatchSend(t, delegateCommandJournal(source), state)
+	attentionID := stableWatchAttentionID(state)
+	if _, err := appendColdDelegateNotificationDurablyWithOpen(receiver.transcriptPath, delegateChildSession(receiver), attentionID, stableWatchNotificationContent(state.Frame), state.UpdatedAt, transcript.OpenWriterForSession); err != nil {
+		t.Fatal(err)
+	}
+	appendToDelegateJournal(t, &f.idleDelegateRestoreInputFixture, attentionResolvedEvent(receiver.delegateID, attentionID), delegatestore.Event{
+		Kind:               delegatestore.EventDelegateResumabilityClosed,
+		TS:                 state.UpdatedAt.Add(time.Minute),
+		DelegateID:         receiver.delegateID,
+		ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: sharedWorkspaceLaneRemovalReason},
+	})
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	if got := f.rootReceived(t, state); got != 0 {
+		t.Fatalf("the root has the news %d times, want none", got)
+	}
+	requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, state, 0)
+	requireWatchSendReceived(t, receiver, state, 1)
+	requireNothingOwedBy(t, source)
+}
+
+func requireNothingOwedBy(t *testing.T, source idleDelegateRestoreInputFixture) {
+	t.Helper()
+	testwait.Until(t, "the source to owe nothing", func() bool {
+		stored, err := jobstore.ReadEvents(delegateCommandJournal(source))
+		return err == nil && len(jobstore.FoldWatchSends(stored).Pending) == 0
+	})
+}
+
+func (f *stoppedNewsFixture) resume(t *testing.T, root *Session, delegateID string) {
+	t.Helper()
+	if out := (delegateRuntime{owner: root}).send(tripwireCtx(t), delegateID, "go on", 0); out.result.Err != nil {
+		t.Fatal(out.result.Err)
+	}
+}
+
+// The run that begins while its source is being released cannot fetch the news.
+// The end of the release sends it on.
+func TestNewsForADelegateResumedDuringTheReleaseOfItsSource(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	f.stop(t, root)
+	f.clk.Advance(time.Minute)
+	state := f.sendOf(source, f.idleDelegateRestoreInputFixture)
+	saveWatchSend(t, delegateCommandJournal(source), state)
+	entries := []delegateRuntimeReclamationEntry{{delegateID: source.delegateID, runtime: newSession(t)}}
+	root.delegateController.beginRuntimeReleaseInFlight(entries)
+	requests := len(f.adapter.Requests())
+	f.resume(t, root, f.delegateID)
+	testwait.Until(t, "the first request of the run", func() bool { return len(f.adapter.Requests()) > requests })
+	requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, state, 0)
+	root.delegateController.endRuntimeReleaseInFlight(entries)
+	requireNothingOwedBy(t, source)
+	requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, state, 1)
+}
+
+// Two receivers of one source resume at once: the second finds the source taken
+// by the hand-over to the first, which then sees to the second as well.
+func TestNewsForTwoDelegatesResumedAtOnce(t *testing.T) {
+	f := newStoppedNewsFixture(t)
+	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+	second := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_second", "")
+	root := f.start(t, time.Unix(1_700_001_000, 0))
+	defer root.Close()
+	f.stop(t, root)
+	(&stoppedNewsFixture{idleDelegateRestoreInputFixture: second}).stop(t, root)
+	f.clk.Advance(time.Minute)
+	toFirst, toSecond := f.sendOf(source, f.idleDelegateRestoreInputFixture), f.sendOf(source, second)
+	toSecond.Key.WatchID, toSecond.DeliveryID = "watch_second", "wd_second"
+	saveWatchSend(t, delegateCommandJournal(source), toFirst)
+	saveWatchSend(t, delegateCommandJournal(source), toSecond)
+
+	c := root.delegateController
+	var refused atomic.Bool
+	// handingOver reports whether the source is taken. The clock is also read
+	// under the controller's lock, where this must not wait for it.
+	handingOver := func() bool {
+		for range 1000 {
+			if c.mu.TryLock() {
+				defer c.mu.Unlock()
+				return c.reclaiming[source.delegateID] != 0
+			}
+			runtime.Gosched()
+		}
+		return false
+	}
+	c.mu.Lock()
+	now := c.now
+	c.now = func() time.Time {
+		if !refused.Load() && handingOver() && refused.CompareAndSwap(false, true) {
+			if out := (delegateRuntime{owner: root}).send(tripwireCtx(t), second.delegateID, "go on", 0); out.result.Err != nil {
+				t.Error(out.result.Err)
+			}
+			testwait.Until(t, "the second delegate to find the source taken", func() bool {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				_, noted := c.coldWatchOwed[source.delegateID]
+				return noted
+			})
+		}
+		return now()
+	}
+	c.mu.Unlock()
+	f.resume(t, root, f.delegateID)
+	requireNothingOwedBy(t, source)
+	if !refused.Load() {
+		t.Fatal("the second delegate did not resume during the hand-over to the first")
+	}
+	requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, toFirst, 1)
+	requireWatchSendReceived(t, second, toSecond, 1)
+}
+
 func TestNewsOfAStoppedDelegateClosedWithoutAHandOverGoesToTheRootAtTheNextStart(t *testing.T) {
 	f := newStoppedNewsFixture(t)
 	source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
@@ -572,7 +843,7 @@ func TestNewsThatWaitsForAStoppedDelegateOutlivesTheProcess(t *testing.T) {
 
 				root = f.start(t, start.Add(time.Hour))
 				defer root.Close()
-				f.requireNoRun(t, root, 1)
+				f.requireNoRun(t, root, 0)
 				requests := len(f.adapter.Requests())
 				if out := (delegateRuntime{owner: root}).send(tripwireCtx(t), f.delegateID, "go on", 0); out.result.Err != nil {
 					t.Fatal(out.result.Err)
@@ -627,5 +898,8 @@ func TestNewsOfAnArmedWatchOutlivesTheClosedSession(t *testing.T) {
 	root.Close()
 	root = f.start(t, start.Add(time.Hour))
 	defer root.Close()
-	f.requireNoRun(t, root, 1)
+	f.requireNoRun(t, root, 0)
+	if owed := root.jobManager.pendingWatchSendDeliveries(nil); len(owed) != 1 {
+		t.Fatalf("the root owes %d sends after the restart, want 1", len(owed))
+	}
 }

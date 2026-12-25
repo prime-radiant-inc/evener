@@ -1750,10 +1750,17 @@ func (jm *jobManager) watchReceiverUnready(delivery pendingWatchSendDelivery) bo
 
 // waitingWatchSends is the sends for which watchReceiverUnready holds. They are
 // saved, and the receiver's return or its next run fetches them, in this process
-// or a later one, so nothing is lost when the runtime of their source ends. With
-// try it waits for no lock and reports ok only if it read both owners. The
-// caller must not hold jm.mu.
+// or a later one, so nothing is lost when the runtime of their source ends. try
+// and ok are those of owedWatchSends.
 func (jm *jobManager) waitingWatchSends(try bool) (waiting map[jobstore.WatchSendKey]bool, ok bool) {
+	return jm.owedWatchSends(try, (*delegateTreeController).newsWaitsLocked)
+}
+
+// owedWatchSends is the sends to delegates, not yet taken, for which include
+// holds; it is asked under the controller's lock about the receiver and the age
+// of the news. With try it waits for no lock and reports ok only if it read both
+// owners. The caller must not hold jm.mu.
+func (jm *jobManager) owedWatchSends(try bool, include func(c *delegateTreeController, receiverID string, savedAt time.Time) bool) (included map[jobstore.WatchSendKey]bool, ok bool) {
 	c := jm.delegateController
 	if c == nil {
 		return nil, true
@@ -1779,13 +1786,13 @@ func (jm *jobManager) waitingWatchSends(try bool) (waiting map[jobstore.WatchSen
 		return nil, false
 	}
 	defer c.mu.Unlock()
-	waiting = make(map[jobstore.WatchSendKey]bool, len(owed))
+	included = make(map[jobstore.WatchSendKey]bool, len(owed))
 	for _, delivery := range owed {
-		if c.newsWaitsLocked(delivery.state.ReceiverDelegateID, watchNewsSavedAt(delivery.cfg, delivery.state)) {
-			waiting[delivery.state.Key] = true
+		if include(c, delivery.state.ReceiverDelegateID, watchNewsSavedAt(delivery.cfg, delivery.state)) {
+			included[delivery.state.Key] = true
 		}
 	}
-	return waiting, true
+	return included, true
 }
 
 // onlyWaitingWatchSends reports whether the ended watch cfg is kept for nothing

@@ -94,6 +94,10 @@ The news of an ended watch that waits for a delegate, which its user stopped or
 whose files cannot be read, does not pin it. It is saved in the journal of its
 source, and the next process hands it over.
 
+Nor does a delegate that is set aside because its files cannot be read. The daemon
+looks at the files each minute without counting that as work, and the message that
+tells the agent of it is no input: the next process tells what was not read.
+
 Idle delegates and worktrees are preserved. An idle, resumable delegate does not
 block retirement once its whole subtree is settled and its descriptor,
 transcript, environment and lane ownership can be preserved; the delegate's

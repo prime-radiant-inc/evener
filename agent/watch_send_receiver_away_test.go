@@ -647,6 +647,163 @@ func TestWatchSendThatWasTakenOwesOnlyItsRecord(t *testing.T) {
 	}
 }
 
+// What keeps a source without a runtime from handing over its send can end after
+// its receiver has returned. The end then hands it over, once.
+func TestWatchSendOfAColdSourceGoesOutWhenItsHindranceEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// begin puts the hindrance up and returns what ends it.
+		begin func(t *testing.T, root *Session, receiver, source idleDelegateRestoreInputFixture, state jobstore.WatchSendState, refuse *atomic.Bool) (end func())
+		// runtimeOwes is set when a runtime of the source saves the send.
+		runtimeOwes bool
+	}{
+		{name: "release of a runtime that held no send", begin: func(t *testing.T, root *Session, _, source idleDelegateRestoreInputFixture, _ jobstore.WatchSendState, _ *atomic.Bool) func() {
+			c := root.delegateController
+			entries := []delegateRuntimeReclamationEntry{{delegateID: source.delegateID, runtime: newSession(t)}}
+			c.beginRuntimeReleaseInFlight(entries)
+			return func() { c.endRuntimeReleaseInFlight(entries) }
+		}},
+		{name: "release of a runtime that held the send", runtimeOwes: true, begin: func(t *testing.T, root *Session, _, source idleDelegateRestoreInputFixture, state jobstore.WatchSendState, _ *atomic.Bool) func() {
+			c := root.delegateController
+			_, sub, err := root.restoreColdDelegateAttentionRuntime(source.delegateID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oweWatchSend(t, sub.sess, state)
+			c.mu.Lock()
+			entries := []delegateRuntimeReclamationEntry{c.runtimeReclamationEntryLocked(source.delegateID)}
+			claim := c.armRuntimeReclamationClaimLocked(entries, entries)
+			c.mu.Unlock()
+			c.beginRuntimeReleaseInFlight(entries)
+			for _, entry := range entries {
+				unhookReclaimedRuntimeRecord(entry)
+			}
+			if err := c.CompleteRuntimeReclamation(claim, map[string]*Session{source.delegateID: sub.sess}); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				root.teardownReclaimedRuntimes(entries)
+				c.endRuntimeReleaseInFlight(entries)
+			}
+		}},
+		{name: "stop of the source", begin: func(_ *testing.T, root *Session, receiver, source idleDelegateRestoreInputFixture, _ jobstore.WatchSendState, _ *atomic.Bool) func() {
+			c := root.delegateController
+			emit := c.emitUpdate
+			// The stop begins once the receiver is back, before the hand-over.
+			c.emitUpdate = func(plan delegateUpdatePlan) {
+				c.mu.Lock()
+				if c.unavailable[receiver.delegateID] == nil && c.stop == nil {
+					c.stop = &delegateStopState{members: map[string]struct{}{source.delegateID: {}}}
+				}
+				c.mu.Unlock()
+				emit(plan)
+			}
+			return func() {
+				c.emitUpdate = emit
+				c.mu.Lock()
+				c.stop = nil
+				c.mu.Unlock()
+				c.wakeOwedWatchSources()
+			}
+		}},
+		{name: "a write that is refused", begin: func(_ *testing.T, root *Session, _, _ idleDelegateRestoreInputFixture, _ jobstore.WatchSendState, refuse *atomic.Bool) func() {
+			refuse.Store(true)
+			return func() {
+				refuse.Store(false)
+				root.delegateController.wakeOwedWatchSources()
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newReturnableDelegateFixture(t)
+			appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+			source := addDelegateBelow(t, &fixture, "dlg_source", "")
+			appendDelegateShellEventsAt(t, delegateCommandJournal(source))
+			addDelegateBelow(t, &fixture, "dlg_reporter", fixture.delegateID)
+			appendToDelegateJournal(t, &fixture, finishedRunEvents("dlg_reporter", "report")...)
+			state := watchSendOwedTo(fixture, "late", 0)
+			state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+			if !tc.runtimeOwes {
+				saveWatchSend(t, delegateCommandJournal(source), state)
+			}
+			heal := replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+			var refuse atomic.Bool
+			clk := agenttest.NewFakeClock()
+			root, err := restoreDelegateResourceBootstrapSessionWithClock(fixture.client, fixture.profile, fixture.rootWorkingDir, fixture.meta, fixture.stateDir, testConfig{
+				disableRestoredDelegateNotifyDrive: true,
+				sandboxProber:                      bwrapCapableProber(fixture.rootWorkingDir),
+				delegateAttentionOpenWriter: func(path, sessionID string) (*transcript.Writer, []transcript.Entry, error) {
+					// The report arrives first, so only the send meets the refusal.
+					if refuse.Load() && countAttentionEntries(t, fixture.transcriptPath, "delegate:dlg_reporter/delivery/1") != 0 {
+						return nil, nil, &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
+					}
+					return transcript.OpenWriterForSession(path, sessionID)
+				},
+			}, clk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			end := tc.begin(t, root, fixture, source, state, &refuse)
+			heal()
+			retryDelegateStorage(clk)
+			if root.delegateController.storageUnavailable(fixture.delegateID) {
+				t.Fatal("the receiver did not return")
+			}
+			requireWatchSendReceived(t, fixture, state, 0)
+			end()
+			requireWatchSendReceived(t, fixture, state, 1)
+			stored, err := jobstore.ReadEvents(delegateCommandJournal(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pending := jobstore.FoldWatchSends(stored).Pending; len(pending) != 0 {
+				t.Fatalf("the source still owes %v", pending)
+			}
+			root.delegateController.wakeOwedWatchSources()
+			requireWatchSendReceived(t, fixture, state, 1)
+			if owed := root.delegateController.coldWatchOwed; len(owed) != 0 {
+				t.Fatalf("every wake reads the journals of %v, which owe nothing", owed)
+			}
+		})
+	}
+}
+
+// News for a delegate whose files cannot be read is saved at its source. It
+// keeps no process alive, and a start with readable files hands it over once.
+func TestNewsForAnUnreadableDelegateOutlivesTheProcess(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		t.Run(fmt.Sprintf("source with a runtime=%t", live), func(t *testing.T) {
+			f := newStoppedNewsFixture(t)
+			source := addDelegateBelow(t, &f.idleDelegateRestoreInputFixture, "dlg_source", "")
+			appendDelegateShellEventsAt(t, delegateCommandJournal(source))
+			state := watchSendOwedTo(f.idleDelegateRestoreInputFixture, "waits", 0)
+			state.Key.VisibleSessionID, state.SourceDelegateID = delegateChildSession(source), source.delegateID
+			heal := replaceFileForTest(t, f.transcriptPath, zeroMiddle)
+			start := time.Unix(1_700_001_000, 0)
+			root := f.start(t, start)
+			if live {
+				_, sub, err := root.restoreColdDelegateAttentionRuntime(source.delegateID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The reminder of the restart holds retirement whatever else is owed.
+				sub.sess.mu.Lock()
+				sub.sess.steeringQueue = nil
+				sub.sess.mu.Unlock()
+				oweWatchSend(t, sub.sess, state)
+			} else {
+				saveWatchSend(t, delegateCommandJournal(source), state)
+			}
+			f.retire(t, root)
+			heal()
+			root = f.start(t, start.Add(time.Hour))
+			defer root.Close()
+			requireWatchSendReceived(t, f.idleDelegateRestoreInputFixture, state, 1)
+		})
+	}
+}
+
 // A delegate without a runtime has no loop a wake could reach, so what it owes
 // a returned delegate is handed over from its journal.
 func TestWatchSendOfAColdSourceReachesItsReturnedReceiver(t *testing.T) {

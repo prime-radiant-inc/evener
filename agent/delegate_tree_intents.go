@@ -233,6 +233,7 @@ func (c *delegateTreeController) finishEffectsLocked(decision finishDecision, cl
 		plans, cancel = c.generationFinishedPlansLocked(decision.lease, decision.deliveryID)
 		if decision.closure {
 			plans.updates[0] = closurePlan
+			plans.closedDelegateID = decision.lease.delegateID
 		}
 		c.registerDeliveryCauseLocked(decision.lease, decision.deliveryID, decision.cause)
 	}
