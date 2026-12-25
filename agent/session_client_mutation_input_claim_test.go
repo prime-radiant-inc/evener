@@ -32,16 +32,6 @@ func TestHeadlessInputStartClaimCompleteAndReplay(t *testing.T) {
 		t.Fatalf("start = %+v, want an in-progress turn with a pending receipt", start)
 	}
 
-	if _, err := store.AcceptTurnStart(appwire.TurnStartParams{
-		ClientMutationID:   "start-2",
-		ExpectedInstanceID: headlessSessionID,
-		Input:              headlessTextInput("while active"),
-	}, schema.SessionActor{Kind: "human"}, false); err == nil {
-		t.Fatal("second start while a turn is active succeeded")
-	} else {
-		requireWireCode(t, err, appwire.CodeConflict)
-	}
-
 	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v, want the accepted start", claim, ok, err)

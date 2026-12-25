@@ -308,7 +308,7 @@ type WebConfig struct {
 }
 
 // CreationIdempotencyAvailable reports whether the creation store opened cleanly
-// and can accept keyed thread/start mutations.
+// and can accept keyed thread/start and thread/fork mutations.
 func (c WebConfig) CreationIdempotencyAvailable() bool {
 	return c.CreationStore != nil && c.CreationStoreErr == nil
 }
@@ -358,10 +358,6 @@ type ResumeRequest struct {
 	// reconstruction that buildResumeArgs strips from the child's arguments,
 	// so only this field names a model the resume launches with.
 	ModelOverride string
-	// ResumedForMutation is the client mutation ID of the turn/start this
-	// launch is for, empty when no message asked for it. The daemon admits that
-	// message behind the work it takes over from the last one.
-	ResumedForMutation string
 
 	// CompletionOwned is set only by explicit thread/resume. Automatic resume
 	// retains the configured startup budget; explicit restore awaits readiness,

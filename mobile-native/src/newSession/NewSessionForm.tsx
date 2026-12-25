@@ -310,6 +310,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 					value={<RowValue text={where} tag={offline ? { text: "Offline", tone: "amber" } : null} />}
 					accessibilityLabel={["Host", where, offline ? "Offline" : null].filter(Boolean).join(", ")}
 					chevron
+					disabled={!form.storageLoaded}
 					onPress={() => navigation.navigate("Host")}
 				/>
 				<Row
@@ -318,6 +319,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 					tone={block?.field === "project" ? "danger" : "normal"}
 					value={form.cwd.trim() ? projectName(form.cwd.trim()) : "Choose a project"}
 					chevron
+					disabled={!form.storageLoaded}
 					onPress={() => navigation.navigate("Project")}
 				/>
 				{/* Information only: the hub can't start a session on a new branch
@@ -355,6 +357,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 						sub={model ? `via ${model.provider}` : undefined}
 						value={model ? model.displayName || model.model : "Hub default"}
 						chevron
+						disabled={!form.storageLoaded}
 						onPress={() => navigation.navigate("Model")}
 					/>
 				)}
@@ -378,6 +381,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 						tone={block?.field === "plugins" ? "danger" : "normal"}
 						{...pluginsLine}
 						chevron
+						disabled={!form.storageLoaded}
 						onPress={() => navigation.navigate("Plugins")}
 					/>
 				)}
@@ -388,6 +392,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 						sub={access?.detail || undefined}
 						value={access?.label}
 						chevron
+						disabled={!form.storageLoaded}
 						onPress={() => navigation.navigate("Access")}
 					/>
 				)}
@@ -404,6 +409,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 									: undefined
 						}
 						chevron
+						disabled={!form.storageLoaded}
 						onPress={() => navigation.navigate("MoreOptions")}
 					/>
 				)}

@@ -812,12 +812,16 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 				}
 				// The journal commits a delegate before its child's transcript
 				// exists, so a child that never had one owes no attention beyond
-				// the journal's. Any other missing or unreadable transcript leaves
-				// the attention unknown. The child is judged before the read, so
-				// one that starts in between is not mistaken for a lost one.
+				// the journal's. Nor does one whose transcript has no complete
+				// header: the header is its first record. Any other missing or
+				// unreadable transcript leaves the attention unknown. The child is
+				// judged before the read, so one that starts in between is not
+				// mistaken for a lost one.
 				hadTranscript := delegateChildHadTranscript(stateDir, childSessionID, aggregate)
 				fold, err := readExistingDelegateAttentionFold(transcriptPath, childSessionID)
-				if err != nil && (hadTranscript || !errors.Is(err, os.ErrNotExist)) {
+				neverRecorded := errors.Is(err, transcript.ErrMissingHeader) ||
+					errors.Is(err, os.ErrNotExist) && !hadTranscript
+				if err != nil && !neverRecorded {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
 				for _, attentionID := range fold.pendingIDs() {

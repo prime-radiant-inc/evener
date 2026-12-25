@@ -215,9 +215,6 @@ func (s *Session) prepareStableLaneDisposal(delegateID string) error {
 	if s == nil || s.delegateController == nil {
 		return errors.New("stable delegate controller unavailable")
 	}
-	if s.delegateController.storageUnavailable(delegateID) {
-		return errors.New("the delegate is temporarily unavailable, so its lane is kept")
-	}
 	_, _, plans, err := s.delegateController.closeStableWorktreeResumability(s, delegateID, stableWorktreeDisposalReason, true)
 	if err != nil {
 		return err

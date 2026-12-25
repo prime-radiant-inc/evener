@@ -634,18 +634,8 @@ func prepareColdDelegateDeliveryReplay(c *delegateTreeController, plans []delega
 	for len(queue) != 0 {
 		plan := queue[0]
 		queue = queue[1:]
-		if c.storageUnavailable(plan.ownerDelegateID) {
-			// The delivery stays pending in the journal; the owner's return
-			// plans it again.
-			c.dropDeliveryClaim(plan)
-			continue
-		}
 		committed, err := callerCommittedDelegateDelivery(c, plan)
 		if err != nil {
-			if c.noteStorageFailure(err) {
-				c.dropDeliveryClaim(plan)
-				continue
-			}
 			return nil, err
 		}
 		if !committed {
@@ -676,7 +666,7 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 	}
 	fold, err := readDelegateAttentionFold(path, sessionID)
 	if err != nil {
-		return false, delegateStorageFailure(plan.ownerDelegateID, err)
+		return false, err
 	}
 	if fold.deliveryCommits[plan.deliveryID] == "" {
 		return false, nil
@@ -687,7 +677,7 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 	}
 	writer, entries, err := open(path, sessionID)
 	if err != nil {
-		return false, delegateStorageFailure(plan.ownerDelegateID, err)
+		return false, err
 	}
 	defer func() { _ = writer.Close() }()
 	verified, err := foldDelegateAttention(entries)
@@ -793,9 +783,6 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 	}
 	attentionID := delegateAttentionID(plan.deliveryID)
 	if _, err := receiver.appendDelegateNotificationDurably(attentionID, content); err != nil {
-		if _, cold := receiver.(coldDelegateDeliveryReceiver); cold {
-			err = delegateStorageFailure(plan.ownerDelegateID, err)
-		}
 		_, completionErr := plan.controller.CompleteDelivery(token, false)
 		return delegateMutationPlans{}, errors.Join(err, completionErr)
 	}
@@ -1166,7 +1153,7 @@ func (c *delegateTreeController) deliveryReceiverLocked(ownerDelegateID string) 
 	if live := c.live[ownerDelegateID]; live != nil && live.runtime != nil {
 		return live.runtime
 	}
-	if owner := c.durable[ownerDelegateID]; owner != nil && c.unavailable[ownerDelegateID] == nil && owner.Phase == delegatestore.PhaseIdle && owner.Descriptor.TranscriptRef != "" {
+	if owner := c.durable[ownerDelegateID]; owner != nil && owner.Phase == delegatestore.PhaseIdle && owner.Descriptor.TranscriptRef != "" {
 		return coldDelegateDeliveryReceiver{
 			stateDir:      c.stateDir,
 			transcriptRef: owner.Descriptor.TranscriptRef,
@@ -1247,16 +1234,7 @@ func (s *Session) deliverDelegatedPlan(plan delegateDeliveryPlan) (delegateMutat
 		return next, err
 	}
 	if _, cold := plan.receiver.(coldDelegateDeliveryReceiver); cold {
-		next, err := deliverColdDelegatePacket(plan)
-		if err != nil && plan.controller != nil && plan.controller.noteStorageFailure(err) {
-			// The delivery stays pending in the journal; the owner's return
-			// plans it again.
-			plan.controller.dropDeliveryClaim(plan)
-			s.scheduleDelegateStorageRetry()
-			s.tellUnavailableDelegates()
-			return delegateMutationPlans{}, nil
-		}
-		return next, err
+		return deliverColdDelegatePacket(plan)
 	}
 	return deliverDelegatePacket(plan, plan.receiver)
 }
@@ -1500,6 +1478,37 @@ func (s *Session) acceptDelegateDeliveryPlan(plan delegateDeliveryPlan) (delegat
 	plans, err := deliverDelegatePacket(plan, s)
 	s.delegateDeliveryMu.Unlock()
 	return plans, false, err
+}
+
+// takeDeferredDelegateDeliveries accepts the deliveries put aside while an
+// input ran (acceptDelegateDeliveryPlan), once the input is over. An interrupted
+// or failed turn takes none of them itself, and the wake each one sent was
+// spent on the running turn. A delivery left waiting keeps its claim, which
+// holds back every later delivery of the same delegate and every start of this
+// session's own generation. A delivery that was tried and refused keeps the
+// pace of its armed retry. A closing session leaves them to the delegate
+// journal, which replays them, and one whose transcript takes no entries to
+// its next turn.
+func (s *Session) takeDeferredDelegateDeliveries() {
+	s.mu.Lock()
+	closing := s.closingOrClosedLocked()
+	s.mu.Unlock()
+	s.delegateDeliveryMu.Lock()
+	deferred := len(s.pendingDelegateDeliveries) != 0 && !s.delegateDeliveryRetry.active
+	s.delegateDeliveryMu.Unlock()
+	if closing || !deferred || s.failedClosedRefusal() != nil {
+		return
+	}
+	s.flushDelegateDeliveriesAtBoundary()
+}
+
+// flushDelegateDeliveriesAtBoundary is flushPendingDelegateDeliveries for a
+// boundary that is over whatever the flush did: a delivery it could not take
+// stays queued for its paced retry.
+func (s *Session) flushDelegateDeliveriesAtBoundary() {
+	if err := s.flushPendingDelegateDeliveries(); err != nil {
+		s.emit(warningDataFromError("delegate delivery retry at processing boundary failed", err))
+	}
 }
 
 func (s *Session) flushPendingDelegateDeliveries() error {

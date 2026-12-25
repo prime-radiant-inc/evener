@@ -7,6 +7,7 @@ import {
   needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
+  servedWithoutDaemon,
   TURN_CONTINUATION_TEXT,
 } from "@evener/appwire-client";
 // threads.ts tracks the ThreadModel for every ref currently open in a pane,
@@ -71,12 +72,17 @@ import {
   mutationErrorData,
   notificationPreservesConversation,
   notificationRoutingKey,
+  olderFrontierOf,
+  olderPageBefore,
+  oldestConnectedPosition,
   pruneBackgroundHistoryBodies,
   readDisposition,
+  refuseOlderCursor,
   resolvePendingEscalation,
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
   type ThreadSubscriptionLease,
+  UnansweredForks,
   WireError,
   wireRejectionPayload,
   wireThreadSubscriptions,
@@ -141,6 +147,8 @@ import {
 import { acknowledgeHumanNote, resetHumanNoteDrafts } from "./humanNoteDrafts";
 import { KeyedWaiters } from "./keyedWaiters";
 import {
+  effectiveWireId,
+  isUnansweredClear,
   type MutationAttachment,
   type MutationCommit,
   type MutationIntent,
@@ -451,7 +459,9 @@ export interface ThreadsStoreState {
   // default (no opts) is the lean includeTurns:false read.
   watchThread(ref: string, opts?: { includeTurns?: boolean }): Promise<void>;
   releaseWatchedThread(ref: string): void;
-  loadOlderTurns(ref: string): Promise<void>;
+  /** `afterRefusal` marks the one page that follows a refused cursor's re-read:
+   * refused again, it waits for the next demand. */
+  loadOlderTurns(ref: string, afterRefusal?: boolean): Promise<void>;
   // skillNames carries the composer's canonical skill selections for the
   // request. It is gated: a non-empty selection requires the target's
   // advertised capabilities.skillInput to be true, and a refusal throws
@@ -504,11 +514,11 @@ export interface ThreadsStoreState {
     mentions?: readonly ComposerMention[],
     compositionOwnerId?: string,
   ): Promise<void>;
-  // Removes one queued message by index and injects it as steering into the
-  // in-flight turn (issue #22). expectedEntryId, when non-empty, must match
-  // the id the daemon minted for that queue position (QueueState.IDs) - a
-  // mismatch (the queue shifted under the caller's snapshot) is a Conflict,
-  // never a wrong-message promote.
+  // Removes one queued message and injects it as steering into the in-flight
+  // turn (issue #22). expectedEntryId, when non-empty, is the id the daemon
+  // minted for that message (QueueState.IDs) and decides which one goes: the
+  // daemon finds it wherever it stands now, and does nothing when it already
+  // left the queue.
   promoteQueuedAsSteer(
     ref: string,
     index: number,
@@ -518,9 +528,10 @@ export interface ThreadsStoreState {
   ): Promise<void>;
   // Removes the queued follow-up at index so it is never consumed (issue
   // #23; also the removal half of the composer's edit-and-recompose flow).
-  // Same expectedEntryId Conflict semantics as promoteQueuedAsSteer. The
-  // authoritative removal result is owned by the asynchronous dispatcher;
-  // this resolves once the intent itself is durably committed.
+  // expectedEntryId must match the entry at index: a mismatch (the queue
+  // shifted under the caller's snapshot) is a Conflict. The authoritative
+  // removal result is owned by the asynchronous dispatcher; this resolves once
+  // the intent itself is durably committed.
   cancelQueued(ref: string, index: number, expectedEntryId: string): Promise<void>;
   setModel(ref: string, modelProvider: string, model: string): Promise<void>;
   setReasoningEffort(ref: string, level: string): Promise<void>;
@@ -1923,6 +1934,12 @@ async function applyClearResponse(targetRef: string, response: ThreadClearRespon
   await discardCanceledMutations(targetRef);
   const now = Date.now();
   const model = hydrateThread({ thread: response.thread }, targetRef, now);
+  // Before anything behind the Clear can go out. A write that fails leaves the
+  // Clear unsettled, and its replayed answer comes back here.
+  await requireMutationRuntime().storage.moveMessagesBehindClear(response.receipt.clientMutationId, {
+    threadId: model.threadId,
+    instanceId: model.instanceId,
+  });
   // The session-content clear's cache hook: the cleared model is a bare
   // hydrate with no history, so it would never match the write gates;
   // deleting the record in the same step is what keeps a cleared session's
@@ -2253,6 +2270,11 @@ export function transientRefusalRetryPending(targetRef: string): boolean {
   return transientRefusalCancels.has(targetRef);
 }
 
+// When the unanswered requests of a session no daemon runs may go out again,
+// per ref. Each may start a daemon, so while they stay unanswered the pauses
+// between them double up to a minute, the pace of an idle recovery scan.
+const daemonlessResends = new Map<string, { pauseMs: number; dueAt: number }>();
+
 function handleDiscoveredMutations(
   runtime: MutationRuntime,
   targetRefs: string[],
@@ -2319,6 +2341,8 @@ function handleDiscoveredMutations(
       // clears the storage-blocked fence.
       !refState.mutationReconciliationStorageBlocked.has(targetRef)
     ) {
+      // This ref owes no read, so no resync retries its failed replay.
+      retryFailedAcceptedCopyReplay(runtime, targetRef, refState.mutationAuthorityRefs.has(targetRef));
       // Another tab can block a shared record after this tab's snapshot.
       // Cached authority cannot settle that newly uncertain send.
       void refreshUncertainMutationAuthority(runtime, client, epoch, targetRef).catch(() => {
@@ -2345,6 +2369,7 @@ function handleDiscoveredMutations(
       !refState.mutationReconciliationStorageBlocked.has(targetRef) &&
       discoveryReadIsCurrent(targetRef)
     ) {
+      retryFailedAcceptedCopyReplay(runtime, targetRef, true);
       void hydrateDiscoveryRefForWork(runtime, client, epoch, targetRef, mutationStateGenerations.get(targetRef) ?? 0);
       continue;
     }
@@ -3947,26 +3972,48 @@ export async function resendRecoveryMutation(
   // still-displayed session cancels this resend exactly like one on the
   // destination.
   const displayedBarrier = displayedBarrierRead === undefined ? undefined : await displayedBarrierRead;
+  return dispatchRecoveryResend(runtime, clientMutationId, targetRef, () =>
+    runtime.storage.resendRecoveryResult(
+      clientMutationId,
+      intent,
+      barrier,
+      expectedRecoveryRevisions,
+      compositionOwnerId,
+      displayedBarrier,
+    ),
+  );
+}
+
+// The person's Retry of a Clear that got no answer. It goes out under its own
+// wire id, so the daemon's journal replays it if the first request landed.
+export async function retryUnansweredClear(clientMutationId: string, targetRef: string): Promise<boolean> {
+  const runtime = requireMutationRuntime();
+  await runtime.start;
+  const source = await runtime.storage.getRecovery(clientMutationId);
+  if (!source || !isUnansweredClear(source)) return false;
+  const { threadId, instanceId, method, payload, attachments, optimisticDisplay } = source;
+  const intent = { targetRef, threadId, instanceId, method, payload, attachments, optimisticDisplay };
+  const result = await dispatchRecoveryResend(runtime, clientMutationId, targetRef, () =>
+    runtime.storage.resendRecoveryResult(clientMutationId, intent),
+  );
+  return result.status === "sent";
+}
+
+async function dispatchRecoveryResend(
+  runtime: MutationRuntime,
+  clientMutationId: string,
+  targetRef: string,
+  resend: () => Promise<MutationRecoveryResendResult>,
+): Promise<MutationRecoveryResendResult> {
   // Registered around the write: the resent row is undelivered work, and a
   // fallback send must see it before the async refresh can.
-  const result = await trackOutboxWrite(
-    targetRef,
-    () =>
-      runtime.storage.resendRecoveryResult(
-        clientMutationId,
-        intent,
-        barrier,
-        expectedRecoveryRevisions,
-        compositionOwnerId,
-        displayedBarrier,
-      ),
-    (outcome) =>
-      outcome.status !== "sent"
-        ? undefined
-        : {
-            clientMutationId: outcome.record.clientMutationId,
-            undelivered: outcome.record.state !== "canceled",
-          },
+  const result = await trackOutboxWrite(targetRef, resend, (outcome) =>
+    outcome.status !== "sent"
+      ? undefined
+      : {
+          clientMutationId: outcome.record.clientMutationId,
+          undelivered: outcome.record.state !== "canceled",
+        },
   );
   if (result.status !== "sent") return result;
   const { record } = result;
@@ -4680,29 +4727,9 @@ function savedFallbackPageParams(
   gapBefore?: ThreadItemPosition,
 ): { ref: string; itemsView: "full"; itemLimit: number; before: ThreadItemPosition } | undefined {
   if (!historyFallback(model.servingFacts)) return undefined;
-  const before = gapBefore ?? oldestHeldPosition(model);
+  const before = gapBefore ?? oldestConnectedPosition(model);
   if (before === undefined) return undefined;
   return { ref, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE, before };
-}
-
-// The oldest row the display still holds: a saved-fallback page pages
-// cursor-free from it, since the live cursor names another projection.
-function oldestHeldPosition(model: ThreadModel | undefined): ThreadItemPosition | undefined {
-  let oldest: ThreadItemPosition | undefined;
-  for (const turn of model?.history?.turns ?? []) {
-    for (const item of turn.items) {
-      const position = item.position;
-      if (position === undefined) continue;
-      if (
-        oldest === undefined ||
-        position.entry < oldest.entry ||
-        (position.entry === oldest.entry && position.item < oldest.item)
-      ) {
-        oldest = position;
-      }
-    }
-  }
-  return oldest;
 }
 
 function olderItemsParams(
@@ -4899,6 +4926,7 @@ async function composerMutationIntent(
   }: ComposerSubmission,
   compositionOwnerId?: string,
 ): Promise<MutationIntent> {
+  const createdAt = Date.now();
   const model = trackedThreadModel(ref);
   // The store-side half of the skillInput gate (Task 12 gates the hub's
   // forwarding the same way): a target that does not advertise the
@@ -4938,6 +4966,7 @@ async function composerMutationIntent(
     // cleanup and Retry can compare the fused identity (instanceId ??
     // threadId) the fence uses — see discardCanceledOfInstance.
     instanceId: model?.instanceId,
+    createdAt,
     attachments: durable,
     composerText: text,
     composerMentions: durableComposerMentions(mentions),
@@ -6252,17 +6281,35 @@ function bufferPendingNotification(
 function replayHydrationNotifications(
   model: ThreadModel,
   notifications: ReceivedTranscriptUpdate[],
-): { model: ThreadModel; appliedAt: number[] } {
+): { model: ThreadModel; appliedAt: number[]; waitUnread: boolean } {
   let hydrated = model;
   const appliedAt: number[] = [];
+  let waitUnread = false;
   for (const update of notifications) {
     const folded = foldCanonicalNotification(hydrated, update.notification, update.now);
     const updated = folded.model;
     if (updated === hydrated) continue;
+    if (statusLeavesWaitUnread(update.notification, hydrated, updated)) waitUnread = true;
     hydrated = updated;
     appliedAt.push(update.now);
   }
-  return { model: hydrated, appliedAt };
+  return { model: hydrated, appliedAt, waitUnread };
+}
+
+// An older daemon's status frame carries no askPending, so the fold keeps the
+// flags of the last read. They are out of date once the session starts to
+// wait, or leaves a wait the model still shows; only a read says which
+// question waits, or that none does. Counting changes of status alone keeps
+// this to one read per change: neither a restated status nor the read itself
+// is one. A session that shut down answered nothing, so its flags stand.
+function statusLeavesWaitUnread(n: AnyNotification, before: ThreadModel, after: ThreadModel): boolean {
+  return (
+    n.method === "thread/status/changed" &&
+    n.params.askPending === undefined &&
+    before.status.type !== after.status.type &&
+    !SHUT_DOWN_STATUSES.has(after.status.type) &&
+    (after.status.type === "awaiting" || after.askPending || after.awaitingAnswer)
+  );
 }
 
 // The clientMutationIds a published model holds. A delta read names only the
@@ -6323,10 +6370,11 @@ function publishThreadHydration(
   }
 
   const live = threadsStore.getState().threads.get(ref);
-  const { model: hydrated, appliedAt } = replayHydrationNotifications(
-    preserveLiveActiveTurn(model, live),
-    pending.notifications,
-  );
+  const {
+    model: hydrated,
+    appliedAt,
+    waitUnread,
+  } = replayHydrationNotifications(preserveLiveActiveTurn(model, live), pending.notifications);
   // Normalize recorded items into outline rows and remember resident bodies
   // before background pruning strips them, matching the live-frame path so
   // captureOutlineHistory never composes display rows from a pruned model.
@@ -6380,6 +6428,12 @@ function publishThreadHydration(
     return { frameTimes: nextFrameTimes, hydrations };
   });
   settleOwnedHydration("thread", ref, outlineModel);
+  // The live fold sees none of the frames replayed here, so their read starts
+  // from this publication.
+  if (waitUnread)
+    void refreshTrackedThread(pending.client, pending.epoch, ref, true, { intent: hydrationIntentFor(ref) }).catch(
+      () => {},
+    );
   return outlineModel;
 }
 
@@ -6639,18 +6693,47 @@ async function publishAndReconcileThreadHydration(
         // Saved snapshots contain no authoritative daemon receipt history, even
         // after an incompatible daemon has been stopped. Persist uncertainty so
         // reopening that saved snapshot cannot release an already accepted send.
-        if (
-          !mutationStateAuthoritative ||
-          published.status.type === "restartRequired" ||
-          published.status.type === "notLoaded"
-        ) {
+        // Where the hub establishes that no daemon runs the session, no later
+        // read can tell either: only a request starts one, so the originals go
+        // out again. A session that waits to be resumed keeps them.
+        const live =
+          mutationStateAuthoritative &&
+          published.status.type !== "restartRequired" &&
+          published.status.type !== "notLoaded";
+        const resends =
+          !live &&
+          servedWithoutDaemon(hydration.response) &&
+          hydration.response.thread.evener.resumeRequired !== true &&
+          performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
+        if (live) {
+          daemonlessResends.delete(ref);
+        } else {
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
-            if (record.state === "submitting")
+            if (record.state === "submitting" && (!resends || record.method === "thread/clear"))
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
           }
+          // Only a message behind a parked Clear can start a stopped session,
+          // so there the Clear must not hold it: it becomes a row that the
+          // person retries or dismisses. Saved history that stands in for a
+          // failed live read says nothing of a stop.
+          if (published.status.type === "notLoaded" && !historyFallback(hydration.response)) {
+            for (const record of await runtime.storage.listOutbox(ref)) {
+              if (!current()) return;
+              if (record.method !== "thread/clear" || record.state !== "blockedUnknown") continue;
+              await runtime.storage.moveMessagesBehindClear(effectiveWireId(record), {
+                threadId: published.threadId,
+                instanceId: published.instanceId,
+              });
+              await runtime.storage.transferToRecovery(record.clientMutationId, "rejected", undefined, {
+                wireDeliveryUncertain: true,
+              });
+            }
+          }
           notifyMutationPersistence([ref]);
-        } else {
+        }
+        if (live || resends) {
           // restoreProvenAbsent reopens EVERY blockedUnknown row of the ref
           // that this read did not name. A scoped caller must reopen only its
           // own record: every other blocked row joins the set this reopen
@@ -6681,6 +6764,10 @@ async function publishAndReconcileThreadHydration(
           // the fallback's own storage failure waives it - exactly the
           // storage-blocked waiver.
           const requeued = await runtime.dispatcher.restoreProvenAbsent(ref, reopenExcludedIds);
+          if (resends && requeued.length > 0) {
+            const pauseMs = Math.min(60_000, 2 * (daemonlessResends.get(ref)?.pauseMs ?? 1_000));
+            daemonlessResends.set(ref, { pauseMs, dueAt: performance.now() + pauseMs });
+          }
           noteCommittedOutboxRows(
             ref,
             requeued.map((row) => ({ clientMutationId: row.clientMutationId, undelivered: row.state !== "canceled" })),
@@ -7310,6 +7397,11 @@ function handleNotification(n: AnyNotification): void {
   const toolSurfaceThreadRefs = changedThreads.filter((ref) =>
     toolSurfaceChanged(previousThreads.get(ref), publishableThreads?.get(ref)),
   );
+  const waitUnreadRefs = changedThreads.filter((ref) => {
+    const before = previousThreads.get(ref);
+    const after = publishableThreads?.get(ref);
+    return before !== undefined && after !== undefined && statusLeavesWaitUnread(n, before, after);
+  });
   const toolSurfaceWatchedRefs = changedWatchedThreads.filter((ref) =>
     toolSurfaceChanged(watchedThreads.get(ref), nextWatchedThreads?.get(ref)),
   );
@@ -7359,7 +7451,7 @@ function handleNotification(n: AnyNotification): void {
     });
   }
 
-  const refreshThreadRefs = new Set([...invalidatedThreadRefs, ...toolSurfaceThreadRefs]);
+  const refreshThreadRefs = new Set([...invalidatedThreadRefs, ...toolSurfaceThreadRefs, ...waitUnreadRefs]);
   const refreshWatchedRefs = new Set([...invalidatedWatchedRefs, ...toolSurfaceWatchedRefs]);
   if (refreshThreadRefs.size > 0 || refreshWatchedRefs.size > 0) {
     const client = getWiredClient();
@@ -7807,6 +7899,7 @@ async function handleReady(
 ): Promise<void> {
   const targetedResync = targetRef !== undefined;
   if (targetRef) dispatchableMutationRefs.delete(targetRef);
+  else daemonlessResends.clear();
   const runtime = getMutationRuntime();
   const discoveredPinnedRefs =
     runtime && !targetedResync
@@ -7885,35 +7978,65 @@ async function handleReady(
     await runtime.outbox.connectionReady();
     if (options?.replayAcceptedCopies) {
       for (const ref of replayRefs) {
+        failedAcceptedCopyReplays.delete(ref);
         if (authoritativePublishedRefs.has(ref)) {
           acceptedCopyReplayRefs.add(ref);
-          void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+          runAcceptedCopyReplay(runtime, ref, false);
           continue;
         }
         // A saved session publishes no live mutation authority, so nothing there
         // proves a payload replay is safe (a peer's queue verb resumes a retired
         // daemon): ask the journal for its retained copies instead, naming each
         // copy's own threadId, and leave them when the hub cannot answer.
-        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly: true });
+        runAcceptedCopyReplay(runtime, ref, true);
       }
     }
   } else if (targetRef && dispatchableMutationRefs.has(targetRef) && (options?.suppressTargetDispatch?.() ?? true)) {
     scheduleMutationDispatch(runtime, [targetRef]);
   }
-  if (
-    targetedResync &&
-    targetRef &&
-    options?.deferReplay !== true &&
-    authoritativePublishedRefs.has(targetRef) &&
-    acceptedCopyReplayRefs.has(targetRef)
-  ) {
+  if (!targetedResync || !targetRef || options?.deferReplay === true) return;
+  const authoritative = authoritativePublishedRefs.has(targetRef);
+  if (authoritative && acceptedCopyReplayRefs.has(targetRef)) {
     // One replay per ref per reconnect. Leaving the flag set made every later
     // targeted resync of this ref replay every accepted copy again, because an
     // empty authoritative set makes each of them eligible. The flag exists to
     // cover the reconnect, not to become a permanent re-send policy.
     acceptedCopyReplayRefs.delete(targetRef);
-    void runtime.dispatcher.reconcileAcceptedCopies(targetRef, new Set());
+    runAcceptedCopyReplay(runtime, targetRef, false);
+  } else {
+    retryFailedAcceptedCopyReplay(runtime, targetRef, authoritative);
   }
+}
+
+// A replay that failed resolved nothing, and a healthy ref may see no other
+// read that asks, so the ref keeps its claim to one until a replay succeeds.
+// Discovery scans and resyncs retry it, at a distance that widens with each
+// failure: a hub can refuse the same copy for as long as it waits.
+const failedAcceptedCopyReplays = new Map<string, { statusOnly: boolean; failures: number; retryAt: number }>();
+
+function runAcceptedCopyReplay(runtime: MutationRuntime, ref: string, statusOnly: boolean): void {
+  runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly }).then(
+    () => {
+      if (isCurrentMutationRuntime(runtime)) failedAcceptedCopyReplays.delete(ref);
+    },
+    () => {
+      if (!isCurrentMutationRuntime(runtime)) return;
+      const failures = (failedAcceptedCopyReplays.get(ref)?.failures ?? 0) + 1;
+      // The first retry takes the next opportunity, later ones wait up to a minute.
+      const delay = Math.min(2_000 * (2 ** (failures - 1) - 1), 60_000);
+      failedAcceptedCopyReplays.set(ref, { statusOnly, failures, retryAt: performance.now() + delay });
+    },
+  );
+}
+
+function retryFailedAcceptedCopyReplay(runtime: MutationRuntime, ref: string, authoritative: boolean): void {
+  const failed = failedAcceptedCopyReplays.get(ref);
+  if (!failed || performance.now() < failed.retryAt) return;
+  // Only a live read proves a payload replay safe; a status ask always is.
+  if (!authoritative && !failed.statusOnly) return;
+  // The attempt in flight owns the claim until it answers.
+  failed.retryAt = Number.POSITIVE_INFINITY;
+  runAcceptedCopyReplay(runtime, ref, !authoritative);
 }
 
 // rewireClient is the single place this store's onNotification/onReady
@@ -8277,6 +8400,10 @@ function requireClient(): AppwireClientLike {
   rewireClient(client);
   return client;
 }
+
+// Fork requests whose answer never came, for the life of this page. Pressing
+// the same fork again asks for the session the hub may already have made.
+const unansweredForks = new UnansweredForks();
 
 // One request on the wired client, with a wire Conflict reported as ConflictError.
 async function requestMappingConflict<M extends MethodName>(
@@ -8913,7 +9040,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     await threadsStore.getState().refreshThread(ref);
   },
 
-  async loadOlderTurns(ref) {
+  async loadOlderTurns(ref, afterRefusal = false) {
     beginHistoryHold(ref);
     try {
       // A shell's cursor belongs to whichever window the reconcile settles on;
@@ -8958,6 +9085,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (!capturedCursor && !gap) return;
       const savedPageRequest = savedFallbackPageParams(model, ref, gap?.before);
       const local = localOutlineSession(ref);
+      // The durable range has its own edge; only a memory-held one is rebased.
+      const rebase = !local && model.capabilities?.pageBefore ? olderPageBefore(model) : undefined;
       const publish = (next: ThreadModel) => {
         advanceOlderPageGeneration(ref, capturedPageGeneration);
         putThreadModel(ref, next);
@@ -8970,7 +9099,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       };
       // A memory-only page can be older than the latest authoritative read.
       // If the model rejects it, ask for the range again under that read.
-      if (!local && capturedCursor && !gap && !savedPageRequest) {
+      if (!local && capturedCursor && !gap && !savedPageRequest && !rebase) {
         const held = takePrefetchedOlderPage(ref, capturedCursor);
         if (held) {
           const merged = mergeOlderItemPage(model, held);
@@ -8982,12 +9111,19 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       }
       let page: OlderPage | undefined;
       try {
-        const params = savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before);
+        const params = savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before ?? rebase);
         page = await readOlderPage(client, params, stillOwned);
       } catch (error) {
         if (isStaleCursorError(error)) {
           if (!stillOwned()) return;
+          const refused = threadsStore.getState().threads.get(ref);
+          if (refused && capturedCursor && !savedPageRequest) putThreadModel(ref, refuseOlderCursor(refused));
+          if (afterRefusal) return;
           await refreshTrackedThread(client, capturedEpoch, capturedRef, true);
+          // The demand goes on from the read's cursor, if the read brought one.
+          const reread = threadsStore.getState().threads.get(ref);
+          if (reread?.olderCursor && olderFrontierOf(reread) !== "unknown")
+            await threadsStore.getState().loadOlderTurns(ref, true);
           return;
         }
         throw error;
@@ -9357,9 +9493,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async clearThread(ref) {
+    const createdAt = Date.now();
     const runtime = requireMutationRuntime();
     await runtime.start;
-    await enqueueCommittedMutation(clearMutationIntent(ref));
+    await enqueueCommittedMutation({ ...clearMutationIntent(ref), createdAt });
     // A clear is fenced by the model's instance id, so it can dispatch while
     // an older resync read is in flight. Its response is the newer cut and
     // retires that read in applyClearResponse.
@@ -9460,7 +9597,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async forkFromTurn(ref, opts) {
-    return requestMappingConflict("thread/fork", { ...opts, ref });
+    const client = requireClient();
+    try {
+      return await unansweredForks.send(client, { ...opts, ref }, createSecureUUID);
+    } catch (err) {
+      throw mapConflict(err);
+    }
   },
 
   async listModels(host, refresh) {
@@ -10003,6 +10145,7 @@ export function resetThreadsStoreForTests(): void {
   mutationStateGenerations.clear();
   discoveryReadGenerations.clear();
   dispatchableMutationRefs.clear();
+  daemonlessResends.clear();
   for (const cancelRetry of transientRefusalCancels.values()) cancelRetry();
   transientRefusalCancels.clear();
   for (const retry of resumeRetries.values()) retry.cancel?.();
@@ -10011,6 +10154,7 @@ export function resetThreadsStoreForTests(): void {
   dispatchReadyEpoch = -1;
   replayAcceptedCopiesOnReady = false;
   acceptedCopyReplayRefs.clear();
+  failedAcceptedCopyReplays.clear();
   pendingConsumedSettlements.clear();
   consumedQueueRows.clear();
   resetThreadOwnersForTests();

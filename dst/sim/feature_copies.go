@@ -45,6 +45,9 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"fork": (*Runner).fork,
 		"compact": func(r *Runner, c *Client, s Step) {
+			if c == nil || !c.Running() || r.pressAgain(c, false, "") != "" { // the command takes the place of what the box holds
+				return
+			}
 			r.wish(c, s, map[string]any{}, "thread/compact/start", map[string]any{"ref": nil})
 		},
 		"clear": func(r *Runner, c *Client, s Step) {
@@ -69,7 +72,6 @@ var _ = Register(&Feature{
 
 // copying is a copy that was asked for.
 type copying struct {
-	born time.Duration // when it was asked for
 	Step
 	from   int         // the conversation that it is made of
 	before string      // the message that it is made up to; "" for a copy of the whole
@@ -187,9 +189,6 @@ func (r *Runner) forkPoint(chat *Chat, marker string, found func(key string)) {
 // offered reports whether a client offers in the box of a copy what was said
 // in the conversation that it is a copy of.
 func (r *Runner) offered(chat *Chat, marker string) bool {
-	if chat != nil && chat.copying != nil && chat.copying.before == marker {
-		return true
-	}
 	return chat != nil && chat.From != nil && slices.ContainsFunc(r.Sent, func(x *Submission) bool { return x.Marker == marker && x.Chat != chat.Slot })
 }
 
@@ -222,14 +221,13 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		r.files.dropped(left)
 	case "thread/shutdown":
 		if source != nil {
-			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source, 0})
+			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source})
 		}
 	case "thread/fork":
 		s := r.copyFor(from)
 		if source == nil || s == nil {
 			return
 		}
-		s.born = asked
 		first := ""
 		if s.typed != nil || s.params != "" {
 			first = markerOf(s.Text)
@@ -245,11 +243,6 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		old := *source
 		old.Slot, old.Of, old.Gone, old.Born = 1000+len(r.Chats), source.Slot, "cleared", asked
 		r.Chats[old.Slot] = &old
-		for _, c := range r.Chats { // copies were made of what is now the old conversation
-			if c.From == source {
-				c.From = &old
-			}
-		}
 		source.Ref = r.refOf(source)
 		source.ID, source.File, source.From, source.Cut = m.Thread.ID, r.recordOf(m.Thread.ID), nil, false
 	}
@@ -336,10 +329,6 @@ func inherit(rec, source *Record) {
 	}
 }
 
-// old reports whether a conversation has the settings of a time before the run,
-// itself or from what it is a copy of.
-func (c *Chat) old() bool { return c != nil && (c.past || c.From.old()) }
-
 // checkCopy compares a copy with what it was made of: it begins with the same
 // entries, and has the messages that came before the point.
 func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
@@ -360,7 +349,7 @@ func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
 	for _, e := range source.Entries {
 		if e.Kind == "USER_INPUT" {
 			if whole {
-				if e.At.After(Epoch.Add(c.copying.born - 2*time.Second)) {
+				if e.At.After(Epoch.Add(c.Born - 2*time.Second)) {
 					break
 				}
 			} else if slices.Contains(markersIn(e.Text), c.copying.before) {

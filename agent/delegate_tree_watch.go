@@ -268,9 +268,7 @@ func (c *delegateTreeController) stopIntersectsWatchLocked(sourceID, receiverID 
 type stableWatchBootstrapSnapshot struct {
 	stateDir      string
 	storePaths    []string
-	sourceByPath  map[string]string // the delegate each store belongs to; empty for the root
 	receiverByID  map[string]stableWatchReceiverSnapshot
-	unavailable   map[string]bool
 	attentionOpen delegateAttentionWriterOpener
 	now           func() time.Time
 }
@@ -335,21 +333,17 @@ func repairStableWatchDeliveriesForBootstrap(c *delegateTreeController) error {
 	}
 	snapshot := c.stableWatchBootstrapSnapshot()
 	for _, storePath := range snapshot.storePaths {
-		sourceID := snapshot.sourceByPath[storePath]
-		for {
-			snapshot.unavailable = c.unavailableDelegateIDs()
-			if snapshot.unavailable[sourceID] {
-				break
-			}
-			err := repairStableWatchStoreForBootstrap(snapshot, storePath)
-			if err == nil {
-				break
-			}
-			// A receiver that fails is set aside, and the frames for the
-			// others go through on the next pass.
-			if c.noteStorageFailure(err) || c.noteStorageUnavailable(sourceID, err) {
-				continue
-			}
+		info, err := os.Stat(storePath)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("stat stable watch source journal: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("stable watch source journal %s is not a regular file", storePath)
+		}
+		if err := repairStableWatchStoreForBootstrap(snapshot, storePath); err != nil {
 			return err
 		}
 	}
@@ -359,8 +353,8 @@ func repairStableWatchDeliveriesForBootstrap(c *delegateTreeController) error {
 func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBootstrapSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	paths := map[string]string{
-		filepath.Join(jobsDir(c.stateDir, c.rootSessionID), "jobs.jsonl"): "",
+	paths := map[string]struct{}{
+		filepath.Join(jobsDir(c.stateDir, c.rootSessionID), "jobs.jsonl"): {},
 	}
 	receivers := map[string]stableWatchReceiverSnapshot{
 		"": {sessionID: c.rootSessionID, transcriptRef: "local:" + c.rootSessionID},
@@ -370,7 +364,7 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 			continue
 		}
 		descriptor := aggregate.Descriptor
-		paths[filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl")] = id
+		paths[filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl")] = struct{}{}
 		receivers[id] = stableWatchReceiverSnapshot{
 			sessionID:     descriptor.ChildSessionID,
 			transcriptRef: descriptor.TranscriptRef,
@@ -384,7 +378,6 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 	return stableWatchBootstrapSnapshot{
 		stateDir:      c.stateDir,
 		storePaths:    storePaths,
-		sourceByPath:  paths,
 		receiverByID:  receivers,
 		attentionOpen: c.attentionOpen,
 		now:           c.now,
@@ -392,16 +385,6 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 }
 
 func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, storePath string) (err error) {
-	info, err := os.Stat(storePath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("stat stable watch source journal: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("stable watch source journal %s is not a regular file", storePath)
-	}
 	// Read before opening: opening a store decodes its whole journal, and is
 	// needed only to acknowledge a watch send or to cut a torn tail.
 	eventsLog, diagnostics, err := jobstore.ReadEventsWhere(storePath, func(event *jobstore.Event) bool { return event.WatchSend != nil })
@@ -420,8 +403,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 	pending := make([]jobstore.WatchSendState, 0, len(folded.Pending))
 	current := make(map[stableWatchDeliveryIdentity]struct{}, len(folded.Pending))
 	for _, state := range folded.Pending {
-		// A frame for an unavailable receiver stays pending in its source.
-		if state != nil && state.StableReceiver && !snapshot.unavailable[state.ReceiverDelegateID] {
+		if state != nil && state.StableReceiver {
 			pending = append(pending, *state)
 			current[stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}] = struct{}{}
 		}
@@ -434,7 +416,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 	})
 	for _, state := range exactUnacknowledgedStableWatchSends(eventsLog) {
 		identity := stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}
-		if _, isCurrent := current[identity]; isCurrent || snapshot.unavailable[state.ReceiverDelegateID] {
+		if _, isCurrent := current[identity]; isCurrent {
 			continue
 		}
 		receiver, ok := snapshot.receiverByID[state.ReceiverDelegateID]
@@ -450,7 +432,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 		}
 		fold, err := readDelegateAttentionFold(path, sessionID)
 		if err != nil {
-			return delegateStorageFailure(state.ReceiverDelegateID, err)
+			return err
 		}
 		if _, exists := fold.content[stableWatchAttentionID(state)]; !exists {
 			continue
@@ -497,7 +479,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 			open = transcript.OpenWriterForSession
 		}
 		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, stableWatchAttentionID(state), stableWatchNotificationContent(state.Frame), now, open); err != nil {
-			return delegateStorageFailure(state.ReceiverDelegateID, err)
+			return err
 		}
 		if err := store.Append(jobstore.Event{
 			Kind:      jobstore.EventWatchSendDelivered,

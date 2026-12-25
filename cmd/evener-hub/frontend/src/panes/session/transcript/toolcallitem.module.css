@@ -554,7 +554,6 @@
  * box by 6px on each side. Against the right edge of the turn's reading
  * measure that overhang escaped the row, and the transcript's scroll
  * containers turned it into a horizontal scrollbar across the whole pane.
- * `npm run overflowguard` measures this; it fails if the glyph comes back.
  *
  * The rotation turns the SQUARE svg, never a wrapper: any wrapper taller
  * than it is wide (this span used to be 1lh tall for first-line pinning)

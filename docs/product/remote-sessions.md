@@ -2,7 +2,10 @@
 
 A session on a connected host is addressed by a host-qualified ref such as
 `m5max:<id>`. The controller routes reads and actions to the hub on that host;
-the session itself runs on the owning machine.
+the session itself runs on the owning machine. The ref stays the same
+when a Clear replaces the session behind it, so a forwarded read or action
+names the session by its ref and carries a thread ID only if the caller gave
+one.
 
 ## Effective capability
 
@@ -37,6 +40,45 @@ The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/status/changed` notification, so a status frame cannot re-enable an
 action the read path masked.
 
+A fork of a remote session carries the client's `clientMutationId` to the owning
+hub when that hub announces `threadForkIdempotency`, so asking again after a lost
+answer returns the fork it already made. An older owning hub receives the fork
+without the id and makes a session for every request.
+
+## Messages between hosts
+
+Sessions on a controller and on a host connected to it can list and
+[message](session-input.md#messages-from-other-sessions) each other, in both
+directions. A session asks its own hub, which asks the hub at the other end of
+the bridge.
+
+The controller opens the bridge and identifies itself, then either hub can send
+requests over it. The controller answers a host's hub for two operations only:
+listing sessions and messaging one. Each hub answers for its own sessions, so
+two hosts of the same controller cannot reach each other through it. A slow
+listing or a message that resumes a session does not hold other requests on the
+bridge.
+
+| Reader | Session it reads about | Ref |
+| --- | --- | --- |
+| Session on the controller | On the host | `<host name>:<id>` |
+| Session on the host | On the controller | `<controller hub ID>:<id>` |
+
+Two hubs can each be a host of the other. While a hub's own bridge to the other
+is up, it lists and names that hub once, by host name. When only the other hub's
+bridge is up, it goes by hub ID and the host is listed as unreachable. A ref
+under the hub ID works while the other hub's bridge is up. Hubs recognize each
+other by the ID each reports when a bridge opens. That ID never renames a
+configured host or changes where its messages go, and an ID that two hosts report
+matches neither. A host entry that leads back to the same hub is ignored.
+
+The receiving hub takes the first part of a sender's ref from the connection and
+never from the message. For a controller, that part rests on the hub ID it
+reports, which is not proof of identity. `peer_messaging` must be on at both
+ends. A listing names the hosts it could not reach and still returns the rest. A
+message to a host that is not connected is refused. When the bridge drops before
+the answer arrives, the sender is told the message may have been delivered.
+
 ## Changing models
 
 The web and native iOS model choosers and their `/model` commands list the models on the
@@ -53,6 +95,21 @@ without reopening the picker or reloading the page. Only that hub's rows are
 affected; another hub's cached list and the controller's own models keep their
 cache behavior.
 
+## Starting a session on a remote host
+
+The iPhone's New session form reads the chosen host's models, launch defaults,
+harnesses, recent projects and the project's branch from that host's hub, and
+follows the controller's host list while it is open. When the host comes back,
+or the list shows it attached after it refused one of those reads as
+unavailable, the form reads all of them again without being reopened. This
+covers a controller restart, a detached host, and a form opened while the host
+is still attaching. A host that stays attached is not read again on each poll:
+a read it refuses twice waits until the host has left and returned.
+
+The reread keeps the draft as the person left it, including an effort changed
+while the reread is out. A chosen model stays chosen while the host still
+offers it. While a start or a host change is out, the reread waits for it.
+
 ## Sending to a shut-down remote session
 
 A remote session with no running daemon reports `notLoaded`. When its host
@@ -60,13 +117,6 @@ advertises Send, the controller advertises Send too, and the first message
 resumes the session on its own host, the same as a local shut-down session.
 The host's hub owns that lifecycle; the controller does not spawn a daemon on
 the remote machine.
-
-## Acting on a session after Clear
-
-Clear gives a session a new conversation and keeps its reference. Sends,
-steers, Stop, approvals and helper stops reach a remote session by that
-reference, so they keep working after Clear, the same as on the hub that owns
-the session.
 
 ## Documents and downloads
 
@@ -107,10 +157,12 @@ Older history is read from the host's hub while it is connected, because a
 recorded command or turn can still change after it was first read. A page the
 controller has already read in full is served from its retained window while the
 host is detached, so continuing that page keeps working; only a page outside the
-retained window needs the connection back. Work that ended on the host meanwhile
-still shows as running there. When the host is back, the controller tells
-subscribed clients to read again; the iPhone then corrects the older pages it
-holds [in place](history-content.md).
+retained window needs the connection back. The window holds each item, and each
+turn's status and usage, as last observed: a page that reaches only part of a turn
+updates that turn for all of its retained items. Work that ended on the host
+meanwhile still shows as running there. When the host is back, the controller
+tells subscribed clients to read again; the iPhone then corrects the older pages
+it holds [in place](history-content.md).
 
 ## Related
 

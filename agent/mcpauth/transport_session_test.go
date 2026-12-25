@@ -1026,6 +1026,17 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		saveStoreTestToken(t, store, recA)
 
 		auth := NewAuthenticator(store, combinedClient)
+		// The abandoned refresh reads this clock between deciding to record its
+		// challenge and taking the challenge lock. The sign-out lands there.
+		var refreshFailed, signedOut atomic.Bool
+		auth.Now = func() time.Time {
+			if refreshFailed.Load() && signedOut.CompareAndSwap(false, true) {
+				if _, err := NewTokenManager(store, ManagerOptions{HTTPClient: combinedClient}).Logout(context.Background(), endpoint); err != nil {
+					t.Errorf("Logout: %v", err)
+				}
+			}
+			return transportTestNow
+		}
 		t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
 		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
 		if err != nil {
@@ -1056,16 +1067,26 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		cancelReq()
 		<-errCh
 
-		if err := store.DeleteChallenge(endpoint); err != nil {
-			t.Fatalf("DeleteChallenge: %v", err)
-		}
+		refreshFailed.Store(true)
 		unblockToken()
 		if err := auth.WaitPendingRefreshes(context.Background()); err != nil {
 			t.Fatalf("WaitPendingRefreshes: %v", err)
 		}
-		stored, found, loadErr := store.LoadToken(oauthURL, endpoint)
-		if loadErr != nil || !found || stored.State != TokenStateReauthRequired {
-			t.Fatalf("abandoned failed refresh token = (%+v, found=%v, err=%v), want reauth_required", stored, found, loadErr)
+		if !signedOut.Load() {
+			t.Fatal("the abandoned refresh never reached its challenge record")
+		}
+		if stored, found, err := store.LoadToken(oauthURL, endpoint); err != nil || found {
+			t.Fatalf("token after logout = (%+v, found=%v, err=%v), want none", stored, found, err)
+		}
+		if ch, found, err := store.LoadChallenge(endpoint); err != nil || found {
+			t.Fatalf("abandoned refresh recorded a challenge after logout: (%+v, found=%v, err=%v)", ch, found, err)
+		}
+		signedOutFP, err := store.CredentialFingerprint(endpoint)
+		if err != nil {
+			t.Fatalf("CredentialFingerprint: %v", err)
+		}
+		if got := clientBoundFingerprint(t, client); got == signedOutFP {
+			t.Fatalf("abandoned refresh stamped the signed-out fingerprint %q", got)
 		}
 	})
 }

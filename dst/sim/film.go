@@ -154,7 +154,11 @@ func (r *Runner) film(f *Film) {
 			}
 		}
 	}
+	look := w.OnStill
 	w.OnStill = func() {
+		if look != nil {
+			look()
+		}
 		for _, c := range w.Clients {
 			if !c.changed {
 				continue

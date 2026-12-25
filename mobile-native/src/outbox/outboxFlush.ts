@@ -10,6 +10,9 @@
 // A session screen owns its own target; the flush only settles one that has
 // something waiting, for a screen under the Reader or a subagent, which
 // doesn't read while it's covered.
+// A message whose outcome is uncertain keeps the flush coming back, for a
+// screen's target too: it reads the session again after growing pauses until
+// the message is settled, since nothing else may ever wake that session.
 //
 // The flush opens targets; the runtime sends. A settle's reconcile dispatches
 // everything already waiting (reconcileAuthoritativeRead, dispatchTargets),
@@ -41,7 +44,7 @@ export interface FlushRuntime {
 		hubId: string,
 		targetRef: string,
 		client: AppwireClientLike,
-		options?: { mayResumeFenced?: () => Promise<boolean> },
+		options?: { mayResumeFenced?: () => Promise<boolean>; rereadOpen?: boolean },
 	): Promise<SettleResult>;
 	subscribeStorage(listener: (targetRefs: readonly string[]) => void): () => void;
 }
@@ -79,8 +82,12 @@ export class OutboxFlush {
 	private unsubscribe: (() => void) | null = null;
 	/** A look again after a read of storage or of a session failed, how many
 	 * looks failed in a row, and how many such reads have failed on this
-	 * connection (a look that met one doesn't count as a success). */
+	 * connection (a look that met one doesn't count as a success, and nor does
+	 * one that found an uncertain message). */
 	private retry: ReturnType<typeof setTimeout> | null = null;
+	/** What that look settles: the targets that couldn't be read, or null for
+	 * every stored one, when storage couldn't list them. */
+	private unread: Set<string> | null = new Set();
 	private failures = 0;
 	private readFailures = 0;
 
@@ -115,7 +122,12 @@ export class OutboxFlush {
 
 	/** Looks again, for a session screen that let go of its target while the
 	 * connection was live. */
-	async flush(): Promise<void> {
+	flush(): Promise<void> {
+		return this.look(null);
+	}
+
+	/** Settles every stored target, or those in `only`. */
+	private async look(only: ReadonlySet<string> | null): Promise<void> {
 		const { hubId, client, generation } = this;
 		if (hubId === null || client === null || client.state !== "ready") return;
 		let runtime: FlushRuntime;
@@ -131,11 +143,13 @@ export class OutboxFlush {
 		} catch {
 			// Storage failed before anything was claimed: look again after a
 			// backoff while this connection lasts, as the Board retries a read.
-			this.retryLater(generation);
+			this.retryLater(generation, only);
 			return;
 		}
 		if (generation !== this.generation) return;
-		this.clearRetry();
+		// A look at every target covers what a pending one would settle.
+		if (only === null) this.clearRetry();
+		else keys = keys.filter((key) => only.has(key));
 		const readFailures = this.readFailures;
 		// Every target settles at once, as the web's handleReady does, so a read
 		// the hub is slow to answer holds up no other. A claim is taken before a
@@ -154,8 +168,12 @@ export class OutboxFlush {
 					if (claim.settling) this.touched.add(key);
 					else this.owned.delete(key);
 				}
-				if (this.owned.has(key)) return undefined;
-				return this.settle(runtime, key, hubId, target.ref, client).catch(() => undefined);
+				const held = this.owned.get(key);
+				const settle =
+					held === undefined
+						? this.settle(runtime, key, hubId, target.ref, client)
+						: this.settleAgain(runtime, key, held, hubId, target.ref, client);
+				return settle.catch(() => undefined);
 			}),
 		);
 		// A look that met no storage failure ends the run of failures.
@@ -200,22 +218,27 @@ export class OutboxFlush {
 			this.settlingForScreens.set(key, mark);
 			try {
 				// Settle only when the target holds a message that still needs
-				// sending; a covered screen with nothing owed needs no read at all.
-				if (await this.waiting(runtime, key)) {
+				// sending or whose outcome is uncertain; a covered screen with
+				// nothing owed needs no read at all.
+				const uncertain = await this.uncertain(runtime, key);
+				if (uncertain) this.readFailures += 1;
+				if (uncertain || (await this.waiting(runtime, key))) {
 					// The runtime asks the predicate only when it sees a fence, so a
 					// healthy settle pays no extra storage read.
 					const answer = await runtime.settleTarget(hubId, ref, client, {
 						mayResumeFenced: () => this.messageWaiting(runtime, key),
+						rereadOpen: uncertain,
 					});
 					// The screen is not reading here, and a resume writes nothing, so
 					// this path owns the follow-up for a settle that resumed but could
 					// not finish - the same reason the claim path does.
 					if (answer === "resumed") this.retryTargetSoon();
-					// The session or storage couldn't be read: look again after the
-					// backoff, since the message behind it is still waiting.
-					else if (answer === "retry") {
+					// The session or storage couldn't be read, or the read couldn't
+					// tell: look again after the backoff, since the message is still
+					// waiting.
+					else if (await this.unsettled(runtime, key, answer)) {
 						this.readFailures += 1;
-						this.retryLater(generation);
+						this.retryLater(generation, [key]);
 					}
 				}
 			} catch {
@@ -223,7 +246,7 @@ export class OutboxFlush {
 				// (changed() leaves it to the screen), so retry on the backoff, as
 				// the claim path does.
 				this.readFailures += 1;
-				this.retryLater(generation);
+				this.retryLater(generation, [key]);
 			} finally {
 				if (this.settlingForScreens.get(key) === mark) this.settlingForScreens.delete(key);
 			}
@@ -234,6 +257,7 @@ export class OutboxFlush {
 		this.touched.delete(key);
 		let settled = false;
 		try {
+			if (await this.uncertain(runtime, key).catch(() => false)) this.readFailures += 1;
 			// A read an older connection started can't land here: bind() lets
 			// that connection's claims go, and the runtime answers a read for a
 			// registration that is gone or replaced with "stale", before it
@@ -255,11 +279,12 @@ export class OutboxFlush {
 			// is a fence or a refused resume and waits as it always did.
 			if (answer === "resumed") this.retryTargetSoon();
 			// The session couldn't be read while the connection stayed up, such as
-			// one on a machine this hub has lost. Only a message still to be sent is
+			// one on a machine this hub has lost, or the read couldn't tell what
+			// became of a message. Only a message still to be sent or settled is
 			// worth asking again for, and storage that can't say may hold one.
-			else if (answer === "retry" && (await this.waiting(runtime, key).catch(() => true))) {
+			else if (await this.unsettled(runtime, key, answer).catch(() => true)) {
 				this.readFailures += 1;
-				this.retryLater(generation);
+				this.retryLater(generation, [key]);
 			}
 		} catch {
 			// A malformed answer or a storage failure: let go.
@@ -267,6 +292,21 @@ export class OutboxFlush {
 		claim.settling = false;
 		if (settled) await this.releaseIfDone(runtime, key, claim, generation);
 		else this.letGo(key, claim);
+	}
+
+	/** Settles a target the flush already holds once more, for a message there
+	 * that is uncertain: its registration stays open for what waits behind that
+	 * message, but no read is out for it. */
+	private async settleAgain(
+		runtime: FlushRuntime,
+		key: string,
+		claim: Claim,
+		hubId: string,
+		ref: string,
+		client: AppwireClientLike,
+	): Promise<void> {
+		if (claim.settling || !(await this.uncertain(runtime, key))) return;
+		if (this.release(key, claim)) await this.settle(runtime, key, hubId, ref, client);
 	}
 
 	/** Lets go of a target the flush couldn't settle. A record that landed on
@@ -301,32 +341,31 @@ export class OutboxFlush {
 	 * that screen's here: its records come from the screen, or bring their own
 	 * settle (a message sent from a screen above it), and settling it on every
 	 * change would re-read after each unknown outcome and could resend in a
-	 * loop. */
+	 * loop. A message left uncertain is looked at again, whoever holds the
+	 * target, but only after the backoff. */
 	private changed(runtime: FlushRuntime, keys: readonly string[]): void {
 		let unclaimed = false;
 		for (const key of keys) {
 			const claim = this.owned.get(key);
-			if (claim !== undefined) {
-				if (claim.settling) this.touched.add(key);
-				else void this.releaseIfDone(runtime, key, claim, this.generation);
+			if (claim?.settling) {
+				this.touched.add(key);
 				continue;
 			}
 			const target = parseTargetKey(key);
-			if (
-				target !== null &&
-				target.hubId === this.hubId &&
-				runtime.targetClient(target.hubId, target.ref) === undefined
-			)
-				unclaimed = true;
+			if (target === null || target.hubId !== this.hubId) continue;
+			const holder = runtime.targetClient(target.hubId, target.ref);
+			if (claim !== undefined) void this.releaseIfDone(runtime, key, claim, this.generation);
+			else if (holder === undefined) unclaimed = true;
+			else if (holder === this.client) void this.retryIfUncertain(runtime, key, this.generation);
 		}
 		if (unclaimed) void this.flush().catch(() => undefined);
 	}
 
 	/** A target is done once nothing on it is waiting to be sent: what's left
-	 * is settled, or waits for you in its session (a message it couldn't
-	 * confirm, or one a Stop held). When storage can't say, the claim goes
-	 * and the flush looks again after the backoff, rather than holding the
-	 * target until the next reconnect or storage change. */
+	 * is settled, waits for you in its session (one a Stop held), or is
+	 * uncertain and looked at again after the backoff. When storage can't say,
+	 * the claim goes and the flush looks again after the backoff too, rather
+	 * than holding the target until the next reconnect or storage change. */
 	private async releaseIfDone(runtime: FlushRuntime, key: string, claim: Claim, generation: number): Promise<void> {
 		let waiting: boolean;
 		try {
@@ -334,32 +373,59 @@ export class OutboxFlush {
 		} catch {
 			if (!this.release(key, claim)) return;
 			this.readFailures += 1;
-			this.retryLater(generation);
+			this.retryLater(generation, [key]);
 			return;
 		}
 		if (!waiting) this.release(key, claim);
+		await this.retryIfUncertain(runtime, key, generation);
 	}
 
-	/** Looks again after the Board's backoff (reconnectDelay: 1, 2, 4, 8 and
-	 * 16 seconds, then every 30), while the connection the failed look ran on
-	 * is still bound; bind() stops it. */
-	private retryLater(generation: number): void {
-		if (generation !== this.generation || this.retry !== null) return;
+	private async retryIfUncertain(runtime: FlushRuntime, key: string, generation: number): Promise<void> {
+		if (await this.uncertain(runtime, key).catch(() => false)) this.retryLater(generation, [key]);
+	}
+
+	/** Looks again at `keys` (null for every target) after the Board's backoff
+	 * (reconnectDelay: 1, 2, 4, 8 and 16 seconds, then every 30), while the
+	 * connection the failed look ran on is still bound; bind() stops it. The
+	 * targets that could be read stay out of it: one whose resume was refused
+	 * would be resumed again each time. */
+	private retryLater(generation: number, keys: Iterable<string> | null): void {
+		if (generation !== this.generation) return;
+		if (keys === null) this.unread = null;
+		else for (const key of keys) this.unread?.add(key);
+		if (this.retry !== null) return;
 		this.failures += 1;
 		this.retry = setTimeout(() => {
-			this.retry = null;
-			void this.flush().catch(() => undefined);
+			const { unread } = this;
+			this.clearRetry();
+			void this.look(unread).catch(() => undefined);
 		}, reconnectDelay(this.failures));
 	}
 
 	private clearRetry(): void {
 		if (this.retry !== null) clearTimeout(this.retry);
 		this.retry = null;
+		this.unread = new Set();
 	}
 
 	private async waiting(runtime: FlushRuntime, key: string): Promise<boolean> {
 		const records = await runtime.storage.listOutbox(key);
 		return records.some((record) => record.state === "submitting");
+	}
+
+	/** Whether this target holds a message whose outcome the session still has
+	 * to tell. */
+	private async uncertain(runtime: FlushRuntime, key: string): Promise<boolean> {
+		const records = await runtime.storage.listOutbox(key);
+		return records.some((record) => record.state === "blockedUnknown");
+	}
+
+	/** Whether a settle that answered this has to be repeated: it learned
+	 * nothing about a session something waits for, or left a message uncertain.
+	 * A fence waits for you to resume the session. */
+	private async unsettled(runtime: FlushRuntime, key: string, answer: SettleResult): Promise<boolean> {
+		if (answer === "blocked") return false;
+		return (answer === "retry" && (await this.waiting(runtime, key))) || (await this.uncertain(runtime, key));
 	}
 
 	/** Whether this target holds a message that still needs delivering. This is

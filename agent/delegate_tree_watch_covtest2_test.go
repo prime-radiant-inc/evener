@@ -113,11 +113,9 @@ func TestRepairStableWatchDeliveriesForBootstrap_DirectoryStoreFile(t *testing.T
 	if err := os.MkdirAll(storePath, 0o755); err != nil {
 		t.Fatalf("mkdir store path: %v", err)
 	}
-	if err := repairStableWatchDeliveriesForBootstrap(c); err != nil {
-		t.Fatalf("one delegate's journal failed the whole repair: %v", err)
-	}
-	if !c.storageUnavailable("dlg_target") {
-		t.Fatal("the delegate whose journal cannot be read was not set aside")
+	err := repairStableWatchDeliveriesForBootstrap(c)
+	if err == nil {
+		t.Fatal("expected error for directory store file")
 	}
 }
 

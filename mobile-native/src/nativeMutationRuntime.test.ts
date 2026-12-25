@@ -1188,6 +1188,75 @@ test("Send now on a message a Stop held sends it after that Stop", async () => {
 	await runtime.stop();
 });
 
+// A Stop goes out behind a message it held, and its answer is lost with the
+// connection. The next read is `saved`; one more message is written after it.
+async function loseStopThenRead(status: string, facts: object, resumeRequired = false) {
+	let nextId = 0;
+	const runtime = new NativeMutationRuntime(openDatabase(), {
+		createMutationId: () => `mutation-${++nextId}`,
+	});
+	const client = new FakeClient("connecting");
+	client.on("turn/start", appliedReceipt);
+	client.on("turn/interrupt", () => {
+		throw new Error("connection lost");
+	});
+	await registerAndStart(runtime, client);
+	await runtime.submit(request("send"));
+	await runtime.submit(request("interrupt"));
+	client.emitStateChange("ready");
+	const live = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await runtime.reconcileAuthoritativeRead(live!, readResponse("ref-1"));
+	await vi.waitFor(async () =>
+		expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "submitting", attempted: true }),
+	);
+	client.emitStateChange("reconnecting");
+	client.emitStateChange("ready");
+	const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	const outcome = await runtime.reconcileAuthoritativeRead(lease!, {
+		...readResponse("ref-1", { status, authoritative: false, resumeRequired }),
+		...facts,
+	});
+	await runtime.submit(request("send"));
+	const starts = () =>
+		client.calls
+			.filter((call) => call.method === "turn/start")
+			.map((call) => (call.params as { clientMutationId: string }).clientMutationId);
+	return { runtime, client, outcome, starts };
+}
+
+test("a Stop whose session lost its daemon lets the next message go", async () => {
+	const { runtime, client, starts } = await loseStopThenRead("notLoaded", { servedFrom: "saved-index" });
+	await vi.waitFor(() => expect(starts()).toEqual(["mutation-3"]));
+	expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
+	expect(client.calls.filter((call) => call.method === "turn/interrupt")).toHaveLength(1);
+	// What the Stop held waits for the person, as after an answered one.
+	expect(await runtime.storage.getOutbox("mutation-1")).toMatchObject({ state: "canceled" });
+	expect(await runtime.storage.readStopEpoch(nativeMutationTargetKey("hub-1", "ref-1"))).toBe(1);
+	await runtime.stop();
+});
+
+test.each([
+	["the live read failed", "notLoaded", { servedFrom: "saved-index", fallbackReason: "live-read-failed" }],
+	["the hub sends no serving facts", "notLoaded", {}],
+	["the daemon needs a restart", "restartRequired", { servedFrom: "saved-index" }],
+])("a lost Stop keeps its place while its daemon may still run: %s", async (_name, status, facts) => {
+	const { runtime, starts } = await loseStopThenRead(status, facts);
+	await runtime.connectionReady();
+	expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "blockedUnknown" });
+	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: false });
+	expect(starts()).toEqual([]);
+	await runtime.stop();
+});
+
+test("a lost Stop settles on a stopped session that needs a resume, and messages wait for that resume", async () => {
+	const { runtime, outcome, starts } = await loseStopThenRead("notLoaded", { servedFrom: "saved-index" }, true);
+	expect(outcome).toBe("blocked");
+	expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
+	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: false });
+	expect(starts()).toEqual([]);
+	await runtime.stop();
+});
+
 test("cleanup of an old registration cannot remove a replacement for the same target", async () => {
 	const runtime = new NativeMutationRuntime(openDatabase(), {
 		createMutationId: () => "mutation-1",
@@ -2247,6 +2316,53 @@ test("a settling read that fails leaves the target blocked, sends nothing and as
 	await expect(runtime.settleTarget("hub-1", "ref-1", client)).resolves.toBe("retry");
 
 	expect(client.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
+	await runtime.stop();
+});
+
+// No later read can send or settle what the phone holds for a session that is
+// gone, so its messages go back to the person instead of waiting for ever.
+test.each([
+	["was deleted", new WireError("deleted", -32011, { mutationOutcome: "targetDeleted", retryDisposition: "none" })],
+	[
+		"is not known to the hub",
+		new WireError("thread not found: thread-1", -32014, { evenerErrorInfo: "sessionUnavailable" }),
+	],
+])("a settling read of a session that %s gives its messages back", async (_what, refusal) => {
+	let next = 0;
+	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => `mutation-${(next += 1)}` });
+	const client = new FakeClient("ready");
+	client.on("thread/read", () => readResponse("ref-1"));
+	client.on("turn/start", appliedReceipt);
+	await registerAndStart(runtime, client);
+	const key = nativeMutationTargetKey("hub-1", "ref-1");
+	const other = nativeMutationTargetKey("hub-1", "ref-2");
+	// One the hub accepted and no read has shown yet, one without an answer, one
+	// still to send, and another session's.
+	await runtime.settleTarget("hub-1", "ref-1", client);
+	await runtime.submit(request("send"));
+	await vi.waitFor(async () => expect(await runtime.storage.listOptimistic(key)).toHaveLength(1));
+	runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await runtime.submit(request("send"));
+	await runtime.storage.markAttempted("mutation-2");
+	await runtime.storage.markUnknown("mutation-2", "blockedUnknown");
+	await runtime.submit(request("queue"));
+	await runtime.submit({ ...request("send"), targetRef: "ref-2" });
+	client.on("thread/read", () => Promise.reject(refusal));
+	const changed: (readonly string[])[] = [];
+	runtime.subscribeStorage((keys) => changed.push(keys));
+
+	await expect(runtime.settleTarget("hub-1", "ref-1", client)).resolves.toBe("blocked");
+
+	expect(await runtime.storage.listOutbox(key)).toEqual([]);
+	expect(await runtime.storage.listOptimistic(key)).toEqual([]);
+	const back = await runtime.storage.listRecovery(key);
+	expect(back.map((row) => [row.clientMutationId, row.recoveryKind])).toEqual([
+		["mutation-1", "orphaned"],
+		["mutation-2", "orphaned"],
+		["mutation-3", "orphaned"],
+	]);
+	expect(changed.flat()).toContain(key);
+	expect(await runtime.storage.listOutbox(other)).toHaveLength(1);
 	await runtime.stop();
 });
 

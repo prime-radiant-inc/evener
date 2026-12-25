@@ -25,7 +25,6 @@ struct NewSessionSheet: View {
     @State private var focusedOnOpen = false
     /// A start has been out long enough to say so. Most land before.
     @State private var slowStart = false
-    @State private var harnessError: String?
 
     var body: some View {
         let launch = hub.launch
@@ -41,16 +40,14 @@ struct NewSessionSheet: View {
                 // A picker that opens takes the prompt's focus away. Otherwise
                 // the system gives the prompt its keyboard back on the way
                 // back, over the rows the person came back to read.
-                SetupSection(launch: launch, hubName: app.hubName, harnessError: harnessError, openingPicker: { promptFocused = false })
+                SetupSection(launch: launch, hubName: app.hubName, harnessError: launch.harnessesError?.localizedDescription, openingPicker: { promptFocused = false })
                     .disabled(!editable)
             }
             .listSectionSpacing(.compact)
             .scrollDismissesKeyboard(.interactively)
             .task(id: [launch.source, String(launch.isReady)]) {
-                harnessError = nil
                 guard launch.isReady else { return }
-                do { try await launch.loadHarnesses() }
-                catch { if !Task.isCancelled { harnessError = error.localizedDescription } }
+                try? await launch.loadHarnesses()
             }
             .task(id: launch.submitting) {
                 slowStart = false

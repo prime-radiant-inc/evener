@@ -14,15 +14,17 @@ are a report: nothing blocks a pull request on them.
 | `small-modules` | `auth`, `envvars`, `execsupport`, `identifier` and `invariant` |
 | `web` | The frontend, then one row per directory under its `src` |
 | `client` | The shared TypeScript package in `appwire-client/typescript`, as the frontend's test run reaches it |
+| `ios-kit` | The Swift sources of `ios/Packages/EvenerKit`, without the generated wire types |
 
-The native app and the Swift packages have no coverage number.
+The native app and the Swift screens in `EvenerUI` have no coverage number.
+`ios-kit` needs a Mac with Xcode; elsewhere `make coverage` leaves its row out.
 
 `scripts/coverage/coverage-areas.txt` assigns Go packages to areas. It leaves dev
 tools, code generators and test helpers out, and `coverage.exclude` in the
 frontend's `vite.config.ts` does the same there. A test in one Go module earns
 credit for the code it reaches in another.
 
-Statements are counted for Go, lines for `web` and `client`.
+Statements are counted for Go, lines for `web`, `client` and `ios-kit`.
 
 ## A Coverage Number Is Two Tracks, Not One
 
@@ -32,8 +34,8 @@ replayed under `-tags evenerfuzz`. The rapid family is env-gated and part of
 neither.
 
 Read both before concluding a package is under-tested. Several packages keep
-whole families of behavioural checks in `check*` functions that only a native
-*program* fuzz target calls, such as `FuzzLaunchConfigBehaviorProgram`. The
+whole families of behavioural checks in `fuzzScenario*` functions that only a
+native *program* fuzz target calls, such as `FuzzAppSourceProgram`. The
 gate's `-run '^(Test|Example)'` filter (`GATE_TEST_RUN` in
 `scripts/lib/gate-surface-lib.sh`, generated from `internal/devtool/gatesurface`)
 excludes every `FuzzXxx` name, so the `tests` column cannot see that work. The
@@ -81,7 +83,7 @@ with the gate's own test selection.
 <!-- BEGIN GENERATED: make targets. Edit make/coverage.mk, then run `make generate`. -->
 | Command | Summary | What it proves | Trigger | Requires | Fails when |
 | --- | --- | --- | --- | --- | --- |
-| `make coverage` | The repo's one coverage report, one row per area: agent, hub, CLI and server, llm, the small modules, web and the shared client. | Statement coverage per area reached by the ordinary test track, with the deterministic fuzz-seed replay added in a second column, and the frontend's vitest line coverage for web and the shared client. | Local/on-demand; a report, never a merge gate (heavier than make test). AREA="agent llm" to narrow; CHECK=1 to compare with the floors in scripts/coverage/coverage-floors.txt; BLESS=1 to raise them. | Deterministic; no provider calls. The fuzz half replays committed seed corpora only (go test without -fuzz), never a search. | A row's tests failed, timed out or wrote no coverage: that row prints no percentage. Under CHECK=1, also when a row falls below its floor beyond the tolerance band. |
+| `make coverage` | The repo's one coverage report, one row per area: agent, hub, CLI and server, llm, the small modules, web, the shared client and the iOS kit. | Statement coverage per area reached by the ordinary test track, with the deterministic fuzz-seed replay added in a second column, and line coverage for web, the shared client and the iOS kit. | Local/on-demand; a report, never a merge gate (heavier than make test). AREA="agent llm" to narrow; CHECK=1 to compare with the floors in scripts/coverage/coverage-floors.txt; BLESS=1 to raise them. | Deterministic; no provider calls. The iOS kit row needs a Mac with Xcode. The fuzz half replays committed seed corpora only (go test without -fuzz), never a search. | A row's tests failed, timed out or wrote no coverage: that row prints no percentage. Under CHECK=1, also when a row falls below its floor beyond the tolerance band. |
 
 ### Other targets
 

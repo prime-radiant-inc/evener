@@ -519,6 +519,14 @@ overlays can update an admitted row's status or output length, but cannot establ
 eligibility. The clients consume the same filtered pages and counts without
 reconstructing eligibility from notifications or navigation.
 
+A session's journal also holds copies of the jobs its delegates ran. Pages and
+counts attribute each job to the session its record names; a record naming none
+belongs to the journal's session. Session scope excludes the copies. Subtree
+scope shows each job once, from its owner's journal, and falls back to the copy
+only when no owner journal it read holds the job. A fallback row's
+`ownerSessionId` names the session that ran the job, while its `ownerRef` names
+the session whose copy answers detail and output reads.
+
 Complete diagnostic job history and direct saved output and job transcript reads
 remain available. Activity reads neither change historical journals nor infer
 background evidence from transcripts. Filtering precedes page admission; excluded
@@ -566,14 +574,23 @@ Summary counts describe the requested scope independently of downloaded rows.
 Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
-an established empty source. Current job sources need no repeated probe; invalidated
-unchanged sources revalidate their file evidence without replaying records.
-Cold sources are never created or scanned merely for a badge. Source replacement
-or shrinkage retires establishment rather than rebuilding replacement history.
+an established empty source. Current job sources of a live session need no
+repeated probe; invalidated unchanged sources revalidate their file evidence without replaying records.
+A descendant admitted after an established source above it was opened is new:
+its journal holds nothing older, so a summary folds it from its start within the
+same budget, and an open client counts a subagent started while it watches.
+Every other cold source, such as a descendant that predates that source, is
+never created or scanned merely for a badge. Source replacement or shrinkage
+retires establishment rather than rebuilding replacement history.
+A summary of a saved session checks each established job source against its file
+before it uses the source's counts, because the process that ran the session
+sends this reader no notice when it appends. A changed file is folded further
+within the same budget.
 Establishing retained child ancestry may advance the root delegate journal in
 bounded steps. Optional summary `refreshPending` identifies bounded recovery of
-established source evidence; its absence means no such demand. Cold unknown
-counts and retained registrations with unproved armed state do not set it.
+established source evidence or of a new descendant's journal; its absence means
+no such demand. Other cold unknown counts and retained registrations with
+unproved armed state do not set it.
 Footer and sidebar badges show a dash for unknown counts and name that state
 explicitly for assistive technology. Unknown evidence does not imply that a read
 is pending; collection views show their own loading progress.
@@ -762,14 +779,15 @@ lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
 
 A delegate is recorded before its own transcript exists, so a process lost in
-between leaves a delegate without one. A saved thread read still lists that
-delegate, with only the attention the delegate journal queues, and the
-conversation stays readable. A transcript that exists but cannot be read, or one
-that is gone although the delegate reported or its session was saved, fails the
-read: its attention is unknown, not absent. A delegate whose first input was
-refused ran nothing and counts as never having had a transcript. The next daemon
-start closes a delegate without a transcript as not resumable and keeps the
-session.
+between, or a full disk, leaves a delegate with no transcript, or with a file
+that has no complete header. A saved thread read still lists that delegate, with
+only the attention the delegate journal queues, and the conversation stays
+readable. A transcript that has its header but cannot be read, or one that is
+gone although the delegate reported or its session was saved, fails the read:
+its attention is unknown, not absent. A delegate whose first input was refused
+ran nothing and counts as never having had a transcript. The next daemon start
+closes a delegate that has no transcript or header as not resumable and keeps
+the session.
 
 The [delegate projection](../../agent/session_activity_delegates.go),
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
@@ -838,8 +856,12 @@ a refresh of observed unknown counts. Later pages share that deadline. A page th
 completes its list always counts as progress: the saved session that answers after
 a daemon died has no counts until a list read builds them, and its list can be as
 complete as the one already shown. A summary requested before such a page and
-answered after it is read once more when it still names the count unknown, so an
-open client ends with the counts a new client reads. A summary with
+answered after it is read once more when it still names the count unknown or
+answers from another source epoch, so an open client ends with the counts a new
+client reads. A page from another source epoch than the summary's refreshes the
+summary even when its counts are known. A page also disproves a refusal that the
+session has no source to answer, so a summary refused that way is asked for once
+more; one whose request itself is refused is not. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 
@@ -1008,8 +1030,12 @@ the routing and subscription key throughout recovery.
 The [thread subscription lease](../../appwire-client/typescript/threadSubscription.ts)
 shares membership by actual client object and requested ref. A first transcript
 read can acquire membership while obtaining its rich response. Membership
-acquisition and final release are ordered. On a same-thread resync, session and
-subtree activity owners share one pending metadata refresh. Each scope publishes
+acquisition and final release are ordered. A reader that waits on another's
+first read shares its failure, unless the source refused only the outline view or
+held snapshot that read asked for: that says nothing about the session, so the
+waiting reader subscribes for itself or joins the owner's next read. On a
+same-thread resync, session and subtree activity owners share one pending
+metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
 retires the pending refresh. Ordinary reads, including transcript reads, remain
 independent. Only the last holder unsubscribes. Transcript and activity
@@ -1798,6 +1824,11 @@ next page, even if every row so far belongs to the other list. Switching lists
 keeps the pages already loaded. A failed page stays retryable while the other
 catalog can still advance. On reconnect, the Board keeps the older hub’s rows
 until fresh data replaces them or the manifest confirms the catalog is empty.
+
+The Board hides Projects when the current connection’s catalog loads empty, even
+if the manifest counts a project. An empty catalog from an earlier connection
+does not hide the section: the Board reads the catalog again, once, on the new
+connection. Loaded rows stay in view until that read lands.
 
 While the React Native Board is visible, it retries failed reads of the mixed
 catalog until they succeed or the hub reports it empty. Each chip shows the

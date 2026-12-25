@@ -1,6 +1,10 @@
 package hubcore
 
-import "primeradiant.com/evener/agent/schema"
+import (
+	"cmp"
+
+	"primeradiant.com/evener/agent/schema"
+)
 
 // RootIndex answers "is this session a top-level root?" from session lineage
 // alone, without project resolution or a navigation snapshot. The tree, the
@@ -12,6 +16,8 @@ type RootIndex struct {
 	// which sessions render under another row is stated once, there.
 	nested       map[string]struct{}
 	forkChildren map[string]string
+	// current is conversationSessions over the metas alone.
+	current map[string]string
 }
 
 // NewRootIndex indexes metas in one pass.
@@ -23,7 +29,13 @@ func NewRootIndex(metas []schema.SessionMeta) *RootIndex {
 		}
 	}
 	nested, forkChildren := nestedSessionIDs(metas)
-	return &RootIndex{subagents: subagents, nested: nested, forkChildren: forkChildren}
+	return &RootIndex{subagents: subagents, nested: nested, forkChildren: forkChildren, current: conversationSessions(metas, nil)}
+}
+
+// CurrentSession names the session that answers for the conversation id opened:
+// the replacement a thread/clear recorded for it, else id itself.
+func (r *RootIndex) CurrentSession(id string) string {
+	return cmp.Or(r.current[id], id)
 }
 
 // IsSubagent reports whether a persisted meta marks id as a subagent.

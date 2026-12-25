@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -341,6 +342,18 @@ func rosterEstablishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params
 	if snapshot.OwnershipError != nil || len(snapshot.Unconfirmed) != 0 {
 		return false
 	}
+	// A conversation that was cleared has two identities a daemon can serve it
+	// under: the one its ref names and the session that answers for it now.
+	if !snapshotOwnsNo(ctx, cfg, snapshot, threadID) {
+		return false
+	}
+	current := savedSessionID(cfg, params.Ref, threadID)
+	return current == threadID || snapshotOwnsNo(ctx, cfg, snapshot, current)
+}
+
+// snapshotOwnsNo reports whether a complete roster publication establishes that
+// no daemon owns the session threadID names.
+func snapshotOwnsNo(ctx context.Context, cfg hubcore.WebConfig, snapshot hubcore.OwnershipSnapshot, threadID string) bool {
 	// Every confirmed process, not the per-session listing: two daemons can
 	// overlap on one session, and the entry the listing drops may be the one
 	// whose workspace ref or reported children name this thread. Absence is a
@@ -1242,7 +1255,18 @@ func pastEntryForRead(cfg hubcore.WebConfig, params appwire.ThreadReadParams) (h
 	if !ok {
 		return hubcore.PastEntry{}, false
 	}
-	return cfg.Past.FindForRead(threadID)
+	return cfg.Past.FindForRead(savedSessionID(cfg, params.Ref, threadID))
+}
+
+// savedSessionID is the session whose saved record answers for a local ref. The
+// conversation a ref opened moves to a new session at every Clear, and the ref's
+// own thread ID keeps naming the session that was cleared: a thread ID that only
+// repeats it asks for the conversation, one that differs names a session.
+func savedSessionID(cfg hubcore.WebConfig, ref, threadID string) string {
+	if ref != localAppRef(threadID) {
+		return threadID
+	}
+	return cmp.Or(clearedInto(cfg, threadID), threadID)
 }
 
 // localPastThreadID names the session whose persisted journal answers a saved
@@ -1729,7 +1753,7 @@ func stampHubThreadKind(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Th
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		return thread
 	}
-	entry, ok := cfg.Past.FindForRead(ref.ThreadID)
+	entry, ok := cfg.Past.FindForRead(cfg.Past.CurrentSession(ref.ThreadID))
 	if !ok {
 		return thread
 	}
@@ -2091,7 +2115,7 @@ func pastThreadTitleFromMeta(row hubcore.PastRow, meta schema.SessionMeta) (titl
 // The list projection and the full saved-row construction must answer these
 // identically, so both derive them here.
 func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
-	ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+	ref = row.Ref().String()
 	if row.ParentSessionID != "" {
 		parentRef = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ParentSessionID}.String()
 	}
@@ -2534,7 +2558,7 @@ func persistedTaskAggregate(stateDir, sessionID string) *appwire.TaskAggregate {
 		return nil
 	}
 	tasks := taskpkg.NewTaskStore(stateDir, sessionID)
-	if err := agent.LoadOrRebuildTasks(tasks, stateDir, sessionID); err != nil {
+	if err := tasks.Load(); err != nil {
 		return nil
 	}
 	summary := taskpkg.Summarize(tasks.View())

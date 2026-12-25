@@ -1662,7 +1662,9 @@ func (s *RemoteHubSource) remoteItemPageIdentity(key string, candidates []appite
 // observed position must be recognized rather than silently appended at the same
 // boundary. The same item observed again replaces the retained copy, because its
 // contents and its turn can change after it was first read; a page read before
-// the retained copy names a lower item or turn version and does not.
+// the retained copy names a lower item or turn version and does not. Every item of
+// a turn carries the turn's newest observed copy, whichever page brought it: a page
+// that reaches only some of a turn's items still settles the turn for the others.
 //
 // Whether a forward page that merely *may* have skipped items is contiguous is not
 // decided here: the caller records the observed runs
@@ -1709,6 +1711,17 @@ func remoteMergeCandidates(retained, observed []appitempaging.TranscriptItemCand
 			// were never returned, so the union cannot be served soundly.
 			return nil, false
 		}
+	}
+	turns := make(map[string]appwire.Turn)
+	for _, page := range [][]appitempaging.TranscriptItemCandidate{retained, observed} {
+		for _, candidate := range page {
+			if newest, ok := turns[candidate.TurnID]; !ok || candidate.Turn.Version >= newest.Version {
+				turns[candidate.TurnID] = candidate.Turn
+			}
+		}
+	}
+	for index := range merged {
+		merged[index].Turn = turns[merged[index].TurnID]
 	}
 	slices.SortFunc(merged, func(a, b appitempaging.TranscriptItemCandidate) int {
 		return appitempaging.ComparePosition(a.Position, b.Position)

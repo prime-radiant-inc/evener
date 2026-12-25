@@ -1936,50 +1936,75 @@ func TestProjectDeleteDoesNotScrubProjectRowsWhenPastIndexNoLongerHasTheSessions
 	}
 }
 
-// TestProjectDeleteDoesNotBroadcastWhenNothingRemoved covers the no-op path:
-// every session in the target project gets skipped, so neither the artifact
-// index nor any decision row changes.
+// TestProjectDeleteDoesNotBroadcastWhenNothingRemoved covers a deletion that
+// skips every session, before or after it commits its deletion record: nothing
+// left the tree, so no client is told to read it again.
 func TestProjectDeleteDoesNotBroadcastWhenNothingRemoved(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "project-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeSession(t, stateDir, webTestSessionID, project.CanonicalPath)
-	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
-	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()})
-	defer hub.Close()
-	past.SetOnRootChange(func() { web.navigation.Invalidate(navigationChangeHint{}) })
-	client := dialHubRPCInitialized(t, hub)
+	for _, tc := range []struct {
+		name string
+		skip func(*testing.T)
+	}{
+		{"session becomes live", func(t *testing.T) {
+			checks := 0
+			old := projectSessionLive
+			projectSessionLive = func(*hubcore.Roster, string) bool {
+				checks++
+				return checks > 1
+			}
+			t.Cleanup(func() { projectSessionLive = old })
+		}},
+		{"files cannot be removed", func(t *testing.T) {
+			oldFile, oldDir := removeProjectSessionFile, removeProjectSessionDir
+			refuse := func(string) error { return errors.New("injected removal failure") }
+			removeProjectSessionFile, removeProjectSessionDir = refuse, refuse
+			t.Cleanup(func() { removeProjectSessionFile, removeProjectSessionDir = oldFile, oldDir })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			projectDir := filepath.Join(root, "project")
+			if err := os.MkdirAll(projectDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			project, err := identifier.ResolveProject(projectDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeSession(t, filepath.Join(root, "projects", "project-delete-0123456789"), webTestSessionID, project.CanonicalPath)
+			past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
+			if _, err := past.Rebuild(); err != nil {
+				t.Fatal(err)
+			}
+			inputs := &hubcore.InputsVersion{}
+			web := NewWebServer(testWebConfig(t, hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries(), Inputs: inputs}))
+			if _, err := web.navigation.Refresh(t.Context(), navigationChangeHint{}); err != nil {
+				t.Fatal(err)
+			}
+			web.navigation.DrainPublications()
+			// Navigation has not read this session yet, so any refresh the deletion
+			// makes has a change to publish.
+			writeSession(t, filepath.Join(root, "projects", "unread-0123456789"), projectDeleteCanonicalSessionIDs[1], t.TempDir())
+			if _, err := past.Rebuild(); err != nil {
+				t.Fatal(err)
+			}
+			past.SetOnRootChange(func() { web.navigation.Invalidate(navigationChangeHint{}) })
+			sequence, version := web.navigation.Capability().Sequence, inputs.Load()
+			tc.skip(t)
 
-	// Force the project's one session to be skipped (becomes live mid-request)
-	// rather than actually removed — same technique as
-	// TestProjectDeleteSkipsSessionThatBecomesLive.
-	checks := 0
-	oldProjectSessionLive := projectSessionLive
-	projectSessionLive = func(*hubcore.Roster, string) bool {
-		checks++
-		return checks > 1
-	}
-	t.Cleanup(func() { projectSessionLive = oldProjectSessionLive })
-
-	got, err := appwiretest.ProjectDelete(context.Background(), client, appwire.ProjectDeleteParams{
-		Key:        project.ID,
-		WorkingDir: project.CanonicalPath,
-	})
-	if err != nil {
-		t.Fatalf("project delete: %v", err)
-	}
-	if got.Deleted == nil || len(got.Deleted) != 0 {
-		t.Fatalf("skipped deletion must return an empty deleted array, got %#v", got.Deleted)
+			got, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{Key: project.ID, WorkingDir: project.CanonicalPath})
+			if err != nil {
+				t.Fatalf("project delete: %v", err)
+			}
+			if got.Deleted == nil || len(got.Deleted) != 0 || len(got.Skipped) != 1 {
+				t.Fatalf("deleted=%#v skipped=%+v, want an empty array and one skip", got.Deleted, got.Skipped)
+			}
+			if web.navigation.invalidationPending() || inputs.Load() != version {
+				t.Fatalf("a deletion that removed nothing marked navigation stale (inputs version %d -> %d)", version, inputs.Load())
+			}
+			if sent := web.navigation.DrainPublications(); len(sent) != 0 || len(got.Navigation.Targets) != 0 || web.navigation.Capability().Sequence != sequence {
+				t.Fatalf("a deletion that removed nothing published %+v and answered %+v", sent, got.Navigation)
+			}
+		})
 	}
 }
 
@@ -2127,55 +2152,46 @@ func TestProjectDeletionArtifactsRemoveEveryProjectionsIndexSidecar(t *testing.T
 	}
 }
 
-// What a damaged file held is the session's too: the copies kept beside the
-// metadata and the task list go with it, and another session's stay.
-func TestProjectDeletionArtifactsRemoveTheDamagedFilesKept(t *testing.T) {
-	const otherSessionID = "02wMz5Txv1C3Hut0M8GCeH"
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "p")
-	damaged := func(id string) []string {
-		return []string{schema.SessionMetaPath(stateDir, id), filepath.Join(stateDir, "tasks", id+".json")}
-	}
-	keptOf := func(id string) []string {
-		t.Helper()
-		var kept []string
-		for _, path := range damaged(id) {
-			beside, err := filepath.Glob(path + ".damaged*")
-			if err != nil {
-				t.Fatal(err)
-			}
-			kept = append(kept, beside...)
+// A save that dies before its rename leaves a temporary file that holds the
+// session's text, so a deletion takes it too, and leaves other sessions' files.
+func TestDeletedSessionLeavesNoTemporaryFiles(t *testing.T) {
+	stateDir := t.TempDir()
+	deleted, kept := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1]
+	leftovers := func(id string) []string {
+		return []string{
+			filepath.Join("sessions", id+".meta.json.tmp-7"),
+			filepath.Join("mutations", id+".json"),
+			filepath.Join("mutations", id+".json.tmp-7"),
+			filepath.Join("queues", id+".json.tmp-7"),
+			filepath.Join("tasks", id+".json"),
+			filepath.Join("tasks", id+".json.tmp-7"),
+			filepath.Join("tasks", id+".json.tmp-8"),
 		}
-		return kept
 	}
-	for _, id := range []string{webTestSessionID, otherSessionID} {
-		writeSession(t, stateDir, id, root)
-		for _, path := range damaged(id) {
+	for _, id := range []string{deleted, kept} {
+		writeSession(t, stateDir, id, "/tmp/del-project")
+		for _, name := range leftovers(id) {
+			path := filepath.Join(stateDir, name)
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			for _, contents := range []string{"", "{"} {
-				if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if err := schema.KeepDamagedFile(afero.NewOsFs(), path); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.WriteFile(path, []byte("text"), 0o600); err != nil {
+				t.Fatal(err)
 			}
 		}
-		if kept := keptOf(id); len(kept) != 4 {
-			t.Fatalf("setup: %v are kept beside the damaged files", kept)
-		}
 	}
-	web := NewWebServer(hubcore.WebConfig{HubStateRoot: root, StateDir: root, Roster: hubcore.NewRosterWithEntries()})
-
-	if err := web.removeProjectDeletionArtifacts(stateDir, webTestSessionID); err != nil {
+	web := NewWebServer(hubcore.WebConfig{StateDir: stateDir, RunDir: t.TempDir(), Roster: hubcore.NewRosterWithEntries()})
+	if err := web.cleanupProjectDeletionTarget(stateDir, deleted); err != nil {
 		t.Fatal(err)
 	}
-	if kept := keptOf(webTestSessionID); len(kept) != 0 {
-		t.Errorf("%v survived the deletion", kept)
+	for _, name := range leftovers(deleted) {
+		if _, err := os.Stat(filepath.Join(stateDir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s outlived its session: %v", name, err)
+		}
 	}
-	if kept := keptOf(otherSessionID); len(kept) != 4 {
-		t.Errorf("another session keeps %v", kept)
+	for _, name := range leftovers(kept) {
+		if _, err := os.Stat(filepath.Join(stateDir, name)); err != nil {
+			t.Errorf("%s of another session: %v", name, err)
+		}
 	}
 }

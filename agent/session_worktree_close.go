@@ -71,8 +71,7 @@ func (s *Session) disposeDelegateLanesAtClose(ctx context.Context) {
 		// every remaining lane gets ONLY the budget-exempt touch+unlock tail (no
 		// predicate evaluation, no remove/branch-D) so a pathological session
 		// never blocks shutdown on git — yet no lane is ever left locked.
-		// An unavailable delegate still owes its work, so its lane is kept too.
-		if budgetCtx.Err() != nil || s.delegateController.storageUnavailable(delegate.delegateID) {
+		if budgetCtx.Err() != nil {
 			if note := s.touchUnlockLaneTail(local, lane); note != "" {
 				tail = append(tail, note)
 			}

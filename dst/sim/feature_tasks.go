@@ -36,7 +36,7 @@ var _ = Register(&Feature{
 			t.Tool("task_list", map[string]any{"intent": "Finishing", "update": []any{map[string]any{"id": max(d.n, 1), "status": "done"}}})
 		},
 	},
-	Check: func(r *Runner, _ *Evidence) {
+	Check: func(r *Runner, e *Evidence) {
 		for _, c := range r.chats() {
 			// Helpers work on a list of their own or on that of their parent.
 			files, saved := savedBy(c), map[string]bool{}
@@ -57,12 +57,11 @@ var _ = Register(&Feature{
 				if rec == nil {
 					continue
 				}
-				if c.From != nil && file == c.File {
-					source, _ := ReadRecord(c.From.File)
-					inherit(rec, source)
+				if file == c.File {
+					rec = e.Records[c.Slot]
 				}
-				for _, x := range rec.Entries {
-					if x.Old { // a copy begins with a list of its own
+				for _, x := range rec.entries() {
+					if x.Old { // a copy begins with an empty list
 						continue
 					}
 					for _, call := range x.Calls {

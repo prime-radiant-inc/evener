@@ -35,7 +35,6 @@ and should not be presented as reproduced production incidents.
 | [C01](#c01-browser-first-connection) | High | First browser connection failure needs Retry | S02, S05 |
 | [C02](#c02-uncertain-session-creation) | High (deferred) | Retry-safe `thread/start` shipped for open forms; background auto-retry, multi-draft queues, and cancel tombstones deferred | S02, S03, S05, S06 |
 | [C03](#c03-transcript-repair-rereads) | Medium | A retained transcript can stay failed after its backing condition heals | S02, S03, S10 |
-| [C05](#c05-native-outbox-convergence) | High | A queued message can remain parked after one proof-read failure | S03, S05, S11 |
 | [C06](#c06-rejected-image-message-recovery) | Medium | Rejected image messages cannot be restored intact for correction | S03, S11 |
 | [C07](#c07-model-discovery-and-default-launch) | Medium | Model discovery delays default launch and stays failed in an open form | S02, S03, S16 |
 | [C08](#c08-remote-provider-setup-at-launch) | Medium | Remote setup sends the user away from an otherwise usable setup path | S02, S07, S15 |
@@ -46,7 +45,7 @@ and should not be presented as reproduced production incidents.
 | [R01](#r01-transcript-durability-stop) | Medium | A turn a storage failure cut short is not resumed, and a chat whose transcript was never created stays stopped | S08, S09, S10 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
-| [R04](#r04-idle-child-blocks-parent-restore) | High | A child whose saved metadata is damaged is closed instead of waiting for repair | S08, S12, S13 |
+| [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
 | [R05](#r05-goal-blocking-after-transient-failure) | Medium | A temporary execution failure leaves an authorized goal blocked | S09, S15 |
 | [R07](#r07-restored-goals-without-a-wake) | Medium | An active restored goal can remain idle until another turn arrives | S08, S09 |
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
@@ -122,6 +121,18 @@ refusal speaks only for the press it answers: after an earlier press under the
 same key whose outcome is unknown, the browser, native and iPhone clients keep
 the key and the start stays unconfirmed, so the next Start reuses the key.
 
+Keyed `thread/fork` uses the same store, announced by
+`features.threadForkIdempotency`. The hub records the new session's id before it
+writes the session, and a session's saved metadata is the last file a fork
+writes, so after a restart the same request finds the finished fork, or clears a
+half-written one and makes it again under the same id. A deleted fork answers
+`targetDeleted`. A remote fork's key is forwarded only to a hub that announces the
+feature; an older one receives the request without it. The browser and the iPhone
+app keep an unanswered fork's key in memory and the Expo app keeps a message
+fork's in its saved fork request; each reuses it while the request is unchanged
+and drops it on an answer, `notAccepted` or `targetDeleted`. On a hub without the
+feature a repeated fork makes another session, and the Expo app asks first.
+
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),
 [CreationStore](../../cmd/evener-hub/internal/hubcore/creation_store.go),
 [hubThreadStart](../../cmd/evener-hub/app_threadlifecycle.go),
@@ -184,43 +195,6 @@ losing the reader's position. A healthy idle chat emits no recovery reads or
 rebuilds; after a failure recovers, advancing the retry clock produces no further
 recovery requests.
 
-### C05 Native outbox convergence
-
-**Current behavior.** Before sending queued input, native reads authoritative
-state. A failed read can return `blocked`, bypass the retry-on-throw path, and
-leave the target parked until another record, connection, revisit or Check.
-Already-unknown outcomes also lack an automatic proof-read owner. Storage-startup
-backoff and ordinary offline flushing already work; this is a narrower gap.
-
-**Evidence.** [settleTarget](../../mobile-native/src/nativeMutationRuntime.ts#L392)
-converts read failure to `blocked`;
-[outboxFlush](../../mobile-native/src/outbox/outboxFlush.ts#L165) waits for another
-event, and its [waiting filter](../../mobile-native/src/outbox/outboxFlush.ts#L288)
-excludes `blockedUnknown`. `outboxFlush.test.ts` tests these returned-blocked and
-unknown-state paths separately from storage retry.
-
-**Decision.** Keep reconciling queued and unconfirmed input automatically until
-it is delivered, confirmed already applied, explicitly stopped, or genuinely
-rejected and needs correction. Own recovery for unresolved targets while the
-app can communicate with the hub, including sessions behind other screens.
-Backoff bounds the request rate without an attempt limit; a failed proof read
-must not abandon the original send intent. Reconcile before dispatch and retain
-the original mutation identity: settle an already-applied operation without
-resending, and retry the original operation when authoritative state establishes
-that it was not accepted. Preserve stop epochs, stale-client rejection and
-explicit Stop or cancel holds. Unknown outcomes require reconciliation, not
-blind replay. Empty or fully settled outboxes need no added recovery polling.
-One browser-side bound is implemented: a failed send-resumes resume drive is
-retried automatically with capped backoff while the restart obligation stands.
-Native convergence itself remains pending.
-
-**Acceptance.** Queue input, leave for Board, reconnect, fail the first proof
-read through a prolonged outage, then let reads succeed without another event.
-The original operation sends or settles exactly once, with its text and
-attachments intact. An already-applied operation settles without resending;
-Stop-held input stays held. A stale connection cannot release newer holds or
-dispatch input, and no recovery reads continue after the outbox settles.
-
 ### C06 Rejected image message recovery
 
 **Current behavior.** Native can restore rejected text-only input to the draft,
@@ -241,8 +215,8 @@ recovery record until the restored draft is durably saved, so interruption
 during restoration cannot lose the composition. If an image is genuinely
 unavailable, retain everything else and identify the missing attachment so the
 user can replace or remove it. Do not silently omit it. Transient failures and
-uncertain delivery follow C05's automatic reconciliation; this editing path is
-for a confirmed rejection that requires correction. Implementation remains
+uncertain delivery [settle by themselves](message-recovery.md); this editing path
+is for a confirmed rejection that requires correction. Implementation remains
 pending.
 
 **Acceptance.** Reject input containing text and two images, correct the cause,
@@ -668,17 +642,16 @@ replaced target generations are not silently rearmed.
 
 ### R04 Idle child blocks parent restore
 
-**Current behavior.** A delegate whose command journal, transcript, metadata or
-working directory cannot be read is set aside, and its parent and the other
-delegates restore ([lifecycle rule](lifecycles.md#delegate)). Two cases remain
-outside that rule: a delegate whose session metadata can be read but not parsed
-is closed as not resumable, and does not return if the file is repaired later;
-and a resident agent below the root learns of an unavailable delegate of its own
-only when it is restored or when it sends to that delegate.
+**Current behavior.** Operational IO errors such as EACCES or EIO while preparing
+an idle retained delegate can abort restoration of its otherwise healthy parent.
+The child's resumable data is preserved, but unrelated parent work becomes
+unavailable until the child storage problem is fixed.
 
-**Evidence.** [Setting aside and recovery](../../agent/delegate_storage.go) and
-the [restore-input classification](../../agent/delegate_bootstrap.go) that
-closes a delegate for corrupt metadata.
+**Evidence.** Parent [initialization](../../agent/session_init.go#L1202) calls
+[delegate restoration](../../agent/delegate_restore_idle.go), whose
+[resource error handling](../../agent/delegate_bootstrap.go) propagates the
+operational error. `delegate_resource_bootstrap_test.go` tests parent failure
+while leaving the child resumable, including EACCES/EIO scenarios.
 
 **Decision.** Restore the parent and healthy delegates while the affected idle
 child remains temporarily unavailable. Preserve that child's identity, files,
@@ -689,14 +662,14 @@ result, the parent agent can wait, investigate or choose an alternative within
 the user's task. Temporary unavailability does not mean the child is finished,
 deleted or forgotten. Distinguish an idle child from an active process that may
 still change the workspace, and preserve required authoritative scratch.
+Implementation remains pending.
 
 **Acceptance.** Make one idle child's storage unreadable. The parent opens and
 can continue independent work, other children remain usable, and the parent
 agent receives the affected child's status and reason. Its identity, data and
 unfinished obligations remain intact. After storage heals, the child becomes
 available with its original state without requiring the user to repair the
-parent chat. An unavailable dependency is never reported as completed. The same
-holds for metadata that cannot be parsed.
+parent chat. An unavailable dependency is never reported as completed.
 
 ### R05 Goal blocking after transient failure
 
@@ -1470,9 +1443,8 @@ These are useful patterns and preservation checks, rather than new fix requests.
   A fallback button by itself does not establish a manual-only experience.
 - Browser [IndexedDB recovery](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts#L717)
   bounds opening and transaction stalls, retires stale handles and rejects late
-  owners. Browser unknown mutations also trigger discovery/reconciliation. Native
-  storage-startup backoff and ordinary offline flush exist. Preserve these while
-  addressing C05; uncertain commit outcome still needs reconciliation.
+  owners. Unknown mutations trigger discovery and reconciliation in every client.
+  Native storage-startup backoff and ordinary offline flush exist.
 - Server [history reads](../../server/history_read.go#L85) can rebuild a failed
   display projection. [Transcript indexing](../../internal/transcriptindex/index.go#L797)
   quarantines one unreadable display entry and continues. Authoritative transcript

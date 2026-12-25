@@ -366,7 +366,7 @@ func TestTakeOwedAttentionAdmissionTrue(t *testing.T) {
 func TestOwedAttentionStartsFromTranscriptsNil(t *testing.T) {
 	t.Parallel()
 	var c *delegateTreeController
-	_, err := c.owedAttentionStartsFromTranscripts(nil)
+	_, err := c.owedAttentionStartsFromTranscripts()
 	if err == nil || err.Error() != "delegate controller is nil" {
 		t.Fatalf("expected nil controller error, got %v", err)
 	}

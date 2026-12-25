@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -539,9 +538,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
-	if err := ensurePrivateSessionStateRoots(&cfg, sessionID); err != nil {
-		return nil, err
-	}
+	prepareSessionStateDirs(cfg)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("load client mutation state: %w", err)
@@ -928,9 +925,6 @@ type RestoreSessionConfig struct {
 	// submits its row even when it equals the saved model, so the identity
 	// alone cannot tell a pick from an ordinary resume.
 	SelectedModel bool
-	// ResumedForMutation is the client mutation ID of the turn/start the hub
-	// launched this daemon for, empty when no message asked for the launch.
-	ResumedForMutation string
 	// OwnershipAlreadyAcquired keeps a host reservation alive across restore
 	// failure while still carrying AcquireSessionOwnership into the session.
 	OwnershipAlreadyAcquired    bool
@@ -1286,9 +1280,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}()
 	// After the transcript is accepted, so a resume refused for a damaged
 	// transcript leaves the state dir exactly as it found it.
-	if err := ensurePrivateSessionStateRoots(&cfg, meta.ID); err != nil {
-		return nil, err
-	}
+	prepareSessionStateDirs(cfg)
 
 	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
 	// layer governs only a fresh session; on resume the persisted request is
@@ -1426,6 +1418,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		workMillis:               meta.WorkMillis,
 		lastTurnEndedAt:          meta.LastTurnEndedAt,
 		lastMessage:              meta.LastMessage,
+		workspaceRef:             meta.WorkspaceRef,
 		fork: forkInfo{
 			parentID:   meta.ParentSessionID,
 			divergence: meta.DivergenceTurn,
@@ -1688,7 +1681,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// Preserve the saved launch origin across resume; new sessions leave it empty.
 	s.origin = meta.Origin
 
-	s.resumedForMutation = strings.TrimSpace(restoreCfg.ResumedForMutation)
 	s.restoreDurableClientMutationQueues()
 	// Seed the published committed cut from the restored store: readers must
 	// see the restored notes (and the mutation store's canonical human note)
@@ -1831,6 +1823,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 	s.attachTranscript(tw, transcriptEntries)
+	if observe := s.cfg.testOnly.restoredTranscriptAttached; observe != nil {
+		observe(s)
+	}
 	// readAppended reads what a restore-time replay appended to the transcript,
 	// so later restore steps (crash closure, skill reconciliation, delegate
 	// attention rearm, and SessionStart TranscriptEntries) see the full file.
@@ -1995,8 +1990,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			s.maybeAutoSave()
 		}
 	}
-	s.tellUnavailableDelegates()
-	s.scheduleDelegateStorageRetry()
 	restoreComplete = true
 	return s, nil
 }
@@ -3647,21 +3640,12 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 	return nil
 }
 
-// ensurePrivateSessionStateRoots makes every state root the session writes
-// under owner-only: the root its state dir belongs to and, when memory is on,
-// the root native memory lives under, which is the default state root even
-// when the state dir was chosen explicitly. A memory root that cannot be made
-// owner-only leaves memory unavailable rather than failing the session.
-func ensurePrivateSessionStateRoots(cfg *SessionConfig, sessionID string) error {
-	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
-		return err
+// prepareSessionStateDirs readies every directory the session keeps state in:
+// its state dir and, when memory is on, the root native memory lives under,
+// which is the default state root even when the state dir was chosen explicitly.
+func prepareSessionStateDirs(cfg SessionConfig) {
+	userdirs.PrepareStateDir(cfg.StateDir)
+	if !memoryNamespaceUnavailable(cfg) {
+		userdirs.PrepareStateDir(cfg.MemoryStateRoot)
 	}
-	if memoryNamespaceUnavailable(*cfg) {
-		return nil
-	}
-	if err := userdirs.EnsurePrivateStateRoot(cfg.MemoryStateRoot); err != nil {
-		slog.Warn("memory unavailable", "session", sessionID, "error", err)
-		cfg.MemoryStateRoot = ""
-	}
-	return nil
 }

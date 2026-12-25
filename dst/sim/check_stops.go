@@ -20,7 +20,10 @@ func (r *Runner) checkStops() {
 		}
 		stop, next := time.Duration(e.At)*time.Microsecond, lasting
 		done := time.Duration(min(r.heededAt(e), int64(lasting)/1000)) * time.Microsecond
-		for _, c := range r.W.Clients {
+		for _, c := range append(slices.Clone(r.W.Clients), r.peer) {
+			if c == nil { // no program has talked to the hub
+				continue
+			}
 			for _, at := range c.wrote {
 				if at >= stop {
 					next = min(next, at)

@@ -45,7 +45,7 @@ struct Waiting {
             let allowed = composer.actions(for: row)
             var isLocal = false
             if case .pending = row.origin { isLocal = true }
-            return Waiting(row, caption: row.awaitsHistory ? DockWords.awaitingHistory : DockWords.waiting(row.state), controls: (allowed.contains(.steerNow) ? [row.state == .held ? .send : .steer] : [])
+            return Waiting(row, caption: DockWords.waiting(row.state), controls: (allowed.contains(.steerNow) ? [row.state == .held ? .send : .steer] : [])
                 + (allowed.contains(.edit) ? edit : [])
                 + (allowed.contains(.remove) ? [isLocal ? .discard : .remove] : []))
         }
@@ -169,8 +169,6 @@ private enum BubbleWords {
 
 /// `WaitingRow`'s and `WaitingMessages`' words, with `ComposerWords`' reasons.
 private enum DockWords {
-    static let awaitingHistory = "Conversation couldn’t load"
-
     static func waiting(_ state: PendingRow.State) -> String {
         switch state {
         case .queued, .sending, .nextTurn: "Queued · sends when this turn ends"

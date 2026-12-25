@@ -447,9 +447,9 @@ const (
 // The steering carrier is queued input for this purpose, awaiting or not: it
 // is the user speaking too, and a queued message would have carried the
 // steering itself (acceptUserInput drains it before the first model call), so
-// the carrier is only ever claimed when nothing is queued. Ending the input
-// instead would report the session idle while the user's drained text is
-// still undispatched (issue #1308).
+// the carrier is only ever claimed when no queued message goes first. Ending
+// the input instead would report the session idle while the user's drained text
+// is still undispatched (issue #1308).
 //
 // Otherwise, priority: a queued user message (or the carrier), then a pending
 // notification, then the goal gate's deferred
@@ -624,6 +624,10 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// here, so the switch applies now and its marker is persisted before
 		// the process can retire. Between-turn picks are the loop site above's.
 		s.applyPendingModelSwitch()
+		// A delegate delivery put aside while this input ran waits the same
+		// way when the input ended without reaching a completed turn's
+		// boundary, which is where one is taken.
+		s.takeDeferredDelegateDeliveries()
 	}()
 
 	// A test-only seam: fail the turn before its user entry is recorded, the
@@ -968,8 +972,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// has no turn of its own, and the input is not over until it has
 		// run. Claim its carrier here, as the queued entry, so it runs
 		// inline rather than after this call has reported the session
-		// idle and a wake reopens it (issue #1308). Only when nothing is
-		// queued: a queued message drains the steering itself. The claim
+		// idle and a wake reopens it (issue #1308). Only when no queued
+		// message goes first (queueHeadClaimable): that message's turn
+		// drains the steering itself. The claim
 		// refuses a held rail (a Stop parked the steer) and an occupied
 		// slot, the same gate the wake's claim uses, and it is not made
 		// while steering is parked (steeringParkedNow): a steer this
@@ -980,8 +985,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// and takes goIdle ahead of the autonomous rungs.
 		//
 		// Nor is it claimed while an accepted start is next: that start opens
-		// its own turn, and pending steering rides in it.
-		startWaiting := !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.hasRunnableClientMutationStart()
+		// its own turn, and the steering accepted after it rides in it. Only a
+		// serve loop runs a start, so without one none is next.
+		startWaiting := s.hasStartRunner() && s.hasRunnableClientMutationStart()
 		if !startWaiting && !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
 			carrier, carrierRefusal := s.claimSteeringCarrierInput()
 			if carrierRefusal != nil {
@@ -1105,7 +1111,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// the continuation's acceptance drains steering, and the parked steer
 		// belongs to the carrier the next external wake runs; the goal is
 		// untouched in the store and the settle after that carrier kicks it.
-		if canDriveGoal && haveDeferredCont {
+		// Held as well while a start is next: the person's message goes first, and
+		// the goal resumes at the tail of its turn.
+		if canDriveGoal && !startWaiting && haveDeferredCont {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the
@@ -1128,9 +1136,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// Idle transition: clear the in-turn flag and kick a goal that was set in the
 		// turn-tail window (after the gate's store read) so it is not stranded until
 		// the next user message (spec §7). No-op when no fresh goal is pending.
-		if err := s.flushPendingDelegateDeliveries(); err != nil {
-			s.emit(events.WarningData{Message: "delegate delivery retry at processing boundary failed: " + err.Error()})
-		}
+		s.flushDelegateDeliveriesAtBoundary()
 		// A hook-stopped input arms no goal: the idle kick would queue the very
 		// continuation that runs without the stopping hook and sends the stopped
 		// prompt to the model. Settling still clears the in-turn flag below.

@@ -944,7 +944,7 @@ func TestOwedLegacyCommitQueuesItsAttentionRowInTheStartBatch(t *testing.T) {
 	path := transcriptPath(c.stateDir, "child-dlg_owed")
 	writeDelegateAttentionTranscript(t, path, "child-dlg_owed", "att_legacy")
 	appendColdConsumedClaim(t, path, "child-dlg_owed", "att_legacy", 1)
-	owed, err := c.owedAttentionStartsFromTranscripts(nil)
+	owed, err := c.owedAttentionStartsFromTranscripts()
 	if err != nil || len(owed) != 1 || owed[0].attentionID != "att_legacy" {
 		t.Fatalf("owed starts = %#v (err %v), want the legacy claim", owed, err)
 	}
@@ -965,7 +965,7 @@ func TestOwedLegacyCommitQueuesItsAttentionRowInTheStartBatch(t *testing.T) {
 	// Bootstrap's next step reconciles the queue with the transcripts. The
 	// legacy consumed marker keeps the recovered row out of the transcript's
 	// pending set, so the reconcile must preserve what the owed start queued.
-	if err := c.reconcileDelegateAttentionFromTranscriptsPreserving(owedAttentionPreserveSet(owed), nil); err != nil {
+	if err := c.reconcileDelegateAttentionFromTranscriptsPreserving(owedAttentionPreserveSet(owed)); err != nil {
 		t.Fatalf("reconcile after the owed commit: %v", err)
 	}
 	rows := pendingAttentionRowsForTest(t, c, "dlg_owed")

@@ -5,6 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { appwireAliases, bundle, options, toolRoot } from "../lib/bundle.mjs";
+import { writeBundle } from "../lib/dist.mjs";
+
+const since = Date.now();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { root, outDir, minify } = options(here, "DST_EXPO_DIST");
@@ -74,7 +77,7 @@ function hostConfig(code, warn) {
   return code;
 }
 
-const { free } = await bundle({
+const { code, free, files } = await bundle({
   name: "expo",
   entry: path.join(here, "src/app.js"),
   cwd: here,
@@ -99,5 +102,6 @@ const { free } = await bundle({
   edit: hostConfig,
   minify,
   outDir,
+  own: [fileURLToPath(import.meta.url)],
 });
-fs.writeFileSync(path.join(outDir, "app.json"), JSON.stringify({ root, free }));
+writeBundle(outDir, code, { root, free }, files, since);

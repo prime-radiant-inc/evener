@@ -57,6 +57,14 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 		indexed = true
 	}
 	targets := []hubcore.DeletionTarget{{Ref: localAppRef(threadID), ThreadID: threadID}}
+	// The conversation ends with the session that answers for it now. Removing
+	// only the one that opened it would leave its row and its messages behind.
+	if current := clearedInto(s.cfg, threadID); current != "" {
+		if entry, ok := s.cfg.Past.Find(current); ok {
+			stateDirs[current] = entry.StateDir
+			targets = append(targets, hubcore.DeletionTarget{Ref: localAppRef(current), ThreadID: current})
+		}
+	}
 	if params.IncludeChildren && indexed && pe.Row().ACPHarness != "" && !pe.Row().IsSubagent {
 		children, err := s.acpRootChildIDs(ctx, pe)
 		if err != nil {

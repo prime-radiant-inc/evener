@@ -173,11 +173,12 @@ type Client struct {
 	Hidden   string
 	conns    map[string]*socket
 	inbox    []func()
-	at       string    // the address to open next
-	timer    time.Time // zero when the client waits for nothing
+	failed   map[string]time.Duration // by method: when a request last failed or lost its connection
+	at       string                   // the address to open next
+	timer    time.Time                // zero when the client waits for nothing
 	hc       *http.Client
 	Uncaught []string
-	joined   bool            // it has been connected since it was started
+	joined   bool            // the hub has answered it since it was started
 	since    time.Duration   // when it last connected
 	changed  bool            // something was done to it since it was last filmed
 	did      int             // how often something was done to it
@@ -217,6 +218,7 @@ func (c *Client) Start() error {
 	}
 	c.Proc, c.conns, c.inbox = p, map[string]*socket{}, nil
 	c.Boot++
+	c.failed = map[string]time.Duration{}
 	c.joined = false
 	c.Hidden = "visible"
 	c.hc = nil
@@ -346,10 +348,11 @@ func (c *Client) step(now time.Time) bool {
 	return false
 }
 
-// storage makes the client's durable storage fail, or work again.
-func (c *Client) storage(fault string, ms int) {
+// storage makes the client's durable storage fail after so many writes, or
+// work again.
+func (c *Client) storage(fault string, ms, after int) {
 	if c.Running() {
-		c.do(map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms})
+		c.do(map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms, "after": after})
 	}
 }
 
@@ -422,6 +425,9 @@ func (c *Client) connect(e Effect) {
 	simrt.GoOn(c.Proc.Image, func() {
 		done := func(code int, reason string) {
 			delete(c.conns, e.Conn)
+			for _, a := range s.asks {
+				c.failed[a.method] = c.w.Now()
+			}
 			event(map[string]any{"event": "close", "code": code, "reason": reason})
 		}
 		ws, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: hc, HTTPHeader: header, Subprotocols: e.Protocols})
@@ -435,7 +441,7 @@ func (c *Client) connect(e Effect) {
 			return
 		}
 		ws.SetReadLimit(-1)
-		c.joined, c.since = true, c.w.Now()
+		c.since = c.w.Now()
 		event(map[string]any{"event": "open", "protocol": ws.Subprotocol()})
 		go func() {
 			for range s.wake {

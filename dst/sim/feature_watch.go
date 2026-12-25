@@ -77,25 +77,12 @@ var _ = Register(&Feature{
 			if rec == nil || c.Daemon == nil || r.stopPressed(c) || rec.asking() {
 				continue
 			}
-			fired := map[string]int{}
-			set := map[string]time.Time{} // timers of the present daemon, and when they are due
-			asking := false               // a question holds back what would begin a turn
+			set, fired := c.timers(rec)
+			asking := false // a question holds back what would begin a turn
 			for _, x := range rec.Entries {
 				asking = asking && x.Kind != "USER_INPUT"
-				if x.Kind == "STEERING" {
-					for _, m := range timerDue.FindAllStringSubmatch(x.Text, -1) {
-						fired[m[1]]++
-					}
-				}
 				for _, call := range x.Calls {
 					asking = asking || call.Name == "ask_user"
-					if m := timerSet.FindStringSubmatch(call.Text); call.Result && m != nil && x.At.UnixNano() > c.Daemon.Start {
-						s, _ := strconv.Atoi(m[2])
-						set[m[1]] = x.At.Add(time.Duration(s) * time.Second)
-					}
-					if m := timerOff.FindStringSubmatch(call.Text); call.Result && m != nil {
-						delete(set, m[1])
-					}
 				}
 			}
 			for _, id := range slices.Sorted(maps.Keys(fired)) {
@@ -104,10 +91,59 @@ var _ = Register(&Feature{
 				}
 			}
 			for _, id := range slices.Sorted(maps.Keys(set)) {
-				if fired[id] == 0 && !asking && c.Gone != "cleared" && !c.Daemon.Exited && time.Since(set[id]) > time.Minute {
+				if fired[id] == 0 && !asking && !c.Daemon.Exited && time.Since(set[id]) > time.Minute {
 					r.W.fault("lost", fmt.Sprintf("timer %s of chat %d never went off", id, c.Slot))
 				}
 			}
 		}
 	},
 })
+
+// timers returns the timers that the present daemon was asked for, with the
+// moment when each is due, and how often each timer of the record went off.
+func (c *Chat) timers(rec *Record) (set map[string]time.Time, fired map[string]int) {
+	set, fired = map[string]time.Time{}, map[string]int{}
+	for _, x := range rec.Entries {
+		if x.Kind == "STEERING" {
+			for _, m := range timerDue.FindAllStringSubmatch(x.Text, -1) {
+				fired[m[1]]++
+			}
+		}
+		for _, call := range x.Calls {
+			if m := timerSet.FindStringSubmatch(call.Text); call.Result && m != nil && x.At.UnixNano() > c.Daemon.Start {
+				s, _ := strconv.Atoi(m[2])
+				set[m[1]] = x.At.Add(time.Duration(s) * time.Second)
+			}
+			if m := timerOff.FindStringSubmatch(call.Text); call.Result && m != nil {
+				delete(set, m[1])
+			}
+		}
+	}
+	return set, fired
+}
+
+// ring lets every timer go off that a session has set. The records are read
+// once, before the screens are compared with them, so nothing may begin a turn
+// in between.
+func (r *Runner) ring() {
+	var last time.Time
+	for _, c := range r.chats() {
+		if c.File == "" || c.Daemon == nil || c.Daemon.Exited {
+			continue
+		}
+		rec, err := ReadRecord(c.File)
+		if err != nil { // Check says so
+			continue
+		}
+		set, _ := c.timers(rec)
+		for _, due := range set {
+			if due.After(last) {
+				last = due
+			}
+		}
+	}
+	if wait := time.Until(last); wait > 0 {
+		r.W.Run(wait+time.Second, nil)
+		r.settled()
+	}
+}

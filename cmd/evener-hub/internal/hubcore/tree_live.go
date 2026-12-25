@@ -32,7 +32,7 @@ func dedupeMetasByID(metas []schema.SessionMeta) []schema.SessionMeta {
 // roster and the past index, so every builder of one tree names the same facts.
 type treeLive struct {
 	liveMap               map[string]LiveEntry
-	liveRefMap            map[string]string
+	refs                  map[string]string // the conversation a row's session answers for, where one is recorded
 	runningSubagentIDs    map[string]bool
 	reportedBy            map[string]string
 	runningSubagentStates map[string]string
@@ -45,7 +45,7 @@ type treeLive struct {
 func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed map[string]bool, resolvedProjects map[string]identifier.Project) *treeLive {
 	// Index live entries by SessionID.
 	liveMap := make(map[string]LiveEntry, len(live))
-	liveRefMap := make(map[string]string, len(live))
+	refs := make(map[string]string, len(live))
 	runningSubagentIDs := make(map[string]bool)
 	// reportedBy names the live session that lists each running child, the
 	// only parent link a child has before its meta reaches the past index.
@@ -56,7 +56,7 @@ func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed 
 		if le.SessionID != "" {
 			liveMap[le.SessionID] = le
 			if _, ref, ok := liveWorkspaceIdentity(le); ok {
-				liveRefMap[le.SessionID] = ref.String()
+				refs[le.SessionID] = ref.String()
 			}
 		}
 		// A crash-retained record keeps the child list its daemon reported
@@ -80,6 +80,11 @@ func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed 
 			}
 		}
 	}
+	for conversation, id := range conversationSessions(metas, live) {
+		if refs[id] == "" {
+			refs[id] = appwire.LocalRef(conversation).String()
+		}
+	}
 	// The map holds pointers into metas, which this build owns a stable slice
 	// of for its whole life: a meta is large, and copying each one into the map
 	// costs more than everything else the tree build allocates.
@@ -92,7 +97,7 @@ func newTreeLive(metas []schema.SessionMeta, live []LiveEntry, sessionIsIndexed 
 
 	return &treeLive{
 		liveMap:               liveMap,
-		liveRefMap:            liveRefMap,
+		refs:                  refs,
 		runningSubagentIDs:    runningSubagentIDs,
 		reportedBy:            reportedBy,
 		runningSubagentStates: runningSubagentStates,
@@ -318,7 +323,7 @@ func (lv *treeLive) dormantFor(id string) bool {
 func (lv *treeLive) fieldsFor(id string) TreeNode {
 	approval := lv.firstApprovalFor(id)
 	return TreeNode{
-		Ref:             lv.liveRefMap[id],
+		Ref:             lv.refs[id],
 		State:           lv.stateFor(id),
 		AskPending:      lv.askPendingFor(id),
 		AwaitingAnswer:  lv.awaitingAnswerFor(id),

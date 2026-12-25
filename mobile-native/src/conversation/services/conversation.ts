@@ -37,7 +37,13 @@ import type {
 	TranscriptDisplayConfigV1,
 	TurnCancelQueuedResponse,
 } from "@evener/appwire-client";
-import { acquireThreadSubscription, hydrateThread, isStaleCursorError } from "@evener/appwire-client";
+import {
+	acquireThreadSubscription,
+	hydrateThread,
+	isStaleCursorError,
+	supportsForkIdempotency,
+	UnansweredForks,
+} from "@evener/appwire-client";
 import type { MobileConversation } from "../../projectedRows";
 import { projectConversation } from "../../projectedRows";
 
@@ -108,7 +114,7 @@ export interface ConversationServiceOptions<ReadLease = unknown> {
 	// the same raw response back so the runtime can settle its dispatch gate
 	// from exactly the snapshot that produces the conversation projection. A
 	// host that has no runtime passes neither and nothing changes.
-	readonly onReadStart?: (threadRef: string, expectedThreadId?: string) => ReadLease | undefined;
+	readonly onReadStart?: (threadRef: string) => ReadLease | undefined;
 	readonly onReadComplete?: (lease: ReadLease | undefined, response: ThreadReadResponse) => void | Promise<unknown>;
 }
 
@@ -200,13 +206,22 @@ export interface ConversationForkActions {
 }
 
 export interface ConversationTurnForkActions {
-	forkFromTurn(transcriptEntryIndex: number): Promise<ThreadForkResponse>;
+	/** Whether the hub answers a request repeated under its id with the fork it
+	 * already made. */
+	supportsForkIdempotency(): boolean;
+	/** clientMutationId is the caller's saved id for this request; pass it only
+	 * to a hub that supports it. */
+	forkFromTurn(transcriptEntryIndex: number, clientMutationId?: string): Promise<ThreadForkResponse>;
 }
 
 export interface ConversationClearActions {
 	clear(): Promise<ThreadClearResponse>;
 	adoptClear(response: ThreadClearResponse): ConversationReadProjection;
 }
+
+// Asides whose answer never came. They outlive the service, which is replaced
+// with every connection, and a lost connection is how an answer goes missing.
+const unansweredAsides = new UnansweredForks();
 
 let defaultIdCounter = 0;
 function defaultIdFactory(): string {
@@ -607,8 +622,9 @@ export function createConversationService<ReadLease = unknown>(
 	// Hand the same raw authoritative read back to the host's fence. A fence
 	// failure is non-fatal to the conversation read: the read itself succeeded,
 	// and a fence that cannot settle leaves the runtime's durable dispatch gate
-	// blocked (the fail-safe direction) until a later read reconciles it. It must
-	// never turn a good projection into a conversation error.
+	// blocked (the fail-safe direction) until a later read reconciles it. The
+	// host that owns the gate asks for that read. The failure must never turn a
+	// good projection into a conversation error.
 	async function reconcileRead(lease: ReadLease | undefined, response: ThreadReadResponse): Promise<void> {
 		if (options.onReadComplete === undefined) return;
 		try {
@@ -627,9 +643,8 @@ export function createConversationService<ReadLease = unknown>(
 			// lives exclusively in thread/turns/list. beginOpen clears BOTH ref
 			// and capabilities before the await so the service is fail-closed
 			// during the read; the pair is installed together only on success.
-			const expectedThreadId = threadId ?? undefined;
 			const epoch = beginOpen(threadRef);
-			const readLease = options.onReadStart?.(threadRef, expectedThreadId);
+			const readLease = options.onReadStart?.(threadRef);
 			const response: ThreadReadResponse = await subscribedRead(threadRef).read({ includeTurns: true });
 			// Compute ALL response-derived projection work BEFORE committing the
 			// pair — a throw here leaves ref+capabilities null/fail-closed. Only
@@ -668,9 +683,8 @@ export function createConversationService<ReadLease = unknown>(
 		async readProjection(threadRef, heldSnapshot) {
 			const pagingInstance =
 				ref === threadRef ? instanceId : pendingProjection?.ref === threadRef ? pendingProjection.instanceId : null;
-			const expectedThreadId = threadId ?? undefined;
 			const epoch = beginOpen(threadRef);
-			const readLease = options.onReadStart?.(threadRef, expectedThreadId);
+			const readLease = options.onReadStart?.(threadRef);
 			const readOnce = (snapshot?: SnapshotIdentity) =>
 				subscribedRead(threadRef).read({
 					includeTurns: true,
@@ -922,7 +936,11 @@ export function createConversationService<ReadLease = unknown>(
 			return { conversation, olderCursor: null };
 		},
 
-		async forkFromTurn(transcriptEntryIndex) {
+		supportsForkIdempotency() {
+			return supportsForkIdempotency(client);
+		},
+
+		async forkFromTurn(transcriptEntryIndex, clientMutationId) {
 			if (!Number.isSafeInteger(transcriptEntryIndex) || transcriptEntryIndex <= 0)
 				throw new Error("The selected message has no persisted fork position.");
 			requireCap("forkFromTurn", "forkFromTurn");
@@ -931,6 +949,7 @@ export function createConversationService<ReadLease = unknown>(
 				ref: parentRef,
 				sourceItemKey: forkEntrySourceItemKey(transcriptEntryIndex),
 				deferInput: true,
+				...(clientMutationId === undefined ? {} : { clientMutationId }),
 			});
 			const childRef = nonemptyString(response.thread?.evener?.ref, "fork session reference");
 			if (childRef === parentRef) throw new Error("The fork response did not identify a new session.");
@@ -940,10 +959,7 @@ export function createConversationService<ReadLease = unknown>(
 		async forkAside() {
 			requireCap("forkFromTurn", "forkAside");
 			const parentRef = requireRef();
-			const response = await client.request("thread/fork", {
-				ref: parentRef,
-				aside: true,
-			});
+			const response = await unansweredAsides.send(client, { ref: parentRef, aside: true }, idFactory);
 			const childRef = nonemptyString(response.thread?.evener?.ref, "aside session reference");
 			if (childRef === parentRef) throw new Error("The aside response did not identify a new session.");
 			return response;

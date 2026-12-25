@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -105,6 +108,59 @@ func TestOpenClientHoldsTheWaitingInputsAReadReturns(t *testing.T) {
 	compare("queued input removed", "steer")
 }
 
+// The bytes of a waiting image travel in a read alone. A frame still names the
+// image, and leaving its bytes out of one takes them from no later read.
+func TestWaitingImageBytesTravelOnlyInReads(t *testing.T) {
+	sess := newMutationReplaySessionWithAdapter(t, &gatedTurnServerAdapter{name: "openai", started: make(chan struct{})})
+	s := NewServer(ServerConfig{})
+	setAppIdentity(t, s, "local", sess.ID())
+	publishSessionQueueEnvelope(s, sess)
+	s.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{Start: sess.AcceptClientMutationStart, Queue: sess.AcceptClientMutationQueue})
+	ref := "local:" + sess.ID()
+	photo := appwire.InputItem{Type: "image", MediaType: "image/png", Data: []byte("png bytes"), Name: "shot.png"}
+	cursor := s.appNotifier.CurrentSequence()
+	if _, err := s.handleAppTurnStart(context.Background(), appwire.TurnStartParams{
+		Ref: ref, ClientMutationID: "photo", ExpectedInstanceID: sess.ID(), Input: []appwire.InputItem{{Type: "text", Text: "look"}, photo},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.handleAppTurnQueue(context.Background(), appwire.TurnQueueParams{
+		Ref: ref, ClientMutationID: "later", ExpectedInstanceID: sess.ID(), Input: []appwire.InputItem{{Type: "text", Text: "later"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	image := func(pending []appwire.PendingMutation) appwire.InputItem {
+		t.Helper()
+		for _, mutation := range pending {
+			for _, item := range mutation.Input {
+				if mutation.ClientMutationID == "photo" && item.Type == "image" {
+					return item
+				}
+			}
+		}
+		t.Fatalf("no waiting image in %+v", pending)
+		return appwire.InputItem{}
+	}
+	frames := 0
+	for _, notification := range s.appNotifier.ReplayAfter(cursor, "") {
+		if notification.Notification.Method != appwire.NotifyPendingMutationsChanged {
+			continue
+		}
+		frames++
+		pushed := image(notificationParams[appwire.PendingMutationsChangedParams](t, notification).PendingMutations)
+		if len(pushed.Data) != 0 || pushed.Name != photo.Name || pushed.MediaType != photo.MediaType {
+			t.Errorf("frame %d carries the waiting image as %+v, want it named, without its bytes", frames, pushed)
+		}
+	}
+	if frames != 2 {
+		t.Errorf("%d frames for two accepted inputs, want 2", frames)
+	}
+	if read := image(readThreadOverWire(t, s, ref).Evener.PendingMutations); !bytes.Equal(read.Data, photo.Data) {
+		t.Errorf("a read answers the waiting image with bytes %q, want %q", read.Data, photo.Data)
+	}
+}
+
 // An input a turn took is on an open client's screen the whole way: it leaves
 // the waiting inputs only once the recorded history shows it.
 func TestTakenInputIsRecordedBeforeItStopsWaiting(t *testing.T) {
@@ -117,11 +173,13 @@ func TestTakenInputIsRecordedBeforeItStopsWaiting(t *testing.T) {
 	s.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{Start: sess.AcceptClientMutationStart, Steer: sess.AcceptClientMutationSteer})
 	ref := "local:" + sess.ID()
 	text := func(value string) []appwire.InputItem { return []appwire.InputItem{{Type: "text", Text: value}} }
+	asked, steered := make(chan struct{}), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(steered) })
+	defer answer()
 	script.script(
 		func(llm.Request) (llm.Response, error) {
-			if _, err := s.handleAppTurnSteer(context.Background(), appwire.TurnSteerParams{Ref: ref, ClientMutationID: "steer", ExpectedInstanceID: sess.ID(), Input: text("also this")}); err != nil {
-				t.Errorf("steer: %v", err)
-			}
+			close(asked)
+			<-steered
 			return parityCommunicate("first", "Looking.", false), nil
 		},
 		step(parityCommunicate("second", "Done with both.", true)),
@@ -130,7 +188,24 @@ func TestTakenInputIsRecordedBeforeItStopsWaiting(t *testing.T) {
 	if _, err := s.handleAppTurnStart(context.Background(), appwire.TurnStartParams{Ref: ref, ClientMutationID: "start", ExpectedInstanceID: sess.ID(), Input: text("begin")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := sess.ProcessClientMutationStart(context.Background(), func(string, agent.ClientMutationStartPhase) {}); err != nil {
+	ran := make(chan error, 1)
+	go func() {
+		_, _, err := sess.ProcessClientMutationStart(context.Background(), func(string, agent.ClientMutationStartPhase) {})
+		ran <- err
+	}()
+	<-asked
+	if _, err := s.handleAppTurnSteer(context.Background(), appwire.TurnSteerParams{Ref: ref, ClientMutationID: "steer", ExpectedInstanceID: sess.ID(), Input: text("also this")}); err != nil {
+		t.Fatalf("steer: %v", err)
+	}
+	// An input accepted and taken within one announcement never waits on a
+	// client's screen, so the turn goes on once clients have heard of this one.
+	testwait.Until(t, "the steer is announced as waiting", func() bool {
+		return slices.ContainsFunc(pendingInputsAnnounced(t, s, cursor, nil), func(pending appwire.PendingMutation) bool {
+			return pending.ClientMutationID == "steer"
+		})
+	})
+	answer()
+	if err := <-ran; err != nil {
 		t.Fatal(err)
 	}
 	ps.await(t, events.EventSessionEnd, nil)

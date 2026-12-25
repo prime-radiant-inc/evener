@@ -2389,10 +2389,11 @@ func TestLoadSessionJobActivityTree_PagesWithAnUnreadableDelegateJournal(t *test
 }
 
 // The journal commits a delegate before its child has a transcript, so a
-// process lost in between leaves a created delegate with no transcript file.
-// That delegate owes only what the journal queues, and its siblings and the
-// roster stay readable. A transcript that exists but cannot be read is still
-// an error: its attention is unknown, not absent.
+// process lost in between, or a full disk, leaves a created delegate with no
+// transcript file, or with one that has no complete header line. That delegate
+// owes only what the journal queues, and its siblings and the roster stay
+// readable. A transcript that has a header and cannot be read is still an error:
+// its attention is unknown, not absent.
 func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2445,6 +2446,45 @@ func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
 		want := map[string]bool{absentRow: false, siblingRow: true}
 		if !maps.Equal(got, want) {
 			t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+		}
+	})
+
+	for name, content := range map[string]string{
+		"empty transcript":             "",
+		"header cut short":             `{"kind":"header","format_vers`,
+		"blank line, header cut short": "\n" + `{"kind":"header"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := seed(t)
+			if err := os.WriteFile(transcriptPath(stateDir, absentID), []byte(content), 0o600); err != nil {
+				t.Fatalf("write child transcript: %v", err)
+			}
+			got := load(t, stateDir)
+			want := map[string]bool{absentRow: false, siblingRow: true}
+			if !maps.Equal(got, want) {
+				t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+			}
+		})
+	}
+
+	t.Run("damaged header before records", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		records, err := os.ReadFile(transcriptPath(stateDir, siblingID))
+		if err != nil {
+			t.Fatalf("read sibling transcript: %v", err)
+		}
+		_, entries, _ := strings.Cut(string(records), "\n")
+		if entries == "" {
+			t.Fatal("the sibling transcript holds no record behind its header")
+		}
+		damaged := `{"kind":"header","format_vers` + "\n" + entries
+		if err := os.WriteFile(transcriptPath(stateDir, absentID), []byte(damaged), 0o600); err != nil {
+			t.Fatalf("damage child transcript: %v", err)
+		}
+		if _, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID}); err == nil {
+			t.Fatal("a damaged transcript that holds records read as no attention owed")
 		}
 	})
 

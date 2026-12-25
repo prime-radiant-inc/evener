@@ -213,10 +213,11 @@ export class SessionActivityStore {
   private metadataBoundary = 0;
   private readonly jobPages = new WeakMap<JobActivityJob, ActivityContinuation>();
   private samplingJobs = false;
-  /** Collections a read served since the last summary request went out. That
-   * summary can answer from before the hub counted them, so an unknown count
-   * it brings is read again. */
-  private readonly warmedCounts = new Set<Exclude<SessionActivityResource, "summary">>();
+  /** Collections a read served since the last summary request went out, with
+   * the source epoch that served each. That summary can answer from before the
+   * hub counted them, or from the source they replaced, so a count it leaves
+   * unsettled is read again. */
+  private readonly warmedCounts = new Map<SessionActivityCollection, string | undefined>();
   private runtimeThreadId: string | null = null;
   private statusRevision = 0;
   private statusUpdate: {
@@ -643,9 +644,10 @@ export class SessionActivityStore {
       const stale = () => this.disposed || generation !== this.generation || releases !== read.releases;
       // A read dropped once the hub served it can still have warmed the hub's
       // count, so a dropped read refreshes that count before skipping its page.
+      let servedEpoch: string | undefined;
       const dropped = () => {
         if (!stale()) return false;
-        this.refreshWarmedCount(resource, generation);
+        this.refreshWarmedCount(resource, generation, servedEpoch);
         return true;
       };
       const statusRevision = this.statusRevision;
@@ -655,6 +657,7 @@ export class SessionActivityStore {
         if (stale() || this.client.state !== "ready") continue;
         if (resource === "summary") this.warmedCounts.clear();
         const result = await this.fetch(resource, cursor ? { cursor, limit: read.refresh?.jobLimit } : undefined);
+        servedEpoch = result.context.epoch;
         if (dropped()) continue;
         if (result.scope !== this.scope) throw new Error("Session activity response belongs to another scope");
         generation = this.acceptContext(result.context, resource);
@@ -731,7 +734,7 @@ export class SessionActivityStore {
           } else if (
             !summary.context.ancestryKnown ||
             summary.refreshPending ||
-            [...this.warmedCounts].some((name) => !summary[name].known)
+            [...this.warmedCounts].some(([name, served]) => this.countUnsettled(summary, name, served))
           )
             this.schedule(resource, 100);
         } else {
@@ -870,7 +873,7 @@ export class SessionActivityStore {
           // source that replaced the one before it builds its index anew.
           const progressed =
             page.rows.length > 0 || (read.cursor !== undefined && read.cursor !== cursor) || page.page.complete;
-          if (progressed) this.refreshWarmedCount(resource, generation);
+          if (progressed) this.refreshWarmedCount(resource, generation, servedEpoch);
           if (read.refresh && read.cursor && read.cursor !== cursor && (read.observers > 0 || read.oneShot)) {
             read.refresh.advance = true;
             await this.pacePage(read);
@@ -919,20 +922,48 @@ export class SessionActivityStore {
         // ancestor released its runtime.
         if (permanent && resource !== "delegates") this.reconcileDelegates();
         if (!permanent) this.retry(resource, cursor ? "page" : "root");
+        else if (resource === "summary" && this.warmedCounts.size > 0) this.reviveSummary();
       }
     }
   }
   /** A collection read the hub served can have warmed the hub's count for
    * that collection, whether its page landed or was dropped because the view
-   * that asked for it left. Refresh a summary count still unknown, so the
-   * count does not stay hidden until the next notification. A read dropped
-   * for a replaced context or a disposed store refreshes nothing: its count
-   * belongs to no current session. */
-  private refreshWarmedCount(resource: SessionActivityResource, generation: number): void {
+   * that asked for it left. Refresh a summary count that read left unsettled,
+   * and a summary refused before it, so the count does not stay hidden until
+   * the next notification. A read dropped for a replaced context or a disposed
+   * store refreshes nothing: its count belongs to no current session. */
+  private refreshWarmedCount(
+    resource: SessionActivityResource,
+    generation: number,
+    servedEpoch: string | undefined,
+  ): void {
     if (resource === "summary" || this.disposed || generation !== this.generation) return;
-    this.warmedCounts.add(resource);
-    if (this.reads.summary.timer === null && this.state.summary && !this.state.summary[resource].known)
+    this.warmedCounts.set(resource, servedEpoch);
+    if (this.state.summaryState.permanent) this.reviveSummary();
+    else if (
+      this.reads.summary.timer === null &&
+      this.state.summary &&
+      this.countUnsettled(this.state.summary, resource, servedEpoch)
+    )
       this.schedule("summary", 100);
+  }
+  /** A collection's count is unsettled while it is unknown, or while it is the
+   * count of a source other than the one that served the collection. */
+  private countUnsettled(
+    summary: SessionActivitySummary,
+    resource: SessionActivityCollection,
+    servedEpoch: string | undefined,
+  ): boolean {
+    return !summary[resource].known || (servedEpoch !== undefined && summary.context.epoch !== servedEpoch);
+  }
+  /** A served collection disproves a refusal that the session has no source to
+   * answer, so the summary is asked for again: once for each served read, since
+   * sending it empties `warmedCounts`. A source that refuses the request itself
+   * refuses it whatever else it serves. */
+  private reviveSummary(): void {
+    if (this.reads.summary.observers === 0 || requestRefused(this.state.summaryState.error)) return;
+    this.change("summary", { permanent: false, pending: true });
+    this.schedule("summary", 100);
   }
   private runtimeFor(context: SessionActivityContext, statusRevision: number): SessionActivityRuntime | null {
     const metadata = this.lease?.metadata();
@@ -2368,11 +2399,14 @@ function unavailableError(error: unknown): boolean {
       mutationErrorData(error)?.retryDisposition !== "automatic")
   );
 }
-function permanentError(error: unknown): boolean {
+function requestRefused(error: unknown): boolean {
   return (
-    unavailableError(error) ||
-    (error instanceof WireError &&
-      (error.code === -32600 || error.code === -32601 || error.code === -32602) &&
-      error.evenerErrorInfo !== "sessionActivityCursorStale")
+    error instanceof WireError &&
+    (error.evenerErrorInfo === "methodNotFound" ||
+      ((error.code === -32600 || error.code === -32601 || error.code === -32602) &&
+        error.evenerErrorInfo !== "sessionActivityCursorStale"))
   );
+}
+function permanentError(error: unknown): boolean {
+  return unavailableError(error) || requestRefused(error);
 }

@@ -155,7 +155,8 @@ struct WaitingMessages: View {
                     try composer.restoreRefused(id)
                     revealDraft()
                 case (.refused(let id), .remove): try composer.discardRefused(id)
-                case (.held, .edit), (.refused, .steerNow): break
+                case (.refused(let id), .steerNow): try composer.sendUnansweredClear(id)
+                case (.held, .edit): break
                 }
             } catch WaitingMessageError.movedButStillQueued {
                 problems[entry.id] = .movedButStillQueued
@@ -203,7 +204,8 @@ struct WaitingEntry: Identifiable, Hashable {
 
     enum State: Hashable {
         case queued
-        /// In the queue of a session a Stop put at rest.
+        /// In the queue of a session at rest: it goes with the next turn. Whether
+        /// a Stop left it there is not known here.
         case parked
         /// It went out and no read could confirm what became of it.
         case uncertain
@@ -218,7 +220,7 @@ struct WaitingEntry: Identifiable, Hashable {
     }
 
     enum Action: Hashable {
-        /// Steer now, or Send now for a message that is held.
+        /// Steer now, or Send now for what is held or got no answer.
         case steerNow
         case edit
         /// Remove, or Discard for a message that is this phone's alone.
@@ -266,14 +268,14 @@ struct WaitingEntry: Identifiable, Hashable {
         source = .refused(clientMutationId: record.clientMutationId)
         if let refusal = record.settleRefusal {
             state = .notSent(refusal)
-        } else if record.state == .accepted {
+        } else if record.state == .accepted || record.isUnansweredClear {
             state = .uncertain
         } else {
             state = .refused(reason: record.recoveryReason, sessionGone: record.recoveryKind == .orphaned)
         }
         text = Self.text(of: record)
         attachmentCount = record.attachments.count
-        actions = record.canRestoreDraft ? [.edit, .remove] : [.remove]
+        actions = record.isUnansweredClear ? [.steerNow, .remove] : record.canRestoreDraft ? [.edit, .remove] : [.remove]
     }
 
     /// The message as the person wrote it; a steer of queued messages shows
@@ -299,7 +301,8 @@ struct WaitingEntry: Identifiable, Hashable {
     /// Whether the first action sends a held message rather than steering
     /// a queued one.
     var sendsNow: Bool {
-        switch state {
+        if case .refused = source { return actions.contains(.steerNow) }
+        return switch state {
         case .parked, .heldByStop: true
         case .queued, .uncertain, .awaitingHistory, .refused, .notSent: false
         }
@@ -363,7 +366,7 @@ private struct WaitingRow: View {
         case .queued:
             Text("Queued · sends when this turn ends", comment: "Under a queued message.")
         case .parked:
-            Text("Held · you stopped this turn", comment: "Under a queued message a Stop left waiting.")
+            Text("Queued · sends with the next turn", comment: "Under a queued message while the session rests.")
         case .uncertain:
             Text("Sent · not confirmed yet", comment: "Under a message that went out with no answer back.")
         case .awaitingHistory:

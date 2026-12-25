@@ -146,6 +146,7 @@ func readyFar(r *Runner) {
 	if w := r.W; !w.stopped() && !w.Run(time.Minute, w.Far.attached) {
 		w.fault("unreachable", "the hub did not attach to the other machine within a minute of its start")
 	}
+	r.disturb(detached) // the clients learn a moment later that it is over
 	watchLink(r)
 }
 
@@ -218,7 +219,7 @@ func stopFarHub(r *Runner, _ *Client, s Step) {
 	case "term":
 		r.W.K.Signal(p, syscall.SIGTERM)
 	default:
-		arm(p, s, map[string]kernel.CrashPoint{"during": kernel.During, "after": kernel.After}[s.Mode])
+		r.arm(p, s, map[string]kernel.CrashPoint{"during": kernel.During, "after": kernel.After}[s.Mode])
 	}
 }
 

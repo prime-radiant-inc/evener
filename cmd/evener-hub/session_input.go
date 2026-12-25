@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -88,13 +87,12 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		}
 		return resp, err
 	}
-	resumeCtx := withResumedForMutation(ctx, params.ClientMutationID)
 	resumeParams := appwire.ThreadResumeParams{Ref: params.Ref, Session: params.ThreadID, Automatic: params.RequireIdle}
 	// A scheduled start is no waiting message: its schedule decides when to ask
 	// again.
 	resumeSession := func() error {
 		resume := func() error {
-			_, err := resumeTurnStartThread(resumeCtx, cfg, sources, resumeParams)
+			_, err := resumeTurnStartThread(ctx, cfg, sources, resumeParams)
 			return err
 		}
 		if params.RequireIdle {
@@ -136,7 +134,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		// still owns the session. Resolve the race under existing recovery
 		// authority — admission fences, ownership alias locks, confirmed exit,
 		// one resume — then retry the original request verbatim.
-		if resumeErr := resumeAfterConfirmedRetirement(resumeCtx, cfg, sources, params); resumeErr != nil {
+		if resumeErr := resumeAfterConfirmedRetirement(ctx, cfg, sources, params); resumeErr != nil {
 			// This path fails with refusals that name no mutation at all -- the
 			// retirement/lifecycle "retiring" refusal, an ownership or roster
 			// error, an admission fence -- and its ownership-group fence can
@@ -167,25 +165,6 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		return handleResumeErr(resumeErr)
 	}
 	return retryAfterResume()
-}
-
-type resumedForMutationKey struct{}
-
-// withResumedForMutation names the turn/start a resume is for, so that a daemon
-// the resume launches admits it behind the work it takes over (see
-// hubcore.ResumeRequest.ResumedForMutation). The name reaches the daemon in its
-// environment: an ID that no environment can carry is not named, and that
-// message gets the daemon's ordinary answer.
-func withResumedForMutation(ctx context.Context, clientMutationID string) context.Context {
-	if len(clientMutationID) > 1024 || strings.ContainsRune(clientMutationID, 0) {
-		return ctx
-	}
-	return context.WithValue(ctx, resumedForMutationKey{}, clientMutationID)
-}
-
-func resumedForMutation(ctx context.Context) string {
-	id, _ := ctx.Value(resumedForMutationKey{}).(string)
-	return id
 }
 
 func hasSavedEntryForReadOrAlias(ctx context.Context, cfg hubcore.WebConfig, readParams appwire.ThreadReadParams) bool {
@@ -257,7 +236,19 @@ func (o *sessionOperations) Steer(ctx context.Context, params appwire.TurnSteerP
 	if err := requireClientMutationID(params.ClientMutationID); err != nil {
 		return appwire.TurnSteerResponse{}, err
 	}
-	resp, err := relayOwnedMutation(ctx, cfg, sources, params.Ref, params.ThreadID, params.ClientMutationID, func(source appsource.Source) (appwire.TurnSteerResponse, error) {
+	ref := params.Ref
+	if ref == "" && params.ThreadID != "" {
+		ref = localAppRef(params.ThreadID)
+	}
+	// The client steered a turn it still showed at work. The words are the
+	// user's and belong in the session even if its daemon has stopped since,
+	// so steer resumes it as Queue does. The daemon runs a turn for steering
+	// it accepts while idle.
+	resp, err := withSessionResume(ctx, cfg, sources, ref, params.ClientMutationID, nil, func() (appwire.TurnSteerResponse, error) {
+		source, err := sourceForThread(sources, params.Ref, params.ThreadID)
+		if err != nil {
+			return appwire.TurnSteerResponse{}, err
+		}
 		if err := prepareInputMode(ctx, source, params.Ref, params.ThreadID, params.Input, params.ExpectedAskRevision, params.ExpectedAskBootGeneration, nil); err != nil {
 			return appwire.TurnSteerResponse{}, err
 		}

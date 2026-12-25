@@ -27,6 +27,9 @@ Controls follow that ownership, not the preview text or connection status.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
+- A Stop that got no answer settles by itself once the hub establishes that no
+  daemon runs its session; see
+  [A Stop whose session has no daemon](#a-stop-whose-session-has-no-daemon).
 - A repeated Clear gets the receipt of the first, also after its daemon
   restarted, and never clears twice. The receipts are in
   `thread-clear-journal.json`, which the daemons of a project share: each
@@ -76,7 +79,10 @@ Opening a retained conversation starts its queued read or reuses the read
 already in flight. Once the pane reconciles with the current connection,
 its durable queue can drain even if messages arrived during that read or
 another session is still recovering. Recovery of previously accepted copies
-still waits for the connection-wide check.
+still waits for the connection-wide check. An accepted copy's check that fails
+while the connection stays up is asked again on the next recovery scan or
+resync, at first at once and then up to a minute apart; an answered check is not
+repeated by later resyncs.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
@@ -98,7 +104,13 @@ identity and attempt evidence as the wire's one retained evidence row, so a
 late receipt or refusal still reconciles through it, whichever generation the
 authoritative feed names; repeated requeues bound retention to that one
 evidence row beside the live successor, and the wire's settlement or removal
-retires it with the rest.
+retires it with the rest. The live successor always owns the row and its
+controls, whether a press or an automatic history check requeued the message
+and wherever the evidence row sorts. When a daemon stops before it settles such
+a message, its saved session cannot prove the outcome. Retry stays disabled: the
+browser [sends the original again by itself](#a-message-whose-session-has-no-daemon).
+**Edit message** and **Remove from queue** stay available while the message is
+uncertain, and let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
@@ -197,9 +209,115 @@ including one pressed after the reconnect and before the session has been read.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
   releases it.
+- Every client shows the session's queue in the session's order, whichever
+  client wrote each message. In the browser, a message the session has already
+  taken from the queue or started stands ahead of it. A message of this client
+  that is not in the queue, such as one still being sent, uncertain or refused,
+  stands before the first message this client wrote after it, and behind the
+  whole queue when there is none.
+- An uncertain message that the browser reopens by itself after a history check
+  keeps its place in that order. The messages behind it wait, however often the
+  check repeats. A **Retry** that a person presses moves the message to the end.
 - A message that Stop held before it left never counts: no turn can come of it.
 - On the iPhone and Android, a Send on a session that needs a resume still
   resumes it when it is queued behind waiting messages.
+
+## A Stop whose session has no daemon
+
+A Stop that went out and got no answer keeps its place in front of the
+client's later messages until its outcome is known. When its session's daemon
+has died, no daemon can answer, and only one of those messages would start one.
+
+- The browser, the iPhone and the Android client settle such a Stop when a read
+  establishes that no daemon runs the session: its status is `notLoaded` and its
+  [serving facts](history-content.md#serving-facts-and-status-comparison) name
+  the saved index without a fallback reason. The turn the Stop was to end is not
+  running. The messages behind the Stop go out as they would after its answer.
+- What the Stop held stays held, and the Stop epoch stays where the press put it.
+- Any other read leaves the Stop in its place, because the daemon may still run:
+  one that failed, such as for a machine that is away; saved history that stands
+  in for a failed live read; a session whose daemon must be restarted; and a hub
+  that sends no serving facts.
+- Settling the Stop resumes nothing and passes no resume fence. A session that a
+  person must resume keeps its messages waiting for that.
+- The daemon may have died before it recorded the Stop. Its unfinished turn is
+  then recovered like any other when the session next runs, and a new Stop ends
+  it.
+- Only a Stop settles this way. A message or a note save asks for something that
+  is still to be done; see the next section. A Clear leaves the line; see
+  [A Clear among a client's messages](#a-clear-among-a-clients-messages).
+
+## A message whose session has no daemon
+
+A message can be on its way when the hub or the session's daemon goes. Its
+outcome is then unknown, and while no daemon runs the session no later read can
+tell: only a request starts one. The browser, the iPhone and the Android client
+therefore send the original again when a read establishes, as for a Stop, that no
+daemon runs the session. A note save goes the same way.
+
+- A message the read names, in the history or as
+  [input the session still holds](#input-a-stopped-session-still-holds), is
+  settled and not sent.
+- The original keeps its id and its place before the later messages. The hub
+  starts the session's daemon for it, and the session's journal knows the id: a
+  message it already accepted gets its recorded answer, and any other runs once.
+  This also holds when the first request arrives after all.
+- When no answer comes again, the client waits before it sends the message once
+  more: 1 second, then doubling to every 30 seconds, for as long as it is
+  connected and whether or not a screen shows the session. The browser starts at
+  2 seconds and doubles to a minute. A client neither reads nor sends once
+  nothing is uncertain.
+- A Stop pressed after the message wins. On the phones the message is held like
+  the others of that Stop, with **Send now** and Discard or Cancel. In the
+  browser it stays delivery-uncertain with its Edit and Remove, and the messages
+  behind it go on. A discarded or removed message never goes again.
+- A session that a person must resume keeps its messages until then, the
+  uncertain ones too. A deleted session refuses the message and starts no
+  daemon.
+- Any other read leaves the message delivery-uncertain, because a daemon may
+  still run and answer. The client reads again after the same pauses.
+
+## A Clear among a client's messages
+
+The browser and the iPhone send a Clear from the same durable line as the
+messages, so the messages behind it wait for its outcome. The Android client asks
+for it directly, and nothing queues behind it.
+
+- A session that runs a turn, holds a queue or waits for an answer does not
+  offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
+  not to be retried. It leaves the line as a refused control and the messages
+  behind it go out, also the answer that the session waits for. The person
+  presses Clear again when it is offered.
+- While the session is still being resumed there is no refusal: the Clear is
+  offered until a daemon answers it. A session whose daemon is on its way out
+  refuses it to be retried automatically.
+- A hub that refuses with `actionUnavailable` and names neither the mutation nor
+  an outcome ends the Clear as well, because a hub checks the action before it
+  does anything. For another mutation such an answer settles nothing: a hub also
+  withholds a note save from a session that is closing.
+- A Clear that went out and got no answer is offered again under its own id while
+  its session is live, and the daemon's journal answers for the first one. When
+  a read shows that the session is `notLoaded`, only a message behind the Clear
+  would start it, so the Clear leaves the line and the messages go out. It
+  stays as a row marked as not confirmed, and nothing sends it again by itself.
+  The person retries it, under the same id, or discards it.
+- Such a Clear keeps its place while a read cannot tell that the session has
+  stopped: a failed one, saved history that stands in for a failed live read, or
+  a session whose daemon must be restarted.
+- A message pressed after the Clear belongs to the new conversation. It waits in
+  the line, and the client gives it that conversation's instance when the Clear
+  settles. A refused Clear moves nothing. When a stopped session shows that the
+  conversation was replaced, the messages behind an unanswered Clear go to the
+  new one as well.
+- A message pressed before the Clear never moves, also when it reaches the line
+  behind it. Neither does one that went out, a resend that repeats an earlier
+  attempt under its id, or a control of the old conversation's queue. The old
+  conversation's instance refuses them, and they wait for the person.
+- A Clear of unknown outcome keeps its place when it is offered again, so it
+  never erases a message written after it.
+- A Clear offered again after its answer was lost finds another instance behind
+  the ref than the one it names. The hub then leaves the answer to the daemon's
+  journal, whatever the new conversation offers.
 
 ## While the session's machine is away
 
@@ -217,7 +335,9 @@ machine and no answer came back.
 The Android client also reads a session that no screen holds again while a
 message for it waits, after 1 second and then doubling to every 30 seconds. The
 message therefore goes out when the machine returns, not when someone opens the
-session.
+session. These timed looks take only the sessions it could not read and those
+with an uncertain message, so one machine that is away never makes the client
+resume another session, whose resume was refused, again and again.
 
 ## While a stopped session cannot start
 
@@ -371,6 +491,23 @@ count include local queue entries, not delivery-uncertain recovery. A message
 behind a delivery-uncertain one says that it waits for the person to check or
 discard that one, not that it is sending.
 
+When a read finds that the session is gone, because it was deleted or the hub
+knows neither a daemon nor saved history for it, no later read can send or
+settle what the phone still has for it. Every such message then waits with the
+refused ones, whether it was unsent, sent without an answer, or accepted and not
+yet recorded. The row says that the session is gone and offers Discard, and Edit
+for a message without attachments. A message a Stop held stays as it is.
+
+A message leaves the phone only after a read of its session on the current
+connection. A read that finds the session replaced by another client's Clear
+counts like any other, so the next message goes to the replacement. A message
+written before the Clear names the replaced session; the daemon refuses it, and
+its row offers the text back. The device that pressed Clear shows the Clear's own
+answer at once and then reads the replacement, which brings its title and lets
+messages leave. When the phone's storage fails while such a read is
+being taken in, the client reads the session again by itself, at growing
+intervals, until messages can leave.
+
 A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
 with the message's text and Discard. As in the browser, the row goes by itself
 once the conversation shows that the message ran or was taken out of the queue,
@@ -509,9 +646,10 @@ and gapped `[image N]` references, and assigns attachments noncolliding markers.
 The existing toast asks the user to check references before sending. It cannot
 reconstruct an association that was never stored.
 
-Broader [C05 convergence](friction.md) and C06 rejected-image recovery remain
-deferred. These controls do not establish the cause of a reported screenshot
-duplicate; only a reproduced identity/projection case can establish that cause.
+[C06 rejected-image recovery](friction.md#c06-rejected-image-message-recovery)
+remains deferred. These controls do not establish the cause of a reported
+screenshot duplicate; only a reproduced identity/projection case can establish
+that cause.
 
 ## Owners and checks
 

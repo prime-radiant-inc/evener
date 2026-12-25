@@ -298,7 +298,13 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			if pastAdded == limit {
 				break
 			}
-			if _, ok := liveIDs[threadListSourceKey("local", entry.Row().ID)]; ok {
+			row := entry.Row()
+			if _, ok := liveIDs[threadListSourceKey("local", row.ID)]; ok {
+				continue
+			}
+			// One conversation is one row: the session that answers for it now,
+			// and none while a daemon's own row already shows it.
+			if _, ok := liveIDs[row.Ref().String()]; ok || clearedInto(cfg, row.ID) != "" {
 				continue
 			}
 			// The filters and both list orders read only resident row fields,

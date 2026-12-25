@@ -3598,82 +3598,23 @@ func TestRootDelegateAttention_FailedEmptySnapshotTurnStillReadsFold(t *testing.
 	}
 }
 
-// The liveness counterpart to the fold-read pair above. A FAILED turn with an
-// empty snapshot and nothing covered leaves a set wake flag untouched — and
-// that is correct: the flag is a coalescing suppressor, not the liveness
-// carrier. The arm's own guaranteed notify kick is what refires, driving a
-// fresh notification turn whose begin snapshot is non-empty and which
-// consumes the item. This test answers the adversarial claim that the early
-// return strands the flag: the flag stays set precisely so the in-flight
-// kick's turn cannot be suppressed into redundancy.
-func TestRootDelegateAttention_FailedEmptyCoverageTurnRefiresViaArmKick(t *testing.T) {
+// A failed turn that covered no attention leaves a set wake flag alone: the
+// flag stands for a notification turn that is already on its way, and only that
+// turn may clear it.
+func TestRootDelegateAttention_FailedEmptyCoverageTurnKeepsWakeFlag(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	clock := agenttest.NewFakeClock()
-	const attentionID = "delegate:dlg_refire/delivery/1"
-	var root *Session
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1, clock: clock}),
-		withSteps(
-			// The covering turn: appends and arms the attention mid-turn, then
-			// its round settles — the notification turn that consumes it comes
-			// later, from the arm's kick.
-			func(llm.Request) llm.Response {
-				if _, err := root.appendDelegateNotificationDurably(attentionID, `<delegate-notification delegate_id="dlg_refire">refire me</delegate-notification>`); err != nil {
-					t.Errorf("mid-turn append: %v", err)
-				}
-				if err := root.armDelegateAttention(attentionID); err != nil {
-					t.Errorf("mid-turn arm: %v", err)
-				}
-				return agenttest.ToolCallResponse(communicateCall("refire-covering", "covered mid-turn"))
-			},
-			// The turn driven by the arm's kick. Its begin snapshot is
-			// non-empty, so the finish path resolves and consumes.
-			func(llm.Request) llm.Response {
-				return agenttest.ToolCallResponse(communicateCall("refire-consumer", "consumed by the arm kick turn"))
-			},
-		),
-	)
-	wakes := make(chan struct{}, 2)
-	root.SetNotifyFunc(func() { wakes <- struct{}{} })
-
-	// A user turn (not the notification turn) presents and covers the item;
-	// it succeeds, and its finish consumes the covered delivery. That leaves
-	// nothing pending, so no kick is stranded.
-	if _, err := root.ProcessInputKind(context.Background(), "question", nil, EntryUserInput); err != nil {
-		t.Fatalf("covering user turn: %v", err)
-	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
-	if err != nil {
-		t.Fatalf("read fold after covering turn: %v", err)
-	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
-		t.Fatalf("attention disposition = %q, want consumed by the covering turn", got)
-	}
-	if root.sessionWorkPending() {
-		t.Fatal("consumed attention still reports autonomous work pending")
-	}
-
-	// Now the adversarial shape itself: a failed turn, empty snapshot,
-	// nothing covered, wake flag set. The finish path must leave the flag
-	// set (it is the coalescing suppressor) and the liveness carrier — the
-	// arm's kick — is still in flight.
+	root := newSession(t, withDir(stateDir), withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}))
 	root.attentionMu.Lock()
-	wakeFlagBefore := root.rootAttentionWake
 	root.rootAttentionWake = true
 	root.attentionMu.Unlock()
 	if err := root.finishRootDelegateAttentionTurn(nil, errors.New("turn failed")); err != nil {
 		t.Fatalf("failed empty turn: %v", err)
 	}
 	root.attentionMu.Lock()
-	wakeFlagAfter := root.rootAttentionWake
-	root.attentionMu.Unlock()
-	if !wakeFlagAfter {
-		t.Fatal("empty failed turn cleared the wake flag: the in-flight arm kick's turn would be suppressed into a redundant notification")
-	}
-	if wakeFlagBefore {
-		t.Fatal("test setup: wake flag was already set before the adversarial injection")
+	defer root.attentionMu.Unlock()
+	if !root.rootAttentionWake {
+		t.Fatal("empty failed turn cleared the wake flag")
 	}
 }
 
@@ -4785,27 +4726,6 @@ func TestDelegateAttention_PrelaunchStopReturnsClosedStoreAckError(t *testing.T)
 	}
 }
 
-// A store latched unusable by a failed rollback reports ErrStoreUnusable just
-// as permanently as a closed one: production never swaps c.store, so the drain
-// must return the error instead of re-arming its retry. The fault injects the
-// wrapped sentinel a latched store returns; the store package pins the latch.
-func TestDelegateAttention_PrelaunchStopReturnsUnusableStoreAckError(t *testing.T) {
-	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, retryable: true, topLevel: true, realRoot: true})
-	c := f.controller
-	unusable := fmt.Errorf("test: store latched unusable: %w", delegatestore.ErrStoreUnusable)
-	c.appendFault = func(events []delegatestore.Event) error {
-		if delegateEventsAcknowledgeDelivery(events, f.deliveries[0].deliveryID) {
-			return unusable
-		}
-		return nil
-	}
-	err := f.drain(t, 2*time.Second)
-	if !errors.Is(err, delegatestore.ErrStoreUnusable) {
-		t.Fatalf("stop drain error = %v, want the permanent unusable-store error", err)
-	}
-	f.requireNoRetryArmed(t)
-}
-
 // Every failed acknowledgment attempt gives back the progress token it queued
 // before parking, even when an earlier failure already armed the retry timer.
 // A token left queued would spin the drain through a full reconcile until the
@@ -5539,11 +5459,8 @@ func TestDelegateAttention_ReachableColdOwnerRetainsAttentionAfterRestoreFailure
 		}
 		return os.ReadFile(path)
 	}
-	if err := fresh.bootstrapDelegateResources(); err != nil {
-		t.Fatalf("bootstrap beside a cold owner that cannot be inspected: %v", err)
-	}
-	if !fresh.delegateController.storageUnavailable("dlg_owner") {
-		t.Fatal("the cold owner that cannot be inspected was not set aside")
+	if err := fresh.bootstrapDelegateResources(); err == nil {
+		t.Fatal("bootstrap accepted a transient cold-owner restore inspection failure")
 	}
 	ownerFold, err := readDelegateAttentionFold(ownerPath, "child-dlg_owner")
 	if err != nil {

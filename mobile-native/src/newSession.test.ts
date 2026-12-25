@@ -2117,6 +2117,28 @@ describe("a New session draft storage refused", () => {
 		expect(store.getState()).toMatchObject({ storageLoaded: true, storageError: null, prompt: "saved before" });
 	});
 
+	it("takes no choice before it was read, so the read replaces none", async () => {
+		const { device, storage } = failingDrafts(saved);
+		device.works = false;
+		const store = createNewSessionStore("hub-a", storage);
+		const form = store.getState();
+		const choices = () => {
+			const { source, cwd, model, launchOverrides, manager } = store.getState();
+			return { source, cwd, model, launchOverrides, manager };
+		};
+		const before = choices();
+		await form.changeHost("remote", "Remote");
+		await form.setCwd("/other");
+		form.selectModel(null);
+		form.setLaunchOverrides({ maxRounds: 3 });
+		form.setManager(true);
+		expect(choices()).toEqual(before);
+		device.works = true;
+		vi.advanceTimersByTime(30_000);
+		store.getState().setLaunchOverrides({ maxRounds: 3 });
+		expect(store.getState()).toMatchObject({ cwd: "/repo", launchOverrides: { maxRounds: 3 } });
+	});
+
 	it("is not tried again once the hub is removed", () => {
 		const { device, storage } = failingDrafts(null);
 		const store = createNewSessionStore("hub-a", storage);

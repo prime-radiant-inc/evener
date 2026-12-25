@@ -14,6 +14,8 @@ on:
       - cmd/evener/**
       - cmd/evener-hub/**
       - internal/**
+      - ios/Packages/EvenerKit/**
+      - ios/Packages/EvenerUI/Sources/EvenerUI/Transcript/**
       - mobile-native/src/**
       - server/**
   schedule:
@@ -37,7 +39,8 @@ permissions:
 
 jobs:
   crash-sim:
-    runs-on: ubuntu-latest
+    # The Swift toolchain is made for this release and needs its libraries.
+    runs-on: ubuntu-24.04
     # The deadman covers a cold build, the plans and the longest usual search.
     timeout-minutes: 120
     steps:
@@ -52,9 +55,21 @@ jobs:
           npm ci --prefix cmd/evener-hub/frontend
           npm ci --prefix mobile-native
 
+      - name: Build the iPhone client
+        env:
+          SWIFT_ROOT: ${{ github.workspace }}/.build/swift
+          JOBS: "4"
+        run: |
+          libraries=(apt-get install --yes --no-install-recommends --no-upgrade libncurses6 libsqlite3-0 libxml2)
+          sudo timeout --kill-after=10s 1m "${libraries[@]}" || {
+            sudo timeout --kill-after=10s 5m apt-get update
+            sudo timeout --kill-after=10s 5m "${libraries[@]}"
+          }
+          dst/clients/ios/build.sh
+
       # Every run mounts a disk in memory for itself, which takes root.
       - name: Replay the plans of fixed defects
-        run: sudo env "PATH=$PATH" "HOME=$HOME" make crash-sim-plans
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim-plans
 
       - name: Search with new seeds
         if: github.event_name != 'pull_request'
@@ -63,7 +78,7 @@ jobs:
           MINUTES: ${{ inputs.minutes || '60' }}
         run: |
           case "$SEED$MINUTES" in *[!0-9]*) echo "seed and minutes are numbers"; exit 2;; esac
-          sudo env "PATH=$PATH" "HOME=$HOME" make crash-sim \
+          sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim \
             CRASH_SIM_SEED="$SEED" CRASH_SIM_RUNS=1000000 CRASH_SIM_JOBS=4 CRASH_SIM_LIMIT="${MINUTES}m"
 
       - name: Keep the results

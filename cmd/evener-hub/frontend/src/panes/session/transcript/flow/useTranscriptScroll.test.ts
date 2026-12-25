@@ -1,7 +1,7 @@
 import type { ItemModel, ThreadCapabilities, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createElement, createRef } from "react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { conversationPaneLifetime } from "../../../../shell/paneLifetime";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../../widgets/virtuallist";
@@ -211,6 +211,9 @@ function nestedScroller(port: HTMLElement, metrics: ScrollMetrics): HTMLElement 
   const inner = document.createElement("div");
   inner.style.overflowY = "auto";
   port.appendChild(inner);
+  // An element outside the document has no computed style.
+  document.body.append(port);
+  onTestFinished(() => port.remove());
   definePort(inner, metrics);
   return inner;
 }
@@ -1117,6 +1120,39 @@ describe("stick-to-bottom vs. the new-content pill", () => {
     rerender({ pendingRowsVisible: true, rowCount: 1 });
 
     expect(list.scrollToIndex).toHaveBeenCalledWith(0, { align: "end" });
+  });
+
+  test("a transcript that loads behind an already pending row opens at the live end and tracks the reader", () => {
+    const list = makeListHandle();
+    const handle = list.ref.current;
+    (list.ref as { current: VirtualListHandle | null }).current = null;
+    const { measure, set } = makeMeasure(AT_BOTTOM);
+    const loading: { m: ThreadModel | undefined; rowCount: number } = { m: undefined, rowCount: 1 };
+    const { result, rerender } = renderHook(
+      ({ m, rowCount }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: m,
+          listRef: list.ref,
+          loadOlder: vi.fn(),
+          measure,
+          renderedRowCount: rowCount,
+          pendingRowsVisible: true,
+        }),
+      { initialProps: loading },
+    );
+
+    // The pane draws no list until it has a model, whatever is pending.
+    (list.ref as { current: VirtualListHandle | null }).current = handle;
+    rerender({ m: model([turn("t1", ["i1"])]), rowCount: 2 });
+
+    expect(list.scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
+
+    set(SCROLLED_AWAY);
+    act(() => {
+      list.el.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current.pillVisible).toBe(true);
   });
 
   test("a held arrival epoch bump while scrolled away surfaces the new-content pill once", () => {
