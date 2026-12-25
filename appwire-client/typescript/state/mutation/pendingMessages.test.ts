@@ -2025,11 +2025,12 @@ test("a row's own time does not move it within the session's order", () => {
   }
 });
 
-test("a queue between them does not part steers from the session's order", () => {
+test("a queue at rest does not part steers from the session's order", () => {
   // own1's time puts it ahead of own2, which waits in the queue. The steer
   // accepted before own1 has no time here and goes with it.
   const { queue, pendingMutations } = sharedQueue("foreign", "own2");
   const model = threadModel({
+    status: { type: "idle" },
     queue,
     pendingMutations: [acceptedSteer("z", 1), acceptedSteer("own1", 2), acceptedSteer("a", 3), ...pendingMutations],
   });
@@ -2038,6 +2039,42 @@ test("a queue between them does not part steers from the session's order", () =>
     ["own2", 20],
   ]);
   expect(project({ model, submittedHere }).map((row) => row.id)).toEqual(["foreign", "z", "own1", "own2", "a"]);
+});
+
+test("steers a running turn takes stand above the queue, and no other row moves", () => {
+  const { queue, pendingMutations } = sharedQueue("foreign", "own2");
+  const order = (type: string, steers: PendingMutation[], optimistic: MutationOptimisticRecord[] = []) =>
+    project({
+      model: threadModel({
+        status: { type },
+        queue,
+        pendingMutations: [
+          pending("start", "turn/start", "start", { turnId: "turn_m4" }),
+          ...steers,
+          ...pendingMutations,
+        ],
+      }),
+      submittedHere: new Map([
+        ["start", 5],
+        ["own2", 20],
+      ]),
+      optimistic,
+      outbox: [
+        local("uncertain", "turn/steer", "uncertain", { createdAt: 10, state: "blockedUnknown" }),
+        local("unsent", "turn/steer", "unsent", { createdAt: 60, attempted: false }),
+      ],
+      recovery: [recovery("refused", "rejected", "turn/steer", "refused", { createdAt: 50 })],
+    }).map((row) => row.id);
+  const others = ["foreign", "start", "uncertain", "own2", "refused", "unsent"];
+  const steers = [acceptedSteer("z", 7), acceptedSteer("a", 9)];
+  expect(order("active", [])).toEqual(others);
+  expect(order("active", steers)).toEqual(["z", "a", ...others]);
+  // The receipt is the session's word too, before its list names the steer.
+  const receipt = accepted("own", "turn/steer", "own", { createdAt: 40 });
+  expect(order("active", steers, [receipt])).toEqual(["z", "a", "own", ...others]);
+  // At rest they wait like the queue, in the order the session accepted them.
+  for (const type of ["idle", "systemError", "notLoaded", "awaiting"])
+    expect(order(type, steers)).toEqual([...others.slice(0, 4), "z", "a", ...others.slice(4)]);
 });
 
 test("a list an older daemon sorted by id leaves this client's messages in the order it wrote them", () => {

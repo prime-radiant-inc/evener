@@ -159,12 +159,14 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 	return queue, pending
 }
 
-// sortPendingInSessionOrder sorts pending mutations as the session takes them:
-// by the turn each reserved when it was accepted, which is the order the claims
-// follow. The steering rail and the input queue each run front to back, so an
-// entry never sorts ahead of the one before it on its own rail. An id that
-// carries no place belongs to an inherited start, which goes first, or to a
-// queued message, which waits for every start.
+// sortPendingInSessionOrder sorts pending mutations in the order the session
+// accepted them: by the turn each reserved then. Claims at rest follow that
+// order. A running turn does not: it takes the steers that are not held while
+// messages accepted before them still wait in the queue. The steering rail and
+// the input queue each run front to back, so an entry never sorts ahead of the
+// one before it on its own rail. An id that carries no place belongs to an
+// inherited start, which goes first, or to a queued message, which waits for
+// every start.
 func sortPendingInSessionOrder(snapshot *clientMutationSnapshot, pending []appwire.PendingMutation) {
 	type sessionPlace struct {
 		sequence uint64
