@@ -641,29 +641,6 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		});
 	}
 
-	/** Moves to recovery every message the phone holds for a session that no read
-	 * can serve again: still to be sent, sent without an answer, or accepted and
-	 * not yet seen recorded. A message a Stop held stays, since it already waits
-	 * for the person. Returns the ids that moved. */
-	async orphanTarget(targetRef: string): Promise<string[]> {
-		return this.transaction("mutation_outbox_orphan_target", () => {
-			const unsettled = this.list<MutationOutboxRecord<A>>(TABLES.outbox, targetRef).filter(
-				(record) => record.state !== "canceled",
-			);
-			const accepted = this.list<MutationOptimisticRecord<A>>(TABLES.optimistic, targetRef)
-				.filter((record) => PENDING_TURN_METHODS.includes(record.method))
-				// Accepted is as far as anyone can now tell.
-				.map((record): MutationOutboxRecord<A> => ({ ...record, state: "blockedUnknown", attempted: true }));
-			const orphaned = [...unsettled, ...accepted];
-			for (const record of orphaned) {
-				this.replace(TABLES.recovery, { ...record, recoveryKind: "orphaned" });
-				this.delete(TABLES.outbox, record.clientMutationId);
-				this.delete(TABLES.optimistic, record.clientMutationId);
-			}
-			return orphaned.map((record) => record.clientMutationId);
-		});
-	}
-
 	// Read methods required by MutationOutboxStorage.
 
 	/** Moves every waiting row from one ref to the ref a resume returned, in
@@ -995,11 +972,13 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 
 	// The one release of a canceled row: the user's Send now. It moves the row
 	// to the end of its target's line, with a fresh sequence, so it can never
-	// dispatch ahead of the interrupt whose Stop canceled it. The barrier is
-	// the press's stop-epoch capture: a Stop that committed after it outranks
-	// the press, and the row stays canceled. The row keeps its id and attempt
-	// evidence, so one that had left the phone (reopenUnanswered) still runs
-	// only once. The web adapter's releaseCanceled, plus the move.
+	// dispatch ahead of the interrupt whose Stop canceled it (the row never
+	// left the phone, so moving it is safe). The barrier is the press's
+	// stop-epoch capture: a Stop that committed after it outranks the press,
+	// and the row stays canceled. A canceled row was never attempted (a Stop
+	// cancels only rows with attempted = 0, enqueueInterruptAndCancel), so it
+	// goes back exactly as it was. The web adapter's releaseCanceled, plus the
+	// move.
 	async releaseCanceled(clientMutationId: string, targetRef: string, barrier: MutationStopBarrier): Promise<boolean> {
 		return this.transaction("mutation_outbox_release_canceled", () => {
 			const record = this.get<MutationOutboxRecord<A>>(TABLES.outbox, clientMutationId);
@@ -1076,28 +1055,6 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 				.sort((left, right) => left.intent_sequence - right.intent_sequence)
 				.map((row) => fromRow<A, MutationOutboxRecord<A>>(row));
 		});
-	}
-
-	// Puts the target's records that got no answer back in their place in the
-	// line, for a session no daemon runs. One a later Stop followed is held
-	// instead: that Stop is over, so nothing would end the turn the record
-	// starts. A Stop is parked where it stands: there is no turn to end, and it
-	// must not start a daemon. Returns whether any record changed.
-	async reopenUnanswered(targetRef: string): Promise<boolean> {
-		return (
-			changedRows(
-				this.db.runSync(
-					`UPDATE ${TABLES.outbox} SET state = CASE
-					   WHEN method = 'turn/interrupt' THEN 'blockedUnknown'
-					   WHEN stop_epoch_at_enqueue < ? THEN 'canceled'
-					   ELSE 'submitting' END
-					 WHERE target_ref = ? AND ((state = 'blockedUnknown' AND method <> 'turn/interrupt')
-					   OR (state = 'submitting' AND attempted = 1))`,
-					this.stopEpochOf(targetRef),
-					targetRef,
-				),
-			) > 0
-		);
 	}
 
 	// Retires accepted records the daemon's complete mutation projection no
