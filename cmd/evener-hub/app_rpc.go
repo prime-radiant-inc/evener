@@ -93,7 +93,8 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		// process groups running, so the same announcement reaps them (#4843).
 		// The reap runs off this path because it reads journals and signals process
 		// groups, and the announcement owes it no ordering; it is idempotent, so
-		// one cut short by a hub exit is finished by the next start's sweep.
+		// one cut short by a hub exit is finished by the next start's sweep. It
+		// comes before the restart, whose daemon may start jobs of its own.
 		stillLive := sessionStillLive(roster)
 		roster.SetOnSessionGone(func(gone hubcore.LiveEntry) {
 			// From here on the saved record alone says which session answers for
@@ -105,7 +106,12 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 			if cfg.ScratchReconcile != nil {
 				cfg.ScratchReconcile()
 			}
-			go reapDepartedSession(stillLive, cfg.ReapSessionJobs, gone)
+			go func() {
+				reapDepartedSession(stillLive, cfg.ReapSessionJobs, gone)
+				if cfg.RestartCrashed != nil {
+					cfg.RestartCrashed(gone)
+				}
+			}()
 		})
 		registry.Add(local)
 	}
@@ -1952,11 +1958,7 @@ func registerThreadHandlers(
 		if err := requireClientMutationID(params.ClientMutationID); err != nil {
 			return appwire.TurnInterruptResponse{}, err
 		}
-		resp, err := relayOwnedMutation(ctx, cfg, sources, params.Ref, params.ThreadID, params.ClientMutationID, func(source appsource.Source) (appwire.TurnInterruptResponse, error) {
-			return source.InterruptTurn(ctx, params)
-		})
-		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
-		return resp, err
+		return interruptTurnControl(ctx, cfg, sources, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, operations.resolveACPPermission)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {

@@ -183,10 +183,49 @@ journal holds and the transcript does not.
   then, because changing the queue takes the daemon.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
-  explicit resume, held input never blocks it: nothing else would carry it.
+  explicit resume, held input never blocks it: the hub may have
+  [stopped trying](#a-session-that-crashed-with-messages-to-run).
 - The Swift iPhone client shows the held queue and other held input, such as a
   message that was starting a turn, in the transcript. It offers no actions on
   them.
+
+## A session that crashed with messages to run
+
+The sender of an accepted message holds a receipt and does not send it again.
+When the session's daemon dies first, the hub therefore
+[starts the session again](../../cmd/evener-hub/crash_restart.go) without anyone
+acting, and the new daemon runs the messages in their order, each once. A turn
+the crash cut off counts as such a message, and is finished as after any resume.
+It can therefore repeat a command whose effect had already happened.
+
+- Only a crash counts: the daemon's process is gone and its rendezvous file is
+  still there. A daemon that shuts down removes the file, whatever made it shut
+  down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
+- Only input that would run counts, by the
+  [journal](../../agent/session_client_mutation_persist.go) alone. An idle
+  session stays stopped, and so does one whose waiting messages a Stop parked,
+  one whose journal cannot be read, and one with nothing but a goal to continue.
+- A session that a person force-stopped, shut down, archived, cleared or deleted
+  stays stopped. So does one whose Stop
+  [found no daemon](#a-stop-whose-session-has-no-daemon). The hub remembers that
+  Stop, and a shutdown the daemon died in, until the session is resumed or the
+  hub itself restarts. An ACP session waits for a person's resume.
+- The start is the resume a message uses, under the same locks and
+  [pauses](#while-a-stopped-session-cannot-start). A message, a resume and the
+  hub's own start give the session one daemon between them.
+- The first try comes at once. A try that fails, or whose daemon dies again
+  before it finished a message, begins that pause, so the next ones follow after
+  1, 2, 4, 8, 16 and 30 seconds. After seven tries the session stays stopped and
+  its messages stay visible. A message that finishes, a message that arrives, or
+  a resume a person asks for gives the session all its tries again. That a
+  daemon started does not. The hub starts at most four such sessions at the same
+  time.
+- A hub that starts looks at the rendezvous files it finds, and at the sessions
+  of the dead daemons among them. It opens no other session for this. The tries
+  are counted in the hub's memory, so they begin again with it.
+- Each hub answers for the daemons of its own machine.
+- Clients learn of the start as of any resume: the session's status changes and
+  its subscribers read it again.
 
 ## The order of a client's own messages
 
@@ -211,7 +250,8 @@ including one pressed after the reconnect and before the session has been read.
 
 A Stop that went out and got no answer keeps its place in front of the
 client's later messages until its outcome is known. When its session's daemon
-has died, no daemon can answer, and only one of those messages would start one.
+has died, no daemon can answer, and the hub starts none for a session a person
+stopped, so only one of those messages would start one.
 
 - The browser, the iPhone and the Android client settle such a Stop when a read
   establishes that no daemon runs the session: its status is `notLoaded` and its

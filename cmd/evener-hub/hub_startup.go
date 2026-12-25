@@ -1028,10 +1028,10 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	cleanup := func() {
 		cancelBackground()
 		background.Wait()
-		// The refresh group is not the background group: a request-triggered
-		// refresh is started by a handler, not by startBackground, so it is
-		// awaited here. cancelBackground has already canceled its context.
-		web.waitLaunchRefreshes()
+		// The server's own background group is not this one: a request or the
+		// roster starts that work, not startBackground, so it is awaited here.
+		// cancelBackground has already canceled its context.
+		web.waitBackground()
 		cancelSignals()
 	}
 	goBackground := func(fn func()) {
@@ -1051,22 +1051,21 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// The boot resume sweep reads the live-set first: this refresh is the
 	// first publication whose roster-change hook rewrites it, and the sweep
 	// must see the set exactly as the previous hub instance left it.
+	//
+	// It can also reclaim a dead daemon's file (superseded, or past the crash
+	// retention window), so the entries it will judge are captured before it
+	// runs.
+	leftEntries, err := rendezvous.ListStrict(r.runDir)
+	if err != nil {
+		r.logf("the rendezvous run directory could not be read; sessions that crashed while the hub was away may stay stopped: %v", err)
+	}
 	var bootResumeRows []hubcore.LiveSessionRow
-	var bootResumeEntries []rendezvous.Entry
 	if r.liveSessions != nil {
 		rows, err := r.liveSessions.Snapshot()
 		if err != nil {
 			r.logf("boot resume skipped; the live-set could not be read: %v", err)
 		}
 		bootResumeRows = rows
-		// The refresh below is the first pass that can reclaim a leftover
-		// file (superseded, or past the crash retention window), so capture
-		// the entries it will judge before it runs.
-		entries, entriesErr := rendezvous.ListStrict(r.runDir)
-		if entriesErr != nil {
-			r.logf("boot resume; the rendezvous run directory could not be read: %v", entriesErr)
-		}
-		bootResumeEntries = entries
 	}
 	roster.Refresh()
 	// With live daemons known, catch up on archived sessions' scratch: ones that
@@ -1076,15 +1075,19 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// A daemon that died while the hub was down gets no session-gone
 	// announcement: the first publication after a hub start has no earlier
 	// listing to leave. Sweep the roster's crashed entries once for background
-	// job process groups that outlived their daemon (#4843).
-	goBackground(func() { reapCrashedSessionJobs(roster.List(), sessionStillLive(roster), web.cfg.ReapSessionJobs) })
+	// job process groups that outlived their daemon (#4843), and then restart
+	// the ones that still have accepted input to run.
+	goBackground(func() {
+		reapCrashedSessionJobs(roster.List(), sessionStillLive(roster), web.cfg.ReapSessionJobs)
+		restartCrashedWhileAway(leftEntries, bootDaemonGone, web.cfg.RestartCrashed)
+	})
 	// The opt-in boot resume (#8290): resume the sessions whose daemons died
 	// with the previous hub instance, through the same automatic resume path a
 	// user mutation's retry uses, so that path's fences govern these resumes
 	// too. A nil store (knob off) launches nothing.
 	if r.liveSessions != nil {
 		goBackground(func() {
-			resumeKilledBootSessions(ctx, web.cfg, web.sources, bootResumeRows, bootResumeEntries, bootDaemonGone, r.logf)
+			resumeKilledBootSessions(ctx, web.cfg, web.sources, bootResumeRows, leftEntries, bootDaemonGone, r.logf)
 		})
 	}
 	// Start the resettable navigation scheduler only after the initial roster

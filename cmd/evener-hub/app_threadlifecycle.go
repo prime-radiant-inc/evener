@@ -953,6 +953,7 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 			if reason == explicitResume {
 				cfg.ResumeLocks.EndResumePause(deletionThreadID(params.Ref, params.Session))
 			}
+			cfg.ResumeLocks.NoteSessionResumed(currentSessionID(cfg, params.Ref, params.Session), reason == explicitResume)
 			sources.AnnounceSessionResumed(response.Thread)
 		}
 	}()

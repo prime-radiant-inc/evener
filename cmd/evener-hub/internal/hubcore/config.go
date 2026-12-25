@@ -277,6 +277,11 @@ type WebConfig struct {
 	// agent.ReapSessionBackgroundJobs). Nil when not wired.
 	ReapSessionJobs func(stateDir, sessionID string, skip func(sessionID string) bool) int
 
+	// RestartCrashed starts the session of a daemon that has left for good
+	// again when it crashed with accepted input still to run, off the caller's
+	// path. The web server sets it; nil in a config that never met one.
+	RestartCrashed func(gone LiveEntry)
+
 	RelayHooks RelayLifecycleHooks // test-only relay lifecycle seams; nil in production
 
 	// Log receives the hub's operational log lines. Nil writes them to

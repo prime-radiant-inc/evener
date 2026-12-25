@@ -2478,7 +2478,11 @@ func TestRosterAnnouncesASessionGoneOnceAndOnlyForGood(t *testing.T) {
 	roster := NewRoster(dir, prober)
 	roster.SetProcessAlive(func(int) bool { return true })
 	var announced []string
-	roster.SetOnSessionGone(func(gone LiveEntry) { announced = append(announced, gone.SessionID) })
+	var crashed bool
+	roster.SetOnSessionGone(func(gone LiveEntry) {
+		announced = append(announced, gone.SessionID)
+		crashed = gone.Crashed
+	})
 	roster.Refresh()
 	if len(announced) != 0 {
 		t.Fatalf("a confirmed daemon was announced gone: %v", announced)
@@ -2512,6 +2516,9 @@ func TestRosterAnnouncesASessionGoneOnceAndOnlyForGood(t *testing.T) {
 	if len(announced) != 1 || announced[0] != "01GONE" {
 		t.Fatalf("crashed daemon announced %v, want once", announced)
 	}
+	if !crashed {
+		t.Fatal("a daemon whose process died was announced as an ordinary exit")
+	}
 	announced = nil
 
 	// Confirmed again (the crashed path removed the stale file; a daemon
@@ -2526,6 +2533,9 @@ func TestRosterAnnouncesASessionGoneOnceAndOnlyForGood(t *testing.T) {
 	roster.Refresh()
 	if len(announced) != 1 || announced[0] != "01GONE" {
 		t.Fatalf("exited daemon announced %v, want once", announced)
+	}
+	if crashed {
+		t.Fatal("a daemon that removed its file was announced as a crash")
 	}
 	announced = nil
 

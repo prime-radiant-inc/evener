@@ -108,6 +108,11 @@ The hub names the message when it starts the daemon, so this also holds when the
 connection drops during the start and the client sends the message again. Any
 other start that meets a running turn gets the daemon's ordinary answer.
 
+Accepted input needs no further message to run. When a daemon crashes with some
+of it left, the hub
+[starts the session again](message-recovery.md#a-session-that-crashed-with-messages-to-run)
+for it, unless a person stopped the session.
+
 Drain, promote and cancel reserve the waiting messages they name before they
 take them, and nothing else runs or takes a message while it is reserved. If the
 daemon dies between the two steps, the reservation ends with it: after the
