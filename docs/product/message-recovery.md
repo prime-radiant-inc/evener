@@ -590,6 +590,11 @@ takes no input before that, so nothing typed can overwrite what was saved. The
 tries end when the draft is saved, moves to another session or goes with its
 hub. **Retry saving** and **Retry loading draft** do the same without the wait.
 
+Other small records on the phone wait out the same pauses (`useStorageRetry.ts`),
+and their warning goes with the first try that storage accepts. When the place to
+reopen after a restart cannot be saved, each try saves the screen and the hub in
+front at that moment, never the ones the first try refused.
+
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of
 re-appending it, so reconciliation leaves the goal composition alone and `/goal`
