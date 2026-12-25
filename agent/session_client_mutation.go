@@ -2103,11 +2103,14 @@ type clientMutationStore struct {
 	// generation, does not queue behind another mutation's fsync -- the daemon
 	// projects that snapshot into thread/read while it holds the AppWire
 	// projection gate, where a stall blocks the whole session event bridge.
-	stateMu                     sync.RWMutex
-	fs                          afero.Fs
-	stateDir                    string
-	sessionID                   string
-	state                       clientMutationSnapshot
+	stateMu   sync.RWMutex
+	fs        afero.Fs
+	stateDir  string
+	sessionID string
+	state     clientMutationSnapshot
+	// unsaved is whether the disk refused state. Committing a saved generation
+	// clears it.
+	unsaved                     bool
 	owners                      map[string]clientMutationOwner
 	interruptCallbacksCompleted map[string]struct{}
 	nextOwnerToken              uint64
@@ -2472,6 +2475,7 @@ func (s *clientMutationStore) commitStateLocked(next clientMutationSnapshot) {
 	s.stateMu.Lock()
 	s.state = next
 	s.stateMu.Unlock()
+	s.unsaved = false
 }
 
 // raiseTurnSequence makes the store's next reserved turn id exceed
@@ -2602,6 +2606,32 @@ func (s *clientMutationStore) read(read func(*clientMutationSnapshot)) {
 }
 
 func (s *clientMutationStore) mutate(mutate func(*clientMutationSnapshot) error) error {
+	return s.mutateState(mutate, false)
+}
+
+// errClientMutationUnsaved marks a generation the store holds in memory only:
+// it is in force, and saveUnsaved or any later write puts it on disk.
+var errClientMutationUnsaved = errors.New("client mutations not saved")
+
+// mutateSettled is mutate for a fact no refused save can undo, such as the end
+// of a turn that ran: the generation commits either way, and a refused save is
+// reported as errClientMutationUnsaved.
+func (s *clientMutationStore) mutateSettled(mutate func(*clientMutationSnapshot) error) error {
+	return s.mutateState(mutate, true)
+}
+
+// saveUnsaved saves the generation a refused save left in memory, if any.
+func (s *clientMutationStore) saveUnsaved() error {
+	s.mu.Lock()
+	unsaved := s.unsaved
+	s.mu.Unlock()
+	if !unsaved {
+		return nil
+	}
+	return s.mutate(func(*clientMutationSnapshot) error { return nil })
+}
+
+func (s *clientMutationStore) mutateState(mutate func(*clientMutationSnapshot) error, settled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := cloneClientMutationSnapshot(s.state)
@@ -2615,8 +2645,12 @@ func (s *clientMutationStore) mutate(mutate func(*clientMutationSnapshot) error)
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
 	renamed, err := s.save(next, clientMutationWriteEffect)
-	if renamed {
+	if renamed || settled {
 		s.commitStateLocked(next)
+		s.unsaved = !renamed
+	}
+	if settled && !renamed {
+		return fmt.Errorf("%w: %w", errClientMutationUnsaved, err)
 	}
 	if err != nil {
 		return err

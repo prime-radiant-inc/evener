@@ -2165,6 +2165,10 @@ func (s *Session) completeClientMutationTurn(clientMutationID string) error {
 // ended by a Stop must leave the queue head parked (wms7's ruling), while a
 // turn ended by a bare host cancellation may still drain it, and by the time
 // the drain loop asks, the fence this call just finalized is already gone.
+//
+// The turn is over whatever the disk says: a refused save does not make it run
+// again. The error is then errClientMutationUnsaved, and the session keeps
+// trying to save the settlement.
 func (s *Session) completeClientMutationTurnWithState(clientMutationID, executionState string) (stopFinalized bool, err error) {
 	returned := false
 	// For the fence this completion may finalize; sampled outside the mutate.
@@ -2174,7 +2178,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 	// serializer must never wait on it.
 	claimedRecorded := s.claimedQueuedRecordedInTranscript()
 	fenceFinalized := false
-	err = s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err = s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
@@ -2253,7 +2257,9 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		}
 		return nil
 	})
-	if err != nil {
+	if errors.Is(err, errClientMutationUnsaved) {
+		s.saveSettledTurnLater(0)
+	} else if err != nil {
 		return false, err
 	}
 	if fenceFinalized {
@@ -2271,7 +2277,29 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		s.reflectDurableInputQueue()
 		s.wakeForPendingQueuedInput()
 	}
-	return stopFinalized, nil
+	return stopFinalized, err
+}
+
+// saveSettledTurnLater retries, with backoff, the save of a settled turn the
+// disk refused, until the store holds it or the session closes. The same disk
+// refused to claim the input that waited behind the turn, so the save wakes it.
+func (s *Session) saveSettledTurnLater(attempt int) {
+	delay := backoffDelay(attempt, jobNotificationRetryInitialDelay, jobNotificationRetryMaxDelay)
+	s.sclock().AfterFunc(delay, func() {
+		s.mu.Lock()
+		if s.closingOrClosedLocked() {
+			s.mu.Unlock()
+			return
+		}
+		s.sendersWG.Add(1)
+		s.mu.Unlock()
+		defer s.sendersWG.Done()
+		if s.clientMutations.saveUnsaved() != nil {
+			s.saveSettledTurnLater(attempt + 1)
+			return
+		}
+		s.wakeWaitingInput()
+	})
 }
 
 // returnClaimedQueuedMutation puts a claimed queue entry back the way

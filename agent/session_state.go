@@ -80,6 +80,8 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // and the session's own news not while a hook-stopped prompt does.
 // Live child activity belongs to the child's wire state, not the settled
 // parent's, also while the child has news unread.
+// Work a stopped session holds (failClosed) cannot start until the stop ends, so
+// the session reads as resting until then.
 //
 // Precedence: the override raises a resting state ONLY. A session awaiting
 // its user projects as awaiting even with autonomy in flight: a session that
@@ -89,7 +91,7 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // told to give. TestWireState_AwaitingOutranksAutonomy pins this.
 func (s *Session) WireState() string {
 	state := s.restingWireState()
-	if appwire.IsRestingThreadStatus(state) && s.sessionWorkPending() {
+	if appwire.IsRestingThreadStatus(state) && s.failedClosedRefusal() == nil && s.sessionWorkPending() {
 		return string(SessionProcessing)
 	}
 	return state

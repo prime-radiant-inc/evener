@@ -4379,6 +4379,13 @@ func (s *Session) surfaceTranscriptWarningsOn(bound context.Context, warn func(e
 func (s *Session) closeAttachedTranscript() error {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
+	// The last chance to record how a stopped turn ended: resume would call a
+	// turn left open interrupted. A poisoned writer refuses this too, and leaves
+	// that turn to the next restore.
+	_ = s.recordOwedCompletionLocked()
+	if s.clientMutations != nil {
+		_ = s.clientMutations.saveUnsaved()
+	}
 	return s.attachedTranscript().Close()
 }
 
