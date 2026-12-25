@@ -396,12 +396,13 @@ for the background queue.
   With nothing behind it, it stays and goes out again on the next live read.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
-  consumers. A fork without an answer keeps its `clientMutationId` in page
-  memory; the same fork asked again sends that id, so the hub returns the session
-  it already made. An aside copies the session as it stands, so one asked after
-  another message reached the session is a new fork. Force Stop uses a separate
-  recovery socket. Resume can change the ref; the store moves affected work and
-  checks the resumed session.
+  consumers. A [compaction](lifecycles.md#requested-compaction) goes on after its
+  answer; the thread's status follows it. A fork without an answer
+  keeps its `clientMutationId` in page memory; the same fork asked again sends
+  that id, so the hub returns the session it already made. An aside copies the
+  session as it stands, so one asked after another message reached the session is
+  a new fork. Force Stop uses a separate recovery socket. Resume can change the
+  ref; the store moves affected work and checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
   hydrated tool results. It keeps choices by ref and sends ordinary text. It
