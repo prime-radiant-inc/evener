@@ -2,12 +2,14 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
@@ -60,6 +63,9 @@ func loadClientMutationSnapshotFS(fs afero.Fs, stateDir, sessionID string) (clie
 		snapshot.HumanNote = &cleaned
 	}
 	forgetRunningTurnNoOneOwns(&snapshot)
+	if err := settleDeadReservations(&snapshot, sessionID); err != nil {
+		return clientMutationSnapshot{}, err
+	}
 	return snapshot, nil
 }
 
@@ -102,6 +108,78 @@ func ReadPersistedClientMutationStatus(stateDir, sessionID string, ids []string)
 		return nil, err
 	}
 	return clientMutationReceipts(sessionID, snapshot, ids), nil
+}
+
+// ReadPersistedClientMutationProjection reports the input a session still owes
+// its user, from the files a stopped process left: the queue and the pending
+// input a restore would project, without restoring or saving anything. Input
+// the transcript already holds is not reported, whatever the store says of it.
+//
+// It answers for a session no process runs. A running daemon is the only
+// authority over its own input, so the caller establishes the absence.
+func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessionID string) (appwire.QueueState, []appwire.PendingMutation, error) {
+	if err := schema.ValidateSessionID(sessionID); err != nil {
+		return appwire.QueueState{}, nil, err
+	}
+	snapshot, err := loadClientMutationSnapshotFS(afero.NewOsFs(), stateDir, sessionID)
+	if err != nil {
+		return appwire.QueueState{}, nil, err
+	}
+	recorded := map[string]clientMutationTranscriptItems{}
+	for _, pending := range snapshot.PendingExecutions {
+		// Only an execution the store has not settled needs the transcript's
+		// word, and reading it costs the whole file.
+		if pending.ExecutionState != "incorporated" {
+			if recorded, err = readClientMutationTranscriptItems(ctx, stateDir, sessionID); err != nil {
+				return appwire.QueueState{}, nil, err
+			}
+			break
+		}
+	}
+	incorporated := make(map[string]string, len(recorded))
+	steeringOutcome := make(map[string]string)
+	for id, items := range recorded {
+		incorporated[id] = items.StableTurnID
+		if outcome := items.steeringOutcome(); outcome != "" {
+			steeringOutcome[id] = outcome
+		}
+	}
+	if err := reconcileClientMutationsWithTranscript(&snapshot, incorporated, steeringOutcome); err != nil {
+		return appwire.QueueState{}, nil, err
+	}
+	// The input a Stop ended never runs, so it is not waiting. The steers and
+	// claims the transcript decides are already settled above.
+	unrecorded := func(string) string { return "" }
+	if _, err := finalizeClientMutationInterrupt(&snapshot, sessionID, unrecorded, nil); err != nil {
+		return appwire.QueueState{}, nil, err
+	}
+	// A failed input keeps its execution until its failure is recorded too. A
+	// resume records the failure and never runs the input.
+	maps.DeleteFunc(snapshot.PendingExecutions, func(id string, pending appwire.PendingMutation) bool {
+		turnID, ok := incorporated[id]
+		return pending.ExecutionState == "failureRecording" || ok && turnID == pending.TurnID
+	})
+	queue, pending := clientMutationProjection(snapshot)
+	return queue, pending, nil
+}
+
+func readClientMutationTranscriptItems(ctx context.Context, stateDir, sessionID string) (map[string]clientMutationTranscriptItems, error) {
+	recorded := map[string]clientMutationTranscriptItems{}
+	f, err := openTranscriptFile(schema.SessionTranscriptPath(stateDir, sessionID), stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return recorded, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open transcript: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := transcript.Scan(ctx, f, transcript.DefaultMaxLineBytes, func(_ []byte, entry transcript.Entry) error {
+		noteClientMutationTranscriptItem(recorded, entry.Turn)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return recorded, nil
 }
 
 // ClientMutationInputIdentities validates a persisted snapshot and maps stable

@@ -371,6 +371,27 @@ export function notificationTouchesTranscript(method: string): boolean {
   return !THREAD_SCALAR_ONLY_METHODS.has(method);
 }
 
+/**
+ * Refreshes the turns and items the model already holds from updates that a
+ * read's answer covers but may not repeat: an answer of whole rows names its
+ * window only. Versions decide, so no row returns to an older state. Nothing
+ * is added, the model's position in the record stays, and an update of another
+ * history is ignored.
+ */
+export function refreshHeldRows<M extends ThreadModel>(model: M, notifications: readonly AnyNotification[]): M {
+  const { history } = model;
+  if (!history || history.failed !== undefined || history.invalidatedAtGeneration !== undefined) return model;
+  let turns = history.turns;
+  for (const n of notifications) {
+    if (n.method !== "history/updated" || !notificationTargetsThread(n, model)) continue;
+    const { bootGeneration, epoch, snapshot } = n.params;
+    if (classifySignal(history, { bootGeneration, epoch, incarnation: snapshot.incarnation }) !== "apply") continue;
+    const fragment = wireFragment(n.params.turns, n.params.items, modelImageSessionRoute(model));
+    turns = mergeHistory(turns, withoutNewerPageOmissions(history, fragment, snapshot.length), true);
+  }
+  return turns === history.turns ? model : withDisplay(model, { ...history, turns }, model.overlay ?? {});
+}
+
 // A pushed set names its images without their bytes. Those a read brought stay
 // with the same item of the same message.
 function withHeldImageBytes(pushed: readonly PendingMutation[], held: readonly PendingMutation[]): PendingMutation[] {
