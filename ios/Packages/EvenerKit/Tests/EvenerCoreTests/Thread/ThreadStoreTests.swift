@@ -1156,6 +1156,37 @@ struct ThreadStoreTests {
         #expect(isOpen() == false)
     }
 
+    /// Search opens an older passage from a read of its own, which holds the
+    /// calls as they were recorded.
+    @Test func aPassageOfAShutDownSessionShowsItsCutOffCallAsInterrupted() async throws {
+        let call = K.item("t", 5) {
+            $0.type = ThreadWireValues.ItemType.commandExecution
+            $0.toolName = "shell"
+            $0.text = ""
+            $0.status = ThreadWireValues.Status.inProgress
+        }
+        wire.respond(to: historyRead) { request in
+            let params = try? request.decoded(ThreadReadParams.self)
+            var read = K.read([K.turn("t", 9, [call], status: "inProgress")], requestGeneration: params?.requestGeneration ?? 0)
+            read.thread.status = ThreadStatus(type: ThreadStatusValue.notLoaded)
+            read.servedFrom = ThreadWireValues.ServedFrom.savedIndex
+            return read
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
+        let passage = try #require(handle.store.model?.history?.turns)
+        #expect(passage.flatMap(\.items).map(\.status) == ["inProgress"])
+        let steps = reader.rows(inLocatedHistory: passage, hasEarlier: false).flatMap { row in
+            if case .run(let run) = row.content { run.steps } else { [row] }
+        }
+        let shown = steps.compactMap { step -> Activity? in
+            if case .activity(let activity) = step.content { activity } else { nil }
+        }
+        #expect(shown.map(\.item.status) == ["interrupted"])
+        #expect(shown.map(\.state) != [.running])
+    }
+
     @Test(arguments: [nil as String?, "So the budget goes in the dispatcher."])
     func aFoldedOutlinedThoughtAsksForItsBody(preview: String?) async throws {
         wire.offersHistoryOutlines = true

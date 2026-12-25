@@ -126,6 +126,17 @@ readable in the call's body and leaves the call `interrupted`. When other input
 already follows the round, the result stays in the model's request alone, because
 a result recorded there would no longer follow its call.
 
+Until the session runs again, the browser and the iPhone client show the call as
+`interrupted`, the status its settlement records. `callsAreCutOff`, in the [shared
+client](../../appwire-client/typescript/transcriptHistory.ts) and in the [iPhone
+client](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/OverlayDisplay.swift),
+applies this only while the session is shut down and the read's
+[serving facts](history-content.md#serving-facts-and-status-comparison) name no
+fallback: a fallback read stands in for a daemon that did not answer, so its
+open call stays open. This is a display rule. Neither the transcript nor the
+client's held history changes, because versions, not statuses, decide which
+copy of a row wins.
+
 A turn whose final answer is recorded is over even if the daemon died before it
 recorded the end. [Restore](../../agent/session_execution_answered.go) records
 the missing tool results and a `completed` completion dated to the answer, and
@@ -316,16 +327,20 @@ retiring. It ends when it is done, when it fails, or with Stop, Clear or the
 close of the session; one that is stopped leaves the history as it was.
 
 A session has at most one, and every later request joins the one that runs. A
-request is answered with the outcome when the compaction ends within 25 seconds
-of that request's arrival. After that it is answered as accepted, which says
-only that the compaction goes on: the answer comes before a client gives up on
-its request, which it does after 30 seconds. A request whose client leaves is
-dropped alone. A failure is published once as a session warning when any request
-was answered as accepted or left before it; requests still waiting are answered
-with it all the same. When every request was answered with the failure, there is
-no warning. A compaction that Stop, Clear or the close ended publishes none.
+request is answered as soon as the compaction runs, so the answer says that it
+goes on and never how it ended, and the requests behind it on the same connection
+do not wait: a Stop or a message reaches the session while it compacts. What
+keeps a compaction from starting is the answer itself: a pending question, a
+closed session, or a daemon that retires. A failure is published once as a session
+warning, for every client. A compaction that Stop, Clear or the close ended
+publishes none.
 
-While it runs, the thread is `active` for every client, which offers Stop.
+While it runs, the thread is `active` for every client, which offers Stop. The
+status tells that the compaction runs and when it is over, so a client does not
+call it finished on an answer without an error. A daemon of an older version
+answers only when the compaction ends. A client that gets no answer within its
+request's time takes that request for accepted and shows no failure. A refusal,
+or a connection lost before the answer, is shown.
 Messages and Clear are taken all the same: a message starts its turn at once,
 and the entries it adds stay behind the summary. Automatic compaction in such a
 turn keeps its own rules: of two that finish, the later one folds again on what

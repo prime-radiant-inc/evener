@@ -1,6 +1,8 @@
 package server
 
 import (
+	"sync/atomic"
+
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -12,6 +14,10 @@ import (
 // installs this one, so both go through the same sampler and the same store.
 //
 // Zero value reports the same thing a daemon with nothing to say reports.
+//
+// The server samples its source from several goroutines at once, so the call
+// counts are atomic. A test that changes any other field does so while nothing
+// samples.
 type stubThreadEnvelopeSource struct {
 	contextPressure        float64
 	contextMetrics         ContextMetrics
@@ -19,8 +25,8 @@ type stubThreadEnvelopeSource struct {
 	queue                  appwire.QueueState
 	pendingMutations       []appwire.PendingMutation
 	tasks                  *appwire.TaskAggregate
-	taskCalls              int
-	metaCalls              int
+	taskCalls              atomic.Int32
+	metaCalls              atomic.Int32
 	workMillis             int64
 	usage                  *appwire.EvenerUsage
 	turnStartedAt          int64
@@ -53,7 +59,7 @@ func (s *stubThreadEnvelopeSource) ContextStatus() (ContextMetrics, float64) {
 }
 func (s *stubThreadEnvelopeSource) DetailedStatus() DetailedStatus { return s.detailedStatus }
 func (s *stubThreadEnvelopeSource) TaskAggregate() *appwire.TaskAggregate {
-	s.taskCalls++
+	s.taskCalls.Add(1)
 	return s.tasks
 }
 
@@ -79,7 +85,7 @@ func (s *stubThreadEnvelopeSource) AwaitingAnswerState() (bool, string) {
 }
 
 func (s *stubThreadEnvelopeSource) SessionMeta() schema.SessionMeta {
-	s.metaCalls++
+	s.metaCalls.Add(1)
 	if s.parkOnMeta != nil {
 		s.parkOnMeta()
 	}
