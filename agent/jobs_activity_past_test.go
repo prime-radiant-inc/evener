@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2385,6 +2386,102 @@ func TestLoadSessionJobActivityTree_PagesWithAnUnreadableDelegateJournal(t *test
 	if len(delivered) != jobCount {
 		t.Fatalf("delivered %d jobs across the walk, want %d", len(delivered), jobCount)
 	}
+}
+
+// The journal commits a delegate before its child has a transcript, so a
+// process lost in between leaves a created delegate with no transcript file.
+// That delegate owes only what the journal queues, and its siblings and the
+// roster stay readable. A transcript that exists but cannot be read is still
+// an error: its attention is unknown, not absent.
+func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
+	t.Parallel()
+	const (
+		rootID      = "attnabsentroot"
+		absentID    = "childattnabsent"
+		siblingID   = "childattnsibling"
+		absentRow   = "dlg_attnabsent"
+		siblingRow  = "dlg_attnsibling"
+		attentionID = "delegate:owed"
+	)
+	seed := func(t *testing.T) string {
+		t.Helper()
+		stateDir := t.TempDir()
+		writePastDelegates(t, stateDir, rootID,
+			pastStableDescriptor(rootID, absentID, "never started"),
+			pastStableDescriptor(rootID, siblingID, "sibling"))
+		writer, err := transcript.OpenWriter(transcriptPath(stateDir, siblingID))
+		if err != nil {
+			t.Fatalf("open sibling transcript: %v", err)
+		}
+		turn := schema.NewTurn(schema.TurnSteering, llm.User("report"))
+		turn.AttentionID = attentionID
+		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+			t.Fatalf("append sibling attention: %v", err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatalf("close sibling transcript: %v", err)
+		}
+		if err := os.Remove(transcriptPath(stateDir, absentID)); err != nil {
+			t.Fatalf("remove child transcript: %v", err)
+		}
+		return stateDir
+	}
+	load := func(t *testing.T, stateDir string) map[string]bool {
+		t.Helper()
+		status, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
+		if err != nil {
+			t.Fatalf("load delegate status: %v", err)
+		}
+		attention := make(map[string]bool, len(status))
+		for _, row := range status {
+			attention[row.DelegateID] = row.NeedsAttention
+		}
+		return attention
+	}
+
+	t.Run("nothing queued", func(t *testing.T) {
+		t.Parallel()
+		got := load(t, seed(t))
+		want := map[string]bool{absentRow: false, siblingRow: true}
+		if !maps.Equal(got, want) {
+			t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("journal still queues attention", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl"))
+		if err != nil {
+			t.Fatalf("open journal: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+		existing, err := store.Load()
+		if err != nil {
+			t.Fatalf("load journal: %v", err)
+		}
+		state, err := delegatestore.Fold(existing)
+		if err != nil {
+			t.Fatalf("fold journal: %v", err)
+		}
+		if _, _, err := store.AppendBatch(state, []delegatestore.Event{attentionQueuedEvent(absentRow, attentionID, true)}); err != nil {
+			t.Fatalf("queue attention: %v", err)
+		}
+		if got := load(t, stateDir); !got[absentRow] {
+			t.Fatalf("needs attention by delegate = %v, want the queued row raised", got)
+		}
+	})
+
+	t.Run("unreadable transcript", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		if err := os.Mkdir(transcriptPath(stateDir, absentID), 0o755); err != nil {
+			t.Fatalf("block child transcript: %v", err)
+		}
+		if _, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID}); err == nil {
+			t.Fatal("an unreadable transcript read as no attention owed")
+		}
+	})
 }
 
 // The historical status must read pending attention from the journal, not from
