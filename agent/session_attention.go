@@ -55,8 +55,15 @@ func readPendingDelegateAttention(path, expectedSessionID string) ([]string, err
 	return fold.pendingIDs(), nil
 }
 
+// readDelegateAttentionFold folds a transcript that may never have been written:
+// a missing file is an empty fold, and so is one without a complete header line,
+// which a daemon leaves when it dies between creating the file and its first
+// record.
 func readDelegateAttentionFold(path, expectedSessionID string) (delegateAttentionFold, error) {
 	fold, _, err := readDelegateAttentionFoldConsuming(path, expectedSessionID)
+	if errors.Is(err, transcript.ErrMissingHeader) {
+		return newDelegateAttentionFold(), nil
+	}
 	return fold, err
 }
 
