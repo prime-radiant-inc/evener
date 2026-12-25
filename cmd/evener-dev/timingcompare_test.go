@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -218,6 +219,43 @@ func TestTimingCompareScalesOnlyByWhatOneRunnerMeasured(t *testing.T) {
 			}
 			if got := strings.Contains(out, "NOTE  "); got != tc.wantNote {
 				t.Errorf("reported a slow runner = %v, want %v\n%s", got, tc.wantNote, out)
+			}
+		})
+	}
+}
+
+// TestTimingCompareFailureNamesTheLimitItApplied pins that a failure on a slow
+// runner reports the limit scaled for that runner, for a package and for a named
+// test, so that it cannot contradict the report that the runner is slow.
+func TestTimingCompareFailureNamesTheLimitItApplied(t *testing.T) {
+	const budget = `{"metric":"package-cpu-seconds","perTestCeiling":{"TestClassed":20},"packages":{"a":10,"b":10,"c":10,"d":10},"wallPackages":{"a":10,"b":10,"c":10,"d":10}}`
+	const slow = "CPU\ta\t12\nCPU\tb\t12\nCPU\tc\t12\nSUM\ta\t14\nSUM\tb\t14\nSUM\tc\t14\nSUM\td\t14\n"
+	for _, tc := range []struct {
+		name, rows, subject, unit string
+		measured, limit           string
+	}{
+		{"a package on a slow runner", slow + "CPU\td\t19\n", "d:", "x", "1.90", "1.8"},
+		{"a package on a normal runner", "CPU\td\t19\n", "d:", "x", "1.90", "1.5"},
+		{"a named test on a slow runner", slow + "CPU\td\t12\nTEST\td\tTestClassed\t29\n", "TestClassed", "s", "29.00", "28"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, out := runTimingCompareFixture(t, tc.rows, budget, "--check", "--strict")
+			var failures []string
+			for line := range strings.Lines(out) {
+				if strings.HasPrefix(line, "FAIL") {
+					failures = append(failures, line)
+				}
+			}
+			if len(failures) != 1 || !strings.Contains(failures[0], tc.subject) {
+				t.Fatalf("failures %q, want one about %s\n%s", failures, tc.subject, out)
+			}
+			numbers := regexp.MustCompile(`([\d.]+)`+tc.unit+`\b`).FindAllStringSubmatch(failures[0], -1)
+			var got []string
+			for _, number := range numbers {
+				got = append(got, number[1])
+			}
+			if !slices.Contains(got, tc.measured) || !slices.Contains(got, tc.limit) {
+				t.Errorf("the failure names %v, want the measured %s and the applied limit %s\n%s", got, tc.measured, tc.limit, failures[0])
 			}
 		})
 	}

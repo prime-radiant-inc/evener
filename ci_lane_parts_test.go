@@ -544,7 +544,7 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 		agent1, agent2 = "gate-timing-agent-1.tsv", "gate-timing-agent-2.tsv"
 		nonrootRest    = "gate-timing-nonroot-rest.tsv"
 	)
-	rootPackages := row("", 0.8) + row("/cmd/evener", 0.8) + row("/internal/transcriptindex", 0.8) + row("/server", 0.8) + row("/internal/plugins", 0.8)
+	rootPackages := row("/server", 0.8) + row("/cmd/evener-dev", 0.8) + row("/cmd/evener-hub/internal/hostops", 0.8) + row("/cmd/evener-hub/internal/hubcore", 0.8)
 	webPart := func(share float64) string {
 		return fmt.Sprintf(`{"testResults":[{"name":"a.test.ts","assertionResults":[{"fullName":"a","status":"passed","duration":%f}]}]}`,
 			share*budget.WallPackages["web"]*1000)
