@@ -262,6 +262,49 @@ export function compareKnownNumber(left: number | undefined, right: number | und
   return left - right;
 }
 
+// Where the session has each accepted input in its order, by mutation id and
+// by the ids of the queue entries the input took. A list whose reserved turns
+// do not ascend comes from a daemon that sorts it by id: it places nothing. An
+// input without a turn waits in the queue, which has its own order.
+export function sessionPlaces(pending: readonly PendingMutation[] | undefined): ReadonlyMap<string, number> {
+  const places = new Map<string, number>();
+  let last = 0;
+  for (const [index, mutation] of (pending ?? []).entries()) {
+    if (!mutation.turnId) continue;
+    const reserved = Number(/^turn_m(\d+)$/.exec(mutation.turnId)?.[1] ?? last);
+    if (reserved < last) return new Map();
+    last = reserved;
+    for (const id of [mutation.clientMutationId, ...(mutation.queueEntryIds ?? [])]) places.set(id, index);
+  }
+  return places;
+}
+
+// The number each item sorts by before any time does. An item the session has
+// placed keeps that place, whatever its own time says. Any other item shares
+// the number of the first placed one known to be written after it, or comes
+// after them all when there is none. Times therefore only decide between items
+// that share a number, which keeps the order total.
+export function sessionSeats<T>(
+  items: readonly T[],
+  placeOf: (item: T) => number | undefined,
+  writtenBefore: (item: T, other: T) => boolean,
+): ReadonlyMap<T, number> {
+  const placed = items.flatMap((item) => {
+    const place = placeOf(item);
+    return place === undefined ? [] : [{ item, place }];
+  });
+  return new Map(
+    items.map((item) => [
+      item,
+      placeOf(item) ??
+        Math.min(
+          Number.MAX_SAFE_INTEGER,
+          ...placed.filter((other) => writtenBefore(item, other.item)).map((other) => other.place),
+        ),
+    ]),
+  );
+}
+
 interface TextualInput {
   text: string;
   skillNames: string[];
@@ -610,12 +653,22 @@ export function reconcilePendingEntries(
     if (entry) entries.set(entry.id, entry);
   }
 
-  // Known-createdAt first, ascending; entries without one after them (the
-  // daemon sorts pendingMutations lexicographically by id, so their
-  // relative order is stable within a snapshot only). The stable sort keeps
-  // array order for equal createdAt - a same-millisecond double-submit
+  // What the session holds stands in its order, and the rest around it by
+  // time: known createdAt first, ascending, unknown after them. The stable sort
+  // keeps array order for equal createdAt - a same-millisecond double-submit
   // keeps submission order in-session, an accepted corner. No entry here is
   // a queue row, so no queue position applies; projectPendingMessages places
   // these entries around the session's queue.
-  return [...entries.values()].sort((left, right) => compareKnownNumber(left.createdAt, right.createdAt));
+  const places = sessionPlaces(model?.pendingMutations);
+  const placeById = new Map([...entries].map(([wireId, entry]) => [entry, places.get(wireId)]));
+  const sorted = [...entries.values()];
+  const seats = sessionSeats(
+    sorted,
+    (entry) => placeById.get(entry),
+    (entry, other) => other.createdAt !== undefined && compareKnownNumber(entry.createdAt, other.createdAt) < 0,
+  );
+  return sorted.sort(
+    (left, right) =>
+      compareKnownNumber(seats.get(left), seats.get(right)) || compareKnownNumber(left.createdAt, right.createdAt),
+  );
 }

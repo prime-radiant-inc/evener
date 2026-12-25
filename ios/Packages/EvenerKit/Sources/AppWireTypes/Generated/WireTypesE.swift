@@ -1534,6 +1534,11 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// fixes multi-client incoherence and post-reload state. The empty zero
     /// value (Depth==0, Preview==nil) means "no queued messages".
     public var queue: QueueState
+    /// PendingMutations lists the accepted input that still waits, in the order
+    /// the session accepted it, which is the order it runs it in; a steer may
+    /// join a running turn ahead of the messages before it. A daemon that sorts
+    /// the list by ClientMutationID says nothing with its order: the numbers of
+    /// its "turn_m<N>" TurnIDs then need not ascend.
     public var pendingMutations: [PendingMutation]
     /// WaitingInputUnknown says that this answer could not tell which accepted
     /// input still waits: no daemon answered for it, and its saved record could

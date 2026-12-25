@@ -1964,6 +1964,79 @@ test("a message the session has taken stands ahead of its queue", () => {
   expect(arriving.map((row) => row.id)).toEqual(["foreign2", "own2", "own3"]);
 });
 
+// A steer the session accepted as its Nth input. The ids below sort against
+// that order.
+function acceptedSteer(id: string, sequence: number, overrides: Partial<PendingMutation> = {}): PendingMutation {
+  return pending(id, "turn/steer", id, { turnId: `turn_m${sequence}`, ...overrides });
+}
+
+test("steers of other clients stand in the session's order", () => {
+  const model = threadModel({
+    pendingMutations: [acceptedSteer("z", 7), acceptedSteer("a", 9), acceptedSteer("m", 10)],
+  });
+  expect(project({ model }).map((row) => row.id)).toEqual(["z", "a", "m"]);
+});
+
+test("steers that took queue entries stand in the session's order", () => {
+  const model = threadModel({
+    pendingMutations: [
+      acceptedSteer("z", 7, { method: "turn/promoteQueuedAsSteer", queueEntryIds: ["q1"] }),
+      acceptedSteer("a", 9, { method: "turn/promoteQueuedAsSteer", queueEntryIds: ["q2"] }),
+    ],
+  });
+  // The first one's message is this client's own, whose copy lends the row its id.
+  const optimistic = [accepted("source", "turn/queue", "z", { createdAt: 50, queueEntryIds: ["q1"] })];
+  expect(project({ model }).map((row) => row.id)).toEqual(["z", "a"]);
+  expect(project({ model, optimistic }).map((row) => row.queueEntryIds)).toEqual([["q1"], ["q2"]]);
+});
+
+test("a row's own time does not move it within the session's order", () => {
+  // own2 was written before own1 and reached the session after it.
+  const model = threadModel({
+    pendingMutations: ["z", "own1", "y", "own2", "a"].map((id, index) => acceptedSteer(id, index + 1)),
+  });
+  const submittedHere = new Map([
+    ["own1", 40],
+    ["own2", 20],
+  ]);
+  const outbox = [
+    local("unsent", "turn/steer", "unsent", { createdAt: 60, attempted: false }),
+    local("before", "turn/steer", "before", { createdAt: 10, state: "blockedUnknown" }),
+  ];
+  const refused = [recovery("refused", "rejected", "turn/steer", "refused", { createdAt: 50 })];
+  const expected = ["z", "before", "own1", "y", "own2", "a", "refused", "unsent"];
+  for (const local of [outbox, [...outbox].reverse()]) {
+    const rows = project({ model, submittedHere, outbox: local, recovery: refused });
+    expect(rows.map((row) => row.id)).toEqual(expected);
+  }
+});
+
+test("a queue between them does not part steers from the session's order", () => {
+  // own1's time puts it ahead of own2, which waits in the queue. The steer
+  // accepted before own1 has no time here and goes with it.
+  const { queue, pendingMutations } = sharedQueue("foreign", "own2");
+  const model = threadModel({
+    queue,
+    pendingMutations: [acceptedSteer("z", 1), acceptedSteer("own1", 2), acceptedSteer("a", 3), ...pendingMutations],
+  });
+  const submittedHere = new Map([
+    ["own1", 10],
+    ["own2", 20],
+  ]);
+  expect(project({ model, submittedHere }).map((row) => row.id)).toEqual(["foreign", "z", "own1", "own2", "a"]);
+});
+
+test("a list an older daemon sorted by id leaves this client's messages in the order it wrote them", () => {
+  const model = threadModel({
+    pendingMutations: [acceptedSteer("a", 9), acceptedSteer("b", 8), acceptedSteer("c", 7)],
+  });
+  const submittedHere = new Map([
+    ["c", 10],
+    ["a", 30],
+  ]);
+  expect(project({ model, submittedHere }).map((row) => row.id)).toEqual(["c", "a", "b"]);
+});
+
 test("known submission times order first, unknown times after them", () => {
   const model = threadModel({ pendingMutations: [pending("m3", "turn/steer", "foreign")] });
   const rows = project({
