@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,6 +334,34 @@ func TestStatusOfAMessageFromBeforeTheClearComesFromTheSessionThatAcceptedIt(t *
 				t.Errorf("receipts = %+v, want %s alone", response.Receipts, tc.answers)
 			}
 		})
+	}
+}
+
+// A cursor names an item of the session that was read. The rest of that item is
+// in that session's journal, also when the conversation has moved on since.
+func TestTheRestOfAnItemFromBeforeTheClearComesFromTheSessionThatWasRead(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
+	answer := strings.Repeat("answer", 4096)
+	seedPastAnswerJournal(t, stateDir, coldPreClearThreadID, answer)
+	sources := appsource.NewRegistry()
+	sources.Add(appsource.NewLocalDaemonSource(appwire.LocalSourceID, func() []rendezvous.Entry { return nil }, nil))
+	cfg := hubcore.WebConfig{StateDir: root, Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	server := newHubAppServer(cfg, sources)
+	operations := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
+	ref := localAppRef(coldPreClearThreadID)
+	read, err := operations.read(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, IncludeTurns: true, ItemLimit: 40,
+		TurnWindow: &appwire.ThreadTurnWindow{Latest: 19}, ItemTypes: []string{"agentMessage"}, MessageBytes: 64,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := truncatedItemWithCursor(t, read)
+
+	clearAgain(t, cfg, stateDir, coldReplacementThreadID, 1)
+	if whole := fetchedThreadItem(t, operations, ref, item.FetchCursor); whole.Text != answer {
+		t.Fatalf("the fetched item holds %d bytes, want the %d bytes the cleared session answered with", len(whole.Text), len(answer))
 	}
 }
 

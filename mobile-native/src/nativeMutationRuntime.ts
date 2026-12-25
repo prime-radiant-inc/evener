@@ -64,6 +64,7 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 	QueuedMessageStorage & {
 		readRecoveryResend(targetRef: string, sourceIds: readonly string[]): Promise<RecoveryResendCommit | undefined>;
 		acknowledgeRecoveryResend(targetRef: string, clientMutationId: string): Promise<void>;
+		acceptsWrites(): boolean;
 		listOutbox(targetRef?: string): Promise<MutationOutboxRecord<MutationAttachmentRef>[]>;
 		readStopEpoch(targetRef: string): Promise<number>;
 		listRecovery(targetRef: string): Promise<MutationRecoveryRecord<MutationAttachmentRef>[]>;
@@ -90,7 +91,8 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		clearRetainedConsumed(clientMutationIds: readonly string[]): Promise<void>;
 	};
 
-/** Told of a message the person took back that never left the phone. */
+/** Told of a message that provably did not reach its session: the person took
+ * it back before it left the phone, or the hub refused it for good. */
 export type NativeMutationTakenBackListener = (record: MutationOutboxRecord<MutationAttachmentRef>) => void;
 export type NativeMutationStorageListener = (targetRefs: readonly string[]) => void;
 
@@ -296,6 +298,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			getClient: (targetRef) => this.#getClient(targetRef),
 			onStorageChange: (targetRefs) => this.#notifyStorageChange(targetRefs),
 			onBlockedMutation: (targetRef) => this.#blockAfterUnknownOutcome(targetRef),
+			onRefused: (record) => this.#publishTakenBack(record),
 		});
 		const outboxOptions: MutationOutboxOptions = {
 			getClient: (targetRef) => this.#getClient(targetRef),
@@ -386,6 +389,12 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			this.storage.listRecovery(targetRef),
 		]);
 		return { outbox, optimistic, recovery };
+	}
+
+	/** Whether the outbox accepts a write now: storage never says that it works
+	 * again after it refused one. */
+	acceptsWrites(): boolean {
+		return this.storage.acceptsWrites();
 	}
 
 	// The one native recovery write with no dispatcher involvement, so the
@@ -537,7 +546,10 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	}
 
 	#noteTakenBack(record: MutationOutboxRecord<MutationAttachmentRef>): void {
-		if (!neverLeftClient(record)) return;
+		if (neverLeftClient(record)) this.#publishTakenBack(record);
+	}
+
+	#publishTakenBack(record: MutationOutboxRecord<MutationAttachmentRef>): void {
 		for (const listener of this.#takenBackListeners) listener(record);
 	}
 
@@ -987,7 +999,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			// the epoch records.
 			await this.start();
 			const record = await this.#outbox.enqueueInterruptAndCancel(intent, (committed) =>
-				this.#dispatcher.noteStoppedTurn(committed.clientMutationId, request.runningTurnId),
+				this.#dispatcher.noteStoppedTurn(committed, request.runningTurnId),
 			);
 			this.#notifyStorageChange([record.targetRef]);
 			return { clientMutationId: record.clientMutationId };

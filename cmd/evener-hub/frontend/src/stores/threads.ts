@@ -73,6 +73,7 @@ import {
   mutationErrorData,
   notificationPreservesConversation,
   notificationRoutingKey,
+  notificationsPastRead,
   olderFrontierOf,
   olderPageBefore,
   oldestConnectedPosition,
@@ -89,6 +90,7 @@ import {
   wireRejectionPayload,
   wireThreadSubscriptions,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
   withoutEphemeralFlushRows,
 } from "@evener/appwire-client";
@@ -1915,8 +1917,9 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 type MutationPersistenceListener = (targetRefs: string[], committed?: MutationCommit) => void;
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
 
-// What the person did with a message that provably never left this client: took
-// it back, or, with `requeuedAs`, put it in line again under a new id.
+// What became of a message that provably did not reach its session: the person
+// took it back, the hub refused it for good, or, with `requeuedAs`, the person
+// put it in line again under a new id. It is named by the id it goes out under.
 interface UnsentMessageChange {
   clientMutationId: string;
   requeuedAs?: string;
@@ -1929,10 +1932,16 @@ export function subscribeUnsentMessages(listener: UnsentMessageListener): () => 
   return () => unsentMessageListeners.delete(listener);
 }
 
+function publishUnsentMessage(change: UnsentMessageChange): void {
+  for (const listener of unsentMessageListeners) listener(change);
+}
+
 function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void {
   if (!neverLeftClient(record)) return;
-  for (const listener of unsentMessageListeners)
-    listener({ clientMutationId: record.clientMutationId, ...(requeuedAs === undefined ? {} : { requeuedAs }) });
+  publishUnsentMessage({
+    clientMutationId: record.clientMutationId,
+    ...(requeuedAs === undefined ? {} : { requeuedAs }),
+  });
 }
 
 function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
@@ -2579,6 +2588,9 @@ function getMutationRuntime(): MutationRuntime | null {
     onTransientRefusal: (record) => {
       if (!isCurrentMutationRuntime(runtime)) return;
       markTransientMutationRefusal(runtime, record);
+    },
+    onRefused: (record) => {
+      if (isCurrentMutationRuntime(runtime)) publishUnsentMessage({ clientMutationId: effectiveWireId(record) });
     },
     onClearResponse: applyClearResponse,
     onHumanNoteReconciled: (record) => {
@@ -3699,6 +3711,7 @@ export async function retryBlockedMutation(
         fresh ? { clientMutationId: fresh.clientMutationId, undelivered: fresh.state !== "canceled" } : undefined,
     );
     if (!minted) return false;
+    if (minted.method === "turn/interrupt") runtime.dispatcher.noteStoppedTurn(minted, pressModel?.runningTurnId);
     // The mint removed the predecessor row, so its in-memory delivery
     // registration resolves here, synchronously - the same shape the resend
     // path gives the recovery row it consumes. The fresh row keeps the
@@ -3707,6 +3720,8 @@ export async function retryBlockedMutation(
     noteHandledMutation(clientMutationId);
     noteUnsentMessage(record, minted.clientMutationId);
     notifyMutationPersistence([record.targetRef]);
+  } else if (record.method === "turn/interrupt") {
+    runtime.dispatcher.noteStopPressedAgain(record, pressModel?.runningTurnId);
   }
   // Shared storage can become blocked after this tab's authoritative snapshot.
   // Only fresh reconciliation may settle it or restore it for dispatch.
@@ -3740,8 +3755,10 @@ export async function retryBlockedMutation(
   // makes it born-canceled rather than absorbed. A refused mint (the row's
   // durable destination or instance no longer matches the press) falls
   // through to the decision read below - the row it left parked reports
-  // itself. Background retry modes never take this branch.
-  if (record.state === "blockedUnknown" && mode === "user") {
+  // itself. Background retry modes never take this branch. A Stop stays parked
+  // when the read found no daemon that could take it: it must not start one.
+  const stopHasNoDaemon = record.method === "turn/interrupt" && retryBlockedForTarget(record.targetRef);
+  if (record.state === "blockedUnknown" && mode === "user" && !stopHasNoDaemon) {
     const stillParked = await runtime.storage.getOutbox(clientMutationId);
     if (stillParked?.state === "blockedUnknown") {
       const minted = await trackOutboxWrite(
@@ -4657,9 +4674,9 @@ async function readThreadHydration(
             threadsStore.getState().threads.get(ref),
           )
         : applyReadResponse(base, response, now, frontier)
-      : hydrateThread(response, ref, now, frontier);
-  // The response cut retires buffered input from the legacy hydrator because
-  // its snapshot is authoritative for that route. The entry repository also
+      : withHeldWaitingInput(hydrateThread(response, ref, now, frontier), base);
+  // The response cut retires the buffered input its snapshot contains
+  // (applyHydrationResponseCut). The entry repository also
   // receives this input, but only comparable versions may supersede the read:
   // recorded item/turn versions can preserve newer content outside its window,
   // and a higher queue revision can supersede its queue. Missing overlay slots
@@ -6010,20 +6027,28 @@ function withoutResolvedEscalations(ref: string, pending: PendingThreadHydration
 }
 
 function applyHydrationResponseCut(pending: PendingThreadHydration, ref: string, model: ThreadModel): void {
-  // AppWire orders the matching response at the authoritative snapshot cut.
-  // Every notification already buffered is at or before that cut and is
-  // already represented by this model, except a resolved escalation (see
-  // withoutResolvedEscalations). Notifications delivered after the
-  // response enter the buffer later and remain ordered for replay.
-  releasePendingHydrationBytes(ref, pending);
-  pending.notifications = [];
+  // What the source sent before the response is represented by this model,
+  // except a resolved escalation (see withoutResolvedEscalations). A hub that
+  // forwards the read can deliver later notifications ahead of the response:
+  // those stay. Notifications delivered after the response enter the buffer
+  // later, and all of them remain ordered for replay.
+  const later = new Set(
+    notificationsPastRead(
+      model,
+      pending.notifications.map((update) => update.notification),
+    ),
+  );
+  pending.notifications = pending.notifications.filter((update) => later.has(update.notification));
+  const laterBytes = pending.notifications.reduce((bytes, update) => bytes + update.bytes, 0);
+  releasePendingHydrationBytes(ref, pending, laterBytes);
   pending.routing = pendingHydrationRouting(ref, model);
 }
 
-function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration): void {
-  if (pending.backgroundBytes <= 0) return;
-  residencyIfCreated?.releasePending(ref, pending.backgroundBytes);
-  pending.backgroundBytes = 0;
+function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration, keep = 0): void {
+  const released = pending.backgroundBytes - keep;
+  if (released <= 0) return;
+  residencyIfCreated?.releasePending(ref, released);
+  pending.backgroundBytes = keep;
 }
 
 type PendingHydrationRetirementForTests = (retirement: {
@@ -6403,6 +6428,13 @@ function replayHydrationNotifications(
   return { model: hydrated, appliedAt, waitUnread };
 }
 
+// The outline cache takes a read at the read's own cut. Rows replayed onto it
+// are written like any live update, or the next one would advance the saved
+// snapshot past them.
+function cacheReplayedHistory(ref: string, read: ThreadModel, replayed: ThreadModel): void {
+  if (replayed.history !== read.history) captureOutlineHistory(ref, replayed, read, true);
+}
+
 // An older daemon's status frame carries no askPending, so the fold keeps the
 // flags of the last read. They are out of date once the session starts to
 // wait, or leaves a wait the model still shows; only a read says which
@@ -6477,11 +6509,9 @@ function publishThreadHydration(
   }
 
   const live = threadsStore.getState().threads.get(ref);
-  const {
-    model: hydrated,
-    appliedAt,
-    waitUnread,
-  } = replayHydrationNotifications(preserveLiveActiveTurn(model, live), pending.notifications);
+  const read = preserveLiveActiveTurn(model, live);
+  const { model: hydrated, appliedAt, waitUnread } = replayHydrationNotifications(read, pending.notifications);
+  cacheReplayedHistory(ref, read, hydrated);
   // Normalize recorded items into outline rows and remember resident bodies
   // before background pruning strips them, matching the live-frame path so
   // captureOutlineHistory never composes display rows from a pruned model.
@@ -7028,7 +7058,9 @@ function publishWatchedHydration(
   }
 
   const live = threadsStore.getState().watchedThreads.get(ref);
-  const replayed = replayHydrationNotifications(preserveLiveActiveTurn(model, live), pending.notifications);
+  const read = preserveLiveActiveTurn(model, live);
+  const replayed = replayHydrationNotifications(read, pending.notifications);
+  cacheReplayedHistory(ref, read, replayed.model);
   retirePendingHydration(ref, pending, pendingWatchedHydrations);
   storeWatchedModel(ref, replayed.model, includeTurns, generation);
   settleOwnedHydration("watched", ref, replayed.model);
@@ -9418,7 +9450,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // ref's non-attempted rows turn "canceled" in the same transaction that
       // enqueues the interrupt, so both are durable or neither is.
       "interruptAndCancel",
-      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record.clientMutationId, runningTurnId),
+      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record, runningTurnId),
     );
   },
 

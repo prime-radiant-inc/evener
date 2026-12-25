@@ -139,12 +139,6 @@ function storable(draft: SavedSpawnDraft): SavedSpawnDraft {
   };
 }
 
-/** Whether a record in storage still holds a setting storage never should: an
- * earlier version of this page wrote them. */
-export function needsWithholding(draft: SavedSpawnDraft): boolean {
-  return JSON.stringify(storable(draft)) !== JSON.stringify(draft);
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

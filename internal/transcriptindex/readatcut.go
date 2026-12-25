@@ -371,11 +371,7 @@ func (x *Index) truncateItemContributors(record itemRecord, cutOrdinal uint64, s
 	if record.Completer.Length == 0 || record.Completer.Ordinal < cutOrdinal {
 		return itemRecord{}, errNotDerivable
 	}
-	middle, err := x.strings.get(record.Middle)
-	if err != nil {
-		return itemRecord{}, err
-	}
-	contributors, err := decodeContributors(middle)
+	contributors, err := x.middle(record)
 	if err != nil {
 		return itemRecord{}, err
 	}
@@ -460,11 +456,10 @@ func (x *Index) cutTurns(cutOrdinal uint64, length int64, counts []uint32, suffi
 // announcing call the span does not hold, or a model the committed summary
 // does not name.
 func (x *Index) foldTurnAtCut(record turnRecord, length int64, itemCount uint32, suffix suffixEffects) (turnRecord, error) {
-	id, err := x.strings.get(record.ID)
+	turnID, err := x.strings.text(record.ID)
 	if err != nil {
 		return turnRecord{}, err
 	}
-	turnID := string(id)
 	legacy := record.Kind == turnKindLegacy
 	if legacy && suffix.identityIDs[turnID] {
 		// An identity entry in the tail named this group's id, so the tail
@@ -568,8 +563,8 @@ span:
 		return turnRecord{}, errNotDerivable
 	}
 	if spanModel != "" {
-		model, err := x.strings.get(record.Model)
-		if err != nil || spanModel != string(model) {
+		model, err := x.strings.text(record.Model)
+		if err != nil || spanModel != model {
 			// The committed summary names a different model than the span, so
 			// the cut state needs a string the records do not hold.
 			return turnRecord{}, errNotDerivable

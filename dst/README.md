@@ -133,17 +133,17 @@ them, and CI does so on pull requests; every one must end without a problem. Whe
 defect is fixed, add its plan here, with times or named moments (`when` with a `file`),
 or with the kind of `line` that a write holds, instead of counted disk writes, so that it
 still means the same after the code has changed. A plan with `guards` also fails when one of its steps came to nothing: a fault
-that struck nobody, a moment that never came. `undo` names the case in
-`dst/recall` whose patch brings the defect back, or a patch in `dst/plans/undo`, if there is one. `dst/plans/open` holds plans of
+that struck nobody, a moment that never came. `dst/plans/open` holds plans of
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
 
-`make crash-sim-guards` (`dstrecall -plans dst/plans`) builds the program
-with each `undo` and says whether the plan reports it. One that stays silent guards nothing
-any more, because the code around it has changed: it was `never reached`, or `reached, not
-noticed`. The command ends with an error then. The nightly job runs it; every
-patch takes a build. The iPhone client is not built anew for a patch, so a plan for a
-repair in Swift names none.
+A plan can name, under `undo`, what takes its repair out again: a patch in `dst/plans/undo`
+or a case of `dst/recall`. `make crash-sim-guards` (`dstrecall -plans dst/plans`) then
+builds the program without each of these repairs and says whether the plan reports it. One
+that stays silent guards nothing any more, because the code around it has changed: it was
+`never reached`, or `reached, not noticed`. The command ends with an error then. The
+nightly job runs it; every patch takes a build. The iPhone client is not
+built anew for a patch, so a plan for a repair in Swift names none.
 
 `dst/plans/open` holds the plans of defects that are not repaired yet; a run lists such a
 defect as known. With the repair, that entry goes and the plan moves up to `dst/plans`.

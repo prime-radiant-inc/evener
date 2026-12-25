@@ -168,6 +168,16 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 				t.Fatalf("hold the steering: %v", err)
 			}
 		}, []string{steer}, nil},
+		{"start behind a message parked by a Stop", func(t *testing.T, sess *Session) {
+			acceptQueue(t, sess)
+			acceptStart(t, sess)
+			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+				snapshot.QueueHeld = true
+				return nil
+			}); err != nil {
+				t.Fatalf("hold the queue: %v", err)
+			}
+		}, []string{queue, start}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

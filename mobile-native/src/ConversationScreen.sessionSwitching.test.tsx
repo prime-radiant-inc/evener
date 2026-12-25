@@ -121,6 +121,21 @@ describe("moving between sessions (spec 8.3, 13.2)", () => {
 		expect(navigation.goBack).toHaveBeenCalledTimes(1);
 	});
 
+	it("goes by its Live row's title when it was read before it had a name", async () => {
+		const ref = "ref-unnamed";
+		const title = "Look at the flaky test";
+		fleet.live = [failing, fleetSession(ref, { title, state: "active", updated_at: at(4) })];
+		vi.mocked(navigation.setParams).mockClear();
+		await mount({ ...thread(ref, "active"), name: "session a1B2c3" });
+		expect(vi.mocked(navigation.setParams).mock.calls.at(-1)).toEqual([{ title }]);
+	});
+
+	it("keeps the title it was opened by when it was read before it had a name", async () => {
+		vi.mocked(navigation.setParams).mockClear();
+		await mount({ ...thread("ref-unlisted", "active"), name: "session a1B2c3" }, { title: "Look at the flaky test" });
+		expect(navigation.setParams).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.anything() }));
+	});
+
 	it("never counts this session, and shows no Next when nobody else needs you", async () => {
 		fleet.live = [];
 		fleet.needsYou = [fleetSession("ref-alone", { state: "errored", updated_at: at(1) })];

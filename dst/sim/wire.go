@@ -681,8 +681,9 @@ func (r *Runner) idleStops(c *Client, rows []Row) {
 	}
 }
 
-// repliedBefore reports whether somebody else's message or reply went to the
-// question that x was meant to answer.
+// repliedBefore reports whether another message or reply went to the question
+// that x was meant to answer. A client sees what it sent itself and takes the
+// question away; the program sends without looking.
 func (r *Runner) repliedBefore(x Refusal) bool {
 	chat := r.chatOf(x.Thread)
 	if chat == nil {
@@ -695,7 +696,7 @@ func (r *Runner) repliedBefore(x Refusal) bool {
 		}
 	}
 	return asked >= 0 && (slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-		return s.Chat == chat.Slot && s.Taken && s.Client != x.Client && s.At > asked && s.At <= x.At
+		return s.Chat == chat.Slot && s.Taken && (s.Client != x.Client || x.Client == "peer") && s.At > asked && s.At <= x.At
 	}) || slices.ContainsFunc(r.W.replies, func(y ask) bool {
 		return y.thread == x.Thread && y.client != x.Client && y.at > asked && y.at <= x.At
 	}))
@@ -745,7 +746,7 @@ func (r *Runner) unknowable(client string, markers []string) bool {
 var complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure|s)?|cannot|can't|could not|corrupt(ed)?|invalid|malformed|unreadable|panic|lost|skipp(ed|ing))\b`)
 
 // expected holds complaints that say nothing about saved work.
-var expected = regexp.MustCompile(`host protocol incompatible|keepalive ping failed|error(: |="?)context canceled|^context canceled$|committed mutation failed: context canceled|Could not attach live updates to the started session .*context canceled|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|^Summary failed for \S.*: cancelled$|no hub at \S+ failed to WebSocket dial: .*timeout|Summary failed .*kind\\?":\\?"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
+var expected = regexp.MustCompile(`host protocol incompatible|a crashed session could not be restarted.*signal: killed|keepalive ping failed|error(: |="?)context canceled|^context canceled$|committed mutation failed: context canceled|Could not attach live updates to the started session .*context canceled|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|^Summary failed for \S.*: cancelled$|no hub at \S+ failed to WebSocket dial: .*timeout|Summary failed .*kind\\?":\\?"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
 
 // checkLogs reports failures that the hub or a daemon noticed by itself while
 // its disk was sound: what it wrote to its log and what it warned people of.

@@ -42,10 +42,12 @@ import {
 	oldestConnectedPosition,
 	olderPageBefore,
 	refuseOlderCursor,
+	notificationsPastRead,
 	notificationTargetsThread,
 	notificationTouchesTranscript,
 	sessionControls,
 	WireError,
+	withHeldWaitingInput,
 } from "@evener/appwire-client";
 import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
 import { appliedMutationIdentities, ownPendingSend, settledSourceIds } from "@evener/appwire-client/state/mutation";
@@ -83,6 +85,7 @@ import {
 	type ConversationMutationContext,
 	type ConversationMutationPendingPort,
 	type ConversationMutationSubmitter,
+	MutationNotKeptError,
 	MutationNotSentError,
 } from "./conversationMutation";
 import { createBoundedTextCache } from "./boundedText";
@@ -138,6 +141,9 @@ export interface ConversationPendingSubmission {
  * settles once, so admission and failure are mutually exclusive). */
 export interface ConversationFailedSubmission {
 	readonly kind: ConversationStoreMutationKind;
+	/** Present when the phone's own storage refused the request. Its notice
+	 * stands only while storage refuses (dismissNotKept). */
+	readonly notKept?: MutationNotKeptError;
 }
 
 /** Display-safe local acknowledgement of a completed production mutation. A
@@ -416,6 +422,9 @@ export interface ConversationState {
 		precondition?: () => boolean,
 	): Promise<void>;
 	interrupt(service: ConversationService): Promise<void>;
+	/** Storage accepts writes again: drops the failure of a request the phone
+	 * could not keep, with its notice. Any other failure stays. */
+	dismissNotKept(): void;
 	close(): void;
 	applyNotification(n: AnyNotification): void;
 	reset(): void;
@@ -754,20 +763,17 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// respect to the error owner and must not clear or overwrite error.
 	let errorOwnerRev = 0;
 	// The reread's snapshot is authoritative over every thread-level write that
-	// preceded its response. AppWire orders a thread/read response at the
-	// snapshot cut and delivers frames in producer order on the one socket
-	// (docs/superpowers/plans/2026-07-28-appwire-retry-safe-mutations-and-atomic-
-	// rejoin.md:19, 372-373), so a frame this store applied while the read was
-	// in flight is already folded into the snapshot that arrives, and a frame
-	// that arrives after the response lands on top of it through the normal
-	// path. The service's readProjection and rehydrate now also await the native
-	// host's read fence behind the response, but that fence resolves within
-	// microtasks (the native mutation adapter is synchronous), so a socket frame
-	// (a macrotask) still cannot interleave before the commit; there is no window
-	// to buffer for. If that fence ever crossed a macrotask boundary, frames
-	// arriving in the window would need buffering. The web's
-	// applyHydrationResponseCut drops its buffer at the same point for the same
-	// reason.
+	// preceded its response. A source orders a thread/read response at the
+	// snapshot cut and sends frames in producer order, so a frame this store
+	// applied while the read was in flight is already folded into the snapshot
+	// that arrives, and a frame that arrives after the response lands on top of
+	// it through the normal path. A hub that forwards the read to another hub
+	// can deliver later frames ahead of the response: notificationsPastRead
+	// tells those, and both read paths fold them onto the snapshot. The
+	// service's readProjection and rehydrate now also await the native host's
+	// read fence behind the response; a frame arriving meanwhile is later than
+	// the snapshot and falls under the same rule. The web's
+	// applyHydrationResponseCut applies the same rule at the same point.
 
 	// The package reducer over the conversation. The display rows are projected
 	// from the model it returns (applyNotification below), so the rows a frame
@@ -845,6 +851,15 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	}
 	function adoptRead(conversation: MobileConversation): void {
 		adoptPageBefore(conversation.capabilities?.pageBefore, false);
+	}
+
+	// The hub takes a read's active turn before its history. So a read can name
+	// a turn that its own history, or a frame that overtook the answer, shows
+	// as ended.
+	function withoutEndedActiveTurn(conversation: MobileConversation): MobileConversation {
+		const active = conversation.turns.find((turn) => turn.id === conversation.activeTurnId);
+		if (active === undefined || active.status === "inProgress") return conversation;
+		return { ...conversation, activeTurnId: undefined };
 	}
 
 	// The rows the timeline keeps: the newest RETAINED_ITEM_CAP while the
@@ -1246,10 +1261,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				// revision during the await.
 				const shouldRestore = draftSnapshot !== null && draftRevision === revisionAtSubmit;
 				const newError = err instanceof Error ? err.message : String(err);
+				const failedSubmission = { kind, ...(err instanceof MutationNotKeptError ? { notKept: err } : {}) };
 				if (entryErrorRev === errorOwnerRev) {
 					set({
 						pendingSubmission: null,
-						failedSubmission: { kind },
+						failedSubmission,
 						...(shouldRestore ? { draft: draftSnapshot } : {}),
 						error: newError,
 					});
@@ -1259,7 +1275,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// marker/draft restoration.
 					set({
 						pendingSubmission: null,
-						failedSubmission: { kind },
+						failedSubmission,
 						...(shouldRestore ? { draft: draftSnapshot } : {}),
 					});
 				}
@@ -1564,7 +1580,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// Reject if a newer conversation generation was opened during the await.
 					if (gen !== conversationGen) return;
 					adoptRead(conv);
-					const { conversation: bounded, trimmed } = capAndTruncate(conv);
+					const { conversation: bounded, trimmed } = capAndTruncate(withoutEndedActiveTurn(conv));
 					set({
 						conversation: bounded,
 						...trimmedState(trimmed),
@@ -1633,19 +1649,22 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				let active = true;
 				let unsubscribe: (() => void) | null = null;
 				let liveHandler: ((notification: AnyNotification) => void) | null = null;
+				const framesBeforeRead: AnyNotification[] = [];
 				try {
-					// Subscribe before the read so no frame after its response is missed;
-					// a frame before the response is already in the snapshot (the
-					// response-cut note by applyThreadNotification), so no handler yet.
+					// Subscribe before the read so no frame after its response is missed.
+					// A frame before the response waits: only the snapshot tells whether
+					// it holds that frame (the response-cut note by
+					// applyThreadNotification).
 					unsubscribe = service.subscribeNotifications((notification) => {
 						if (!active || gen !== conversationGen) return;
-						liveHandler?.(notification);
+						if (liveHandler) liveHandler(notification);
+						else framesBeforeRead.push(notification);
 					});
 					const { conversation, olderCursor, hasEarlierItems, hasLaterItems } =
 						replacement ?? (await service.readProjection(ref));
 					if (gen !== conversationGen) return;
 					adoptRead(conversation);
-					const { conversation: bounded, trimmed } = capAndTruncate(conversation);
+					const { conversation: bounded, trimmed } = capAndTruncate(withoutEndedActiveTurn(conversation));
 					set({
 						conversation: bounded,
 						...trimmedState(trimmed),
@@ -1661,6 +1680,8 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						if (gen !== conversationGen) return;
 						routeLiveFrame(n, ref);
 					};
+					const targeted = framesBeforeRead.filter((n) => notificationTargetsThread(n, conversation));
+					for (const frame of notificationsPastRead(conversation, targeted)) liveHandler(frame);
 					// A Clear's answer is the daemon's, without the title the hub gives
 					// a read, and it opens no dispatch gate. Installing it also drops
 					// any read already on its way, so the replacement is read here.
@@ -1854,10 +1875,10 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				boundService = service;
 				boundProjected = true;
 				// Frames arriving from here until this read's publish fold into
-				// the held model. Both stale-snapshot replacement and a merge
-				// whose live watermark advanced past the read's cut replay this
-				// log onto the admitted read so catch-up rows land without
-				// losing newer live updates.
+				// the held model. A stale-snapshot replacement replays this log
+				// onto the admitted read, and any other read replays what is
+				// later than its cut, so catch-up rows land without losing newer
+				// live updates.
 				const framesDuringRead: AnyNotification[] = [];
 				rehydrateFrameLog = framesDuringRead;
 				try {
@@ -1997,7 +2018,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							issuedAfterInvalidation: admitModel.history?.awaited === heldHistory?.awaited,
 						});
 					} else {
-						appliedModel = conversation;
+						appliedModel = withHeldWaitingInput(conversation, currentConvForMerge);
 						// A frame that arrived while the recovery read was
 						// awaited is newer than the read's snapshot: replay it
 						// onto the fresh window so replacing the stale base
@@ -2052,20 +2073,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						mergedTurns = stripFieldsOmittedByRead(mergedTurns, conversation.turns);
 					}
 					let merged = withSyncedHistoryTurns({ ...appliedModel, turns: mergedTurns }, mergedTurns);
-					if (liveAdvancedPastRead) {
-						const readSnapshotLength = conversation.history?.length ?? 0;
-						for (const frame of framesDuringRead) {
-							if (
-								frame.method === "history/updated" &&
-								frame.params.snapshot.incarnation === heldHistory?.incarnation &&
-								frame.params.snapshot.length <= readSnapshotLength
-							) {
-								continue;
-							}
-							merged = foldNotification(merged, frame);
-						}
+					const laterFrames =
+						replaceHeldHistory && sameInstance ? [] : notificationsPastRead(conversation, framesDuringRead);
+					if (laterFrames.length > 0) {
+						for (const frame of laterFrames) merged = foldNotification(merged, frame);
 						mergedTurns = [...merged.turns];
 					}
+					merged = withoutEndedActiveTurn(merged);
 					// The wire-truth cursor is applyReadModel's own: it already keeps
 					// the held older cursor when the retained history overlaps this
 					// read's window, and takes the fresh read's own cursor otherwise
@@ -2840,6 +2854,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// reread after handleMutationError sets the failed state.
 					trailingReread.drain();
 				}
+			},
+
+			dismissNotKept() {
+				const { failedSubmission, error } = get();
+				if (!failedSubmission?.notKept) return;
+				// A newer error may have replaced this failure's own.
+				set({ failedSubmission: null, ...(error === failedSubmission.notKept.message ? { error: null } : {}) });
 			},
 
 			close() {

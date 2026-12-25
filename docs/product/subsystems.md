@@ -160,6 +160,12 @@ notification itself, so every open conversation and the sidebar change together.
 For a live read by workspace ref, **S06** uses the responding session to
 select **S10** [saved titles and turns](history-content.md).
 
+A session that has neither a name nor a first message goes by a stand-in made
+from the end of its id. The web, Android and iPhone show the first of these that
+they have: the session's own name, the title in navigation, which is the name or
+the first message, and the stand-in. A client that read the conversation before
+the session had a title therefore shows the title as soon as navigation has it.
+
 For [session questions](session-questions.md), **S09** owns the atomic pending
 set and its boot/revision identity. **S11** compares an answer's expected pair
 at admission and persists the captured composite calls and legacy-question
@@ -546,9 +552,17 @@ completion settles as delivered once a request carrying it is sent to the provid
 that ends before then leaves it owed to one more wake without writing it twice.
 Watch frames settle when written, before the call.
 A completion that arrives while a question is open waits for the reply's turn to
-end. If that turn fails, the session wakes once for it; if the turn that wake
-starts fails too, nothing wakes the session again for it. A turn the user stops
-starts no such wake.
+end. If that turn fails or a hook stops it, the session wakes once for it; if the
+turn that wake starts fails too, nothing wakes the session again for it. A turn
+the user stops starts no such wake.
+News for a delegate that is idle, such as the end of a command it started before
+the daemon went down, reaches it through the root session, which wakes the
+delegate and takes no turn of its own for it. The news goes out as soon as
+nothing holds it back: at the end of each of the root's turns, also between the
+turns of a goal, and behind the turn that answers an open question, however that
+turn ends. News a Stop holds back goes out with the user's next message, also
+after a restart. Every wake for work already owed asks the same question,
+`notificationWakeOwed` in [session state](../../agent/session_state.go).
 See [job control](../internals/job-control.md).
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on

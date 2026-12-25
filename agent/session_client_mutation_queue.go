@@ -1545,11 +1545,11 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 
 // settleDeadQueueReservations decides the queue entries that in-flight records
 // hold when nobody carries those out: the process that reserved them is gone, or
-// they ended without their effect. No retry has to come. A cancel is carried out, because the person removed its
-// message; a retry that does come is a replay. Every other record lets go of its
-// entries but keeps their ids, so a retry acts on the same messages or is
-// refused. An in-flight turn/queue names only the entry it has yet to add, so it
-// holds none.
+// they ended without their effect. No retry has to come. A cancel is carried out,
+// because the person removed its message; a retry that does come is a replay.
+// Every other record lets go of its entries but keeps their ids, so a retry acts
+// on the same messages or is refused. An in-flight turn/queue names only the
+// entry it has yet to add, so it holds none.
 func settleDeadQueueReservations(snapshot *clientMutationSnapshot, sessionID string) error {
 	for id, record := range snapshot.Journal {
 		if record.OperationState != clientMutationOperationInFlight ||

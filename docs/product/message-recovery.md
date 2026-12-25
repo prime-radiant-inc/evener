@@ -190,8 +190,7 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
 - Environment values and inline MCP server definitions are written neither with the
   form nor with the launch an unanswered Start keeps. The record says that they were
   left out, and the reopened form shows a notice that they must be entered again. It
-  goes when one is entered or the person dismisses it. A record from a version that
-  wrote them is read with them and written back without them when the form opens.
+  goes when one is entered or the person dismisses it.
 - Start saves its `clientMutationId`, the launch it asked for and a digest of the
   form before the request leaves. Start on the unchanged form repeats that request
   under that id, also in a later page, so the hub returns the session the first
@@ -212,9 +211,14 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   edited last. With a folder it opens that folder's form.
 - A link that brings its own text replaces the text on screen. The saved form it
   replaces keeps its record and opens in a later page.
-- A host that is offline sends the form back to this hub, as on an open page. The
-  record keeps the chosen host until the person changes the text, the model or the
-  host, or presses Start.
+- A form whose Start has no answer yet keeps the host and the folder of that start
+  while the host is away, on an open page and after a reload. Start waits for the
+  host to come back and then repeats the same request under its id. The form does
+  not go to another host by itself, because the host may have made the session. When
+  the person chooses another host or folder, Start makes a new session.
+- For any other form, a host that is offline sends the form back to this hub, as on
+  an open page. The record keeps the chosen host until the person changes the text,
+  the model or the host, or presses Start.
 - Tabs do not follow each other's typing. When two tabs change the same form, each
   message keeps a record of its own. A tab with an untouched copy of a form that
   another tab starts takes over the id, so Start there opens the same session. It
@@ -357,8 +361,11 @@ person pressed Stop, and compare it with the next live read:
   the Stop goes out and ends it.
 - Another turn runs, or the stopped turn is over: the Stop settles and nothing
   goes out.
-- The client does not know the turn: the Stop settles. The person sees whether a
-  turn still runs and can press Stop again.
+- The client does not know the turn: the Stop settles, unless the person pressed
+  its **Retry** in the browser. That is a new press, so the Stop goes out at the
+  next live read whatever runs then, and is meant for the turn the page showed at
+  the Retry from there on. Otherwise the person sees whether a turn still runs
+  and can press Stop again.
 
 The turn is not saved, so a Stop with no answer does not outlive the app: after a
 restart of the app or a reload of the page its turn is unknown. It is also
@@ -479,7 +486,9 @@ for it directly, and nothing queues behind it.
 - A message pressed before the Clear never moves, also when it reaches the line
   behind it. Neither does one that went out, a resend that repeats an earlier
   attempt under its id, or a control of the old conversation's queue. The old
-  conversation's instance refuses them, and they wait for the person.
+  conversation's instance refuses them, and they wait for the person. Once the
+  Clear has settled, the iPhone offers a message that a Stop held before it with
+  Edit instead of **Send now**, because its conversation is gone.
 - A Clear of unknown outcome keeps its place when it is offered again, so it
   never erases a message written after it.
 - A Clear offered again after its answer was lost finds another instance behind
@@ -762,6 +771,13 @@ A session screen whose saved messages could not be opened or read tries again th
 same way. What the person asked for is not repeated by itself: a refused send
 keeps its draft, and a refused Discard keeps its message, until they press again.
 
+A Stop, a message or a Discard that the phone's storage refuses is reported in the
+app's words, never the database driver's (`mutationFailure`). The report stays
+while storage refuses. After the same pauses the app checks whether storage accepts
+a write, with a row it adds and removes in one transaction
+(`usePhoneStorageNotice.ts`), and takes the report away when it does. The request
+is not made again; its control can be pressed again at any time.
+
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of
 re-appending it, so reconciliation leaves the goal composition alone and `/goal`
@@ -858,7 +874,8 @@ draft or its recovery ownership.
 The browser retries failed empty-source cleanup on its existing serialized
 queue, starting after 250 ms and doubling to a 5-second cap. It cancels retries
 when the source is disposed, replaced, edited, or cleanup succeeds. Native cleanup
-uses the screen's explicit Retry after storage failure. Both clients keep command
+runs again by itself after the drafts' pauses when the phone's storage refused it,
+and at once with the screen's Retry. Both clients keep command
 execution separate from cleanup, but neither can promise exactly-once external
 RPC effects if the process or storage is lost before any successful local
 completion evidence can persist.

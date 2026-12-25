@@ -270,8 +270,15 @@ async function toForm(page) {
 // Without a text it presses Start for what the form already holds.
 async function start(page, { text, images = [], host, cwd, model }) {
   const { document: doc, realm } = page;
+  // The form of a session that is still starting closes when the answer comes, whatever was typed into it since.
+  const starting = () => propsAbove(cardOf(doc), (p) => p.draft?.fields !== undefined && p.draft?.busyRef !== undefined)?.draft.busyRef.current === true;
+  const busy = () => cardOf(doc) !== null && starting();
+  if (busy() && (text === undefined || !(await realm.until(() => !busy(), SETTLING)))) return refused("abandoned");
+  const opens = cardOf(doc) === null;
   const closed = await toForm(page);
   if (closed !== null) return refused(closed);
+  // It opens with what an earlier start left there, and nobody types over that unseen.
+  if (opens && text !== undefined && !["", text].includes(editorText(find(cardOf(doc), "[role=textbox]")))) return refused("the form holds an earlier message");
   if (host !== undefined) {
     const reason = await chooseHost(page, host);
     if (reason !== null) return refused(reason);
