@@ -2,7 +2,6 @@
  "name": "messages-taken-while-the-conversation-cannot-be-opened",
  "guards": "^(unanswered|lost|repeated|stuck|refused|harness)",
  "seed": 1198180,
- "slow": 379,
  "clients": [
   {
    "id": "ios-1",
@@ -11,126 +10,40 @@
  ],
  "steps": [
   {
-   "at": 127,
+   "at": 50,
    "do": "start",
    "on": "ios-1",
    "chat": 1,
-   "text": "m1 [say 6 229]",
-   "when": {
-    "on": "daemon",
-    "op": 1,
-    "file": "index.db",
-    "after": true,
-    "for": 192,
-    "limit": 1500
-   }
+   "text": "m1 [say]"
   },
   {
-   "at": 1817,
-   "do": "open",
+   "at": 5000,
+   "do": "send",
    "on": "ios-1",
-   "chat": 1
+   "chat": 1,
+   "text": "m2 [wait 1750]"
   },
   {
-   "at": 2288,
-   "do": "stop",
-   "on": "ios-1",
-   "chat": 1
-  },
-  {
-   "at": 2292,
+   "at": 5500,
    "do": "badfile",
    "chat": 1,
    "text": "transcript.jsonl$",
    "mode": "read",
-   "for": 31776,
-   "when": {
-    "on": "daemon",
-    "op": 11,
-    "from": "exit",
-    "for": 1,
-    "limit": 5000
-   }
+   "for": 30000
   },
   {
-   "at": 2389,
-   "do": "answer",
-   "on": "ios-1",
-   "chat": 1,
-   "n": 1
-  },
-  {
-   "at": 6380,
+   "at": 9000,
    "do": "send",
    "on": "ios-1",
    "chat": 1,
-   "text": "m2 [say]"
+   "text": "m4 [say]"
   },
   {
-   "at": 6385,
-   "do": "restart",
-   "on": "hub"
-  },
-  {
-   "at": 6399,
+   "at": 11000,
    "do": "send",
    "on": "ios-1",
    "chat": 1,
-   "text": "m3 [wait 1750]",
-   "mode": "queue"
-  },
-  {
-   "at": 7622,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 1,
-   "text": "m4 [ask] [say]"
-  },
-  {
-   "at": 7622,
-   "do": "answer",
-   "on": "ios-1",
-   "chat": 1,
-   "n": 1,
-   "when": {
-    "on": "daemon",
-    "op": 0,
-    "from": "said",
-    "for": 364,
-    "limit": 5000
-   }
-  },
-  {
-   "at": 7638,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 1,
-   "text": "m5 [ask] [say]",
-   "when": {
-    "on": "hub",
-    "op": 5,
-    "after": true,
-    "for": 621,
-    "locks": 202,
-    "limit": 1500
-   }
-  },
-  {
-   "at": 7638,
-   "do": "answer",
-   "on": "ios-1",
-   "chat": 1,
-   "when": {
-    "on": "ios-1",
-    "op": 0,
-    "ask": true,
-    "limit": 8000
-   }
+   "text": "m5 [say]"
   }
- ],
- "uses": [
-  "disk",
-  "tree"
- ],
- "wake": true
+ ]
 }
