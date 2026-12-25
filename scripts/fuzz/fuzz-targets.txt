@@ -412,8 +412,6 @@ native:agent:.:FuzzCtClampJobBlockTimeout
 native:agent:.:FuzzCtCanonicalizeToolNames
 native:agent:.:FuzzCtProviderVisibleToolNames
 native:agent:.:FuzzLifecycleSequence
-native:.:./appwire/appwiretest:FuzzScriptedTransportLifecycle
-native:.:./appwire/appwiretest:FuzzScriptedTransportEdges
 native:.:./buildinfo:FuzzVersionFormatting
 native:.:./cmd/evener-doctor:FuzzRun
 native:.:./cmd/evener-fuzz-harvest:FuzzSanitize

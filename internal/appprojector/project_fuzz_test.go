@@ -1,7 +1,6 @@
 package appprojector
 
 import (
-	"bytes"
 	"encoding/json"
 	"testing"
 	"time"
@@ -144,7 +143,6 @@ var projectorCases = []struct {
 // panic" plus re-serializability of every emitted notification's params, since
 // the projector's whole job is producing wire-bound AppWire notifications.
 func FuzzProject(f *testing.F) {
-	f.Add([]byte("\x00coverage-sweep"))
 	f.Add([]byte{0, 2, '{', '}'})                   // session start
 	f.Add([]byte{0, 0, 2, 2, '{', '}', 3, 0, 5, 0}) // start, user input, assistant start, end
 	f.Add([]byte{2, 5, '{', '"', 'x', '"', '}'})    // user input, malformed payload
@@ -153,10 +151,6 @@ func FuzzProject(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, script []byte) {
 		p := NewAppEventProjector("thread-fuzz", "ref-fuzz")
-		if bytes.Equal(script, []byte("\x00coverage-sweep")) {
-			projectCoverageSweep(t, p)
-			return
-		}
 
 		const maxRecords = 96
 		i := 0
@@ -176,68 +170,6 @@ func FuzzProject(f *testing.F) {
 			applyEvent(t, p, kindIdx, payload, records)
 		}
 	})
-}
-
-func projectCoverageSweep(t *testing.T, p *AppEventProjector) {
-	t.Helper()
-	projectRegressionTests := []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{"task_updated", TestProject_TaskUpdated},
-		{"job_started_only", TestProject_JobStartedIsTheOnlyStartNotification},
-		{"job_finished_only", TestProject_JobFinishedIsTheOnlyFinishNotification},
-		{"sandbox_escalation", TestProject_SandboxEscalationRequested},
-		{"sandbox_transcript", TestProject_SandboxEscalationNotInTranscript},
-		{"thread_lifecycle", TestAppEventProjectorProjectsThreadLifecycle},
-		{"restored_session", TestAppEventProjectorRestoredSessionStartCarriesAwaitingState},
-		{"awaiting_end", TestAppEventProjectorMapsAwaitingSessionEnd},
-		{"jobs", TestAppEventProjectorProjectsJobEvents},
-		{"queue", TestAppEventProjectorProjectsQueueChanged},
-		{"execution_status", TestProjectorPublishesExecutionsAsThreadStatus},
-		{"no_history", TestProjectorEmitsNoHistory},
-	}
-	for _, regression := range projectRegressionTests {
-		t.Run(regression.name, regression.run)
-	}
-
-	project := func(kind events.EventKind, data events.EventData) {
-		t.Helper()
-		for _, n := range p.Project(events.SessionEvent{Kind: kind, SessionID: "thread-fuzz", Data: data}) {
-			if _, err := json.Marshal(n.Params); err != nil {
-				t.Fatalf("%s notification params failed to marshal: %v", kind, err)
-			}
-		}
-	}
-
-	// Fill a projector initialized without a thread ID and cover the explicit idle state.
-	empty := NewAppEventProjector("", "ref-fuzz")
-	empty.Project(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "derived", Data: events.SessionStartData{State: "idle"}})
-	empty.Project(events.SessionEvent{Kind: events.EventKind("unknown")})
-
-	project(events.EventExecutionStarted, events.ExecutionStartedData{TurnID: "t_fuzz"})
-	project(events.EventModelRetry, events.ModelRetryData{Attempt: 1})
-	project(events.EventExecutionEnded, events.ExecutionEndedData{TurnID: "t_other"})
-	project(events.EventExecutionEnded, events.ExecutionEndedData{TurnID: "t_fuzz"})
-	project(events.EventSessionEnd, events.SessionEndData{State: "idle"})
-
-	project(events.EventWarning, events.WarningData{})
-	project(events.EventError, events.ErrorData{})
-	project(events.EventSessionNameChanged, events.SessionNameChangedData{})
-	project(events.EventToolCallRepaired, events.ToolCallRepairedData{})
-	project(events.EventToolCallEnd, events.ToolCallEndData{OutputImages: []events.OutputImage{{}, {SHA: "sha"}}})
-
-	// Exercise fallback and zero-value announcement forms through their real events.
-	project(events.EventTurnLimit, events.TurnLimitData{})
-	project(events.EventContextCompaction, events.ContextCompactionData{})
-	project(events.EventPluginLoaded, events.PluginLoadedData{})
-	project(events.EventHookEnd, events.HookEndData{})
-	project(events.EventForkSummary, events.ForkSummaryData{})
-	project(events.EventPromptLoaded, events.PromptLoadedData{})
-
-	project(events.EventToolCallStart, events.ToolCallStartData{ToolName: "use_skill", ArgumentsJSON: "{"})
-	project(events.EventToolCallEnd, events.ToolCallEndData{ToolName: "use_skill"})
-	project(events.EventToolCallStart, events.ToolCallStartData{ToolName: "use_skill", ArgumentsJSON: `{}`})
 }
 
 func applyEvent(t *testing.T, p *AppEventProjector, kindIdx int, payload []byte, record int) {
