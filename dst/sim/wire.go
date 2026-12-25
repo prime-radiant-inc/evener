@@ -655,7 +655,12 @@ func (r *Runner) checkWire() {
 			w.known("cleared meanwhile", what)
 			continue
 		}
-		if x.Answer && x.Info == "conflict" && r.repliedBefore(x) { // docs/product/session-input.md: a question takes one reply
+		// docs/product/session-input.md: a question takes one reply. Tabs of one
+		// browser deliver each other's words, so the first tab may hear it about
+		// the reply of the second.
+		if x.Answer && x.Info == "conflict" && slices.ContainsFunc(w.Refusals, func(y Refusal) bool {
+			return y.Answer && y.mutation == x.mutation && r.repliedBefore(y)
+		}) {
 			continue
 		}
 		w.fault("refused", what)

@@ -79,6 +79,8 @@ earlier message"
 `{"do":"form"}` open the new-session form as it stands (web and Expo)
 `{"do":"send","text","images","mode":"auto|queue|steer"}` compose and submit in the open session. `auto` and `queue` press the one
 Send control, which queues while a turn runs; `steer` presses Steer.
+`{"do":"latest"}` (Expo) open the waiting messages that the list only counts and close them again; refused when one of
+them is not there
 `{"do":"latest"}` (web) go back to the end of the open session, with the button the page offers to a reader further up
 `{"do":"draft","text","images"}` compose without sending
 `{"do":"stop","session"?}` press Stop, or for a session that is not open choose it in its menu in the list

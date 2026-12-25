@@ -351,7 +351,8 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 }
 
 // atEnd returns what a client shows at the end of the conversation. What waits
-// is there, and a web page draws only what is on its screen.
+// is there, and a web page draws only what is on its screen. Android draws the
+// first messages that wait and counts the others, which open from there.
 func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	if c.Host.Kind == "web" {
 		if taken, why := r.act(c, map[string]any{"do": "latest"}); !taken {
@@ -361,6 +362,11 @@ func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	v := c.Look()
 	if v == nil || v.Open == nil || c.Host.Kind == "ios" { // the iPhone says how many more wait, and sends them with the ones it shows
 		return v
+	}
+	if c.Host.Kind == "expo" && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.Unseen }) {
+		if shown, _ := r.act(c, map[string]any{"do": "latest"}); shown {
+			return v
+		}
 	}
 	v.Open.Pending = slices.DeleteFunc(slices.Clone(v.Open.Pending), func(x Row) bool {
 		if x.Unseen {

@@ -240,7 +240,9 @@ function waiting(list, ref) {
   const edited = memo?.[0] ?? new Set();
   return all.filter((m) => !(m.recovery ? edited.has(m.recovery.clientMutationId) : m.recoveryKind !== undefined && edited.has(m.id)));
 }
-const idsOf = (m) => [m.id, m.displayId, m.outbox?.clientMutationId, m.optimistic?.clientMutationId, m.recovery?.clientMutationId, m.queueEntryId, ...m.queueEntryIds, m.queueIndex === undefined ? undefined : `queue_${m.queueIndex}`].filter((id) => id !== undefined);
+// A message without an entry of its own is called by its place, counted from 0. The daemon numbers its entries from 1, so
+// the place says nothing of one that has a name.
+const idsOf = (m) => [m.id, m.displayId, m.outbox?.clientMutationId, m.optimistic?.clientMutationId, m.recovery?.clientMutationId, m.queueEntryId, ...m.queueEntryIds, m.queueIndex === undefined || m.queueEntryId !== undefined || m.queueEntryIds.length > 0 ? undefined : `queue_${m.queueIndex}`].filter((id) => id !== undefined);
 // The row in the list of the waiting message with this key, if it is drawn.
 export function pendingRow(root, key) {
   const stack = find(root, "[data-testid=pending-row-stack]");

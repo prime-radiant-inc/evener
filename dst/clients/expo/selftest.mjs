@@ -83,6 +83,7 @@ const SCENARIOS = {
     assert.ok(moreQueued > 0);
     const folded = pending.filter((p) => p.offScreen);
     assert.deepEqual(folded, pending.slice(-moreQueued));
+    assert.equal((await s.act({ do: "latest" })).taken, true);
     // The ones the list only counts can be taken back too.
     assert.equal((await s.act({ do: "remove-pending", key: folded.at(-1).key })).taken, true);
     assert.equal((await s.act({ do: "edit-pending", key: folded.at(-2).key })).taken, true);
