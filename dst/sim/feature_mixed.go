@@ -38,7 +38,10 @@ var _ = Register(&Feature{
 		if slices.Contains(g.p.Uses, "machine") && r.one(70) {
 			older(farHost, history[r.n(len(history)-len(hub)+1):])
 		}
-		if r.one(35) {
+		switch spoke := slices.Index(history, protocol); {
+		case slices.Contains(hub, protocol) && r.one(90): // it turns newer apps away, so most people have waited with theirs
+			older("app", history[r.n(spoke+1):])
+		case r.one(35):
 			older("app", history[r.n(len(history)):])
 		}
 		return ""
