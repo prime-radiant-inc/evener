@@ -34,7 +34,7 @@ func WithStore(path string, use func(*Store) error) (err error) {
 	writer := writerOf(path)
 	writer.mu.Lock()
 	defer writer.mu.Unlock()
-	if writer.store != nil {
+	if writer.store != nil && writer.store.canWrite() {
 		return use(writer.store)
 	}
 	store, err := openFs(afero.NewOsFs(), path)
@@ -55,4 +55,13 @@ func (s *Store) handOver() {
 	if s.takeBackRefusedLocked() != nil {
 		s.refused.wrote = nil
 	}
+}
+
+// canWrite reports whether the store can go on with its journal. After a
+// refused append it can, as soon as the disk lets it take that back; after
+// bytes that another writer put in its place it never can.
+func (s *Store) canWrite() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !errors.Is(s.ensureWritableLocked(), errJournalChanged)
 }

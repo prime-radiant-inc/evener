@@ -123,8 +123,8 @@ func daemonRetireRef(params appwire.DaemonRetireParams) (appwire.Ref, error) {
 // the daemon re-proves exact ownership before and after its claim, so a
 // thread/clear that lands under an uncommitted claim aborts it. Its answer can
 // now arrive after a request sent later; responses pair to their request id,
-// and the panel fences a stale list answer by generation
-// (daemonResidents.ts latestGeneration, refreshAfterInflight). A retire is
+// and the panel fetches a new list once the retire answers and any list request
+// already in flight settles (daemonResidents.ts refreshAfterInflight). A retire is
 // retry-safe — the daemon re-proves exact ownership and answers a retryable
 // lifecycle when a claim is already preparing — so the pool's Unavailable
 // refusal at its cap is one a client can simply retry.
