@@ -1045,6 +1045,19 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 		if (current?.ref === ref && current.status === "opening") deferredRereadRef = ref;
 	}
 
+	// The held history up to which nothing is missing, from when a gap opens
+	// until a read closes it. A live update is shown at once and moves the held
+	// length past the rows that were missed; a read that named that length would
+	// never bring them. A gap that opens while a read is out begins at that
+	// read's own cut.
+	let completeTo: SnapshotIdentity | null = null;
+	let gapDuringRead = false;
+	function openGap(model: MobileConversation | null): void {
+		const held = model?.history;
+		if (!held?.incarnation || completeTo?.incarnation === held.incarnation) return;
+		completeTo = { incarnation: held.incarnation, length: held.length };
+	}
+
 	// One frame about the open thread: a frame that owes the store a reread
 	// (frameOwesReread) requests the one shared reread first, then the
 	// conversation store folds it. Every live handler goes through here, so the
@@ -1737,6 +1750,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					const conv = await service.open(ref);
 					// Reject if a newer conversation generation was opened during the await.
 					if (gen !== conversationGen) return;
+					completeTo = null;
 					adoptRead(conv);
 					const { conversation: bounded, trimmed } = capAndTruncate(withoutEndedActiveTurn(conv));
 					set({
@@ -1821,6 +1835,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					const { conversation, olderCursor, hasEarlierItems, hasLaterItems } =
 						replacement ?? (await service.readProjection(ref));
 					if (gen !== conversationGen) return;
+					completeTo = null;
 					adoptRead(conversation);
 					const { conversation: bounded, trimmed } = capAndTruncate(withoutEndedActiveTurn(conversation));
 					set({
@@ -2041,9 +2056,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				rehydrateFrameLog = framesDuringRead;
 				try {
 					const heldHistory = get().conversation?.history;
-					const heldSnapshot = heldHistory?.incarnation
-						? { incarnation: heldHistory.incarnation, length: heldHistory.length }
-						: undefined;
+					openGap(get().conversation);
+					gapDuringRead = false;
+					const heldSnapshot = heldHistory?.incarnation ? (completeTo ?? undefined) : undefined;
 					const { conversation, olderCursor, changes, deltaOnly, hasEarlierItems, hasLaterItems, replacedHeldHistory } =
 						await service.readProjection(ref, heldSnapshot);
 					// I1: Suppress stale work — if the binding epoch changed, the store
@@ -2266,6 +2281,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						currentSnapshot.olderCursor !== entryOlderCursor;
 					if (pageCursorAdvanced) mergedCursor = currentSnapshot.olderCursor;
 					acceptedRehydrate = { generation: gen };
+					// Saved history says nothing of what the live record has beyond it.
+					if (!fallback) {
+						completeTo = null;
+						if (gapDuringRead) openGap(conversation);
+					}
 					adoptRead(conversation);
 					// R1: Success preserves any newer error owner. Only clear error if
 					// the error-owner revision hasn't changed AND no failed mutation
@@ -3192,6 +3212,8 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					n.method === "evener/thread/resync" ||
 					(touchesTranscript && !droppedByTheWiresOwnRule && applied.turns === state.conversation.turns)
 				) {
+					openGap(state.conversation);
+					gapDuringRead = true;
 					requestRehydrate(state.ref);
 				}
 				// The transient-warning settle finding (RoboRev, Sep-18, on this
