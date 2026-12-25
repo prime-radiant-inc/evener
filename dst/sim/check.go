@@ -585,7 +585,7 @@ func (r *Runner) cutInTurn(c *Call) bool {
 			return false
 		}
 		return slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
-			return x.Session == c.Session && x.Marker == c.Marker && x.Round > c.Round && x.At <= at && (!x.Done || x.Ended+2e6 >= at)
+			return x.Session == c.Session && x.Marker == c.Marker && (x.Round > c.Round || x == c && c.Did != "say") && x.At <= at && (!x.Done || x.Ended+2e6 >= at)
 		})
 	})
 }

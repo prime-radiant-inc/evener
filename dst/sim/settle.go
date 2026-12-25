@@ -153,8 +153,13 @@ func (r *Runner) scrollUp(c *Client, chat *Chat) *ViewState {
 		}
 		had := len(v.Open.Rows)
 		taken, why := r.act(c, map[string]any{"do": "load-older"})
-		r.W.Run(time.Second, nil)
-		if v = c.Look(); v != nil && v.Open != nil && v.Open.HasOlder && len(v.Open.Rows) <= had {
+		for range 6 { // a cursor that has become stale costs the app another round
+			r.W.Run(time.Second, nil)
+			if v = c.Look(); v == nil || v.Open == nil || !v.Open.HasOlder || len(v.Open.Rows) > had {
+				break
+			}
+		}
+		if v != nil && v.Open != nil && v.Open.HasOlder && len(v.Open.Rows) <= had {
 			r.W.fault("stuck", fmt.Sprintf("%s cannot load the older part of chat %d above %d rows (%v %s)", c.ID, chat.Slot, had, taken, why))
 			return v
 		}
