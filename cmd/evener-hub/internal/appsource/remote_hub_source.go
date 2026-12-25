@@ -864,6 +864,8 @@ type remoteItemPagingState struct {
 	// Retaining the merged window lets the hub's size packer mint a continuation
 	// from identity AND lets any boundary observed under identity be replayed
 	// locally, instead of failing ValidateCursorBoundary against the tail alone.
+	// Each item and turn is held at the newest version observed
+	// (remoteMergeCandidates).
 	candidates []appitempaging.TranscriptItemCandidate
 	// spans records the runs of retained candidates the window observed without a
 	// hole, oldest first and maximally merged. A forward page that resumes above
@@ -1650,6 +1652,12 @@ func (s *RemoteHubSource) remoteItemPageIdentity(key string, candidates []appite
 // observed position must be recognized rather than silently appended at the same
 // boundary.
 //
+// The window is an observation, and an item or its turn can still have been
+// running when it was observed. The merge therefore keeps the newest version of
+// each, whichever side carries it: a page can arrive after a newer one, so arrival
+// order proves nothing. At equal versions, which is every version from a peer that
+// sends none, the retained observation stays.
+//
 // Whether a forward page that merely *may* have skipped items is contiguous is not
 // decided here: the caller records the observed runs
 // (remoteItemSpansAfterObserving), so a page that cannot be shown to abut the
@@ -1666,21 +1674,25 @@ func remoteMergeCandidates(retained, observed []appitempaging.TranscriptItemCand
 	if len(retained) == 0 {
 		return append([]appitempaging.TranscriptItemCandidate(nil), observed...), true
 	}
-	byPosition := make(map[appwire.ThreadItemPosition]appitempaging.TranscriptItemCandidate, len(retained))
-	for _, candidate := range retained {
-		byPosition[candidate.Position] = candidate
-	}
 	merged := append([]appitempaging.TranscriptItemCandidate(nil), retained...)
+	byPosition := make(map[appwire.ThreadItemPosition]int, len(retained))
+	for index, candidate := range merged {
+		byPosition[candidate.Position] = index
+	}
 	overlap := false
 	for _, candidate := range observed {
-		if previous, ok := byPosition[candidate.Position]; ok {
-			if transcriptItemFingerprint(previous) != transcriptItemFingerprint(candidate) {
+		if index, ok := byPosition[candidate.Position]; ok {
+			if transcriptItemFingerprint(merged[index]) != transcriptItemFingerprint(candidate) {
 				return nil, false
 			}
 			overlap = true
+			if candidate.Item.Version > merged[index].Item.Version {
+				merged[index].Item = candidate.Item
+				merged[index].Model = candidate.Model
+			}
 			continue
 		}
-		byPosition[candidate.Position] = candidate
+		byPosition[candidate.Position] = len(merged)
 		merged = append(merged, candidate)
 	}
 	if !overlap {
@@ -1696,7 +1708,29 @@ func remoteMergeCandidates(retained, observed []appitempaging.TranscriptItemCand
 	slices.SortFunc(merged, func(a, b appitempaging.TranscriptItemCandidate) int {
 		return appitempaging.ComparePosition(a.Position, b.Position)
 	})
+	remoteApplyNewestTurns(merged, retained, observed)
 	return merged, true
+}
+
+// remoteApplyNewestTurns gives every candidate the newest observed version of its
+// turn. Each candidate carries its own copy of the turn, so a turn that settled
+// after part of it was retained is settled on every item, not only on the items
+// the newer page returned. A replaced copy drops the turn's item list: the
+// candidate's own Item is the retained payload, and the list would hold another
+// page's payload where the byte bound does not count it.
+func remoteApplyNewestTurns(merged, retained, observed []appitempaging.TranscriptItemCandidate) {
+	newest := make(map[string]appwire.Turn)
+	for _, candidate := range slices.Concat(retained, observed) {
+		if turn, ok := newest[candidate.TurnID]; !ok || candidate.Turn.Version > turn.Version {
+			newest[candidate.TurnID] = candidate.Turn
+		}
+	}
+	for index := range merged {
+		if turn := newest[merged[index].TurnID]; turn.Version > merged[index].Turn.Version {
+			turn.Items = nil
+			merged[index].Turn = turn
+		}
+	}
 }
 
 // remotePositionsAdjacent reports whether newer is the immediate dense

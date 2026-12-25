@@ -98,7 +98,12 @@ host applied it.
 
 A page the controller has already read in full is served from its retained
 window, so continuing that page keeps working while the host is detached; only
-a page outside the retained window needs the connection back.
+a page outside the retained window needs the connection back. The window keeps
+the newest version it has seen of every item and turn, whichever client's read
+brought it: a tool call or turn first read while running shows its outcome to
+everyone who scrolls back once any later read carried it, and a late, older
+answer never replaces a newer one. The window cannot show an outcome that no
+read has carried.
 
 ## Related
 
