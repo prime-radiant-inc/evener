@@ -980,9 +980,11 @@ func TestHubForceStopRejectsWaitingMutationUntilExplicitResume(t *testing.T) {
 			if _, err := appwiretest.ThreadResume(t.Context(), client, appwire.ThreadResumeParams{Ref: ref}); err != nil {
 				t.Fatalf("explicit resume: %v", err)
 			}
-			staleRead, err := oldClient.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
-			if err != nil || !staleRead.Thread.Evener.ResumeRequired || staleRead.Thread.Evener.Capabilities.Send {
-				t.Fatalf("old connection lost Resume after another client resumed: %+v %v", staleRead.Thread, err)
+			// The resume lifts the fence for the client that was connected through
+			// the stop as well.
+			oldRead, err := oldClient.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
+			if err != nil || oldRead.Thread.Evener.ResumeRequired || !oldRead.Thread.Evener.Capabilities.Send {
+				t.Fatalf("old connection still fenced after another client resumed: %+v %v", oldRead.Thread, err)
 			}
 			fresh, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
 			if err != nil {
