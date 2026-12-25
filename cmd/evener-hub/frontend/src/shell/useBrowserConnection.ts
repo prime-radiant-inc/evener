@@ -1,15 +1,16 @@
 import type { AppwireClientLike } from "@evener/appwire-client";
-import { AppwireClient, rpcURLFromLocation } from "@evener/appwire-client";
+import { AppwireClient } from "@evener/appwire-client";
 import { useCallback, useEffect, useState } from "react";
 import { connectionStore } from "../stores/connection";
 import { bindNavigationConnection } from "../stores/navigation/binding";
+import { createBrowserClient, watchPageReturn } from "./browserClient";
 
 type BackgroundOwner = { dispose(): Promise<void> };
 type ClientSlot = { client: AppwireClientLike; owned: AppwireClient | null };
 
 function createClientSlot(injected: AppwireClientLike | undefined): ClientSlot {
   if (injected) return { client: injected, owned: null };
-  const real = new AppwireClient({ url: rpcURLFromLocation(window.location) });
+  const real = createBrowserClient();
   return { client: real, owned: real };
 }
 
@@ -23,6 +24,9 @@ export function useBrowserConnection(options: {
   const onClientReplaced = useCallback((fresh: AppwireClientLike) => {
     setSlot({ client: fresh, owned: fresh instanceof AppwireClient ? fresh : null });
   }, []);
+
+  // Whichever client the page uses at that moment, also one a Retry just wired.
+  useEffect(() => watchPageReturn(() => connectionStore.getState().client?.retryNow()), []);
 
   useEffect(() => {
     // Adopt this surface's client before checking for an already-ready one:
