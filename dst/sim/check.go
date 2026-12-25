@@ -226,6 +226,9 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if x.State == "uncertain" && x.Text == "" && len(x.Images) == 0 && gone && i == len(p.Pending)-1 {
 					continue // docs/product/message-recovery.md: a Stop with nothing behind it stays while no daemon runs the session
 				}
+				if x.State == "uncertain" && slices.Contains(x.Controls, "Retry") && r.endedAfter(c, cmp.Or(answers(x.Text), markerOf(x.Text)), "stopped") {
+					continue // it had left the device when Stop was pressed: only the person may send it again
+				}
 				if x.State == "uncertain" && r.versions.tellsServed(c) && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
 					w.fault("stuck", what)
@@ -635,9 +638,15 @@ func answers(text string) string {
 // stoppedAfter reports whether somebody pressed Stop, or ended the session, after a
 // message was written.
 func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
+	return r.endedAfter(c, marker, "stopped", "closed", "ended")
+}
+
+// endedAfter reports whether a conversation ended in one of some ways after a
+// message was sent to it.
+func (r *Runner) endedAfter(c *Chat, marker string, whys ...string) bool {
 	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool {
-			return e.Session == c.ID && (e.Why == "stopped" || e.Why == "closed" || e.Why == "ended") && e.At >= s.At
+			return e.Session == c.ID && slices.Contains(whys, e.Why) && e.At >= s.At
 		})
 	})
 }
