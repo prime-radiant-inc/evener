@@ -63,6 +63,7 @@ func (l *linkedListener) Close() error { return l.closeAll() }
 // kernel reports that its listener runs as this user.
 func dialSocket(ctx context.Context, stateRoot string) (net.Conn, error) {
 	path := socketPath(stateRoot)
+	// The link's own path can be too long for a socket address.
 	if target, err := os.Readlink(path); err == nil {
 		path = target
 	}

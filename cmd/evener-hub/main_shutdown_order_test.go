@@ -154,8 +154,8 @@ func TestRunMainShutsDownInDependencyOrder(t *testing.T) {
 // A signal ends serving first: the signal context cancels background work and
 // the HTTP server's own shutdown closes the listener before runMain unwinds.
 // The endpoint record is retired before that listener closes, because its port
-// is anyone's afterwards. Whatever the order up to that point, the lock is still released last, after
-// the endpoint record is retired and every shutdown step has finished.
+// is anyone's afterwards. Whatever the order up to that point, the lock is still
+// released last, after every shutdown step has finished.
 func TestRunMainReleasesTheLockLastAfterASignal(t *testing.T) {
 	probe, cfg, deps := newShutdownProbeDeps(t)
 	signalCtx, signal := context.WithCancel(t.Context())

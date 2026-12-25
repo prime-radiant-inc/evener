@@ -104,9 +104,7 @@ func resolveHubEndpoint(ctx context.Context, opts endpointOptions, deps mainDeps
 		return unavailableEndpoint(report, "invalid_record")
 	}
 	if record.LocalURL == "" {
-		report.State = "unavailable"
-		report.Reason = "no_portable_local_origin"
-		return report, nil
+		return unavailableEndpoint(report, "no_portable_local_origin")
 	}
 	origin, err := hubendpoint.ParseOrigin(record.LocalURL)
 	if err != nil || origin.Scheme() != "http" || !hubendpoint.LocalTarget(origin) {

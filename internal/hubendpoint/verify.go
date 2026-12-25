@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"time"
 )
 
@@ -54,7 +55,7 @@ func DialLocal(ctx context.Context, origin Origin, expected Record) (net.Conn, V
 		return nil, VerifiedHealth{}, err
 	}
 	dialer := &net.Dialer{Timeout: localDialTimeout}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(pinned.Hostname(), portString(pinned.Port())))
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(pinned.Hostname(), strconv.Itoa(int(pinned.Port()))))
 	if err != nil {
 		return nil, VerifiedHealth{}, err
 	}

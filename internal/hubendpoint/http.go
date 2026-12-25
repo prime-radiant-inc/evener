@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 )
 
 // HTTPClientWithBearer scopes a bearer credential to one normalized origin.
@@ -56,10 +55,6 @@ func HTTPClientWithBearer(base *http.Client, token string, origin Origin, local 
 		return errors.New("authenticated hub redirect refused")
 	}
 	return &clone, nil
-}
-
-func portString(port uint16) string {
-	return strconv.FormatUint(uint64(port), 10)
 }
 
 type originBearerTransport struct {

@@ -176,12 +176,12 @@ func Publish(stateRoot string, record Record) (func() error, error) {
 		if !os.SameFile(now, published) {
 			return nil
 		}
-		current, err := Read(stateRoot)
+		err = checkPublished(record)
+		if errors.Is(err, ErrIdentityMismatch) {
+			return nil
+		}
 		if err != nil {
 			return err
-		}
-		if current.BootID != record.BootID || !current.StartedAt.Equal(record.StartedAt) {
-			return nil
 		}
 		return os.Remove(path)
 	}, nil
