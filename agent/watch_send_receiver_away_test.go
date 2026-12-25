@@ -687,3 +687,18 @@ func TestWatchSendOfAColdSourceReachesItsReturnedReceiver(t *testing.T) {
 		})
 	}
 }
+
+func TestWatchSendsHandedOverByTheStartKeepTheirOrder(t *testing.T) {
+	fixture := newReturnableDelegateFixture(t)
+	appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+	older, newer := watchSendOwedTo(fixture, "z_older", 0), watchSendOwedTo(fixture, "a_newer", 1)
+	for _, state := range []jobstore.WatchSendState{newer, older} {
+		saveWatchSend(t, rootCommandJournal(fixture), state)
+	}
+	root := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
+	defer root.Close()
+	want := []string{stableWatchAttentionID(older), stableWatchAttentionID(newer)}
+	if got := deliveredAttentionOrder(t, fixture.transcriptPath); !slices.Equal(got, want) {
+		t.Fatalf("the receiver got %v, want %v", got, want)
+	}
+}
