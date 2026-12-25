@@ -68,6 +68,9 @@ var _ = Register(&Feature{
 		}
 		r.versions = v
 		r.W.K.OnImage, r.W.K.Edit, r.W.K.Net.Pass = v.started, v.edit, v.pass
+		for _, p := range r.W.K.Procs() { // the second machine is up already
+			v.started(p)
+		}
 		return nil
 	},
 	Settle: settleVersions,
