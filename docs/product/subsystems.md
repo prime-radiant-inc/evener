@@ -153,6 +153,9 @@ For [automatic session names](../internals/session-auto-naming.md), **S09** vali
 saves the title. **S06** refreshes that session’s history row when the roster
 observes a name change, even if the session stays idle. Until history indexes
 a new session, including one created by Clear, the sidebar uses its live name.
+Renaming a live session goes to its daemon, which announces the title to every
+subscriber. For a stopped session **S06** saves the title and sends the same
+notification itself, so every open conversation and the sidebar change together.
 For a live read by workspace ref, **S06** uses the responding session to
 select **S10** [saved titles and turns](history-content.md).
 
