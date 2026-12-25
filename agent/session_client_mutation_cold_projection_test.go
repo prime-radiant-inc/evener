@@ -155,7 +155,7 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("arm the interrupt fence: %v", err)
 			}
-		}, []string{queue, start}, nil},
+		}, []string{start, queue}, nil},
 		{"steer parked by a Stop", func(t *testing.T, sess *Session) {
 			setTestClientMutationActiveTurn(t, sess, "turn_running")
 			if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: steer, Input: text}); err != nil {

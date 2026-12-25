@@ -23,6 +23,8 @@ import type {
 	AnyNotification,
 	InputItem,
 	MutationReceipt,
+	SnapshotIdentity,
+	ThreadItem,
 	ThreadItemPosition,
 	ThreadModel,
 	TranscriptDisplayConfigV1,
@@ -41,6 +43,7 @@ import {
 	mergeSavedViewPage,
 	oldestConnectedPosition,
 	olderPageBefore,
+	positionKey,
 	refreshHeldRows,
 	refuseOlderCursor,
 	notificationsPastRead,
@@ -81,6 +84,7 @@ import type {
 	ConversationService,
 	LiveConversationService,
 } from "../services/conversation";
+import { MAX_ROWS_AT } from "../services/conversation";
 import {
 	type ConversationMutationAdmission,
 	type ConversationMutationContext,
@@ -594,27 +598,22 @@ export function trimBoundary(
 	)?.position;
 }
 
-// The most pages one read's unfinished rows are looked up in.
-const UNFINISHED_PAGE_LIMIT = 10;
+// The most requests that one read's unfinished rows are looked up with.
+const UNFINISHED_REQUEST_LIMIT = 10;
 
-/** The held row that follows the newest unfinished one above `reached`: a page
- * before it begins with that one. */
-function afterNewestUnfinished(
-	conversation: MobileConversation,
-	reached: ThreadItemPosition,
-): ThreadItemPosition | undefined {
-	let newest: ThreadItemPosition | undefined;
-	let after = reached;
-	const items = (conversation.history?.turns ?? []).flatMap((turn) => turn.items);
-	for (const { position, status } of items) {
-		if (!position || status !== "inProgress" || comparePositions(position, reached) >= 0) continue;
-		if (!newest || comparePositions(position, newest) > 0) newest = position;
-	}
-	if (!newest) return undefined;
-	for (const { position } of items) {
-		if (position && comparePositions(position, newest) > 0 && comparePositions(position, after) < 0) after = position;
-	}
-	return after;
+type HeldRow = { position: ThreadItemPosition; turnId: string; unfinished: boolean };
+
+/** The held rows above a position, the newest first. */
+function heldRowsAbove(conversation: MobileConversation, below: ThreadItemPosition): HeldRow[] {
+	return (conversation.history?.turns ?? [])
+		.flatMap((turn) =>
+			turn.items.flatMap(({ position, status }) =>
+				position && comparePositions(position, below) < 0
+					? [{ position, turnId: turn.id, unfinished: status === "inProgress" }]
+					: [],
+			),
+		)
+		.sort((a, b) => comparePositions(b.position, a.position));
 }
 
 type OlderPageState = Pick<ConversationState, "olderCursor" | "trimmedAbove" | "conversation"> &
@@ -786,6 +785,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// entry; if it changed during the await, the rehydrate is stale with
 	// respect to the error owner and must not clear or overwrite error.
 	let errorOwnerRev = 0;
+	// errorOwnerRev as an older page's failure left it: while the two are equal
+	// the error is that page's own, and the next page that loads clears it.
+	let olderPageErrorRev: number | null = null;
 	// The reread's snapshot is authoritative over every thread-level write that
 	// preceded its response. A source orders a thread/read response at the
 	// snapshot cut and sends frames in producer order, so a frame this store
@@ -937,7 +939,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// without holding its own service reference.
 	let boundService: LiveConversationService | null = null;
 	let boundProjected = false;
-	let acceptedRehydrate: { generation: number } | null = null;
+	// The newest rehydrate's success, null until it settles as one. published is
+	// false when the model declined the read by its identity rules.
+	let acceptedRehydrate: { generation: number; published: boolean } | null = null;
 	// I1: Binding epoch — incremented on every openProjected/open/close/reset so
 	// a request queued for an older binding (serviceA+refA) can never run after
 	// the store switched to a newer binding (serviceB+refB). Every request
@@ -1017,15 +1021,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 		const binding = captureBinding();
 		const service = boundService;
 		if (binding === null) {
-			// A resume that is still opening can still receive a frame that needs
-			// the canonical read (a newer-epoch resync invalidates the retained
-			// history). Its binding is not schedulable yet, but the need is real:
-			// remember it and drain it when the resume settles, or the store opens
-			// on invalidated history with nothing scheduled to repair it.
-			const current = storeGet?.();
-			if (current !== undefined && current.ref === ref && current.status === "opening") {
-				deferredRereadRef = ref;
-			}
+			deferReread(ref);
 			return;
 		}
 		if (service === null) return;
@@ -1044,6 +1040,15 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// The ref whose reread was requested while a resume was opening. Drained
 	// exactly once, when that resume commits.
 	let deferredRereadRef: string | null = null;
+
+	// A resume that is still opening can already need another canonical read: a
+	// newer-epoch resync invalidates the retained history, or storage that failed
+	// at the resume's read works again. Its binding is not schedulable yet, but
+	// the need is real, so it is remembered until the resume settles.
+	function deferReread(ref: string): void {
+		const current = storeGet?.();
+		if (current?.ref === ref && current.status === "opening") deferredRereadRef = ref;
+	}
 
 	// One frame about the open thread: a frame that owes the store a reread
 	// (frameOwesReread) requests the one shared reread first, then the
@@ -1383,48 +1388,113 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 			set({ conversation, ...trimmedState(trimmed) });
 		};
 
+		/** Puts an answer's rows in the place of those held. Only held rows
+		 * change, and older paging stays where it is. */
+		const refreshRows = (
+			held: MobileConversation,
+			answer: { bootGeneration?: string; epoch?: number; snapshot?: SnapshotIdentity },
+			items: ThreadItem[],
+		): boolean => {
+			if (answer.bootGeneration === undefined || answer.snapshot === undefined) return false;
+			const refreshed = refreshHeldRows(held, [
+				{
+					method: "history/updated",
+					params: {
+						threadId: held.threadId,
+						ref: held.ref,
+						bootGeneration: answer.bootGeneration,
+						epoch: answer.epoch ?? 0,
+						snapshot: answer.snapshot,
+						items,
+					},
+				},
+			]);
+			if (refreshed !== held) publishRows(refreshed);
+			return true;
+		};
+
+		/** How far down the record pages were searched for unfinished rows. Between
+		 * the window and the held rows a page can hold none of them, so the next
+		 * read goes on from here instead of walking the same pages again. */
+		let searched: { incarnation: string; position: ThreadItemPosition; cursor: string | null } | null = null;
+
 		/** Reads the rows again that the phone holds as unfinished above the window
 		 * of a read. Such a read names no change outside its window, so a row that
-		 * ended while no update reached the phone would stay unfinished. Only held
-		 * rows change, and older paging stays where it is. What a failed page
-		 * leaves is read again after the next read. */
+		 * ended while no update reached the phone would stay unfinished. What a
+		 * failed request leaves is read again after the next read. */
 		const rereadUnfinished = async (
 			service: ConversationService,
 			current: () => boolean,
-			windowStart: ThreadItemPosition | undefined,
+			windowStart: ThreadItemPosition,
 			olderCursor: string | null,
 		): Promise<void> => {
+			const incarnation = get().conversation?.history?.incarnation;
+			if (incarnation === undefined) return;
+			const asked = new Set<string>();
 			let reached = windowStart;
 			let cursor = olderCursor;
-			for (let pages = 0; pages < UNFINISHED_PAGE_LIMIT && reached !== undefined; pages += 1) {
+			let byPosition = true;
+			for (let requests = 0; requests < UNFINISHED_REQUEST_LIMIT; requests += 1) {
 				const state = get();
 				if (state.conversation === null) return;
-				const before = afterNewestUnfinished(state.conversation, reached);
-				if (before === undefined || (!state.pagesBefore && cursor === null)) return;
+				const rows = heldRowsAbove(state.conversation, reached);
+				if (byPosition) {
+					const wanted = rows
+						.filter(({ position, unfinished }) => unfinished && !asked.has(positionKey(position)))
+						.slice(0, MAX_ROWS_AT);
+					if (wanted.length === 0) return;
+					const answer = await service.rowsAt(
+						incarnation,
+						wanted.map(({ position }) => position),
+					);
+					const held = get().conversation;
+					if (!current() || !held) return;
+					if (answer === null) {
+						byPosition = false;
+						continue;
+					}
+					const left = new Set((answer.remainingPositions ?? []).map(positionKey));
+					if (left.size >= wanted.length) return;
+					const turnOf = new Map(wanted.map(({ position, turnId }) => [positionKey(position), turnId]));
+					for (const key of turnOf.keys()) if (!left.has(key)) asked.add(key);
+					const items = answer.items.map((item) => ({
+						...item,
+						turnId: (item.position && turnOf.get(positionKey(item.position))) ?? item.turnId,
+					}));
+					if (!refreshRows(held, answer, items)) return;
+					continue;
+				}
+				const at = rows.findIndex(({ unfinished }) => unfinished);
+				const newest = rows[at];
+				if (newest === undefined) return;
+				let before = rows[at - 1]?.position ?? reached;
+				if (
+					searched?.incarnation === incarnation &&
+					comparePositions(searched.position, newest.position) > 0 &&
+					comparePositions(searched.position, before) < 0
+				) {
+					before = searched.position;
+					cursor = searched.cursor;
+				}
+				if (!state.pagesBefore) {
+					if (cursor === null) return;
+					// A cursor can have gone stale, and is not tried twice.
+					searched = null;
+				}
 				const { turnsPage: page } = await (state.pagesBefore
 					? service.loadOlder(null, before)
 					: service.loadOlder(cursor));
 				const held = get().conversation;
-				if (!current() || !held || page.bootGeneration === undefined || page.snapshot === undefined) return;
+				if (!current() || !held) return;
 				const items = page.data.flatMap((turn) => (turn.items ?? []).map((item) => ({ ...item, turnId: turn.id })));
-				const refreshed = refreshHeldRows(held, [
-					{
-						method: "history/updated",
-						params: {
-							threadId: held.threadId,
-							ref: held.ref,
-							bootGeneration: page.bootGeneration,
-							epoch: page.epoch ?? 0,
-							snapshot: page.snapshot,
-							items,
-						},
-					},
-				]);
-				if (refreshed !== held) publishRows(refreshed);
+				if (!refreshRows(held, page, items)) return;
 				cursor = page.nextCursor ?? null;
-				reached = undefined;
-				for (const { position } of items)
-					if (position && (!reached || comparePositions(position, reached) < 0)) reached = position;
+				const oldest = items
+					.flatMap(({ position }) => position ?? [])
+					.reduce<ThreadItemPosition | undefined>((a, b) => (a && comparePositions(a, b) < 0 ? a : b), undefined);
+				if (oldest === undefined) return;
+				reached = oldest;
+				searched = { incarnation, position: oldest, cursor };
 			}
 		};
 		// send and queue are one submission that differs only in the availability
@@ -2145,7 +2215,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// from entry as a failure and tears down a healthy subscription
 					// over a read that merely lost an identity race.
 					if (admitModel !== null && appliedModel === admitModel) {
-						acceptedRehydrate = { generation: gen };
+						acceptedRehydrate = { generation: gen, published: false };
 						// The wire answered but this model declined the read by its own
 						// identity rules: a discarded read never restores canonical
 						// authority.
@@ -2200,7 +2270,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						merged.olderGap === currentConvForMerge?.olderGap &&
 						currentSnapshot.olderCursor !== entryOlderCursor;
 					if (pageCursorAdvanced) mergedCursor = currentSnapshot.olderCursor;
-					acceptedRehydrate = { generation: gen };
+					acceptedRehydrate = { generation: gen, published: true };
 					adoptRead(conversation);
 					// R1: Success preserves any newer error owner. Only clear error if
 					// the error-owner revision hasn't changed AND no failed mutation
@@ -2326,7 +2396,8 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// there to be captured.
 						const current = () =>
 							entryEpoch === bindingEpoch && get().conversationGeneration === gen && token === rehydrateToken;
-						rereadUnfinished(service, current, oldestConnectedPosition(conversation), olderCursor).catch(() => {});
+						const windowStart = oldestConnectedPosition(conversation);
+						if (windowStart) rereadUnfinished(service, current, windowStart, olderCursor).catch(() => {});
 					}
 				} catch (err) {
 					// R1: failure may set error only if error/page/mutation owners all
@@ -2418,6 +2489,14 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							await get().rehydrate(opBinding.service);
 							if (!isBindingCurrent(opBinding) || get().conversationGeneration !== gen) return { status: "ignored" };
 							if (olderToken !== loadOlderToken) return { status: "ignored" };
+							// The refusal is this page's failure only once a read has
+							// answered it. A read another one overtook, or one the model
+							// declined, answers nothing: the demand stays with the pager,
+							// which asks again.
+							if (!acceptedRehydrate?.published && get().latestReadState !== "error") {
+								set({ loadingOlder: false });
+								return { status: "ignored" };
+							}
 							const next = olderPageRequest(get());
 							if (sameOlderPage(next, request)) throw err;
 							if (next === null) {
@@ -2667,6 +2746,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 										},
 							hasLaterItems: result.hasLaterItems ?? get().hasLaterItems,
 							loadingOlder: false,
+							...(olderPageErrorRev === errorOwnerRev ? { error: null } : {}),
 						});
 						// The page's own contributions the retained window still holds:
 						// what this loadOlder brought that the cap did not discard.
@@ -2694,6 +2774,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// newer clear-to-null or ABA-null owns error — revision equality
 						// ONLY, no || currentError === null shortcut.
 						if (entryErrorRev === errorOwnerRev) {
+							// Named before the write, whose subscribers may write an
+							// error of their own.
+							olderPageErrorRev = errorOwnerRev + 1;
 							set({
 								loadingOlder: false,
 								error: err instanceof Error ? err.message : String(err),
@@ -2858,7 +2941,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 
 			ensureLatest() {
 				const binding = captureBinding();
-				if (binding === null) return Promise.resolve();
+				if (binding === null) {
+					const { ref } = get();
+					if (ref !== null) deferReread(ref);
+					return Promise.resolve();
+				}
 				// Requested authority is not authority: drop `ready` now, and let only
 				// the accepted publication below restore it.
 				markLatest("reading");

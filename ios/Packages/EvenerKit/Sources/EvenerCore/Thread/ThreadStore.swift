@@ -66,6 +66,10 @@ public final class ThreadStore {
     public private(set) var unplacedWarnings: [UnplacedWarning] = []
     /// Set while the newest read failed; cleared by the next success.
     public private(set) var readFailure: ThreadReadFailure?
+    /// Set when a read finds that the hub cannot read the history. A later
+    /// read that fails for another reason says nothing of the history, so only
+    /// one that lands clears it.
+    public private(set) var historyUnreadable = false
     /// Older-page demand. `olderPages.request()` asks for the page before the
     /// oldest loaded one. It reads nothing once the store is closed.
     @ObservationIgnored public let olderPages: HistoryPaging
@@ -81,7 +85,7 @@ public final class ThreadStore {
     @ObservationIgnored private let wire: any ThreadWire
     @ObservationIgnored private let history: ThreadHistoryWire
     @ObservationIgnored private let lease: ThreadLease
-    @ObservationIgnored private let clock: any SessionClock
+    @ObservationIgnored let clock: any SessionClock
     @ObservationIgnored private let diagnose: @MainActor (ThreadSyncDiagnostic) -> Void
     private var readInFlight = false
     @ObservationIgnored private var rereadRequested = false
@@ -98,7 +102,7 @@ public final class ThreadStore {
     private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var nextWarningID = 0
     /// Counts connection changes, so a page from before one is dropped.
-    @ObservationIgnored private var connectionEpoch = 0
+    @ObservationIgnored private(set) var connectionEpoch = 0
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var checkpointLoad: Task<ConversationCheckpoint?, Never>?
     @ObservationIgnored private var reconnectCheckpoint: ConversationCheckpoint?
@@ -525,6 +529,8 @@ public final class ThreadStore {
             return true
         } catch let error as WireCallError where error.evenerErrorInfo == ErrorInfo.transcriptItemCursorStale.rawValue {
             return false
+        } catch is MissingBodies {
+            return false
         } catch where isMethodNotFound(error) || (error as? WireCallError)?.evenerErrorInfo == ErrorInfo.outlineUnsupported.rawValue {
             if epoch == connectionEpoch { supportsOutline = false }
             return false
@@ -591,6 +597,7 @@ public final class ThreadStore {
         }
         replayFramesAfterOutline()
         readFailure = nil
+        historyUnreadable = false
         // A retry an earlier failure scheduled has nothing left to do.
         retryTask?.cancel()
         retryTask = nil
@@ -709,6 +716,7 @@ public final class ThreadStore {
             // The history shown stays, marked failed, until a read lands. The
             // hub can serve it again without an event to say so.
             mutate { $0.applyHistoryReadFailure(HistoryFailure(errorInfo: info), requestGeneration: generation) }
+            historyUnreadable = true
         }
         let deleted = wireError?.mutationOutcome == .targetDeleted
         let permanent = info == ErrorInfo.upgradeRequired.rawValue || deleted
@@ -952,6 +960,9 @@ public final class ThreadStore {
                         requestRead()
                     }
                     throw error
+                } catch let missing as MissingBodies {
+                    if current() { requestRead() }
+                    throw missing
                 }
                 guard let bodies = fetched, current() else {
                     if current() { requestRead() }

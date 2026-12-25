@@ -170,8 +170,8 @@ type clientMutationRecord struct {
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
 	// reservationReleased is process-local: it marks an in-flight record that
-	// nobody carries out, which holds none of its StableQueueEntryIDs until a
-	// retry takes it over.
+	// nobody carries out. Until a retry takes it over, it holds none of its
+	// StableQueueEntryIDs and does not keep the daemon from retiring.
 	reservationReleased bool
 }
 
@@ -806,14 +806,21 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		return appwire.TurnStartResponse{}, err
 	}
 	var response appwire.TurnStartResponse
-	taken := questionTaken(s.clientMutations, s.QuestionReplied)
+	s.mu.Lock()
+	newest := s.conversation.reply
+	s.mu.Unlock()
+	taken := questionTaken(s.clientMutations, newest, s.QuestionReplied)
+	preconditions := clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration}
+	if answersQuestion(params) && params.ExpectedAskRevision == nil {
+		preconditions.AskCaptures = []clientMutationAskCapture{s.captureComposedAnswer(newest)}
+	}
 	lookup, err := s.acceptClientMutation(clientMutationSpec{
 		actor:         actor,
 		method:        clientMutationMethodStart,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		input:         &params.Input,
-		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
+		preconditions: preconditions,
 		requireIdle:   params.RequireIdle,
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		if len(params.Input) == 0 {
@@ -917,14 +924,15 @@ func pendingAnswersQuestion(snapshot *clientMutationSnapshot, id string) bool {
 // session: it adds a reply that waits there, and one accepted since that has
 // recorded its message already. The sample reads the store first: a reply that
 // waits no more after that is in the conversation.
-func questionTaken(store *clientMutationStore, replied func() bool) func(*clientMutationSnapshot) bool {
+func questionTaken(store *clientMutationStore, newest questionReply, replied func() bool) func(*clientMutationSnapshot) bool {
 	var before clientMutationSnapshot
 	if store != nil {
 		before = store.committed()
 	}
 	taken := func(snapshot *clientMutationSnapshot) bool {
 		for id, pending := range snapshot.PendingExecutions {
-			if pending.Method != clientMutationMethodStart || !pendingAnswersQuestion(snapshot, id) {
+			if pending.Method != clientMutationMethodStart || !pendingAnswersQuestion(snapshot, id) ||
+				!newest.answeredBy(snapshot.Journal[id].Preconditions.askResolution()) {
 				continue
 			}
 			_, known := before.PendingExecutions[id]
@@ -1013,7 +1021,7 @@ func startParked(snapshot *clientMutationSnapshot, pending appwire.PendingMutati
 // start behind something a Stop parked waits with it (startParked).
 func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot, steering steeringSample) []string {
 	steering.noStartRunner = false // The question is what a runner would claim.
-	if queueHeadClaimable(snapshot, steering) {
+	if steering.turnWaits || queueHeadClaimable(snapshot, steering) {
 		return nil
 	}
 	startIDs := make([]string, 0, len(snapshot.PendingExecutions))
@@ -1634,8 +1642,9 @@ func (s *Session) InterruptClientMutation(
 		return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")
 	}
 	defer lookup.Lease.Release()
-	if cut := s.failedClosed.cutTurn.Load(); cut != nil {
-		cut.reply.Store(nil) // the Stop ends the turn that waits with it
+	if cut := s.failedClosed.cutTurn.Load(); cut != nil { // the Stop ends the turn that waits
+		cut.waits.Store(false)
+		cut.reply.Store(nil)
 	}
 
 	s.stopRequestedCompaction()
@@ -2090,6 +2099,9 @@ func (s *Session) wakeRunnableInputAfterResidency() {
 	// probe. The fence-clear wake is the same re-probe the Stop path uses: it
 	// fires only when a start is claimable right now.
 	s.wakeRunnableClientMutationStartAfterFence()
+	if s.turnToGoOn() != nil {
+		s.notify() // it runs ahead of every accepted message
+	}
 	if !s.hasPendingUserInputToRun() {
 		return
 	}
@@ -2388,14 +2400,14 @@ func (s *clientMutationStore) executeAtomic(
 	}, nil
 }
 
-// settleAbandonedReservationsLocked decides, as a restart would, the queued
-// messages of a command that ended without its effect. Its sender may never
-// retry it, and the messages must not wait for that. Every command that holds
-// some runs under s.mu from its reservation to its effect, so an in-flight one
+// settleAbandonedReservationsLocked decides, as a restart would, a command that
+// ended without its effect. Its sender may never retry it, and neither the
+// messages it holds nor an idle daemon must wait for that. A command without an
+// owner runs under s.mu from its reservation to its effect, so an in-flight one
 // is abandoned.
 func (s *clientMutationStore) settleAbandonedReservationsLocked() {
 	next := cloneClientMutationSnapshot(s.state)
-	if err := settleDeadQueueReservations(&next, s.sessionID); err == nil {
+	if err := settleDeadReservations(&next, s.sessionID, s.owners); err == nil {
 		s.commitStateLocked(next)
 	}
 }
@@ -2463,6 +2475,7 @@ func (s *clientMutationStore) reservePrepared(
 			}
 		}
 	}
+	record.reservationReleased = false
 	record.AttemptGeneration++
 	next.Journal[request.ClientMutationID] = record
 	next = cloneClientMutationSnapshot(next)

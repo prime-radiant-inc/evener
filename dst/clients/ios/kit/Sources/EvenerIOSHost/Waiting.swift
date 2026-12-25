@@ -175,6 +175,7 @@ private enum BubbleWords {
             case .nextTurn: "Delivers with the next turn"
             case .held: "Held in the queue"
             case .uncertain: "Sent, not confirmed"
+            case .ended: "Did not run"
             }
         let count = row.attachmentCount
         return count > 0 ? "\(words) · \(count) \(count == 1 ? "attachment" : "attachments")" : words
@@ -187,7 +188,7 @@ private enum DockWords {
 
     static func waiting(_ state: PendingRow.State) -> String {
         switch state {
-        case .queued, .sending, .nextTurn: "Queued · sends when this turn ends"
+        case .queued, .sending, .nextTurn, .ended: "Queued · sends when this turn ends"
         case .held: "Held · you stopped this turn"
         case .uncertain: "Sent · not confirmed yet"
         }

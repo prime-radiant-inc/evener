@@ -147,10 +147,11 @@ func TestE2E_VoiceStartBehindRunningTurnRunsOnce(t *testing.T) {
 }
 
 // The daemon refuses the voice start for good and journals the refusal: the
-// utterance is worded as the reply to a question, and it meets a running turn
-// when no question is open. Both requests below use the real daemon's ordinary
-// admission and journal.
+// utterance is worded as the reply to a question, and the turn before it runs
+// another reply. Both requests below use the real daemon's ordinary admission
+// and journal.
 func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
+	const marker, words = "[answers]\n", "REFUSED-VOICE-101"
 	for _, lostRefusal := range []bool{false, true} {
 		name := "live_refusal"
 		if lostRefusal {
@@ -163,8 +164,8 @@ func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
 			if idle.Thread.Evener.ActiveTurnID != "" {
 				t.Fatal("voice method selection did not observe an idle manager")
 			}
-			original := voiceRecoveryPrepared(t, f, 1, "[answers]\nREFUSED-VOICE-101")
-			f.admit(t, "TYPED-WINNER-103", false)
+			original := voiceRecoveryPrepared(t, f, 1, marker+words)
+			f.admit(t, marker+"TYPED-WINNER-103", false)
 			typed := f.next(t)
 			if !typed.Contains("TYPED-WINNER-103") || typed.Contains(original.Text) {
 				t.Fatal("typed input did not win the real admission race")
@@ -225,9 +226,10 @@ func TestE2E_VoiceJournaledRefusalDoesNotBlockRecovery(t *testing.T) {
 			f.waitRead(t, "recovered manager idle", func(read appwire.ThreadReadResponse) bool {
 				return read.Thread.Evener.ActiveTurnID == ""
 			})
-			// Explicit resubmission is ordinary new input, with a new identity.
-			resubmitted := f.admit(t, original.Text, false)
-			if resubmitted == original.MutationID || !f.next(t).Contains(original.Text) {
+			// Explicit resubmission is ordinary new input, with a new identity
+			// and without the line that makes the words a reply.
+			resubmitted := f.admit(t, words, false)
+			if resubmitted == original.MutationID || !f.next(t).Contains(words) {
 				t.Fatal("retained voice text could not be explicitly resubmitted")
 			}
 		})

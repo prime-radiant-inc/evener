@@ -11,6 +11,7 @@ import type {
 	Thread,
 	ThreadCapabilities,
 	ThreadItem,
+	ThreadHistoryItemsFetchResponse,
 	ThreadItemPosition,
 	ThreadStatus,
 	ThreadStatusChangedParams,
@@ -473,6 +474,14 @@ export class FakeConversationService implements LiveConversationService {
 			},
 			olderCursor: this.olderCursor,
 		};
+	}
+	// The rows by position that a hub can serve, or null for one that cannot.
+	recordedRows: ((positions: ThreadItemPosition[]) => ThreadHistoryItemsFetchResponse) | null = null;
+	rowRequests: ThreadItemPosition[][] = [];
+	async rowsAt(_incarnation: string, positions: ThreadItemPosition[]): Promise<ThreadHistoryItemsFetchResponse | null> {
+		if (this.recordedRows === null) return null;
+		this.rowRequests.push(positions);
+		return this.recordedRows(positions);
 	}
 	// The requests loadOlder made: its cursor and before.
 	olderRequests: { cursor: string | null; before?: ThreadItemPosition }[] = [];

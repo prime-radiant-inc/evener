@@ -447,8 +447,11 @@ func (s *Session) resumeRecoveredDelegate(delegateID string) error {
 	if err := s.executeDelegateMutationPlans(delegateMutationPlans{deliveries: deliveries}); err != nil {
 		return err
 	}
-	// The delegate's own restore delivers the watch frames and command
-	// completions its journal still holds.
+	if err := c.deliverColdWatchSends(returned); err != nil {
+		s.emit(warningDataFromError("deliver watch news to a delegate whose files can be read again", err))
+	}
+	// The delegate's own restore delivers the command completions its journal
+	// still holds.
 	if c.residentDelegateRuntime(delegateID) != nil {
 		return nil
 	}
@@ -464,6 +467,16 @@ type delegateStopHistory struct {
 	parents     map[string]string
 	requestedAt time.Time
 	completedAt map[string]time.Time
+	// inProcess holds the delegates whose stop was requested in this process.
+	// The journal does not tell a user's stop from the end of a session, so
+	// for an earlier one only news of that time is known to come after a stop.
+	inProcess     map[string]bool
+	running       bool
+	requestedHere bool
+}
+
+func newDelegateStopHistory() delegateStopHistory {
+	return delegateStopHistory{parents: make(map[string]string), completedAt: make(map[string]time.Time), inProcess: make(map[string]bool)}
 }
 
 func (h *delegateStopHistory) apply(event delegatestore.Event) {
@@ -472,6 +485,7 @@ func (h *delegateStopHistory) apply(event delegatestore.Event) {
 		h.parents[event.DelegateID] = event.Created.Descriptor.ParentDelegateID
 	case event.SubtreeStopRequested != nil:
 		h.requestedAt = event.TS
+		h.requestedHere = h.running
 	case event.SubtreeStopCompleted != nil:
 		at := event.TS
 		if at.IsZero() {
@@ -481,12 +495,14 @@ func (h *delegateStopHistory) apply(event delegatestore.Event) {
 			for above, steps := id, 0; above != "" && steps <= len(h.parents); above, steps = h.parents[above], steps+1 {
 				if above == event.DelegateID {
 					h.completedAt[id] = at
+					h.inProcess[id] = h.requestedHere
 					break
 				}
 			}
 		}
 	case event.RunStarted != nil:
 		delete(h.completedAt, event.DelegateID)
+		delete(h.inProcess, event.DelegateID)
 	}
 }
 

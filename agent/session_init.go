@@ -1855,6 +1855,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	warnUnclosed := func(err error) {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{Message: err.Error()})
 	}
+	if tw != nil && !s.cfg.TurnEndsProcess && restoreCfg.spawn.parentSessionID == "" {
+		inherited := steeringOriginBoundary(meta.DivergenceTurn, transcriptEntries.Len())
+		if err := s.reclaimWakeTurn(transcriptEntries.From(inherited)); err != nil {
+			warnUnclosed(err)
+		}
+	}
 	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All(), warnUnclosed) {
 		if err := readAppended("closing crashed executions"); err != nil {
 			return nil, err
@@ -1953,6 +1959,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// maintains the invariant, restore included.
 	s.setAskPendingLocked(restoredAskPending)
 	s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
+	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
 	s.mu.Unlock()
 	s.emitSessionStartEnvelope(events.SessionStartData{
 		Profile:           profile.ID(),

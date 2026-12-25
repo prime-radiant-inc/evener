@@ -1558,14 +1558,18 @@ func TestTargetFromThreadReadUnfinishedInputHoldsATurnOnlyWhileADaemonRuns(t *te
 // session.
 func TestScheduleAdapter_AStoppedRunIsOverBeforeItsMessageIsRecorded(t *testing.T) {
 	for _, tc := range []struct {
+		name    string
 		state   string
+		turns   []appwire.Turn
 		running bool
 	}{
-		{"accepted", true},
-		{appwire.PendingMutationEnded, false},
+		{name: "accepted", state: "accepted", running: true},
+		{name: "ended", state: appwire.PendingMutationEnded},
+		{name: "ended, its turn begun", state: appwire.PendingMutationEnded, turns: []appwire.Turn{{ID: "turn-m", Status: appwire.TurnStatusInProgress}}},
 	} {
-		t.Run(tc.state, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			resp := stubThreadReadResp("boot", "sess-1", "peer:sess-1", "inst-1", appwire.ThreadStatusIdle)
+			resp.Thread.Turns = tc.turns
 			resp.Thread.Evener.PendingMutations = []appwire.PendingMutation{
 				{ClientMutationID: "m", Method: appwire.MethodTurnStart, ExecutionState: tc.state, TurnID: "turn-m"},
 			}

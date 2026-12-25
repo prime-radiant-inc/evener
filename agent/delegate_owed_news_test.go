@@ -139,10 +139,15 @@ func (r *owedNewsRoot) waitForDelegate(t *testing.T) {
 func TestNewsOwedToADelegateGoesOutBehindTheAnsweredQuestion(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		fails  bool
-		hooked bool
-	}{{name: "answered"}, {name: "the answer's turn fails", fails: true}, {name: "a hook stops the answer's turn", hooked: true}} {
+		name  string
+		fails bool
+		hook  plugin.HookEvent
+	}{
+		{name: "answered"},
+		{name: "the answer's turn fails", fails: true},
+		{name: "a hook stops the answer's turn", hook: plugin.HookStop},
+		{name: "a hook keeps the answer from the model", hook: plugin.HookUserPromptSubmit},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := restoreOwedNewsRoot(t, newOwedNewsFixture(t), func(call int) (llm.Response, error) {
@@ -159,9 +164,9 @@ func TestNewsOwedToADelegateGoesOutBehindTheAnsweredQuestion(t *testing.T) {
 			if r.told.Load() != 0 {
 				t.Fatal("the delegate was woken over an open question")
 			}
-			if tc.hooked {
+			if tc.hook != "" {
 				r.hookRunner = hooks.NewRunner(nil, "")
-				r.hookRunner.Add(plugin.HookStop, plugin.RegisteredHook{
+				r.hookRunner.Add(tc.hook, plugin.RegisteredHook{
 					Matcher: "*", Type: "command", Timeout: 5,
 					Command: `printf '%s' '{"continue":false,"stopReason":"enough"}'`,
 				})
@@ -171,6 +176,21 @@ func TestNewsOwedToADelegateGoesOutBehindTheAnsweredQuestion(t *testing.T) {
 			}
 			r.requireTold(t)
 		})
+	}
+}
+
+// News that comes for a delegate while the session waits behind a prompt that a
+// hook stopped goes out, and the session's own model is not asked for it.
+func TestNewsOwedToADelegateGoesOutBehindAStoppedPrompt(t *testing.T) {
+	t.Parallel()
+	r := restoreOwedNewsRoot(t, newOwedNewsFixture(t), nil)
+	r.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
+	r.mu.Lock()
+	r.hookStoppedInput = true
+	r.mu.Unlock()
+	r.requireTold(t)
+	if calls := r.calls.Load(); calls != 0 {
+		t.Errorf("the session's own model was asked %d times", calls)
 	}
 }
 

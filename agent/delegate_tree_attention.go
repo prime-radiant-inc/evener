@@ -360,13 +360,16 @@ func (c *delegateTreeController) openDelegateAttentionLocked(delegateID, attenti
 	return true, nil, plan, raised, nil
 }
 
-// attentionArrivalEventsLocked queues news as the wake of its delegate. A
-// delegate that has not run since a stop of it completed is not woken: the row
-// is queued held, what the stop held stays held, and the next run that somebody
+// attentionArrivalEventsLocked queues news as the wake of its delegate, unless
+// a stop still quiets the delegate: one of this process that it has not run
+// since, or an earlier one if the news is of that time too. Then the row is
+// queued held, what the stop held stays held, and the next run that somebody
 // starts reads them all. Callers must hold c.mu.
 func (c *delegateTreeController) attentionArrivalEventsLocked(delegateID, attentionID string) (arrival []delegatestore.Event, wakes bool) {
 	queued := attentionQueuedEvent(delegateID, attentionID, true)
-	if _, stopped := c.stopHistory.completedAt[delegateID]; !stopped {
+	_, stopped := c.stopHistory.completedAt[delegateID]
+	savedAt := c.newsSavedAt[attentionID]
+	if !stopped || !c.stopHistory.inProcess[delegateID] && !savedAt.IsZero() && !savedAt.Before(c.startedAt) {
 		return []delegatestore.Event{queued}, true
 	}
 	var none uint64
@@ -374,6 +377,20 @@ func (c *delegateTreeController) attentionArrivalEventsLocked(delegateID, attent
 	// A delegate stopped before its first run has no settled generation to name.
 	generation := max(1, c.durable[delegateID].SettledGeneration())
 	return []delegatestore.Event{queued, attentionHeldEvent(delegateID, attentionID, generation)}, false
+}
+
+// noteNewsSavedAt records when the news under attentionID was saved at its
+// source, for the arms that try to queue it until forgetNewsSavedAt.
+func (c *delegateTreeController) noteNewsSavedAt(attentionID string, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.newsSavedAt[attentionID] = at
+}
+
+func (c *delegateTreeController) forgetNewsSavedAt(attentionID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.newsSavedAt, attentionID)
 }
 
 // attentionQueuedEvent builds the durable queue event that marks

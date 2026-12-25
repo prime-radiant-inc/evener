@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -171,6 +172,52 @@ func TestDelegateFailedStart_StopWinsOverRetry(t *testing.T) {
 	aggregate := delegateAggregateSnapshot(t, c, result.DelegateID)
 	if aggregate.CurrentRunOpen || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeStopped {
 		t.Fatalf("aggregate = %#v, want a stopped generation", aggregate)
+	}
+}
+
+// A stop that waits for a start to fail takes the start's end over when the
+// journal refuses it, and completes once the journal takes writes again.
+func TestDelegateFailedStart_WaitingStopSettlesARefusedEnd(t *testing.T) {
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	clk := agenttest.NewFakeClock()
+	root.clock = clk
+	c := root.delegateController
+	runtime, started, isolation, prepared := prepareCommittedUnadoptedDelegate(t, root, "never starts")
+	savedWait := observeDelegateStopWait.Load()
+	waiting := make(chan struct{})
+	var waitingOnce sync.Once
+	hook := func() { waitingOnce.Do(func() { close(waiting) }) }
+	observeDelegateStopWait.Store(&hook)
+	t.Cleanup(func() { observeDelegateStopWait.Store(savedWait) })
+	stop, _, _, err := c.StopSubtreeAndDrive(context.Background(), rootDelegateActor(root.ID()), started.lease.delegateID)
+	if err != nil {
+		t.Fatalf("StopSubtreeAndDrive: %v", err)
+	}
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second): // TRIPWIRE: in-process signal; only fires on a hang
+		t.Fatal("the stop never waited for the start")
+	}
+
+	heal := refuseDelegateFinishes(root)
+	runtime.failCommittedStart(started, isolation, prepared, true, syscall.ENOSPC, "construction_failed")
+	if driver := stopDriverEnd(t, c); !errors.Is(driver.err, syscall.ENOSPC) || channelClosed(stop.done) {
+		t.Fatalf("driver error = %v, stop done = %t; want the refused write and a pending stop", driver.err, channelClosed(stop.done))
+	}
+
+	heal()
+	runFailedStartRetry(clk)
+	// The driver's own error may be the stopped report's, which a parent without
+	// a transcript cannot take.
+	if driver := stopDriverEnd(t, c); !channelClosed(stop.done) {
+		t.Fatalf("the stop did not complete: %v", driver.err)
+	}
+	aggregate := delegateAggregateSnapshot(t, c, started.lease.delegateID)
+	if aggregate.CurrentRunOpen || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeStopped {
+		t.Fatalf("aggregate = %#v, want a stopped generation", aggregate)
+	}
+	if root.subagents.get(prepared.sub.id) != nil || prepared.sub.sess.State() != SessionClosed {
+		t.Fatalf("child state = %q, want it closed and dropped", prepared.sub.sess.State())
 	}
 }
 

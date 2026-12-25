@@ -241,10 +241,12 @@ public struct PendingRows: Hashable, Sendable {
     /// (`projected`), each once. `statusType` is the thread status's type,
     /// which decides what the queue waits for and whether a steer has a turn
     /// to join. `startsBehindParked` names the starts that wait for the next
-    /// turn (ThreadModel.startsBehindParked).
+    /// turn (ThreadModel.startsBehindParked). A queue entry whose client
+    /// mutation id is in `recorded` stands in the transcript already and gets
+    /// no row. An entry without an id is never taken for a recorded message.
     public init(
         queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = [],
-        startsBehindParked: Set<String> = []
+        startsBehindParked: Set<String> = [], recorded: Set<String> = []
     ) {
         var rows: [PendingRow] = []
         var queuedRows = Set<String>()
@@ -313,7 +315,7 @@ public struct PendingRows: Hashable, Sendable {
             let entryId = queue?.ids[safe: index] ?? ""
             let mutationId = queue?.clientMutationIds[safe: index]?.nonEmpty
             if let mutationId { queuedInputs.insert(mutationId) }
-            if takenEntries.contains(entryId) { continue }
+            if takenEntries.contains(entryId) || mutationId.map(recorded.contains) == true { continue }
             let items = content.attachments(entry: entryId, mutation: mutationId)
             let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
             let attachments = queue.map { $0.imageCount(at: index) + $0.fileCount(at: index) } ?? 0

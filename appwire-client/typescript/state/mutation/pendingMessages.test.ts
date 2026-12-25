@@ -182,6 +182,20 @@ test("a visible transcript item suppresses its queue row even when the queue sna
   expect(project({ model })).toEqual([]);
 });
 
+test("a message the queue lists again after its transcript item is gone shows again", () => {
+  const { queue, pendingMutations } = sharedQueue("m1", "m2");
+  const item = { id: "i1", turnId: "t1", type: "userMessage", text: "m1", clientMutationId: "m1" } as const;
+  const recorded = threadModel({
+    queue,
+    pendingMutations,
+    turns: [{ id: "t1", status: "inProgress", items: [item] }],
+  });
+  const deliveredHere = new Set(["m1"]);
+  expect(project({ model: recorded, deliveredHere }).map((row) => row.id)).toEqual(["m2"]);
+  const returned = threadModel({ queue, pendingMutations });
+  expect(project({ model: returned, deliveredHere }).map((row) => row.id)).toEqual(["m1", "m2"]);
+});
+
 test("a visible transcript item suppresses its local pending row", () => {
   const model = threadModel({
     turns: [
@@ -2011,11 +2025,12 @@ test("a row's own time does not move it within the session's order", () => {
   }
 });
 
-test("a queue between them does not part steers from the session's order", () => {
+test("a queue at rest does not part steers from the session's order", () => {
   // own1's time puts it ahead of own2, which waits in the queue. The steer
   // accepted before own1 has no time here and goes with it.
   const { queue, pendingMutations } = sharedQueue("foreign", "own2");
   const model = threadModel({
+    status: { type: "idle" },
     queue,
     pendingMutations: [acceptedSteer("z", 1), acceptedSteer("own1", 2), acceptedSteer("a", 3), ...pendingMutations],
   });
@@ -2024,6 +2039,62 @@ test("a queue between them does not part steers from the session's order", () =>
     ["own2", 20],
   ]);
   expect(project({ model, submittedHere }).map((row) => row.id)).toEqual(["foreign", "z", "own1", "own2", "a"]);
+});
+
+test("steers a running turn takes stand above the queue, and no other row moves", () => {
+  const { queue, pendingMutations } = sharedQueue("foreign", "own2");
+  const order = (type: string, steers: PendingMutation[], optimistic: MutationOptimisticRecord[] = []) =>
+    project({
+      model: threadModel({
+        status: { type },
+        queue,
+        pendingMutations: [
+          pending("start", "turn/start", "start", { turnId: "turn_m4" }),
+          ...steers,
+          ...pendingMutations,
+        ],
+      }),
+      submittedHere: new Map([
+        ["start", 5],
+        ["own2", 20],
+      ]),
+      optimistic,
+      outbox: [
+        local("uncertain", "turn/steer", "uncertain", { createdAt: 10, state: "blockedUnknown" }),
+        local("unsent", "turn/steer", "unsent", { createdAt: 60, attempted: false }),
+      ],
+      recovery: [recovery("refused", "rejected", "turn/steer", "refused", { createdAt: 50 })],
+    }).map((row) => row.id);
+  const others = ["foreign", "start", "uncertain", "own2", "refused", "unsent"];
+  const steers = [acceptedSteer("z", 7), acceptedSteer("a", 9)];
+  expect(order("active", [])).toEqual(others);
+  expect(order("active", steers)).toEqual(["z", "a", ...others]);
+  // The receipt is the session's word too, before its list names the steer.
+  const receipt = accepted("own", "turn/steer", "own", { createdAt: 40 });
+  expect(order("active", steers, [receipt])).toEqual(["z", "a", "own", ...others]);
+  // At rest they wait like the queue, in the order the session accepted them.
+  for (const type of ["idle", "systemError", "notLoaded", "awaiting"])
+    expect(order(type, steers)).toEqual([...others.slice(0, 4), "z", "a", ...others.slice(4)]);
+});
+
+test("a turn of another harness leaves an accepted steer behind the message queued before it", () => {
+  const { queue, pendingMutations } = sharedQueue("first", "last");
+  const order = (harness: string) =>
+    project({
+      model: threadModel({
+        status: { type: "active" },
+        harness,
+        queue,
+        pendingMutations: [...pendingMutations, acceptedSteer("steer", 2)],
+      }),
+      submittedHere: new Map([
+        ["first", 10],
+        ["steer", 20],
+        ["last", 30],
+      ]),
+    }).map((row) => row.id);
+  expect(order("evener")).toEqual(["steer", "first", "last"]);
+  expect(order("claude")).toEqual(["first", "steer", "last"]);
 });
 
 test("a list an older daemon sorted by id leaves this client's messages in the order it wrote them", () => {

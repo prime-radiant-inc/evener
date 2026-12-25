@@ -541,7 +541,7 @@ func TestCoalescedFramePublishedOnlyAfterItsReceiptIsPromoted(t *testing.T) {
 	requireOnlyStableWatchReceipts(t, fixture)
 }
 
-// The receiver took the first frame but its acknowledgement failed. On the
+// The receiver took the first frame but arming its attention failed. On the
 // redelivery a replacement coalesces over it while the receiver's repeated
 // append runs, and that append fails. The frame was still accepted the first
 // time, so it keeps its receipt and goes to the settlement retry when its
@@ -553,7 +553,7 @@ func TestAcceptedFrameKeepsItsRetryThroughAFailedSupersededRedelivery(t *testing
 	jm := fixture.sourceJM
 	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
 	first := fixture.requireOnePending(t).state
-	jm.noteUnsettledWatchSend(cfg, first, false)
+	jm.noteUnsettledWatchSend(cfg, first, true)
 	if !jm.claimWatchSendDelivery(first.DeliveryID) {
 		t.Fatal("claim first frame")
 	}

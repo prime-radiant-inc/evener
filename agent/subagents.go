@@ -2336,6 +2336,11 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 		stopped := sub.driveStopped
 		sub.driveCancel, sub.driveStopped = nil, false
 		sub.mu.Unlock()
+		if stopped {
+			// A tool call already in flight when the Stop landed can have armed
+			// a timer behind it. The turn arms no more, so this ends the last.
+			childSess.endOwnTimers()
+		}
 		if err != nil && (!stopped || !errors.Is(err, context.Canceled)) {
 			if cleanupErr := sub.gateFatalRun(err); cleanupErr != nil {
 				childSess.emit(warningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))
@@ -2353,7 +2358,7 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 // is released so the wait holds no budget. It is idempotent and
 // self-terminating: it re-drives only when real attention remains, each
 // re-drive is a fresh goroutine, and it stops when
-// peek==0 && !hasPendingWatchSends. The re-drive is paced: it waits
+// peek==0 && !hasDrivableWatchSends. The re-drive is paced: it waits
 // driveRedriveMinInterval (or drive cancel) before launching so a child whose
 // attention never drains cannot hot-loop its budget slot.
 func (s *Session) redriveChildIfAttentionRemains(driveCtx context.Context, sub *subagent, childSess *Session) {
@@ -2366,7 +2371,7 @@ func (s *Session) redriveChildIfAttentionRemains(driveCtx context.Context, sub *
 	if s.childStopGated(childSess.id) {
 		return
 	}
-	if childSess.peekNotifications() > 0 || (childSess.jobManager != nil && childSess.jobManager.hasPendingWatchSends()) {
+	if childSess.peekNotifications() > 0 || (childSess.jobManager != nil && childSess.jobManager.hasDrivableWatchSends()) {
 		select {
 		case <-s.sclock().After(driveRedriveMinInterval):
 		case <-driveCtx.Done():
@@ -2401,6 +2406,9 @@ func (a *subagent) gateFatalRun(err error) error {
 	// A failed child turn must not leave owned managed work alive. Preserve the
 	// retained run's error/state even if stopping races with a job-manager error.
 	if a.sess != nil {
+		// The gate refuses every turn a timer could start, so an armed one would
+		// hold the runtime without ever waking the delegate.
+		a.sess.endOwnTimers()
 		_, cleanupErr := a.sess.stopDelegateSubtreeAndWait(a.sess)
 		return cleanupErr
 	}
