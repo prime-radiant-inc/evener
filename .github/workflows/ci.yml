@@ -30,6 +30,12 @@ permissions:
   contents: read
 
 env:
+  # A fetch from GitHub normally takes seconds, but now and then one crawls for
+  # minutes, and a merge waits for its slowest job. Git gives up on a fetch that
+  # stays under 1 MB/s for 15 s, and actions/checkout then tries again, up to
+  # three times in all.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000000
+  GIT_HTTP_LOW_SPEED_TIME: 15
   # The verdict of every aggregate job below (web, static, race-root,
   # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
