@@ -110,7 +110,8 @@ func stateOf(c *Chat) string {
 	return b.String()
 }
 
-// results reports whether the last call of a tool has a result.
+// results reports whether the last call of a tool succeeded. One that a crash
+// cut off gets a failed result when the session goes on.
 func (rec *Record) results(tool string) bool {
 	id, done := "", false
 	for _, x := range rec.Entries {
@@ -118,7 +119,7 @@ func (rec *Record) results(tool string) bool {
 			if !c.Result && c.Name == tool {
 				id, done = c.ID, false
 			} else if c.Result && c.ID == id {
-				done = !strings.Contains(c.Text, "rror")
+				done = !c.Failed && !strings.Contains(c.Text, "rror")
 			}
 		}
 	}

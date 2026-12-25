@@ -700,9 +700,9 @@ func (r *Runner) repliedBefore(x Refusal) bool {
 	if chat == nil {
 		return false
 	}
-	asked := int64(-1)
+	asked := int64(-1) // the next question may stand before the reply to this one is refused
 	for _, c := range r.W.Provider.Calls {
-		if c.Session == chat.ID && c.Did == "ask" && c.Done && c.Ended <= x.At {
+		if c.Session == chat.ID && c.Did == "ask" && c.Done && c.Ended <= x.First {
 			asked = c.Ended
 		}
 	}
