@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -25,14 +26,7 @@ func TestWorktreeRemove_DetachedHeadCommitsNeedForce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWorktreeRepo(t)
-			created, err := r.removeOp(t, map[string]any{"operation": "create", "name": "lane"})
-			if err != nil {
-				t.Fatalf("create: %v", err)
-			}
-			lanePath := created["path"].(string)
-			if _, err := r.removeOp(t, map[string]any{"operation": "exit"}); err != nil {
-				t.Fatalf("exit: %v", err)
-			}
+			lanePath := r.createExitedLane(t)
 			wtGit(t, lanePath, "checkout", "--detach")
 			commitStableLaneChange(t, lanePath)
 			tip := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
@@ -41,7 +35,7 @@ func TestWorktreeRemove_DetachedHeadCommitsNeedForce(t *testing.T) {
 			}
 
 			tc.args["name"] = "lane"
-			_, err = r.removeOp(t, tc.args)
+			_, err := r.removeOp(t, tc.args)
 
 			if tc.removed {
 				if err != nil || laneWorktreePresent(lanePath) {
@@ -60,4 +54,66 @@ func TestWorktreeRemove_DetachedHeadCommitsNeedForce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Forcing past detached-HEAD commits names the commit, so it can be recovered.
+func TestWorktreeRemove_ForceReportsDiscardedDetachedHead(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	lanePath := r.createExitedLane(t)
+	wtGit(t, lanePath, "checkout", "--detach")
+	commitStableLaneChange(t, lanePath)
+	tip := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
+
+	out, err := r.removeOp(t, map[string]any{"name": "lane", "force": true})
+	if err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if warning, _ := out["warning"].(string); !strings.Contains(warning, tip) {
+		t.Errorf("warning = %q, want the discarded HEAD %s", warning, tip)
+	}
+}
+
+// A lane with nothing for HEAD to lose is removable without force.
+func TestWorktreeRemove_NoHeadCommitToLose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		args    map[string]any
+		prepare func(t *testing.T, lanePath string)
+	}{
+		{name: "unborn HEAD", args: map[string]any{}, prepare: func(t *testing.T, lanePath string) {
+			wtGit(t, lanePath, "switch", "--orphan", "empty")
+		}},
+		{name: "folder already gone", args: map[string]any{"force_dirty": true}, prepare: func(t *testing.T, lanePath string) {
+			if err := os.RemoveAll(lanePath); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			lanePath := r.createExitedLane(t)
+			tc.prepare(t, lanePath)
+			tc.args["name"] = "lane"
+
+			if _, err := r.removeOp(t, tc.args); err != nil {
+				t.Fatalf("remove: %v", err)
+			}
+		})
+	}
+}
+
+// createExitedLane creates the managed worktree "lane" and leaves it.
+func (r *wtRepo) createExitedLane(t *testing.T) string {
+	t.Helper()
+	created, err := r.removeOp(t, map[string]any{"operation": "create", "name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := r.removeOp(t, map[string]any{"operation": "exit"}); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+	return created["path"].(string)
 }

@@ -142,7 +142,8 @@ What this means day to day:
 `remove` deletes one named worktree. Before it does, it checks that removal is safe:
 uncommitted changes block it unless you pass `force_dirty`; commits checked out on a
 detached `HEAD` that no branch, tag or remote ref holds block it unless you pass `force`,
-because the folder is their only record; commits that were never merged
+because the folder is their only record (with
+`force`, the result's warning gives the `HEAD` to recover them from); commits that were never merged
 anywhere block *branch* deletion even with `delete_branch: true`, unless you also pass
 `force` (deleting the worktree and abandoning the branch — orphaned but not gone — are
 different levels of destructive). If you ask it to delete the branch too, it only does
