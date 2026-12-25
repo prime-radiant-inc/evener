@@ -490,6 +490,13 @@ advertises `pageBefore`, the request also names the oldest of them as `before`,
 which moves the cursor past them. Any other hub pages down through them, and
 each row merges into the copy already held.
 
+When a page or a read comes from the saved index as a fallback, the live cursor
+is kept for the live view's return. In the Expo app a saved view pages by
+position on a hub that advertises `pageBefore`. On any other hub, as for a
+session on another machine, it pages by the saved index's own cursor, and a
+page without one ends it. A refused saved cursor re-reads like a live one, and
+the scroll goes on in whichever view that read brings.
+
 ## Browser transcript cache
 
 The browser caches recorded history by session, turn and item. The
