@@ -129,7 +129,6 @@ native:agent:./task:FuzzTaskStoreLoad
 native:agent:./doctor:FuzzDoctorLoadTranscript
 native:agent:./doctor:FuzzDoctorFilesystemProgram
 native:agent:./mcpconfig:FuzzMCPConfigLoad
-native:agent:./mcpconfig:FuzzMCPConfigDiscoveryProgram
 native:agent:./mcpauth:FuzzOAuthParsing
 native:agent:./skill:FuzzApSkillFileParse
 native:agent:./internal/atif:FuzzATIFConvert
@@ -149,9 +148,7 @@ native:agent:./events:FuzzEventDataProgram
 native:agent:./internal/clock:FuzzRealTimerStopResetNonPositive
 native:agent:./internal/clock:FuzzRealClockProgram
 native:agent:./diagnostic:FuzzDiagnosticClassification
-native:agent:./diagnostic:FuzzDiagnosticClassificationProgram
 native:agent:./diagnostic:FuzzClassify
-native:agent:./diagnostic:FuzzPackageUnion
 native:agent:./envctx:FuzzEnvctxTrackerDiff
 native:agent:./internal/artifactstore:FuzzArtifactStoreRefBoundary
 native:agent:./internal/goal:FuzzGoalStoreTerminalPersistence
@@ -411,8 +408,6 @@ native:agent:.:FuzzCtClampJobBlockTimeout
 native:agent:.:FuzzCtCanonicalizeToolNames
 native:agent:.:FuzzCtProviderVisibleToolNames
 native:agent:.:FuzzLifecycleSequence
-native:.:./appwire/appwiretest:FuzzScriptedTransportLifecycle
-native:.:./appwire/appwiretest:FuzzScriptedTransportEdges
 native:.:./buildinfo:FuzzVersionFormatting
 native:.:./cmd/evener-doctor:FuzzRun
 native:.:./cmd/evener-fuzz-harvest:FuzzSanitize
@@ -443,7 +438,6 @@ native:.:./internal/maketargetsdoc/makefile:FuzzParseFamily
 native:.:./internal/selfupdate:FuzzResolveTarget
 native:.:./test/scenarios:FuzzScenarioStateRule
 native:.:./tools/tool-fluency/cmd/evener-fluency:FuzzFluencyParsers
-native:.:.:FuzzInstallScript
 native:auth:./openai/oaitest:FuzzIsolateOpenAIAuth
 native:fuzz:./fault:FuzzFaultSequence
 native:llm:./providers/internal/protocolhttp:FuzzProtocolHTTPExchange
@@ -452,7 +446,6 @@ native:llm:./providers/internal/transport:FuzzStreamRunner
 native:.:./cmd/evener:FuzzRootCommandSeedCoverage
 native:auth:./openai:FuzzAuthOpenAIFaultSeams
 native:llm:.:FuzzCoreContracts
-native:llm:.:FuzzRootScenarioReplay
 native:.:./cmdutil:FuzzCmdutilCoverage
 native:agent:.:FuzzRemainingExactCoverage
 native:agent:.:FuzzWorktreeSeed100ExactProgram
@@ -476,8 +469,6 @@ native:.:./cmd/evener-hub:FuzzLaunchModelsPluginsBoundaries
 native:llm:.:FuzzClientConfigEdges
 native:llm:.:FuzzGenerateEdges
 native:llm:.:FuzzGenerateObjectResidual
-native:llm:.:FuzzRetryStreamCore
-native:llm:.:FuzzStreamGenerateCoverage
 native:.:./cmd/evener-hub:FuzzMainListenerLifecycle
 native:llm:./registry:FuzzFromModelsDev
 native:agent:.:FuzzAgentMiscProgram

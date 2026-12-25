@@ -166,3 +166,24 @@ func TestFramesKeepEncodingJSONSemantics(t *testing.T) {
 		}
 	}
 }
+
+func TestZeroIDMarshalsAsNull(t *testing.T) {
+	data, err := json.Marshal(ID{})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(data) != "null" {
+		t.Fatalf("zero ID marshaled as %s, want null", data)
+	}
+}
+
+// Building a frame from a value that cannot be encoded is a programming error
+// at the call site, so it panics instead of sending an empty payload.
+func TestMustRawPanicsOnUnencodableValue(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("mustRaw accepted a value that cannot be encoded")
+		}
+	}()
+	mustRaw(make(chan int))
+}

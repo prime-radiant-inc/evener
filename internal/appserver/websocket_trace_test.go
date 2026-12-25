@@ -398,6 +398,88 @@ func TestWebSocketReceiveCloseModes(t *testing.T) {
 	exerciseReceiveLoops(t)
 }
 
+type stackTransport struct {
+	messages []appwire.Message
+	err      error
+}
+
+func (s *stackTransport) Send(context.Context, appwire.Message) error { return nil }
+func (s *stackTransport) Recv(context.Context) (appwire.Message, error) {
+	if len(s.messages) == 0 {
+		return appwire.Message{}, s.err
+	}
+	msg := s.messages[0]
+	s.messages = s.messages[1:]
+	return msg, nil
+}
+
+// ctxTransport adapts stackTransport to the receive loop's termination
+// contract: Recv must fail once the dispatch policy cancels the connection
+// context, the way the real websocket transport's read does. A transport whose
+// Recv keeps returning (Message{}, nil) after cancellation would spin the
+// receive loop forever — the loop only exits via a Recv error.
+type ctxTransport struct {
+	stackTransport
+	ctx context.Context
+}
+
+func (s *ctxTransport) Recv(ctx context.Context) (appwire.Message, error) {
+	if len(s.messages) == 0 {
+		<-s.ctx.Done()
+		if s.err != nil {
+			return appwire.Message{}, s.err
+		}
+		return appwire.Message{}, context.Canceled
+	}
+	return s.stackTransport.Recv(ctx)
+}
+
+type stackCloser struct {
+	closes    int
+	immediate int
+}
+
+func (s *stackCloser) Close(websocket.StatusCode, string) error { s.closes++; return nil }
+func (s *stackCloser) CloseNow() error                          { s.immediate++; return nil }
+
+func exerciseReceiveLoops(t *testing.T) {
+	t.Helper()
+	s := NewServer(ServerConfig{})
+	c := s.NewConnection("recv")
+	closer := &stackCloser{}
+	normal := websocket.CloseError{Code: websocket.StatusNormalClosure}
+	if err := runWebSocketReceiveLoop(context.Background(), closer, &stackTransport{
+		messages: []appwire.Message{appwire.NotificationMessage("ignored", nil)},
+		err:      normal,
+	}, c, newWebSocketReadGate()); err != nil {
+		t.Fatalf("normal receive loop error = %v", err)
+	}
+	if closer.closes != 0 {
+		t.Fatalf("normal receive close count = %d", closer.closes)
+	}
+	recvErr := errors.New("recv")
+	if err := runWebSocketReceiveLoop(context.Background(), closer, &stackTransport{err: recvErr}, c, newWebSocketReadGate()); !errors.Is(err, recvErr) {
+		t.Fatalf("abnormal receive loop error = %v, want %v", err, recvErr)
+	}
+	if closer.closes != 1 {
+		t.Fatalf("abnormal receive close count = %d", closer.closes)
+	}
+	if closer.immediate != 0 {
+		t.Fatalf("noncancelled immediate close count = %d", closer.immediate)
+	}
+	c.closeSend()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.setCancel(cancel)
+	transport := &ctxTransport{ctx: ctx}
+	transport.messages = []appwire.Message{appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodPing, nil)}
+	if err := runWebSocketReceiveLoop(ctx, closer, transport, c, newWebSocketReadGate()); err != nil {
+		t.Fatalf("closed-send receive loop error = %v", err)
+	}
+	if closer.closes != 1 || closer.immediate != 1 {
+		t.Fatalf("cancelled close counts = graceful %d, immediate %d", closer.closes, closer.immediate)
+	}
+}
+
 type shutdownQueueTransport struct {
 	webSocketTransport
 	overflowReceived chan struct{}
