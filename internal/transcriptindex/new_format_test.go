@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -384,6 +386,114 @@ func TestCallWithoutResultsIsInterruptedAtCompletion(t *testing.T) {
 	for _, c := range after {
 		if c.Item.CallID == "ic2" && c.Item.Status == appwire.TurnStatusInterrupted {
 			t.Fatalf("the call that got results = %s, want it completed", dump(c.Item))
+		}
+	}
+}
+
+// A reopened turn runs on from a process that died or a run that failed, so
+// nothing will answer the calls it was awaiting. They read as interrupted in
+// both reads, however many rounds follow and whatever a restore records about
+// them, and the reopen raises the call's version so a client holding it as
+// running takes the change.
+func TestCallsAReopenedTurnWasAwaitingAreInterrupted(t *testing.T) {
+	want := map[string]string{
+		"rc1": appwire.TurnStatusInterrupted,
+		"rc2": appwire.TurnStatusCompleted,
+		"rc3": appwire.TurnStatusCompleted,
+		"rc4": appwire.TurnStatusInterrupted,
+		"rc5": appwire.TurnStatusCompleted,
+		"rc6": appwire.TurnStatusInterrupted,
+		"rc7": appwire.TurnStatusCompleted,
+	}
+	statuses := func(items []appwire.ThreadItem) map[string]string {
+		got := map[string]string{}
+		for _, item := range items {
+			if item.CallID != "" {
+				got[item.CallID] = item.Status
+			}
+		}
+		return got
+	}
+	fx := newFormatFixture(t, "calls cut off before a reopen")
+	var full []appwire.ThreadItem
+	for _, turn := range fullReadTurns(t, fx) {
+		full = append(full, turn.Items...)
+	}
+	if got := statuses(full); !reflect.DeepEqual(got, want) {
+		t.Errorf("full read call statuses = %v, want %v", got, want)
+	}
+	var indexed []appwire.ThreadItem
+	for _, candidate := range indexedCandidates(t, fx, -1) {
+		indexed = append(indexed, candidate.Item)
+	}
+	if got := statuses(indexed); !reflect.DeepEqual(got, want) {
+		t.Errorf("indexed call statuses = %v, want %v", got, want)
+	}
+
+	// The result recorded for a cut-off call is there to read in its row.
+	for name, items := range map[string][]appwire.ThreadItem{"full": full, "indexed": indexed} {
+		explained := slices.ContainsFunc(items, func(item appwire.ThreadItem) bool {
+			return item.CallID == "rc6" && strings.Contains(item.Output+item.Error, "no output was recorded")
+		})
+		if !explained {
+			t.Errorf("%s read does not carry the result recorded for the cut-off call", name)
+		}
+	}
+
+	const reopened = 4 // lines up to and including turn_m24's reopen
+	running := itemsOf(indexedCandidates(t, fx, reopened-1), "turn_m24")
+	if got := statuses(running)["rc1"]; got == appwire.TurnStatusInterrupted {
+		t.Fatalf("rc1 before the reopen = %s, want it still running", got)
+	}
+	for _, item := range itemsOf(indexedCandidates(t, fx, reopened), "turn_m24") {
+		if item.CallID == "rc1" && (item.Status != appwire.TurnStatusInterrupted || item.Version != reopened) {
+			t.Fatalf("rc1 at the reopen = %s, want interrupted at version %d", dump(item), reopened)
+		}
+	}
+}
+
+// An entry without a turn identity was written by an older program that no
+// longer runs, so a call it left without a result is over. Every read says so,
+// whether or not the session has run since.
+func TestCallsAnOlderProgramLeftUnansweredAreInterrupted(t *testing.T) {
+	const ranSince = 3 // entries of the turn a later program ran
+	want := map[string]string{
+		"lg2": appwire.TurnStatusInterrupted,
+		"lg3": appwire.TurnStatusInterrupted,
+		"lg4": appwire.TurnStatusCompleted,
+		"lg5": appwire.TurnStatusInterrupted,
+	}
+	fx := newFormatFixture(t, "legacy calls cut off")
+	for _, lines := range [][]fixtureLine{fx.lines[:len(fx.lines)-ranSince], fx.lines} {
+		fx.lines = lines
+		x := openIndex(t, writeFixture(t, fx), t.TempDir())
+		latest, err := x.Latest(appwire.TranscriptItemPageLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outline, err := x.Outline(10, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads := map[string][]appwire.ThreadItem{}
+		for _, turn := range fullReadTurns(t, fx) {
+			reads["full"] = append(reads["full"], turn.Items...)
+		}
+		for name, candidates := range map[string][]appitempaging.TranscriptItemCandidate{"indexed": latest.Candidates, "outline": outline.Candidates} {
+			for _, candidate := range candidates {
+				reads[name] = append(reads[name], candidate.Item)
+			}
+		}
+		for name, items := range reads {
+			got := map[string]string{}
+			for _, item := range items {
+				if item.CallID != "" {
+					got[item.CallID] = item.Status
+				}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s read of %d entries: call statuses = %v, want %v", name, len(lines), got, want)
+			}
 		}
 	}
 }

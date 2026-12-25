@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -562,6 +563,19 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 		entryLine(completion("turn_m18", schema.TurnCompleted, 50, 10)),
 	}
 
+	// An older program died while lg2 and lg3 ran. lg3's arguments are long
+	// enough for a stored outline.
+	legacyCutOff := []fixtureLine{
+		entryLine(user("legacy crash mid-call")),
+		entryLine(assistant(call("lg2", "shell", `{"cmd":"sleep"}`), call("lg3", "shell", `{"cmd":"`+strings.Repeat("x", 4<<10)+`"}`), call("lg4", "read_file", `{}`))),
+		entryLine(results(result("lg4", "read_file", "partial results"))),
+		entryLine(user("legacy question after a restart")),
+		entryLine(assistant(call("lg5", "shell", `{"cmd":"sleep"}`))),
+		entryLine(opens("turn_m27", execution, user("new question"))),
+		entryLine(inTurn("turn_m27", assistant(text("new answer")))),
+		entryLine(completion("turn_m27", schema.TurnCompleted, 99, 10)),
+	}
+
 	question := inTurn("turn_m19", user("fold me"))
 	answer := inTurn("turn_m19", withUsage(assistant(text("original answer"), call("fc1", "read_file", `{}`)), 2, 2, 0, 4))
 	answered := inTurn("turn_m19", results(result("fc1", "read_file", "original result")))
@@ -615,14 +629,52 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 		entryLine(completion("turn_m22", schema.TurnInterrupted, 80, 10)),
 	}
 
+	cutOffResult := result("rc6", "shell", "no output was recorded")
+	cutOffResult.ToolResult.IsError = true
+	reclaimedCalls := []fixtureLine{
+		// The process dies while rc1 runs. Recovery reclaims the turn, and its
+		// later rounds announce calls of their own.
+		entryLine(opens("turn_m24", execution, user("crash mid-call, then go on"))),
+		entryLine(inTurn("turn_m24", inRound(assistant(text("calling"), call("rc1", "shell", `{"cmd":"sleep"}`), call("rc2", "read_file", `{}`)), "r_24"))),
+		entryLine(inTurn("turn_m24", results(result("rc2", "read_file", "partial results")))),
+		entryLine(reopen("turn_m24")),
+		entryLine(inTurn("turn_m24", inRound(assistant(call("rc3", "shell", `{"cmd":"ls"}`)), "r_25"))),
+		entryLine(inTurn("turn_m24", results(result("rc3", "shell", "listing")))),
+		entryLine(inTurn("turn_m24", inRound(assistant(text("done")), "r_26"))),
+		entryLine(completion("turn_m24", schema.TurnCompleted, 95, 10)),
+		// A result that could not be saved fails its turn; the turn then runs
+		// again.
+		entryLine(opens("turn_m25", execution, user("lose a result"))),
+		entryLine(inTurn("turn_m25", inRound(assistant(call("rc4", "shell", `{"cmd":"make"}`)), "r_27"))),
+		entryLine(inTurn("turn_m25", standalone(schema.TurnFailure, "the result was not saved"))),
+		entryLine(completion("turn_m25", schema.TurnFailed, 96, 10)),
+		entryLine(reopen("turn_m25")),
+		entryLine(inTurn("turn_m25", inRound(assistant(call("rc5", "shell", `{"cmd":"make"}`)), "r_28"))),
+		entryLine(inTurn("turn_m25", results(result("rc5", "shell", "built")))),
+		entryLine(completion("turn_m25", schema.TurnCompleted, 97, 10)),
+		// The process dies while rc6 runs and again right after the reopen, so
+		// the reopen after that records why rc6 has no output. Interrupting
+		// rc7, which has its output already, changes nothing.
+		entryLine(opens("turn_m26", execution, user("crash twice"))),
+		entryLine(inTurn("turn_m26", inRound(assistant(call("rc6", "shell", `{"cmd":"sleep"}`), call("rc7", "read_file", `{}`)), "r_29"))),
+		entryLine(inTurn("turn_m26", results(result("rc7", "read_file", "contents")))),
+		entryLine(reopen("turn_m26")),
+		entryLine(reopen("turn_m26")),
+		entryLine(inTurn("turn_m26", results(cutOffResult))),
+		entryLine(inTurn("turn_m26", inRound(assistant(text("done")), "r_30"))),
+		entryLine(completion("turn_m26", schema.TurnCompleted, 98, 10)),
+	}
+
 	return []fixture{
 		{name: "new format session", header: prelude, lines: session},
 		{name: "interrupted call", header: header, lines: interruptedCall},
+		{name: "calls cut off before a reopen", header: header, lines: reclaimedCalls},
 		{name: "gap turns", header: header, lines: gaps},
 		{name: "delivery inside an execution", header: header, lines: deliveries},
 		{name: "failed execution and retry", header: header, lines: failedRetry},
 		{name: "open and reclaimed", header: header, lines: reclaimed},
 		{name: "legacy prefix", header: header, lines: legacyPrefix},
+		{name: "legacy calls cut off", header: header, lines: legacyCutOff},
 		{name: "fold copies", header: header, lines: folds},
 		{name: "communicate echoes", header: header, lines: echoes},
 		{name: "notices", header: header, lines: notices},

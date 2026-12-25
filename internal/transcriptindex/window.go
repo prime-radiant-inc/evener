@@ -1029,6 +1029,7 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 		}
 		var echoes []appwire.ThreadItem
 		var completedAtEntry uint64
+		cutOff := false
 		for _, c := range contributors {
 			entry, err := r.entry(c.Offset, c.Length)
 			if err != nil {
@@ -1080,9 +1081,10 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 				continue
 			}
 			switch entry.Kind {
-			case schema.TurnCompletion:
-				// The execution completed with no results for the call:
+			case schema.TurnCompletion, schema.TurnReopen:
+				// The execution's run ended with no results for the call:
 				// the call was interrupted (builder.interruptAwaitedCalls).
+				cutOff = true
 				item.Status = appwire.TurnStatusInterrupted
 				continue
 			case schema.TurnTool, schema.TurnToolResults:
@@ -1093,6 +1095,11 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 				return appwire.ThreadItem{}, err
 			}
 			item = foldCall(item, items, callID)
+			if cutOff {
+				// A result recorded once the run had ended says why the call
+				// has no outcome of its own. It does not change how it ended.
+				item.Status = appwire.TurnStatusInterrupted
+			}
 		}
 		if len(echoes) > 0 {
 			winner := echoes[0]
@@ -1105,6 +1112,9 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 			item.CallID, item.Observation = winner.CallID, winner.Observation
 		}
 		finishCommandFold(&item, openerID, openerRoundID, identity, completedAtEntry)
+		if !identity {
+			apptranscript.InterruptLegacyCall(&item)
+		}
 	}
 	if item.ConversationProvenance != nil {
 		stampConversationProvenance(&item)

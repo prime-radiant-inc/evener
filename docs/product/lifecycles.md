@@ -102,8 +102,28 @@ client-mutation turn under the same ID with a recorded reopen marker; the
 than applying the declared graph as a blanket journal-write guard.
 
 A daemon that dies during a tool call leaves the turn and the call `inProgress`
-in history until a restore closes them. Until then the browser and the shared
-native client show the call as `interrupted`, the status its closure records.
+in history. The next run of the session settles the call there as `interrupted`,
+for every client and every later read. A restore completes the turn it abandons;
+a turn that recovery reclaims records its reopen, and either record ends the
+calls the turn was still awaiting, however many rounds follow. The transcript
+[index](../../internal/transcriptindex/build.go) and
+[whole-file reader](../../internal/apptranscript/logical_turn.go) derive this
+from the recorded entries, so older transcripts read the same way. A legacy
+entry names no turn: the program that wrote it no longer runs, so a call it left
+without a result reads `interrupted` whether or not the session has run since.
+
+The [model](../../agent/history_repair.go) hears the same: its request answers
+the call with an error saying that the output was never recorded and that the
+call may not have finished. A reclaimed turn
+[records that result](../../agent/session_execution_answered.go) behind its
+reopen, once for each call its last round left without one, and a message
+already delivered gets its delivery result instead. The recorded result is
+readable in the call's body and leaves the call `interrupted`. When other input
+already follows the round, the result stays in the model's request alone, because
+a result recorded there would no longer follow its call.
+
+Until the session runs again, the browser and the shared native client show the
+call as `interrupted`, the status its settlement records.
 [`callsAreCutOff`](../../appwire-client/typescript/transcriptHistory.ts) applies
 this only while the session is shut down and the read's
 [serving facts](history-content.md#serving-facts-and-status-comparison) name no
@@ -342,7 +362,7 @@ check.
 
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
-| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [owed completion](../../agent/session_fail_closed_test.go) |
+| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts the calls its last round was awaiting, and then the results they miss. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
 | Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
 | Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go) |

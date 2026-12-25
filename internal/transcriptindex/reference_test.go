@@ -135,6 +135,16 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		s.entryIdx = append(s.entryIdx, entryIndex)
 		return len(s.items) - 1
 	}
+	// The end of a run interrupts the calls of its awaiting entry that nothing
+	// completed or interrupted before.
+	interruptAwaited := func(s *turnState, version uint64) {
+		for _, at := range s.awaitingItem {
+			if at >= 0 && s.items[at].CompletedAtEntry == 0 && s.items[at].Status != appwire.TurnStatusInterrupted {
+				s.items[at].Status = appwire.TurnStatusInterrupted
+				s.items[at].Version = version
+			}
+		}
+	}
 	for i, entry := range entries {
 		entryIndex := i + 1
 		if decodeErr, ok := unreadable[i]; ok {
@@ -222,18 +232,12 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 						}
 					}
 				}
-				// Calls of the awaiting entry that no results completed
-				// were interrupted.
-				for _, at := range s.awaitingItem {
-					if at >= 0 && s.items[at].CompletedAtEntry == 0 {
-						s.items[at].Status = appwire.TurnStatusInterrupted
-						s.items[at].Version = uint64(entryIndex)
-					}
-				}
+				interruptAwaited(s, uint64(entryIndex))
 			}
 		case schema.TurnReopen:
 			if s.execution {
 				s.open, s.completion = true, nil
+				interruptAwaited(s, uint64(entryIndex))
 			}
 		case schema.TurnFailure:
 			failure := entry
@@ -285,6 +289,11 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 					call := s.items[at]
 					s.items[at] = apptranscript.MergeThreadItems(call, item)
 					s.items[at].ID, s.items[at].RoundID, s.items[at].Version = call.ID, call.RoundID, uint64(entryIndex)
+					// How a run ended the call outlasts the results
+					// recorded for it afterwards.
+					if call.Status == appwire.TurnStatusInterrupted {
+						s.items[at].Status = call.Status
+					}
 					s.items[at].CompletedAtEntry = uint64(entryIndex)
 					continue
 				}
@@ -337,6 +346,13 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		turn.Items = s.items
 		if s.legacy {
 			apptranscript.StampGroupedTurn(&turn, s.entries)
+			// The program that wrote a legacy entry is gone, and with it
+			// every result its group does not hold.
+			for j := range turn.Items {
+				if item := &turn.Items[j]; item.Type == "commandExecution" && item.CallID != "" && item.Status == appwire.TurnStatusInProgress {
+					item.Status = appwire.TurnStatusInterrupted
+				}
+			}
 		} else {
 			switch {
 			case !s.execution:
