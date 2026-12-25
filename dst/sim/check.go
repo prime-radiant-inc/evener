@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,7 +71,7 @@ func (r *Runner) Check() {
 		owner[s.Marker] = s.Chat
 	}
 	r.checkFiles()
-	r.files.check()
+	r.files.check(r)
 	r.checkState()
 	r.checkWire()
 	r.checkLogs()
@@ -605,13 +606,38 @@ type cut struct {
 // still going on. The daemon syncs the rounds of a turn at its end, or with the
 // first entry a second after the last sync (writeTranscriptDeferredLocked).
 func (r *Runner) cutInTurn(c *Call) bool {
-	return slices.ContainsFunc(r.cuts, func(e cut) bool {
+	return c != nil && slices.ContainsFunc(r.cuts, func(e cut) bool {
 		at := e.at
 		if at < c.At || !slices.ContainsFunc(r.chats(), func(chat *Chat) bool { return chat.ID == c.Session && chat.Host == e.host }) {
 			return false
 		}
 		return slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
 			return x.Session == c.Session && x.Marker == c.Marker && (x.Round > c.Round || x == c && c.Did != "say") && x.At <= at && (!x.Done || x.Ended+2e6 >= at)
+		})
+	})
+}
+
+// roundOf finds the round of the model that a mark in a record comes from.
+func (r *Runner) roundOf(session, mark string) *Call {
+	name := strings.FieldsFunc(strings.TrimPrefix(mark, "call_"), func(c rune) bool { return c == '.' || c == '_' || c == '#' })
+	i := slices.IndexFunc(r.W.Provider.Calls, func(c *Call) bool {
+		return c.Session == session && c.Marker == name[0] && strconv.Itoa(c.Round) == name[1] && !c.Side
+	})
+	if i < 0 {
+		return nil
+	}
+	return r.W.Provider.Calls[i]
+}
+
+// askedAgain reports whether a command ran twice because the power went in
+// the turn of a person's message that it belongs to, itself or through a
+// helper: the round that wanted it was not on the disk yet, and the model was
+// asked for it again.
+func (r *Runner) askedAgain(first, second *Execution) bool {
+	calls := r.W.Provider.Calls
+	return slices.ContainsFunc(calls, func(c *Call) bool {
+		return c.Marker != "" && c.Marker[0] == 'm' && c.At <= first.At && r.cutInTurn(c) && slices.ContainsFunc(calls, func(x *Call) bool {
+			return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try && x.At > first.At && x.At <= second.At
 		})
 	})
 }
@@ -662,9 +688,17 @@ type End struct {
 
 func (r *Runner) checkCommands(records map[int]*Record) {
 	seen := map[string]int{}
+	first := map[string]*Execution{}
 	for _, x := range r.W.Ran {
 		seen[x.Mark]++
+		if first[x.Mark] == nil {
+			first[x.Mark] = x
+		}
 		if seen[x.Mark] == 2 {
+			if r.askedAgain(first[x.Mark], x) {
+				r.W.known("between syncs", fmt.Sprintf("command %s ran twice", x.Mark))
+				continue
+			}
 			r.W.fault("repeated", fmt.Sprintf("command %s ran twice", x.Mark))
 		}
 	}
