@@ -403,3 +403,84 @@ func TestAHubIsNotItsOwnPeer(t *testing.T) {
 		}
 	}
 }
+
+// connectBothWays makes each hub a host of the other.
+func connectBothWays(t *testing.T) (left, right *messageHub) {
+	t.Helper()
+	left, right = newMessageHub(t), newMessageHub(t)
+	connectHubs(t, left.owner, "left-id", right.owner, "right")
+	connectHubs(t, right.owner, "right-id", left.owner, "left")
+	return left, right
+}
+
+// detachHost drops a hub's own bridge to one of its hosts.
+func detachHost(hub *sessionOperations, name string) {
+	for _, source := range hub.sources.All() {
+		if remote, ok := source.(*appsource.RemoteHubSource); ok && remote.ID() == name {
+			remote.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return nil, false })
+		}
+	}
+}
+
+func TestHubsThatHostEachOtherListSessionsOnce(t *testing.T) {
+	t.Parallel()
+	left, right := connectBothWays(t)
+	lists := func(hub, other *messageHub, name string) {
+		t.Helper()
+		refs, page := listedRefs(t, hub.owner, "local:caller", appwire.SessionPeersRequest{})
+		slices.Sort(refs)
+		want := []string{hub.receiver, name + ":caller", name + strings.TrimPrefix(other.receiver, "local")}
+		slices.Sort(want)
+		if !slices.Equal(refs, want) || len(page.Unreachable) != 0 {
+			t.Errorf("listed %v, unreachable %v, want %v", refs, page.Unreachable, want)
+		}
+	}
+	lists(left, right, "right")
+	lists(right, left, "left")
+
+	// The other hub's bridge still reaches it, under the same name.
+	detachHost(left.owner, "right")
+	lists(left, right, "right")
+}
+
+// A session has one address on each hub, whichever bridge carries its message.
+// A ref under the hub ID, from before the host attached, still reaches it.
+func TestHubsThatHostEachOtherNameASenderOneWay(t *testing.T) {
+	t.Parallel()
+	left, right := connectBothWays(t)
+	thread := strings.TrimPrefix(right.receiver, "local")
+	send := func(id, ref string) {
+		t.Helper()
+		if _, err := left.send(t, appwire.SessionMessageRequest{Ref: ref, ClientMutationID: id, Text: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("m1", "right"+thread)
+	send("m2", "right-id"+thread)
+	detachHost(left.owner, "right")
+	send("m3", "right"+thread)
+	if len(right.delivered) != 3 {
+		t.Fatalf("delivered %+v", right.delivered)
+	}
+	for _, got := range right.delivered {
+		if got.FromRef != "left:caller" {
+			t.Errorf("message %s is from %s", got.ID, got.FromRef)
+		}
+	}
+}
+
+func TestOneHubUnderTwoHostNamesIsListedOnce(t *testing.T) {
+	t.Parallel()
+	controller, host := newMessageHub(t), newMessageHub(t)
+	client := connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	addRemoteHost(controller.owner, "alias", client)
+	refs, _ := listedRefs(t, controller.owner, "local:caller", appwire.SessionPeersRequest{})
+	if len(refs) != 3 {
+		t.Errorf("listed %v", refs)
+	}
+	for id, name := range map[string]string{"a1": "alpha", "a2": "alias"} {
+		if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: name + strings.TrimPrefix(host.receiver, "local"), ClientMutationID: id, Text: "x"}); err != nil {
+			t.Errorf("a message to %s: %v", name, err)
+		}
+	}
+}

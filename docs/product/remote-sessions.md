@@ -56,6 +56,12 @@ bridge.
 | Session on the controller | On the host | `<host name>:<id>` |
 | Session on the host | On the controller | `<controller hub ID>:<id>` |
 
+Two hubs can each be a host of the other. Each then lists the other once, under
+its host name, and uses whichever bridge is up. Two host names that lead to one
+hub are also listed once, under the name that sorts first. Refs under the other
+name or the hub ID still reach the session. A host entry that leads back to the
+same hub is ignored.
+
 The receiving hub takes the first part of a sender's ref from the connection, so
 a hub cannot send as another hub's session. `peer_messaging` must be on at both
 ends. A listing names the hosts it could not reach and still returns the rest. A

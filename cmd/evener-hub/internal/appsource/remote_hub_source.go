@@ -52,6 +52,8 @@ type RemoteHubSource struct {
 	// hubcore.HostConfig; the 05a read path does not narrow by root.
 	roots  []string
 	client RemoteHubClientFunc
+	// peerHubID is the last hub ID seen at the other end; see PeerHub.
+	peerHubID atomic.Pointer[string]
 	// clientIfAttached is the non-dialing, attached-only client lookup
 	// (SetHostClientIfAttached, backed by sshconn.Manager.ClientIfAttached). Every
 	// call the source serves resolves through it, so a direct read, mutation,
