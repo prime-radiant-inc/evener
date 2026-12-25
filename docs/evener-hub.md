@@ -54,15 +54,16 @@ For machines the hub should run work on, see [Remote machines](evener-hub-remote
 
 Use your service manager. Give the service its own copy of any environment variables and XDG paths it needs, since it doesn't see what you export in a shell. Keep secrets out of the command line.
 
-With systemd, set `KillMode=process`:
+With systemd, set `KillMode=process` and `OOMPolicy=continue`:
 
 ```ini
 [Service]
 ExecStart=/usr/local/bin/evener hub --config /etc/evener/hub.toml
 KillMode=process
+OOMPolicy=continue
 ```
 
-Without it, `systemctl restart` kills every running session in the middle of its work.
+Without `KillMode=process`, `systemctl restart` kills every running session in the middle of its work. Without `OOMPolicy=continue`, systemd stops the hub itself when the machine runs out of memory and kills one of its sessions.
 
 From a source checkout on macOS, `scripts/ops/deploy-hub.sh --help` explains rebuilding a launchd hub.
 
@@ -76,7 +77,11 @@ evener hub restart
 
 It restarts in place, and running sessions keep going. Pass the same `--config` and environment the service uses. The web app has **Restart hub** under **Settings → Hub**.
 
-If a restart does stop your sessions, send a message to resume each one. The `resume_killed_sessions_on_boot` setting does it automatically, but it can repeat a command that already took effect, so it's off by default.
+A session whose process crashes while it still has your messages to run starts again by itself, even when the hub was down at the time. The turn that the crash cut off runs on first, so a command in it can run twice.
+
+If the session can't start, the hub goes on trying. If it does start and crashes seven times before it finishes a message, the hub gives up. The messages that hadn't begun stay waiting, and the cut-off turn stays unfinished in the transcript. Send another message or resume the session to run them.
+
+If a restart stops your other sessions, send a message to resume each one. With `resume_killed_sessions_on_boot = true`, the hub resumes them when it starts. That adds the sessions that were told to end (`SIGTERM`, which is what `systemctl restart` sends without `KillMode=process`), and those that had no message to run.
 
 ## Idle sessions
 

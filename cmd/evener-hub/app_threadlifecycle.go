@@ -953,7 +953,7 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 			if reason == explicitResume {
 				cfg.ResumeLocks.EndResumePause(deletionThreadID(params.Ref, params.Session))
 			}
-			sources.AnnounceSessionResumed(response.Thread)
+			sessionResumed(cfg, sources, currentSessionID(cfg, params.Ref, params.Session), response.Thread, reason == explicitResume)
 		}
 	}()
 	callerCtx := ctx
@@ -1083,6 +1083,14 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 	return launched, launchErr
 }
 
+// sessionResumed is what every resume ends in once a daemon serves sessionID:
+// the hub no longer holds it stopped, and the clients that have it open hear of
+// the daemon. The caller has released the session's ownership.
+func sessionResumed(cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, thread appwire.Thread, byPerson bool) {
+	cfg.ResumeLocks.NoteSessionResumed(sessionID, byPerson)
+	sources.AnnounceSessionResumed(thread)
+}
+
 // finishAbandonedResume ends the resume behind claim for a caller that left
 // before it saw the daemon. The daemon comes up without that caller, and nobody
 // else is sure to ask for it.
@@ -1101,7 +1109,7 @@ func finishAbandonedResume(cfg hubcore.WebConfig, sources *appsource.Registry, s
 	}
 	ownership.Unlock()
 	if response, err := confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil); err == nil {
-		sources.AnnounceSessionResumed(response.Thread)
+		sessionResumed(cfg, sources, sessionID, response.Thread, false)
 	}
 }
 

@@ -139,6 +139,11 @@ queue the client saw was empty and it brings no words of its own, and a promote
 when it names a message this session never queued. Cancel is refused when the
 message no longer stands where the client saw it.
 
+Accepted input needs no further message to run. When a daemon crashes with some
+of it left, the hub
+[starts the session again](message-recovery.md#a-session-that-crashed-with-messages-to-run)
+for it, unless a person stopped the session.
+
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A start that waits behind a parked message or a person's parked
 steer waits with it until the hold is released, or until nothing parked is left

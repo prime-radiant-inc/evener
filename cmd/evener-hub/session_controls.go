@@ -410,6 +410,7 @@ func interruptTurnControl(ctx context.Context, cfg hubcore.WebConfig, sources *a
 		return source.InterruptTurn(ctx, params)
 	})
 	err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
+	holdCrashRestartAfterStop(cfg, params.Ref, params.ThreadID, err)
 	return resp, err
 }
 
