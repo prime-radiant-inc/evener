@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -296,17 +297,7 @@ func TestTutorialFailedToolBlocksCapture(t *testing.T) {
 func receiptToolResults(t *testing.T, root string) map[string]llm.ToolResultData {
 	t.Helper()
 	results := map[string]llm.ToolResultData{}
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".transcript.jsonl") {
-			return nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
+	err := walkSessionFiles(root, schema.SessionTranscriptSuffix, func(_ string, b []byte) error {
 		lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
 		var header transcript.Header
 		if err := json.Unmarshal(lines[0], &header); err != nil {

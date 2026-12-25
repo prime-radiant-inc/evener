@@ -214,7 +214,7 @@ func (s transcriptLineSkim) stubEntry(seq int) transcript.Entry {
 // is the header, an unterminated final line is the skipped tail, and a line
 // that does not decode stops the read with the whole-file reader's error.
 func skimTranscriptEntries(ctx context.Context, r io.Reader) (transcript.Header, []transcriptLineSkim, int, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
+	reader := bufio.NewReaderSize(transcript.SettledReader(r), 64*1024)
 	var lineBuf transcript.LineBuffer
 	var header transcript.Header
 	headerRead := false

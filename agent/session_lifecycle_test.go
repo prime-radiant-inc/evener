@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -870,17 +871,32 @@ func TestSession_CloseCancelsInFlightWithoutInterruptMarker(t *testing.T) {
 	}
 }
 
-// checkpointTrackingEnv wraps cleanupTrackingEnv and replaces the sleep-based
-// ordering check with a synchronous checkpoint handshake. When Cleanup() is
-// done with the actual environment teardown it closes checkpointCh to ask the
-// consumer goroutine to drain all currently-buffered events; the consumer closes
-// checkpointAck once done. This ensures that in the wrong ordering (SESSION_END
-// emitted before Cleanup), "session_end_received" appears before "cleanup_end"
-// in the shared log without any wall-clock dependency.
+// checkpointTrackingEnv wraps an execenv.ExecutionEnvironment and records the
+// order of operations during shutdown, using a synchronous checkpoint handshake
+// instead of a sleep. When Cleanup() is done with the actual environment
+// teardown it closes checkpointCh to ask the consumer goroutine to drain all
+// currently-buffered events; the consumer closes checkpointAck once done. This
+// ensures that in the wrong ordering (SESSION_END emitted before Cleanup),
+// "session_end_received" appears before "cleanup_end" in the shared log without
+// any wall-clock dependency.
 type checkpointTrackingEnv struct {
-	cleanupTrackingEnv
+	execenv.ExecutionEnvironment
+	mu            sync.Mutex
+	log           []string
 	checkpointCh  chan struct{} // closed by Cleanup() to trigger consumer drain
 	checkpointAck chan struct{} // closed by consumer after draining buffered events
+}
+
+func (e *checkpointTrackingEnv) Log() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string{}, e.log...)
+}
+
+func (e *checkpointTrackingEnv) Append(op string) {
+	e.mu.Lock()
+	e.log = append(e.log, op)
+	e.mu.Unlock()
 }
 
 func (e *checkpointTrackingEnv) Cleanup() {
@@ -890,7 +906,7 @@ func (e *checkpointTrackingEnv) Cleanup() {
 	// "cleanup_end". In the correct ordering, no events are buffered yet
 	// (SESSION_END hasn't been emitted), so the consumer acks immediately.
 	// In the wrong ordering, the consumer drains SESSION_END first and records
-	// "session_end_received" before acking — placing it before "cleanup_end"
+	// "session_end_received" before acking, placing it before "cleanup_end"
 	// in the log so the ordering assertion detects the violation.
 	close(e.checkpointCh)
 	<-e.checkpointAck

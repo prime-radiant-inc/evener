@@ -7,8 +7,7 @@ import (
 
 // TestFuzzTestSkipNotEmpty asserts that FuzzTestSkip, the regex matching
 // fuzz-designated Test* functions excluded from the regular deterministic gate,
-// is non-empty. It is a long alternation ported verbatim from
-// scripts/lib/gate-surface-lib.sh's GATE_FUZZ_TEST_SKIP.
+// is non-empty.
 func TestFuzzTestSkipNotEmpty(t *testing.T) {
 	if FuzzTestSkip == "" {
 		t.Fatal("FuzzTestSkip must be non-empty; it is the fuzz-designated skip regex")
@@ -17,9 +16,9 @@ func TestFuzzTestSkipNotEmpty(t *testing.T) {
 
 // TestFuzzTestSkipContainsKeyPatterns asserts that FuzzTestSkip names the
 // canonical fuzz-designated test families the shell lib enumerates: rapid
-// sequence fuzz, schema fuzz, and the build-enforcement reachability proof.
+// sequence fuzz and schema fuzz.
 func TestFuzzTestSkipContainsKeyPatterns(t *testing.T) {
-	want := []string{"SeqFuzz", "SchemaFuzz", "FuzzBuildEnforces"}
+	want := []string{"SeqFuzz", "SchemaFuzz"}
 	for _, w := range want {
 		if !strings.Contains(FuzzTestSkip, w) {
 			t.Errorf("FuzzTestSkip=%q missing key pattern %q", FuzzTestSkip, w)

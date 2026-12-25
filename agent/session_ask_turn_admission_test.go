@@ -14,8 +14,8 @@ import (
 
 // TestAskAnswerStartAdmittedWhileAskTurnUnwinds covers the window where the
 // ask boundary is published while the turn that posted the question still
-// holds the durable active-turn slot. The answer must be admitted instead of
-// losing to a "turn is already active" conflict.
+// holds the durable active-turn slot. The answer must be admitted, and a second
+// reply to the same question refused until the first one ran.
 func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -50,7 +50,7 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 			})
 			_, secondErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
 				ClientMutationID: "second-answer-turn",
-				Input:            []appwire.InputItem{{Type: "text", Text: "SQLite"}},
+				Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. [Database] → \"SQLite\""}},
 			})
 		})
 	}
@@ -64,7 +64,7 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 		t.Fatalf("turn/start answering the pending ask at the awaiting boundary = %v, want accepted", answerErr)
 	}
 	if !isClientMutationConflict(secondErr) {
-		t.Fatalf("second concurrent answer = %v, want Conflict(\"turn is already active\")", secondErr)
+		t.Fatalf("second concurrent answer = %v, want a conflict", secondErr)
 	}
 	if answer.Turn.ID == "" || answer.Turn.ID == start.Turn.ID {
 		t.Fatalf("answer turn = %+v, want a new turn distinct from %q", answer.Turn, start.Turn.ID)
@@ -74,9 +74,9 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 	}
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "late-second-answer-turn",
-		Input:            []appwire.InputItem{{Type: "text", Text: "SQLite"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. [Database] → \"SQLite\""}},
 	}); !isClientMutationConflict(err) {
-		t.Fatalf("second answer after the ask turn cleared the slot = %v, want Conflict(\"turn is already active\")", err)
+		t.Fatalf("second answer after the ask turn cleared the slot = %v, want a conflict", err)
 	}
 	claimed, ok, err := sess.claimClientMutationStart()
 	if err != nil || !ok {
@@ -155,9 +155,9 @@ func TestAskAnswerStartAdmittedDuringMintedContinuationUnwind(t *testing.T) {
 }
 
 // The old ask stays pending until the admitted answer turn records its input.
-// A follow-up arriving in that window must conflict rather than steal the
-// answer turn's slot.
-func TestAskAnswerStartRejectsFollowUpWhileAnswerTurnClearsOldAsk(t *testing.T) {
+// A follow-up arriving in that window waits, and must not steal the answer
+// turn's slot.
+func TestAskAnswerStartKeepsItsSlotFromAFollowUpWhileItClearsTheOldAsk(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir}))
@@ -185,8 +185,8 @@ func TestAskAnswerStartRejectsFollowUpWhileAnswerTurnClearsOldAsk(t *testing.T) 
 		ClientMutationID: "follow-up",
 		Input:            []appwire.InputItem{{Type: "text", Text: "follow up"}},
 	})
-	if !isClientMutationConflict(err) {
-		t.Fatalf("follow-up during the answer turn's ask-clear window = %v, want Conflict(\"turn is already active\")", err)
+	if err != nil {
+		t.Fatalf("follow-up during the answer turn's ask-clear window: %v", err)
 	}
 	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
 		t.Fatalf("ActiveTurnID = %q, want the answer turn %q unchanged", got, answer.Turn.ID)
@@ -196,7 +196,8 @@ func TestAskAnswerStartRejectsFollowUpWhileAnswerTurnClearsOldAsk(t *testing.T) 
 // TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds covers the
 // communicate(next="send_and_await_answer") pause, which carries no ask_user
 // question. Its free-form reply must be admitted while the paused turn still
-// holds the active slot, and a second reply must conflict.
+// holds the active slot. Nothing marks a second message as a reply too, so it
+// waits behind the first.
 func TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -246,8 +247,8 @@ func TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds(t *testing.T) {
 	if answerErr != nil {
 		t.Fatalf("turn/start answering the awaited reply at its boundary = %v, want accepted", answerErr)
 	}
-	if !isClientMutationConflict(secondErr) {
-		t.Fatalf("second concurrent awaited answer = %v, want Conflict(\"turn is already active\")", secondErr)
+	if secondErr != nil {
+		t.Fatalf("a message behind the awaited answer: %v", secondErr)
 	}
 	if answer.Turn.ID == "" || answer.Turn.ID == start.Turn.ID {
 		t.Fatalf("answer turn = %+v, want a new turn distinct from %q", answer.Turn, start.Turn.ID)
@@ -269,7 +270,7 @@ func TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds(t *testing.T) {
 
 // A restored question without a recorded turn id cannot prove it belongs to
 // the running answer turn, so a follow-up must not take over that turn's slot.
-func TestAskAnswerStartRejectsFollowUpWithCalllessRestoredAsk(t *testing.T) {
+func TestAskAnswerStartKeepsItsSlotFromAFollowUpWithCalllessRestoredAsk(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir}))
@@ -298,8 +299,8 @@ func TestAskAnswerStartRejectsFollowUpWithCalllessRestoredAsk(t *testing.T) {
 		ClientMutationID: "follow-up",
 		Input:            []appwire.InputItem{{Type: "text", Text: "follow up"}},
 	})
-	if !isClientMutationConflict(err) {
-		t.Fatalf("follow-up with a callless restored ask = %v, want Conflict(\"turn is already active\")", err)
+	if err != nil {
+		t.Fatalf("follow-up with a callless restored ask: %v", err)
 	}
 	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
 		t.Fatalf("ActiveTurnID = %q, want the answer turn %q unchanged", got, answer.Turn.ID)
@@ -340,9 +341,9 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 	}
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "second-queued-answer",
-		Input:            []appwire.InputItem{{Type: "text", Text: "no"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. [Continue] → \"no\""}},
 	}); !isClientMutationConflict(err) {
-		t.Fatalf("second answer during the queued turn unwind = %v, want Conflict(\"turn is already active\")", err)
+		t.Fatalf("second answer during the queued turn unwind = %v, want a conflict", err)
 	}
 	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		pending := snapshot.PendingExecutions["queued-turn"]
@@ -360,9 +361,9 @@ func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
 	}
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "late-second-queued-answer",
-		Input:            []appwire.InputItem{{Type: "text", Text: "no"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. [Continue] → \"no\""}},
 	}); !isClientMutationConflict(err) {
-		t.Fatalf("second answer after the queued turn cleared the slot = %v, want Conflict(\"turn is already active\")", err)
+		t.Fatalf("second answer after the queued turn cleared the slot = %v, want a conflict", err)
 	}
 	claimed, ok, err := sess.claimClientMutationStart()
 	if err != nil || !ok {

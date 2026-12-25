@@ -25,6 +25,12 @@ const remoteHubNamespace = "local"
 // empty) and defaults the source to "local". A non-empty rawRef must name this
 // source; any other source is refused with "source not found: <id>" rather than
 // silently retargeted, mirroring LocalDaemonSource.localEntryForRefMode.
+//
+// Only the ref may be forwarded from the result, never its ThreadID as the
+// request's threadId. A ref outlives the session instance behind it, so after a
+// Clear its suffix names the replaced one, and the remote hub's reads prefer a
+// threadId to the ref. A request forwards the caller's own threadId, empty
+// included.
 func (s *RemoteHubSource) toRemoteRef(rawRef, threadID string) (appwire.Ref, error) {
 	rawRef = strings.TrimSpace(rawRef)
 	if rawRef == "" {

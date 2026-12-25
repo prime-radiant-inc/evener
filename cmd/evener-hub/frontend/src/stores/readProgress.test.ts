@@ -1,5 +1,4 @@
-// The web's read progress mirrors the phone's BoardSeen (mobile-native's
-// board/hubSeen.ts + board/boardMemory.ts): the hub decides a row that carries
+// The web's read progress: the hub decides a row that carries
 // a readable turn_ended_at, this browser's own marker decides any other, and
 // opening a session records a mark the row can clear from without waiting for
 // the hub's next navigation build.
