@@ -116,7 +116,7 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	response, err := withSessionResume(ctx, o.cfg, o.sources, m.Ref, m.ClientMutationID, nil, func() (appwire.SessionMessageResponse, error) {
 		source, err := sourceForThread(o.sources, m.Ref, "")
 		if err != nil {
-			return none, err
+			return none, refusedBeforeSend(m.ClientMutationID, err)
 		}
 		local, ok := source.(*appsource.LocalDaemonSource)
 		if !ok {
