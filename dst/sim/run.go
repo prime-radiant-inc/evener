@@ -157,6 +157,12 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	r.copies = map[string][]*copying{}
 	w.OnReply = r.replied
 	w.OnTold = r.told
+	w.Serves = func(ref string) string {
+		if c := r.chatOf(ref); c != nil {
+			return c.ID
+		}
+		return ref[strings.LastIndex(ref, ":")+1:]
+	}
 	w.OnAct = func(id string, taken bool, why string) {
 		if f := r.acting[id]; f != nil {
 			delete(r.acting, id)

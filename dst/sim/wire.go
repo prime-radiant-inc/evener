@@ -98,6 +98,9 @@ func (w *World) decision(method, client string, params json.RawMessage) *Decisio
 	}
 	of := text("escalationId", "jobId", "delegateId", "ref", "sessionRef", "id")
 	d := &Decision{What: s[0], Of: of[strings.LastIndex(of, ":")+1:], Value: text(s[1]), Client: client, Asked: w.Now()}
+	if w.Serves != nil && slices.Contains([]string{"model", "effort", "goal"}, d.What) {
+		d.Of = w.Serves(of) // the address of a conversation outlives a Clear, what is picked for it does not
+	}
 	w.Decided = append(w.Decided, d)
 	return d
 }
