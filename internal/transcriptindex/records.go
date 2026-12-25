@@ -94,6 +94,9 @@ const (
 	// entry of the item's own turn; Call names the call and Context the entries
 	// that hold its message.
 	itemUnpaired
+	// itemCall marks a call its new-format entry announced: it runs until its
+	// result, or the end of its turn's run, contributes to it.
+	itemCall
 )
 
 // contextEntry is one entry a communicate result item's registry replay must

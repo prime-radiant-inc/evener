@@ -72,6 +72,28 @@ function recovery(id = "source-a", overrides: Partial<MutationRecoveryRecord> = 
 	};
 }
 
+// The draft itself fits on a nearly full phone, the recovered picture does not,
+// and the screen offers the picture again whenever the draft says it is saved.
+it("keeps backing off while the draft fits and the recovered picture does not", () => {
+	vi.useFakeTimers();
+	try {
+		const write = vi.fn((_destination: unknown, _record: unknown, additions: unknown[] = []) => {
+			if (additions.length > 0) throw new Error("storage full");
+		});
+		const nearlyFull = new DraftDocument(
+			() => ({ read: () => ({ draft: "current", unconfirmed: null }), write, imageInputs: () => [] }),
+			destination,
+		);
+		for (let second = 0; second < 60; second++) {
+			if (nearlyFull.getSnapshot().error === null) nearlyFull.appendEditedRecovery(recovery());
+			vi.advanceTimersByTime(1_000);
+		}
+		expect(write.mock.calls.length).toBeLessThan(20);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it("appends complete composition beside current work and deduplicates exact IDs across file reopen", () => {
 	const current = { id: "current", marker: 1, mediaType: "image/png", data: "AQID" };
 	repository.write(

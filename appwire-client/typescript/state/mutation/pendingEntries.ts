@@ -253,7 +253,7 @@ export function commandMarkers(names: readonly string[]): string {
 }
 
 // Known values sort first, ascending; undefined sorts last. Shared by the
-// durable-entry sort and the pending projection's final ordering.
+// durable-entry sort and the pending projection's ordering by time.
 export function compareKnownNumber(left: number | undefined, right: number | undefined): number {
   if (left === undefined && right === undefined) return 0;
   if (left === undefined) return 1;
@@ -578,7 +578,8 @@ export function reconcilePendingEntries(
   // daemon sorts pendingMutations lexicographically by id, so their
   // relative order is stable within a snapshot only). The stable sort keeps
   // array order for equal createdAt - a same-millisecond double-submit
-  // keeps submission order in-session, an accepted corner. This is
-  // the ONE home of the rule: the pending stack renders this order.
+  // keeps submission order in-session, an accepted corner. No entry here is
+  // a queue row, so no queue position applies; projectPendingMessages places
+  // these entries around the session's queue.
   return [...entries.values()].sort((left, right) => compareKnownNumber(left.createdAt, right.createdAt));
 }

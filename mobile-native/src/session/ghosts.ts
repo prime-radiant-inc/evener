@@ -1,8 +1,8 @@
 // The dashed ghost bubbles at the transcript's end, just above the composer
 // (spec 8.5 and 14):
 // - steers on their way to the agent's next step;
-// - your queued messages, in the order they will send, or held after a Stop
-//   parked them;
+// - your queued messages, in the order they will send;
+// - your messages a Stop held before they left the phone;
 // - your messages not yet reflected;
 // - anything the phone couldn't confirm, or the hub refused.
 import {
@@ -114,8 +114,9 @@ const CAPTIONS: Record<GhostState, string> = {
 	refused: "Couldn't send this",
 };
 
-/** What a stopped session accepted runs when a message resumes it. */
-const RUNS_ON_RESUME = "Queued · sends with the next turn";
+/** A queued message with no turn running to wait for: the session rests or has
+ * shut down. The hub doesn't say whether a Stop left it there. */
+const SENDS_NEXT_TURN = "Queued · sends with the next turn";
 /** A steer with no turn to join, as after a Stop parked it. */
 const STEERS_NEXT_TURN = "Steering · sends with the next turn";
 
@@ -225,7 +226,7 @@ export function ghosts(
 			record !== undefined && canEditQueuedMessage(record) && !!local && localQueuedEditReady(local.readiness);
 		const first = out.length;
 		// A message a Stop held before it left the phone comes back as held,
-		// with Send now and Cancel, like a queue a Stop parks (spec 8.5).
+		// with Send now and Cancel, like the queue of a session at rest (spec 8.5).
 		if (entry.state === "canceled") {
 			// A held drain sends only the queue it saw; once that has changed the
 			// hub would refuse it, and the queue shows its messages again.
@@ -236,7 +237,7 @@ export function ghosts(
 					: pendingGhost(entry, "held", ["sendNow", "cancel"]),
 			);
 		} else if (entry.state === "blockedUnknown") out.push(pendingGhost(entry, "unconfirmed", confirmButtons));
-		else if (entry.state === "held") out.push(pendingGhost(entry, "queued", [], RUNS_ON_RESUME));
+		else if (entry.state === "held") out.push(pendingGhost(entry, "queued", [], SENDS_NEXT_TURN));
 		else out.push(pendingGhost(entry, "sending", [], sendingCaption(entry)));
 		if (removable) {
 			const ghost = out[first];
@@ -304,16 +305,15 @@ export function steeringWithQueue(
 function queueGhosts(session: GhostSource): Ghost[] {
 	const queue = session.queue;
 	const depth = queue?.depth ?? 0;
-	const held = isQueueParked(session.status.type, depth);
+	const resting = isQueueParked(session.status.type, depth);
 	// Changing the queue of a stopped session takes the runtime it lost.
 	const stopped = SHUT_DOWN_STATUSES.has(session.status.type);
 	const canDrain = sessionControls(session.status.type, session.capabilities, depth).drain;
-	const state: GhostState = held ? "held" : "queued";
 	return Array.from({ length: depth }, (_, index): Ghost => {
 		const id = queue?.ids?.[index];
 		const fullText = queue?.texts?.[index] ?? "";
 		const text = queuedMessageText(queue, index) || "Queued message";
-		const buttons: GhostAction[] = held
+		const buttons: GhostAction[] = resting
 			? canDrain
 				? ["sendNow", "cancel"]
 				: ["cancel"]
@@ -326,9 +326,9 @@ function queueGhosts(session: GhostSource): Ghost[] {
 		const menu: GhostAction[] = fullText.trim() && !carriesAttachments ? ["edit", "cancel"] : ["cancel"];
 		return {
 			key: `queue:${id ?? `index-${index}`}`,
-			state,
+			state: "queued",
 			text,
-			caption: stopped ? RUNS_ON_RESUME : CAPTIONS[state],
+			caption: stopped || resting ? SENDS_NEXT_TURN : CAPTIONS.queued,
 			buttons: id && !stopped ? buttons : [],
 			menu: id && !stopped ? menu : [],
 			origin: { kind: "queue", entry: { index, id: id ?? "" } },

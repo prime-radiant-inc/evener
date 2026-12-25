@@ -1080,11 +1080,15 @@ type ThreadResumeResponse struct {
 }
 
 type ThreadForkParams struct {
-	Ref           string `json:"ref"`
-	EditedInput   string `json:"editedInput,omitempty"`
-	Label         string `json:"label,omitempty"`
-	ModelProvider string `json:"modelProvider,omitempty"`
-	Model         string `json:"model,omitempty"`
+	Ref string `json:"ref"`
+	// ClientMutationID names this request so that asking again with the same
+	// parameters answers with the session the first request made. Only a server
+	// that announces FeatureSet.ThreadForkIdempotency accepts it.
+	ClientMutationID string `json:"clientMutationId,omitempty"`
+	EditedInput      string `json:"editedInput,omitempty"`
+	Label            string `json:"label,omitempty"`
+	ModelProvider    string `json:"modelProvider,omitempty"`
+	Model            string `json:"model,omitempty"`
 	// DeferInput forks at the source turn WITHOUT appending a replacement
 	// message: the child thread holds only the entries before the turn, and
 	// the turn's original text comes back in ThreadForkResponse.OriginalInput

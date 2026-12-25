@@ -1009,14 +1009,11 @@ func (s *WebServer) removeProjectDeletionArtifacts(stateDir, sessionID string) e
 	for _, path := range []string{
 		filepath.Join(stateDir, "mutations", sessionID+".json"),
 		filepath.Join(stateDir, "queues", sessionID+".json"),
+		filepath.Join(stateDir, "tasks", sessionID+".json"),
 	} {
 		if err := removeProjectSessionFile(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-	}
-	// The task list, and any damaged one kept beside it.
-	if err := removeFlatProjectSessionArtifacts(filepath.Join(stateDir, "tasks"), sessionID); err != nil {
-		return err
 	}
 	if err := removeProjectSessionRendezvous(s.cfg.RunDir, sessionID); err != nil {
 		return err

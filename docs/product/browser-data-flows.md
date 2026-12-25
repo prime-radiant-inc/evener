@@ -62,8 +62,10 @@ flowchart LR
   dials `/rpc` on this origin, correlates replies and fans out notifications.
   Each `initialize`/`initialized` handshake publishes server identity and features
   with the ready connection. A failed heartbeat or transport loss triggers
-  reconnect with backoff. Stores revalidate their reads and subscriptions. A client
-  replacement retires the old bindings. [ConnectionBanner](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx)
+  reconnect with backoff. Opening the socket and the handshake each have the
+  30-second request deadline; a redial that passes one closes its socket and
+  returns to the backoff, and a first connection closes.
+  Stores revalidate their reads and subscriptions. A client replacement retires the old bindings. [ConnectionBanner](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx)
   probes `/` for authorization when a redial stalls, and for authorization and missing web assets on close. It can start a new client.
 - **Routing.** [Hub RPC](../../cmd/evener-hub/app_rpc.go) routes by source to a
   local owner or [connected host](remote-sessions.md). Keep the requested,
@@ -154,7 +156,9 @@ not by visible tab. Several paths can request the same conversation:
 **Membership and data reads.** [ThreadSubscriptionLease](../../appwire-client/typescript/threadSubscription.ts)
 shares membership per client and ref. The first acquisition reads with
 `subscribe: true, replaceSubscription: false`. Concurrent owners wait for
-that transition. Subsequent `read` calls request their own data with
+that transition. If the source refuses only the outline view or held snapshot
+the acquiring read asked for, they subscribe on their own account, so activity
+still loads. Subsequent `read` calls request their own data with
 `subscribe: false`; `ensure` can reuse membership alone. On resync, session
 and subtree activity share one pending `refreshMetadata` read. A new resync
 requires a fresh read, and each scope still owns its activity pages and retries.
@@ -276,7 +280,8 @@ for the background queue.
    space left in the live window. When a short pane shows both ends, an upward
    gesture pages back through hidden rows. Returning to the bottom pages
    forward through hidden rows. Reads use a cursor or a supported position.
-   A stale cursor refreshes the latest window.
+   A stale cursor refreshes the latest window, and the same request goes on
+   [from the read's cursor](history-content.md#older-pages-after-a-re-read).
    [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
@@ -342,7 +347,9 @@ for the background queue.
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
-  consumers. Force Stop uses a separate recovery socket. Resume can change
+  consumers. A fork without an answer keeps its `clientMutationId` in page
+  memory; the same fork asked again sends that id, so the hub returns the session
+  it already made. Force Stop uses a separate recovery socket. Resume can change
   the ref; the store moves affected work and checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and

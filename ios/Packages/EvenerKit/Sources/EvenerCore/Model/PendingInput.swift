@@ -15,6 +15,9 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
         /// It went out and no answer came back, so whether the hub has it is
         /// unknown until the thread is read again.
         case uncertain
+        /// It never left the phone: the hub could not read the session's
+        /// history, and the next read that lands sends it.
+        case awaitingHistory
     }
 
     /// The composer verb that carries it.

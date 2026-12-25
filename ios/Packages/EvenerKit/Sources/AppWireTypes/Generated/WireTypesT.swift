@@ -850,6 +850,10 @@ public struct ThreadForceStopParams: Codable, Hashable, Sendable {
 
 public struct ThreadForkParams: Codable, Hashable, Sendable {
     public var ref: String
+    /// ClientMutationID names this request so that asking again with the same
+    /// parameters answers with the session the first request made. Only a server
+    /// that announces FeatureSet.ThreadForkIdempotency accepts it.
+    public var clientMutationId: String
     public var editedInput: String
     public var label: String
     public var modelProvider: String
@@ -883,6 +887,7 @@ public struct ThreadForkParams: Codable, Hashable, Sendable {
 
     public init(
         ref: String = "",
+        clientMutationId: String = "",
         editedInput: String = "",
         label: String = "",
         modelProvider: String = "",
@@ -892,6 +897,7 @@ public struct ThreadForkParams: Codable, Hashable, Sendable {
         sourceItemKey: String = ""
     ) {
         self.ref = ref
+        self.clientMutationId = clientMutationId
         self.editedInput = editedInput
         self.label = label
         self.modelProvider = modelProvider
@@ -903,6 +909,7 @@ public struct ThreadForkParams: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case ref
+        case clientMutationId
         case editedInput
         case label
         case modelProvider
@@ -919,6 +926,7 @@ public struct ThreadForkParams: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
+        self.clientMutationId = try container.decodeIfPresent(String.self, forKey: .clientMutationId) ?? ""
         self.editedInput = try container.decodeIfPresent(String.self, forKey: .editedInput) ?? ""
         self.label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
         self.modelProvider = try container.decodeIfPresent(String.self, forKey: .modelProvider) ?? ""
@@ -931,6 +939,9 @@ public struct ThreadForkParams: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.ref, forKey: .ref)
+        if !self.clientMutationId.isEmpty {
+            try container.encode(self.clientMutationId, forKey: .clientMutationId)
+        }
         if !self.editedInput.isEmpty {
             try container.encode(self.editedInput, forKey: .editedInput)
         }

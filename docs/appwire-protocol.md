@@ -76,9 +76,10 @@ change it, edit the catalog and/or the prose template
 4. **Notifications.** While subscribed, the server pushes the notifications in
    the catalog below (turn/item lifecycle, deltas, queue and status changes,
    jobs, warnings).
-5. **Reconnect + resynchronize.** On a dropped socket, authenticate and
-   initialize again, restore subscriptions, then hydrate from authoritative
-   snapshots. A replacing subscription is appropriate only when the caller owns
+5. **Reconnect + resynchronize.** Bound every connection attempt, opening the
+   socket included: a silent network reports neither success nor failure. On a
+   dropped socket, authenticate and initialize again, restore subscriptions, then
+   hydrate from authoritative snapshots. A replacing subscription is appropriate only when the caller owns
    the connection's subscription set. Recorded history repairs the view, but
    transient events are not guaranteed to replay without loss. Fence results
    from the old connection generation instead of merging them into new state.
@@ -227,7 +228,7 @@ no router (reserved).
 | `thread/turns/items/list` | unimplemented | [ThreadTurnItemsListParams](#threadturnitemslistparams) | [ThreadTurnItemsListResponse](#threadturnitemslistresponse) | Codex-parity: paginated items for one turn. Experimental even in Codex (returns method-not-supported) and served by no evener router. |
 | `thread/start` | hub | [ThreadStartParams](#threadstartparams) | [ThreadStartResponse](#threadstartresponse) | Starts a new thread and attaches a live-update relay. |
 | `thread/resume` | hub | [ThreadResumeParams](#threadresumeparams) | [ThreadResumeResponse](#threadresumeresponse) | Resumes an existing session and attaches its relay. |
-| `thread/fork` | hub | [ThreadForkParams](#threadforkparams) | [ThreadForkResponse](#threadforkresponse) | Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. |
+| `thread/fork` | hub | [ThreadForkParams](#threadforkparams) | [ThreadForkResponse](#threadforkresponse) | Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. An optional `clientMutationId` (features.threadForkIdempotency) makes the request safe to repeat: the same id with the same parameters answers with the fork it already made, and with other parameters it is refused. |
 | `thread/clear` | both | [ThreadClearParams](#threadclearparams) | [ThreadClearResponse](#threadclearresponse) | Clears the thread's conversation when no turn, queued, or approval work is unresolved. |
 | `thread/model/set` | both | [ThreadModelSetParams](#threadmodelsetparams) | [EmptyResponse](#emptyresponse) | Changes the session's model/provider. |
 | `evener/thread/name/set` | both | [ThreadNameSetParams](#threadnamesetparams) | [EmptyResponse](#emptyresponse) | Sets a user-chosen session title (rename). |
@@ -1561,6 +1562,7 @@ Underlying Go kind: `string` (no struct fields).
 | `transcriptDisplaySettings` | bool | yes |  |
 | `keybindingsSettings` | bool | yes |  |
 | `threadStartIdempotency` | bool | yes |  |
+| `threadForkIdempotency` | bool | yes |  |
 | `fileInput` | bool | yes |  |
 | `mutationStatusV1` | bool | yes |  |
 | `historyOutlineV1` | bool | yes |  |
@@ -5968,6 +5970,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `ref` | string |  |  |
+| `clientMutationId` | string | yes |  |
 | `editedInput` | string | yes |  |
 | `label` | string | yes |  |
 | `modelProvider` | string | yes |  |

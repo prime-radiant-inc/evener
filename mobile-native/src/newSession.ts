@@ -218,6 +218,12 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			return EARLIER_START_UNCONFIRMED;
 		return undefined;
 	}
+	/** The draft takes no choice while a start is on its way, nor before it was
+	 * read: what is saved would replace the choice. */
+	function fixed(): boolean {
+		const { storageLoaded, submitting } = store.getState();
+		return !storageLoaded || submitting;
+	}
 	/** Runs `fn` with the draft's autosave off, for changes the store saves
 	 * itself or must not save at all. */
 	function withoutSaving<T>(fn: () => T): T {
@@ -362,10 +368,10 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		launchOverrides: {},
 		manager: false,
 		setLaunchOverrides(value) {
-			if (!get().submitting) set({ launchOverrides: JSON.parse(JSON.stringify(value)) });
+			if (!fixed()) set({ launchOverrides: JSON.parse(JSON.stringify(value)) });
 		},
 		setManager(value) {
-			if (!get().submitting) set({ manager: value });
+			if (!fixed()) set({ manager: value });
 		},
 		projects: [],
 		models: [],
@@ -407,7 +413,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			});
 		},
 		async setCwd(cwd, refresh = true) {
-			if (get().submitting) return;
+			if (fixed()) return;
 			// A project chosen here answers the host-change line (ruling 17).
 			if (cwd.trim() === get().cwd.trim()) {
 				set({ cwd, hostNote: null });
@@ -434,7 +440,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			set({ prompt });
 		},
 		selectModel(value) {
-			if (get().submitting) return;
+			if (fixed()) return;
 			const model = get().models.find((m) => m.provider === value?.provider && m.model === value.model) ?? null;
 			const reasoning = get().launchOverrides.reasoningEffort || get().reasoning;
 			const launchOverrides = withoutModelChoice(get().launchOverrides);
@@ -723,7 +729,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		},
 		async changeHost(host, hostLabel) {
 			const state = get();
-			if (state.submitting || host === state.source) return;
+			if (fixed() || host === state.source) return;
 			const current = service;
 			const mine = movePlacement();
 			const move = hostMoves;
@@ -940,10 +946,8 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			}
 		});
 	}
-	// While storage refuses the draft, tries again after the Board's backoff
-	// (reconnectDelay: 1, 2, 4, 8 and 16 seconds, then every 30). Storage never
-	// says that it works again, and the person may have stopped typing. A save,
-	// a read or the hub's removal ends it.
+	// The same retry as DraftDocument.followStorage. A save, a read or the hub's
+	// removal ends it.
 	let refusals = 0;
 	let nextTry: ReturnType<typeof setTimeout> | undefined;
 	store.subscribe(({ storageError, retired }) => {

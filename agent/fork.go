@@ -31,6 +31,17 @@ type forkModelOverride struct {
 
 type forkOptions struct {
 	modelOverride *forkModelOverride
+	childID       string
+}
+
+// WithForkChildID creates the child under an ID the caller chose, so that a
+// caller interrupted here can tell afterwards whether this child was finished:
+// it is once its session meta exists. Files an unfinished earlier attempt left
+// under the ID are replaced; a finished child is never overwritten.
+func WithForkChildID(id string) ForkOption {
+	return func(o *forkOptions) {
+		o.childID = id
+	}
 }
 
 // WithForkModel overrides the child session's persisted provider profile and
@@ -160,7 +171,25 @@ func forkSessionAtUserTurnFS(fs afero.Fs, stateDir, parentID string, divergenceT
 		}
 	}
 
-	return childID, apptranscript.UserFacingTextForTurn(divergenceEntry.Turn.Message, len(divergenceEntry.Turn.Files) > 0), nil
+	return childID, forkOriginalInput(divergenceEntry), nil
+}
+
+// ForkOriginalInput returns the user text at a parent session's divergence
+// turn, as ForkSessionAtUserTurn returned it when it made the fork.
+func ForkOriginalInput(stateDir, parentID string, divergenceTurn int) (string, error) {
+	_, entries, err := readForkParent(afero.NewOsFs(), stateDir, parentID, transcript.DefaultMaxLineBytes)
+	if err != nil {
+		return "", err
+	}
+	entry, err := divergenceEntryAt(entries, divergenceTurn)
+	if err != nil {
+		return "", err
+	}
+	return forkOriginalInput(entry), nil
+}
+
+func forkOriginalInput(entry transcript.Entry) string {
+	return apptranscript.UserFacingTextForTurn(entry.Turn.Message, len(entry.Turn.Files) > 0)
 }
 
 func forkSessionFS(fs afero.Fs, stateDir, parentID string, divergenceTurn int, editedMessage, parentForkLabel string, opts ...ForkOption) (string, error) {
@@ -333,11 +362,37 @@ func isOSFilesystem(fs afero.Fs) bool {
 	}
 }
 
+// claimForkChildID returns the child's session ID: a new one, or the requested
+// one cleared of what an unfinished attempt under it left. The meta is the last
+// file a fork writes, so an ID that has one names a finished session.
+func claimForkChildID(fs afero.Fs, stateDir, requested string) (string, error) {
+	if requested == "" {
+		childID, err := identifier.NewSessionID()
+		if err != nil {
+			return "", fmt.Errorf("generate child session ID: %w", err)
+		}
+		return childID, nil
+	}
+	if err := schema.ValidateSessionID(requested); err != nil {
+		return "", err
+	}
+	if _, err := fs.Stat(schema.SessionMetaPath(stateDir, requested)); err == nil {
+		return "", fmt.Errorf("session %s already exists", requested)
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("inspect child session meta: %w", err)
+	}
+	if _, err := fs.Stat(schema.SessionTranscriptPath(stateDir, requested)); err == nil && isOSFilesystem(fs) {
+		if err := RemoveSessionArtifacts(stateDir, requested); err != nil {
+			return "", fmt.Errorf("clear unfinished child session: %w", err)
+		}
+	}
+	return requested, nil
+}
+
 func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHeader transcript.Header, parentMeta schema.SessionMeta, prefixEntries []transcript.Entry, divergenceTurn int, editedMessage *string, config *schema.ConfigSnapshot, options forkOptions, deps forkSessionDeps) (string, error) {
-	// Mint a new child session ID.
-	childID, err := identifier.NewSessionID()
+	childID, err := claimForkChildID(fs, stateDir, options.childID)
 	if err != nil {
-		return "", fmt.Errorf("generate child session ID: %w", err)
+		return "", err
 	}
 
 	// Build the child transcript header from the parent's fields.

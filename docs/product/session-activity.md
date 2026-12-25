@@ -1022,8 +1022,12 @@ the routing and subscription key throughout recovery.
 The [thread subscription lease](../../appwire-client/typescript/threadSubscription.ts)
 shares membership by actual client object and requested ref. A first transcript
 read can acquire membership while obtaining its rich response. Membership
-acquisition and final release are ordered. On a same-thread resync, session and
-subtree activity owners share one pending metadata refresh. Each scope publishes
+acquisition and final release are ordered. A reader that waits on another's
+first read shares its failure, unless the source refused only the outline view or
+held snapshot that read asked for: that says nothing about the session, so the
+waiting reader subscribes for itself or joins the owner's next read. On a
+same-thread resync, session and subtree activity owners share one pending
+metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
 retires the pending refresh. Ordinary reads, including transcript reads, remain
 independent. Only the last holder unsubscribes. Transcript and activity

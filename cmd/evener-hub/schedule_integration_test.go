@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -670,4 +672,107 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 	if st.Jobs[jobID].TargetSession != stickyRef {
 		t.Fatalf("TargetSession = %q, want %q (same sticky session reused)", st.Jobs[jobID].TargetSession, stickyRef)
 	}
+}
+
+// A session whose daemon died with input it had accepted still takes its
+// scheduled turns: the fire starts the daemon, waits while that input runs, and
+// is delivered after it. "Run now" starts the daemon the same way.
+func TestScheduleIntegration_DeadSessionWithUnfinishedInputTakesItsTurn(t *testing.T) {
+	setup := func(t *testing.T) (*scheduleRPCWebFixture, *scheduleIntegrationClock, schedule.Definition) {
+		t.Helper()
+		t0 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+		prov := &scheduleScriptedProvider{handler: func(context.Context, int, llm.Request) (llm.Response, error) {
+			return activityRelayTool("communicate", map[string]any{"content": "ok", "next": "send_and_end_turn"}), nil
+		}}
+		f, clock := newScheduleIntegrationFixture(t, prov, t0)
+		running := t.TempDir()
+		sess := newScheduleTestSession(t, running, f.workDir, true, prov)
+		t.Cleanup(func() { sess.Close() })
+		ref := localAppRef(sess.ID())
+		accept := func(id string) {
+			t.Helper()
+			if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+				Ref: ref, ClientMutationID: id, Input: []appwire.InputItem{{Type: "text", Text: id}},
+			}); err != nil {
+				t.Fatalf("accept %s: %v", id, err)
+			}
+		}
+		accept("recorded")
+		if _, ran, err := sess.ProcessClientMutationStart(t.Context(), nil); err != nil || !ran {
+			t.Fatalf("recorded turn: ran=%v err=%v", ran, err)
+		}
+		accept("unfinished")
+		// The files as they are now are the ones a kill leaves: closing the
+		// session would settle it first.
+		if err := os.CopyFS(f.spawner.stateDir, os.DirFS(running)); err != nil {
+			t.Fatal(err)
+		}
+		f.web.cfg.Past.RefreshOne(sess.ID())
+		// The first read of a copied session indexes its history.
+		testwait.UntilSeen(t, "the stopped session's history is served", func() (bool, string) {
+			target, err := f.adapter.ReadTarget(t.Context(), ref)
+			return err == nil && target.Exists, fmt.Sprintf("target=%+v err=%v", target, err)
+		})
+		created, err := f.service.Create(t.Context(), schedule.JobInput{
+			Name: "Wake", Cron: "* * * * *", Timezone: "UTC", Session: ref, CWD: f.workDir, Prompt: "SCHEDULED", CreatedBy: "user",
+		})
+		if err != nil {
+			t.Fatalf("Create schedule: %v", err)
+		}
+		return f, clock, created.Definition
+	}
+	// finishInput lets the started daemon run the input it took over, as a
+	// served daemon does by itself.
+	finishInput := func(t *testing.T, f *scheduleRPCWebFixture, ref string) {
+		t.Helper()
+		f.spawner.mu.Lock()
+		daemons := slices.Clone(f.spawner.daemons)
+		f.spawner.mu.Unlock()
+		if len(daemons) != 1 {
+			t.Fatalf("started daemons = %d, want the one the turn started", len(daemons))
+		}
+		daemons[0].signalWake()
+		f.waitIdle(t, ref)
+	}
+
+	t.Run("scheduled", func(t *testing.T) {
+		f, clock, job := setup(t)
+		state := func() *schedule.JobState {
+			t.Helper()
+			st, err := f.web.schedules.store.Load()
+			if err != nil || st.Jobs[job.ID] == nil {
+				t.Fatalf("job state = %+v (err %v)", st, err)
+			}
+			return st.Jobs[job.ID]
+		}
+		clock.Set(clock.Now().Add(time.Minute))
+		if err := f.web.schedules.loop.Tick(t.Context()); err != nil {
+			t.Fatalf("Tick(dead session): %v", err)
+		}
+		if js := state(); js.Pending == nil || js.Pending.Reason != schedule.ReasonTargetBusy || js.ActiveRun != nil {
+			t.Fatalf("job state = %+v, want the fire waiting for the accepted input", js)
+		}
+		finishInput(t, f, job.Session)
+		if err := f.web.schedules.loop.Tick(t.Context()); err != nil {
+			t.Fatalf("Tick(input finished): %v", err)
+		}
+		js := state()
+		if js.Pending != nil || js.ActiveRun == nil || !hasNotice(js.Notices, schedule.NoticeKindDelivered) {
+			t.Fatalf("job state = %+v, want the fire delivered", js)
+		}
+		f.waitTurnSucceeded(t, js.ActiveRun.Ref, js.ActiveRun.SessionID, js.ActiveRun.TurnID)
+	})
+
+	t.Run("run now", func(t *testing.T) {
+		f, _, job := setup(t)
+		if _, err := f.service.RunNow(t.Context(), job.ID); !errors.Is(err, schedule.ErrTargetBusy) {
+			t.Fatalf("RunNow(dead session) = %v, want busy while the accepted input runs", err)
+		}
+		finishInput(t, f, job.Session)
+		run, err := f.service.RunNow(t.Context(), job.ID)
+		if err != nil {
+			t.Fatalf("RunNow(input finished): %v", err)
+		}
+		f.waitTurnSucceeded(t, run.Ref, run.SessionID, run.TurnID)
+	})
 }

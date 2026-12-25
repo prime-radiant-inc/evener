@@ -1175,7 +1175,10 @@ type Session struct {
 	notifyWakeHolds    int
 	notifyWakeDeferred bool
 	notifyFunc         func()
-	jobNotifyRetry     backoffTimer
+	// notifyWakeRefused is true while a notification wake the entry gate
+	// refused has not been followed by a notification turn. Guarded by mu.
+	notifyWakeRefused bool
+	jobNotifyRetry    backoffTimer
 	// jobNotifyCallbacks counts in-flight scheduled notification retry
 	// callbacks, including callbacks begun before retirement controller
 	// attachment. Guarded by pendingJobNotifsMu.
@@ -1601,6 +1604,9 @@ type Session struct {
 	// and its turns are dropped rather than accumulated. Guarded by s.mu.
 	transcriptReady        bool
 	pendingTranscriptTurns []schema.Turn
+	// owedResults are the results the disk refused, in the order of their
+	// rounds; guarded by attentionMu.
+	owedResults []owedResults
 
 	// Cached tool definitions.
 	cachedToolDefs []llm.ToolDefinition
@@ -3939,8 +3945,9 @@ func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, wr
 // the publication re-reads the form, so the full forms are never retained
 // across a session's life. The form pointer is set only while the pair's fate
 // is unsettled — logPair appends it before the write is known, and it survives
-// only when the write returned nil yet recorded nothing: a turn held until
-// the transcript attaches, or a placement with nothing to place. A failed
+// only when the write returned nil yet recorded nothing (a turn held until
+// the transcript attaches, or a placement with nothing to place) or when the
+// entry is owed (see oweResultsLocked). Any other failed
 // write clears the ref to a tombstone: the empty ref rides no rewrite tail, and
 // every ref keeps its slot so a fold holding a positional snapshot taken
 // mid-write still sees stable positions — a pair recorded after a failed one
@@ -3948,7 +3955,7 @@ func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, wr
 type persistedPairRef struct {
 	ordinal  uint64       // transcript entry ordinal of the pair's persisted write; valid only when recorded
 	recorded bool         // the write recorded an entry the rewrite can re-read by ordinal
-	form     *schema.Turn // the sole copy while the write recorded nothing despite returning nil; nil once recorded
+	form     *schema.Turn // the sole copy while the write recorded nothing despite returning nil, or owes the entry; nil once recorded
 }
 
 // logPairPersistedLocked records one append/write pair for publishFoldTransaction's
@@ -4061,6 +4068,21 @@ func (s *Session) recordTurn(live, persisted schema.Turn) transcript.Record {
 // latches a refusal, and announcing it on the ordinary path would hold a full
 // authoritative buffer until the whole close cascade expired.
 func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) transcript.Record {
+	rec, _ := s.recordTurnVia(transcript.DoorBuffered, false, bound, warn, live, persisted)
+	return rec
+}
+
+// recordToolResults is recordTurn for a tool round's results, through door. The
+// turn goes on with them, so an entry the disk refused is owed until it takes
+// one. It returns the write's error.
+func (s *Session) recordToolResults(door transcript.Door, live, persisted schema.Turn) error {
+	_, err := s.recordTurnVia(door, true, noBound, func(w events.WarningData) { s.emit(w) }, live, persisted)
+	return err
+}
+
+// recordTurnVia is recordTurnOn through door, reporting the write's error too.
+// owed makes persisted a debt when the disk refuses it.
+func (s *Session) recordTurnVia(door transcript.Door, owed bool, bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) (transcript.Record, error) {
 	live.SkillState = live.SkillState.Clone()
 	persisted.SkillState = persisted.SkillState.Clone()
 	s.attentionMu.Lock()
@@ -4070,12 +4092,14 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 	s.logPairPersistedLocked(persisted)
 	s.lastRecorded = recordedOrdinal{}
 	s.mu.Unlock()
-	rec, err := s.recordTranscriptLocked(persisted, transcript.DoorBuffered, transcript.PlaceSession)
+	rec, err := s.recordTranscriptLocked(persisted, door, transcript.PlaceSession)
 	if err == nil {
 		s.mu.Lock()
 		s.markLastPairOrdinalLocked()
 		s.stampStoredLocked(index, persisted.Message)
 		s.mu.Unlock()
+	} else if owed && !errors.Is(err, transcript.ErrUnencodable) {
+		s.oweResultsLocked(persisted)
 	} else {
 		// The write recorded nothing and failed: the ordinary Append door
 		// returns an error only when no complete line was recorded (a whole
@@ -4093,7 +4117,58 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 		warn(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 	}
 	s.surfaceTranscriptWarningsOn(bound, warn)
-	return rec
+	return rec, err
+}
+
+// owedResults is the entry of a tool round's results the disk refused. Every
+// entry recorded later presumes them, so recordOwedResultsLocked records them
+// first.
+type owedResults struct {
+	turn *schema.Turn // the form their pair keeps until the entry is recorded
+	// place is the turn that ran the round. It can end before the disk takes
+	// the entry.
+	place transcript.Placement
+}
+
+// oweResultsLocked keeps persisted, the pair just logged, until
+// recordOwedResultsLocked records it. An entry no line can hold must not be
+// owed: it would stand in the way of every later one. The caller holds
+// attentionMu.
+func (s *Session) oweResultsLocked(persisted schema.Turn) {
+	persisted = s.withEntryModel(persisted)
+	persisted.Usage = s.recordedUsage(persisted.Usage)
+	owed := owedResults{turn: &persisted, place: transcript.PlaceSession}
+	if running := s.attachedTranscript().RunningTurnID(); running != "" {
+		owed.place = transcript.PlaceInTurn(running)
+	}
+	s.owedResults = append(s.owedResults, owed)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.persistedPairLog); n > 0 {
+		s.persistedPairLog[n-1].form = owed.turn
+	}
+}
+
+// recordOwedResultsLocked records the results the disk refused, once each and in
+// order. An error leaves them owed, and nothing else may be recorded before
+// them. The caller holds attentionMu.
+func (s *Session) recordOwedResultsLocked() error {
+	for len(s.owedResults) > 0 {
+		owed := s.owedResults[0]
+		rec, err := s.appendTranscriptLocked(*owed.turn, transcript.DoorDeferred, owed.place)
+		if err != nil && !errors.Is(err, transcript.ErrUnencodable) {
+			return err
+		}
+		s.owedResults = s.owedResults[1:]
+		s.mu.Lock()
+		for i := range s.persistedPairLog {
+			if ref := &s.persistedPairLog[i]; ref.form == owed.turn {
+				*ref = persistedPairRef{ordinal: rec.Ordinal, recorded: rec.Recorded}
+			}
+		}
+		s.mu.Unlock()
+	}
+	return nil
 }
 
 // The transcript writer cannot exist for the whole of a session's life. Its
@@ -4153,7 +4228,8 @@ func (s *Session) recordedUsage(u llm.Usage) llm.Usage {
 // before the writer is attached (see holdTurnUntilTranscriptReady; the synced
 // door refuses one instead), and otherwise appends through door with the given
 // placement, reporting whether the entry was recorded. A held turn reports not
-// recorded, with no error.
+// recorded, with no error. Results the disk still refuses refuse the entry too:
+// it is written behind them or not at all.
 func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, place transcript.Placement) (transcript.Record, error) {
 	t = s.withEntryModel(t)
 	t.Usage = s.recordedUsage(t.Usage)
@@ -4167,6 +4243,16 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	} else if s.holdTurnUntilTranscriptReady(t) {
 		return transcript.Record{}, nil
 	}
+	if err := s.recordOwedResultsLocked(); err != nil {
+		return transcript.Record{}, err
+	}
+	return s.appendTranscriptLocked(t, door, place)
+}
+
+// appendTranscriptLocked is the append of recordTranscriptLocked: it writes t to
+// the attached writer and keeps the session's account of what is recorded. The
+// caller holds attentionMu.
+func (s *Session) appendTranscriptLocked(t schema.Turn, door transcript.Door, place transcript.Placement) (transcript.Record, error) {
 	writer := s.attachedTranscript()
 	rec, err := writer.Record(t, transcript.RecordOptions{Door: door, Place: place})
 	if err != nil && writer.Poisoned() {
@@ -4310,8 +4396,10 @@ func (s *Session) surfaceTranscriptWarningsOn(bound context.Context, warn func(e
 func (s *Session) closeAttachedTranscript() error {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	// The last chance to record how a stopped turn ended: resume would call a
-	// turn left open interrupted.
+	// The last chance to record what a turn did and how it ended: resume would
+	// call its results unknown, and a turn left open interrupted. A poisoned
+	// writer refuses this too, and leaves that turn to the next restore.
+	_ = s.recordOwedResultsLocked()
 	_ = s.recordOwedCompletionLocked()
 	if s.clientMutations != nil {
 		_ = s.clientMutations.saveUnsaved()

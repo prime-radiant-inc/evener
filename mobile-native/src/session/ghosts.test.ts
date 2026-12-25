@@ -83,16 +83,14 @@ describe("queued messages (spec 8.5)", () => {
 		expect(ghost?.menu).toEqual(["edit", "cancel"]);
 	});
 
-	it("holds a queue a Stop parked, with Send now and Cancel", () => {
-		const [ghost] = ghosts(session("idle", ["first"]), [], null, [], true);
-		expect(ghost).toMatchObject({
-			state: "held",
-			caption: "Held · you stopped this turn",
-			buttons: ["sendNow", "cancel"],
-		});
+	it("shows the queue of a session at rest as queued, held by no Stop, with Send now and Cancel", () => {
+		for (const status of ["idle", "systemError"]) {
+			const [ghost] = ghosts(session(status, ["first"]), [], null, [], true);
+			expect(ghost).toMatchObject({ state: "queued", buttons: ["sendNow", "cancel"] });
+		}
 	});
 
-	it("treats a queue behind a question as queued, not held, and runs it next on its own", () => {
+	it("offers no Send now for a queue behind a question, which runs next on its own", () => {
 		const [ghost] = ghosts(session("awaiting", ["first"]), [], null, [], true);
 		expect(ghost?.state).toBe("queued");
 		expect(ghost?.buttons).toEqual([]);
@@ -121,7 +119,7 @@ describe("queued messages (spec 8.5)", () => {
 
 	it("offers no Send now for a parked queue a harness can't steer", () => {
 		const [ghost] = ghosts(session("idle", ["first"], { capabilities: caps({ steer: false }) }), [], null, [], true);
-		expect(ghost).toMatchObject({ state: "held", buttons: ["cancel"] });
+		expect(ghost).toMatchObject({ state: "queued", buttons: ["cancel"] });
 	});
 
 	it("can't act on an entry the daemon gave no id, or edit an image-only one", () => {

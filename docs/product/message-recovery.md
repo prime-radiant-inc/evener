@@ -207,6 +207,12 @@ including one pressed after the reconnect and before the session has been read.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
   releases it.
+- Every client shows the session's queue in the session's order, whichever
+  client wrote each message. In the browser, a message the session has already
+  taken from the queue or started stands ahead of it. A message of this client
+  that is not in the queue, such as one still being sent, uncertain or refused,
+  stands before the first message this client wrote after it, and behind the
+  whole queue when there is none.
 - An uncertain message that the browser reopens by itself after a history check
   keeps its place in that order. The messages behind it wait, however often the
   check repeats. A **Retry** that a person presses moves the message to the end.
@@ -352,11 +358,18 @@ since restarted, or that the session cannot take, never leaves the phone; it
 waits with the refused messages, saying why, for the person to edit or
 discard. A Stop holds provisional rows exactly as it holds other unsent ones.
 
-When the settle read finds that the session was deleted, or that its history
-failed for good, no later read can send or settle what the phone still has for
-it. Every such message then waits with the refused ones, whether it was unsent,
-sent without an answer, or accepted and not yet recorded. One that had gone out
-keeps its uncertain delivery.
+When the settle read finds that the session was deleted, no later read can send
+or settle what the phone still has for it. Every such message then waits with
+the refused ones, whether it was unsent, sent without an answer, or accepted and
+not yet recorded. One that had gone out keeps its uncertain delivery.
+
+When the hub cannot read the session's history, the app reads again by itself
+and the messages keep waiting. The first read that lands sends what was unsent
+and settles what had gone out. Until then the row of an unsent message says that
+the conversation couldn't load, and one that had gone out keeps its uncertain
+delivery. Each offers Edit and Discard the whole time, so a history that stays
+damaged holds nobody's text. A message in the session's own queue remains the
+daemon's.
 
 The share extension saves text, links, photos and files to the App Group.
 If another sheet is open, the destination chooser waits until the reader

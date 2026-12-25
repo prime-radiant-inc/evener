@@ -2,7 +2,10 @@
 
 A session on a connected host is addressed by a host-qualified ref such as
 `m5max:<id>`. The controller routes reads and actions to the hub on that host;
-the session itself runs on the owning machine.
+the session itself runs on the owning machine. The ref stays the same
+when a Clear replaces the session behind it, so a forwarded read or action
+names the session by its ref and carries a thread ID only if the caller gave
+one.
 
 ## Effective capability
 
@@ -36,6 +39,11 @@ The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/resume`, `thread/fork`, `thread/clear`, and the
 `thread/status/changed` notification, so a status frame cannot re-enable an
 action the read path masked.
+
+A fork of a remote session carries the client's `clientMutationId` to the owning
+hub when that hub announces `threadForkIdempotency`, so asking again after a lost
+answer returns the fork it already made. An older owning hub receives the fork
+without the id and makes a session for every request.
 
 ## Messages between hosts
 
