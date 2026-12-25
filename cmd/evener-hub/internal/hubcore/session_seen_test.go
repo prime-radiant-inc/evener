@@ -93,10 +93,10 @@ func TestSessionSeenStoreMarkBatchPersistsEveryMark(t *testing.T) {
 	}
 }
 
-// fuzzScenarioSessionSeenStore_EpochIsSetOnceAndSurvivesReopen: the epoch is
+// TestSessionSeenStore_EpochIsSetOnceAndSurvivesReopen: the epoch is
 // the store's first read and never moves after, so the first Board after an
 // upgrade counts every earlier turn as seen (S4 ruling 13).
-func fuzzScenarioSessionSeenStore_EpochIsSetOnceAndSurvivesReopen(t *testing.T) {
+func TestSessionSeenStore_EpochIsSetOnceAndSurvivesReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "index.db")
 	now := seenTestNow
 	first, err := newSeenTestStore(t, path, &now).Snapshot()
@@ -110,10 +110,10 @@ func fuzzScenarioSessionSeenStore_EpochIsSetOnceAndSurvivesReopen(t *testing.T) 
 	}
 }
 
-// fuzzScenarioSessionSeenStore_MarkSeenMovesForwardOnly: a mark records the
+// TestSessionSeenStore_MarkSeenMovesForwardOnly: a mark records the
 // turn-ended time a client showed; an older one, from a device showing a stale
 // Board, changes nothing, and "local" names the controller's own sessions.
-func fuzzScenarioSessionSeenStore_MarkSeenMovesForwardOnly(t *testing.T) {
+func TestSessionSeenStore_MarkSeenMovesForwardOnly(t *testing.T) {
 	now := seenTestNow
 	store := newSeenTestStore(t, filepath.Join(t.TempDir(), "index.db"), &now)
 	turn := seenTestNow.Add(10 * time.Minute)
@@ -142,10 +142,10 @@ func fuzzScenarioSessionSeenStore_MarkSeenMovesForwardOnly(t *testing.T) {
 	}
 }
 
-// fuzzScenarioSessionSeenStore_UnreadOutranksSeenUntilTheNextMark: "Mark as
+// TestSessionSeenStore_UnreadOutranksSeenUntilTheNextMark: "Mark as
 // unread" makes a seen session unseen and keeps its seen-through; the next
 // mark (opening it again) clears it.
-func fuzzScenarioSessionSeenStore_UnreadOutranksSeenUntilTheNextMark(t *testing.T) {
+func TestSessionSeenStore_UnreadOutranksSeenUntilTheNextMark(t *testing.T) {
 	now := seenTestNow
 	store := newSeenTestStore(t, filepath.Join(t.TempDir(), "index.db"), &now)
 	key := SessionPinKey("", "01A")
@@ -174,9 +174,9 @@ func fuzzScenarioSessionSeenStore_UnreadOutranksSeenUntilTheNextMark(t *testing.
 	}
 }
 
-// fuzzScenarioSessionSeenStore_SourcesKeepSeparateMarks: two hosts' sessions
+// TestSessionSeenStore_SourcesKeepSeparateMarks: two hosts' sessions
 // that share a bare ID keep separate markers.
-func fuzzScenarioSessionSeenStore_SourcesKeepSeparateMarks(t *testing.T) {
+func TestSessionSeenStore_SourcesKeepSeparateMarks(t *testing.T) {
 	now := seenTestNow
 	store := newSeenTestStore(t, filepath.Join(t.TempDir(), "index.db"), &now)
 	local, remote := seenTestNow.Add(time.Minute), seenTestNow.Add(2*time.Minute)
@@ -198,9 +198,9 @@ func fuzzScenarioSessionSeenStore_SourcesKeepSeparateMarks(t *testing.T) {
 	}
 }
 
-// fuzzScenarioSessionSeenStore_OnChangeFiresOnlyWhenAMarkChanges: an unchanged
+// TestSessionSeenStore_OnChangeFiresOnlyWhenAMarkChanges: an unchanged
 // mark must not invalidate navigation.
-func fuzzScenarioSessionSeenStore_OnChangeFiresOnlyWhenAMarkChanges(t *testing.T) {
+func TestSessionSeenStore_OnChangeFiresOnlyWhenAMarkChanges(t *testing.T) {
 	now := seenTestNow
 	store := newSeenTestStore(t, filepath.Join(t.TempDir(), "index.db"), &now)
 	fired := 0
@@ -223,9 +223,9 @@ func fuzzScenarioSessionSeenStore_OnChangeFiresOnlyWhenAMarkChanges(t *testing.T
 	}
 }
 
-// fuzzScenarioSessionSeenStore_WithoutADatabaseIsNoStore: an unconfigured
+// TestSessionSeenStore_WithoutADatabaseIsNoStore: an unconfigured
 // store writes nothing and reads as no store, so nothing reads unseen.
-func fuzzScenarioSessionSeenStore_WithoutADatabaseIsNoStore(t *testing.T) {
+func TestSessionSeenStore_WithoutADatabaseIsNoStore(t *testing.T) {
 	store := closeOnCleanup(t, NewSessionSeenStore(""))
 	if changed, err := markSeenForTest(store, "", "01A", seenTestNow); changed || err != nil {
 		t.Fatalf("MarkSeen with no database = %v, %v", changed, err)
@@ -236,9 +236,9 @@ func fuzzScenarioSessionSeenStore_WithoutADatabaseIsNoStore(t *testing.T) {
 	}
 }
 
-// fuzzScenarioSessionSeenSnapshot_Unseen: the rule the Board's Finished band
+// TestSessionSeenSnapshot_Unseen: the rule the Board's Finished band
 // reads (S4).
-func fuzzScenarioSessionSeenSnapshot_Unseen(t *testing.T) {
+func TestSessionSeenSnapshot_Unseen(t *testing.T) {
 	epoch := seenTestNow
 	mark := epoch.Add(10 * time.Minute)
 	snapshot := SessionSeenSnapshot{Epoch: epoch, Records: map[ArchiveKey]SessionSeenRecord{
@@ -268,9 +268,9 @@ func fuzzScenarioSessionSeenSnapshot_Unseen(t *testing.T) {
 	}
 }
 
-// fuzzScenarioSessionSeenSnapshot_SeenThrough: a session's mark floored at the
+// TestSessionSeenSnapshot_SeenThrough: a session's mark floored at the
 // store's epoch, zero with no store.
-func fuzzScenarioSessionSeenSnapshot_SeenThrough(t *testing.T) {
+func TestSessionSeenSnapshot_SeenThrough(t *testing.T) {
 	epoch := seenTestNow
 	mark := epoch.Add(10 * time.Minute)
 	snapshot := SessionSeenSnapshot{Epoch: epoch, Records: map[ArchiveKey]SessionSeenRecord{
@@ -288,9 +288,9 @@ func fuzzScenarioSessionSeenSnapshot_SeenThrough(t *testing.T) {
 	}
 }
 
-// fuzzScenarioSessionSeenSnapshot_CloneOwnsItsRecords: a navigation build owns
+// TestSessionSeenSnapshot_CloneOwnsItsRecords: a navigation build owns
 // the records it captured.
-func fuzzScenarioSessionSeenSnapshot_CloneOwnsItsRecords(t *testing.T) {
+func TestSessionSeenSnapshot_CloneOwnsItsRecords(t *testing.T) {
 	snapshot := SessionSeenSnapshot{Epoch: seenTestNow, Records: map[ArchiveKey]SessionSeenRecord{SessionPinKey("", "01A"): {Unread: true}}}
 	clone := snapshot.Clone()
 	delete(clone.Records, SessionPinKey("", "01A"))
@@ -299,9 +299,9 @@ func fuzzScenarioSessionSeenSnapshot_CloneOwnsItsRecords(t *testing.T) {
 	}
 }
 
-// fuzzScenarioUnixMilliTime_RoundTripsTheWireStamp: the daemon sends turn ends
+// TestUnixMilliTime_RoundTripsTheWireStamp: the daemon sends turn ends
 // in milliseconds, and a time built from one round-trips exactly.
-func fuzzScenarioUnixMilliTime_RoundTripsTheWireStamp(t *testing.T) {
+func TestUnixMilliTime_RoundTripsTheWireStamp(t *testing.T) {
 	at := time.Date(2026, 9, 26, 12, 0, 0, 123_000_000, time.UTC)
 	if got := UnixMilliTime(at.UnixMilli()); !got.Equal(at) || got.Location() != time.UTC {
 		t.Fatalf("UnixMilliTime = %v, want %v in UTC", got, at)
