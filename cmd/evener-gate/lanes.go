@@ -9,10 +9,9 @@ import (
 // gateBinaryPackage is the command that runs the split jobs' tests.
 const gateBinaryPackage = "cmd/evener-dev/gatebin"
 
-// catalog lists the lanes whose results the gate needs: every lane, with the
-// binary that runs its tests among what a split job builds. The pull request
-// plan leaves that binary out and says why it may; here nothing would run a
-// lane that is skipped wrongly.
+// catalog lists the lanes as reach.Catalog does, and adds the binary that runs
+// a lane's tests to what the lane builds. The pull request plan may leave that
+// out; here nothing would run a lane whose result is reused wrongly.
 var catalog = func() []reach.Lane {
 	lanes := slices.Clone(reach.Catalog)
 	for i, l := range lanes {

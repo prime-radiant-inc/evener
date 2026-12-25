@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 )
 
@@ -135,7 +134,7 @@ func (a *analysis) holds(changes []reach.Change) []bool {
 
 // isMachinery reports whether the path decides which checks run and how.
 func isMachinery(c reach.Change) bool {
-	return slices.ContainsFunc(machinery, func(p string) bool { return cilanes.AtOrUnder(c.Path, p) })
+	return slices.ContainsFunc(machinery, func(p string) bool { return reach.AtOrUnder(c.Path, p) })
 }
 
 // commitsOf are the commits the runs tested, those that are known.

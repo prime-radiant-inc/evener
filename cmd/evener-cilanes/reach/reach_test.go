@@ -119,6 +119,8 @@ func TestToolchainAndBuildFilesRunEveryLane(t *testing.T) {
 		".github/actions/setup-toolchain/action.yml",
 		"scripts/gate/run.sh",
 		"scripts/gate/run.go",
+		"cmd/evener-cilanes/run_test.go",
+		"cmd/evener-gate/README.md",
 	} {
 		t.Run(changed, func(t *testing.T) {
 			requireRuns(t, reach(t, changed), allLaneIDs()...)
@@ -345,6 +347,37 @@ func TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes(t *testing.T) {
 	}
 	if got := reachWith(t, bundle, "internal/bundled/agents/helper/run.go"); got.runs("race-module-shards/agent-1") {
 		t.Errorf("a Go file no pattern matches reaches %v", got)
+	}
+}
+
+// Go accepts an embed pattern bare, in double quotes or in back quotes, with
+// all: inside the quotes, and a quoted pattern may hold spaces.
+func TestQuotedEmbedPatternRunsTheEmbeddingPackagesLanes(t *testing.T) {
+	const file = "cmd/evener-hub/frontend/icon set/logo.svg"
+	for _, pattern := range []string{
+		`"frontend/icon set"`,
+		"`frontend/icon set`",
+		`"all:frontend/icon set"`,
+		"`all:frontend/icon set/*.svg`",
+		`embed.go "frontend/icon set/logo.svg"`,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			got := reachWith(t, map[string]string{
+				"cmd/evener-hub/embed.go": "package hub\n\nimport \"embed\"\n\n//go:embed " + pattern + "\nvar icons embed.FS\n",
+				file:                      "<svg/>\n",
+			}, file)
+			for _, id := range hubPartLanes {
+				if !got.runs(id) {
+					t.Errorf("an embedded file skips %s, which tests the package embedding it: %v", id, got)
+				}
+			}
+		})
+	}
+	unembedded := reachWith(t, map[string]string{file: "<svg/>\n"}, file)
+	for _, id := range hubPartLanes {
+		if unembedded.runs(id) {
+			t.Errorf("%s runs without an embed: %v", id, unembedded)
+		}
 	}
 }
 

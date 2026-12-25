@@ -2,6 +2,7 @@ package reach
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
-	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 )
 
 // treeFile is one file of a git tree: its git mode and the id of its content.
@@ -38,7 +37,7 @@ func newTree(rev string, files map[string]treeFile, readBlobs func([]string, fun
 
 // ReadTree lists the tree of rev, a commit or a tree, in repo.
 func ReadTree(repo, rev string) (*Tree, error) {
-	entries, err := cilanes.GitPaths(repo, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", rev)
+	entries, err := GitPaths(repo, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", rev)
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +54,34 @@ func ReadTree(repo, rev string) (*Tree, error) {
 	return newTree(rev, files, func(ids []string, each func(string, []byte) error) error {
 		return catBlobs(repo, ids, each)
 	}), nil
+}
+
+// GitPaths runs a git command in repo that lists NUL-separated paths.
+func GitPaths(repo string, args ...string) ([]string, error) {
+	out, err := git(repo, args...)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for p := range strings.SplitSeq(out, "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
+// git runs git in dir and returns its standard output.
+func git(dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(context.Background(), "git", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
 }
 
 // catBlobs streams blobs through one git cat-file process.

@@ -7,8 +7,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-
-	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 )
 
 const (
@@ -66,11 +64,11 @@ func (ws *Workspace) LanesReading(c Change) []bool {
 // whole repository, reads every file.
 func (ws *Workspace) place(file string) []bool {
 	tree := treeOf(file)
-	pkgDir, isPackageSource := ws.PackageSource(file)
-	if steersEveryLane(file) || ws.isLinked(file) || ws.isCompiledIntoGo(file) || (strings.HasSuffix(file, ".go") && !isPackageSource) || (tree == "" && !isPackageSource) {
+	pkgDir, isPackageSource := ws.packageSource(file)
+	if SteersEveryLane(file) || ws.isLinked(file) || ws.isCompiledIntoGo(file) || (strings.HasSuffix(file, ".go") && !isPackageSource) || (tree == "" && !isPackageSource) {
 		return ws.lanesWhere("every", func(Lane) bool { return true }, nil, nil)
 	}
-	typeScript := cilanes.TypeScriptTreeOf(file) != "" ||
+	typeScript := holding(typeScriptTrees, file) != "" ||
 		slices.ContainsFunc(ws.goNamedByTypeScript, func(ending string) bool { return strings.HasSuffix("/"+file, ending) })
 	for p := file; !typeScript && p != "."; p = path.Dir(p) {
 		typeScript = ws.namedByTypeScript[p]
@@ -83,7 +81,7 @@ func (ws *Workspace) place(file string) []bool {
 	default:
 		buildSeeds = append(buildSeeds, pkgDir)
 	}
-	for p := file; tree != "" && cilanes.AtOrUnder(p, tree); p = path.Dir(p) {
+	for p := file; tree != "" && AtOrUnder(p, tree); p = path.Dir(p) {
 		buildSeeds = append(buildSeeds, ws.builders.byPath[p]...)
 		testSeeds = append(testSeeds, ws.testers.byPath[p]...)
 	}
@@ -130,15 +128,11 @@ func (ws *Workspace) lanesWhere(class string, matches func(Lane) bool, buildSeed
 	for i, l := range ws.catalog {
 		lanes[i] = matches(l) || slices.ContainsFunc(l.Builds, func(dir string) bool { return built[dir] })
 		for dir := range tested {
-			lanes[i] = lanes[i] || l.RunsPackage != nil && l.RunsPackage(dir, ws.ModuleOf(dir))
+			lanes[i] = lanes[i] || l.RunsPackage != nil && l.RunsPackage(dir, ws.moduleOf(dir))
 		}
 	}
 	ws.lanesOf[class] = lanes
 	return lanes
-}
-
-func steersEveryLane(file string) bool {
-	return cilanes.SteersEveryLane(file) || holding(gatePackages, file) != ""
 }
 
 // treeOf is the TypeScript or read tree holding file, or "". A document at the
@@ -147,12 +141,19 @@ func treeOf(file string) string {
 	if path.Dir(file) == "." && path.Ext(file) == ".md" {
 		return file
 	}
-	return cmp.Or(cilanes.TypeScriptTreeOf(file), holding(readTrees, file))
+	return cmp.Or(holding(typeScriptTrees, file), holding(readTrees, file))
 }
 
-func holding(trees []string, file string) string {
-	if i := slices.IndexFunc(trees, func(tree string) bool { return cilanes.AtOrUnder(file, tree) }); i >= 0 {
-		return trees[i]
+// holding is the first of the paths that is file or a directory holding it, or
+// "".
+func holding(paths []string, file string) string {
+	if i := slices.IndexFunc(paths, func(p string) bool { return AtOrUnder(file, p) }); i >= 0 {
+		return paths[i]
 	}
 	return ""
+}
+
+// AtOrUnder reports whether p is dir or inside it.
+func AtOrUnder(p, dir string) bool {
+	return dir == "." || p == dir || strings.HasPrefix(p, dir+"/")
 }

@@ -643,7 +643,7 @@ every cell's own CI step against a stand-in for the test runner and checks that
 the selections add up to the whole; the runners' tests, and the frontend's
 `scripts/vitest-shards.test.mjs` for vitest's own shards, check that a selection
 runs what it names. A lane with one more part needs the matrix cell, the part
-count its step passes, and the cell's entry in `cmd/evener-cilanes/lanes.go`.
+count its step passes, and the cell's entry in `cmd/evener-cilanes/reach/lanes.go`.
 
 Every CI job carries a `timeout-minutes` of about three times its slowest green
 run, never under twenty minutes, so a hang ends in tens of minutes rather than
@@ -1088,15 +1088,20 @@ On a pull request, CI's `changes` job runs `cmd/evener-cilanes` against the
 merge commit, and the lanes it names are skipped. A merge group and a push to
 main run every lane, so a wrong skip can bounce a pull request in the merge
 queue but cannot reach main. The classifier skips a lane only when it can show
-the change does not reach it; anything it cannot place runs every lane.
+the change does not reach it; anything it cannot place runs every lane. The
+rules are in `cmd/evener-cilanes/reach`, and the [shadow gate](#the-shadow-gate)
+places paths by the same ones.
 
-Each changed path is one of four kinds:
+Each changed path is one of these kinds:
 
 - **Paths that steer every lane** run everything: `.tool-versions`, the
-  `Makefile` and `make/`, `.github/`, `scripts/`, and in any directory `go.mod`,
-  `go.sum`, `go.work`, `go.work.sum`, `.gitattributes` (which changes what Git
-  checks out of files that are the same) and the marks of other version control
-  systems (`.hg`, `.svn`, `.fslckout`, `_FOSSIL_`), on which `go build` fails.
+  `Makefile` and `make/`, `.github/`, `scripts/`, the programs that place the
+  paths (`cmd/evener-cilanes` and `cmd/evener-gate`), and in any directory
+  `go.mod`, `go.sum`, `go.work`, `go.work.sum`, `.gitattributes` (which changes
+  what Git checks out of files that are the same) and the marks of other version
+  control systems (`.hg`, `.svn`, `.fslckout`, `_FOSSIL_`), on which `go build`
+  fails. So do a symbolic link and what it leads to, a submodule, and C or
+  assembly source beside Go source.
 - **A workspace package's Go source** runs the lanes that compile or analyze
   every package (`static-build`, `lint-golangci`, `lint-tagged`,
   `fuzz-checks`) and every lane that runs a package the change reaches. A
@@ -1106,19 +1111,32 @@ Each changed path is one of four kinds:
   path, or a `//go:embed` pattern. A test that builds `./cmd/evener` depends
   on that command as surely as an import would. A change to a package's
   build reaches everything that depends on that build; a change to its
-  `_test.go` files reaches only its own tests. A Go file that a `//go:embed`
-  pattern takes in, a `_test.go` file included, is also part of the embedding
-  package's build. A Go file that TypeScript-tree
-  code names in a string (a `?raw` import, or a path the test reads, resolved
-  from the naming file, its tree or the repository root) runs the TypeScript
-  lanes too: those tests pin Go constants by reading the Go source.
+  `_test.go` files reaches only its own tests. `web-unit` and `web-browser`
+  build commands and run none of their tests, so a change to those tests does
+  not run them. A Go file that TypeScript-tree code names in a string (a `?raw`
+  import, or a path a test reads) runs the TypeScript lanes too: those tests pin
+  Go constants by reading the Go source. Such a path is often joined from parts,
+  so how it ends is what counts, and `"x.go"` alone names every file of that
+  name.
 - **A path inside a TypeScript tree** (`cmd/evener-hub/frontend`,
   `appwire-client/typescript`, `mobile-native`) runs `web-unit`,
   `web-browser`, `native`, `api-package` and `static-build`, and every lane
   that runs a package whose source names that path or a directory inside the
   tree holding it.
-- **Anything else** runs everything: docs, `testdata`, root configuration,
-  Go files that are not a package's own source.
+- **A path in a tree no lane compiles** (`docs`, `docs-site`, `ios`, `specs`,
+  `test/scenarios`, and documents at the repository root) runs only the lanes
+  whose Go or TypeScript source names it or a directory holding it. A path that a
+  template completes, such as `docs/on-${name}.md`, names its directory.
+- **Anything else** runs everything: `testdata`, root configuration, Go files
+  that are not a package's own source.
+
+Two ways to find a file without naming it count as well. A glob reads every file
+in the directory it searches, new ones included. A file that a `//go:embed`
+pattern takes in, whatever kind of file it is and a `_test.go` file included, is
+part of the embedding package's build; the lanes that load every package read it
+too, because a package whose pattern matches nothing does not load.
+`lint-repository`, `go-dependency-review` and `timing-budget` read everything and
+run for every change.
 
 A package whose tests read the whole repository is reached by every change,
 because no name says which files they read. The classifier recognizes such a
@@ -1169,14 +1187,17 @@ its cells are.
 group, on main, and when the classifier fails, and every lane runs on empty
 outputs. The classifier writes no outputs unless it finishes.
 
-**Keeping the catalog true.** `cmd/evener-cilanes/lanes.go` lists each
-skippable job and matrix cell with what it runs. A job missing from the
-catalog always runs. A matrix cell missing from the catalog would be
+**Keeping the catalog true.** `cmd/evener-cilanes/reach/lanes.go` lists each
+job and matrix cell that tests something, with what it runs. A job missing from
+the catalog always runs. A matrix cell missing from the catalog would be
 skipped with the rest of its job, so `TestCatalogMatchesTheWorkflow` fails
 on it, and on a catalog job, cell or output name ci.yml lacks. The drift no
 test catches is a lane that starts running packages its entry does not
 claim: when a lane's make target changes what it tests, change its entry in
-the same pull request.
+the same pull request. For `web-unit` and `web-browser` a test does catch it:
+`TestCIWebLanesHaveGoBuildTheCatalogsCommandsAndNothingElse` runs their steps with
+a stand-in for `go`, and fails when a step has it test a package or build a
+command the catalog does not name.
 
 What the classifier cannot see: a file read through a computed path no
 literal names; a walk of a directory above the one a name points at; a Go
@@ -1206,7 +1227,7 @@ leaves a pull request alone while its CI is running, waits that much longer. The
 commands themselves are stopped after five minutes.
 
 **The rule.** A *check* is one lane of the catalog in
-`cmd/evener-gate/lanes.go`: a job, or one cell of its matrix. A check would be
+`cmd/evener-cilanes/reach/lanes.go`: a job, or one cell of its matrix. A check would be
 reused only when a run that counts passed it in the last 72 hours on a commit
 where every path the check reads is the same as here, and no run that counts
 ever failed it on such a commit. Everything comes from GitHub's API and from
@@ -1226,11 +1247,11 @@ git, and nothing from what a run says about itself:
 - **Which runs count** are runs of `ci.yml` on this repository's own branches
   that a push, a merge group or a dispatch started. A pull request's run tests a
   merge commit that GitHub does not name, so it proves nothing.
-- **What a pass is worth** in another run is the lane's `provedBy`. The result of
-  `go-dependency-review` depends on the pull request's base and label, and that of
-  `timing-budget` on how much of the run was measured and on the event, since a
-  merge group only warns. No pass of either is reused, nor one of a lane that does
-  not say.
+- **What a pass is worth** in another run depends on what decided it. The result
+  of `go-dependency-review` depends on the pull request's base and label, and that
+  of `timing-budget` on how much of the run was measured and on the event, since a
+  merge group only warns. No pass of either is reused (`neverReused` in
+  `cmd/evener-gate/lanes.go`).
 - **A job that `ci.yml` leaves out of merge groups** is in no merge group's
   verdict, since nothing would run it there. Its `skipped` result says nothing
   about the lane, and takes nothing from the run's other results.
@@ -1241,25 +1262,14 @@ on the same files would wait for that job, and run after any end of it but a
 pass. If that job has not ended when a check that waited for it fails, the record
 says `unresolved` and not `missed`.
 
-**Paths** are placed by the rules of the previous section, with these
-differences. A path in a tree no lane compiles (`docs`, `docs-site`, `ios`,
-`specs`, `test/scenarios`, and documents at the repository root) is read by the
-lanes whose Go or TypeScript source names it or a directory holding it, not by
-every lane. TypeScript names a Go file by how its path ends, since a path is
-often joined from parts: `"x.go"` alone names every file of that name. A path
-that a template completes, such as `docs/on-${name}.md`, names its directory.
-`web-unit` and `web-browser` build commands and run none of their tests, so
-those tests are not read. The lanes whose tests `cmd/evener-dev/gatebin` runs
-read what that binary is built from, and whatever those packages name: it holds
-the web gate and the repository audits, which name the TypeScript trees, so a
-change there runs every test lane, although none of the tests reads it. The pull
-request plan leaves the binary out. A lane that it skips wrongly still runs in
-the merge group, but nothing would run one that the gate reuses wrongly.
-`lint-repository` and `go-dependency-review` read everything.
-A file that a `//go:embed` pattern takes in is read by every lane that builds
-the embedding package and by the Go source lanes, whatever kind of file it is. A
-symbolic link, what it leads to, a submodule, C or assembly source beside Go
-source, and `cmd/evener-cilanes` and `cmd/evener-gate` are read by every lane.
+**Paths** are placed by the rules of the previous section, with one difference.
+The lanes whose tests `cmd/evener-dev/gatebin` runs read what that binary is
+built from, and whatever those packages name: it holds the web gate and the
+repository audits, which name the TypeScript trees, so a change there runs every
+test lane, although none of the tests reads it. The pull request plan leaves the
+binary out, because a merge group runs every lane, one that the plan skipped
+wrongly among them. Nothing would run a lane whose result the gate reused
+wrongly.
 
 **What is not known** could be a failure. What is not known of one run matters
 only where that run would:
@@ -1341,15 +1351,15 @@ pass expires and why the shadow comes first.
 
 | Way | Closed by |
 | --- | --- |
-| The event, the base, a label, an input or another job decides the result, as where a merge group only warns | `TestEveryLaneSaysWhoProvesIt`, `TestAResultDecidedOutsideTheTreeIsNeverReused` |
+| The event, the base, a label, an input or another job decides the result, as where a merge group only warns | `TestALaneThatLooksOutsideTheTreeIsNeverReused`, `TestAResultDecidedOutsideTheTreeIsNeverReused` |
 | The run that failed, or the job after its step had failed, was cancelled | `TestAFailureInACancelledRunIsNotForgotten`, `TestACancelledJobFailedOnlyAtItsLimitOrInAStep` |
 | All jobs were run again, and the first failure is behind the second attempt | `TestRunningEveryJobAgainDoesNotHideTheFailure`, `TestARunTheIndexHoldsIsNotJudgedByItself` |
 | A failed run is being run again when the index is written | `TestTheIndexKeepsWhatCanStillMatter` |
 | A deleted test, a new file in a listed directory, a deleted embed, an import of a deleted package | `TestAPathOnlyOneTreeHasCountsAgainstAResult`, `TestEitherTreesRulesSayWhetherAResultHolds` |
-| An embedded file that is not source to its own directory, or a quoted pattern | `TestEmbeddedFileRunsTheEmbeddingPackagesLanes`, `TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes` |
-| TypeScript reads a Go file or a document by a path it joins from parts | `TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes`, `TestFileInAReadTreeRunsOnlyTheLanesThatNameIt` |
+| An embedded file that is not source to its own directory, or a quoted pattern | `TestEmbeddedFileRunsTheEmbeddingPackagesLanes`, `TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes`, `TestQuotedEmbedPatternRunsTheEmbeddingPackagesLanes` |
+| TypeScript reads a Go file or a document by a path it joins from parts, or by a glob | `TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes`, `TestGoFileATypeScriptGlobCoversRunsTheTypeScriptLanes`, `TestFileInAReadTreeRunsOnlyTheLanesThatNameIt` |
 | A file that is not Go source steers Git or the go command | `TestFilesThatSteerGitOrTheGoCommandRunEveryLaneFromAnyDirectory`, `TestSourceInOtherLanguagesRunsEveryLaneOnlyBesideGoSource` |
-| The program that runs a lane's tests changes | `TestGateBinaryDependencyRunsTheLanesItRuns`, `TestDevBinaryDependencyRunsWebBrowser` |
+| The program that runs a lane's tests changes | `TestTheGateBinaryIsReadByTheLanesItRuns`, `TestDevBinaryDependencyRunsWebBrowser` |
 | A lane runs tests of another lane's package | `TestTheSandboxPackageRunsTheRootTestLane` |
 | A symbolic link, a submodule or a file's mode | `TestEveryLaneReadsWhatALinkLeadsTo`, `TestEveryLaneReadsASubmodulesCommit`, `TestAChangedModeCountsAgainstAResult` |
 | A run of a fork, of another workflow or of a pull request claims a pass | `TestOnlyTheRepositorysOwnRunsProve`, `TestOnlyMainsOwnRunLeavesAnIndex` |

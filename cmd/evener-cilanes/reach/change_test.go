@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 	"primeradiant.com/evener/cmd/evener-cilanes/reach/reachtest"
 )
 
@@ -116,7 +115,7 @@ func TestEitherTreesRulesSayWhetherAResultHolds(t *testing.T) {
 				contents[name] = "module nested.test\n"
 			case strings.HasSuffix(name, ".go"):
 				contents[name] = fmt.Sprintf("package p%d\n\n%s", random.IntN(3), pick(goBodies))
-			case cilanes.TypeScriptTreeOf(name) != "":
+			case holding(typeScriptTrees, name) != "":
 				contents[name] = pick(tsBodies)
 			default:
 				contents[name] = fmt.Sprintf("%d\n", random.IntN(3))

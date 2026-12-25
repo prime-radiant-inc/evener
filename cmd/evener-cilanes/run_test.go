@@ -1,11 +1,15 @@
 package cilanes
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/cmd/evener-cilanes/reach/reachtest"
 	"primeradiant.com/evener/gittest"
 )
 
@@ -19,26 +23,78 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func TestGitRunsIsolated(t *testing.T) {
-	gittest.RequireIsolated(t, git)
+// outputsOf commits the edits to the fixture, a nil content removing the file,
+// and returns what the plan of that commit prints.
+func outputsOf(t *testing.T, extra map[string]string, edits map[string]*string) map[string]string {
+	t.Helper()
+	files := reachtest.Files()
+	maps.Copy(files, extra)
+	root := reachtest.Commit(t, files)
+	for name, content := range edits {
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if content == nil {
+			if err := os.Remove(full); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(*content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "change")
+	var stdout, stderr strings.Builder
+	if code := Run([]string{"--repo", root, "--base", "HEAD^"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
+	}
+	return parseOutputs(t, stdout.String())
 }
 
-// commitFixture writes the fixture into a real repository and commits it,
-// returning the repository root.
-func commitFixture(t *testing.T) string {
-	t.Helper()
-	root, _ := writeFixture(t, fixtureFiles())
-	gittest.Run(t, root, "init", "-q", "-b", "main")
-	gittest.Run(t, root, "add", "-A")
-	gittest.Run(t, root, "commit", "-q", "-m", "base")
-	return root
+// Source that globs a directory reads each file in it, and a package whose
+// //go:embed pattern matches nothing does not load, so the lanes that load
+// every package read an embedded file. Neither shows in a list of the paths
+// source names.
+func TestAChangeRunsTheLanesThatFindTheFileWithoutNamingIt(t *testing.T) {
+	leaf := reachtest.Files()["agent/leaf/leaf.go"]
+	for name, tc := range map[string]struct {
+		extra map[string]string
+		edits map[string]*string
+		runs  []string
+	}{
+		"a Go file that a TypeScript test globs": {
+			map[string]string{"appwire-client/typescript/errors.test.ts": "const go = import.meta.glob([\"../../agent/leaf/*.go\", \"!../../agent/leaf/*_test.go\"], { eager: true });\n"},
+			map[string]*string{"agent/leaf/leaf.go": new(leaf + "\n// more\n")},
+			[]string{"native", "api-package"},
+		},
+		"the one file that an embed pattern matches": {
+			nil,
+			map[string]*string{"cmd/evener-hub/frontend/dist/PLACEHOLDER": nil},
+			[]string{"lint-golangci", "lint-tagged", "fuzz-checks"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var skip []string
+			if err := json.Unmarshal([]byte(outputsOf(t, tc.extra, tc.edits)["skip"]), &skip); err != nil {
+				t.Fatal(err)
+			}
+			for _, job := range tc.runs {
+				if slices.Contains(skip, job) {
+					t.Errorf("%s is skipped", job)
+				}
+			}
+		})
+	}
 }
 
 // git reports a moved file under its new name alone unless renames are
 // turned off, which would hide the package the file left. Real git, because
 // the property is what git diff reports.
 func TestRunReportsBothSidesOfAMove(t *testing.T) {
-	root := commitFixture(t)
+	root := reachtest.Commit(t, reachtest.Files())
 	gittest.Run(t, root, "mv", "agent/leaf/leaf.go", "cmd/evener-doctor/leaf.go")
 	gittest.Run(t, root, "commit", "-q", "-m", "move")
 
@@ -63,10 +119,32 @@ func TestRunReportsBothSidesOfAMove(t *testing.T) {
 	}
 }
 
+// A symbolic link gives what it leads to a second path, and one that a change
+// takes away is not in the tree the plan reads.
+func TestRemovingALinkRunsEveryLane(t *testing.T) {
+	root := reachtest.Commit(t, reachtest.Files())
+	link := filepath.Join(root, "mobile-native", "src", "link")
+	if err := os.Symlink("../../agent", link); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "-m", "link")
+	gittest.Run(t, root, "rm", "-q", "mobile-native/src/link")
+	gittest.Run(t, root, "commit", "-q", "-m", "no link")
+
+	var stdout, stderr strings.Builder
+	if code := Run([]string{"--repo", root, "--base", "HEAD^"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
+	}
+	if got := parseOutputs(t, stdout.String())["skip"]; got != `[]` {
+		t.Errorf("skip = %s", got)
+	}
+}
+
 // The workflow runs every lane when the classifier fails, so a failure must
 // write no outputs at all: a partial set could skip lanes nothing decided.
 func TestRunWritesNoOutputsWhenItCannotDiff(t *testing.T) {
-	root := commitFixture(t)
+	root := reachtest.Commit(t, reachtest.Files())
 
 	var stdout, stderr strings.Builder
 	if code := Run([]string{"--repo", root, "--base", "no-such-revision"}, &stdout, &stderr); code == 0 {
@@ -78,7 +156,7 @@ func TestRunWritesNoOutputsWhenItCannotDiff(t *testing.T) {
 }
 
 func TestRunRequiresABase(t *testing.T) {
-	root := commitFixture(t)
+	root := reachtest.Commit(t, reachtest.Files())
 
 	var stdout, stderr strings.Builder
 	if code := Run([]string{"--repo", root}, &stdout, &stderr); code != 2 {
@@ -92,7 +170,7 @@ func TestRunRequiresABase(t *testing.T) {
 // A Go file that does not parse leaves the import graph unknown, so the
 // classifier fails and the workflow runs everything.
 func TestRunFailsOnUnparsableGo(t *testing.T) {
-	root := commitFixture(t)
+	root := reachtest.Commit(t, reachtest.Files())
 	if err := os.WriteFile(filepath.Join(root, "agent", "leaf", "leaf.go"), []byte("package leaf\nfunc {"), 0o644); err != nil {
 		t.Fatal(err)
 	}

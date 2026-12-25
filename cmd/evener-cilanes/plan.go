@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 )
 
 // plan is the set of lanes a change runs. A lane runs unless the plan can
@@ -21,124 +23,49 @@ func (p plan) runs(id string) bool {
 	return ok
 }
 
-// markWhere runs every lane that matches, crediting why.
-func (p plan) markWhere(matches func(lane) bool, why string) {
-	for _, l := range catalog {
-		if matches(l) {
-			setIfAbsent(p.why, l.id(), why)
+// planChange decides which lanes a change to repo's HEAD runs: each that reads a
+// changed path. With no changed path to go by, every lane runs.
+func planChange(repo string, changed []reach.Change) (plan, error) {
+	p := plan{why: map[string]string{}}
+	everyLane := func(why string) plan {
+		for _, l := range reach.Catalog {
+			p.why[l.ID()] = why
 		}
+		return p
 	}
-}
-
-func everyLane(lane) bool { return true }
-
-// setIfAbsent keeps the first reason recorded for a key.
-func setIfAbsent(m map[string]string, key, value string) {
-	if _, ok := m[key]; !ok {
-		m[key] = value
-	}
-}
-
-// runsEverything reports the first changed path that runs every lane
-// without consulting the workspace, so the caller can skip loading it: a
-// path that steers every lane, or no changed path at all.
-func runsEverything(changed []string) (string, bool) {
 	if len(changed) == 0 {
-		return "(no changed paths)", true
+		return everyLane("(no changed paths)"), nil
 	}
-	if i := slices.IndexFunc(changed, SteersEveryLane); i >= 0 {
-		return changed[i], true
+	// Reading the workspace is most of the plan's time, and a path that steers
+	// every lane leaves nothing to look for in it.
+	if i := slices.IndexFunc(changed, func(c reach.Change) bool { return reach.SteersEveryLane(c.Path) }); i >= 0 {
+		return everyLane(changed[i].Path), nil
 	}
-	return "", false
-}
-
-func allLanes(why string) plan {
-	p := plan{why: map[string]string{}}
-	p.markWhere(everyLane, why)
-	return p
-}
-
-// planLanes decides which lanes a change to the changed paths runs. Each
-// path is one of four kinds. A path that steers every lane, or that the
-// rules below cannot place, runs every lane. A workspace package's Go
-// source runs the Go source lanes and every lane that runs a package
-// depending on it. A path inside a TypeScript tree runs the TypeScript
-// lanes and every lane that runs a package whose source names that path,
-// with that package's own dependents. A path a //go:embed pattern takes in is
-// also part of the embedding package's build.
-func planLanes(ws *workspace, changed []string) plan {
-	if why, ok := runsEverything(changed); ok {
-		return allLanes(why)
+	tree, err := reach.ReadTree(repo, "HEAD")
+	if err != nil {
+		return plan{}, err
 	}
-	p := plan{why: map[string]string{}}
-	buildSeeds, testSeeds := map[string]string{}, map[string]string{}
-	for _, file := range changed {
-		tree := TypeScriptTreeOf(file)
-		pkgDir, isPackageSource := ws.PackageSource(file)
-		if (strings.HasSuffix(file, ".go") && !isPackageSource) || (tree == "" && !isPackageSource) {
-			p.markWhere(everyLane, file)
-			continue
-		}
-		if isPackageSource {
-			if strings.HasSuffix(file, "_test.go") {
-				setIfAbsent(testSeeds, pkgDir, file)
-			} else {
-				setIfAbsent(buildSeeds, pkgDir, file)
-			}
-			p.markWhere(func(l lane) bool { return l.goSource }, file)
-			if ws.goReadByTypeScript[file] {
-				p.markWhere(func(l lane) bool { return l.typeScript }, file)
-			}
-		}
-		if tree != "" {
-			p.markWhere(func(l lane) bool { return l.typeScript }, file)
-		}
-		build, test := ws.readersOf(file)
-		for _, reader := range build {
-			setIfAbsent(buildSeeds, reader, file)
-		}
-		for _, reader := range test {
-			setIfAbsent(testSeeds, reader, file)
-		}
+	ws, err := reach.Load(tree, reach.Catalog)
+	if err != nil {
+		return plan{}, err
 	}
-	for dir := range ws.wholeTreeTesters {
-		setIfAbsent(testSeeds, dir, changed[0])
-	}
-	reached := ws.affected(buildSeeds, testSeeds)
-	dirs := slices.Sorted(maps.Keys(reached))
-	for _, l := range catalog {
-		if l.runsPackage == nil {
-			continue
-		}
-		for _, dir := range dirs {
-			if l.runsPackage(dir, ws.ModuleOf(dir)) {
-				setIfAbsent(p.why, l.id(), reached[dir])
-				break
+	for _, c := range changed {
+		for lane, reads := range ws.LanesReading(c) {
+			if id := reach.Catalog[lane].ID(); reads && !p.runs(id) {
+				p.why[id] = c.Path
 			}
 		}
 	}
-	return p
+	return p, nil
 }
 
-// SteersEveryLane reports whether a change to file runs every lane, whatever
-// the workspace holds.
-func SteersEveryLane(file string) bool {
-	for name := range strings.SplitSeq(file, "/") {
-		if slices.Contains(everyLaneNames, name) {
-			return true
-		}
-	}
-	return slices.ContainsFunc(everyLanePaths, func(p string) bool { return AtOrUnder(file, p) })
-}
-
-// TypeScriptTreeOf is the TypeScript tree holding file, or "".
-func TypeScriptTreeOf(file string) string {
-	for _, tree := range typeScriptTrees {
-		if AtOrUnder(file, tree) {
-			return tree
-		}
-	}
-	return ""
+// matrixKeys names the matrix variable in ci.yml of each job whose cells are
+// lanes of their own.
+var matrixKeys = map[string]string{
+	"race-root-parts":    "part",
+	"race-module-shards": "scope",
+	"tests-parts":        "scope",
+	"fuzz-parts":         "part",
 }
 
 // writeOutputs writes the plan as GitHub step outputs. skip lists the jobs
@@ -149,16 +76,16 @@ func (p plan) writeOutputs(w io.Writer) error {
 	skip := []string{}
 	cellsRun := map[string]int{}
 	excluded := map[string][]map[string]string{}
-	for _, l := range catalog {
-		if p.runs(l.id()) {
-			cellsRun[l.job]++
-		} else if l.cell != "" {
-			excluded[l.job] = append(excluded[l.job], map[string]string{matrixKeys[l.job]: l.cell})
+	for _, l := range reach.Catalog {
+		if p.runs(l.ID()) {
+			cellsRun[l.Job]++
+		} else if l.Cell != "" {
+			excluded[l.Job] = append(excluded[l.Job], map[string]string{matrixKeys[l.Job]: l.Cell})
 		}
 	}
-	for _, l := range catalog {
-		if cellsRun[l.job] == 0 && !slices.Contains(skip, l.job) {
-			skip = append(skip, l.job)
+	for _, l := range reach.Catalog {
+		if cellsRun[l.Job] == 0 && !slices.Contains(skip, l.Job) {
+			skip = append(skip, l.Job)
 		}
 	}
 	// json.Marshal cannot fail on string slices and string maps.
@@ -182,12 +109,12 @@ func (p plan) writeOutputs(w io.Writer) error {
 // writeReport lists each lane with its verdict and, for a lane that runs,
 // the changed path that runs it.
 func (p plan) writeReport(w io.Writer) error {
-	for _, l := range catalog {
+	for _, l := range reach.Catalog {
 		verdict := "skip"
-		if p.runs(l.id()) {
+		if p.runs(l.ID()) {
 			verdict = "run "
 		}
-		if _, err := fmt.Fprintf(w, "%s %-28s %s\n", verdict, l.id(), p.why[l.id()]); err != nil {
+		if _, err := fmt.Fprintf(w, "%s %-28s %s\n", verdict, l.ID(), p.why[l.ID()]); err != nil {
 			return err
 		}
 	}

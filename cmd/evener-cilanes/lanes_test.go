@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 )
 
 // The catalog names ci.yml's jobs and matrix cells by hand, so this pins
@@ -32,26 +34,30 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range catalog {
-		job, ok := workflow.Jobs[l.job]
+	for _, l := range reach.Catalog {
+		job, ok := workflow.Jobs[l.Job]
 		if !ok {
-			t.Errorf("%s: no such job in ci.yml", l.id())
+			t.Errorf("%s: no such job in ci.yml", l.ID())
 			continue
 		}
-		if !strings.Contains(job.If, "outputs.skip") || !strings.Contains(job.If, "'"+l.job+"'") {
-			t.Errorf("%s: if %q does not read its own name from the skip output", l.id(), job.If)
-		}
-		if l.cell == "" {
+		// A lane that reads every file runs for every change.
+		if l.WholeTree {
 			continue
 		}
-		key := matrixKeys[l.job]
+		if !strings.Contains(job.If, "outputs.skip") || !strings.Contains(job.If, "'"+l.Job+"'") {
+			t.Errorf("%s: if %q does not read its own name from the skip output", l.ID(), job.If)
+		}
+		if l.Cell == "" {
+			continue
+		}
+		key := matrixKeys[l.Job]
 		values, _ := job.Strategy.Matrix[key].([]any)
-		if !slices.ContainsFunc(values, func(v any) bool { return v == l.cell }) {
-			t.Errorf("%s: matrix %s = %v lacks the cell", l.id(), key, values)
+		if !slices.ContainsFunc(values, func(v any) bool { return v == l.Cell }) {
+			t.Errorf("%s: matrix %s = %v lacks the cell", l.ID(), key, values)
 		}
 		exclude, _ := job.Strategy.Matrix["exclude"].(string)
-		if !strings.Contains(exclude, "outputs.exclude_"+strings.ReplaceAll(l.job, "-", "_")) {
-			t.Errorf("%s: matrix exclude %q does not read the job's exclude output", l.id(), exclude)
+		if !strings.Contains(exclude, "outputs.exclude_"+strings.ReplaceAll(l.Job, "-", "_")) {
+			t.Errorf("%s: matrix exclude %q does not read the job's exclude output", l.ID(), exclude)
 		}
 	}
 	for name, job := range workflow.Jobs {
@@ -69,7 +75,7 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 				continue
 			}
 			for _, cell := range cells {
-				if !slices.ContainsFunc(catalog, func(l lane) bool { return l.job == name && l.cell == cell }) {
+				if !slices.ContainsFunc(reach.Catalog, func(l reach.Lane) bool { return l.Job == name && l.Cell == cell }) {
 					t.Errorf("%s: matrix cell %v is not in the catalog", name, cell)
 				}
 			}
@@ -78,9 +84,8 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 }
 
 // The agent sandbox's tests of a real bwrap run in a step of a tests cell that
-// tests other packages, so the plan of a change to them alone has to keep that
-// cell for what it reads besides.
-func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
+// tests other packages.
+func TestTheCellThatRunsTheRealBwrapStepTestsTheSandbox(t *testing.T) {
 	data, err := os.ReadFile("../../.github/workflows/ci.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -107,22 +112,8 @@ func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
 	if cell == "" {
 		t.Fatal("no step of one tests cell requires a real bwrap")
 	}
-	// The packages that decide the answer: the changed one, and the root
-	// package, whose tests the cell runs. Parsing them all takes seconds.
-	tracked, err := GitPaths("../..", "ls-files", "-z", "--", ":(glob)*", ":(glob)**/go.mod", "agent/sandbox")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ws, err := loadWorkspace("../..", tracked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []string{"agent/sandbox/bwrap_integration_test.go", "agent/sandbox/probe_adoption_linux_test.go"} {
-		if !slices.Contains(tracked, file) {
-			t.Fatalf("%s is not a tracked file", file)
-		}
-		if p := planLanes(ws, []string{file}); !p.runs("tests-parts/" + cell) {
-			t.Errorf("a change to %s skips %s, which runs its tests", file, cell)
-		}
+	lane := slices.IndexFunc(reach.Catalog, func(l reach.Lane) bool { return l.ID() == "tests-parts/"+cell })
+	if lane < 0 || !reach.Catalog[lane].RunsPackage("agent/sandbox", "agent") {
+		t.Errorf("a change to the sandbox skips %s, which runs its tests", cell)
 	}
 }

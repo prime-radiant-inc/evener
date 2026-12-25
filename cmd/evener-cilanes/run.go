@@ -19,12 +19,13 @@ package cilanes
 
 import (
 	"bytes"
-	"context"
 	"flag"
 	"fmt"
 	"io"
-	"os/exec"
+	"slices"
 	"strings"
+
+	"primeradiant.com/evener/cmd/evener-cilanes/reach"
 )
 
 // Run diffs --base against HEAD in --repo, writes the step outputs to
@@ -61,10 +62,15 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func classify(repo, base string, outputs, report io.Writer) error {
 	// --no-renames lists a moved file under both names, so the package it
-	// left counts as changed too.
-	changed, err := GitPaths(repo, "diff", "--name-only", "-z", "--no-renames", base+"...HEAD")
+	// left counts as changed too. Each path follows its modes.
+	raw, err := reach.GitPaths(repo, "diff", "--raw", "-z", "--no-renames", base+"...HEAD")
 	if err != nil {
 		return err
+	}
+	var changed []reach.Change
+	for entry := range slices.Chunk(raw, 2) {
+		modes := strings.Fields(entry[0])
+		changed = append(changed, reach.Change{Path: entry[1], There: strings.TrimPrefix(modes[0], ":"), Here: modes[1]})
 	}
 	p, err := planChange(repo, changed)
 	if err != nil {
@@ -74,49 +80,4 @@ func classify(repo, base string, outputs, report io.Writer) error {
 		return err
 	}
 	return p.writeOutputs(outputs)
-}
-
-// planChange plans changed, loading the workspace only when no path already
-// runs every lane: parsing it is most of the classifier's time.
-func planChange(repo string, changed []string) (plan, error) {
-	if why, ok := runsEverything(changed); ok {
-		return allLanes(why), nil
-	}
-	tracked, err := GitPaths(repo, "ls-files", "-z")
-	if err != nil {
-		return plan{}, err
-	}
-	ws, err := loadWorkspace(repo, tracked)
-	if err != nil {
-		return plan{}, err
-	}
-	return planLanes(ws, changed), nil
-}
-
-// GitPaths runs a git command that lists NUL-separated paths.
-func GitPaths(repo string, args ...string) ([]string, error) {
-	out, err := git(repo, args...)
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for p := range strings.SplitSeq(out, "\x00") {
-		if p != "" {
-			paths = append(paths, p)
-		}
-	}
-	return paths, nil
-}
-
-// git runs git in dir and returns its standard output.
-func git(dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(context.Background(), "git", args...)
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return string(out), nil
 }
