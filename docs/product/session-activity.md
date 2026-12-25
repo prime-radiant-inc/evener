@@ -852,8 +852,12 @@ a refresh of observed unknown counts. Later pages share that deadline. A page th
 completes its list always counts as progress: the saved session that answers after
 a daemon died has no counts until a list read builds them, and its list can be as
 complete as the one already shown. A summary requested before such a page and
-answered after it is read once more when it still names the count unknown, so an
-open client ends with the counts a new client reads. A summary with
+answered after it is read once more when it still names the count unknown or
+answers from another source epoch, so an open client ends with the counts a new
+client reads. A page from another source epoch than the summary's refreshes the
+summary even when its counts are known. A page also disproves a refusal that the
+session has no source to answer, so a summary refused that way is asked for once
+more; one whose request itself is refused is not. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 
