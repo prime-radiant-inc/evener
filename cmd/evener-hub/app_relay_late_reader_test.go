@@ -61,12 +61,12 @@ func requireHistoryLength(t *testing.T, got appwire.Notification, want int64) {
 // told before it takes the next update for its new cut.
 func TestHubReadTellsAClientWhatPassedWhileItWasAnswered(t *testing.T) {
 	const ref = "far:th"
-	source := &lateReaderSource{relayBroadcastSource: relayBroadcastSource{
+	source := &lateReaderSource{
 		id:            "far",
 		thread:        appwire.Thread{ID: "th", SessionID: "th", Source: "far", Evener: appwire.EvenerThread{Ref: ref}},
 		notifications: make(chan appwire.Notification),
 		canceled:      make(chan struct{}, 1),
-	}}
+	}
 	hub := newWebSourceTestServer(t, source)
 	read := func(client *appwire.Client) {
 		t.Helper()

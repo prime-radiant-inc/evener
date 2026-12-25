@@ -78,6 +78,8 @@ It restarts in place, and running sessions keep going. Pass the same `--config` 
 
 If a restart does stop your sessions, send a message to resume each one. The `resume_killed_sessions_on_boot` setting does it automatically, but it can repeat a command that already took effect, so it's off by default.
 
+A session whose process crashes while it still has your messages to run starts again by itself, even when the hub was down at the time. If it keeps crashing, the hub gives up after seven tries and the messages stay waiting. Send another message or resume the session to try again. The turn that the crash cut off runs on, so a command in it can run twice.
+
 ## Idle sessions
 
 Each session runs in its own process. After an hour with nothing to do, that process exits to free memory. Nothing is deleted: send the session a message and it starts again with its transcript, jobs and memory.

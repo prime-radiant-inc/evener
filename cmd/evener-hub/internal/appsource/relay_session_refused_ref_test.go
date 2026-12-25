@@ -28,11 +28,14 @@ const (
 // answers every parent resync with another read of the parent, as an open
 // client does. It runs inside a synctest bubble.
 type refusedRefFixture struct {
-	mu        sync.Mutex
-	refused   map[string]bool
+	mu      sync.Mutex
+	refused map[string]bool
+	// hangUp ends the connection under the next refused read.
+	hangUp    bool
 	transport *scriptedAppwireTransport
 	reads     map[string]int
 	resyncs   map[string]int
+	source    *LocalDaemonSource
 	lease     RelaySessionLease
 }
 
@@ -41,12 +44,13 @@ type refusedRefFixture struct {
 func newRefusedRefFixture(t *testing.T, lastRead string) *refusedRefFixture {
 	t.Helper()
 	source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-	f := &refusedRefFixture{refused: map[string]bool{}, reads: map[string]int{}, resyncs: map[string]int{}}
+	f := &refusedRefFixture{refused: map[string]bool{}, reads: map[string]int{}, resyncs: map[string]int{}, source: source}
 	go func() {
 		for {
 			select {
 			case <-t.Context().Done():
 				return
+			case <-daemon.unsubscribes:
 			case call := <-daemon.reads:
 				f.answer(t, call)
 			}
@@ -57,6 +61,10 @@ func newRefusedRefFixture(t *testing.T, lastRead string) *refusedRefFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The test's bubble ends with its goroutines, so the client's end with the
+	// lease, also one that still waits to read.
+	var client sync.WaitGroup
+	t.Cleanup(client.Wait)
 	t.Cleanup(lease.Close)
 	f.lease = lease
 	deliveries, err := lease.Listen(t.Context())
@@ -70,20 +78,20 @@ func newRefusedRefFixture(t *testing.T, lastRead string) *refusedRefFixture {
 		}
 		return err
 	}
-	go func() {
+	client.Go(func() {
 		for delivery := range deliveries {
 			ref := f.recordDelivery(t, delivery.Notification)
 			delivery.Acknowledge()
 			if ref == refusedRefParent {
 				// The connection can end under this read; the resync that
 				// follows asks for it again.
-				go func() {
+				client.Go(func() {
 					time.Sleep(refusedRefClientDelay)
 					_ = read(refusedRefParent)
-				}()
+				})
 			}
 		}
-	}()
+	})
 
 	for _, ref := range []string{refusedRefParent, refusedRefChild, lastRead} {
 		if err := read(ref); err != nil {
@@ -104,8 +112,14 @@ func (f *refusedRefFixture) answer(t *testing.T, call relayReadCall) {
 	f.reads[params.Ref]++
 	f.transport = call.transport
 	refuse := f.refused[params.Ref]
+	hangUp := refuse && f.hangUp
+	if hangUp {
+		f.hangUp = false
+	}
 	f.mu.Unlock()
 	switch {
+	case hangUp:
+		_ = call.transport.Close()
 	case refuse:
 		call.transport.recv <- appwire.ErrorMessage(call.request.ID, appwire.SessionUnavailable("refused"))
 	case params.Ref == refusedRefChild || params.Ref == refusedRefOther:
@@ -131,10 +145,6 @@ func (f *refusedRefFixture) recordDelivery(t *testing.T, notification appwire.No
 	defer f.mu.Unlock()
 	f.resyncs[params.Ref]++
 	return params.Ref
-}
-
-func (f *refusedRefFixture) setRefuseChild(refuse bool) {
-	f.setRefused(refusedRefChild, refuse)
 }
 
 func (f *refusedRefFixture) setRefused(ref string, refuse bool) {
@@ -180,7 +190,7 @@ func TestRelaySessionRefusedRefDoesNotRepeatOtherRefsRecovery(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newRefusedRefFixture(t, lastRead)
-				f.setRefuseChild(true)
+				f.setRefused(refusedRefChild, true)
 				f.replaceConnection(t)
 
 				parentReads, childReads, parentResyncs, childResyncs := f.settle()
@@ -199,7 +209,7 @@ func TestRelaySessionRefusedRefDoesNotRepeatOtherRefsRecovery(t *testing.T) {
 					t.Fatalf("refused ref reads %d -> %d, want it still retried", childReads, laterChildReads)
 				}
 
-				f.setRefuseChild(false)
+				f.setRefused(refusedRefChild, false)
 				_, servedChildReads, servedParentResyncs, servedChildResyncs := f.settle()
 				if servedChildReads != laterChildReads+1 || servedChildResyncs != laterChildResyncs+1 {
 					t.Fatalf("served ref: reads %d -> %d, resyncs %d -> %d, want one more of each",
@@ -219,7 +229,7 @@ func TestRelaySessionRefusedRefDoesNotRepeatOtherRefsRecovery(t *testing.T) {
 func TestRelaySessionReplacementDuringRefusedRefRetriesResyncsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newRefusedRefFixture(t, refusedRefParent)
-		f.setRefuseChild(true)
+		f.setRefused(refusedRefChild, true)
 		for replacements := 1; replacements <= 3; replacements++ {
 			f.replaceConnection(t)
 			if _, _, parentResyncs, _ := f.settle(); parentResyncs != replacements {
@@ -227,7 +237,7 @@ func TestRelaySessionReplacementDuringRefusedRefRetriesResyncsAgain(t *testing.T
 			}
 		}
 
-		f.setRefuseChild(false)
+		f.setRefused(refusedRefChild, false)
 		_, childReads, parentResyncs, childResyncs := f.settle()
 		if parentResyncs != 3 || childResyncs == 0 {
 			t.Fatalf("after the refused ref was served: parent resyncs %d, its own %d", parentResyncs, childResyncs)
@@ -242,51 +252,33 @@ func TestRelaySessionReplacementDuringRefusedRefRetriesResyncsAgain(t *testing.T
 // asking for a refused ref once no lease wants it.
 func TestRelaySessionReleasedRefusedRefEndsItsRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		source, daemon := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
-		f := &refusedRefFixture{refused: map[string]bool{}, reads: map[string]int{}, resyncs: map[string]int{}}
-		go func() {
-			for {
-				select {
-				case <-t.Context().Done():
-					return
-				case <-daemon.unsubscribes:
-				case call := <-daemon.reads:
-					f.answer(t, call)
-				}
-			}
-		}()
-		leases := map[string]RelaySessionLease{}
-		for _, ref := range []string{refusedRefParent, refusedRefChild} {
-			// A child's own lease shares its parent's session.
-			lease, err := source.acquireRelaySession(appwire.ThreadReadParams{Ref: refusedRefParent})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(lease.Close)
-			leases[ref] = lease
-			result, err := lease.Read(t.Context(), appwire.ThreadReadParams{Ref: ref, Subscribe: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			result.Handoff.Commit()
-		}
-		deliveries, err := leases[refusedRefParent].Listen(t.Context())
+		f := newRefusedRefFixture(t, refusedRefParent)
+		// A subagent's own lease shares its parent's session.
+		lease, err := f.source.acquireRelaySession(appwire.ThreadReadParams{Ref: refusedRefParent})
 		if err != nil {
 			t.Fatal(err)
 		}
-		go func() {
-			for delivery := range deliveries {
-				delivery.Acknowledge()
-			}
-		}()
+		t.Cleanup(lease.Close)
+		result, err := lease.Read(t.Context(), appwire.ThreadReadParams{Ref: refusedRefOther, Subscribe: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result.Handoff.Commit()
 
-		f.setRefuseChild(true)
+		f.setRefused(refusedRefOther, true)
 		f.replaceConnection(t)
 		f.settle()
-		leases[refusedRefChild].Close()
-		_, childReads, _, _ := f.settle()
-		if _, laterChildReads, _, _ := f.settle(); laterChildReads != childReads {
-			t.Fatalf("released ref reads %d -> %d, want none", childReads, laterChildReads)
+		retried := f.readsOf(refusedRefOther)
+		f.settle()
+		if later := f.readsOf(refusedRefOther); later == retried {
+			t.Fatalf("reads of the refused ref = %d, want it retried while its lease lives", later)
+		}
+		lease.Close()
+		f.settle()
+		released := f.readsOf(refusedRefOther)
+		f.settle()
+		if later := f.readsOf(refusedRefOther); later != released {
+			t.Fatalf("released ref reads %d -> %d, want none", released, later)
 		}
 	})
 }
@@ -323,24 +315,21 @@ func TestRelaySessionUndemandedRefusedRefEndsItsRecovery(t *testing.T) {
 }
 
 // TestRelaySessionReplacementRestartsTheRefusedRefBackoff pins that a replaced
-// connection is a new daemon to ask: its first refusals are retried as quickly
-// as those of the connection before it were at first.
+// connection is a new daemon to ask: it is asked at once, however long recovery
+// was about to wait, and its first refusals are retried as quickly as those of
+// the connection before it were at first.
 func TestRelaySessionReplacementRestartsTheRefusedRefBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newRefusedRefFixture(t, refusedRefParent)
-		f.setRefuseChild(true)
+		f.setRefused(refusedRefChild, true)
 		retriesInFirstSecond := func() int {
 			t.Helper()
 			before := f.readsOf(refusedRefChild)
 			f.replaceConnection(t)
-			first := before
-			// A pass that sleeps notices the replacement when it next looks.
-			for waited := time.Duration(0); first == before; waited += refusedRefClientDelay {
-				if waited > refusedRefRounds {
-					t.Fatal("recovery never read the refused ref on the new connection")
-				}
-				time.Sleep(refusedRefClientDelay)
-				first = f.readsOf(refusedRefChild)
+			synctest.Wait()
+			first := f.readsOf(refusedRefChild)
+			if first == before {
+				t.Fatal("recovery did not ask the new connection at once")
 			}
 			time.Sleep(time.Second)
 			return f.readsOf(refusedRefChild) - first
@@ -352,6 +341,62 @@ func TestRelaySessionReplacementRestartsTheRefusedRefBackoff(t *testing.T) {
 		f.settle()
 		if got := retriesInFirstSecond(); got < 2 {
 			t.Fatalf("retries in the first second after another replacement = %d, want %d as at first", got, want)
+		}
+	})
+}
+
+// TestRelaySessionConnectionEndingUnderARefusedRefRetryResumesAtOnce pins that
+// a connection that ends while recovery waits for the answer to a refused ref
+// does not leave the others to the backoff of that ref.
+func TestRelaySessionConnectionEndingUnderARefusedRefRetryResumesAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRefusedRefFixture(t, refusedRefParent)
+		f.setRefused(refusedRefChild, true)
+		f.replaceConnection(t)
+		parentReads, _, _, _ := f.settle()
+
+		f.mu.Lock()
+		f.hangUp = true
+		f.mu.Unlock()
+		for waited, ended := time.Duration(0), false; !ended; waited += refusedRefClientDelay {
+			if waited > refusedRefRounds {
+				t.Fatal("recovery did not retry the refused ref")
+			}
+			time.Sleep(refusedRefClientDelay)
+			synctest.Wait()
+			f.mu.Lock()
+			ended = !f.hangUp
+			f.mu.Unlock()
+		}
+		if later := f.readsOf(refusedRefParent); later == parentReads {
+			t.Fatalf("parent reads = %d, want it resumed on a new connection at once", later)
+		}
+	})
+}
+
+// TestRelaySessionRecoveryAnnouncesARefBehindARacingRead pins that a ref whose
+// recovery read waits behind another ref's read is still announced when that
+// read is the one that reconnects.
+func TestRelaySessionRecoveryAnnouncesARefBehindARacingRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRefusedRefFixture(t, refusedRefParent)
+		session := f.lease.(*relaySessionLease).session
+		<-session.commandGate
+		go func() {
+			result, err := f.lease.Read(t.Context(), appwire.ThreadReadParams{Ref: refusedRefChild, Subscribe: true})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			result.Handoff.Commit()
+		}()
+		synctest.Wait()
+		f.replaceConnection(t)
+		synctest.Wait()
+		session.commandGate <- struct{}{}
+
+		if _, _, parentResyncs, _ := f.settle(); parentResyncs != 1 {
+			t.Fatalf("parent resyncs = %d, want 1", parentResyncs)
 		}
 	})
 }

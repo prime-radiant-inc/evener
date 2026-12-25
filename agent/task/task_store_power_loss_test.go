@@ -4,7 +4,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/spf13/afero"
 	"primeradiant.com/evener/fuzz/fault"
 )
 
@@ -31,11 +30,7 @@ func TestSavedTasksOutliveAPowerCut(t *testing.T) {
 			t.Fatal(err)
 		}
 		want = append(want, name)
-		namesKept, namesLost, err := fs.AfterPowerLoss()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for cut, after := range map[string]afero.Fs{"names kept": namesKept, "names lost": namesLost} {
+		for cut, after := range fs.AfterPowerLoss() {
 			restored := NewTaskStore("/state", "session").SetFs(after)
 			if err := restored.Load(); err != nil {
 				t.Fatalf("after the %s task, %s: %v", name, cut, err)

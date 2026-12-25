@@ -2111,6 +2111,9 @@ type clientMutationStore struct {
 	interruptCallbacksCompleted map[string]struct{}
 	nextOwnerToken              uint64
 	faults                      clientMutationFaults
+	// dirNamed is set once a sync covered the name of the directory the
+	// snapshots are in, which the session may be the first to use.
+	dirNamed bool
 }
 
 type clientMutationLease struct {
@@ -2223,7 +2226,7 @@ func (s *clientMutationStore) executeAtomic(
 		retainClientMutationJournal(&next, time.Now())
 		current = next.Journal[request.ClientMutationID]
 		next.ConversationRevision = s.state.ConversationRevision + 1
-		if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
+		if _, err := s.save(next, clientMutationWriteReservation); err != nil {
 			return clientMutationLookup{}, err
 		}
 		s.commitStateLocked(next)
@@ -2246,7 +2249,7 @@ func (s *clientMutationStore) executeAtomic(
 		current.AttemptGeneration++
 		next.Journal[request.ClientMutationID] = current
 		next.ConversationRevision = s.state.ConversationRevision + 1
-		if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
+		if _, err := s.save(next, clientMutationWriteReservation); err != nil {
 			return clientMutationLookup{}, err
 		}
 		s.commitStateLocked(next)
@@ -2277,7 +2280,7 @@ func (s *clientMutationStore) executeAtomic(
 		return clientMutationLookup{}, err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed {
 		s.commitStateLocked(next)
 	}
@@ -2355,7 +2358,7 @@ func (s *clientMutationStore) reservePrepared(
 	retainClientMutationJournal(&next, time.Now())
 	record = next.Journal[request.ClientMutationID]
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
+	if _, err := s.save(next, clientMutationWriteReservation); err != nil {
 		return clientMutationLookup{}, err
 	}
 	s.commitStateLocked(next)
@@ -2425,7 +2428,7 @@ func (s *clientMutationStore) update(lease *clientMutationLease, mutate func(*cl
 	}
 
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed {
 		s.commitStateLocked(next)
 	}
@@ -2654,7 +2657,7 @@ func (s *clientMutationStore) mutateState(mutate func(*clientMutationSnapshot) e
 		return err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed || settled {
 		s.commitStateLocked(next)
 		s.unsaved = !renamed

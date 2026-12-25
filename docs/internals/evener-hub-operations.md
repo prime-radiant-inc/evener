@@ -203,7 +203,10 @@ A hub that starts under a systemd service whose KillMode would kill those
 daemons anyway says so in its startup log, once per unit and mode; a later
 boot that finds the mode safe clears the note, so a regression warns again.
 
-Sessions stopped by such a restart do not have to stay stopped. With
+A session whose daemon was killed outright with accepted messages still to run
+comes back by itself in every configuration (see [a session that crashed with
+messages to run](../product/message-recovery.md#a-session-that-crashed-with-messages-to-run)).
+The other sessions stopped by such a restart do not have to stay stopped. With
 `resume_killed_sessions_on_boot = true`, the hub records a durable live-set of
 the sessions it believes live, and each boot resumes exactly the rows whose
 daemon it finds gone: a leftover rendezvous file whose process the shared
@@ -219,7 +222,7 @@ while a turn interrupted by the serving daemon's supervisor SIGTERM is
 likewise preserved for the replacement daemon to reclaim and continue; an
 explicit Stop still settles the turn as cleanly interrupted. The knob is off by default, because an
 unattended resume can repeat a side-effectful tool call whose external effect
-already happened ([handle completion, cancellation and
+already happened, and it starts sessions no message waits in ([handle completion, cancellation and
 retries](../automation.md#handle-completion-cancellation-and-retries)). The
 live-set is recorded only while the knob is on, and a boot with the knob off
 discards it, so sessions that stopped before the knob was enabled are never

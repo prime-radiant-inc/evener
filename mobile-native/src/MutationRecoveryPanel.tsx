@@ -27,6 +27,7 @@ import { View } from "react-native";
 import { getNativeMutationRuntime, nativeMutationTargetKey } from "./nativeMutationRuntime";
 import { type NativeMutationRecoveryRuntime, useNativeMutationRecovery } from "./useNativeMutationRecovery";
 import { ErrorMessage } from "./ui";
+import { useStorageRetry } from "./useStorageRetry";
 import { Button } from "./sheet/Grouped";
 
 export type NativeMutationRecoveryStatus = MutationRecoveryKind;
@@ -216,7 +217,8 @@ export interface RecoveryPanelSurface {
 // Owns the screen's recovery state: it acquires the runtime lazily in an effect,
 // including while offline, follows the landed hook's projection, and turns the two
 // failure paths the runtime deliberately propagates - a failed acquisition and
-// a rejected discard - into visible state a Retry can clear.
+// a rejected discard - into visible state a Retry can clear. An acquisition is
+// also tried again without a press; a discard is the person's to press again.
 export function useRecoveryPanel({
 	hubId,
 	targetRef,
@@ -238,6 +240,9 @@ export function useRecoveryPanel({
 		error: unknown;
 	} | null>(null);
 	const [attempt, setAttempt] = useState(0);
+	// Counts the acquisitions tried without a press. They stay in the failure's
+	// scope, so its message holds still until one works.
+	const [acquisition, setAcquisition] = useState(0);
 	// Serializes discards so only the newest completion publishes its outcome.
 	const discardGeneration = useRef(0);
 	const scope = `${targetKey}::${attempt}`;
@@ -254,7 +259,7 @@ export function useRecoveryPanel({
 		} catch (error) {
 			setFailure({ scope, error });
 		}
-	}, [runtime, acquire, scope]);
+	}, [runtime, acquire, scope, acquisition]);
 
 	const projection = useNativeMutationRecovery(runtime, targetKey);
 	// Retry re-acquires: the landed hook re-reads whenever its runtime identity
@@ -287,6 +292,9 @@ export function useRecoveryPanel({
 	);
 
 	const localFailure = failure !== null && failure.scope === scope ? failure.error : null;
+	useStorageRetry(runtime === null && localFailure !== null ? "refused" : "working", targetKey, () =>
+		setAcquisition((value) => value + 1),
+	);
 	const error = localFailure ?? projection.error;
 	return {
 		targetKey,

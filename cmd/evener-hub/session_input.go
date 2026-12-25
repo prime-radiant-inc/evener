@@ -62,6 +62,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 	retryAfterResume := func() (appwire.TurnStartResponse, error) {
 		resolved = false
 		resp, err := attemptStart()
+		noteDelivery(cfg, params.Ref, params.ThreadID, err)
 		if err == nil {
 			return resp, nil
 		}
@@ -111,6 +112,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 
 	resp, err := attemptStart()
 	if err == nil {
+		noteDelivery(cfg, params.Ref, params.ThreadID, nil)
 		return resp, nil
 	}
 	initialPreDispatch = !resolved

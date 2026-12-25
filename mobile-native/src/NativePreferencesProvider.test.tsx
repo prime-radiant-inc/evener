@@ -9,11 +9,15 @@ const harness = vi.hoisted(() => {
 	const values = new Map<string, string>();
 	const storage = {
 		throwOnGet: false,
+		throwOnSet: false,
+		reads: 0,
 		getItemSync(key: string) {
+			storage.reads += 1;
 			if (storage.throwOnGet) throw new Error("storage unavailable");
 			return values.get(key) ?? null;
 		},
 		setItemSync(key: string, value: string) {
+			if (storage.throwOnSet) throw new Error("storage full");
 			values.set(key, value);
 		},
 		removeItemSync(key: string) {
@@ -158,7 +162,9 @@ beforeEach(() => {
 
 afterEach(() => {
 	unmountMountedTrees();
+	vi.useRealTimers();
 	harness.storage.throwOnGet = false;
+	harness.storage.throwOnSet = false;
 });
 
 describe("NativePreferencesProvider offline draft plumbing", () => {
@@ -826,5 +832,117 @@ describe("NativePreferencesProvider offline draft plumbing", () => {
 		expect(mounted.current.offlineStorageUnavailable).toBe(false);
 		expect(oldModel?.getSnapshot().keybindings.draft).not.toBeNull();
 		mounted.unmount();
+	});
+});
+
+describe("NativePreferencesProvider storage retry", () => {
+	const wait = (ms: number) =>
+		act(async () => {
+			await vi.advanceTimersByTimeAsync(ms);
+		});
+	const checkpoint = (chord: string, writeUncertain = false) => ({
+		id: "saved",
+		baseRevision: 1,
+		rules: [{ action: "session.new", chord }],
+		writeUncertain,
+	});
+	async function mountLive() {
+		vi.useFakeTimers();
+		const connection = clientFixture();
+		const provider = mountWithReadyClient(connection.client);
+		await settleConnection(connection);
+		await wait(0);
+		return { connection, provider };
+	}
+
+	it("reads the draft of an offline phone again by itself, until storage answers", async () => {
+		vi.useFakeTimers();
+		harness.storage.throwOnGet = true;
+		harness.connection = { activeProfile: { id: "hub-a" }, client: null, state: "closed" };
+		const provider = mountProvider();
+		for (const pause of [1000, 2000, 4000]) {
+			const { reads } = harness.storage;
+			await wait(pause - 1);
+			expect(harness.storage.reads).toBe(reads);
+			await wait(1);
+			expect(harness.storage.reads).toBeGreaterThan(reads);
+			expect(provider.current.offlineStorageUnavailable).toBe(true);
+		}
+		harness.storage.throwOnGet = false;
+		await wait(8000);
+		expect(provider.current.offlineStorageUnavailable).toBe(false);
+		const { reads } = harness.storage;
+		await wait(120_000);
+		expect(harness.storage.reads).toBe(reads);
+	});
+
+	it("restores the draft and the hub's shortcuts on a live connection, and leaves a later edit alone", async () => {
+		writeDraft("hub-a", checkpoint("Meta+K"));
+		harness.storage.throwOnGet = true;
+		const { connection, provider } = await mountLive();
+		expect(provider.current.snapshot?.keybindings).toMatchObject({ storageUnavailable: true, confirmed: null });
+		await wait(1000);
+		// A phone that cannot read its draft yet asks the hub for nothing.
+		expect(connection.requests).toEqual([]);
+
+		harness.storage.throwOnGet = false;
+		await wait(2000);
+		expect(provider.current.snapshot?.keybindings).toMatchObject({
+			storageUnavailable: false,
+			error: null,
+			draft: { rules: checkpoint("Meta+K").rules },
+			confirmed: { revision: 1 },
+		});
+
+		const edited = checkpoint("Meta+J").rules;
+		await act(async () => provider.current.model?.editKeybindings(edited));
+		const requests = connection.requests.length;
+		await wait(120_000);
+		expect(provider.current.snapshot?.keybindings.draft?.rules).toEqual(edited);
+		expect(connection.requests).toHaveLength(requests);
+	});
+
+	it("keeps growing the pauses while the phone reads but cannot write", async () => {
+		writeDraft("hub-a", checkpoint("Meta+K", true));
+		harness.storage.throwOnSet = true;
+		const { connection, provider } = await mountLive();
+		for (const pause of [1000, 2000, 4000, 8000]) {
+			const requests = connection.requests.length;
+			await wait(pause - 1);
+			expect(connection.requests).toHaveLength(requests);
+			await wait(1);
+			expect(connection.requests).toHaveLength(requests + 1);
+			expect(provider.current.snapshot?.keybindings.storageUnavailable).toBe(true);
+		}
+		harness.storage.throwOnSet = false;
+		await wait(16_000);
+		expect(provider.current.snapshot?.keybindings).toMatchObject({ storageUnavailable: false, writeUncertain: false });
+	});
+
+	it("stops when the hub changes, when the app goes away and when only a person can discard the record", async () => {
+		harness.storage.throwOnGet = true;
+		const { provider } = await mountLive();
+		harness.connection = { activeProfile: null, client: null, state: "closed" };
+		provider.rerender();
+		let { reads } = harness.storage;
+		await wait(120_000);
+		expect(harness.storage.reads).toBe(reads);
+
+		harness.storage.throwOnGet = false;
+		writeDraft("hub-a", { broken: true });
+		harness.connection = { activeProfile: { id: "hub-a" }, client: null, state: "closed" };
+		provider.rerender();
+		expect(provider.current.offlineDraftUnreadable).toBe(true);
+		reads = harness.storage.reads;
+		await wait(120_000);
+		expect(harness.storage.reads).toBe(reads);
+
+		harness.storage.throwOnGet = true;
+		harness.connection = { activeProfile: { id: "hub-b" }, client: null, state: "closed" };
+		provider.rerender();
+		provider.unmount();
+		reads = harness.storage.reads;
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(harness.storage.reads).toBe(reads);
 	});
 });
