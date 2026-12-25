@@ -553,9 +553,9 @@ func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
 	const rejectedMutationID = "fresh-session-rejection"
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: rejectedMutationID,
-		Input:            []appwire.InputItem{{Type: "text", Text: "reject me"}},
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. reject me"}},
 	}); err == nil {
-		t.Fatal("second AcceptClientMutationStart succeeded while a turn was active")
+		t.Fatal("a reply behind a waiting start was accepted")
 	}
 	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		pending := snapshot.PendingExecutions[mutationID]

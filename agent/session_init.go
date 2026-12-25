@@ -925,9 +925,6 @@ type RestoreSessionConfig struct {
 	// submits its row even when it equals the saved model, so the identity
 	// alone cannot tell a pick from an ordinary resume.
 	SelectedModel bool
-	// ResumedForMutation is the client mutation ID of the turn/start the hub
-	// launched this daemon for, empty when no message asked for the launch.
-	ResumedForMutation string
 	// OwnershipAlreadyAcquired keeps a host reservation alive across restore
 	// failure while still carrying AcquireSessionOwnership into the session.
 	OwnershipAlreadyAcquired    bool
@@ -1684,7 +1681,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// Preserve the saved launch origin across resume; new sessions leave it empty.
 	s.origin = meta.Origin
 
-	s.resumedForMutation = strings.TrimSpace(restoreCfg.ResumedForMutation)
 	s.restoreDurableClientMutationQueues()
 	// Seed the published committed cut from the restored store: readers must
 	// see the restored notes (and the mutation store's canonical human note)
