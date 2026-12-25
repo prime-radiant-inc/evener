@@ -520,15 +520,6 @@ type spawnConfig struct {
 	// parentItemID is the provider/tool item ID that spawned this sub-agent session.
 	parentItemID string
 
-	// parentJobActivity reports parent-observable child progress for the stable
-	// delegate that owns this session.
-	parentJobActivity func(delegateID, phase string)
-	// parentJobIntent states the child's newest tool-call intent on its own
-	// stable delegate row through the intent channel: a stated line, or the
-	// explicit empty clear at the child's execution start. A call stating no
-	// intent reports nothing.
-	parentJobIntent func(delegateID, intent string)
-
 	// descendantEvent reports every event emitted by this session to the root
 	// daemon. It is inherited unchanged by descendants, so one callback observes
 	// the whole in-process tree without consuming any child's event channel.
@@ -543,11 +534,12 @@ type spawnConfig struct {
 	descendantPublication func(sessionID string) TranscriptPublicationHooks
 
 	// parentDelegateID is the durable delegate handle that owns this child
-	// session in its parent.
+	// session in its parent. The job manager takes it at construction.
 	parentDelegateID string
 
 	// forwardJobEvent lets child job managers send nested job events to the
-	// parent manager. The forwarding behavior is installed by later phases.
+	// parent manager. The job manager takes it at construction; a later binding
+	// reaches the job manager itself.
 	forwardJobEvent func(jobstore.Event) error
 
 	// parentSteer routes runtime alias messages from a live sub-agent to its
@@ -692,7 +684,8 @@ func (c *SessionConfig) applyDefaults() {
 
 // noOneToAsk reports whether nobody can answer an ask_user question in this
 // session: no human, and no responder attached by this process.
-func (c SessionConfig) noOneToAsk() bool {
+// It takes the config by pointer for the reason interactiveRootSession does.
+func (c *SessionConfig) noOneToAsk() bool {
 	return c.NonInteractive && !c.AskResponderAttached
 }
 

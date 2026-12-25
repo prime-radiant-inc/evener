@@ -421,10 +421,7 @@ func TestListMarketplaces_ObservesTheCallersCancellation(t *testing.T) {
 	defer release()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
+	cancelOnFirstLockWait(t, cancel)
 	start := time.Now()
 	if _, err := m.ListMarketplaces(ctx); err == nil {
 		t.Fatal("ListMarketplaces returned while the store lock was held")

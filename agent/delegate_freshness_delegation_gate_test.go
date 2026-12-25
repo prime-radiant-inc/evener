@@ -111,7 +111,10 @@ func TestPluginMCPSourceSkipsTheFreshnessProbe(t *testing.T) {
 	// Not parallel: hermeticInfraEnv calls t.Setenv.
 	hermeticInfraEnv(t)
 	const cliTool = "svc__echo"
-	s := newSession(t, withConfig(SessionConfig{
+	root := realTempDirForTest(t)
+	runInfraGit(t, root, "init", "-q")
+	local := execenv.NewLocalExecutionEnvironment(root)
+	s := newSession(t, withEnv(local), withConfig(SessionConfig{
 		MaxSubagentDepth: 2,
 		// An empty but CONFIGURED directory: the child scans it again, so a
 		// server it gains during the session is one this session never saw.
@@ -122,9 +125,9 @@ func TestPluginMCPSourceSkipsTheFreshnessProbe(t *testing.T) {
 	}
 	s.setCLIMCPToolNames(map[string]bool{cliTool: true})
 	s.setManagerOnlyTools(map[string]bool{"session_control": true})
-	// Evidence that would answer "not current" if it were ever consulted, so a
-	// probe's effect would be visible as a cleared decision.
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidenceForOtherWorkspace(t))
+	// Evidence of this workspace, so a probe gets past the layer comparisons and
+	// asks git for the root, which the stalled environment below records.
+	s.setCLIMCPServers(map[string]bool{"svc": true}, evidenceFor(t, local))
 	s.setRosterExclusion(true)
 
 	// The ceiling is asserted BEFORE the refresh, because the refresh rebuilds the
@@ -144,15 +147,23 @@ func TestPluginMCPSourceSkipsTheFreshnessProbe(t *testing.T) {
 		t.Errorf("the Manager-only name survived a plugin source: %v", got)
 	}
 
+	stalled := stalledGitEnv{ExecutionEnvironment: local, started: make(chan struct{})}
+	s.mu.Lock()
+	s.env = stalled
+	s.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	returned := make(chan struct{})
 	go func() {
-		s.refreshCachesForExclusionChangeContext(context.Background())
+		s.refreshCachesForExclusionChangeContext(ctx)
 		close(returned)
 	}()
 	select {
 	case <-returned:
-	case <-time.After(delegatingProbeTripwire): // TRIPWIRE: an unverifiable plugin source still probed
-		t.Fatal("a session with an unverifiable plugin source waited on a probe whose answer its ceiling never reads")
+	case <-stalled.started:
+		cancel()
+		<-returned
+		t.Fatal("a session with an unverifiable plugin source probed for an answer its ceiling never reads")
 	}
 }
 
@@ -161,8 +172,13 @@ func TestPluginMCPSourceSkipsTheFreshnessProbe(t *testing.T) {
 // environment answers "not current".
 func evidenceForOtherWorkspace(t *testing.T) mcpconfig.ConfigEvidence {
 	t.Helper()
-	other := execenv.NewLocalExecutionEnvironment(realTempDirForTest(t))
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(other, nil, nil, nil, false, false, approveAll)
+	return evidenceFor(t, execenv.NewLocalExecutionEnvironment(realTempDirForTest(t)))
+}
+
+// evidenceFor returns the real MCP config evidence env's workspace yields now.
+func evidenceFor(t *testing.T, env execenv.ExecutionEnvironment) mcpconfig.ConfigEvidence {
+	t.Helper()
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}

@@ -107,98 +107,39 @@ func TestStoreAppendOnClosedStore(t *testing.T) {
 	}
 }
 
-// TestStoreAppendOnUnusableStore covers ensureUsableLocked's "unusable"
-// check (line 238-239) by first latching unusable via a failed rollback.
-func TestStoreAppendOnUnusableStore(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	// Latch unusable: fail sync on both the append and the rollback.
-	calls := 0
-	store.ops.sync = func(*os.File) error {
-		calls++
-		return errors.New("sync failure")
-	}
-	_, _, _ = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
-	// Now the store is latched unusable. Fix sync so the next failure is the
-	// latch, not a new sync error.
-	store.ops.sync = func(file *os.File) error { return file.Sync() }
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_beta", "")})
-	if !errors.Is(err, ErrStoreUnusable) {
-		t.Fatalf("AppendBatch on unusable store = %v, want unusable", err)
-	}
-}
-
-// TestStoreNoFile covers ensureUsableLocked's "no file" check (line 241-242).
+// TestStoreNoFile covers ensureUsableLocked's "no file" check.
 func TestStoreNoFile(t *testing.T) {
-	s := &Store{closed: false, unusable: nil, f: nil}
+	s := &Store{}
 	_, err := s.Load()
 	if err == nil || !strings.Contains(err.Error(), "no file") {
 		t.Fatalf("Load with no file = %v, want no file error", err)
 	}
 }
 
-// TestStoreRollbackTruncateFailure covers the rollback truncate failure path
-// (line 213-215) which latches the store unusable.
-func TestStoreRollbackTruncateFailure(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	// Make write fail to trigger rollback, then make truncate fail during rollback.
-	store.ops.write = func(*os.File, []byte) (int, error) {
-		return 0, errors.New("write failure")
-	}
-	store.ops.truncate = func(*os.File, int64) error {
-		return errors.New("truncate failure")
-	}
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
-	if err == nil || !strings.Contains(err.Error(), "rollback truncate") {
-		t.Fatalf("AppendBatch error = %v, want rollback truncate failure", err)
-	}
-	// Store should now be latched unusable.
-	store.ops.write = func(file *os.File, data []byte) (int, error) { return file.Write(data) }
-	store.ops.truncate = func(file *os.File, size int64) error { return file.Truncate(size) }
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_beta", "")})
-	if !errors.Is(err, ErrStoreUnusable) {
-		t.Fatalf("AppendBatch after truncate failure = %v, want unusable", err)
-	}
-}
-
-// TestStoreRollbackSyncFailureDirect covers the rollback sync failure path
-// (line 221-223) which latches the store unusable. This is tested by making
-// the write fail and the rollback sync fail.
-func TestStoreRollbackSyncFailureDirect(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	store.ops.write = func(*os.File, []byte) (int, error) {
-		return 0, errors.New("write failure")
-	}
-	store.ops.sync = func(*os.File) error {
-		return errors.New("rollback sync failure")
-	}
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
-	if err == nil || !strings.Contains(err.Error(), "rollback sync") {
-		t.Fatalf("AppendBatch error = %v, want rollback sync failure", err)
-	}
-	// Store should be latched unusable.
-	store.ops.write = func(file *os.File, data []byte) (int, error) { return file.Write(data) }
-	store.ops.sync = func(file *os.File) error { return file.Sync() }
-	_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_beta", "")})
-	if !errors.Is(err, ErrStoreUnusable) {
-		t.Fatalf("AppendBatch after rollback sync failure = %v, want unusable", err)
+// A failed append whose rollback fails too reports both causes.
+func TestStoreRollbackFailureReportsBothCauses(t *testing.T) {
+	writeErr := errors.New("write failure")
+	rollbackErr := errors.New("rollback failure")
+	for _, tc := range []struct {
+		name string
+		fail func(*fileOps)
+	}{
+		{"truncate", func(ops *fileOps) { ops.truncate = func(*os.File, int64) error { return rollbackErr } }},
+		{"sync", func(ops *fileOps) { ops.sync = func(*os.File) error { return rollbackErr } }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := Open(filepath.Join(t.TempDir(), "delegates.jsonl"))
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			store.ops.write = func(*os.File, []byte) (int, error) { return 0, writeErr }
+			tc.fail(&store.ops)
+			_, _, err = store.AppendBatch(make(State), []Event{createdEvent("dlg_alpha", "")})
+			if !errors.Is(err, writeErr) || !errors.Is(err, rollbackErr) {
+				t.Fatalf("AppendBatch error = %v, want the write's and the rollback's causes", err)
+			}
+		})
 	}
 }
 
@@ -329,17 +270,9 @@ func TestDecodeJSONLineDecodeError(t *testing.T) {
 	}
 }
 
-// TestOpenStatFailure covers the stat error path in initializeOrRecover
-// (line 138-140).
-func TestOpenStatFailure(t *testing.T) {
-	// Create a path that is a directory, not a file, so Stat on it as a file
-	// succeeds but OpenFile fails. Actually, to hit the Stat error we need
-	// the file handle's Stat to fail. The easiest way: Open succeeds but then
-	// we can't easily make Stat fail. Instead, test the OpenFile failure path.
+// A directory at the journal's path cannot be opened as one.
+func TestOpenRefusesADirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	// Make the parent directory unwritable so OpenFile with O_CREATE fails.
-	// Actually, Open already created the parent. Let's make the path itself
-	// a directory so OpenFile fails.
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
@@ -475,54 +408,46 @@ func TestStoreRecoverTrailingBatchSyncFailure(t *testing.T) {
 	}
 }
 
-// TestStoreRecoverSeekEndFailure covers the seek-end failure after recovery
-// (line 182-183).
+// Recovery that cannot return to the end of the journal fails the open.
 func TestStoreRecoverSeekEndFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	header := []byte("{\"version\":1}\n")
-	raw := append(append([]byte(nil), header...), []byte(`{"events":[{"kind`)...)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("{\"version\":1}\n{\"events\":[{\"kind"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	store := &Store{path: path, ops: defaultFileOps()}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
-	store.f = f
-	// Close the file so Seek fails.
-	_ = f.Close()
-
-	if err := store.initializeOrRecover(); err == nil || !strings.Contains(err.Error(), "seek end") {
-		// If seek didn't fail because the file is closed and ReadFile fails
-		// first, that's also acceptable coverage.
-		if err == nil {
-			t.Fatalf("initializeOrRecover = nil, want error")
-		}
+	store := &Store{path: path, f: f, ops: defaultFileOps()}
+	// The sync of the truncated tail is the last step before the seek.
+	synced := false
+	store.ops.sync = func(f *os.File) error {
+		synced = true
+		return f.Close()
+	}
+	if err := store.initializeOrRecover(); !synced || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("initializeOrRecover = %v (tail synced: %t), want the failed seek", err, synced)
 	}
 }
 
-// TestStoreRecoverReadFailure covers the ReadFile failure in
-// initializeOrRecover for a non-empty file (line 146-148).
+// A journal that cannot be read back fails the open.
 func TestStoreRecoverReadFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
 	if err := os.WriteFile(path, []byte("{\"version\":1}\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	store := &Store{path: path, ops: defaultFileOps()}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
-	store.f = f
-	// Make the file unreadable by removing read permission.
-	_ = f.Close()
-	if err := os.Chmod(path, 0o000); err != nil {
-		t.Fatalf("Chmod: %v", err)
+	t.Cleanup(func() { _ = f.Close() })
+	// The open handle still answers Stat; the path no longer reads.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("Remove: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-	if err := store.initializeOrRecover(); err == nil {
-		t.Fatalf("initializeOrRecover after closing file handle and chmod 0: expected error, got nil")
+	store := &Store{path: path, f: f, ops: defaultFileOps()}
+	if err := store.initializeOrRecover(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("initializeOrRecover = %v, want the failed read", err)
 	}
 }
 
@@ -611,40 +536,6 @@ func TestStoreRecoverFoldFailure(t *testing.T) {
 		t.Fatalf("Open = %v, want fold error", err)
 	}
 }
-
-// TestStoreCloneStateFailure covers the cloneState error path in AppendBatch
-// (line 83-85). cloneState can fail if the state contains an uncloneable
-// event, but in practice it's hard to trigger. Document that this is
-// tested indirectly. Instead, test the AppendBatch with a state that has
-// existing delegates to exercise cloneState's copy path.
-func TestStoreAppendBatchWithExistingState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	// First append creates a delegate.
-	_, state, err := store.AppendBatch(make(State), []Event{
-		createdEvent("dlg_alpha", ""),
-		startedEvent("dlg_alpha", 1, TriggerInitial),
-	})
-	if err != nil {
-		t.Fatalf("first AppendBatch: %v", err)
-	}
-	// Second append with existing state exercises cloneState.
-	_, _, err = store.AppendBatch(state, []Event{createdEvent("dlg_beta", "")})
-	if err != nil {
-		t.Fatalf("second AppendBatch: %v", err)
-	}
-}
-
-// TestStoreWriteVersionHeaderMarshalFailure covers the json.Marshal error in
-// writeVersionHeader (line 194-195). This is effectively impossible to
-// trigger with the current versionRecord type, so we document it.
-// The line is covered indirectly by the successful header write in every
-// fresh Open call (line 194->199).
 
 // TestDecodeLogTolerateTailWithNoNewline covers the tolerateUnterminatedTail
 // path where the raw has no newline and tolerance is on, but there's a

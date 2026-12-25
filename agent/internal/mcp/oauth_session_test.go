@@ -950,7 +950,7 @@ func TestManager_StandaloneGETHeaderSetupDeadline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	t.Run("headerless standalone GET fails within setup deadline instead of hanging", func(t *testing.T) {
+	t.Run("headerless standalone GET fails when setup ends instead of hanging", func(t *testing.T) {
 		t.Parallel()
 		const accessToken = "headerless-get-token"
 		oauth := newManagerOAuthServer(t)
@@ -989,7 +989,8 @@ func TestManager_StandaloneGETHeaderSetupDeadline(t *testing.T) {
 			URL:   srv.URL,
 			OAuth: &mcpauth.Config{ClientID: managerAuthClientID},
 		}
-		setupCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		// Setup ends once the GET is waiting for headers, however long the handshake took.
+		setupCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 
 		done := make(chan struct{})
@@ -1004,6 +1005,7 @@ func TestManager_StandaloneGETHeaderSetupDeadline(t *testing.T) {
 
 		select {
 		case <-getStarted:
+			cancel()
 		case <-time.After(5 * time.Second):
 			closeRelease()
 			t.Fatal("streamable standalone GET never reached server")
@@ -1012,7 +1014,7 @@ func TestManager_StandaloneGETHeaderSetupDeadline(t *testing.T) {
 		case <-done:
 		case <-time.After(3 * time.Second):
 			closeRelease()
-			t.Fatal("NewManager hung past setup deadline waiting on standalone GET response headers")
+			t.Fatal("NewManager hung past the end of setup waiting on standalone GET response headers")
 		}
 		closeRelease()
 		defer mgr.Close()

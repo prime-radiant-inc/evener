@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 	"time"
 
@@ -59,25 +58,27 @@ func TestSettleGoalOnIdle_ReportsKick(t *testing.T) {
 func TestProcessInput_InterruptStaysIdle(t *testing.T) {
 	t.Parallel()
 	c := llm.NewClient()
-	blocker := make(chan struct{})
-	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { <-blocker; return agenttest.FinalResponse("late") }))
+	called, blocker := make(chan struct{}), make(chan struct{})
+	// The reply that arrives after the interrupt asks a question, which is what
+	// would arm awaiting had the turn not been interrupted.
+	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { close(called); <-blocker; return askAwaitingResponse(req) }))
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(t.TempDir()), withConfig(SessionConfig{}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _, _ = sess.ProcessInput(ctx, "hello", nil); close(done) }()
-	time.Sleep(50 * time.Millisecond)
+	<-called
 	cancel()
 	close(blocker)
 	<-done
-	if got := sess.State(); got == SessionAwaiting {
-		t.Fatalf("interrupted turn must not arm awaiting; state = %q", got)
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("interrupted turn left state %q, want idle", got)
 	}
 }
 
 func TestProcessInput_NextInputClearsAwaiting(t *testing.T) {
 	t.Parallel()
 	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", slices.Repeat([]func(llm.Request) llm.Response{askAwaitingResponse}, 2)...))
+	c.Register(newFakeAdapter("openai", askAwaitingResponse, func(llm.Request) llm.Response { return agenttest.FinalResponse("answered") }))
 	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -92,8 +93,8 @@ func TestProcessInput_NextInputClearsAwaiting(t *testing.T) {
 	if _, err := sess.ProcessInput(ctx, "second", nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state after second clean turn = %q, want awaiting again", got)
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state after the answering turn = %q, want idle", got)
 	}
 }
 

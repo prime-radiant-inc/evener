@@ -693,6 +693,9 @@ type FeatureSet struct {
 	TranscriptDisplaySettings bool `json:"transcriptDisplaySettings,omitempty"`
 	KeybindingsSettings       bool `json:"keybindingsSettings,omitempty"`
 	ThreadStartIdempotency    bool `json:"threadStartIdempotency,omitempty"`
+	// ThreadForkIdempotency marks a hub that accepts clientMutationId on
+	// thread/fork and answers a repeated request with the fork it already made.
+	ThreadForkIdempotency bool `json:"threadForkIdempotency,omitempty"`
 	// FileInput marks a server that accepts {type:"file"} input items on
 	// input-bearing mutations and start paths.
 	FileInput bool `json:"fileInput,omitempty"`

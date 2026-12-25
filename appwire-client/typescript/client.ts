@@ -53,6 +53,17 @@ export interface AppwireClientOptions {
   // telemetry here; the client itself stays silent, and a throwing reporter is
   // contained exactly like a throwing subscriber.
   onSubscriberError?: (info: SubscriberErrorInfo) => void;
+  // Gives a first connection that fails the same backoff as one that drops:
+  // the client goes to "reconnecting" and connect() settles with the first
+  // handshake that succeeds, or rejects when the client closes. Without it a
+  // failed first connection closes the client. A protocol refusal closes it
+  // either way.
+  retryFirstConnection?: boolean;
+  // Whether nobody is looking at what this client serves. Read before each
+  // pause: in the background the pauses go on growing to
+  // RECONNECT_BACKGROUND_MAX_MS. The application calls retryNow() when it
+  // returns to the front, so the last long pause need not run out.
+  inBackground?: () => boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -143,6 +154,7 @@ export const HEARTBEAT_TIMEOUT_MS = 10_000;
 // the same outage spread their retries instead of reconnecting in lockstep.
 export const RECONNECT_BASE_MS = 250;
 export const RECONNECT_MAX_MS = 5_000;
+export const RECONNECT_BACKGROUND_MAX_MS = 60_000;
 
 // The only method allowed before the client reaches "ready". initialize is how
 // it gets there (dialAndHandshake sends it while the state is still
@@ -246,6 +258,7 @@ const FEATURE_OPTIONAL_KEYS = [
   "transcriptDisplaySettings",
   "keybindingsSettings",
   "threadStartIdempotency",
+  "threadForkIdempotency",
   "fileInput",
   "mutationStatusV1",
   "historyOutlineV1",
@@ -333,6 +346,8 @@ export class AppwireClient {
   private readonly random: () => number;
   private readonly clientInfo: { name: string; version: string };
   private readonly onSubscriberError?: (info: SubscriberErrorInfo) => void;
+  private readonly retryFirstConnection: boolean;
+  private readonly inBackground: () => boolean;
 
   private socket: WebSocketLike | null = null;
   private historyUnsupported = false;
@@ -392,6 +407,8 @@ export class AppwireClient {
     this.random = opts.random ?? Math.random;
     this.clientInfo = opts.clientInfo ?? DEFAULT_CLIENT_INFO;
     this.onSubscriberError = opts.onSubscriberError;
+    this.retryFirstConnection = opts.retryFirstConnection ?? false;
+    this.inBackground = opts.inBackground ?? (() => false);
   }
 
   get state(): ConnectionState {
@@ -690,15 +707,40 @@ export class AppwireClient {
       return await this.dialAndHandshake();
     } catch (err) {
       // Covers both a socket that never opened and a server-rejected
-      // initialize: either way the FIRST-EVER handshake failed, so this is a
-      // terminal failure — there is no prior "ready" to reconnect back to,
-      // and connect() must reject rather than retry silently.
+      // initialize. No retry can fix a protocol refusal, and a client whose
+      // owner did not ask for retries leaves a failed first connection to it.
       this.teardownFailedSocket();
-      this.noteProtocolFailure(err);
+      const refused = this.noteProtocolFailure(err);
+      if (this.retryFirstConnection && !refused && !this.isClosed()) {
+        const connected = this.nextReady();
+        this.scheduleReconnect();
+        return connected;
+      }
       this.failAllPending(err instanceof Error ? err : new Error(String(err)));
       this.setState("closed");
       throw err;
     }
+  }
+
+  // nextReady settles with the next handshake that succeeds, or rejects when
+  // the client closes first. Subscribe before scheduling the attempt it waits
+  // for: a state listener may close the client while that is being scheduled.
+  private nextReady(): Promise<InitializeResponse> {
+    return new Promise((resolve, reject) => {
+      const stopReady = this.onReady((result) => {
+        stop();
+        resolve(result);
+      });
+      const stopState = this.onStateChange((state) => {
+        if (state !== "closed") return;
+        stop();
+        reject(new ConnectionClosedError("AppwireClient: closed"));
+      });
+      const stop = () => {
+        stopReady();
+        stopState();
+      };
+    });
   }
 
   // noteProtocolFailure records the terminal reason when a handshake failure
@@ -822,16 +864,19 @@ export class AppwireClient {
 
   // scheduleReconnect arms the next backoff timer and marks the connection
   // "reconnecting". Called once when a ready connection drops (from
-  // handleSocketClose) and again after each failed attempt (from
+  // handleSocketLoss) or a retried first connection fails (from
+  // performHandshake), and again after each failed attempt (from
   // attemptReconnect), so the delay it computes doubles attempt over
-  // attempt, capped at RECONNECT_MAX_MS, until one finally succeeds. Each
+  // attempt, capped at RECONNECT_MAX_MS, or RECONNECT_BACKGROUND_MAX_MS in
+  // the background, until one finally succeeds. Each
   // delay is jittered (equal jitter) so clients dropped by the same outage do
   // not retry in lockstep: the exponential value is halved and a random
   // fraction of that half is added back, landing the delay in
   // [deterministic/2, deterministic] and so still under the same cap.
   private scheduleReconnect(): void {
     if (this.isClosed()) return;
-    const deterministic = Math.min(RECONNECT_BASE_MS * 2 ** this.reconnectAttempts, RECONNECT_MAX_MS);
+    const cap = this.inBackground() ? RECONNECT_BACKGROUND_MAX_MS : RECONNECT_MAX_MS;
+    const deterministic = Math.min(RECONNECT_BASE_MS * 2 ** this.reconnectAttempts, cap);
     const half = deterministic / 2;
     const delay = half + this.random() * half;
     this.reconnectAttempts += 1;
@@ -848,8 +893,8 @@ export class AppwireClient {
   // attemptReconnect re-dials and re-handshakes exactly like the initial
   // connect, via the same dialAndHandshake (so close() can abort it the same
   // way too, via handshakeReject). A failure here never surfaces to a
-  // caller — there is no pending connect() promise to reject once already
-  // past the first "ready" — it just schedules the next backoff attempt.
+  // caller: it schedules the next backoff attempt, and a connect() still
+  // waiting for its first handshake goes on waiting.
   // Two callers can reach this: the backoff timer firing, and retryNow() -
   // reconnectInFlight (set for this call's whole duration) is what keeps a
   // second, concurrent call from either caller from dialing a second socket
@@ -959,9 +1004,17 @@ export class AppwireClient {
     });
   }
 
+  // waitForOpen bounds the open by the ordinary request budget: a network that
+  // accepts the dial and then stays silent emits no socket event at all. The
+  // initialize request that follows carries its own deadline.
   private waitForOpen(socket: WebSocketLike): Promise<void> {
     return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => settle(new Error("AppwireClient: socket did not open in time")),
+        DEFAULT_REQUEST_TIMEOUT_MS,
+      );
       const settle = (err: Error | null) => {
+        clearTimeout(timer);
         this.handshakeReject = null;
         if (err) reject(err);
         else resolve();
@@ -996,19 +1049,20 @@ export class AppwireClient {
       this.scheduleReconnect();
       return;
     }
-    if (this.connectionState === "connecting") {
-      // The FIRST-EVER handshake's socket dropped before ever reaching
-      // ready: terminal, same as before reconnect existed. (A drop mid
-      // *reconnect* attempt also passes through here with connectionState
-      // still "reconnecting" — deliberately falls through to do nothing
-      // beyond the failAllPending above, since attemptReconnect's own
-      // try/catch is what schedules that case's next backoff.)
+    if (this.connectionState === "connecting" && !this.retryFirstConnection) {
+      // The first handshake's socket dropped and nobody asked for retries:
+      // terminal. Every other drop during a handshake needs nothing beyond
+      // the failAllPending above: the rejected initialize takes
+      // performHandshake or attemptReconnect to its own catch, which
+      // schedules the next backoff.
       this.setState("closed");
     }
   }
 
   private detachSocketHandlers(socket: WebSocketLike): void {
-    socket.onopen = null;
+    // React Native on Android ignores close() until the socket has opened, so
+    // a retired socket that still opens is closed again.
+    socket.onopen = () => socket.close();
     socket.onmessage = null;
     socket.onclose = null;
     socket.onerror = null;

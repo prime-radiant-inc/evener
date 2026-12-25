@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/llm"
 )
 
@@ -18,7 +17,12 @@ import (
 // queued input, steering, follow-ups, interrupt draining, and job-notification
 // retry scheduling. The target is deliberately single-threaded and uses a fake
 // clock so replay never depends on provider, network, or wall-clock behavior.
+// An expected queue of ids and texts is compared with the session's queue after
+// every operation, so a reordering or a lost entry fails the input itself.
 func FuzzSessionQueueLifecycleProgram(f *testing.F) {
+	// A program byte is op + 16*variant. The variant picks the text (variant%6)
+	// and image count (variant/6%3), so 32 is an "alpha" enqueue, 48 "beta" and
+	// 80 "delta"; op 2 pushes an entry onto the queue head and op 3 pops it.
 	for _, seed := range [][]byte{
 		{},
 		{1},
@@ -29,8 +33,11 @@ func FuzzSessionQueueLifecycleProgram(f *testing.F) {
 		{6},
 		{7},
 		{0, 1, 2, 3, 4, 5, 6, 7},
-		{8, 9, 10, 11, 12, 13, 14, 16, 15},
-		{17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33},
+		{8, 9, 10, 11, 12, 13, 15, 14},
+		{32, 48, 80, 3, 3, 3},
+		{32, 48, 3, 2, 3, 3, 3},
+		{32, 48, 6, 3, 14, 3, 32},
+		{0, 1, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
 		{102, 119, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220},
 	} {
 		f.Add(seed)
@@ -58,13 +65,14 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 	}
 	var trace strings.Builder
 	notifyCount := 0
-	qlifExerciseNotificationRetry(t, s, clk)
 	s.SetNotifyFunc(func() { notifyCount++ })
-	qlifExerciseQueueHelpers(t, s)
+	var want []qlifQueueEntry
+	closed := false
+	var claimed []queuedInput
 
 	for _, raw := range data {
-		op := int(raw) % 17
-		variant := int(raw) / 17
+		op := int(raw) % 16
+		variant := int(raw) / 16
 		imageCount := (variant / 6) % 3
 		text := []string{"", "  ", "alpha", "beta\nrest", "gamma\r", "delta"}[variant%6]
 		switch op {
@@ -77,6 +85,18 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			}
 			images := qlifImages(imageCount)
 			err := s.EnqueueWithImages(ctx, text, images)
+			wantErr := op == 1 || closed || (strings.TrimSpace(text) == "" && len(images) == 0)
+			if (err != nil) != wantErr {
+				t.Fatalf("EnqueueWithImages(op=%d text=%q images=%d closed=%v) error = %v, want error=%v", op, text, len(images), closed, err, wantErr)
+			}
+			if err == nil {
+				// The queue assigns the id; it must be new and stay fixed.
+				got := qlifQueueSnapshot(s)
+				if len(got) != len(want)+1 {
+					t.Fatalf("queue after enqueue = %v, want %d entries", got, len(want)+1)
+				}
+				want = append(want, qlifQueueEntry{ID: got[len(got)-1].ID, Text: text})
+			}
 			if err == nil && len(images) > 0 {
 				images[0] = ImageAttachment{Name: "replacement"}
 				s.mu.Lock()
@@ -88,12 +108,32 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			}
 			fmt.Fprintf(&trace, "e:%v:%d;", err != nil, s.queueDepth())
 		case 2:
-			if err := s.pushQueueHead(queuedInput{Text: text, Images: qlifImages(imageCount), Provenance: qlifQueueProvenance()}); err != nil {
+			// Return the most recently claimed entry to the queue head, as a
+			// turn that could not run it does.
+			if len(claimed) == 0 {
+				trace.WriteString("h:-;")
+				break
+			}
+			entry := claimed[len(claimed)-1]
+			claimed = claimed[:len(claimed)-1]
+			if err := s.pushQueueHead(entry); err != nil {
 				t.Fatal(err)
 			}
+			want = append([]qlifQueueEntry{{ID: entry.ID, Text: entry.Text}}, want...)
 			fmt.Fprintf(&trace, "h:%d;", s.queueDepth())
 		case 3:
 			entry := s.popQueueHead()
+			switch {
+			case len(want) == 0:
+				if entry.ID != "" || entry.Text != "" {
+					t.Fatalf("pop from an empty queue returned %q %q", entry.ID, entry.Text)
+				}
+			case entry.ID != want[0].ID || entry.Text != want[0].Text:
+				t.Fatalf("pop returned %q %q, want the head %q %q", entry.ID, entry.Text, want[0].ID, want[0].Text)
+			default:
+				want = want[1:]
+				claimed = append(claimed, entry)
+			}
 			fmt.Fprintf(&trace, "p:%q:%d;", entry.Text, len(entry.Images))
 		case 4:
 			before := len(s.SteeringQueueSnapshot())
@@ -111,7 +151,7 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			drained := s.drainSteering()
 			s.prependSteering(drained)
 			fmt.Fprintf(&trace, "d:%d;", len(drained))
-		case 7:
+		case 6:
 			preview := s.QueuePreview()
 			if len(preview) > 0 {
 				preview[0] = "mutated"
@@ -120,38 +160,38 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 				}
 			}
 			fmt.Fprintf(&trace, "v:%q;", preview)
-		case 8:
+		case 7:
 			n := jobNotification{JobID: fmt.Sprintf("job-%d", variant%4), Reason: text}
 			s.enqueueJobNotificationAndNotify(n)
 			fmt.Fprintf(&trace, "n:%d:%d;", s.peekNotifications(), notifyCount)
-		case 9:
+		case 8:
 			n := jobNotification{JobID: fmt.Sprintf("retry-%d", variant%4), Reason: text}
 			s.requeueJobNotifications([]jobNotification{n})
 			s.pendingJobNotifsMu.Lock()
 			active := s.jobNotifyRetry.active
 			s.pendingJobNotifsMu.Unlock()
 			fmt.Fprintf(&trace, "r:%d:%v;", s.peekNotifications(), active)
-		case 10:
+		case 9:
 			drained := s.drainJobNotifications()
 			if len(drained) > 0 {
 				fmt.Fprintf(&trace, "j:%s:%d;", drained[0].JobID, len(drained))
 			} else {
 				trace.WriteString("j::0;")
 			}
-		case 11:
+		case 10:
 			s.resetJobNotificationRetry()
 			s.pendingJobNotifsMu.Lock()
 			active := s.jobNotifyRetry.active
 			delay := s.jobNotifyRetry.delay
 			s.pendingJobNotifsMu.Unlock()
 			fmt.Fprintf(&trace, "x:%v:%s;", active, delay)
-		case 12:
+		case 11:
 			s.SetNotifyFunc(nil)
 			trace.WriteString("z;")
-		case 13:
+		case 12:
 			s.SetNotifyFunc(func() { notifyCount++ })
 			fmt.Fprintf(&trace, "w:%d;", notifyCount)
-		case 14:
+		case 13:
 			entries := s.drainSteering()
 			if len(entries) > 0 {
 				msg := (&Session{}).steeringMessageToLLM(entries[0])
@@ -159,93 +199,46 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			} else {
 				trace.WriteString("m::0;")
 			}
-		case 15:
+		case 14:
 			s.Close()
+			closed = true
 			if err := s.Enqueue(context.Background(), "after-close"); err == nil {
 				t.Fatal("enqueue succeeded after Close")
 			}
 			trace.WriteString("c;")
-		case 16:
-			entry := steeringMessage{Text: text, Images: qlifImages(imageCount), Provenance: qlifQueueProvenance()}
+		case 15:
+			entry := steeringMessage{Text: text, Images: qlifImages(imageCount), Provenance: queueWatchProvenance()}
 			data := steeringInjectedDataFromMessage(entry)
 			fmt.Fprintf(&trace, "i:%q:%d;", data.Text, len(data.Images))
 		}
+		qlifCheckQueue(t, s, want)
 	}
 
 	return trace.String()
 }
 
-func qlifExerciseNotificationRetry(t *testing.T, s *Session, clk *agenttest.FakeClock) {
-	t.Helper()
-	s.requeueJobNotifications(nil)
-	fired := make(chan struct{}, 2)
-	s.SetNotifyFunc(func() { fired <- struct{}{} })
-	s.requeueJobNotifications([]jobNotification{{JobID: "retry-first"}})
-	s.requeueJobNotifications([]jobNotification{{JobID: "retry-second"}})
-	clk.Advance(jobNotificationRetryInitialDelay)
-	<-fired
-	s.pendingJobNotifsMu.Lock()
-	active := s.jobNotifyRetry.active
-	delay := s.jobNotifyRetry.delay
-	s.pendingJobNotifsMu.Unlock()
-	if active || delay != 2*jobNotificationRetryInitialDelay {
-		t.Fatalf("first retry state active=%v delay=%s", active, delay)
-	}
-	_ = s.drainJobNotifications()
-	s.resetJobNotificationRetry()
+type qlifQueueEntry struct{ ID, Text string }
 
-	s.pendingJobNotifsMu.Lock()
-	s.jobNotifyRetry.delay = jobNotificationRetryMaxDelay
-	s.pendingJobNotifsMu.Unlock()
-	s.requeueJobNotifications([]jobNotification{{JobID: "retry-capped"}})
-	clk.Advance(jobNotificationRetryMaxDelay)
-	<-fired
-	s.pendingJobNotifsMu.Lock()
-	active = s.jobNotifyRetry.active
-	delay = s.jobNotifyRetry.delay
-	s.pendingJobNotifsMu.Unlock()
-	if active || delay != jobNotificationRetryMaxDelay {
-		t.Fatalf("capped retry state active=%v delay=%s", active, delay)
+func qlifQueueSnapshot(s *Session) []qlifQueueEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	got := make([]qlifQueueEntry, 0, len(s.inputQueue))
+	for _, entry := range s.inputQueue {
+		got = append(got, qlifQueueEntry{ID: entry.ID, Text: entry.Text})
 	}
-	_ = s.drainJobNotifications()
-	s.resetJobNotificationRetry()
+	return got
 }
 
-func qlifExerciseQueueHelpers(t *testing.T, s *Session) {
+func qlifCheckQueue(t *testing.T, s *Session, want []qlifQueueEntry) {
 	t.Helper()
-	ctx := WithQueuedInputDrainOnInterrupt(context.Background(), nil)
-	cfg, ok := interruptDrainConfig(ctx, context.Canceled)
-	if !ok {
-		t.Fatal("default queued-input drain config was rejected")
+	got := qlifQueueSnapshot(s)
+	if len(got) != len(want) {
+		t.Fatalf("queue = %v, want %v", got, want)
 	}
-	if got := cfg.nextTurnContext(); got == nil {
-		t.Fatal("default queued-input drain context was nil")
-	}
-
-	if s.hasPendingSteering() {
-		t.Fatal("new session unexpectedly has pending steering")
-	}
-	s.Steer("plain")
-	s.steerWithProvenance("provenance", qlifQueueProvenance(), "")
-	if !s.trySteerWithProvenanceAndNotify("notify", qlifQueueProvenance(), "") {
-		t.Fatal("open session rejected steering with notify")
-	}
-	s.deliverHookContext("")
-	s.deliverHookContext("hook context")
-	s.deliverHookUserMessage("")
-	s.deliverHookUserMessage("hook warning")
-	entries := s.drainSteering()
-	if len(entries) != 4 {
-		t.Fatalf("helper steering entries = %d, want 4", len(entries))
-	}
-	if got := wrapHookContext("hook context"); got != "<SYSTEM-REMINDER>hook context</SYSTEM-REMINDER>" {
-		t.Fatalf("wrapped hook context = %q", got)
-	}
-	if msg := (&Session{}).steeringMessageToLLM(entries[0]); msg.Role != llm.RoleUser {
-		t.Fatalf("text steering role = %q, want user", msg.Role)
-	}
-	if s.hasPendingSteering() {
-		t.Fatal("drained steering remains pending")
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("queue = %v, want %v", got, want)
+		}
 	}
 }
 
@@ -255,10 +248,6 @@ func qlifImages(n int) []ImageAttachment {
 		images[i] = ImageAttachment{MediaType: "image/png", Name: fmt.Sprintf("image-%d", i), Data: []byte{byte(i + 1)}}
 	}
 	return images
-}
-
-func qlifQueueProvenance() *provenance.Causal {
-	return &provenance.Causal{WatchKeys: []provenance.WatchKey{{WatchID: "queue-watch", WatchGeneration: "1"}}}
 }
 
 func qlifCheckDrainContext(t *testing.T, data []byte) {

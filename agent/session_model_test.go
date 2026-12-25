@@ -2118,6 +2118,28 @@ func TestPartialJSONStringFieldDecodesUnicodeEscapes(t *testing.T) {
 	}
 }
 
+func TestPartialJSONStringFieldDecodesCharacterEscapes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"message":"hello\nworld"}`, "hello\nworld"},
+		{`{"message":"line\nslash\/tab\t"}`, "line\nslash/tab\t"},
+		{`{"message":"say \"hi\""}`, `say "hi"`},
+	} {
+		got, ok := partialJSONStringField(tc.raw, "message")
+		if !ok || got != tc.want {
+			t.Errorf("partialJSONStringField(%s) = %q, %v, want %q", tc.raw, got, ok, tc.want)
+		}
+	}
+	for _, raw := range []string{`{"message":false}`, `{"message"}`, `{}`} {
+		if got, ok := partialJSONStringField(raw, "message"); ok {
+			t.Errorf("partialJSONStringField(%s) = %q, want no string field", raw, got)
+		}
+	}
+}
+
 func TestAssistantTextEnd_EnrichedData(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -2587,6 +2609,106 @@ func TestSingleAttemptRequestMetadataCreatesSemanticGroup(t *testing.T) {
 	}
 	if attempt.PreviousResponseIDHash != "cont-handle-v1:response_id:abc" {
 		t.Fatalf("PreviousResponseIDHash = %q", attempt.PreviousResponseIDHash)
+	}
+}
+
+func TestSingleAttemptRequestMetadataDefaultsToFullHistory(t *testing.T) {
+	t.Parallel()
+	req, attempt := singleAttemptRequestMetadata(llm.Request{Model: "gpt-5.2", Provider: "openai"})
+	if req.HistoryMode != llm.HistoryModeFullHistory || attempt.HistoryMode != llm.HistoryModeFullHistory {
+		t.Fatalf("history mode = request %q, attempt %q, want full history", req.HistoryMode, attempt.HistoryMode)
+	}
+	if attempt.AttemptGroupID == "" || attempt.RequestModel != "gpt-5.2" {
+		t.Fatalf("attempt = %+v, want a group id and the request model", attempt)
+	}
+}
+
+// The recorded input count adds cache reads and writes to the plain input,
+// never falls below the full-history estimate, and is withheld when the
+// response ran a server-side web search or the count is not positive.
+func TestEffectiveRecordedInputTokens(t *testing.T) {
+	t.Parallel()
+	read, write, zero := 7, 5, 0
+	for _, tc := range []struct {
+		name       string
+		usage      llm.Usage
+		estimate   int
+		webSearch  bool
+		wantTokens int
+		wantRecord bool
+	}{
+		{name: "plain input", usage: llm.Usage{InputTokens: 10}, wantTokens: 10, wantRecord: true},
+		{name: "cache reads and writes add to input", usage: llm.Usage{InputTokens: 10, CacheReadTokens: &read, CacheWriteTokens: &write}, wantTokens: 22, wantRecord: true},
+		{name: "estimate raises a smaller count", usage: llm.Usage{InputTokens: 1}, estimate: 100, wantTokens: 100, wantRecord: true},
+		{name: "estimate never lowers a larger count", usage: llm.Usage{InputTokens: 500}, estimate: 100, wantTokens: 500, wantRecord: true},
+		{name: "empty usage records nothing", usage: llm.Usage{}},
+		{name: "zero cache counts record nothing", usage: llm.Usage{CacheReadTokens: &zero, CacheWriteTokens: &zero}},
+		{name: "web search records nothing", usage: llm.Usage{InputTokens: 10}, estimate: 100, webSearch: true},
+	} {
+		tokens, record := effectiveRecordedInputTokens(tc.usage, tc.estimate, tc.webSearch)
+		if tokens != tc.wantTokens || record != tc.wantRecord {
+			t.Errorf("%s: effectiveRecordedInputTokens = (%d, %v), want (%d, %v)", tc.name, tokens, record, tc.wantTokens, tc.wantRecord)
+		}
+	}
+}
+
+func TestResponseHasServerWebSearch(t *testing.T) {
+	t.Parallel()
+	if responseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText, Text: "answer"}}) {
+		t.Fatal("a text-only response was read as a web search")
+	}
+	if !responseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText}, {Kind: llm.ContentWebSearch}}) {
+		t.Fatal("a response with a web-search part was not detected")
+	}
+}
+
+// A profile whose row does not serve provider-native web search never enables
+// it; one that does enables it for a session with no sandbox.
+func TestProviderWebSearchEnabledFollowsTheProfileCapability(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	if s.providerWebSearchEnabled(withWebSearch(NewOpenAIProfile("gpt-5.2"), false)) {
+		t.Fatal("web search was enabled for a profile that does not serve it")
+	}
+	if !s.providerWebSearchEnabled(withWebSearch(NewOpenAIProfile("gpt-5.2"), true)) {
+		t.Fatal("web search was disabled for a profile that serves it")
+	}
+}
+
+// Compaction checkpoints and summaries are user-role messages the model sees
+// in place, in order; the harness context before them is unchanged.
+func TestExpandHistoryKeepsCompactionTurnsInOrder(t *testing.T) {
+	t.Parallel()
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint")),
+		schema.NewTurn(schema.TurnSummary, llm.User("summary")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("next")),
+	}
+	got := expandHistory(turns, replayScope{})
+	if len(got) != 3 || got[0].Text() != "checkpoint" || got[1].Text() != "summary" || got[2].Text() != "next" {
+		t.Fatalf("expanded history = %#v, want checkpoint, summary, next in order", got)
+	}
+}
+
+// A continuation delta keeps only the leading system and developer messages of
+// the full request, then every message the delta turns expand to.
+func TestResponsesContinuationDeltaMessagesKeepLeadingInstructionsAndEveryDeltaTurn(t *testing.T) {
+	t.Parallel()
+	base := []llm.Message{llm.System("system"), llm.Developer("developer"), llm.User("old")}
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("input")),
+		schema.NewTurn(schema.TurnSteering, llm.User("steer")),
+		schema.NewTurn(schema.TurnToolResults, llm.Message{Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "ignored"},
+			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call", Name: "read_file", Content: "output"}},
+		}}),
+	}
+	got := responsesContinuationDeltaMessages(base, turns)
+	if len(got) != 5 || got[0].Role != llm.RoleSystem || got[1].Role != llm.RoleDeveloper || got[2].Text() != "input" || got[3].Text() != "steer" || got[4].Role != llm.RoleTool {
+		t.Fatalf("delta messages = %#v, want system, developer, input, steer, tool result", got)
+	}
+	if kinds := responsesContinuationTurnKinds(turns); !slices.Equal(kinds, []string{string(schema.TurnUserInput), string(schema.TurnSteering), string(schema.TurnToolResults)}) {
+		t.Fatalf("turn kinds = %v, want one per delta turn in order", kinds)
 	}
 }
 

@@ -314,7 +314,8 @@ func storageFixtureSnapshot(t *testing.T, root string) map[string]storageFixture
 			return err
 		}
 		value := storageFixtureEntry{Mode: info.Mode()}
-		if !entry.IsDir() {
+		// A running hub's socket has no content to read.
+		if !entry.IsDir() && name != "hub.sock" {
 			value.Data, err = os.ReadFile(path)
 			if err != nil {
 				return err

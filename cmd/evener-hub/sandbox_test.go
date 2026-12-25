@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -67,6 +68,21 @@ type sandbox struct {
 	CWD           string // the seeded session's working dir, inside Root
 	Secret        []byte // planted ABOVE CWD; the path-escape oracle's tripwire
 	ProvidersPath string // providers.toml the instances controller mutates, inside Root
+}
+
+// installDenyTransport swaps http.DefaultTransport for a recording deny-dialer
+// for the lifetime of tb and restores it on cleanup. It is the network tripwire
+// for the self-test (*testing.T) and the fuzz targets (*testing.F). The hub's
+// source registry and the auth controller both dial through http.DefaultClient
+// (nil Transport falls through to http.DefaultTransport), so any stray dial
+// lands here and is both blocked and counted.
+func installDenyTransport(tb testing.TB) *denyTransport {
+	tb.Helper()
+	deny := &denyTransport{}
+	orig := http.DefaultTransport
+	http.DefaultTransport = deny
+	tb.Cleanup(func() { http.DefaultTransport = orig })
+	return deny
 }
 
 // newSandbox builds the contained hub. It accepts testing.TB so both the B0

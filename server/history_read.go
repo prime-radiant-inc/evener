@@ -544,8 +544,8 @@ func (h *threadHistory) outlineSince(held appwire.SnapshotIdentity, limit int) (
 			changes.Items = append(changes.Items, candidate.Item)
 		}
 		snapshot = appwire.SnapshotIdentity{Incarnation: delta.Incarnation, Length: delta.Length}
-		fits = true
 		frontier, err = idx.ExecutionFrontier()
+		fits = err == nil
 		return err
 	})
 	if err != nil {

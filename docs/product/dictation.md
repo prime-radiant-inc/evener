@@ -74,7 +74,7 @@ Hub for transcription and the provider's own data policies apply.
 ## Client contract
 
 Send `POST /api/speech/transcribe` on the Hub listener with normal Hub
-authentication. Paired clients use `Authorization: Bearer <hub-token>`.
+authentication. Paired clients use `Authorization: Bearer <credential>`, with the secret they got when they paired.
 Use HTTPS or a direct connection whose local and remote addresses are
 loopback or Tailscale addresses. A supplied Origin must match the request host.
 

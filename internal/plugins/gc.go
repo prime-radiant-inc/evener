@@ -13,8 +13,6 @@ import (
 
 var (
 	gcAcquireLock = acquireLock
-	gcReadDir     = os.ReadDir
-	gcRemoveAll   = os.RemoveAll
 )
 
 // referencedInstallPaths is the set of materialized directories named by the
@@ -95,7 +93,7 @@ func (m *Manager) Gc(ctx context.Context) ([]string, error) {
 	// beneath a candidate is live data the sweep must keep, the same protection
 	// RemoveMarketplace's own clone sweep applies. A read failure here is
 	// returned rather than reported as a successful clone sweep.
-	if cloneEnts, err := gcReadDir(m.marketplacesDir()); err != nil {
+	if cloneEnts, err := os.ReadDir(m.marketplacesDir()); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return removed, fmt.Errorf("reading marketplaces directory: %w", err)
 		}
@@ -126,7 +124,7 @@ func (m *Manager) Gc(ctx context.Context) ([]string, error) {
 			if present, protect := m.sweepDestroysSource(protectedSources, dir); !present || protect {
 				continue
 			}
-			if err := gcRemoveAll(dir); err != nil {
+			if err := os.RemoveAll(dir); err != nil {
 				return removed, fmt.Errorf("removing %s: %w", dir, err)
 			}
 			removed = append(removed, dir)
@@ -147,7 +145,7 @@ func (m *Manager) Gc(ctx context.Context) ([]string, error) {
 // reclaimPublicationStaging removes abandoned .staging- containers beneath
 // each publishing/<marketplace>/<plugin> directory.
 func (m *Manager) reclaimPublicationStaging() {
-	marketplaces, err := gcReadDir(filepath.Join(m.Root, publishingDirName))
+	marketplaces, err := os.ReadDir(filepath.Join(m.Root, publishingDirName))
 	if err != nil {
 		return
 	}
@@ -155,7 +153,7 @@ func (m *Manager) reclaimPublicationStaging() {
 		if !marketplace.IsDir() {
 			continue
 		}
-		plugins, err := gcReadDir(filepath.Join(m.Root, publishingDirName, marketplace.Name()))
+		plugins, err := os.ReadDir(filepath.Join(m.Root, publishingDirName, marketplace.Name()))
 		if err != nil {
 			continue
 		}
@@ -165,7 +163,7 @@ func (m *Manager) reclaimPublicationStaging() {
 			}
 			dir := filepath.Join(m.Root, publishingDirName, marketplace.Name(), plugin.Name())
 			for _, staging := range m.abandonedStagingWithPrefix(dir, publicationStagingPrefix) {
-				_ = gcRemoveAll(staging)
+				_ = os.RemoveAll(staging)
 			}
 		}
 	}

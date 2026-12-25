@@ -1129,7 +1129,7 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		return route.withInputEstimate(req), nil, nil
 	}
 
-	candidate, anchorDecision := selectResponsesContinuationAnchorCandidate(s.cfg, historyTurns)
+	candidate, anchorDecision := selectResponsesContinuationAnchorCandidate(s.configSnapshot(), historyTurns)
 	if anchorDecision.HistoryMode == llm.HistoryModeResponsesDelta &&
 		responsesContinuationCandidateMatchesPlan(candidate, plan) {
 		fullHistory := append([]llm.Message(nil), req.Messages...)
@@ -1285,7 +1285,7 @@ func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages b
 			return llm.IsImageMediaType(mediaType) && !llm.ToolResultImageEncodable(res.Protocol, data, mediaType)
 		},
 	}
-	if dropImages && s != nil && !isVisionDisabledSetting(s.cfg.VisionModel) {
+	if dropImages && s != nil && !isVisionDisabledSetting(s.VisionModel()) {
 		scope.annotateLatchedImageDrop = func(tr *llm.ToolResultData) string {
 			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
 				return ""

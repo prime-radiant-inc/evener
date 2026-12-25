@@ -633,7 +633,7 @@ func (l LaunchConfigLayer) MarshalJSON() ([]byte, error) {
 	type alias LaunchConfigLayer
 	a := alias(l)
 	a.ModelFallbacks = nil
-	raw, err := marshalLaunchConfig(a)
+	raw, err := json.Marshal(a)
 	if err != nil {
 		return nil, err
 	}
@@ -641,22 +641,16 @@ func (l LaunchConfigLayer) MarshalJSON() ([]byte, error) {
 		return raw, nil
 	}
 	var obj map[string]json.RawMessage
-	if err := unmarshalLaunchConfig(raw, &obj); err != nil {
+	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	modelFallbacks, err := marshalModelFallbacks(l.ModelFallbacks)
+	modelFallbacks, err := json.Marshal(l.ModelFallbacks)
 	if err != nil {
 		return nil, err
 	}
 	obj["modelFallbacks"] = modelFallbacks
-	return marshalLaunchConfig(obj)
+	return json.Marshal(obj)
 }
-
-var (
-	marshalLaunchConfig   = json.Marshal
-	unmarshalLaunchConfig = json.Unmarshal
-	marshalModelFallbacks = json.Marshal
-)
 
 // MCPServerSpec mirrors launchconfig.MCPServerSpec on the wire.
 type MCPServerSpec struct {
