@@ -249,6 +249,24 @@ func TestRegisterAskTool_NonInteractive(t *testing.T) {
 	}
 }
 
+// TestAskUserAcceptsItsOwnErrorExample: a rejected ask_user call shows the model
+// this example to copy, so the tool must accept it.
+func TestAskUserAcceptsItsOwnErrorExample(t *testing.T) {
+	t.Parallel()
+	var example map[string]any
+	if err := json.Unmarshal([]byte(minimalExampleQuestionsArray()), &example); err != nil {
+		t.Fatalf("example is not a JSON object: %v", err)
+	}
+	reg := tool.NewRegistry()
+	registerAskTool(reg, newAskTestSession(t, SessionConfig{}), &toolDeps{
+		abort: func(context.Context) error { return nil },
+	})
+	res := reg.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), askUserCall("c1", example))
+	if res.IsError {
+		t.Fatalf("ask_user rejected its own example: %+v", res)
+	}
+}
+
 // abortError is a simple error type for the abort test.
 type abortError string
 
