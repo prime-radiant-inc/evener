@@ -759,7 +759,7 @@ func saveSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 // writer in another process.
 func withSessionMetaCrossProcessLock(fs afero.Fs, dir, id string, fn func() error) error {
 	sessDir := SessionsDir(dir)
-	if err := fs.MkdirAll(sessDir, 0o755); err != nil {
+	if err := fsatomic.MkdirAllFS(fs, sessDir, 0o755); err != nil {
 		return fmt.Errorf("create sessions dir: %w", err)
 	}
 	return withExistingSessionsDirLock(fs, dir, id, fn)
@@ -824,14 +824,7 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 		return fmt.Errorf("marshal session meta: %w", err)
 	}
 
-	path := SessionMetaPath(dir, meta.ID)
-	err = fsatomic.WriteFS(fs, path, data, 0o644)
-	if err == nil && created {
-		// The name of a new sessions directory is part of the first save.
-		if syncErr := fsatomic.SyncDirFS(fs, filepath.Dir(filepath.Dir(path))); syncErr != nil {
-			err = fmt.Errorf("%w: %w", fsatomic.ErrPublished, syncErr)
-		}
-	}
+	err = fsatomic.WriteFS(fs, SessionMetaPath(dir, meta.ID), data, 0o644)
 	// A save whose directory entry is not confirmed can only be lost to the one
 	// it replaced, which is whole. The first save has none to fall back on, and
 	// a session without the file is not found again.

@@ -171,7 +171,7 @@ func persistThreadClearJournal(path string, records map[string]threadClearRecord
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create thread clear journal directory: %w", err)
 	}
 	ids := make([]string, 0, len(records))
