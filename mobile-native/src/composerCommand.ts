@@ -6,6 +6,7 @@ import {
 	hasForeignHarness,
 	matchBuiltinInvocation,
 	mergeSlashCommands,
+	mutationErrorData,
 } from "@evener/appwire-client";
 import type { ComposerMention, InputItem, ThreadClearResponse } from "@evener/appwire-client";
 import type { MobileConversation } from "./projectedRows";
@@ -80,7 +81,8 @@ export function builtinComposerItems(session: ComposerCommandSession) {
 
 export class CommandArgumentError extends Error {}
 
-/** A command the phone refused before anything left it: its text goes back to
+/** A command that ran nowhere, because the phone refused it before anything
+ * left it or the hub answered that it did not take it: its text goes back to
  * the composer to try again, rather than standing as a send to confirm. It is
  * a CommandArgumentError so the screen shows its message like any refusal; a
  * handler that treats it differently tests for it first, as the restore in
@@ -177,8 +179,16 @@ export async function submitComposerCommand(
 			match.argsText.trim() ? `/${id}: unknown value "${match.argsText.trim()}"` : `/${id} needs a value`,
 		);
 	if (id === "clear") {
+		const session = context.turn();
+		if (!session || !composerCommandAvailable(match.command, session))
+			throw new CommandArgumentError("/clear is not available right now");
 		operation = async () => {
-			const response = await service.clear();
+			const response = await service.clear().catch((error: unknown) => {
+				// The hub answered that nothing was cleared, so nothing is left to confirm.
+				if (error instanceof Error && mutationErrorData(error)?.mutationOutcome === "notAccepted")
+					throw new CommandNotSentError(`Couldn't clear the session: ${error.message}`);
+				throw error;
+			});
 			afterSubmit = () => context.cleared(response);
 		};
 	} else if (id === "aside") {
