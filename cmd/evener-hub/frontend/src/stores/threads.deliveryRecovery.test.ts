@@ -636,8 +636,17 @@ async function loseAnswer(saved: ThreadReadResponse, opened = readResponse("ref_
   return { storage, fake };
 }
 
-test("a message with no answer goes again under its id, before later ones, once no daemon runs its session", async () => {
-  const { storage, fake } = await loseAnswer(savedRead());
+test.each([
+  { read: "at the first read", parked: false },
+  { read: "after a read that could not tell", parked: true },
+])("with no daemon, a message with no answer goes again under its id before later ones, $read", async ({ parked }) => {
+  const mayRun = { servedFrom: "saved-index", fallbackReason: "live-read-failed" };
+  const { storage, fake } = await loseAnswer(savedRead(parked ? mayRun : undefined));
+  if (parked) {
+    await threadsStore.getState().refreshThread("ref_a");
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a"))[0]?.state === "blockedUnknown");
+    fake.on("thread/read", () => savedRead());
+  }
   const next = await storage.enqueueIntent({
     targetRef: "ref_a",
     method: "turn/queue",
