@@ -49,7 +49,7 @@ func (s *Session) ClientMutationProjectionSnapshot() (appwire.QueueState, []appw
 	if s == nil || s.clientMutations == nil {
 		return appwire.QueueState{}, nil, 0
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, snapshot.ConversationRevision
 }
@@ -522,7 +522,7 @@ func (s *Session) carrierSteerOutcome(identity queuedClientMutationIdentity) car
 	if identity.ClientMutationID == "" || s.clientMutations == nil {
 		return carrierSteerDelivered
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	s.mu.Lock()
 	recorded, inFlight := s.steeringInFlight[identity.ClientMutationID]
 	s.mu.Unlock()
@@ -698,7 +698,7 @@ func queueResponseFromRecord(threadID string, record clientMutationRecord, dispo
 func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	if snapshot.QueueRevision < s.publishedQueueRevision {
 		return
 	}
@@ -1451,7 +1451,7 @@ func takeClientMutationQueueEntries(
 func (s *Session) reflectDurableClientSteering() {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	client := clientSteeringFromSnapshot(snapshot)
 	s.mu.Lock()
 	daemon := s.steeringQueue[:0]
@@ -1649,7 +1649,7 @@ func (s *Session) restoreDurableClientMutationQueues() {
 	}); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore client mutations failed: %v", err)})
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	s.inputQueue = make([]queuedInput, 0, len(snapshot.InputQueue))
 	for _, entry := range snapshot.InputQueue {
 		s.inputQueue = append(s.inputQueue, queuedInputFromClientMutation(entry))
@@ -1688,7 +1688,7 @@ func (s *Session) clientMutationUserTranscriptIncorporated(clientMutationID, sta
 	if clientMutationID == "" || s.clientMutations == nil {
 		return false
 	}
-	pending, ok := s.clientMutations.snapshot().PendingExecutions[clientMutationID]
+	pending, ok := s.clientMutations.committed().PendingExecutions[clientMutationID]
 	return ok &&
 		(pending.Method == clientMutationMethodQueue || pending.Method == clientMutationMethodStart) &&
 		pending.ExecutionState == "incorporated" &&
@@ -1717,7 +1717,7 @@ func (s *Session) claimedQueuedRecordedInTranscript() map[string]bool {
 		return nil
 	}
 	var recorded map[string]bool
-	for id, pending := range s.clientMutations.snapshot().PendingExecutions {
+	for id, pending := range s.clientMutations.committed().PendingExecutions {
 		if pending.Method != clientMutationMethodQueue || pending.ExecutionState != "claimed" {
 			continue
 		}

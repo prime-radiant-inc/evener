@@ -645,7 +645,7 @@ func (s *HeadlessClientMutationStore) finishInterruptMutation(
 			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
 		}
 	}
-	current := s.store.snapshot().Journal[params.ClientMutationID]
+	current := s.store.committed().Journal[params.ClientMutationID]
 	if current.OperationState == clientMutationOperationTerminal {
 		s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
 		return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
@@ -665,7 +665,7 @@ func (s *HeadlessClientMutationStore) finishInterruptMutation(
 		*record = terminal
 		return nil
 	}); err != nil {
-		current := s.store.snapshot().Journal[params.ClientMutationID]
+		current := s.store.committed().Journal[params.ClientMutationID]
 		if current.OperationState == clientMutationOperationTerminal {
 			s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
 			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
@@ -673,5 +673,5 @@ func (s *HeadlessClientMutationStore) finishInterruptMutation(
 		return appwire.TurnInterruptResponse{}, err
 	}
 	s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
-	return interruptResponseFromRecord(s.store.snapshot().Journal[params.ClientMutationID], appwire.MutationDispositionApplied)
+	return interruptResponseFromRecord(s.store.committed().Journal[params.ClientMutationID], appwire.MutationDispositionApplied)
 }

@@ -1170,7 +1170,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		} else {
 			t.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
 			if s.clientMutations != nil && msg.ClientMutationID != "" {
-				record := s.clientMutations.snapshot().Journal[msg.ClientMutationID]
+				record := s.clientMutations.committed().Journal[msg.ClientMutationID]
 				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, record.AnswerToTurnIDs...)
 			}
 			if activeExecution != "" {
@@ -1418,7 +1418,7 @@ func (s *Session) activeTurnOwner() string {
 	if execution.running {
 		return execution.turnID
 	}
-	return s.clientMutations.snapshot().ActiveTurnID
+	return s.clientMutations.committed().ActiveTurnID
 }
 
 // appendSteeringTurnDurably records a daemon steering turn through the synced

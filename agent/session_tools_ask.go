@@ -422,7 +422,7 @@ func (s *Session) steeringCarrierClaimAnswersAsk(identity queuedClientMutationId
 	if !identity.SteeringCarrier || identity.ClientMutationID == "" || s.clientMutations == nil {
 		return true
 	}
-	journal := s.clientMutations.snapshot().Journal
+	journal := s.clientMutations.committed().Journal
 	if _, ok := journal[identity.ClientMutationID]; !ok {
 		return false
 	}

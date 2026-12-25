@@ -256,9 +256,10 @@ func steeringOriginFromJournal(journal map[string]clientMutationRecord, id strin
 // A recorded kind decides. Otherwise the persisted mutation method decides:
 // notes/human/set is the note write, and any other named method (turn/steer, a
 // drain or a promote) is ordinary steering, so a kindless steer whose text merely
-// imitates the prefix keeps its bytes. Only when neither field was persisted --
-// a record older than both, or a turn carrying neither -- does the write-path
-// text shape remain the sole marker. Only note-origin steering is normalized:
+// imitates the prefix keeps its bytes. Only when neither field is known --
+// a record older than both, or a turn with no kind whose journal record is
+// missing or was dropped by retention -- does the write-path text shape remain
+// the sole marker. Only note-origin steering is normalized:
 // ordinary steering keeps the bytes the user typed, which is what the live path
 // and the persisted transcript already show.
 func (o steeringOrigin) isHumanNoteSteer(text string) bool {
@@ -272,10 +273,11 @@ func (o steeringOrigin) isHumanNoteSteer(text string) bool {
 		// ordinary steering even when no kind was recorded.
 		return o.method == clientMutationMethodNotesHumanSet
 	}
-	// Neither provenance was persisted, so the exact shape the write path emits
-	// is the only marker left: the prefix followed by the space the note text
+	// Neither provenance is known, so the exact shape the write path emits is
+	// the only marker left: the prefix followed by the space the note text
 	// always comes after. A user text imitating that shape exactly is
-	// indistinguishable and stays a documented ambiguity for these records alone.
+	// indistinguishable and stays a documented ambiguity for this steering
+	// alone.
 	return strings.HasPrefix(text, humanNoteSteerPrefix+" ")
 }
 

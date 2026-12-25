@@ -128,19 +128,22 @@ func TestValidateClientMutationSnapshot_NoMethod(t *testing.T) {
 	}
 }
 
-// TestValidateClientMutationSnapshot_EmptyPayloadNonTerminal covers the
-// no-payload-outside-terminal/rejected branch (line 304-308).
+// Only an in-flight record needs its payload: a settled one is recognised by
+// the payload hash.
 func TestValidateClientMutationSnapshot_EmptyPayloadNonTerminal(t *testing.T) {
 	t.Parallel()
 	s := validPersistSnapshot("session-1")
 	rec := validPersistRecord("mutation-1")
 	rec.Payload = nil
-	rec.PayloadHash = ""
 	rec.OperationState = clientMutationOperationInFlight
 	s.Journal["mutation-1"] = rec
-	if err := validateClientMutationSnapshot(s, "session-1"); err == nil ||
-		!contains(err.Error(), "no payload outside terminal or rejected state") {
-		t.Fatalf("expected no-payload error, got %v", err)
+	if err := validateClientMutationSnapshot(s, "session-1"); err == nil {
+		t.Fatal("in-flight record without a payload was accepted")
+	}
+	rec.OperationState = clientMutationOperationApplied
+	s.Journal["mutation-1"] = rec
+	if err := validateClientMutationSnapshot(s, "session-1"); err != nil {
+		t.Fatalf("applied record that kept its payload hash was refused: %v", err)
 	}
 }
 
