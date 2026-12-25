@@ -93,7 +93,8 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		// process groups running, so the same announcement reaps them (#4843).
 		// The reap runs off this path because it reads journals and signals process
 		// groups, and the announcement owes it no ordering; it is idempotent, so
-		// one cut short by a hub exit is finished by the next start's sweep.
+		// one cut short by a hub exit is finished by the next start's sweep. It
+		// comes before the restart, whose daemon may start jobs of its own.
 		stillLive := sessionStillLive(roster)
 		roster.SetOnSessionGone(func(gone hubcore.LiveEntry) {
 			if cfg.Past != nil {
@@ -103,7 +104,12 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 			if cfg.ScratchReconcile != nil {
 				cfg.ScratchReconcile()
 			}
-			go reapDepartedSession(stillLive, cfg.ReapSessionJobs, gone)
+			go func() {
+				reapDepartedSession(stillLive, cfg.ReapSessionJobs, gone)
+				if cfg.RestartCrashed != nil {
+					cfg.RestartCrashed(gone)
+				}
+			}()
 		})
 		registry.Add(local)
 	}
@@ -2000,7 +2006,9 @@ func registerThreadHandlers(
 		if err := validateHubVoicePresentation(ctx, params.Input, appwire.MethodTurnStart, params.ExpectedInstanceID); err != nil {
 			return appwire.TurnStartResponse{}, err
 		}
-		return operations.Start(ctx, params)
+		resp, err := operations.Start(ctx, params)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, params.ThreadID, err)
+		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnSteer, func(ctx context.Context, params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
 		if params.ManagerProof != nil {
@@ -2009,17 +2017,15 @@ func registerThreadHandlers(
 		if err := validateHubVoicePresentation(ctx, params.Input, appwire.MethodTurnSteer, params.ExpectedInstanceID); err != nil {
 			return appwire.TurnSteerResponse{}, err
 		}
-		return operations.Steer(ctx, params)
+		resp, err := operations.Steer(ctx, params)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, params.ThreadID, err)
+		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnInterrupt, func(ctx context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 		if err := requireClientMutationID(params.ClientMutationID); err != nil {
 			return appwire.TurnInterruptResponse{}, err
 		}
-		resp, err := relayOwnedMutation(ctx, cfg, sources, params.Ref, params.ThreadID, params.ClientMutationID, func(source appsource.Source) (appwire.TurnInterruptResponse, error) {
-			return source.InterruptTurn(ctx, params)
-		})
-		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
-		return resp, err
+		return interruptTurnControl(ctx, cfg, sources, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, operations.resolveACPPermission)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
@@ -2044,7 +2050,9 @@ func registerThreadHandlers(
 		if err := validateHubVoicePresentation(ctx, params.Input, appwire.MethodTurnQueue, params.ExpectedInstanceID); err != nil {
 			return appwire.TurnQueueResponse{}, err
 		}
-		return operations.Queue(ctx, params)
+		resp, err := operations.Queue(ctx, params)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, "", err)
+		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnDrainAsSteer, func(ctx context.Context, params appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
 		if params.ManagerProof != nil {
@@ -2066,13 +2074,16 @@ func registerThreadHandlers(
 			return source.DrainAsSteer(ctx, params)
 		})
 		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, "", err)
 		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnPromoteQueuedAsSteer, func(ctx context.Context, params appwire.TurnPromoteQueuedAsSteerParams) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
 		if params.ManagerProof != nil {
 			return appwire.TurnPromoteQueuedAsSteerResponse{}, appwire.InvalidParams("actor metadata is not a human input argument")
 		}
-		return promoteQueuedControl(ctx, cfg, sources, params)
+		resp, err := promoteQueuedControl(ctx, cfg, sources, params)
+		endCrashRestartHoldAfterMessage(cfg, params.Ref, "", err)
+		return resp, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodTurnCancelQueued, func(ctx context.Context, params appwire.TurnCancelQueuedParams) (appwire.TurnCancelQueuedResponse, error) {
 		if params.Index < 0 {

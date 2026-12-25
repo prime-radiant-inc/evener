@@ -79,7 +79,7 @@ api_log = false
 | `daemon_idle_timeout` | `"1h"` | Idle retirement of session processes. `"0s"` disables it. Applies to processes started afterward. |
 | `daemon_nice` | `0` | Niceness `0` to `19` for session processes and the commands they run. |
 | `peer_messaging` | `true` | Whether sessions on this hub, and on hubs connected to it, can message each other and see each other's name, project, status, tasks and whiteboard. Both hubs must have it on. Applies to every session when the hub restarts. |
-| `resume_killed_sessions_on_boot` | `false` | At boot, resume sessions whose processes died with the previous hub. An unattended resume can repeat a tool call that already had an effect, so this is the user's choice. |
+| `resume_killed_sessions_on_boot` | `false` | At boot, resume every session whose process died with the previous hub. A session that crashed with accepted messages still to run starts again without this setting. What it adds is the sessions that ended on `SIGTERM` and those with no message to run. A resumed turn can repeat a tool call that already had an effect. The user chooses. |
 | `api_log` | `false` | Record full provider requests and responses for new sessions. Grows fast and contains private content. A launch setting that sets `api_log` wins. |
 | `plugin_auto_upgrade` | `true` | Background upgrades for plugins that opted in. |
 | `plugin_auto_upgrade_interval` | `"12h"` | How often to check. |
@@ -103,9 +103,10 @@ systemd:
 [Service]
 ExecStart=/usr/local/bin/evener hub --config /etc/evener/hub.toml
 KillMode=process
+OOMPolicy=continue
 ```
 
-Without `KillMode=process`, the default `control-group` makes `systemctl restart` kill every running session mid-turn. The hub logs a warning once when it detects this. A supervisor that signals a whole process group should instead send `kill -TERM <hub-pid>`, wait for exit, then start the replacement, with `--wait-lock 30s` if they can overlap.
+Without `KillMode=process`, the default `control-group` makes `systemctl restart` kill every running session mid-turn. The hub logs a warning once when it detects this. Without `OOMPolicy=continue`, systemd stops the hub when a session is killed for lack of memory. A supervisor that signals a whole process group should instead send `kill -TERM <hub-pid>`, wait for exit, then start the replacement, with `--wait-lock 30s` if they can overlap.
 
 Supervisor and redirected logs never contain the sign-in link. Use `evener hub login-url`.
 

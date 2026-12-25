@@ -300,7 +300,54 @@ journal holds and the transcript does not.
   and offers no action on it.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
-  explicit resume, held input never blocks it: nothing else would carry it.
+  explicit resume, held input never blocks it: the hub may have
+  [stopped trying](#a-session-that-crashed-with-messages-to-run).
+
+## A session that crashed with messages to run
+
+The sender of an accepted message holds a receipt and does not send it again.
+When the session's daemon dies first, the hub therefore
+[starts the session again](../../cmd/evener-hub/crash_restart.go) without anyone
+acting, and the new daemon runs the messages in their order, each once. A turn
+the crash cut off counts as such a message, and is finished as after any resume.
+It can therefore repeat a command whose effect had already happened.
+
+- Only a crash counts: the daemon's process is gone and its rendezvous file is
+  still there. A daemon that shuts down removes the file, whatever made it shut
+  down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
+- Only input that would run counts, by the
+  [journal](../../agent/session_client_mutation_persist.go) alone. An idle
+  session stays stopped, and so does one whose waiting messages a Stop parked,
+  one whose journal makes no sense, and one with nothing but a goal to continue.
+- A session that a person force-stopped, shut down, archived, cleared or deleted
+  stays stopped. So does one whose Stop found no daemon. The hub remembers that
+  Stop, and a shutdown the daemon died in, until the session is resumed, a
+  daemon of it takes a later message from a person, or the hub itself restarts.
+  An ACP session waits for a person's resume.
+- The start is the resume a message uses, under the same locks and
+  [pauses](#while-a-stopped-session-cannot-start). A message, a resume and the
+  hub's own start give the session one daemon between them.
+- The first try comes at once. A try that fails, or whose daemon dies again
+  before it finished a message, begins that pause, so the next ones follow after
+  1, 2, 4, 8, 16 and then every 30 seconds.
+- A try that fails ran nothing, so the hub goes on until one works or a failure
+  shows that no later one can. A disk that refuses to read the journal is such a
+  failed try.
+- A daemon that comes up and dies may repeat a command, so a session gets seven
+  of them. After that it stays stopped, and its messages stay visible. A message
+  that finishes, a message that arrives, or a resume a person asks for gives the
+  session all seven again. That a daemon started does not.
+- The hub starts at most four such sessions at the same time. One that waited
+  for its turn is started only if it still has input to run and nobody stopped
+  or archived it meanwhile.
+- A hub that starts looks at the rendezvous files it finds, and at the sessions
+  of the dead daemons among them. It opens no other session for this. What it
+  counts is in its memory and begins again with it. The file of a daemon that
+  ran for more than a day goes as soon as the hub has seen the crash, so a hub
+  that ends during its tries leaves that session to a person.
+- Each hub answers for the daemons of its own machine.
+- Clients learn of the start as of any resume: the session's status changes and
+  its subscribers read it again.
 
 ## The order of a client's own messages
 

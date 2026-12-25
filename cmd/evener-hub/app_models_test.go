@@ -1114,19 +1114,19 @@ func TestWaitLaunchRefreshesAwaitsInFlightRefresh(t *testing.T) {
 
 	waited := make(chan struct{})
 	go func() {
-		web.waitLaunchRefreshes()
+		web.waitBackground()
 		close(waited)
 	}()
 	select {
 	case <-waited:
-		t.Fatal("waitLaunchRefreshes returned while the refresh was still running")
+		t.Fatal("waitBackground returned while the refresh was still running")
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(release)
 	select {
 	case <-waited:
 	case <-time.After(5 * time.Second):
-		t.Fatal("waitLaunchRefreshes did not return after the refresh finished")
+		t.Fatal("waitBackground did not return after the refresh finished")
 	}
 }
 
@@ -1142,7 +1142,7 @@ func TestStartLaunchRefreshRefusesAfterTheShutdownGate(t *testing.T) {
 		launchModels: &launchModelsCache{entries: map[string]*launchModelsEntry{}, refreshing: map[string]bool{}},
 		lifetime:     context.Background(),
 	}
-	web.waitLaunchRefreshes() // nothing in flight: closes the gate and returns
+	web.waitBackground() // nothing in flight: closes the gate and returns
 
 	web.launchModels.refreshing[""] = true
 	if web.startLaunchRefresh("", 1, appwire.ModelListResponse{}) {
@@ -1257,7 +1257,7 @@ func TestValidateEvenerLaunchModelUsesCachedLaunchModels(t *testing.T) {
 			}}
 		}}
 		web := newLaunchModelsTestWeb(t, spawner, true)
-		t.Cleanup(web.waitLaunchRefreshes)
+		t.Cleanup(web.waitBackground)
 		if _, err := web.fetchLaunchModels(t.Context(), "/tmp/proj", false); err != nil {
 			t.Fatalf("warm fetchLaunchModels: %v", err)
 		}
