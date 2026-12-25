@@ -371,16 +371,18 @@ func (r *Runner) checkWire() {
 // clearedAt reports whether somebody cleared the conversation at the moment
 // when x was sent, so that the person could not know.
 func (r *Runner) clearedAt(x Refusal) bool {
-	early := int64(3e6)
-	if !r.calm(time.Duration(x.Asked)*time.Microsecond, 10*time.Second, 0) { // the hub may have been away and told nobody
-		early = 10e6
+	from := x.Asked - 3e6
+	for _, t := range r.W.troubles { // the hub or the client was away, and the client was told nothing
+		if t.to.Microseconds() > x.Asked-10e6 && t.from.Microseconds() < x.Asked {
+			from = min(from, t.from.Microseconds()-3e6)
+		}
 	}
 	return slices.ContainsFunc(r.chats(), func(c *Chat) bool {
 		at := c.Born.Microseconds()
 		if c.undone && r.refOf(c) == x.Thread { // the client knows the conversation that a crash took back
 			return true
 		}
-		return c.Gone == "cleared" && r.refOf(r.Chats[c.Of]) == x.Thread && at > x.Asked-early && at < x.At+1e6
+		return c.Gone == "cleared" && r.refOf(r.Chats[c.Of]) == x.Thread && at > from && at < x.At+1e6
 	})
 }
 
