@@ -205,9 +205,14 @@ func (lookup deletionTargetLookup) fenceError(cfg hubcore.WebConfig, ref, thread
 	if reportRef == "" {
 		reportRef = localAppRef(threadID)
 	}
+	return targetDeletedError(reportRef, clientMutationID)
+}
+
+// targetDeletedError is the hub's typed deletion refusal for ref.
+func targetDeletedError(ref, clientMutationID string) error {
 	return appwire.WireError{
 		Code:    appwire.CodeUnavailable,
-		Message: "target has been deleted: " + reportRef,
+		Message: "target has been deleted: " + ref,
 		Data: appwire.ErrorData{
 			EvenerErrorInfo:  appwire.ErrorActionUnavailable,
 			ClientMutationID: clientMutationID,

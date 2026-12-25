@@ -534,6 +534,7 @@ struct SessionScopeContext {
     let display: TranscriptDisplayStore
     let threads: ThreadStores
     let mutations: MutationRuntime
+    let forks: UnansweredForks
     let persistence: any Persistence
     let cache: ConversationCache
     let cacheAccess: ConversationCache.Access
