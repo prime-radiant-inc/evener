@@ -852,6 +852,20 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		});
 	}
 
+	/** Whether storage accepts a write now. The row it commits is added and
+	 * removed in one transaction, so nothing of it is ever saved. */
+	acceptsWrites(): boolean {
+		try {
+			this.transaction("mutation_outbox_accepts_writes", () => {
+				this.db.runSync(`INSERT INTO ${RETAINED_CONSUMED_TABLE} (client_mutation_id) VALUES ('')`);
+				this.db.runSync(`DELETE FROM ${RETAINED_CONSUMED_TABLE} WHERE client_mutation_id = ''`);
+			});
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	async listRetainedConsumed(): Promise<string[]> {
 		const rows = this.db.getAllSync<{ client_mutation_id: string }>(
 			`SELECT client_mutation_id FROM ${RETAINED_CONSUMED_TABLE} ORDER BY client_mutation_id`,

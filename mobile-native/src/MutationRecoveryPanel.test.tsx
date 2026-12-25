@@ -216,6 +216,7 @@ function fakeRuntime(overrides: Partial<NativeMutationRecoveryRuntime> = {}): Na
 		}),
 		subscribeStorage: () => () => {},
 		discardRecovery: async () => true,
+		acceptsWrites: () => true,
 		...overrides,
 	};
 }
@@ -641,7 +642,7 @@ it("keeps a failed discard on screen, and does not discard again by itself", asy
 	const discardRecovery = vi.fn(async () => {
 		throw new Error("database or disk is full");
 	});
-	const runtime = fakeRuntime({ discardRecovery });
+	const runtime = fakeRuntime({ discardRecovery, acceptsWrites: () => false });
 	const { result } = renderHook(() => useRecoveryPanel({ hubId: "hub-a", targetRef: "ref-a", acquire: () => runtime }));
 	await settle();
 	act(() => result.current.discard(projectNativeMutationRecovery(TARGET_A, result.current.snapshot)[0]));

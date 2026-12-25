@@ -24,9 +24,12 @@ import type {
 import { COMPOSER_METHODS } from "@evener/appwire-client/state/mutation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
+import { mutationFailure } from "./conversation/state/conversationMutation";
 import { getNativeMutationRuntime, nativeMutationTargetKey } from "./nativeMutationRuntime";
 import { type NativeMutationRecoveryRuntime, useNativeMutationRecovery } from "./useNativeMutationRecovery";
+import { isSqliteStorageFailure } from "./sqliteSync";
 import { ErrorMessage } from "./ui";
+import { usePhoneStorageNotice } from "./usePhoneStorageNotice";
 import { useStorageRetry } from "./useStorageRetry";
 import { Button } from "./sheet/Grouped";
 
@@ -194,7 +197,10 @@ export function discardRecoveredMutation(
 	return projection.discard(row.clientMutationId);
 }
 
+/** The driver's own text never reaches the screen: a storage failure that no
+ * press caused reads as the surface being unavailable. */
 export function recoveryFailureMessage(error: unknown): string {
+	if (isSqliteStorageFailure(error)) return "Recovery is unavailable.";
 	if (error instanceof Error) return error.message;
 	if (typeof error === "string" && error.length > 0) return error;
 	return "Recovery is unavailable.";
@@ -215,7 +221,8 @@ export interface RecoveryPanelSurface {
 // including while offline, follows the landed hook's projection, and turns the two
 // failure paths the runtime deliberately propagates - a failed acquisition and
 // a rejected discard - into visible state a Retry can clear. An acquisition is
-// also tried again without a press; a discard is the person's to press again.
+// also tried again without a press; a discard is the person's to press again,
+// and its failure goes once storage accepts writes.
 export function useRecoveryPanel({
 	hubId,
 	targetRef,
@@ -281,7 +288,7 @@ export function useRecoveryPanel({
 				},
 				(error) => {
 					if (generation !== discardGeneration.current) return;
-					setFailure({ scope, error });
+					setFailure({ scope, error: mutationFailure(error) });
 				},
 			);
 		},
@@ -291,6 +298,12 @@ export function useRecoveryPanel({
 	const localFailure = failure !== null && failure.scope === scope ? failure.error : null;
 	useStorageRetry(runtime === null && localFailure !== null ? "refused" : "working", targetKey, () =>
 		setAcquisition((value) => value + 1),
+	);
+	usePhoneStorageNotice(
+		localFailure,
+		targetKey,
+		() => setFailure(null),
+		() => runtime?.acceptsWrites() ?? false,
 	);
 	const error = localFailure ?? projection.error;
 	return {

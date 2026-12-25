@@ -76,7 +76,7 @@ import { ImageAttachments } from "./ImageAttachments";
 import { projectNativeMutationRecovery, RecoveryFailure, useRecoveryPanel } from "./MutationRecoveryPanel";
 import { useNativePreferences } from "./NativePreferencesProvider";
 import { useComposerDraft } from "./session/useComposerDraft";
-import { NATIVE_MUTATION_HOST_UNAVAILABLE } from "./nativeMutationHost";
+import { mutationFailure, MutationNotKeptError, NOT_KEPT_ON_PHONE } from "./conversation/state/conversationMutation";
 import { getNativeMutationRuntime, nativeMutationTargetKey, subscribeNativeIdentities } from "./nativeMutationRuntime";
 import { readerPositions } from "./nativeReaderPosition";
 import { MessageDocuments } from "./reader/DocumentChip";
@@ -220,6 +220,7 @@ import { refreshLoadedArchivedLists } from "./archivedLists";
 import { SymbolView } from "expo-symbols";
 import { isSqliteStorageFailure } from "./sqliteSync";
 import { Copy, ErrorMessage, styles, useColors, useTextScale } from "./ui";
+import { usePhoneStorageNotice } from "./usePhoneStorageNotice";
 import { useStorageRetry } from "./useStorageRetry";
 import { useDisplayChoices } from "./display/displayContext";
 import { haptic } from "./haptics";
@@ -562,7 +563,13 @@ function ConversationScreenView({
 	const [actionError, setActionError] = useState<{
 		reason: "not-sent" | "refused" | "unconfirmed" | "not-restored";
 		message: string;
+		cause?: unknown;
 	} | null>(null);
+	const actionNotKept = actionError?.cause instanceof MutationNotKeptError ? actionError.cause : null;
+	usePhoneStorageNotice(snapshot.failedSubmission?.notKept ?? actionNotKept, store, () => {
+		store.getState().dismissNotKept();
+		setActionError((current) => (current?.cause instanceof MutationNotKeptError ? null : current));
+	});
 	const [commandPending, setCommandPending] = useState(false);
 	const commandBusy = useRef(false);
 	const projectLookup = useRef<AbortController | null>(null);
@@ -2127,12 +2134,15 @@ function ConversationScreenView({
 							} catch (error) {
 								// Admission only writes on the phone: nothing left it, so this
 								// is safe to try again, not a send to confirm.
-								throw new CommandNotSentError(NATIVE_MUTATION_HOST_UNAVAILABLE, { cause: error });
+								throw new CommandNotSentError(NOT_KEPT_ON_PHONE, { cause: error });
 							}
 						},
 						stop: async () => {
 							const outcome = await stop();
-							if (outcome === "notKept") throw new CommandNotSentError(NATIVE_MUTATION_HOST_UNAVAILABLE);
+							if (outcome === "notKept")
+								throw new CommandNotSentError(NOT_KEPT_ON_PHONE, {
+									cause: store.getState().failedSubmission?.notKept,
+								});
 							if (outcome === "notStopped") throw new CommandNotSentError(STOP_NOT_TRIED);
 						},
 						// As Steer all now waits (canSteerAll): it would take that message too.
@@ -2213,7 +2223,11 @@ function ConversationScreenView({
 			if (!currentBinding()) return;
 			setActionError(
 				error instanceof CommandArgumentError
-					? { reason: error instanceof CommandNotSentError ? "not-sent" : "refused", message: error.message }
+					? {
+							reason: error instanceof CommandNotSentError ? "not-sent" : "refused",
+							message: error.message,
+							cause: error.cause,
+						}
 					: {
 							reason: "unconfirmed",
 							message: "Could not confirm the command. Check the session before trying again.",
@@ -3116,6 +3130,10 @@ function ConversationScreenView({
 	// uses fresh exact-source proof, never absence from an outbox projection.
 	const [editedRecoveryFailure, setEditedRecoveryFailure] = useState<unknown>(null);
 	const [editedRecoveryAttempt, retryEditedRecovery] = useState(0);
+	// It sends nothing: it only finishes moving saved work into the draft.
+	useStorageRetry(isSqliteStorageFailure(editedRecoveryFailure) ? "refused" : "working", document, () =>
+		retryEditedRecovery((value) => value + 1),
+	);
 	const recoveryWork = JSON.stringify({
 		sources: recovery.snapshot?.recovery
 			.filter((row) => row.recoveryKind === "editing")
@@ -3300,7 +3318,7 @@ function ConversationScreenView({
 						kind: "queue:not-restored",
 					};
 				} catch (error) {
-					return { text: errorText(error), kind: "queue:storage-failed" };
+					return { text: errorText(mutationFailure(error)), kind: "queue:storage-failed" };
 				}
 			}
 			// The phone's own message: Discard or Cancel drops it from the

@@ -79,6 +79,7 @@ import {
 	type ConversationMutationContext,
 	type ConversationMutationPendingPort,
 	type ConversationMutationSubmitter,
+	MutationNotKeptError,
 	MutationNotSentError,
 } from "./conversationMutation";
 import { createBoundedTextCache } from "./boundedText";
@@ -134,6 +135,9 @@ export interface ConversationPendingSubmission {
  * settles once, so admission and failure are mutually exclusive). */
 export interface ConversationFailedSubmission {
 	readonly kind: ConversationStoreMutationKind;
+	/** Present when the phone's own storage refused the request. Its notice
+	 * stands only while storage refuses (dismissNotKept). */
+	readonly notKept?: MutationNotKeptError;
 }
 
 /** Display-safe local acknowledgement of a completed production mutation. A
@@ -405,6 +409,9 @@ export interface ConversationState {
 		precondition?: () => boolean,
 	): Promise<void>;
 	interrupt(service: ConversationService): Promise<void>;
+	/** Storage accepts writes again: drops the failure of a request the phone
+	 * could not keep, with its notice. Any other failure stays. */
+	dismissNotKept(): void;
 	close(): void;
 	applyNotification(n: AnyNotification): void;
 	reset(): void;
@@ -1235,10 +1242,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				// revision during the await.
 				const shouldRestore = draftSnapshot !== null && draftRevision === revisionAtSubmit;
 				const newError = err instanceof Error ? err.message : String(err);
+				const failedSubmission = { kind, ...(err instanceof MutationNotKeptError ? { notKept: err } : {}) };
 				if (entryErrorRev === errorOwnerRev) {
 					set({
 						pendingSubmission: null,
-						failedSubmission: { kind },
+						failedSubmission,
 						...(shouldRestore ? { draft: draftSnapshot } : {}),
 						error: newError,
 					});
@@ -1248,7 +1256,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// marker/draft restoration.
 					set({
 						pendingSubmission: null,
-						failedSubmission: { kind },
+						failedSubmission,
 						...(shouldRestore ? { draft: draftSnapshot } : {}),
 					});
 				}
@@ -2757,6 +2765,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// reread after handleMutationError sets the failed state.
 					trailingReread.drain();
 				}
+			},
+
+			dismissNotKept() {
+				const { failedSubmission, error } = get();
+				if (!failedSubmission?.notKept) return;
+				// A newer error may have replaced this failure's own.
+				set({ failedSubmission: null, ...(error === failedSubmission.notKept.message ? { error: null } : {}) });
 			},
 
 			close() {

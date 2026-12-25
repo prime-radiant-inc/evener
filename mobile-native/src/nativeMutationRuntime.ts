@@ -46,6 +46,7 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 	QueuedMessageStorage & {
 		readRecoveryResend(targetRef: string, sourceIds: readonly string[]): Promise<RecoveryResendCommit | undefined>;
 		acknowledgeRecoveryResend(targetRef: string, clientMutationId: string): Promise<void>;
+		acceptsWrites(): boolean;
 		listOutbox(targetRef?: string): Promise<MutationOutboxRecord<MutationAttachmentRef>[]>;
 		readStopEpoch(targetRef: string): Promise<number>;
 		listRecovery(targetRef: string): Promise<MutationRecoveryRecord<MutationAttachmentRef>[]>;
@@ -323,6 +324,12 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			this.storage.listRecovery(targetRef),
 		]);
 		return { outbox, optimistic, recovery };
+	}
+
+	/** Whether the outbox accepts a write now: storage never says that it works
+	 * again after it refused one. */
+	acceptsWrites(): boolean {
+		return this.storage.acceptsWrites();
 	}
 
 	// The one native recovery write with no dispatcher involvement, so the
