@@ -44,6 +44,7 @@ type stallDriver struct {
 	top     chan struct{}
 	release chan struct{}
 	recheck chan time.Time
+	parked  chan struct{}
 	done    chan struct{}
 	res     string
 	err     error
@@ -70,7 +71,17 @@ func newStallDriverWithProcess(ctx context.Context, sess *Session, process func(
 		top:     make(chan struct{}),
 		release: make(chan struct{}),
 		recheck: make(chan time.Time),
+		parked:  make(chan struct{}, 1),
 		done:    make(chan struct{}),
+	}
+	sess.cfg.testOnly.jobTreeDrainParked = func(s *Session) {
+		if s != sess { // a child session inherits the hook
+			return
+		}
+		select {
+		case d.parked <- struct{}{}:
+		default:
+		}
 	}
 	kick := func(context.Context) error {
 		d.top <- struct{}{}
@@ -107,6 +118,11 @@ func (d *stallDriver) releaseKick(t *testing.T) {
 // hanging the process — the same guard stallHandshakeTimeout gives every step.
 func (d *stallDriver) releaseKickSend(t *testing.T) {
 	t.Helper()
+	// The drain is inside its kick, so any park so far ended an earlier pass.
+	select {
+	case <-d.parked:
+	default:
+	}
 	select {
 	case d.release <- struct{}{}:
 	case <-d.done:
@@ -192,20 +208,18 @@ func TestDrainStallWatchdogFiresOnGenuineStall(t *testing.T) {
 	}
 }
 
-// assertParked fails the test unless the drain goroutine is still blocked in
-// waitDrainWake, i.e. this iteration kept waiting rather than firing or
-// returning. A short window with no done signal means it is still parked.
+// assertParked fails the test unless the pass released last ends by parking,
+// i.e. this iteration kept waiting rather than firing or returning. The pass
+// reads the clock before it parks, so once this returns the caller can advance
+// the clock without moving that pass's reading.
 func (d *stallDriver) assertParked(t *testing.T, msg string) {
 	t.Helper()
 	select {
+	case <-d.parked:
 	case <-d.done:
 		t.Fatalf("drain returned when it should have kept waiting: %s", msg)
-	// TRIPWIRE: not a completion-signal wait -- this deliberately blocks for a
-	// short window to positively confirm the goroutine stayed parked instead
-	// of firing early. releaseKick has already synchronized to the iteration
-	// boundary, so 50ms is generous slack for the negative result, not a
-	// budget for real work to finish.
-	case <-time.After(50 * time.Millisecond):
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatalf("drain neither parked nor returned: %s", msg)
 	}
 }
 

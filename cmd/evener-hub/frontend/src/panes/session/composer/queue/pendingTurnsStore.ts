@@ -545,8 +545,9 @@ export function useRetryPendingState(ref: string): { loaded: boolean; unresolved
 // The session's one pending-message stack: every undelivered user message,
 // keyed by clientMutationId, with queue rows and pending executions merged into
 // the same row. Recorded delivery retires the row even after the item leaves
-// the live window. Queue consumption and pendingMutations disappearance alone
-// never retire it.
+// the live window. Queue consumption alone never retires it. A carried queue row
+// also ends by a later authoritative read that lists it as neither queued nor
+// pending.
 export function usePendingMessages(ref: string): PendingMessage[] {
   const mutationStateAuthoritative = useThreadsStore((state) => state.mutationAuthorityRefs.has(ref));
   const mutationSnapshotCurrent = useThreadsStore((state) => state.mutationSnapshotRefs.has(ref));

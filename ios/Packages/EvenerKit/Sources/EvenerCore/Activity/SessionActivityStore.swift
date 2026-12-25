@@ -139,6 +139,10 @@ public final class SessionActivityStore {
     /// Escalations still pending, so resolving one of several keeps the
     /// approval until the last leaves.
     @ObservationIgnored private var pendingEscalations: Set<String> = []
+    /// Collections a read served since the last summary request went out.
+    /// That summary can answer from before the hub counted them, so an
+    /// unknown count it brings is read again.
+    @ObservationIgnored private var warmedCounts: Set<Resource> = []
 
     /// `scope` must be `.session` or `.subtree`. A blank `ref` names no
     /// session: every read fails for good without asking the hub.
@@ -489,6 +493,7 @@ public final class SessionActivityStore {
                 self.lease = lease
                 try await lease.ensure()
                 if stale() || !online { continue }
+                if resource == .summary { warmedCounts.removeAll() }
                 let result = try await fetch(resource, cursor: cursor)
                 if dropped() { continue }
                 guard result.scope == scope else { throw ActivityResponseError.scopeMismatch }
@@ -586,7 +591,9 @@ public final class SessionActivityStore {
         if unavailable {
             read.failures += 1
             retry(.summary)
-        } else if !summary.context.ancestryKnown || summary.refreshPending {
+        } else if !summary.context.ancestryKnown || summary.refreshPending
+            || warmedCounts.contains(where: { counts(of: $0, in: summary)?.known == false })
+        {
             schedule(.summary, after: .milliseconds(100))
         }
     }
@@ -602,7 +609,6 @@ public final class SessionActivityStore {
         dropped: () -> Bool
     ) -> PageNext {
         let currentRows = rows(of: resource)
-        let currentComplete = collectionComplete(resource)
         let currentIssues = collectionIssues(resource)
         let walk = read.refresh
         // Admitted paging extends displayed coverage even while a partial
@@ -664,9 +670,10 @@ public final class SessionActivityStore {
         context = page.context
         runtime = seedEscalations(runtimeFor(page.context, statusRevision: statusRevision))
         if dropped() { return .next }
-        // Collection reads can warm the hub's count without a notification.
-        let progressed = !page.rows.isEmpty || (read.cursor != nil && read.cursor != cursor)
-            || (page.page.complete && !currentComplete)
+        // Collection reads can warm the hub's count without a notification. A
+        // complete page counts whatever is already shown: a source that
+        // replaced the one before it builds its index anew.
+        let progressed = !page.rows.isEmpty || (read.cursor != nil && read.cursor != cursor) || page.page.complete
         if progressed { refreshWarmedCount(resource, readGeneration) }
         let demanded = read.observers > 0 || read.oneShot
         if let refresh = read.refresh, read.cursor != nil, read.cursor != cursor, demanded {
@@ -786,13 +793,21 @@ public final class SessionActivityStore {
     /// A collection read can warm the hub's count: refresh a summary count
     /// still unknown, unless the read belongs to a replaced context.
     private func refreshWarmedCount(_ resource: Resource, _ readGeneration: Int) {
-        guard resource != .summary, !disposed, readGeneration == generation, let summary else { return }
-        let counts: SessionActivityCounts = switch resource {
+        guard resource != .summary, !disposed, readGeneration == generation else { return }
+        warmedCounts.insert(resource)
+        if let summary, counts(of: resource, in: summary)?.known == false {
+            schedule(.summary, after: .milliseconds(100))
+        }
+    }
+
+    /// The summary's counts of one collection; nil for the summary itself.
+    private func counts(of resource: Resource, in summary: SessionActivitySummary) -> SessionActivityCounts? {
+        switch resource {
         case .delegates: summary.delegates
         case .jobs: summary.jobs
-        case .watches, .summary: summary.watches
+        case .watches: summary.watches
+        case .summary: nil
         }
-        if !counts.known { schedule(.summary, after: .milliseconds(100)) }
     }
 
     /// The subscription's facts, when they describe this store's session, with
@@ -1033,15 +1048,6 @@ public final class SessionActivityStore {
         case .delegates: delegates.rows.map(ActivityRow.delegate)
         case .jobs: jobs.rows.map(ActivityRow.job)
         case .watches: watches.rows.map(ActivityRow.watch)
-        }
-    }
-
-    private func collectionComplete(_ resource: Resource) -> Bool {
-        switch resource {
-        case .summary: false
-        case .delegates: delegates.complete
-        case .jobs: jobs.complete
-        case .watches: watches.complete
         }
     }
 

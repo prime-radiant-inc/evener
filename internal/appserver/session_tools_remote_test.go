@@ -119,3 +119,69 @@ func TestSessionToolsRemoteBindingAuthorityOrdering(t *testing.T) {
 		assertConflict(t, result.Error.Error)
 	})
 }
+
+type answeringPeerOwner struct{ blockedSessionInvokeOwner }
+
+func (*answeringPeerOwner) Invoke(_ context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	return appwire.SessionOperationResponse{Peers: &appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{{Ref: "local:" + request.Peers.Search}}}}, nil
+}
+
+// An identified hub can be asked for its sessions over the connection it
+// opened, and only for as long as that connection lasts.
+func TestIdentifiedPeerAnswersRequestsOverItsOwnConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	server := NewServer(ServerConfig{Features: appwire.FeatureSet{SessionTools: true}})
+	type identified struct {
+		client   appwire.SessionHubClient
+		lifetime context.Context
+	}
+	peers := make(chan identified, 1)
+	HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
+		if err := IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
+			return appwire.SessionToolsPeerResponse{}, err
+		}
+		client, lifetime := SessionToolsPeerClient(ctx)
+		peers <- identified{client, lifetime}
+		return appwire.SessionToolsPeerResponse{HubID: "hub-server"}, nil
+	})
+	endpoint := serveWebSocketHTTP(t, server)
+	dial := func(owner appwire.SessionHubClient) (*appwire.Client, identified) {
+		client := appwire.NewClient(dialRawAppWire(t, endpoint))
+		t.Cleanup(func() { _ = client.Close() })
+		if owner != nil {
+			client.SetSessionTools(appwire.SessionBinding{HubID: "hub-peer", BindingID: "hub-peer"}, owner)
+		}
+		client.Start(ctx)
+		if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.IdentifySessionToolsPeer(ctx, appwire.SessionToolsPeerParams{HubID: "hub-peer"}); err != nil {
+			t.Fatal(err)
+		}
+		return client, <-peers
+	}
+	request := appwire.SessionOperationRequest{Peers: &appwire.SessionPeersRequest{Search: "wombat"}}
+
+	client, peer := dial(&answeringPeerOwner{})
+	response, err := peer.client.Invoke(ctx, request)
+	if err != nil || response.Peers == nil || len(response.Peers.Peers) != 1 || response.Peers.Peers[0].Ref != "local:wombat" {
+		t.Fatalf("reverse request = %+v, %v", response, err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-peer.lifetime.Done():
+	case <-ctx.Done():
+		t.Fatal("a closed connection left its peer client alive")
+	}
+	if _, err := peer.client.Invoke(ctx, request); err == nil {
+		t.Fatal("a closed connection still answered")
+	}
+
+	_, silent := dial(nil)
+	if _, err := silent.client.Invoke(ctx, request); err == nil || ctx.Err() != nil {
+		t.Fatalf("a hub that serves no reverse requests returned %v", err)
+	}
+}

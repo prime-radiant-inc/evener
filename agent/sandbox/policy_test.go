@@ -235,3 +235,15 @@ func TestPolicyDenylistAddRemove(t *testing.T) {
 		t.Errorf("EffectiveDenylist mutated the policy value: %+v", pol)
 	}
 }
+
+// TestDenylistAddIgnoresBlankEntries: an empty or whitespace-only denylist entry
+// masks nothing; it must not turn into the home directory itself.
+func TestDenylistAddIgnoresBlankEntries(t *testing.T) {
+	t.Parallel()
+	home := "/fixture-home/tester"
+	base := SandboxPolicy{Mode: ModeRestricted}.EffectiveDenylist(home)
+	got := SandboxPolicy{Mode: ModeRestricted, DenylistAdd: []string{"", "   ", "\t"}}.EffectiveDenylist(home)
+	if !slices.Equal(got, base) {
+		t.Errorf("blank denylist entries changed the effective denylist:\n got: %v\nwant: %v", got, base)
+	}
+}

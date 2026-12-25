@@ -1,5 +1,3 @@
-//go:build !short
-
 package agent
 
 import (
@@ -7,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -52,29 +49,6 @@ func integrationSession(t *testing.T) *Session {
 		t.Fatal(err)
 	}
 	return sess
-}
-
-// drainEvents starts a goroutine that drains the session's event channel to
-// prevent blocking. Returns a function that stops draining and returns all
-// collected events.
-func drainEvents(sess *Session) func() []events.SessionEvent {
-	var evs []events.SessionEvent
-	var mu sync.Mutex
-	done := make(chan struct{})
-	go func() {
-		for ev := range sess.Events() {
-			mu.Lock()
-			evs = append(evs, ev)
-			mu.Unlock()
-		}
-		close(done)
-	}()
-	return func() []events.SessionEvent {
-		<-done
-		mu.Lock()
-		defer mu.Unlock()
-		return evs
-	}
 }
 
 func TestIntegration_SimpleFileCreation(t *testing.T) {

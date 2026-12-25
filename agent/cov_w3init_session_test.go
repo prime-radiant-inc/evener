@@ -137,3 +137,16 @@ func TestW3Init_NewSession_SystemPromptFileReadError(t *testing.T) {
 		t.Fatalf("err = %v, want system prompt override read error", err)
 	}
 }
+
+// A persisted cache-read count of zero means the provider reported none, which
+// the usage record keeps as nil rather than a pointer to zero.
+func TestCacheReadPtr_ZeroIsUnreported(t *testing.T) {
+	t.Parallel()
+	if got := cacheReadPtr(0); got != nil {
+		t.Fatalf("cacheReadPtr(0) = %d, want nil", *got)
+	}
+	got := cacheReadPtr(7)
+	if got == nil || *got != 7 {
+		t.Fatalf("cacheReadPtr(7) = %v, want a pointer to 7", got)
+	}
+}

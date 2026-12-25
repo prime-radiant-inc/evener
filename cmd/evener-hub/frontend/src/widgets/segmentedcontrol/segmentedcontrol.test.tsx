@@ -178,6 +178,25 @@ describe("validation and accessible structure", () => {
     expect(screen.getByRole("radio", { name: "Dark" }).className).toContain("md");
   });
 
+  test("the small size replaces the default density", () => {
+    render(
+      <SegmentedControl
+        label="Theme"
+        value="dark"
+        size="sm"
+        options={[
+          { value: "dark", label: "Dark" },
+          { value: "light", label: "Light" },
+        ]}
+        onChange={() => {}}
+      />,
+    );
+    for (const radio of screen.getAllByRole("radio")) {
+      expect(radio.className).toContain("sm");
+      expect(radio.className).not.toContain("md");
+    }
+  });
+
   test("generates a group id and labels Full with its complete accessible name", () => {
     render(<SegmentedControl label="Details" value="full" options={OPTIONS} onChange={() => {}} />);
     const group = screen.getByRole("radiogroup", { name: "Details" });

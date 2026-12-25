@@ -32,6 +32,7 @@ type sessionOperations struct {
 	schedules  *hubSchedules
 	// messageRates limits how fast each session messages others.
 	messageRates sessionMessageRates
+	controllers  controllerHubs
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
@@ -304,19 +305,6 @@ func (o *sessionOperations) installSource(source appsource.Source) {
 			return &boundSessionOperations{owner: o, local: local, binding: binding}, nil
 		}, func() (string, error) { return o.hubID, nil })
 	}
-}
-
-func registerSessionToolsPeer(server *appserver.Server, hubID string) {
-	appserver.HandleTyped(server.Router(), appwire.MethodHubSessionToolsIdentify, func(ctx context.Context, params appwire.SessionToolsPeerParams) (appwire.SessionToolsPeerResponse, error) {
-		var out appwire.SessionToolsPeerResponse
-		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge || hubID == "" {
-			return out, appwire.InvalidRequest("authenticated hub bridge required for peer identity")
-		}
-		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
-			return out, err
-		}
-		return appwire.SessionToolsPeerResponse{HubID: hubID}, nil
-	})
 }
 
 func (o *sessionOperations) registerRemoteInput() {
@@ -1552,6 +1540,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		}
 		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
 	}
+	readStart := relays.beginRead(ctx, source, sourceParams)
 	read, err := liveThreadRead(ctx, relays, source, sourceParams, params.LiveOnly, func(readCtx context.Context) (*hubThreadReadResult, error) {
 		return readSource(readCtx, source, sourceParams)
 	})
@@ -1655,6 +1644,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					if err == nil {
 						read, err = readSource(ctx, source, sourceParams)
 						recovered = err == nil
+						// A refusal from the discovered owner is judged as a first
+						// read's would be: that owner is serving the session.
+						if isLiveOwnerAnswer(err) {
+							allowPast = false
+						}
 					}
 					if ctx.Err() != nil {
 						if read != nil {
@@ -1927,7 +1921,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// An answer-continuation read is a verdict-only query: it must never
 		// attach a relay, because SubscribeThread reissues the read with a
 		// subscription the query's own validation forbids.
-		if err := relays.startRelay(ctx, source, sourceParams, resp.Thread); err != nil {
+		if err := relays.startRelayAfterRead(ctx, source, sourceParams, resp.Thread, readStart); err != nil {
 			return appwire.ThreadReadResponse{}, err
 		}
 	}

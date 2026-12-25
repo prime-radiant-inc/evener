@@ -509,6 +509,23 @@ func TestV26ProjectionSidecarRebuildsLegacySendAgent(t *testing.T) {
 	}
 }
 
+// TestV27ProjectionSidecarRebuildsCallsCutOffBeforeAReopen pins the v27 bump:
+// a v26 sidecar left the call its turn was awaiting at a reopen running for
+// ever, so opening it must rebuild rather than serve that call.
+func TestV27ProjectionSidecarRebuildsCallsCutOffBeforeAReopen(t *testing.T) {
+	path := writeFixture(t, newFormatFixture(t, "calls cut off before a reopen"))
+	dir := t.TempDir()
+	if err := openIndex(t, path, dir).Close(); err != nil {
+		t.Fatal(err)
+	}
+	rewriteMetaField(t, dir, "projection",
+		strconv.Quote("transcript-read-model-v26:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+
+	if reopened := openIndex(t, path, dir); reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the v26 sidecar rebuilt, not served", reopened.rebuilds)
+	}
+}
+
 func assertWatchDeliveryWarning(t *testing.T, label string, meta *appwire.ThreadItemOutlineMeta) {
 	t.Helper()
 	if meta == nil || len(meta.NotificationHeaders) != 1 {
