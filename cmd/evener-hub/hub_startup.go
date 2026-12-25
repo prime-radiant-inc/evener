@@ -326,12 +326,8 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 		r.logf("%v", err)
 		return nil, err
 	}
-	for _, root := range []string{defaultStateRoot, cfg.HubStateRoot} {
-		if err := userdirs.EnsurePrivateStateRoot(root); err != nil {
-			r.logf("%v", err)
-			return nil, err
-		}
-	}
+	userdirs.PrepareStateDir(defaultStateRoot)
+	userdirs.PrepareStateDir(cfg.HubStateRoot)
 	// Stamp the build User-Agent once: previously every registry-client
 	// construction rewrote this process global per request, racing
 	// in-flight Codex requests. Fetch paths now bind scoped
