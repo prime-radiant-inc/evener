@@ -164,6 +164,15 @@ re-read subscribes it to the new daemon. The hub does not subscribe on a
 client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
+A hub that relays a session of a remote host is a subscriber of that host's
+hub, and its clients' re-reads reach the host as snapshots. Its
+[remote source](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
+therefore answers a resync of the host's hub itself: it repeats its own
+subscribed read, then passes the resync on. A resync that a daemon sent goes
+straight through, because the subscription it arrived on is intact. When the
+repeated read fails, the hub's relay attaches to the host anew and sends its
+clients a resync for that.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
