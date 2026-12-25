@@ -30,6 +30,7 @@ var commandMark = regexp.MustCompile(`^mark ([^;]+);`)
 
 // helper is a delegate as the first session of its tree has saved it.
 type helper struct {
+	broken   bool // its last run failed or was stopped
 	id, name string
 	parent   string // the helper that started it, or none
 	session  string
@@ -143,9 +144,9 @@ func readHelpers(file string) map[string]*helper {
 				d := e.Created.Descriptor
 				h.name, h.parent, h.session = d.Name, d.Parent, d.Session
 			case "delegate_run_started":
-				h.open, h.inline = true, e.Started.Inline
+				h.open, h.inline, h.broken = true, e.Started.Inline, false
 			case "delegate_run_finished":
-				h.open = false
+				h.open, h.broken = false, e.Finished.Outcome.Status != "completed"
 				if as, told := e.Finished.Outcome.Status, e.Finished.Packet.Metadata.Outcome; told != "" && (as == "completed") != (told == "completed") {
 					h.unlike = append(h.unlike, fmt.Sprintf("it is %s, but its caller is told it is %s", as, told))
 				}
@@ -226,6 +227,8 @@ func (r *Runner) checkWork(last bool) {
 				case n > 1:
 					r.W.fault("repeated", fmt.Sprintf("report %s of %s was delivered %d times", x, names[h.session], n))
 				case !calm[h.session] || !calm[boss]:
+				case !h.received[x] && helpers[h.parent] != nil && helpers[h.parent].broken:
+					r.W.known("helper that ended badly", fmt.Sprintf("report %s of %s waits until somebody writes to its caller", x, names[h.session]))
 				case !h.received[x]:
 					r.W.fault("stuck", fmt.Sprintf("report %s of %s waits to be delivered for ever", x, names[h.session]))
 				case n == 0:
@@ -239,6 +242,10 @@ func (r *Runner) checkWork(last bool) {
 				r.W.fault("stuck", fmt.Sprintf("%s is at work for ever", names[h.session]))
 			}
 			for _, x := range slices.Sorted(maps.Keys(h.notices)) {
+				if h.broken { // its caller knows, and it goes on only when that one writes to it
+					r.W.known("helper that ended badly", fmt.Sprintf("%s has yet to be told %s", names[h.session], x))
+					continue
+				}
 				r.W.fault("stuck", fmt.Sprintf("%s has yet to be told %s", names[h.session], x))
 			}
 		}
