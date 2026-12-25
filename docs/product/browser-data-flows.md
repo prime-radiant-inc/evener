@@ -185,6 +185,12 @@ straight through, because the subscription it arrived on is intact. When the
 repeated read fails, the hub's relay attaches to the host anew and sends its
 clients a resync for that.
 
+A session of a remote host is read first and subscribed when the answer is in.
+What the host sent meanwhile is in neither the answer nor a later frame, so a
+client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
+after missing any of it gets `evener/thread/resync` as its first frame. The
+other subscribers missed nothing and get none.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
