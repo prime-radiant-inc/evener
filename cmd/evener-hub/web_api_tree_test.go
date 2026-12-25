@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -648,5 +650,179 @@ func TestRemoteRegistrySourceFeedsNavigationInputsAndThreadSnapshot(t *testing.T
 	}
 	if !slices.Equal(manifest, []string{"local", "remote"}) {
 		t.Fatalf("source manifest = %v, want local and remote", manifest)
+	}
+}
+
+func TestMergeFavoriteAuthorityQuality(t *testing.T) {
+	const (
+		complete   = hubcore.FavoriteAuthorityComplete
+		incomplete = hubcore.FavoriteAuthorityIncomplete
+		ambiguous  = hubcore.FavoriteAuthorityAmbiguous
+	)
+	var zero hubcore.FavoriteAuthorityQuality
+	for _, tc := range []struct {
+		name        string
+		left, right hubcore.FavoriteAuthorityQuality
+		want        hubcore.FavoriteAuthorityQuality
+	}{
+		{"ambiguous beats complete on the right", complete, ambiguous, ambiguous},
+		{"ambiguous beats incomplete on the right", incomplete, ambiguous, ambiguous},
+		{"ambiguous beats ambiguous", ambiguous, ambiguous, ambiguous},
+		{"ambiguous beats complete on the left", ambiguous, complete, ambiguous},
+		{"ambiguous beats incomplete on the left", ambiguous, incomplete, ambiguous},
+		{"incomplete beats complete on the right", incomplete, complete, incomplete},
+		{"incomplete beats complete on the left", complete, incomplete, incomplete},
+		{"both complete stays complete", complete, complete, complete},
+		{"an unset quality is incomplete", zero, zero, incomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mergeFavoriteAuthorityQuality(tc.left, tc.right); got != tc.want {
+				t.Fatalf("merge(%v, %v) = %v, want %v", tc.left, tc.right, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFavoriteProjectSourceClaim(t *testing.T) {
+	snap := navigationSnapshot{remoteOwnership: map[string]favoriteRemoteOwnership{
+		"remote1:s1": {sourceID: "remote1", complete: true},
+		"remote2:s2": {sourceID: "", complete: false},
+	}}
+	for id, want := range map[string]string{
+		"remote1:s1": "remote1",
+		"remote2:s2": "remote-incomplete",
+		"local:s1":   "local",
+	} {
+		if got := favoriteProjectSourceClaim(id, snap); got != want {
+			t.Errorf("claim(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// A favorite is only complete when its authority is: a remote one needs
+// complete ownership that names the ref's own source, and that source's
+// complete snapshot has to contain the thread.
+func TestFavoriteSessionSourceQuality(t *testing.T) {
+	const (
+		complete   = hubcore.FavoriteAuthorityComplete
+		incomplete = hubcore.FavoriteAuthorityIncomplete
+	)
+	owned := func(sourceID string, complete bool) map[string]favoriteRemoteOwnership {
+		return map[string]favoriteRemoteOwnership{"remote1:s1": {sourceID: sourceID, complete: complete}}
+	}
+	source := func(complete bool, threads ...appwire.Thread) map[string]hubcore.RemoteSourceSnapshot {
+		return map[string]hubcore.RemoteSourceSnapshot{"remote1": {Complete: complete, Threads: threads}}
+	}
+	thread := func(id, src string) appwire.Thread {
+		return appwire.Thread{ID: id, Source: src, Evener: appwire.EvenerThread{Ref: "remote1:" + id}}
+	}
+	for _, tc := range []struct {
+		name      string
+		id        string
+		ownership map[string]favoriteRemoteOwnership
+		sources   map[string]hubcore.RemoteSourceSnapshot
+		failed    map[string]struct{}
+		want      hubcore.FavoriteAuthorityQuality
+	}{
+		{name: "empty id", id: "", want: incomplete},
+		{name: "id whose source failed to load", id: "remote1:s1", failed: map[string]struct{}{"remote1:s1": {}}, want: incomplete},
+		{name: "local id", id: "local:s1", want: complete},
+		{name: "remote with incomplete ownership", id: "remote1:s1", ownership: owned("remote1", false), want: incomplete},
+		{name: "remote id that is not a ref", id: "not-a-ref", ownership: map[string]favoriteRemoteOwnership{"not-a-ref": {sourceID: "remote1", complete: true}}, want: incomplete},
+		{name: "ownership names another source", id: "remote1:s1", ownership: owned("remote2", true), want: incomplete},
+		{name: "source not in the snapshot", id: "remote1:s1", ownership: owned("remote1", true), sources: map[string]hubcore.RemoteSourceSnapshot{}, want: incomplete},
+		{name: "source snapshot incomplete", id: "remote1:s1", ownership: owned("remote1", true), sources: source(false), want: incomplete},
+		{name: "snapshot has the thread", id: "remote1:s1", ownership: owned("remote1", true), sources: source(true, thread("s1", "remote1")), want: complete},
+		{name: "snapshot lacks the thread", id: "remote1:s1", ownership: owned("remote1", true), sources: source(true, thread("other", "remote1")), want: incomplete},
+		{name: "snapshot thread belongs to another source", id: "remote1:s1", ownership: owned("remote1", true), sources: source(true, thread("s1", "other")), want: incomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := favoriteSessionSourceQuality(tc.id, tc.ownership, favoriteRemoteMembers(tc.sources), tc.failed); got != tc.want {
+				t.Fatalf("quality = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFavoriteSessionAliases(t *testing.T) {
+	const id = "02wMz5Txv1C3Hut0M8GCeB"
+	for _, tc := range []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"local ref", "local:" + id, []string{"local:" + id, id}},
+		{"bare id", id, []string{id, "local:" + id}},
+		{"remote ref", "remote1:s1", []string{"remote1:s1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := favoriteSessionAliases(tc.in); !slices.Equal(got, tc.want) {
+				t.Fatalf("aliases = %v, want exact ordered aliases %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAddNavigationProjectCandidate(t *testing.T) {
+	t.Run("a path or project id that is empty adds nothing", func(t *testing.T) {
+		candidates := map[string]map[string]identifier.Project{}
+		addNavigationProjectCandidate(candidates, "", identifier.Project{ID: "p1"})
+		addNavigationProjectCandidate(candidates, "/path", identifier.Project{})
+		if len(candidates) != 0 {
+			t.Fatalf("candidates = %#v, want none", candidates)
+		}
+	})
+	t.Run("a project is keyed by id and canonical path under its path", func(t *testing.T) {
+		candidates := map[string]map[string]identifier.Project{}
+		project := identifier.Project{ID: "p1", CanonicalPath: "/path"}
+		addNavigationProjectCandidate(candidates, "/path", project)
+		want := map[string]map[string]identifier.Project{"/path": {"p1\x00/path": project}}
+		if !reflect.DeepEqual(candidates, want) {
+			t.Fatalf("candidates = %#v, want %#v", candidates, want)
+		}
+	})
+}
+
+func TestSelectNavigationProjects(t *testing.T) {
+	a := identifier.Project{ID: "a", CanonicalPath: "/path"}
+	b := identifier.Project{ID: "b", CanonicalPath: "/path"}
+	t.Run("two identities on one path conflict and the first by key wins", func(t *testing.T) {
+		projects, identities, conflicts := selectNavigationProjects(map[string]map[string]identifier.Project{
+			"/path": {"b\x00/path": b, "a\x00/path": a},
+		})
+		if want := map[string]identifier.Project{"/path": a}; !reflect.DeepEqual(projects, want) {
+			t.Fatalf("projects = %#v, want %#v", projects, want)
+		}
+		if want := map[string][]identifier.Project{"/path": {a, b}}; !reflect.DeepEqual(identities, want) {
+			t.Fatalf("identities = %#v, want sorted identities %#v", identities, want)
+		}
+		if want := map[string]bool{"/path": true}; !reflect.DeepEqual(conflicts, want) {
+			t.Fatalf("conflicts = %#v, want %#v", conflicts, want)
+		}
+	})
+	t.Run("a path without candidates selects nothing", func(t *testing.T) {
+		projects, identities, conflicts := selectNavigationProjects(map[string]map[string]identifier.Project{"/path": {}})
+		if len(projects) != 0 || len(identities) != 0 || len(conflicts) != 0 {
+			t.Fatalf("projects=%#v identities=%#v conflicts=%#v, want all empty", projects, identities, conflicts)
+		}
+	})
+}
+
+// The local source is always listed and always labeled, with the host's own
+// name when the server knows it.
+func TestAPITreeSourcesLabelsTheLocalSource(t *testing.T) {
+	for _, hostName := range []string{"magic-kingdom", ""} {
+		web := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", LocalHostName: hostName})
+		sources := web.apiTreeSources()
+		if len(sources) != 1 {
+			t.Fatalf("host %q: sources = %#v, want only the local source", hostName, sources)
+		}
+		local := sources[0]
+		if local.ID != "local" || local.Kind != "local" || !local.Online || !local.ThreadStartIdempotency {
+			t.Fatalf("host %q: local source = %#v", hostName, local)
+		}
+		if strings.TrimSpace(local.Label) == "" || !strings.Contains(local.Label, hostName) {
+			t.Fatalf("host %q: local label = %q, want a non-blank label naming the host", hostName, local.Label)
+		}
 	}
 }
