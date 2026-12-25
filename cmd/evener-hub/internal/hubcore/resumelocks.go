@@ -65,8 +65,8 @@ type resumePause struct {
 // The pause after the first failed resume, and the longest one: it doubles with
 // every failure that follows.
 const (
-	resumePauseMin = time.Second
-	resumePauseMax = 30 * time.Second
+	firstResumePause   = time.Second
+	longestResumePause = 30 * time.Second
 )
 
 // replacementFailure is one recorded failed replacement attempt.
@@ -138,9 +138,9 @@ func (r *ResumeLocks) PauseResume(sessionID string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	last := r.resumePauses[sessionID]
-	delay := resumePauseMin
-	if now.Sub(last.until) < resumePauseMax {
-		delay = min(2*last.delay, resumePauseMax)
+	delay := firstResumePause
+	if now.Sub(last.until) < longestResumePause {
+		delay = min(2*last.delay, longestResumePause)
 	}
 	if r.resumePauses == nil {
 		r.resumePauses = map[string]resumePause{}

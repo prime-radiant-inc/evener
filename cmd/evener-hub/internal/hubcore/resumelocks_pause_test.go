@@ -35,23 +35,23 @@ func TestResumePauseGrowsWithEveryFailureAndEndsWithASuccess(t *testing.T) {
 			t.Fatalf("a session with no failed resume waits: %v", err)
 		}
 		previous := pauseOf()
-		if previous != resumePauseMin {
-			t.Fatalf("first pause = %v, want %v", previous, resumePauseMin)
+		if previous != firstResumePause {
+			t.Fatalf("first pause = %v, want %v", previous, firstResumePause)
 		}
-		for previous < resumePauseMax {
+		for previous < longestResumePause {
 			next := pauseOf()
-			if want := min(2*previous, resumePauseMax); next != want {
+			if want := min(2*previous, longestResumePause); next != want {
 				t.Fatalf("pause after one of %v = %v, want %v", previous, next, want)
 			}
 			previous = next
 		}
-		if next := pauseOf(); next != resumePauseMax {
-			t.Fatalf("pause at the limit = %v, want %v", next, resumePauseMax)
+		if next := pauseOf(); next != longestResumePause {
+			t.Fatalf("pause at the limit = %v, want %v", next, longestResumePause)
 		}
 
-		time.Sleep(resumePauseMax)
-		if next := pauseOf(); next != resumePauseMin {
-			t.Fatalf("pause after a quiet time = %v, want %v", next, resumePauseMin)
+		time.Sleep(longestResumePause)
+		if next := pauseOf(); next != firstResumePause {
+			t.Fatalf("pause after a quiet time = %v, want %v", next, firstResumePause)
 		}
 
 		r.PauseResume("s1", failure)
@@ -59,8 +59,8 @@ func TestResumePauseGrowsWithEveryFailureAndEndsWithASuccess(t *testing.T) {
 		if err := r.PausedResume("s1"); err != nil {
 			t.Fatalf("a resume waits after one worked: %v", err)
 		}
-		if next := pauseOf(); next != resumePauseMin {
-			t.Fatalf("pause after a resume worked = %v, want %v", next, resumePauseMin)
+		if next := pauseOf(); next != firstResumePause {
+			t.Fatalf("pause after a resume worked = %v, want %v", next, firstResumePause)
 		}
 	})
 }
