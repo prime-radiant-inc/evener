@@ -1,4 +1,4 @@
-import { canWriteSharedNotes, sessionHosts } from "@evener/appwire-client";
+import { canWriteSharedNotes, sessionHosts, sessionTitle } from "@evener/appwire-client";
 import { isValidTranscriptRef, qualifySessionRef } from "@evener/appwire-client";
 import { reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
 import type { FileReference } from "@evener/appwire-client/docContent";
@@ -1074,7 +1074,7 @@ function ConversationScreenView({
 				navigation.navigate("SessionDeletion", {
 					hubId: route.params.hubId,
 					ref: route.params.ref,
-					title: current.name || route.params.title,
+					title: sessionTitle(current.name, route.params.title) ?? route.params.title,
 				});
 				return;
 			}
@@ -1511,10 +1511,10 @@ function ConversationScreenView({
 		canShutDown,
 		canStop,
 	]);
-	const currentName = snapshot.conversation?.name;
+	const currentTitle = sessionTitle(snapshot.conversation?.name, fleetRow?.title, route.params.title);
 	useEffect(() => {
-		if (currentName && currentName !== route.params.title) navigation.setParams({ title: currentName });
-	}, [navigation, currentName, route.params.title]);
+		if (currentTitle && currentTitle !== route.params.title) navigation.setParams({ title: currentTitle });
+	}, [navigation, currentTitle, route.params.title]);
 	// The conversation's rows are already level-correct: the store projected
 	// them at displayConfig (D24-6's seam routing), so the presentation layer
 	// only reshapes (member unrolling, attachment adjacency) and computes the
@@ -3775,7 +3775,7 @@ function ConversationScreenView({
 		>
 			{sessionMenuOpen ? (
 				<SessionMenu
-					title={conversation?.name || route.params.title}
+					title={currentTitle ?? route.params.title}
 					hubName={activeProfile?.name ?? "Hub"}
 					menu={menuFacts}
 					deletionAvailable={deletionAvailable}

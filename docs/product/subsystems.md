@@ -160,6 +160,12 @@ notification itself, so every open conversation and the sidebar change together.
 For a live read by workspace ref, **S06** uses the responding session to
 select **S10** [saved titles and turns](history-content.md).
 
+A session that has neither a name nor a first message goes by a stand-in made
+from the end of its id. The web, Android and iPhone show the first of these that
+they have: the session's own name, the title in navigation, which is the name or
+the first message, and the stand-in. A client that read the conversation before
+the session had a title therefore shows the title as soon as navigation has it.
+
 For [session questions](session-questions.md), **S09** owns the atomic pending
 set and its boot/revision identity. **S11** compares an answer's expected pair
 at admission and persists the captured composite calls and legacy-question
