@@ -1173,3 +1173,96 @@ func TestFoldCopiesOfAnEndedRoundLeaveItsCallIDsUnused(t *testing.T) {
 		}
 	})
 }
+
+// A provider can give a call the id of one it already settled. Entries reach
+// the overlay ahead of the events emitted before them, so the new call can be
+// recorded while the settled call's round is still ending.
+func TestACallWithASettledCallsIDIsLiveUntilItsOwnResult(t *testing.T) {
+	const (
+		recordedBeforeSettledRoundEnds = "recorded before the settled call's round ends"
+		recordedBeforeStart            = "recorded before its start"
+		recordedAfterStart             = "recorded after its start"
+	)
+	start := events.ToolCallStartData{CallID: "c_1", ToolName: "shell", ArgumentsJSON: `{"command":"old"}`}
+	output := events.ToolCallOutputDeltaData{CallID: "c_1", ToolName: "shell", Delta: "old output"}
+	end := events.ToolCallEndData{CallID: "c_1", ToolName: "shell", Output: "old output", Error: "exit 1"}
+	quiet := json.RawMessage(`{"communicate_accepted":true,"communicate_end_turn":false,"communicate_quiet":true}`)
+	for _, settled := range []struct {
+		name, tool string
+		// seen are the settled call's events that arrive ahead of its result,
+		// and late those that arrive after it.
+		seen, late []events.EventData
+	}{
+		{name: "every event seen", tool: "shell", seen: []events.EventData{start, output, end}},
+		{name: "a late end", tool: "shell", seen: []events.EventData{start}, late: []events.EventData{output, end}},
+		{name: "every event late", tool: "shell", late: []events.EventData{start, output, end}},
+		{name: "a quiet communicate call, every event late", tool: "communicate", late: []events.EventData{
+			events.CommunicatePreviewStartData{CallID: "c_1"},
+			events.CommunicatePreviewDeltaData{CallID: "c_1", Delta: "old message"},
+			events.ToolCallStartData{CallID: "c_1", ToolName: "communicate", IsResultTool: true},
+			events.ToolCallEndData{CallID: "c_1", ToolName: "communicate", IsResultTool: true, ToolState: quiet},
+		}},
+	} {
+		for _, order := range []string{recordedBeforeSettledRoundEnds, recordedBeforeStart, recordedAfterStart} {
+			t.Run(settled.name+"/"+order, func(t *testing.T) {
+				o := newOverlay()
+				o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+				o.Recorded(assistantRecord(0, "t_1", "r_1", callPart("c_1", settled.tool)))
+				for _, data := range settled.seen {
+					o.Event(events.New(data))
+				}
+				o.Recorded(toolResultsRecord(1, "t_1", "c_1"))
+
+				reused := assistantRecord(2, "t_1", "r_2", callPart("c_1", "shell"))
+				historyKey := transcriptindex.ItemKey("t_1", appwire.ThreadItemPosition{Entry: 3, Item: 0})
+				if order == recordedBeforeSettledRoundEnds {
+					o.Recorded(reused)
+				}
+				for _, data := range settled.late {
+					none(t, o.Event(events.New(data)))
+				}
+				if ended := one(t, o.Event(events.New(events.RoundEndedData{RoundID: "r_1"}))); ended.Method != appwire.NotifyOverlayEnd {
+					t.Fatalf("the settled call's round ended with %+v, want only its end", ended)
+				}
+				o.Event(events.New(events.RoundStartedData{RoundID: "r_2"}))
+				if order == recordedBeforeStart {
+					o.Recorded(reused)
+				}
+				if order == recordedAfterStart {
+					historyKey = ""
+				}
+				live := upserted(t, one(t, o.Event(events.New(events.ToolCallStartData{CallID: "c_1", ToolName: "shell", ArgumentsJSON: `{"command":"new"}`}))))
+				if live.HistoryKey != historyKey || live.RoundID != "r_2" || live.Item.Status != appwire.TurnStatusInProgress ||
+					live.Item.ArgumentsJSON != `{"command":"new"}` || live.Item.Output != "" || live.Item.Error != "" {
+					t.Fatalf("the new call is live as %+v, want it running under history key %q", live, historyKey)
+				}
+				if order == recordedAfterStart {
+					o.Recorded(reused)
+				}
+				got := delta(t, one(t, o.Event(events.New(events.ToolCallOutputDeltaData{CallID: "c_1", ToolName: "shell", Delta: "new output"}))))
+				if got.Key != live.Key || got.Delta != "new output" {
+					t.Fatalf("output delta = %+v, want the new call's", got)
+				}
+
+				o.Recorded(toolResultsRecord(3, "t_1", "c_1"))
+				if items := o.Snapshot(); len(items) != 0 {
+					t.Fatalf("the new call's own result left %+v", items)
+				}
+			})
+		}
+	}
+}
+
+// An observed run opens a round per call, so a call still runs after the next
+// call's round has opened.
+func TestACallStaysLiveWhenALaterRoundOpens(t *testing.T) {
+	o := newOverlay()
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+	o.Recorded(assistantRecord(0, "t_1", "r_1", callPart("c_1", "shell")))
+	live := upserted(t, one(t, o.Event(events.New(events.ToolCallStartData{CallID: "c_1", ToolName: "shell"}))))
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_2"}))
+	ended := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{CallID: "c_1", ToolName: "shell", Output: "out"}))))
+	if ended.Key != live.Key || ended.Item.Output != "out" || ended.Item.Status != apptranscript.SettledToolStatus(false) {
+		t.Fatalf("the first call ended as %+v, want its own live state %q settled", ended, live.Key)
+	}
+}

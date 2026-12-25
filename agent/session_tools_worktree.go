@@ -285,7 +285,7 @@ type worktreeGuard struct {
 	// isolation worktree lane by id. force overrides an unmerged-commits refusal;
 	// forceDirty separately overrides an uncommitted-changes refusal (orthogonal,
 	// like remove).
-	disposeOp func(ctx context.Context, id string, force, forceDirty bool) (WorktreeDisposeResult, error)
+	disposeOp func(ctx context.Context, id string, opts disposeOptions) (WorktreeDisposeResult, error)
 	// unlockOp runs the unlock operation (issue #481): release a direct
 	// worktree-isolated delegate's evener:dlg: lane lock without retiring the
 	// delegate or touching its resumability, worktree, branch or work.
@@ -638,7 +638,8 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				id, _ := args["id"].(string)
 				force, _ := args["force"].(bool)
 				forceDirty, _ := args["force_dirty"].(bool)
-				res, err := deps.worktreeGuard.disposeOp(ctx, id, force, forceDirty)
+				keepBranch, _ := args["keep_branch"].(bool)
+				res, err := deps.worktreeGuard.disposeOp(ctx, id, disposeOptions{force: force, forceDirty: forceDirty, keepBranch: keepBranch})
 				if err != nil {
 					return nil, err
 				}
@@ -646,13 +647,18 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) {
 				if res.AlreadyDisposed {
 					status = "already_disposed"
 				}
-				return map[string]any{
-					"status":  status,
-					"id":      res.DelegateID,
-					"path":    res.LanePath,
-					"branch":  res.Branch,
-					"message": res.Message,
-				}, nil
+				ret := map[string]any{
+					"status":      status,
+					"id":          res.DelegateID,
+					"path":        res.LanePath,
+					"branch":      res.Branch,
+					"branch_kept": res.BranchKept,
+					"message":     res.Message,
+				}
+				if res.Warning != "" {
+					ret["warning"] = res.Warning
+				}
+				return ret, nil
 			case "unlock":
 				id, _ := args["id"].(string)
 				res, err := deps.worktreeGuard.unlockOp(ctx, id)
