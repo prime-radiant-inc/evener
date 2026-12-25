@@ -1022,11 +1022,15 @@ identical arguments. To replace a timer, clear its `watch_id` and create another
 
 A timer that a delegate armed for itself fires while the delegate rests, as often
 as it would while the delegate runs. Until it has fired for the last time, was
-cleared or was ended by a Stop, it counts as work of the delegate, like a running
-background command, and keeps the delegate's runtime resident (see
-[Capacity and discovery requirements](#capacity-and-discovery-requirements)). The
-delegate still reads as idle and holds no running slot. No other watch keeps a
-runtime: a resting delegate's own event watch can fire only when one of its
+cleared, or was ended by a Stop or by a failed run of the delegate, it counts as
+work of the delegate, like a running background command, and keeps the delegate's
+runtime resident (see
+[Capacity and discovery requirements](#capacity-and-discovery-requirements)). A
+run fails here when its error stops the delegate's automatic turns, such as a
+provider refusal or used-up retries: no timer could wake the delegate then, and a
+message still resumes it. A run that finished normally or ran out of budget
+leaves its timers armed. The delegate still reads as idle and holds no running
+slot. No other watch keeps a runtime: a resting delegate's own event watch can fire only when one of its
 background commands ends, and the running command holds the runtime itself. A
 watch another session receives does not hold the delegate it observes.
 

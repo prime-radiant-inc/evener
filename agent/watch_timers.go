@@ -319,7 +319,8 @@ func (s *Session) holdsRuntimeForOwnTimer() bool {
 
 // endOwnTimers ends every timer this session armed for itself. A Stop of a
 // delegate calls it: a timer keeps the runtime resident and would otherwise
-// wake the stopped delegate again. The timers end in memory at once, whatever
+// wake the stopped delegate again. So does a fatal run error, after which no
+// timer can wake the delegate. The timers end in memory at once, whatever
 // the journal says; a record it refuses is owed and retried.
 func (s *Session) endOwnTimers() {
 	if s == nil || s.jobManager == nil {

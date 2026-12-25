@@ -2387,6 +2387,9 @@ func (a *subagent) gateFatalRun(err error) error {
 	// A failed child turn must not leave owned managed work alive. Preserve the
 	// retained run's error/state even if stopping races with a job-manager error.
 	if a.sess != nil {
+		// The gate refuses every turn a timer could start, so an armed one would
+		// hold the runtime without ever waking the delegate.
+		a.sess.endOwnTimers()
 		_, cleanupErr := a.sess.stopDelegateSubtreeAndWait(a.sess)
 		return cleanupErr
 	}
