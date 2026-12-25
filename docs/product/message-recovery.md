@@ -997,6 +997,15 @@ message as not confirmed, not as refused:
   the reason, also when the message was parked while that attempt was out. An
   attempt that a busy hub turned away does not count.
 - A refused Stop keeps its reason, because pressing Stop again runs nothing twice.
+- A promotion that was refused, or that the refusal leaves not confirmed, shows no
+  row of its own while the queue still holds its message: the promotion took
+  nothing, and the queue row alone shows the message. On a connection that is up,
+  a running daemon's own answer proves this, and so does the saved journal when
+  the hub establishes that no daemon runs the session. Beside a queue that can be
+  out of date, such as saved history that stands in for a failed live read, the
+  row stays. It also comes back when the message leaves the queue, until the
+  session shows that the message ran or was removed. The record holds no other
+  message back in the meantime.
 
 The recovery row keeps this in the state it already has: `blockedUnknown` when an
 earlier attempt is open, `submitting` otherwise (`transferToRecovery` in
