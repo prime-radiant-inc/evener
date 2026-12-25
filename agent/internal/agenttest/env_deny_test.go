@@ -100,6 +100,54 @@ func TestDenyEnvTouchesNoFilesystem(t *testing.T) {
 	}
 }
 
+// TestDenyEnvReachesNoHost: every method answers from the seed alone. A real
+// file and a real command's side effect are planted for each method to find,
+// and none of them may show through, whatever the seed.
+func TestDenyEnvReachesNoHost(t *testing.T) {
+	dir := t.TempDir()
+	realFile := filepath.Join(dir, "real.txt")
+	if err := os.WriteFile(realFile, []byte("REAL-CONTENT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	for seed := range uint64(8) {
+		d := &DenyEnv{WorkDir: dir, Seed: seed}
+
+		// Fabricated text is lowercase ASCII, so real content cannot appear in it.
+		if got, _ := d.ReadFile(realFile, nil, nil); strings.Contains(got, "REAL") {
+			t.Fatalf("seed %d: ReadFile returned the real file's content %q", seed, got)
+		}
+		if got, _ := d.Grep(ctx, "REAL", dir, "", false, 0, "content"); strings.Contains(got, "REAL") {
+			t.Fatalf("seed %d: Grep returned the real file's content %q", seed, got)
+		}
+		entries, _ := d.ListDirectory(dir, 1)
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name, "entry-") {
+				t.Fatalf("seed %d: ListDirectory listed %q from the real disk", seed, e.Name)
+			}
+		}
+		matches, _ := d.Glob(ctx, "*.txt", dir)
+		for _, m := range matches {
+			if m == realFile {
+				t.Fatalf("seed %d: Glob matched the real file", seed)
+			}
+		}
+
+		execMarker := filepath.Join(dir, "exec-ran")
+		_, _ = d.ExecCommand(ctx, "touch "+execMarker, 5, dir, nil)
+		streamMarker := filepath.Join(dir, "stream-ran")
+		if h, err := d.StreamCommand(ctx, "touch "+streamMarker, dir, nil, nil); err == nil {
+			_, _ = h.Wait()
+		}
+		for _, marker := range []string{execMarker, streamMarker} {
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatalf("seed %d: a command ran on the host and created %s", seed, marker)
+			}
+		}
+	}
+}
+
 func TestDenyEnvStreamWritesBounded(t *testing.T) {
 	d := &DenyEnv{Seed: 9}
 	var sb strings.Builder
