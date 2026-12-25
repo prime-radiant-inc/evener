@@ -537,6 +537,12 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		await this.#dispatcher.reconcileIdentities(clientMutationIds);
 	}
 
+	/** Drops the copies of what a session accepted that `currentInstance` replaced
+	 * on the target. That session is over, so no read names them again. */
+	async retireReplacedSession(targetKey: string, currentInstance: string): Promise<void> {
+		await this.#dispatcher.retireReplacedInstanceAcceptedCopies(targetKey, currentInstance);
+	}
+
 	registerTarget(
 		hubId: string,
 		targetRef: string,

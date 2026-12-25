@@ -2144,6 +2144,15 @@ function ConversationScreenView({
 						cleared: (response) => {
 							const replacement = service.adoptClear(response);
 							void store.getState().openProjected(service, route.params.ref, replacement);
+							// Display copies only: what a failed write leaves goes with a later read.
+							void Promise.resolve()
+								.then(() =>
+									getNativeMutationRuntime().retireReplacedSession(
+										recovery.targetKey,
+										response.receipt.instanceId ?? response.thread.id,
+									),
+								)
+								.catch(() => undefined);
 						},
 						openAside,
 						local: async (id) => {
