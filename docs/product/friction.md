@@ -198,18 +198,18 @@ recovery requests.
 
 ### C05 Native outbox convergence
 
-**Current behavior.** Before sending queued input, native reads authoritative
-state. A failed read can return `blocked`, bypass the retry-on-throw path, and
-leave the target parked until another record, connection, revisit or Check.
-Already-unknown outcomes also lack an automatic proof-read owner. Storage-startup
-backoff and ordinary offline flushing already work; this is a narrower gap.
+**Current behavior.** The iPhone app converges by itself: it reads a session with
+uncertain input again until a read settles it, and
+[sends it again](message-recovery.md#a-message-whose-session-has-no-daemon) once
+no daemon runs the session. The Android client does neither. A read that fails
+or cannot tell leaves a message of unknown outcome parked until another record,
+connection, revisit or Check, because such messages lack an automatic proof-read
+owner. Storage-startup backoff and ordinary offline flushing already work; this
+is a narrower gap.
 
-**Evidence.** [settleTarget](../../mobile-native/src/nativeMutationRuntime.ts#L392)
-converts read failure to `blocked`;
-[outboxFlush](../../mobile-native/src/outbox/outboxFlush.ts#L165) waits for another
-event, and its [waiting filter](../../mobile-native/src/outbox/outboxFlush.ts#L288)
-excludes `blockedUnknown`. `outboxFlush.test.ts` tests these returned-blocked and
-unknown-state paths separately from storage retry.
+**Evidence.** In [outboxFlush](../../mobile-native/src/outbox/outboxFlush.ts) the
+`waiting` filter excludes `blockedUnknown`, so nothing looks again for it.
+`outboxFlush.test.ts` tests this unknown-state path separately from storage retry.
 
 **Decision.** Keep reconciling queued and unconfirmed input automatically until
 it is delivered, confirmed already applied, explicitly stopped, or genuinely
@@ -224,7 +224,7 @@ explicit Stop or cancel holds. Unknown outcomes require reconciliation, not
 blind replay. Empty or fully settled outboxes need no added recovery polling.
 One browser-side bound is implemented: a failed send-resumes resume drive is
 retried automatically with capped backoff while the restart obligation stands.
-Native convergence itself remains pending.
+Android convergence remains pending.
 
 **Acceptance.** Queue input, leave for Board, reconnect, fail the first proof
 read through a prolonged outage, then let reads succeed without another event.

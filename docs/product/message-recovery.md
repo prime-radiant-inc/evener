@@ -241,10 +241,35 @@ has died, no daemon can answer, and only one of those messages would start one.
 - The daemon may have died before it recorded the Stop. Its unfinished turn is
   then recovered like any other when the session next runs, and a new Stop ends
   it.
-- Only a Stop settles this way. A message, a Clear or a note save asks for
-  something that is still to be done, so it stays delivery-uncertain. A Clear
-  leaves the line; see
+- Only a Stop settles this way. A message or a note save asks for something that
+  is still to be done; see the next section. A Clear leaves the line; see
   [A Clear among a client's messages](#a-clear-among-a-clients-messages).
+
+## A message whose session has no daemon
+
+A message can be on its way when the hub or the session's daemon goes. Its
+outcome is then unknown, and while no daemon runs the session no later read can
+tell: only a request starts one. The iPhone app therefore sends the original
+again when a read establishes, as for a Stop, that no daemon runs the session.
+A note save goes the same way.
+
+- A message the read names, in the history or as
+  [input the session still holds](#input-a-stopped-session-still-holds), is
+  settled and not sent.
+- The original keeps its id and its place before the later messages. The hub
+  starts the session's daemon for it, and the session's journal knows the id: a
+  message it already accepted gets its recorded answer, and any other runs once.
+  This also holds when the first request arrives after all.
+- When no answer comes again, the app waits before it sends the message once
+  more: 1 second, then doubling to every 30 seconds, for as long as it is
+  connected. It neither reads nor sends once nothing is uncertain.
+- A Stop pressed after the message wins. The message is held like the others of
+  that Stop, with **Send now** and Discard. A discarded message never goes again.
+- A session that a person must resume keeps its messages until then, the
+  uncertain ones too. A deleted session refuses the message and starts no
+  daemon.
+- Any other read leaves the message delivery-uncertain, because a daemon may
+  still run and answer. The app reads again after the same pauses.
 
 ## A Clear among a client's messages
 
