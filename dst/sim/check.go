@@ -679,7 +679,7 @@ func (r *Runner) disturbed(c *Call) bool {
 				until = max(until, done)
 			}
 		}
-		if d.Session == c.Session && until >= from && d.At <= c.Ended+saving {
+		if d.Session == c.Session && until >= from && d.At-d.dying <= c.Ended+saving {
 			return true
 		}
 	}
@@ -704,6 +704,7 @@ type End struct {
 	At      int64
 	Why     string
 	chat    *Chat // of a session whose id is not known yet
+	dying   int64 // how long before that it already ran no more
 }
 
 func (r *Runner) checkCommands(records map[int]*Record) {
@@ -802,7 +803,7 @@ func (r *Runner) watchProcesses() {
 		}
 		for _, c := range r.Chats {
 			if c.Daemon == p {
-				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died", c})
+				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died", c, p.Dying.Microseconds()})
 			}
 		}
 	}

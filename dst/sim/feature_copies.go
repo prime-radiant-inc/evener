@@ -187,6 +187,9 @@ func (r *Runner) forkPoint(chat *Chat, marker string, found func(key string)) {
 // offered reports whether a client offers in the box of a copy what was said
 // in the conversation that it is a copy of.
 func (r *Runner) offered(chat *Chat, marker string) bool {
+	if chat != nil && chat.copying != nil && chat.copying.before == marker {
+		return true
+	}
 	return chat != nil && chat.From != nil && slices.ContainsFunc(r.Sent, func(x *Submission) bool { return x.Marker == marker && x.Chat != chat.Slot })
 }
 
@@ -219,7 +222,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		r.files.dropped(left)
 	case "thread/shutdown":
 		if source != nil {
-			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source})
+			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source, 0})
 		}
 	case "thread/fork":
 		s := r.copyFor(from)

@@ -57,7 +57,14 @@ var _ = Register(&Feature{
 				if rec == nil {
 					continue
 				}
+				if c.From != nil && file == c.File {
+					source, _ := ReadRecord(c.From.File)
+					inherit(rec, source)
+				}
 				for _, x := range rec.Entries {
+					if x.Old { // a copy begins with a list of its own
+						continue
+					}
 					for _, call := range x.Calls {
 						for _, title := range taskTitle.FindAllString(call.State, -1) {
 							if !saved[title] {

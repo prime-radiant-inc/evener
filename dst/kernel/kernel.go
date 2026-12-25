@@ -47,6 +47,7 @@ type Proc struct {
 	Why        string // how it ended
 	Ending     bool   // it runs no more, but the kernel is still taking it down
 	Exited     bool
+	Dying      time.Duration // how long it was being taken down
 	WaitStatus uint32
 	reaped     bool
 
@@ -484,7 +485,7 @@ func (k *Kernel) end(p *Proc, status uint32, why string) {
 		k.gone(p)
 		return
 	}
-	p.Ending = true
+	p.Ending, p.Dying = true, takes
 	k.Trace.add(p, "ending", p.Why)
 	image := simrt.Node()
 	simrt.SetNode(0)
