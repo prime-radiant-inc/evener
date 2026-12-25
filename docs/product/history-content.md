@@ -999,8 +999,10 @@ undone with the write (a delegate's delivery, a loaded skill, a code workspace
 change) and the acknowledged question of a canceled round. The stopped
 session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
 its recovery: it retries with backoff while it stays open, reopening a poisoned
-writer, and admits input again once the transcript takes entries and holds the
-completion the stopped turn owes, with the status that turn ended with. Every
+writer, and admits input again once the
+[mutation journal](../../agent/session_client_mutation.go) holds that the
+stopped turn is over, so nothing runs that turn again, and the transcript takes
+entries and holds the completion it owes, with the status it ended with. Every
 later entry therefore follows that completion, and history never misses what a
 client was shown. A turn the stop cut short before it ended [goes
 on](lifecycles.md#turn) by itself, however long the stop lasted. Messages
