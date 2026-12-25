@@ -426,12 +426,16 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 	saved := map[string]int{}
 	entry := map[string]Entry{}
 	book := map[string]int{} // whose record it is in
+	ended := map[string]time.Duration{} // when somebody cleared the conversation that holds the message; the one that goes on comes last
 	for _, c := range r.chats() {
 		if rec := records[c.Slot]; rec != nil {
 			for i, e := range rec.Entries {
 				if (e.Kind == "USER_INPUT" || e.Kind == "STEERING") && !e.Old {
 					for _, m := range markersIn(e.Text) {
-						saved[m], entry[m], book[m] = i+1, e, c.Slot
+						saved[m], entry[m], book[m], ended[m] = i+1, e, c.Slot, 1<<62
+						if c.Gone == "cleared" {
+							ended[m] = c.Born
+						}
 					}
 				}
 			}
@@ -464,6 +468,12 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		chat   int
 	}
 	last := map[lane]*Submission{}
+	later := func(a, b string) bool {
+		if ended[a] != ended[b] {
+			return ended[a] > ended[b]
+		}
+		return book[a] == book[b] && saved[a] > saved[b]
+	}
 	accepted := r.accepted()
 	for _, s := range r.Sent {
 		if c := r.Chats[s.Chat]; c != nil && c.Gone == "deleted" {
@@ -481,7 +491,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		}
 		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again {
 			k := lane{s.Client, s.Chat}
-			if p := last[k]; p != nil && book[p.Marker] == book[s.Marker] && p.done <= s.At && saved[p.Marker] > saved[s.Marker] && !r.stoppedBetween(s.Chat, p.At, s.At) {
+			if p := last[k]; p != nil && p.done <= s.At && later(p.Marker, s.Marker) && !r.stoppedBetween(s.Chat, p.At, s.At) {
 				what := fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat)
 				if a, b := entry[p.Marker], entry[s.Marker]; a.Kind == "STEERING" && b.Kind == "USER_INPUT" && a.Turn == b.Turn {
 					// docs/product/session-input.md: pending steering rides in
