@@ -1,0 +1,42 @@
+{
+	"name": "session-never-rests-beside-a-helper-stopped-by-a-full-disk",
+	"seed": 3169364,
+	"clients": [
+		{
+			"id": "ios-2",
+			"kind": "ios"
+		}
+	],
+	"steps": [
+		{
+			"at": 291,
+			"do": "start",
+			"on": "ios-2",
+			"chat": 1,
+			"text": "m1 [say 6 53]"
+		},
+		{
+			"at": 6930,
+			"do": "script",
+			"chat": 1,
+			"text": "start m7 [heirs 1001 4 5 4291 1]"
+		},
+		{
+			"at": 6950,
+			"do": "full",
+			"n": 2549,
+			"for": 10053
+		},
+		{
+			"at": 15887,
+			"do": "stop-job",
+			"on": "ios-2",
+			"chat": 1,
+			"n": 3
+		}
+	],
+	"uses": [
+		"halt",
+		"script"
+	]
+}
