@@ -120,7 +120,7 @@ export function pane(screen, realm) {
     canSend: slot !== null && !stopping && enabled(slot),
     canSteer: data.some((row) => row.kind === "ghost" && row.ghost.buttons.includes("steerNow")),
     canStop: slot !== null && stopping && enabled(slot),
-    hasOlder: conversation !== null && (state.olderCursor !== null || state.trimmedAbove),
+    hasOlder: conversation !== null && (state.savedView ? !state.savedView.exhausted : state.olderCursor !== null || state.trimmedAbove),
   };
 }
 
