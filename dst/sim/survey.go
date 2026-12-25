@@ -91,6 +91,9 @@ func (r *Runner) surveyed(chat *Chat, whole bool) []difference {
 				continue
 			}
 			a, b := readable(fresh[region], old), readable(own[region], old)
+			if held[c.ID] { // whose own message comes first offers no Retry of the last turn
+				a, b = without("[disabled]", a), without("[disabled]", b)
+			}
 			if r.versions.lacked("facts") || r.versions.lacked("seen") {
 				a, b = unmarked(a), unmarked(b)
 			}
@@ -116,6 +119,14 @@ var meters = []string{"overview about", "overview session info"}
 
 // sending are the pages of the phone that say how the next message will go out.
 var sending = []string{"session", "transcript waiting"}
+
+func without(mark string, lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = strings.Replace(l, mark, "", 1)
+	}
+	return out
+}
 
 // unmarked leaves out what is unread. Without the end of the last turn from the
 // hub, each browser alone knows what it has not shown yet.
