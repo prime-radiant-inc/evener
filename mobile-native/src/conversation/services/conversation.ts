@@ -187,7 +187,13 @@ export interface LiveConversationService extends ConversationService {
 	readProjection(ref: string, heldSnapshot?: SnapshotIdentity): Promise<ConversationReadProjection>;
 }
 
+/** A read of the session closed the binding this catalog read belongs to, or
+ * has not opened one yet. It says nothing about the hub: the binding a later
+ * read opens can ask again. */
+export class ModelCatalogUnboundError extends Error {}
+
 export interface ConversationModelCatalog {
+	/** Rejects with ModelCatalogUnboundError when no one binding spans the read. */
 	models(): Promise<ModelListResponse>;
 }
 
@@ -976,11 +982,10 @@ export function createConversationService<ReadLease = unknown>(
 		},
 
 		async models() {
-			requireRef();
-			if (!modelScope) throw new Error("No model catalog scope is available.");
+			if (ref === null || !modelScope) throw new ModelCatalogUnboundError("No model catalog scope is available.");
 			const epoch = openEpoch;
 			const catalog = await client.request("model/list", { ...modelScope });
-			if (epoch !== openEpoch) throw new Error("The conversation changed while loading models.");
+			if (epoch !== openEpoch) throw new ModelCatalogUnboundError("The conversation changed while loading models.");
 			return catalog;
 		},
 
