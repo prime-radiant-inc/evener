@@ -63,6 +63,17 @@ func TestFetchPluginSource_AFailedFetchLeavesNothingBehind(t *testing.T) {
 	}
 }
 
+// A clone with no commit has no revision to record, so it is a failed fetch
+// and never an installed plugin with an unknown version.
+func TestFetchPluginSource_ARepositoryWithNoCommitFails(t *testing.T) {
+	skipWithoutGit(t)
+	repo := t.TempDir()
+	gittest.Run(t, repo, "init", "--quiet")
+	if sha, err := fetchPluginSource(context.Background(), Source{Kind: SourceURL, URL: repo}, "", filepath.Join(t.TempDir(), "dst")); err == nil {
+		t.Fatalf("fetchPluginSource succeeded with revision %q", sha)
+	}
+}
+
 // removeGitMetadata fails, rather than reporting the work tree clean, when it
 // cannot look at the entry.
 func TestRemoveGitMetadata_FailsWhenTheEntryCannotBeInspected(t *testing.T) {

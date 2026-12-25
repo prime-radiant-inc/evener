@@ -446,6 +446,34 @@ func TestInstall_SaveRegistryFailureNamesNoPath(t *testing.T) {
 	}
 }
 
+// A setting change that cannot be saved is reported, and the stored entry keeps
+// its old value.
+func TestSetEnabledAndAutoUpgrade_ReportAFailedSave(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	before := InstallEntry{Enabled: true, Source: Source{Kind: SourceURL, URL: "https://example.com/widget"}}
+	if err := m.saveRegistry(Registry{Plugins: map[string][]InstallEntry{registryKey("widget", "acme"): {before}}}); err != nil {
+		t.Fatal(err)
+	}
+	origSave := installSaveRegistry
+	t.Cleanup(func() { installSaveRegistry = origSave })
+	installSaveRegistry = func(string, Registry) error { return errors.New("disk full") }
+
+	if err := m.SetEnabled(context.Background(), "widget", "acme", false); err == nil {
+		t.Error("SetEnabled = nil, want the failed save reported")
+	}
+	if err := m.SetAutoUpgrade(context.Background(), "widget", "acme", true); err == nil {
+		t.Error("SetAutoUpgrade = nil, want the failed save reported")
+	}
+	reg, err := LoadRegistry(m.registryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reg.Plugins[registryKey("widget", "acme")][0]; got.Enabled != before.Enabled || got.AutoUpgrade != before.AutoUpgrade {
+		t.Fatalf("stored entry = %+v, want it unchanged", got)
+	}
+}
+
 // A plugin or marketplace name becomes a directory under the store, so Install
 // and Upgrade refuse any name that is not one plain path component, before
 // anything is looked up, fetched or created.

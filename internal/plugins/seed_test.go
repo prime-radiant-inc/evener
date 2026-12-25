@@ -208,6 +208,32 @@ func TestBrowse_LazyFetchesSeededPointer(t *testing.T) {
 	}
 }
 
+// A lazy fetch that cannot record where the clone went is a failure: the caller
+// must not be served a catalog the store does not know it has.
+func TestBrowse_AFetchThatCannotBeRecordedFails(t *testing.T) {
+	skipWithoutGit(t)
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	pointer := Marketplaces{"acme": {Source: Source{Kind: SourceURL, URL: makeMarketplaceRepo(t, "acme")}}}
+	if err := m.saveMarketplaces(pointer); err != nil {
+		t.Fatal(err)
+	}
+	origWrite := marketplaceAtomicWriteFile
+	t.Cleanup(func() { marketplaceAtomicWriteFile = origWrite })
+	marketplaceAtomicWriteFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+
+	if cat, err := m.Browse(context.Background(), "acme"); err == nil {
+		t.Fatalf("Browse = %+v, want the failed save reported", cat)
+	}
+	mk, err := m.ListMarketplaces(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mk["acme"].InstallLocation; got != "" {
+		t.Fatalf("InstallLocation = %q after a failed save, want none", got)
+	}
+}
+
 // A store root that is not an absolute path — none could be resolved at all,
 // or one that names a directory relative to wherever the process happens to be
 // — leaves every path under it relative. Seeding would then write

@@ -162,6 +162,17 @@ func TestPublishedRevisionSurvivesPublicationFailure(t *testing.T) {
 			t.Cleanup(func() { installMkdirAll = old })
 			installMkdirAll = func(string, os.FileMode) error { return &fs.PathError{Op: "mkdir", Err: syscall.ENOSPC} }
 		}},
+		{"mkdir ENOSPC at publication", func(t *testing.T, f publishedRevisionFixture) {
+			old := installMkdirAll
+			t.Cleanup(func() { installMkdirAll = old })
+			revisions := filepath.Dir(f.entry.InstallPath)
+			installMkdirAll = func(path string, mode os.FileMode) error {
+				if path == revisions {
+					return &fs.PathError{Op: "mkdir", Err: syscall.ENOSPC}
+				}
+				return old(path, mode)
+			}
+		}},
 		{"rename permission", func(t *testing.T, f publishedRevisionFixture) {
 			old := installRename
 			t.Cleanup(func() { installRename = old })
