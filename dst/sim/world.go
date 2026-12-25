@@ -53,10 +53,11 @@ type World struct {
 	OnAct   func(id string, end ActEnd) // an action finished late
 	// OnAsk hears the requests of clients by method, OnTell the notifications they get.
 	OnAsk, OnTell map[string]func(c *Client, message []byte)
-	OnStill       func()         // called when nothing is left to do at an instant
-	saved         int            // writes to session records
-	frames        int            // messages clients sent
-	repeats       map[string]int // notices by client and method, while the runner listens
+	OnDone        map[string]func(c *Client, a ask) // the requests that were granted, by method
+	OnStill       func()                            // called when nothing is left to do at an instant
+	saved         int                               // writes to session records
+	frames        int                               // messages clients sent
+	repeats       map[string]int                    // notices by client and method, while the runner listens
 
 	troubles []*trouble
 	Asked    map[string]int // what clients asked the hub for, and how often
@@ -142,7 +143,7 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
 	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, unnamed: map[string]bool{}, said: map[string]telling{}, first: map[string]int64{},
 		Asked: map[string]int{}, Requests: map[string]request{}, Recorded: map[string]Shown{}, ended: map[string]bool{}, Warned: map[string]time.Duration{}, posed: map[string]*question{}, put: map[string]*question{},
-		OnAsk: map[string]func(*Client, []byte){}, OnTell: map[string]func(*Client, []byte){}}
+		OnAsk: map[string]func(*Client, []byte){}, OnTell: map[string]func(*Client, []byte){}, OnDone: map[string]func(*Client, ask){}}
 	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "home/work", "log"} {
 		if err := os.MkdirAll(filepath.Join(c.Root, d), 0o700); err != nil {
 			return nil, err

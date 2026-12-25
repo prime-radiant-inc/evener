@@ -309,6 +309,9 @@ func (c *Client) answered(s *socket, data []byte) {
 			}
 		}
 		c.joined = true
+		if f := c.w.OnDone[from.method]; f != nil {
+			f(c, from)
+		}
 		if from.method == "turn/interrupt" {
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
 		}
@@ -760,7 +763,7 @@ func (r *Runner) checkLogs() {
 	for _, line := range r.W.logged() {
 		if strings.Contains(line, "summary_failure=") && strings.Contains(line, "cancelled") {
 			// docs/product/lifecycles.md: it goes on without the client that asked for it.
-			if !slices.ContainsFunc(r.Ends, func(e End) bool { return e.Why != "died" }) && !slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.Gone != "" }) {
+			if !r.dismissed && !slices.ContainsFunc(r.Ends, func(e End) bool { return e.Why != "died" }) && !slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.Gone != "" }) {
 				r.W.fault("lost", "a compaction was cancelled, though nobody stopped it: "+line)
 			}
 			continue

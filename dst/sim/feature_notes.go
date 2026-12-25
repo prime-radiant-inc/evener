@@ -80,6 +80,12 @@ var _ = Register(&Feature{
 				r.note(c, m.Params.Ref, m.Params.Note, sent)
 			}
 		}
+		r.W.OnDone["notes/human/set"] = func(c *Client, a ask) {
+			var m struct{ Ref, Note string }
+			if json.Unmarshal([]byte(a.params), &m) == nil {
+				r.note(c, m.Ref, m.Note, held)
+			}
+		}
 		r.W.OnTell["evener/notes/updated"] = func(c *Client, message []byte) {
 			var m struct {
 				Params struct {
@@ -147,7 +153,11 @@ func (r *Runner) checkNotes() {
 		}
 		// The same words again need no saving, and a page learns them from a read as well.
 		said := func(is func(n *note) bool) bool {
-			known := lastNote(r.notes[:i], func(n *note) bool { return n.chat == wrote.chat && n.kind == held && is(n) })
+			told := func(n *note) bool { return n.chat == wrote.chat && n.kind == held && is(n) }
+			known := lastNote(r.notes[:i], told)
+			if known >= 0 && r.notes[known].text != wrote.text && wrote.at-r.notes[known].at < jump { // the one before it was still on the screen
+				known = lastNote(r.notes[:known], told)
+			}
 			return known >= 0 && r.notes[known].text == wrote.text
 		}
 		if !said(func(n *note) bool { return n.client == wrote.client }) && !said(func(*note) bool { return true }) {

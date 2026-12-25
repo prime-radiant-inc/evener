@@ -68,6 +68,7 @@ var _ = Register(&Feature{
 			}
 			p := chat.Daemon
 			r.W.K.Signal(p, syscall.SIGTERM)
+			r.dismissed = true
 			r.later("dismiss", s.For, func() {
 				if !p.Exited {
 					r.W.K.Kill(p, "did not end in time")
@@ -79,7 +80,7 @@ var _ = Register(&Feature{
 			if w.Off {
 				return
 			}
-			w.Off = true
+			w.Off, r.dismissed = true, true
 			m := w.K.First()
 			for _, p := range m.Procs() {
 				if !p.Exited && !w.elsewhere(p) {
