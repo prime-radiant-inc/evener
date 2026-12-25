@@ -1436,3 +1436,39 @@ func TestRejectedDeferredPickDoesNotCancelAnEarlierValidPick(t *testing.T) {
 		}
 	})
 }
+
+// TestSetModelDropsWhenSessionStartsClosingDuringListing pins the commit
+// window after a pick's live listing: a session that starts closing while the
+// listing is in flight keeps its model, and the pick is not an error.
+func TestSetModelDropsWhenSessionStartsClosingDuringListing(t *testing.T) {
+	t.Parallel()
+	adapter := &gatedListingAdapter{name: "openai"}
+	s := newSession(t, withAdapter(adapter))
+	// Armed after construction so NewSession's own startup listing does not
+	// consume the gate.
+	listingEntered := make(chan struct{})
+	releaseListing := make(chan struct{})
+	adapter.models = []func() ([]registry.Model, error){
+		func() ([]registry.Model, error) {
+			close(listingEntered)
+			<-releaseListing
+			return []registry.Model{{ID: "gpt-5.4"}}, nil
+		},
+	}
+	before := s.currentProfile().Model()
+
+	pickDone := make(chan error, 1)
+	go func() { pickDone <- s.SetModel("", "gpt-5.4") }()
+	<-listingEntered
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	close(releaseListing)
+
+	if err := <-pickDone; err != nil {
+		t.Fatalf("SetModel on a closing session: %v", err)
+	}
+	if got := s.currentProfile().Model(); got != before {
+		t.Fatalf("closing session changed model from %q to %q", before, got)
+	}
+}

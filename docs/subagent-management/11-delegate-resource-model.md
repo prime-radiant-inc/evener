@@ -708,17 +708,20 @@ If both input persistence and that compensating atomic batch append fail, the
 exact non-launched runtime binding remains installed and capacity
 remains held. A process-local recovery-required latch rejects model, tool,
 steer, and successor admission without changing durable lifecycle authority.
-Explicit stop may settle that exact lease, and restart deterministically folds
-the durable running generation as failed/runtime_lost. The provider is never
-launched through this failure path.
+The running daemon keeps the batch in memory and appends it again with backoff
+until the journal takes it. Explicit stop may settle that exact lease first, and
+restart deterministically folds the durable running generation as
+failed/runtime_lost. The provider is never launched through this failure path.
 
 The same recovery-required latch protects an exact running binding when a
 terminal-preparation append fails and the fallback atomic finish cannot be
 persisted. The controller retains the binding, capacity, and finalization
-claim. Only an exact covering stop may repair the generation: it fsyncs the
-canonical stopped run finish first and releases process state only after that
-append succeeds. A failed repair leaves the same stop and exact binding intact
-for retry.
+claim, keeps the run's own outcome in memory, and retries the finish with
+backoff until the journal takes it. Two things can end the retries first. An
+exact covering stop fsyncs the canonical stopped run finish and releases process
+state only after that append succeeds; a failed one leaves the same stop and
+exact binding intact for retry. A session that closes, or a crash, leaves the
+durable running generation, which restart folds as failed/runtime_lost.
 
 ### Steer a running delegate
 

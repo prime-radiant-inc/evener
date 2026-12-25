@@ -99,7 +99,7 @@ func windowLineIndex(lines []transcriptWindowLine, turn int) int {
 // compaction fold copy is dropped before it reaches the line list, exactly as
 // the recorded view drops it.
 func skimTranscriptWindowEntries(ctx context.Context, r io.Reader) ([]transcriptWindowLine, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
+	reader := bufio.NewReaderSize(transcript.SettledReader(r), 64*1024)
 	var lineBuf transcript.LineBuffer
 	headerRead := false
 	turn := 0

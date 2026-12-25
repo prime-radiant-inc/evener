@@ -240,7 +240,6 @@ beforeEach(() => {
   resetWorkspaceStoreForTests();
   resetPrefsStoreForTests();
   resetNavigationStoreForTests();
-  resetNavigationStoreForTests();
   navigationStore.setState({ mode: "v3" });
   localStorage.clear();
   window.history.pushState({}, "", "/");

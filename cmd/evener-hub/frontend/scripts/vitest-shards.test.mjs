@@ -2,8 +2,6 @@
 // WEB_PART=k/n), and `vitest list` ignores --shard, so nothing else would
 // notice a file no shard runs. This shards the suite's real files with the
 // sequencer the config selects and checks that every file runs in one shard.
-// The native suites are sharded the same way (make test-native-unit
-// NATIVE_SHARD=k/n), by the same vitest with its default sequencer.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";

@@ -1458,7 +1458,14 @@ func (s *Session) compactionEmitFunc(ctx context.Context, history *[]schema.Turn
 		commit.actualCompaction = commit.stagedCompactionCount() > 0
 		s.mu.Unlock()
 		s.attentionMu.Lock()
-		commit.commitTranscriptsLocked()
+		artifacts, steering := commit.stageTranscriptLocked()
+		var records []transcript.Placed
+		for _, turn := range slices.Concat(artifacts, steering) {
+			records = append(records, transcript.Placed{Turn: turn, Place: transcript.PlaceSession})
+		}
+		if err := s.recordCommitLocked(records); err != nil {
+			panic(err)
+		}
 		s.attentionMu.Unlock()
 		commit.flush()
 	}

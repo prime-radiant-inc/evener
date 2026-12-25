@@ -1365,17 +1365,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	for _, entry := range transcriptEntries.All() {
 		if entry.Turn.ClientMutationID != "" {
 			restoredClientMutationTurns[entry.Turn.ClientMutationID] = entry.Turn.StableTurnID
-			items := restoredClientMutationItems[entry.Turn.ClientMutationID]
-			items.StableTurnID = entry.Turn.StableTurnID
-			switch entry.Turn.Kind {
-			case schema.TurnUserInput:
-				items.User = true
-			case schema.TurnFailure:
-				items.Failure = true
-			case schema.TurnSteering:
-				items.Steering = true
-			}
-			restoredClientMutationItems[entry.Turn.ClientMutationID] = items
+			noteClientMutationTranscriptItem(restoredClientMutationItems, entry.Turn)
 		}
 	}
 
@@ -1833,6 +1823,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 	s.attachTranscript(tw, transcriptEntries)
+	if observe := s.cfg.testOnly.restoredTranscriptAttached; observe != nil {
+		observe(s)
+	}
 	// readAppended reads what a restore-time replay appended to the transcript,
 	// so later restore steps (crash closure, skill reconciliation, delegate
 	// attention rearm, and SessionStart TranscriptEntries) see the full file.
@@ -3014,6 +3007,13 @@ func (s *Session) runDeferredRestoreSideEffects() error {
 	if s == nil || s.jobManager == nil {
 		return nil
 	}
+	// Restoring the job manager ended the watches the released runtime left
+	// registered. Every caller has installed this runtime by now, so a read made
+	// on the invalidation shows them ended.
+	for _, watch := range s.jobManager.watchesLostAtRestore {
+		s.jobManager.noteWatchActivity(watch.ReceiverSessionID)
+	}
+	s.jobManager.publishWatchActivity()
 	if err := s.restoreSideEffect("reconcile_lost_jobs", s.jobManager.reconcileLostJobs); err != nil {
 		return fmt.Errorf("job reconcile: %w", err)
 	}
@@ -3648,7 +3648,7 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 // which is the default state root even when the state dir was chosen explicitly.
 func prepareSessionStateDirs(cfg SessionConfig) {
 	userdirs.PrepareStateDir(cfg.StateDir)
-	if !memoryNamespaceUnavailable(cfg) {
+	if !memoryNamespaceUnavailable(&cfg) {
 		userdirs.PrepareStateDir(cfg.MemoryStateRoot)
 	}
 }

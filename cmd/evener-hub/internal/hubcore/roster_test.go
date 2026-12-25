@@ -752,14 +752,52 @@ func TestRosterRefreshCarriesEscalationCardsAndFiresOnAReplacedCard(t *testing.T
 	}
 }
 
-// Every roster hand-off goes through CloneLiveEntry, so a caller that edits a
-// card it was handed must not reach the roster's copy.
-func TestCloneLiveEntryOwnsPendingEscalations(t *testing.T) {
-	original := LiveEntry{PendingEscalations: []appwire.SandboxEscalationRequested{{EscalationID: "esc_1", DeniedPath: "/srv/docs/a.md"}}}
+// Every roster hand-off goes through CloneLiveEntry, so a caller that edits what
+// it was handed must not reach the roster's copy, through any field.
+func TestCloneLiveEntrySharesNoMemory(t *testing.T) {
+	var original LiveEntry
+	fillNonZero(reflect.ValueOf(&original).Elem())
 	clone := CloneLiveEntry(original)
-	original.PendingEscalations[0].DeniedPath = "mutated"
-	if clone.PendingEscalations[0].DeniedPath != "/srv/docs/a.md" {
-		t.Fatalf("clone card changed through the original: %+v", clone.PendingEscalations)
+	if !reflect.DeepEqual(clone, original) {
+		t.Fatalf("clone = %+v, want %+v", clone, original)
+	}
+	requireNoSharedMemory(t, "LiveEntry", reflect.ValueOf(original), reflect.ValueOf(clone))
+}
+
+// requireNoSharedMemory walks two equal values and reports each pointer, slice or
+// map that both refer to. A nil one hides whether it would be shared, so it fails
+// too.
+func requireNoSharedMemory(t *testing.T, path string, a, b reflect.Value) {
+	t.Helper()
+	switch a.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map:
+		if a.IsNil() || b.IsNil() {
+			t.Errorf("%s is empty, so the clone was not tested", path)
+			return
+		}
+		if a.Pointer() == b.Pointer() {
+			t.Errorf("%s is shared with the clone", path)
+			return
+		}
+	}
+	switch a.Kind() {
+	case reflect.Struct:
+		if a.Type() == reflect.TypeFor[time.Time]() {
+			return
+		}
+		for i := range a.NumField() {
+			requireNoSharedMemory(t, path+"."+a.Type().Field(i).Name, a.Field(i), b.Field(i))
+		}
+	case reflect.Pointer:
+		requireNoSharedMemory(t, path, a.Elem(), b.Elem())
+	case reflect.Slice:
+		requireNoSharedMemory(t, path+"[]", a.Index(0), b.Index(0))
+	case reflect.Map:
+		for _, key := range a.MapKeys() {
+			requireNoSharedMemory(t, path+"[]", a.MapIndex(key), b.MapIndex(key))
+		}
+	case reflect.Interface, reflect.Func, reflect.Chan:
+		t.Errorf("%s has kind %s, which this walk cannot compare", path, a.Kind())
 	}
 }
 
