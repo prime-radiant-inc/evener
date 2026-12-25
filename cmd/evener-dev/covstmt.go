@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ func covstmtRun(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	gaps := fs.Bool("gaps", false, "report ranked uncovered-statement gaps for one profile")
 	union := fs.Bool("union", false, "count PROFILE... as ONE profile: per-position dedup, any-hit union")
+	packages := fs.Bool("packages", false, "count PROFILE... as ONE profile, one line per Go package")
 	by := fs.String("by", "package", "gaps grouping: package or file")
 	top := fs.Int("top", 25, "gaps: show at most this many rows")
 	zero := fs.Bool("zero", false, "gaps: only wholly-uncovered units")
@@ -43,6 +45,7 @@ func covstmtRun(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "usage: evener-dev dev covstmt PROFILE [PROFILE ...]")
 		_, _ = fmt.Fprintln(stderr, "  prints \"covered total\" per profile, one line each")
 		_, _ = fmt.Fprintln(stderr, "  --union  print ONE line counting all PROFILEs as a per-position union")
+		_, _ = fmt.Fprintln(stderr, "  --packages  the same union, one \"package covered total\" line per Go package")
 		_, _ = fmt.Fprintln(stderr, "  --gaps  rank where the profile's uncovered statements are (one PROFILE)")
 		_, _ = fmt.Fprintln(stderr, "          --by package|file  --top N  --zero  --in SUBSTRING")
 	}
@@ -67,6 +70,11 @@ func covstmtRun(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	if (*gaps && *union) || (*gaps && *packages) || (*union && *packages) {
+		_, _ = fmt.Fprintln(stderr, "evener-dev dev covstmt: --union, --packages and --gaps are mutually exclusive")
+		fs.Usage()
+		return 2
+	}
 	profiles := fs.Args()
 	// The count mode takes one or more profiles; --gaps is a single profile's
 	// ranking, so more than one is a usage error.
@@ -75,11 +83,6 @@ func covstmtRun(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *gaps {
-		if *union {
-			_, _ = fmt.Fprintln(stderr, "evener-dev dev covstmt: --union and --gaps are mutually exclusive")
-			fs.Usage()
-			return 2
-		}
 		return covstmtGapsRun(profiles[0], *by, *top, *zero, *in, stdout, stderr)
 	}
 	if *union {
@@ -93,6 +96,17 @@ func covstmtRun(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		_, _ = fmt.Fprintf(stdout, "%d %d\n", covered, total)
+		return 0
+	}
+	if *packages {
+		counts, err := covstmt.PackageCounts(profiles)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "evener-dev dev covstmt: %v\n", err)
+			return 1
+		}
+		for _, pkg := range slices.Sorted(maps.Keys(counts)) {
+			_, _ = fmt.Fprintf(stdout, "%s %d %d\n", pkg, counts[pkg].Covered, counts[pkg].Total)
+		}
 		return 0
 	}
 	var lines []string
