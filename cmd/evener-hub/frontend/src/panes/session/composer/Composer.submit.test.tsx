@@ -161,7 +161,7 @@ test("the unchanged submitted payload clears as soon as its local outbox commit 
   await user.click(submitButton());
 
   await waitFor(() => expect(editor.textContent).toBe(""));
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_a")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 test("text edited while the local outbox commit is pending survives that commit", async () => {
@@ -833,7 +833,7 @@ test("a successful classic steer also clears the textarea and its draft (contrac
   await user.click(steerButton());
 
   await waitFor(() => expect(editor.textContent).toBe(""));
-  expect(localStorage.getItem("evener.composer.draft.v1.ref_a")).toBeNull();
+  await waitFor(() => expect(readComposerDraft("ref_a")).toEqual({ text: "", skillNames: [] }));
 });
 
 test("clicking steer with a non-empty queue routes to drain-as-steer, carrying the composer text", async () => {
