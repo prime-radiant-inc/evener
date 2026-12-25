@@ -117,7 +117,7 @@ func (j *VoiceJournal) CreateSpeechDelivery(ctx context.Context, delivery Speech
 	if !validSpeechSource(delivery) || delivery.Interrupted || delivery.OutputComplete || delivery.GeneratedTranscript != "" || len(delivery.Items) != 0 {
 		return ErrVoiceInvalid
 	}
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func (j *VoiceJournal) SpeechDelivery(ctx context.Context, id string) (SpeechDel
 // MaxSpeechGeneration includes interrupted deliveries. Their generations remain
 // reserved across bridge and hub restarts, even when no audio reached the device.
 func (j *VoiceJournal) MaxSpeechGeneration(ctx context.Context, bindingID, epoch string) (uint64, error) {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return 0, err
 	}
@@ -230,7 +230,7 @@ func readSpeechDelivery(ctx context.Context, q voiceQuerier, id string) (SpeechD
 // harmless. After interruption only already-generated text and played evidence
 // may advance, never the generated or queued audio tail.
 func (j *VoiceJournal) UpdateSpeechDelivery(ctx context.Context, id string, update SpeechDeliveryUpdate) (SpeechDelivery, error) {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return SpeechDelivery{}, err
 	}
@@ -356,12 +356,12 @@ func (j *VoiceJournal) ListIntents(ctx context.Context, bindingID string, after 
 	if after < 0 || limit < 1 || limit > 200 {
 		return nil, after, ErrVoiceInvalid
 	}
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return nil, after, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	ids, cursor, err := voicePageIDs(ctx, tx, `SELECT turn_id,rowid FROM voice_intents WHERE binding_id=? AND rowid>? ORDER BY rowid LIMIT ?`, bindingID, after, limit)
+	ids, cursor, err := voicePageIDs(ctx, tx.Tx, `SELECT turn_id,rowid FROM voice_intents WHERE binding_id=? AND rowid>? ORDER BY rowid LIMIT ?`, bindingID, after, limit)
 	if err != nil {
 		return nil, after, err
 	}
@@ -380,12 +380,12 @@ func (j *VoiceJournal) ListSpeechDeliveries(ctx context.Context, bindingID strin
 	if after < 0 || limit < 1 || limit > 200 {
 		return nil, after, ErrVoiceInvalid
 	}
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return nil, after, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	ids, cursor, err := voicePageIDs(ctx, tx, `SELECT id,rowid FROM voice_speech WHERE binding_id=? AND rowid>? ORDER BY rowid LIMIT ?`, bindingID, after, limit)
+	ids, cursor, err := voicePageIDs(ctx, tx.Tx, `SELECT id,rowid FROM voice_speech WHERE binding_id=? AND rowid>? ORDER BY rowid LIMIT ?`, bindingID, after, limit)
 	if err != nil {
 		return nil, after, err
 	}
@@ -468,7 +468,7 @@ func (j *VoiceJournal) CreateBinding(ctx context.Context, b VoiceBinding, takeov
 	if err != nil {
 		return ErrVoiceInvalid
 	}
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return err
 	}
@@ -518,7 +518,7 @@ func activeVoiceBinding(ctx context.Context, q voiceQuerier, id, epoch string) (
 }
 
 func (j *VoiceJournal) RetireBinding(ctx context.Context, id, epoch string) error {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return err
 	}
@@ -540,7 +540,7 @@ func (j *VoiceJournal) RetireBinding(ctx context.Context, id, epoch string) erro
 }
 
 func (j *VoiceJournal) RenewBinding(ctx context.Context, id, epoch string, expiresAt time.Time) error {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return err
 	}
@@ -591,7 +591,7 @@ func (j *VoiceJournal) CreateTurn(ctx context.Context, bindingID, epoch string, 
 	if sequence < 0 {
 		return VoiceTurn{}, ErrVoiceInvalid
 	}
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return VoiceTurn{}, err
 	}
@@ -631,7 +631,7 @@ func (j *VoiceJournal) CommitTurnInput(ctx context.Context, turnID, providerItem
 	if providerItemID == "" {
 		return VoiceTurn{}, ErrVoiceInvalid
 	}
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return VoiceTurn{}, err
 	}
@@ -664,7 +664,7 @@ func (j *VoiceJournal) CommitTurnInput(ctx context.Context, turnID, providerItem
 }
 
 func (j *VoiceJournal) AbortTurn(ctx context.Context, turnID string) error {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return err
 	}
@@ -793,7 +793,7 @@ func (j *VoiceJournal) Intent(ctx context.Context, turnID string) (VoiceIntent, 
 }
 
 func (j *VoiceJournal) PrepareIntent(ctx context.Context, turnID, method, text, mutationID string) (VoiceIntent, error) {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return VoiceIntent{}, err
 	}
@@ -860,7 +860,7 @@ func saveVoiceIntent(ctx context.Context, tx *sql.Tx, in VoiceIntent) error {
 // RecordAttempt must succeed before sending Params. Reconciled means the caller
 // checked authoritative mutation custody on the original instance, not a timeout.
 func (j *VoiceJournal) RecordAttempt(ctx context.Context, turnID, currentInstanceID string, reconciled bool) (VoiceIntent, error) {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return VoiceIntent{}, err
 	}
@@ -882,7 +882,7 @@ func (j *VoiceJournal) RecordAttempt(ctx context.Context, turnID, currentInstanc
 		return VoiceIntent{}, ErrVoiceReconcileRequired
 	}
 	in.State = VoiceIntentUncertain
-	if err := saveVoiceIntent(ctx, tx, in); err != nil {
+	if err := saveVoiceIntent(ctx, tx.Tx, in); err != nil {
 		return VoiceIntent{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -899,7 +899,7 @@ func validVoiceReceipt(in VoiceIntent, r appwire.MutationReceipt) bool {
 }
 
 func (j *VoiceJournal) RecordReceipt(ctx context.Context, turnID string, receipt appwire.MutationReceipt) (VoiceIntent, error) {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return VoiceIntent{}, err
 	}
@@ -918,7 +918,7 @@ func (j *VoiceJournal) RecordReceipt(ctx context.Context, turnID string, receipt
 		return in, nil
 	}
 	in.State, in.Receipt = VoiceIntentAccepted, &receipt
-	if err := saveVoiceIntent(ctx, tx, in); err != nil {
+	if err := saveVoiceIntent(ctx, tx.Tx, in); err != nil {
 		return VoiceIntent{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -931,7 +931,7 @@ func (j *VoiceJournal) RecordReceipt(ctx context.Context, turnID string, receipt
 // mutation journal. Transport and pre-admission refusals leave custody uncertain.
 // The rejected identity stays dead; resubmission must be an explicit new input.
 func (j *VoiceJournal) RecordRejection(ctx context.Context, turnID string, rejection appwire.WireError) (VoiceIntent, error) {
-	tx, err := j.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, j.db)
 	if err != nil {
 		return VoiceIntent{}, err
 	}
@@ -951,7 +951,7 @@ func (j *VoiceJournal) RecordRejection(ctx context.Context, turnID string, rejec
 		return VoiceIntent{}, ErrVoiceConflict
 	}
 	in.State = VoiceIntentRejected
-	if err := saveVoiceIntent(ctx, tx, in); err != nil {
+	if err := saveVoiceIntent(ctx, tx.Tx, in); err != nil {
 		return VoiceIntent{}, err
 	}
 	if err := tx.Commit(); err != nil {

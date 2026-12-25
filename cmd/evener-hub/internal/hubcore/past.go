@@ -1398,13 +1398,13 @@ func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) erro
 	if _, err := db.Exec(createPastSessionsFTSState); err != nil { //nolint:noctx
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, db)
 	if err != nil {
 		return err
 	}
 	// best-effort rollback; the Commit/Close path below owns the real error
 	defer func() { _ = tx.Rollback() }()
-	if err := fn(tx); err != nil {
+	if err := fn(tx.Tx); err != nil {
 		return err
 	}
 	// Stamp this instance's identity token into the state table so the next

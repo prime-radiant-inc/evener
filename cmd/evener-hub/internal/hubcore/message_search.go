@@ -539,7 +539,7 @@ func (x *MessageSearch) apply(ctx context.Context, sessionID string, stamp Trans
 	if x.forgetGen[sessionID] != sinceGen {
 		return nil
 	}
-	tx, err := x.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, x.db)
 	if err != nil {
 		return fmt.Errorf("index session %s: %w", sessionID, err)
 	}
@@ -590,7 +590,7 @@ ON CONFLICT(session_id) DO UPDATE SET size = excluded.size, mod_time_ns = exclud
 func (x *MessageSearch) Forget(ctx context.Context, sessionID string) error {
 	x.writeMu.Lock()
 	defer x.writeMu.Unlock()
-	tx, err := x.db.BeginTx(ctx, nil)
+	tx, err := beginTx(ctx, x.db)
 	if err != nil {
 		return fmt.Errorf("forget session %s: %w", sessionID, err)
 	}
