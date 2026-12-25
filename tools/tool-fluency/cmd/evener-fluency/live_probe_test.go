@@ -67,6 +67,21 @@ func TestRunLiveProbeKeepsListeningForThePostTurnWait(t *testing.T) {
 	}
 }
 
+// TestRunLiveProbeWithoutAPostTurnWaitEndsWithTheTurn: no wait means no kick
+// loop, so the probe returns as soon as the first input is processed.
+func TestRunLiveProbeWithoutAPostTurnWaitEndsWithTheTurn(t *testing.T) {
+	t.Setenv(envvars.XDGConfigHome.Name, t.TempDir())
+	useEndTurnClient(t)
+	res := probeResult{StateDir: filepath.Join(t.TempDir(), "state"), WorkDir: t.TempDir()}
+	var stdout, stderr bytes.Buffer
+	if err := runLiveProbe(context.Background(), runConfig{model: "openai/m", reasoningEffort: "low", sandbox: "off"}, probeFile{Prompt: "hello"}, &res, &stdout, &stderr); err != nil {
+		t.Fatalf("runLiveProbe = %v", err)
+	}
+	if !strings.Contains(stdout.String(), "done") {
+		t.Fatalf("stdout = %q, want the session's final output", stdout.String())
+	}
+}
+
 // TestRunLiveProbeRejectsAnUnusableSetup: every setup failure returns an error
 // before the probe's session starts, so the run is recorded as failed rather
 // than as a pass with no output.

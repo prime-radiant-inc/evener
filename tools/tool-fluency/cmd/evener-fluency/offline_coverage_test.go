@@ -55,6 +55,9 @@ func TestSplitModelRefAndNames(t *testing.T) {
 	if err != nil || p != "openai" || m != "model/name" {
 		t.Fatalf("split = %q/%q, %v", p, m, err)
 	}
+	if got := safeName("  "); got != "unnamed" {
+		t.Fatalf("safeName(blank) = %q, want unnamed", got)
+	}
 	if got := safeName(" a/b c! "); got != "a-b-c-" {
 		t.Fatalf("safeName = %q", got)
 	}
@@ -632,5 +635,112 @@ func TestCLIProbeCommandBlanksTheOpenAIKeyOnlyWhenAsked(t *testing.T) {
 func TestClassifyToolCallIgnoresUnknownTools(t *testing.T) {
 	if inv, test, edit := classifyToolCall("not_a_tool", `{"command":"go test ./..."}`); inv || test || edit {
 		t.Fatalf("classifyToolCall(unknown) = %v %v %v, want none", inv, test, edit)
+	}
+}
+
+func TestLoadProbesFailsOnAnUnreadableProbeFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "missing-target"), filepath.Join(dir, "broken.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadProbes(dir, "all"); err == nil {
+		t.Fatal("loadProbes returned nil for a probe file it cannot read")
+	}
+}
+
+func TestMaterializeFixtureFailsWhenAFileIsInTheWay(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, file, "x")
+	if err := materializeFixture(filepath.Join(file, "child"), fixtureSpec{}); err == nil {
+		t.Fatal("materializeFixture returned nil with a file where the work directory belongs")
+	}
+	work := t.TempDir()
+	mustWrite(t, filepath.Join(work, "blocked"), "x")
+	if err := materializeFixture(work, fixtureSpec{Files: map[string]string{"blocked/child": "x"}}); err == nil {
+		t.Fatal("materializeFixture returned nil with a file where a fixture directory belongs")
+	}
+	if err := os.Mkdir(filepath.Join(work, "as-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := materializeFixture(work, fixtureSpec{Files: map[string]string{"as-dir": "x"}}); err == nil {
+		t.Fatal("materializeFixture returned nil with a directory where a fixture file belongs")
+	}
+}
+
+func TestSessionStateReadersReportWhatTheyCannotRead(t *testing.T) {
+	// "[" is a malformed glob pattern, so the session listing itself fails.
+	if _, err := rootSessionID("["); err == nil {
+		t.Fatal("rootSessionID returned nil for an unlistable state directory")
+	}
+	if _, err := allTranscriptToolCounts(t.Context(), "["); err == nil {
+		t.Fatal("allTranscriptToolCounts returned nil for an unlistable state directory")
+	}
+
+	state := t.TempDir()
+	const rootID = "02wMz5Txv1C3Hut0M8GCeB"
+	if err := schema.SaveSessionMeta(state, schema.SessionMeta{ID: rootID, CreatedAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	// A directory named like a meta file cannot be read and is skipped.
+	if err := os.Mkdir(filepath.Join(state, "sessions", "unreadable.meta.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := rootSessionID(state); err != nil || id != rootID {
+		t.Fatalf("rootSessionID = %q, %v, want the readable root session", id, err)
+	}
+
+	writeFluencyTranscript(t, state, rootID, []schema.Turn{
+		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{fluencyToolCall("read_file", `{}`)}}),
+	})
+	// A transcript file with no session id in its name is not a session.
+	mustWrite(t, filepath.Join(state, "sessions", ".transcript.jsonl"), "bad")
+	counts, err := allTranscriptToolCounts(t.Context(), state)
+	if err != nil {
+		t.Fatalf("allTranscriptToolCounts = %v, want the nameless file ignored", err)
+	}
+	assertToolCount(t, counts, "read_file", 1)
+
+	mustWrite(t, filepath.Join(state, "sessions", "bad.transcript.jsonl"), "bad")
+	if _, err := allTranscriptToolCounts(t.Context(), state); err == nil {
+		t.Fatal("allTranscriptToolCounts returned nil though a transcript is corrupt")
+	}
+}
+
+func TestCatalogToolsFailsForAnUnknownModelAndAnUnusableTempDir(t *testing.T) {
+	if _, err := catalogTools(provider.EmbeddedRegistry(), "unknown/model"); err == nil {
+		t.Fatal("catalogTools returned nil for an unknown model")
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, file, "x")
+	t.Setenv("TMPDIR", file)
+	if _, err := catalogTools(provider.EmbeddedRegistry(), "openai/gpt-5.4-mini"); err == nil {
+		t.Fatal("catalogTools returned nil with a file as TMPDIR")
+	}
+}
+
+// TestRunSuiteFailsOnAnUnknownModelAndDefaultsItsOutputDirectory: with no
+// --out, results go under tools/tool-fluency/results in the working
+// directory, even when the run then selects no probes. Not parallel: it
+// changes the working directory.
+func TestRunSuiteFailsOnAnUnknownModelAndDefaultsItsOutputDirectory(t *testing.T) {
+	dir := t.TempDir()
+	probes := filepath.Join(dir, "probes")
+	mustWrite(t, filepath.Join(probes, "probe.yaml"), "schema: 1\nid: local\nprompt: hello\n")
+	bin := filepath.Join(dir, "fake-evener")
+	mustWrite(t, bin, "#!/bin/sh\nprintf 'ok\\n'\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSuite([]string{"--model", "unknown/model", "--probes-dir", probes, "--out", filepath.Join(dir, "out"), "--evener-bin", bin}); err == nil {
+		t.Fatal("runSuite returned nil for a model the registry does not know")
+	}
+
+	t.Chdir(dir)
+	if err := runSuite([]string{"--model", "openai/gpt-5.4-mini", "--probes-dir", probes, "--probe", "missing", "--evener-bin", bin}); err == nil {
+		t.Fatal("runSuite returned nil for an empty probe selection")
+	}
+	runs, err := filepath.Glob(filepath.Join(dir, "tools", "tool-fluency", "results", "*"))
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("default output directories = %v, %v, want one", runs, err)
 	}
 }
