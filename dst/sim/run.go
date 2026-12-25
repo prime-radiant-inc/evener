@@ -63,6 +63,7 @@ type Runner struct {
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
 	vanished time.Duration                           // when connections last led nowhere
+	inForm   map[string]string                       // message → client whose new-session form still holds it
 	tookBy   map[string]*Client                      // by marker: the client that last took it
 	files    ledger
 	spoils   []spoiled

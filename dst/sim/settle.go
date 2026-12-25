@@ -96,6 +96,7 @@ func (r *Runner) Settle() {
 		}
 	}
 	r.settled()
+	r.lookAtForms()
 	if r.Plan.Wake {
 		r.wake()
 	}
@@ -116,6 +117,19 @@ func (r *Runner) retryFirst() {
 			r.W.known("C01", c.ID+" was started while the hub was away and waits for Retry")
 			r.act(c, map[string]any{"do": "press", "label": "Retry"})
 			r.W.Run(2*time.Second, nil)
+		}
+	}
+}
+
+// lookAtForms remembers what still waits in the new-session forms: a start
+// whose outcome the hub cannot tell stays there for a person to press again.
+func (r *Runner) lookAtForms() {
+	r.inForm = map[string]string{}
+	for _, c := range r.W.Clients {
+		if v := c.Look(); v != nil && v.Starting != nil {
+			for _, m := range markersIn(v.Starting.Draft.Text) {
+				r.inForm[m] = c.ID
+			}
 		}
 	}
 }

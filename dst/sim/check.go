@@ -384,18 +384,8 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		}
 	}
 	kept := map[string]string{}
-	keep := func(id string, v *ViewState) {
-		if v == nil {
-			return
-		}
-		if v.Starting != nil {
-			for _, m := range markersIn(v.Starting.Draft.Text) {
-				kept[m] = "in the new-session form of " + id
-			}
-		}
-	}
-	for _, c := range w.Clients {
-		keep(c.ID, c.Look())
+	for m, id := range r.inForm {
+		kept[m] = "in the new-session form of " + id
 	}
 	for _, chat := range r.chats() {
 		for id, p := range shown[chat.Slot] {
