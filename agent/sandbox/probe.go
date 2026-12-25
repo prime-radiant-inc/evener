@@ -188,11 +188,11 @@ type HostFacts struct {
 	GoModCache string
 	GoCache    string
 
-	// GoRoot is the GOROOT of the go command on PATH, the directory its compile,
-	// link and vet tools live in: a go invocation execs them out of it. A
-	// toolchain kept outside the system read roots (under the developer's home
-	// directory, where version managers install it) could not run `go test` in
-	// restricted mode at all.
+	// GoRoot is the GOROOT of the go command a spawned process runs, the
+	// directory its compile, link and vet tools live in: a go invocation execs
+	// them out of it. A toolchain kept outside the system read roots (under the
+	// developer's home directory, where version managers install it) could not
+	// run `go test` in restricted mode at all.
 	//
 	// READ-ONLY, and only consulted by restricted mode (the other modes' spawned
 	// layer already reads everything but the denylist). It follows PATH, so it is
@@ -381,9 +381,17 @@ type Prober interface {
 // gated TestRealProberOptIn / eventual production wiring in M3+): the unit path
 // never constructs it, so unit runs stay hermetic. The private system field is
 // an explicit command/filesystem boundary for deterministic package tests;
-// production constructs the zero value and receives hostProbeSystem.
+// production sets CommandPATH and receives hostProbeSystem.
 type RealProber struct {
 	system probeSystem
+
+	// CommandPATH, when non-empty, is the PATH spawned commands resolve their
+	// tools on. It differs from this process's own PATH when a daemon started
+	// outside the login shell (launchd, systemd, a GUI app) inherits one without
+	// the developer tool directories. The Go toolchain probe resolves go there,
+	// because that is the go a spawned command runs. Empty means this process's
+	// PATH.
+	CommandPATH string
 }
 
 // probeSystem is the narrow host boundary needed for capability discovery. It
@@ -496,7 +504,34 @@ func (p RealProber) Probe() HostFacts {
 	if system == nil {
 		system = hostProbeSystem{}
 	}
+	if p.CommandPATH != "" {
+		system = commandPathSystem{probeSystem: system, commandPath: p.CommandPATH}
+	}
 	return probeHost(system)
+}
+
+// commandPathSystem resolves go on the PATH spawned commands get, falling back
+// to this process's PATH when that one holds none. Only go is resolved this
+// way: it is the one tool the probe must find exactly where a spawned command
+// finds it.
+type commandPathSystem struct {
+	probeSystem
+	commandPath string
+}
+
+func (s commandPathSystem) lookPath(name string) (string, error) {
+	if name != "go" {
+		return s.probeSystem.lookPath(name)
+	}
+	for _, dir := range filepath.SplitList(s.commandPath) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return path, nil
+		}
+	}
+	return s.probeSystem.lookPath(name)
 }
 
 func probeHost(system probeSystem) HostFacts {
@@ -1153,9 +1188,9 @@ func goEnvFile(system probeSystem) string {
 }
 
 // probeGoRoot returns the GOROOT of the go command on PATH, or "" when no go is
-// on PATH or it does not answer with a directory holding a go binary. The go
-// binary PATH resolved supplies the answer, so the shape check keeps a hostile
-// or broken go from naming an arbitrary directory.
+// on PATH or it does not answer with a directory holding a go binary. The root
+// is whatever that binary prints, so a broken go must not turn some other
+// directory into a grant.
 func probeGoRoot(system probeSystem) string {
 	goBin, err := system.lookPath("go")
 	if err != nil {

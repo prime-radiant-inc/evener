@@ -59,7 +59,10 @@ func liveResolveKind(t *testing.T, kind WorkspaceKind, mode Mode, netOn bool, ex
 	for _, f := range extra {
 		f(&policy)
 	}
-	facts := RealProber{}.Probe()
+	// A session's prober resolves go on the PATH spawned commands get, the
+	// login shell's. Here that is this process's PATH, which the confined
+	// command inherits.
+	facts := (RealProber{CommandPATH: os.Getenv("PATH")}).Probe()
 	if !facts.SeatbeltAvailable() {
 		t.Skip("live seatbelt test: RealProber reports sandbox-exec unavailable")
 	}

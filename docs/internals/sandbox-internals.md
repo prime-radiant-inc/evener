@@ -226,10 +226,12 @@ An individual filesystem call already in progress may still block until it retur
   tools out of. A toolchain under `/usr/local` or `/opt` already sits inside
   the system roots. One installed under your home directory (`~/.local/go`,
   `~/sdk/go1.x`, or a version manager's install) does not, and without the
-  grant `restricted` mode could not run `go test` there at all. The probe asks
-  that `go` binary for its root from a directory with no `go.mod`, because
-  inside a module the go command may report a newer toolchain it downloaded
-  for that module instead of the one it runs from. The root passes through the
+  grant `restricted` mode could not run `go test` there at all. The probe
+  resolves `go` where a spawned command does, on the login shell's `PATH` when
+  the daemon was started outside one, and asks that binary for its root from a
+  directory with no `go.mod`, because inside a module the go command may
+  report a newer toolchain it downloaded for that module instead of the one it
+  runs from. The root passes through the
   same shared-tree guard as the developer-toolchain directories, the grant
   reaches the spawned layer only, and it adds nothing to any write surface.
 

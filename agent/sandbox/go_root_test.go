@@ -127,15 +127,16 @@ func TestGoRootRefusesSharedTrees(t *testing.T) {
 // the go command switched to in its module cache, the way the real one does.
 type goRootProbeSystem struct {
 	stubProbeSystem
-	goBin           string
-	goEnvErr        error
-	outsideModule   string // GOROOT as answered from a directory with no go.mod
-	insideModule    string // GOROOT as answered from inside the evener module
-	goBinaryPresent bool
+	goBin             string
+	noGoOnProcessPath bool // this process's PATH holds no go
+	goEnvErr          error
+	outsideModule     string // GOROOT as answered from a directory with no go.mod
+	insideModule      string // GOROOT as answered from inside the evener module
+	goBinaryPresent   bool
 }
 
 func (s goRootProbeSystem) lookPath(name string) (string, error) {
-	if name == "go" && s.goBin != "" {
+	if name == "go" && s.goBin != "" && !s.noGoOnProcessPath {
 		return s.goBin, nil
 	}
 	return "", errors.New("not found")
@@ -148,8 +149,9 @@ func (s goRootProbeSystem) output(ctx context.Context, name string, args ...stri
 	if s.goEnvErr != nil {
 		return nil, s.goEnvErr
 	}
-	// -C is how a caller has the go command run from another directory.
-	if slices.Contains(args, "-C") {
+	// -C names the directory the go command runs from. Only this host's root
+	// holds no go.mod; started from any other directory the command switches.
+	if slices.Equal(args, []string{"env", "-C", "/", "GOROOT"}) {
 		return []byte(s.outsideModule + "\n"), nil
 	}
 	return []byte(s.insideModule + "\n"), nil
@@ -200,6 +202,48 @@ func TestProbeGoRootContributesNothing(t *testing.T) {
 			t.Parallel()
 			if got := probeGoRoot(tc.system); got != "" {
 				t.Errorf("probeGoRoot = %q, want nothing", got)
+			}
+		})
+	}
+}
+
+// TestProbeGoRootResolvesGoOnTheCommandPath: a daemon started outside the login
+// shell (launchd, systemd, a GUI app) inherits a PATH without the developer
+// tool directories, so the probe resolves go where a spawned command does, on
+// the PATH commands are given, and falls back to this process's PATH only when
+// that one holds no go.
+func TestProbeGoRootResolvesGoOnTheCommandPath(t *testing.T) {
+	t.Parallel()
+	onPath, _ := goRootDirs(t)
+	withGo, withoutGo := t.TempDir(), t.TempDir()
+	if err := os.Symlink(filepath.Join(onPath, "bin", "go"), filepath.Join(withGo, "go")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name        string
+		commandPath string
+		system      goRootProbeSystem
+		want        string
+	}{
+		{
+			name:        "go is on the command PATH only",
+			commandPath: withGo,
+			system:      goRootProbeSystem{goBin: filepath.Join(withGo, "go"), noGoOnProcessPath: true, outsideModule: onPath, goBinaryPresent: true},
+			want:        onPath,
+		},
+		{
+			name:        "the command PATH holds no go",
+			commandPath: withoutGo,
+			system:      goRootProbeSystem{goBin: filepath.Join(onPath, "bin", "go"), outsideModule: onPath, goBinaryPresent: true},
+			want:        onPath,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := (RealProber{system: tc.system, CommandPATH: tc.commandPath}).Probe().GoRoot
+			if got != tc.want {
+				t.Errorf("GoRoot = %q, want %q", got, tc.want)
 			}
 		})
 	}
