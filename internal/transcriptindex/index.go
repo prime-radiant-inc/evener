@@ -213,6 +213,9 @@ type meta struct {
 	// Records past the committed counts may name outlines the meta did not
 	// cover; a recovery ignores them and re-appends.
 	OutlineBytes uint64 `json:"outline_bytes,omitempty"`
+	// StringBytes is how many bytes of the strings file are committed. Zero
+	// means not counted: a writer that does not know the field leaves it out.
+	StringBytes uint64 `json:"string_bytes,omitempty"`
 	// LatestExecutionTurnSlot is the one-based turn-table slot of the latest
 	// execution summary; zero means the covered transcript has no execution.
 	LatestExecutionTurnSlot uint64 `json:"latest_execution_turn_slot,omitempty"`
@@ -860,6 +863,11 @@ func (x *Index) adopt(m meta) error {
 	if err != nil {
 		return err
 	}
+	if m.StringBytes > uint64(info.Size()) {
+		// Taken as it is, the next extension would write other strings where
+		// the records name the lost ones.
+		return fmt.Errorf("%w: meta counts string bytes the strings file lacks", errCorrupt)
+	}
 	outlinesInfo, err := x.outlines.file.Stat()
 	if err != nil {
 		return err
@@ -1010,6 +1018,13 @@ func (x *Index) extend(length int64) error {
 	// before this one appends.
 	for _, t := range []*table{&x.items, &x.turns, &x.updates} {
 		if err := t.truncate(t.n); err != nil {
+			return err
+		}
+	}
+	// A committed record that extension rewrote in place names strings it
+	// left, and the scan below keeps such a record: then they stay.
+	if count := x.meta.StringBytes; count > 0 && len(unsafeOffsets) == 0 && x.strings.n > count {
+		if err := x.strings.truncate(count); err != nil {
 			return err
 		}
 	}
@@ -1209,11 +1224,11 @@ func (x *Index) restoreBuilder() error {
 				break
 			}
 			if record.Call.Len > 0 {
-				call, err := x.strings.get(record.Call)
+				call, err := x.strings.text(record.Call)
 				if err != nil {
 					return err
 				}
-				b.calls[string(call)] = slot - 1
+				b.calls[call] = slot - 1
 			}
 		}
 	}
@@ -1275,13 +1290,13 @@ func (b *builder) restoreOpenTurns() error {
 		if err != nil {
 			return err
 		}
-		id, err := b.x.strings.get(decodeTurn(buf).ID)
+		id, err := b.x.strings.text(decodeTurn(buf).ID)
 		if err != nil {
 			return err
 		}
-		b.open[string(id)] = slot
+		b.open[id] = slot
 		if gap >= 0 && slot == uint64(gap) {
-			b.gap = string(id)
+			b.gap = id
 		}
 	}
 	return nil
@@ -1708,7 +1723,7 @@ func (x *Index) publishMeta() error {
 	b := &x.builder
 	x.meta.TailSHA256 = sum
 	x.meta.Items, x.meta.Turns, x.meta.Updates = x.items.n, x.turns.n, x.updates.n
-	x.meta.OutlineBytes = x.outlines.n
+	x.meta.OutlineBytes, x.meta.StringBytes = x.outlines.n, x.strings.n
 	if x.turnSlots != nil {
 		x.meta.TurnSlotsFile, x.meta.TurnSlotsCapacity = x.turnSlots.name, x.turnSlots.capacity
 	}
