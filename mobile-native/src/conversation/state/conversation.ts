@@ -623,6 +623,14 @@ export function olderPageKey(state: OlderPageState): string | null {
 	return JSON.stringify([cursor, before?.entry, before?.item]);
 }
 
+/** The row the next older page is asked from, wherever its cursor comes from:
+ * a read can replace the cursor and leave the row. */
+export function olderPageBoundary(state: OlderPageState): ThreadItemPosition | undefined {
+	return (
+		olderPageRequest(state)?.before ?? (state.conversation ? oldestConnectedPosition(state.conversation) : undefined)
+	);
+}
+
 /** Whether two older pages would be asked for the same way. */
 function sameOlderPage(left: ReturnType<typeof olderPageRequest>, right: ReturnType<typeof olderPageRequest>): boolean {
 	return JSON.stringify(left) === JSON.stringify(right);
