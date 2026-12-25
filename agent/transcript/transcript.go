@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -692,6 +691,16 @@ func (w *Writer) Header() Header {
 //     own closed check and the append — the race that let a DoorSynced write
 //     return nil (durable) for a write that recorded nothing.
 func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (records []Record, retained, err error) {
+	placed := make([]Placed, len(turns))
+	for i, turn := range turns {
+		placed[i] = Placed{Turn: turn, Place: place}
+	}
+	return w.appendPlaced(placed, door)
+}
+
+// appendPlaced is appendBatch for turns that each have their own placement. The
+// append stamps the turns it is given.
+func (w *Writer) appendPlaced(turns []Placed, door Door) (records []Record, retained, err error) {
 	if w == nil {
 		// A writer that never existed (a session with no state directory) is a
 		// nil no-op for every door, synced or not — there is nothing to record
@@ -710,7 +719,7 @@ func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (r
 	// The deferred door rolls back a failed write like the durable one — a line
 	// it cannot record is not left behind — but leaves its fsync to the
 	// interval gate, which is the whole point of the door.
-	return w.appendBatchLocked(turns, place, door != DoorBuffered, door == DoorDurable || door == DoorSynced, door != DoorSynced)
+	return w.appendBatchLocked(turns, door != DoorBuffered, door == DoorDurable || door == DoorSynced, door != DoorSynced)
 }
 
 // appendBatchLocked encodes every turn into one buffer, seeks to the end once,
@@ -720,7 +729,7 @@ func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (r
 // unsynced in the file — separately from err, a hard failure that recorded
 // nothing. records holds one Record per turn when the batch was recorded, and
 // is nil when it was not.
-func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollback, forceSync, queueRetained bool) (records []Record, retained, err error) {
+func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRetained bool) (records []Record, retained, err error) {
 	// The tail is held to the end of the append, rollback included; see
 	// appendTail.
 	w.tail.mu.Lock()
@@ -734,11 +743,8 @@ func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollbac
 	// Place every turn against a copy of the tail's turn state; the copy
 	// becomes the tail's state only if the batch is recorded.
 	placed := w.tail.turns
-	if place != PlaceVerbatim {
-		turns = slices.Clone(turns) // placement stamps each turn
-	}
 	for i := range turns {
-		skip, placeErr := placed.place(&turns[i], place)
+		skip, placeErr := placed.place(&turns[i].Turn, turns[i].Place)
 		if placeErr != nil {
 			return nil, nil, placeErr
 		}
@@ -769,10 +775,10 @@ func (w *Writer) appendBatchLocked(turns []schema.Turn, place Placement, rollbac
 	batch := make([]Record, len(turns))
 	for i, turn := range turns {
 		start := w.entryBuf.Len()
-		if encErr := enc.Encode(Entry{Kind: "entry", Seq: firstSeq + i, Turn: turn, MachineryFlagged: true}); encErr != nil {
+		if encErr := enc.Encode(Entry{Kind: "entry", Seq: firstSeq + i, Turn: turn.Turn, MachineryFlagged: true}); encErr != nil {
 			return nil, nil, fmt.Errorf("marshal transcript entry: %w", encErr)
 		}
-		batch[i] = Record{Recorded: true, Seq: firstSeq + i, Length: int64(w.entryBuf.Len() - start), Turn: turn}
+		batch[i] = Record{Recorded: true, Seq: firstSeq + i, Length: int64(w.entryBuf.Len() - start), Turn: turn.Turn}
 	}
 	data := w.entryBuf.Bytes()
 	if w.entryBuf.Cap() >= maxRetainedEntryBuf {
@@ -892,14 +898,7 @@ func (w *Writer) commitBatchLocked(batch []Record, placed turnPlacement) {
 		w.tail.recordedLength += rec.Length
 		w.failures.Observe(rec.Turn)
 		if w.tail.onRecorded != nil {
-			if w.tail.holdRecorded {
-				// A captured commit boundary holds this entry's notification:
-				// the line is a record, but the transaction that wrote it may
-				// still take it back out, so no consumer may act on it yet.
-				w.tail.heldRecords = append(w.tail.heldRecords, *rec)
-			} else {
-				w.tail.onRecorded(*rec)
-			}
+			w.tail.onRecorded(*rec)
 		}
 	}
 }
@@ -1233,7 +1232,7 @@ func resumeWriterScan(fs afero.Fs, open func() (afero.File, error), expectedSess
 	// the scan or wholly after it: never a crash tail to truncate.
 	tail.mu.Lock()
 	defer tail.mu.Unlock()
-	header, entries, stored, nextSeq, recordedLength, _, err := scanForResumeCounting(f, expectedSessionID, wantRanges, supersede)
+	header, entries, stored, nextSeq, recordedLength, _, err := scanForResumeCounting(f, tail.recordedLength, expectedSessionID, wantRanges, supersede)
 	if err != nil {
 		_ = f.Close() // cleanup on error path; the scan error is what matters
 		tail.release()
@@ -1267,7 +1266,11 @@ type resumeDecodeStats struct {
 // sequence number, the recorded length, and the decode work it did. See
 // resumeDecodeStats. When wantRanges is set it also returns each entry's byte
 // range in entry order; otherwise that slice is nil.
-func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bool, supersede func(*Entry)) (Header, *Entries, []schema.TurnStored, int, int64, resumeDecodeStats, error) {
+//
+// recorded is the length a writer still open on the file has recorded, 0 when
+// there is none. The lines within it are records whatever follows them; behind
+// it, a compaction commit that a torn line cut short is truncated with that line.
+func scanForResumeCounting(f afero.File, recorded int64, expectedSessionID string, wantRanges bool, supersede func(*Entry)) (Header, *Entries, []schema.TurnStored, int, int64, resumeDecodeStats, error) {
 	// Validate complete v2 records while finding the next sequence and the byte
 	// boundary before any crash tail. The shared framer drains an arbitrarily
 	// large unterminated tail without retaining the file in memory.
@@ -1278,10 +1281,20 @@ func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bo
 	// reader of the file sees -- entries in file order, the first file-order
 	// error, and the truncation below -- and the pool reports both, so moving
 	// the decode off this goroutine changes only how long it takes.
+	info, err := f.Stat()
+	if err != nil {
+		return Header{}, nil, nil, 0, 0, resumeDecodeStats{}, fmt.Errorf("read transcript for resume: %w", err)
+	}
+	size := info.Size()
+	settled, torn, err := readSettledEnd(f, size)
+	if err != nil {
+		return Header{}, nil, nil, 0, 0, resumeDecodeStats{}, fmt.Errorf("read transcript for resume: %w", err)
+	}
+	settled = min(max(settled, recorded), torn)
+	hasPartialTail := torn < size
 	decode := newResumeDecoder(resumeDecodeWorkerCount(runtime.GOMAXPROCS(0)), supersede)
-	reader := bufio.NewReaderSize(f, 64*1024)
+	reader := bufio.NewReaderSize(io.LimitReader(f, settled), 64*1024)
 	var validLen int64
-	hasPartialTail := false
 	headerRead := false
 	var header Header
 	var stats resumeDecodeStats
@@ -1305,7 +1318,6 @@ func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bo
 			return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("read transcript for resume: %w", readErr)
 		}
 		if !complete {
-			hasPartialTail = bytesRead > 0
 			break
 		}
 		validLen += bytesRead

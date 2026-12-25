@@ -276,10 +276,6 @@ type testConfig struct {
 	// no-op; fuzz tests use it to transition the session to closing without races.
 	execToolCheckpoint func(string)
 
-	// appendCompactionTurn injects transcript append failures. Nil preserves the
-	// session transcript writer.
-	appendCompactionTurn func(schema.Turn) error
-
 	// beforeHistoryRepairPublish observes the boundary immediately before an
 	// orphaned-tool-result repair publishes to s.history. Tests use it only to
 	// place deterministic concurrent history mutations in that window. Nil in
