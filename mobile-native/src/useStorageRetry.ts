@@ -2,7 +2,9 @@
 import { useEffect, useRef, useState } from "react";
 import { reconnectDelay } from "./hubConnection";
 
-export type StorageState = "working" | "refused";
+/** `trying` is a try still under way: it neither ends the backoff nor starts
+ * another try. */
+export type StorageState = "working" | "refused" | "trying";
 
 /** While storage refuses, calls `retry` after the drafts' backoff
  * (DraftDocument.followStorage): 1, 2, 4, 8 and 16 seconds, then every 30.
