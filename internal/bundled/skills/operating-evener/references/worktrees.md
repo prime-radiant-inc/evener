@@ -18,13 +18,13 @@ Managed worktrees sit under Evener's session state directory, outside the projec
 | `remove` | `name`, `delete_branch`, `force`, `force_dirty` | Refuses uncommitted changes unless `force_dirty`, and commits on a detached `HEAD` that no branch holds unless `force`. With `delete_branch`, keeps an unmerged branch unless `force`. |
 | `prune` | `orphaned_delegate_days` | Removes every managed worktree that is unlocked, idle, clean, and either untouched or merged, and says why it kept the rest. |
 | `unlock` | `id` (`dlg_...`) | Releases your own delegate's lock. The delegate stays resumable and its files stay. |
-| `dispose` | `id`, `force`, `force_dirty` | Retires a finished delegate's worktree: unlocks it, removes it, deletes the branch. |
+| `dispose` | `id`, `force`, `force_dirty`, `keep_branch` | Permanently ends a finished delegate and removes its worktree. Deletes the branch, refusing unmerged commits unless `force`; with `keep_branch`, keeps it, merged or not. Refuses uncommitted changes unless `force_dirty`. |
 
 `force` discards unmerged commits and `force_dirty` discards uncommitted changes, so both need the user's consent or proof that the work landed. Neither overrides a lock.
 
 ## Delegate worktrees
 
-`isolation: "worktree"` gives a delegate its own worktree for its whole life. An active sandbox moves to that worktree. A delegate in a worktree cannot create or switch worktrees; one with delegates of its own can only `dispose` of theirs. Each result reports the path, branch, commits ahead, and whether there are uncommitted changes.
+`isolation: "worktree"` gives a delegate its own worktree for its whole life. An active sandbox moves to that worktree. A delegate in a worktree cannot create or switch worktrees; one with delegates of its own can only `dispose` of theirs. Each result reports the path, branch, commits ahead, whether there are uncommitted changes, and whether the worktree is unchanged and safe to dispose.
 
 ## When the owning session closes
 

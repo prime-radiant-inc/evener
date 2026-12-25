@@ -443,7 +443,7 @@ func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSc
 				"isolation": map[string]any{
 					"type":        "string",
 					"enum":        []string{"worktree"},
-					"description": "Git worktree isolation.",
+					"description": "Own git worktree, for delegates that write files.",
 				},
 				"name": map[string]any{
 					"type":        "string",
