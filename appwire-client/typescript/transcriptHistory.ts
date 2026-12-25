@@ -15,6 +15,7 @@ import {
   type OlderPaging,
   olderFrontierOf,
   olderHistoryExhausted,
+  olderPagingAfterPage,
   olderPagingAfterRead,
   withOlderFrontier,
 } from "./olderFrontier";
@@ -29,6 +30,7 @@ export {
   olderFrontierOf,
   olderHistoryExhausted,
   olderPageBefore,
+  oldestConnectedPosition,
   refuseOlderCursor,
   withOlderFrontier,
 } from "./olderFrontier";
@@ -67,15 +69,23 @@ export function mergeSavedViewPage(model: ThreadModel, resp: ThreadTurnsListResp
   // A saved page may not resurrect an identity a newer observation omitted.
   const kept = withoutNewerPageOmissions(model.history ?? EMPTY_HISTORY, fragment, resp.snapshot?.length ?? 0);
   const turns = mergeHistory(model.history?.turns ?? model.turns, kept);
-  return model.history ? withDisplay(model, { ...model.history, turns }, model.overlay ?? {}) : { ...model, turns };
+  const merged = model.history
+    ? withDisplay(model, { ...model.history, turns }, model.overlay ?? {})
+    : { ...model, turns };
+  return olderPagingAfterPage(model, merged, resp.data ?? [], false);
 }
 
 // mergeOlderItemPage folds one thread/turns/list backfill page into the model.
 // A v6 page into a model holding versioned history merges by version under
 // the snapshot rules below; anything else takes the unversioned merge.
 export function mergeOlderItemPage(model: ThreadModel, resp: ThreadTurnsListResponse): ThreadModel {
-  if (model.history && resp.snapshot) return mergeVersionedPage(model, model.history, resp, true);
-  return mergeOlderItemPageWithFolds(model, resp).model;
+  const merged =
+    model.history && resp.snapshot
+      ? mergeVersionedPage(model, model.history, resp, true)
+      : mergeOlderItemPageWithFolds(model, resp).model;
+  // A page that was discarded, or waits for a replacement, moved nothing.
+  if (merged === model || merged.history?.invalidatedAtGeneration !== undefined) return merged;
+  return olderPagingAfterPage(model, merged, resp.data ?? [], resp.nextCursor === undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -1395,6 +1405,7 @@ export function applyReadResponse<M extends ThreadModel>(
         ...clearedScratch,
         ...runningTurn(resp.thread),
         olderRebase: undefined,
+        olderGap: undefined,
         ...olderPaging,
       },
       history,
@@ -1955,6 +1966,7 @@ export function applyReadModel<M extends ThreadModel>(
         ...clearedScratch,
         ...(freshRunningTurnId ? { runningTurnId: freshRunningTurnId } : {}),
         olderRebase: undefined,
+        olderGap: undefined,
         ...olderPaging,
       },
       history,

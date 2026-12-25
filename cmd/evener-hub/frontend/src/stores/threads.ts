@@ -73,6 +73,7 @@ import {
   notificationRoutingKey,
   olderFrontierOf,
   olderPageBefore,
+  oldestConnectedPosition,
   pruneBackgroundHistoryBodies,
   readDisposition,
   refuseOlderCursor,
@@ -4686,29 +4687,9 @@ function savedFallbackPageParams(
   gapBefore?: ThreadItemPosition,
 ): { ref: string; itemsView: "full"; itemLimit: number; before: ThreadItemPosition } | undefined {
   if (!historyFallback(model.servingFacts)) return undefined;
-  const before = gapBefore ?? oldestHeldPosition(model);
+  const before = gapBefore ?? oldestConnectedPosition(model);
   if (before === undefined) return undefined;
   return { ref, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE, before };
-}
-
-// The oldest row the display still holds: a saved-fallback page pages
-// cursor-free from it, since the live cursor names another projection.
-function oldestHeldPosition(model: ThreadModel | undefined): ThreadItemPosition | undefined {
-  let oldest: ThreadItemPosition | undefined;
-  for (const turn of model?.history?.turns ?? []) {
-    for (const item of turn.items) {
-      const position = item.position;
-      if (position === undefined) continue;
-      if (
-        oldest === undefined ||
-        position.entry < oldest.entry ||
-        (position.entry === oldest.entry && position.item < oldest.item)
-      ) {
-        oldest = position;
-      }
-    }
-  }
-  return oldest;
 }
 
 function olderItemsParams(

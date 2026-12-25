@@ -75,3 +75,42 @@ describe("older pages after the hub restarted", () => {
     expect(shown()).toEqual(rows(1, 60));
   });
 });
+
+describe("older pages when a re-read leaves rows missing in between", () => {
+  test.each([
+    ["held from its start, paging from a position", 25, true, [rows(41, 50), rows(31, 40), rows(21, 30)]],
+    ["held from its start, paging by cursor alone", 25, false, [rows(41, 50), rows(31, 40), rows(21, 30)]],
+  ])("offers the missing rows of a conversation %s", async (_how, count, pageBefore, served) => {
+    const { hub, shown, toTheStart } = await openAgainst(count, pageBefore);
+    await toTheStart();
+    hub.count = 60;
+    await threadsStore.getState().refreshThread(REF);
+    const pages = hub.pages.length;
+    await toTheStart();
+    expect(shown()).toEqual(rows(1, 60));
+    // The rows below the gap are held: nothing under it is asked for again.
+    expect(hub.served.slice(pages)).toEqual(served);
+  });
+
+  test("takes up the held cursor again below the missing rows", async () => {
+    const { hub, loadOlder, shown, toTheStart } = await openAgainst(60, false);
+    await loadOlder();
+    await loadOlder();
+    hub.count = 85;
+    await threadsStore.getState().refreshThread(REF);
+    const pages = hub.pages.length;
+    await toTheStart();
+    expect(shown()).toEqual(rows(1, 85));
+    expect(hub.served.slice(pages)).toEqual([rows(66, 75), rows(56, 65), rows(21, 30), rows(11, 20), rows(1, 10)]);
+  });
+
+  test("pages a saved view through the gap", async () => {
+    const { hub, shown, loadOlder, toTheStart } = await openAgainst(25, true);
+    await toTheStart();
+    hub.count = 60;
+    hub.saved = true;
+    await threadsStore.getState().refreshThread(REF);
+    for (let page = 0; page < 3; page += 1) await loadOlder();
+    expect(shown()).toEqual(rows(1, 60));
+  });
+});

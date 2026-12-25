@@ -31,6 +31,7 @@ import type {
 import {
 	applyNotification,
 	applyReadModel,
+	comparePositions,
 	configFingerprint,
 	deriveSendQueueAvailability,
 	historyFallback,
@@ -38,6 +39,7 @@ import {
 	isStaleCursorError,
 	mergeOlderItemPage,
 	mergeSavedViewPage,
+	oldestConnectedPosition,
 	olderPageBefore,
 	refuseOlderCursor,
 	notificationTargetsThread,
@@ -560,26 +562,16 @@ function savedViewRecord(conversation: MobileConversation | null | undefined): S
 export function trimBoundary(
 	state: Pick<ConversationState, "trimmedAbove" | "conversation">,
 ): ThreadItemPosition | undefined {
-	return state.trimmedAbove ? state.conversation?.items.find((row) => row.position !== undefined)?.position : undefined;
+	if (!state.trimmedAbove) return undefined;
+	// Rows kept below a gap are reached through it.
+	const gap = state.conversation?.olderGap;
+	return state.conversation?.items.find(
+		(row) => row.position !== undefined && (gap === undefined || comparePositions(row.position, gap.to) > 0),
+	)?.position;
 }
 
 /** The next older page as one key, for telling page attempts apart, or null
  * when nothing older is known: the cursor, the trim boundary, or both. */
-/** The oldest recorded position the phone holds, the boundary a saved-view
- * page is requested from while that projection is paging. */
-function oldestHeldPosition(turns: readonly TurnModel[]): ThreadItemPosition | undefined {
-	let oldest: ThreadItemPosition | undefined;
-	for (const turn of turns) {
-		for (const item of turn.items) {
-			const position = item.position;
-			if (!position) continue;
-			if (!oldest || position.entry < oldest.entry || (position.entry === oldest.entry && position.item < oldest.item))
-				oldest = position;
-		}
-	}
-	return oldest;
-}
-
 export function olderPageKey(
 	state: Pick<ConversationState, "olderCursor" | "trimmedAbove" | "conversation"> & {
 		savedView?: SavedViewPaging | null;
@@ -589,7 +581,7 @@ export function olderPageKey(
 		// The saved view advances from its own oldest held row; an empty page
 		// behind it ends the view even though the live cursor is retained.
 		if (state.savedView.exhausted || !state.conversation) return null;
-		const position = oldestHeldPosition(state.conversation.turns);
+		const position = oldestConnectedPosition(state.conversation);
 		if (position === undefined) return null;
 		return JSON.stringify(["saved", state.savedView.identity, position.entry, position.item]);
 	}
@@ -611,7 +603,7 @@ function olderPageRequest(
 	// projection: page the saved view cursor-free from the oldest held row
 	// and keep the live continuation for recovery.
 	const cursor = state.savedView !== null ? null : state.olderCursor;
-	const required = state.savedView !== null ? oldestHeldPosition(state.conversation.turns) : trimBoundary(state);
+	const required = state.savedView !== null ? oldestConnectedPosition(state.conversation) : trimBoundary(state);
 	// A hub that has stopped paging from a before position since the trim
 	// can't bring those rows back, so nothing above them is asked for.
 	if (required !== undefined && !pagesBefore) return null;
@@ -2071,7 +2063,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// the discarded history, and its advancement must not pin the
 					// fresh window's own cursor.
 					const pageCursorAdvanced =
-						mergesHeldHistory && !replaceHeldHistory && currentSnapshot.olderCursor !== entryOlderCursor;
+						mergesHeldHistory &&
+						!replaceHeldHistory &&
+						// Rows missing above that page are asked for first.
+						merged.olderGap === currentConvForMerge?.olderGap &&
+						currentSnapshot.olderCursor !== entryOlderCursor;
 					if (pageCursorAdvanced) mergedCursor = currentSnapshot.olderCursor;
 					acceptedRehydrate = { generation: gen };
 					adoptRead(conversation);
@@ -2227,6 +2223,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 				let request = olderPageRequest(entry, pagesBefore);
 				if (request === null) return { status: "ignored" };
 				let savedView = entry.savedView;
+				let gap = entry.conversation?.olderGap;
 				const gen = entry.conversationGeneration;
 				// C1: Capture a service-specific operation binding. If the supplied
 				// service is wrong (A after B bound), binding is null — zero request.
@@ -2267,6 +2264,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						}
 						request = next;
 						savedView = get().savedView;
+						gap = get().conversation?.olderGap;
 						result = await service.loadOlder(request.cursor, request.before);
 					}
 					// C1: Recheck the exact operation binding after the await. If the
@@ -2288,6 +2286,12 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					// does not own.
 					if ((savedView?.identity ?? null) !== (get().savedView?.identity ?? null)) {
 						// This operation still owns the paging flag: no newer page does.
+						set({ loadingOlder: false });
+						return { status: "ignored" };
+					}
+					// A read that found rows missing above this page's cursor retires the
+					// page: merged, it would count as the page that closes the gap.
+					if (get().conversation?.olderGap !== gap) {
 						set({ loadingOlder: false });
 						return { status: "ignored" };
 					}
@@ -2354,7 +2358,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						const versionedMerge =
 							effectiveSavedView !== null
 								? mergeSavedViewPage(currentConv, result.turnsPage)
-								: mergeOlderItemPage(currentConv, result.turnsPage);
+								: mergeOlderItemPage(currentConv, { ...result.turnsPage, nextCursor: result.nextCursor });
 						if (versionedMerge === currentConv) {
 							// A real discard (pageDisposition's "discard" branch, or a
 							// stale-model race) returns the model UNCHANGED — the exact
@@ -2448,7 +2452,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// Paging never ends on a trim: a page that lands while the
 						// reader follows the live end is trimmed like any publish, and
 						// the next page names the oldest row kept (trimmedAbove).
-						const nextCursor = effectiveSavedView !== null ? get().olderCursor : (result.nextCursor ?? null);
+						// A saved page moves the live cursor only by closing a gap.
+						const nextCursor =
+							effectiveSavedView !== null && versionedMerge.olderCursor === currentConv.olderCursor
+								? get().olderCursor
+								: (versionedMerge.olderCursor ?? null);
 						const pageMerged = retainedRows(mergedInput);
 						const { conversation: pageConversation, trimmed: pageTrimmed } = capAndTruncate({
 							...mergedModel,
@@ -2478,11 +2486,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 									olderCursor: nextCursor ?? undefined,
 									olderFrontier: versionedMerge.olderFrontier,
 									olderRebase: versionedMerge.olderRebase,
+									olderGap: versionedMerge.olderGap,
 								},
 								boundedTurns,
 							),
 							olderCursor: nextCursor,
-							trimmedAbove: pageTrimmed,
+							// A page into a gap leaves the rows trimmed below it where they were.
+							trimmedAbove: pageTrimmed || (get().trimmedAbove && currentConv.olderGap !== undefined),
 							hasEarlierItems: result.hasEarlierItems ?? get().hasEarlierItems,
 							savedView:
 								effectiveSavedView === null
