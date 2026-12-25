@@ -91,7 +91,7 @@ test("renders each option's label and detail, tagging only the recommended one",
 });
 
 // The option's identity and its explanation form separate lines in one copy
-// stack. Long labels still wrap in full; layoutguard owns the real geometry.
+// stack. Long labels still render in full.
 test("option labels and details form separate lines in a wrapping copy stack", () => {
   const label = `${"A valid option label that remains available to the user ".repeat(19)}A valid option label that remains available to the user`;
   const detail = "The detail remains separate from the label.";

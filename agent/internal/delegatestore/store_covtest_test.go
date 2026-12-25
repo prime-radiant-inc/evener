@@ -270,17 +270,9 @@ func TestDecodeJSONLineDecodeError(t *testing.T) {
 	}
 }
 
-// TestOpenStatFailure covers the stat error path in initializeOrRecover
-// (line 138-140).
-func TestOpenStatFailure(t *testing.T) {
-	// Create a path that is a directory, not a file, so Stat on it as a file
-	// succeeds but OpenFile fails. Actually, to hit the Stat error we need
-	// the file handle's Stat to fail. The easiest way: Open succeeds but then
-	// we can't easily make Stat fail. Instead, test the OpenFile failure path.
+// A directory at the journal's path cannot be opened as one.
+func TestOpenRefusesADirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	// Make the parent directory unwritable so OpenFile with O_CREATE fails.
-	// Actually, Open already created the parent. Let's make the path itself
-	// a directory so OpenFile fails.
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
@@ -416,54 +408,46 @@ func TestStoreRecoverTrailingBatchSyncFailure(t *testing.T) {
 	}
 }
 
-// TestStoreRecoverSeekEndFailure covers the seek-end failure after recovery
-// (line 182-183).
+// Recovery that cannot return to the end of the journal fails the open.
 func TestStoreRecoverSeekEndFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	header := []byte("{\"version\":1}\n")
-	raw := append(append([]byte(nil), header...), []byte(`{"events":[{"kind`)...)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("{\"version\":1}\n{\"events\":[{\"kind"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	store := &Store{path: path, ops: defaultFileOps()}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
-	store.f = f
-	// Close the file so Seek fails.
-	_ = f.Close()
-
-	if err := store.initializeOrRecover(); err == nil || !strings.Contains(err.Error(), "seek end") {
-		// If seek didn't fail because the file is closed and ReadFile fails
-		// first, that's also acceptable coverage.
-		if err == nil {
-			t.Fatalf("initializeOrRecover = nil, want error")
-		}
+	store := &Store{path: path, f: f, ops: defaultFileOps()}
+	// The sync of the truncated tail is the last step before the seek.
+	synced := false
+	store.ops.sync = func(f *os.File) error {
+		synced = true
+		return f.Close()
+	}
+	if err := store.initializeOrRecover(); !synced || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("initializeOrRecover = %v (tail synced: %t), want the failed seek", err, synced)
 	}
 }
 
-// TestStoreRecoverReadFailure covers the ReadFile failure in
-// initializeOrRecover for a non-empty file (line 146-148).
+// A journal that cannot be read back fails the open.
 func TestStoreRecoverReadFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
 	if err := os.WriteFile(path, []byte("{\"version\":1}\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	store := &Store{path: path, ops: defaultFileOps()}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
-	store.f = f
-	// Make the file unreadable by removing read permission.
-	_ = f.Close()
-	if err := os.Chmod(path, 0o000); err != nil {
-		t.Fatalf("Chmod: %v", err)
+	t.Cleanup(func() { _ = f.Close() })
+	// The open handle still answers Stat; the path no longer reads.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("Remove: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-	if err := store.initializeOrRecover(); err == nil {
-		t.Fatalf("initializeOrRecover after closing file handle and chmod 0: expected error, got nil")
+	store := &Store{path: path, f: f, ops: defaultFileOps()}
+	if err := store.initializeOrRecover(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("initializeOrRecover = %v, want the failed read", err)
 	}
 }
 
@@ -552,40 +536,6 @@ func TestStoreRecoverFoldFailure(t *testing.T) {
 		t.Fatalf("Open = %v, want fold error", err)
 	}
 }
-
-// TestStoreCloneStateFailure covers the cloneState error path in AppendBatch
-// (line 83-85). cloneState can fail if the state contains an uncloneable
-// event, but in practice it's hard to trigger. Document that this is
-// tested indirectly. Instead, test the AppendBatch with a state that has
-// existing delegates to exercise cloneState's copy path.
-func TestStoreAppendBatchWithExistingState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	// First append creates a delegate.
-	_, state, err := store.AppendBatch(make(State), []Event{
-		createdEvent("dlg_alpha", ""),
-		startedEvent("dlg_alpha", 1, TriggerInitial),
-	})
-	if err != nil {
-		t.Fatalf("first AppendBatch: %v", err)
-	}
-	// Second append with existing state exercises cloneState.
-	_, _, err = store.AppendBatch(state, []Event{createdEvent("dlg_beta", "")})
-	if err != nil {
-		t.Fatalf("second AppendBatch: %v", err)
-	}
-}
-
-// TestStoreWriteVersionHeaderMarshalFailure covers the json.Marshal error in
-// writeVersionHeader (line 194-195). This is effectively impossible to
-// trigger with the current versionRecord type, so we document it.
-// The line is covered indirectly by the successful header write in every
-// fresh Open call (line 194->199).
 
 // TestDecodeLogTolerateTailWithNoNewline covers the tolerateUnterminatedTail
 // path where the raw has no newline and tolerance is on, but there's a

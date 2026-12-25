@@ -434,15 +434,15 @@ contract:
   managed host can start or restart the regular hub.
 - Every check except attach is its own opt-in because it writes to the host.
   Isolation differs by check:
-  - Deploy, container, push and UI run a private hub from a run-unique directory
+  - Deploy, container and push run a private hub from a run-unique directory
     they create on the host and remove when they finish. Deploy, and the
     container pipeline check against an external host, remove it only after
     proving shutdown: an unproved shutdown fails the check and leaves the
-    directory. Push and UI stop the listener and remove the directory in separate
+    directory. Push stops the listener and removes the directory in separate
     cleanups, so an unproved shutdown does not retain it.
   - Deploy hashes the host's real install (`~/.local/bin/evener`) before and
-    after and fails if it changed. Push and UI hash that install and the real
-    `~/.config/evener/credentials.toml` and fail if either appeared or changed. A
+    after and fails if it changed. Push hashes that install and the real
+    `~/.config/evener/credentials.toml` and fails if either appeared or changed. A
     failed hash probe cannot establish absence.
   - The session check runs no private hub. It starts a session on the host's own
     hub, so it uses the host's real provider configuration, credentials and state
@@ -1160,7 +1160,8 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 passing, so every required check is an aggregate that always runs: `web`,
 `static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
 only when the `changes` job named it, and a
-cancelled run or a skip in a merge group still fails them. Matrix cells are
+cancelled run or a skip in a merge group still fails them, except that of
+`timing-budget`, which no merge group runs. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
 
@@ -1431,7 +1432,9 @@ the floor says nothing about what a package costs. With fewer than three such
 neighbours a package is held to the plain limits, because one or two ratios
 cannot tell a slow runner from a package that got more expensive. The parts that
 run a single package (`root-hub-*`, `root-cli`, `root-repo`, `root-index`,
-`agent-*`) and the frontend's are always in that case.
+`agent-*`) and the frontend's are always in that case. So are the CPU limits of
+`root-internal`, where only `internal/apptranscript` and `internal/plugins` are
+budgeted above the floor; its wall limits do scale.
 
 Warnings stay on the raw ratio. Across five runs of one commit on three CPU
 models, a package's CPU after scaling varied by at most 1.14x run to run
@@ -1564,11 +1567,15 @@ whole budget. A part that writes no file fails rather than leaving its packages
 unbudgeted. A breach is in the uploaded rows, so re-running `timing-budget` alone
 repeats it; re-run the part that measured the package.
 
-The budget blocks a pull request's run and a push to main. A merge-group run
-checks with the warn-only policy (`--local`): it reports a breach without
-failing the job, and still fails on a broken measurement. Each member's
-pull-request run already enforced the budget on that change, and a wall-time
-breach in the group would remove every member from the queue.
+The budget blocks a pull request's run and a push to main. A merge group skips
+`timing-budget`, and `web` and `tests` accept that skip there and nowhere else: a
+breach, most often the runner's load, would remove every member from the queue.
+A slowdown is caught by the pull request's own run before the queue. One that
+only the merged result shows, or that a pull request's run skipped the lanes to
+measure, is caught after the merge by main's run of the same commit, which turns
+red. A broken measurement (a package that ran tests but has no CPU row, an
+unreadable web report) is caught on the pull request and on main too, and not in
+the merge group.
 
 The frontend's row is one number for the whole suite, so it cannot say which
 test file grew. Each vitest part of `web-unit` keeps the JSON report the number was
@@ -1607,23 +1614,6 @@ chrome) remains manual on-device verification.
 A test that does not execute is worse than a missing test: it reports the coverage
 without providing it, and the suite stays green either way. Several shapes in
 this repo produce one, and none announces itself.
-
-**Registered `check*` functions.** `internal/launchconfig` drives its behavioral
-contracts through a fuzz entry point that replays one check selected by the fuzz
-input, `FuzzLaunchConfigBehaviorProgram`. A `check*(t *testing.T)` function in
-that package runs **only** if it appears in the target's `checks :=
-[]func(*testing.T){…}` seed table. Write one, forget the table entry, and `go
-test` passes without ever calling it.
-
-The reachability proxy is `golangci-lint run ./path/to/pkg/`, whose `unused`
-linter reports the unregistered check as a dead function:
-
-```
-api_log_test.go:33:6: func checkMerge_APILog is unused (unused)
-```
-
-`go vet` does **not** catch this. Run the linter after adding a check, and state
-which table each new check is registered in when handing work off.
 
 **A shell test that redirects `TMPDIR`.** macOS `mktemp -t` resolves against the
 per-user temp path (`confstr(_CS_DARWIN_USER_TEMP_DIR)`) and ignores `TMPDIR`, so a

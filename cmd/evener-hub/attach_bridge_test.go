@@ -351,7 +351,11 @@ func assertOnlyAppWireFrames(t *testing.T, out string) {
 func attachTestRecord(t *testing.T, origin string) hubendpoint.Record {
 	t.Helper()
 	root := t.TempDir()
-	return hubendpoint.Record{SchemaVersion: 1, BootID: "attach-boot", PID: os.Getpid(), StartedAt: time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC), ConfigPath: filepath.Join(root, "hub.toml"), HubStateRoot: root, RequestedListenAddr: "127.0.0.1:0", ListenSource: "config", BoundAddr: strings.TrimPrefix(origin, "http://"), LocalURL: origin, LoopbackURL: origin}
+	record := hubendpoint.Record{SchemaVersion: 1, BootID: "attach-boot", PID: os.Getpid(), StartedAt: time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC), ConfigPath: filepath.Join(root, "hub.toml"), HubStateRoot: root, RequestedListenAddr: "127.0.0.1:0", ListenSource: "config", BoundAddr: strings.TrimPrefix(origin, "http://"), LocalURL: origin, LoopbackURL: origin}
+	if _, err := hubendpoint.Publish(root, record); err != nil {
+		t.Fatal(err)
+	}
+	return record
 }
 
 func TestAttachOrigin(t *testing.T) {

@@ -241,12 +241,16 @@ func TestFirstDifferenceDetailAtEOFWithoutRemainingWantedRunes(t *testing.T) {
 	}
 }
 
+// lineHeavyBytes sizes the all-newline buffers below. Holding a string header for
+// each of their lines would take 64 MiB, far over the 1 MiB the tests allow.
+const lineHeavyBytes = 4 << 20
+
 // Not parallel: the allocation measurement must exclude sibling test activity.
 // TestNumberLinesBoundsWindowAllocationOnALineHeavyFile pins the bound the
 // reviewer's measurement demanded: numbering a line-heavy buffer near the read
 // cap must not allocate per line for every line in it.
 func TestNumberLinesBoundsWindowAllocationOnALineHeavyFile(t *testing.T) {
-	text := strings.Repeat("\n", 32<<20)
+	text := strings.Repeat("\n", lineHeavyBytes)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	NumberLines(text, nil, nil)
@@ -260,7 +264,7 @@ func TestNumberLinesBoundsWindowAllocationOnALineHeavyFile(t *testing.T) {
 // TestFindFuzzyMatchBoundsAllocationOnALineHeavyFile pins the same bound on
 // edit_file's fuzzy scan.
 func TestFindFuzzyMatchBoundsAllocationOnALineHeavyFile(t *testing.T) {
-	content := strings.Repeat("\n", 32<<20)
+	content := strings.Repeat("\n", lineHeavyBytes)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	findFuzzyMatch(content, "absent")
@@ -275,7 +279,7 @@ func TestFindFuzzyMatchBoundsAllocationOnALineHeavyFile(t *testing.T) {
 // streaming bound when a multi-line needle misses the fixed-window pass and
 // enters the blank-line-tolerant fallback over a newline-heavy buffer.
 func TestFindFuzzyMatchBlankLineFallbackBoundsAllocationOnALineHeavyFile(t *testing.T) {
-	content := strings.Repeat("\n", 32<<20)
+	content := strings.Repeat("\n", lineHeavyBytes)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	spans, ambigLines, limitExceeded, blankTolerant := findFuzzyMatchSpans(content, "absent1\nabsent2", false, 10)
@@ -292,7 +296,7 @@ func TestFindFuzzyMatchBlankLineFallbackBoundsAllocationOnALineHeavyFile(t *test
 // TestNearestFileRegionBoundsAllocationOnALineHeavyFile pins the same bound on
 // edit_file's nearest-region diagnostic.
 func TestNearestFileRegionBoundsAllocationOnALineHeavyFile(t *testing.T) {
-	content := strings.Repeat("\n", 32<<20)
+	content := strings.Repeat("\n", lineHeavyBytes)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	_, _ = nearestFileRegion(content, "absent thing")

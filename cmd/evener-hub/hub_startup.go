@@ -360,7 +360,8 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 // acquireProcessLock takes the hub lock. Ownership is per selected root:
 // hub.lock lives beside auth-token and deletions/ under HubStateRoot, not a raw
 // home-dir join. The independently selected past index does not move with a
-// hub_state_root override.
+// hub_state_root override. The owner withdraws an endpoint record its
+// predecessor left behind, so readers wait for this hub's.
 func (r *hubRuntime) acquireProcessLock() (func(), error) {
 	lockPath := filepath.Join(r.hubStateRoot, "hub.lock")
 	var (
@@ -377,6 +378,9 @@ func (r *hubRuntime) acquireProcessLock() (func(), error) {
 	if err != nil {
 		r.logf("%v", err)
 		return nil, err
+	}
+	if err := hubendpoint.Withdraw(r.hubStateRoot); err != nil {
+		r.logf("withdraw the last hub's endpoint: %v", err)
 	}
 	return release, nil
 }
@@ -582,6 +586,18 @@ func (r *hubRuntime) openListener() (func(), error) {
 	r.boundAddr = r.cfg.Addr
 	r.listener = ln
 	return func() { _ = ln.Close() }, nil
+}
+
+// openLocalSocket opens the socket this machine's commands reach the hub at. A
+// hub that cannot have one serves them on its TCP listener, so a failure
+// returns nil. The returned cleanup closes it.
+func (r *hubRuntime) openLocalSocket() (net.Listener, func()) {
+	ln, err := hubendpoint.ListenSocket(context.Background(), r.hubStateRoot)
+	if err != nil {
+		r.logf("no local socket, so local commands use %s: %v", r.boundAddr, err)
+		return nil, func() {}
+	}
+	return ln, func() { _ = ln.Close() }
 }
 
 // openDurableState opens the hub's recovery, deletion, transcript display and

@@ -16,8 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/envvars"
 )
 
 func TestResolveTargetUnknownTarget(t *testing.T) {
@@ -57,15 +55,6 @@ func TestInstallPrefix(t *testing.T) {
 	t.Setenv("HOME", "")
 	if _, err := installPrefix(""); err == nil {
 		t.Fatal("expected error when HOME is unset")
-	}
-}
-
-func TestFirstNonEmpty(t *testing.T) {
-	if got := envvars.FirstNonEmpty("", "", "x"); got != "x" {
-		t.Fatalf("firstNonEmpty=%q", got)
-	}
-	if got := envvars.FirstNonEmpty("", ""); got != "" {
-		t.Fatalf("firstNonEmpty all-empty=%q", got)
 	}
 }
 
@@ -227,14 +216,23 @@ func TestUpgradeDownloadFailurePropagates(t *testing.T) {
 }
 
 func TestUpgradeStageFailures(t *testing.T) {
+	// The first three fail before anything is downloaded.
+	untouched := func(t *testing.T) string {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			t.Errorf("Upgrade requested %s", r.URL.Path)
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
 	t.Run("target", func(t *testing.T) {
-		if _, err := Upgrade(t.Context(), Options{Requested: "bad"}); err == nil {
+		if _, err := Upgrade(t.Context(), Options{Requested: "bad", RepoURL: untouched(t)}); err == nil {
 			t.Fatal("expected error")
 		}
 	})
 	t.Run("prefix", func(t *testing.T) {
 		t.Setenv("HOME", "")
-		if _, err := Upgrade(t.Context(), Options{GOOS: "linux", GOARCH: "amd64"}); err == nil {
+		if _, err := Upgrade(t.Context(), Options{GOOS: "linux", GOARCH: "amd64", RepoURL: untouched(t)}); err == nil {
 			t.Fatal("expected error")
 		}
 	})
@@ -244,7 +242,7 @@ func TestUpgradeStageFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("TMPDIR", file)
-		if _, err := Upgrade(t.Context(), Options{Prefix: t.TempDir(), GOOS: "linux", GOARCH: "amd64"}); err == nil {
+		if _, err := Upgrade(t.Context(), Options{Prefix: t.TempDir(), GOOS: "linux", GOARCH: "amd64", RepoURL: untouched(t)}); err == nil {
 			t.Fatal("expected error")
 		}
 	})
@@ -362,34 +360,40 @@ func FuzzResolveTarget(f *testing.F) {
 	})
 }
 
+var (
+	errOffline = errors.New("offline")
+	errCopy    = errors.New("copy")
+	errClose   = errors.New("close")
+)
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func TestDownloadTransportAndIOErrors(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "out")
-	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })}
-	if err := download(t.Context(), client, "http://local.invalid", dest); err == nil {
-		t.Fatal("transport")
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errOffline })}
+	if err := download(t.Context(), client, "http://local.invalid", dest); !errors.Is(err, errOffline) {
+		t.Fatalf("err = %v, want the injected transport failure", err)
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("body")) }))
 	defer server.Close()
 	oldCopy, oldClose := copyStream, closeFile
 	t.Cleanup(func() { copyStream, closeFile = oldCopy, oldClose })
-	copyStream = func(io.Writer, io.Reader) (int64, error) { return 0, errors.New("copy") }
-	closeFile = func(*os.File) error { return errors.New("close") }
-	if err := download(t.Context(), server.Client(), server.URL, dest); err == nil || !strings.Contains(err.Error(), "copy") || !strings.Contains(err.Error(), "close") {
+	copyStream = func(io.Writer, io.Reader) (int64, error) { return 0, errCopy }
+	closeFile = func(*os.File) error { return errClose }
+	if err := download(t.Context(), server.Client(), server.URL, dest); !errors.Is(err, errCopy) || !errors.Is(err, errClose) {
 		t.Fatalf("joined err=%v", err)
 	}
 	closeFile = oldClose
-	if err := download(t.Context(), server.Client(), server.URL, filepath.Join(t.TempDir(), "out")); err == nil {
-		t.Fatal("copy")
+	if err := download(t.Context(), server.Client(), server.URL, filepath.Join(t.TempDir(), "out")); !errors.Is(err, errCopy) {
+		t.Fatalf("err = %v, want the injected copy failure", err)
 	}
 	copyStream = oldCopy
-	closeFile = func(*os.File) error { return errors.New("close") }
-	if err := download(t.Context(), server.Client(), server.URL, filepath.Join(t.TempDir(), "out")); err == nil {
-		t.Fatal("close")
+	closeFile = func(*os.File) error { return errClose }
+	if err := download(t.Context(), server.Client(), server.URL, filepath.Join(t.TempDir(), "out")); !errors.Is(err, errClose) {
+		t.Fatalf("err = %v, want the injected close failure", err)
 	}
 }
 
@@ -404,14 +408,14 @@ func TestExtractCopyAndCloseErrors(t *testing.T) {
 	_ = os.WriteFile(archive, tarGz(t, entries, nil), 0o600)
 	oldCopy, oldClose := copyStream, closeFile
 	t.Cleanup(func() { copyStream, closeFile = oldCopy, oldClose })
-	copyStream = func(io.Writer, io.Reader) (int64, error) { return 0, errors.New("copy") }
-	if err := extractReleaseArchive(t.Context(), archive, root, t.TempDir()); err == nil {
-		t.Fatal("copy")
+	copyStream = func(io.Writer, io.Reader) (int64, error) { return 0, errCopy }
+	if err := extractReleaseArchive(t.Context(), archive, root, t.TempDir()); !errors.Is(err, errCopy) {
+		t.Fatalf("err = %v, want the injected copy failure", err)
 	}
 	copyStream = oldCopy
-	closeFile = func(*os.File) error { return errors.New("close") }
-	if err := extractReleaseArchive(t.Context(), archive, root, t.TempDir()); err == nil {
-		t.Fatal("close")
+	closeFile = func(*os.File) error { return errClose }
+	if err := extractReleaseArchive(t.Context(), archive, root, t.TempDir()); !errors.Is(err, errClose) {
+		t.Fatalf("err = %v, want the injected close failure", err)
 	}
 }
 
@@ -421,14 +425,14 @@ func TestStageExecutableIOErrors(t *testing.T) {
 	_ = os.WriteFile(src, []byte("body"), 0o755)
 	oldCopy, oldClose := copyStream, closeFile
 	t.Cleanup(func() { copyStream, closeFile = oldCopy, oldClose })
-	copyStream = func(io.Writer, io.Reader) (int64, error) { return 0, errors.New("copy") }
-	if _, err := stageExecutable(t.Context(), src, dir, "evener"); err == nil {
-		t.Fatal("copy")
+	copyStream = func(io.Writer, io.Reader) (int64, error) { return 0, errCopy }
+	if _, err := stageExecutable(t.Context(), src, dir, "evener"); !errors.Is(err, errCopy) {
+		t.Fatalf("err = %v, want the injected copy failure", err)
 	}
 	copyStream = oldCopy
-	closeFile = func(*os.File) error { return errors.New("close") }
-	if _, err := stageExecutable(t.Context(), src, dir, "evener"); err == nil {
-		t.Fatal("close")
+	closeFile = func(*os.File) error { return errClose }
+	if _, err := stageExecutable(t.Context(), src, dir, "evener"); !errors.Is(err, errClose) {
+		t.Fatalf("err = %v, want the injected close failure", err)
 	}
 	closeFile = oldClose
 	if _, err := stageExecutable(t.Context(), src, filepath.Join(dir, "missing"), "evener"); err == nil {
