@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -364,5 +366,28 @@ func recordTestTranscriptTurns(t *testing.T, tw *transcript.Writer, turns []sche
 	}
 	if err := tw.Close(); err != nil {
 		t.Fatalf("close transcript writer: %v", err)
+	}
+}
+
+// drainEvents starts a goroutine that drains the session's event channel to
+// prevent blocking. Returns a function that stops draining and returns all
+// collected events.
+func drainEvents(sess *Session) func() []events.SessionEvent {
+	var evs []events.SessionEvent
+	var mu sync.Mutex
+	done := make(chan struct{})
+	go func() {
+		for ev := range sess.Events() {
+			mu.Lock()
+			evs = append(evs, ev)
+			mu.Unlock()
+		}
+		close(done)
+	}()
+	return func() []events.SessionEvent {
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		return evs
 	}
 }

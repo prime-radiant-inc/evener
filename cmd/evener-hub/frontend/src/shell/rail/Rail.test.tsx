@@ -405,7 +405,6 @@ beforeEach(() => {
   localStorage.clear();
   resetConnectionStoreForTests();
   resetNavigationStoreForTests();
-  resetNavigationStoreForTests();
   resetToastStoreForTests();
   resetWorkspaceStoreForTests();
 });

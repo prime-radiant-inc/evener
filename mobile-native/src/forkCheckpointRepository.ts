@@ -18,6 +18,11 @@ export interface ForkCheckpoint {
 	child?: ForkChild;
 	draftPrepared?: true;
 }
+// A saved request that went out under its own id says so in the id: asked again
+// it finds the fork it may have made, while one that carried no id can't be
+// told apart from a new request.
+const REPEATABLE = "fork:";
+export const isRepeatableFork = (checkpoint: ForkCheckpoint) => checkpoint.id.startsWith(REPEATABLE);
 function valid(value: unknown): asserts value {
 	if (!value) throw Error("Invalid fork recovery record.");
 }
@@ -82,12 +87,16 @@ export function forkCheckpoints(hubId: string, parentRef: string, backend: Navig
 	return {
 		key,
 		load,
-		begin(target: ForkTarget) {
+		begin(target: ForkTarget, repeatable = false) {
 			const checked = decodeForkTarget(target);
 			if (load()) throw Error("A previous fork request still needs review.");
-			return save({ id: backend.createId(), target: checked });
+			return save({ id: (repeatable ? REPEATABLE : "") + backend.createId(), target: checked });
 		},
 		acknowledge(expected: ForkCheckpoint, child: ForkChild) {
+			// A repeated request brings the same fork back; whichever answer came
+			// first has saved it.
+			const saved = load();
+			if (saved?.id === expected.id && saved.child?.ref === child.ref) return saved;
 			const current = requireCurrent(expected);
 			valid(!current.child);
 			return save({ ...current, child: decodeChild(child, parentRef) });

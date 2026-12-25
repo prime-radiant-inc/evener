@@ -23,6 +23,9 @@ type relayStartTarget struct {
 	relayKey        string
 	subscribeParams appwire.ThreadReadParams
 	recoveryParams  appwire.ThreadReadParams
+	// readStart is set when the relay serves a client's read that began
+	// before the client was registered.
+	readStart *relayReadStart
 }
 
 // relayClaim is the placeholder handle one startRelayOnce call owns while it
@@ -44,7 +47,7 @@ type relayClaim struct {
 	departed <-chan struct{}
 }
 
-func (r *hubRelay) startRelayOnce(ctx context.Context, source appsource.Source, params appwire.ThreadReadParams, thread appwire.Thread) error {
+func (r *hubRelay) startRelayOnce(ctx context.Context, source appsource.Source, params appwire.ThreadReadParams, thread appwire.Thread, readStart *relayReadStart) error {
 	if thread.ID == "" {
 		return nil
 	}
@@ -52,6 +55,7 @@ func (r *hubRelay) startRelayOnce(ctx context.Context, source appsource.Source, 
 	if err != nil {
 		return err
 	}
+	target.readStart = readStart
 	claim, registered, err := r.claimRelayHandle(ctx, target)
 	if err != nil || registered {
 		return err
@@ -198,6 +202,15 @@ func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget
 			}
 			if err := r.registerSubscription(ctx, relayKey, subscribeParams.ReplaceSubscription); err != nil {
 				return false, err
+			}
+			// The answer in hand is older than what this key's subscribers
+			// already have, and no later frame says so. The re-read this asks
+			// for runs on the registered connection, which misses nothing.
+			if target.readStart.missedFrames(existing) {
+				appserver.LeadSubscription(ctx, relayKey, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
+					ThreadID: threadID,
+					Ref:      subscribeParams.Ref,
+				})
 			}
 			return true, nil
 		}
@@ -425,7 +438,7 @@ func (s *relaySupervisor) run() {
 			// not name anymore.
 			sourceResynced := hasFirstNotification && firstNotification.Method == appwire.NotifyEvenerThreadResync
 			if !sourceResynced {
-				s.r.server.Broadcast(s.relayKey, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
+				s.broadcast(appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
 					ThreadID: s.threadID,
 					Ref:      s.subscribeParams.Ref,
 				})
@@ -533,18 +546,18 @@ func (s *relaySupervisor) giveUpOnRunningTurn(cause error) {
 	}
 	s.turnRunning = false
 	s.r.log.Info(fmt.Sprintf("relay for %s gave up on its running turn after %d failed re-dials: %v", s.relayKey, s.consecutiveFailures, cause))
-	s.r.server.Broadcast(s.relayKey, appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+	s.broadcast(appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
 		ThreadID:     s.threadID,
 		Ref:          s.subscribeParams.Ref,
 		Status:       appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
 		Capabilities: relayGaveUpCapabilities(s.r.cfg, s.relayKey, s.thread),
 	})
-	s.r.server.Broadcast(s.relayKey, appwire.NotifyOverlayUpserted, appwire.OverlayUpsertedParams{
+	s.broadcast(appwire.NotifyOverlayUpserted, appwire.OverlayUpsertedParams{
 		ThreadID: s.threadID,
 		Ref:      s.subscribeParams.Ref,
 		Item:     relayGaveUpNotice(s.runningTurnID, s.noticeAnchorEntry, cause),
 	})
-	s.r.server.Broadcast(s.relayKey, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
+	s.broadcast(appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
 		ThreadID: s.threadID,
 		Ref:      s.subscribeParams.Ref,
 	})
@@ -557,6 +570,15 @@ func (s *relaySupervisor) recordFailure(cause error) {
 	}
 }
 
+// broadcast counts the frame before sending it: a reader registering under
+// r.mu either sees it counted or is registered when it is sent.
+func (s *relaySupervisor) broadcast(method string, params any) {
+	s.r.mu.Lock()
+	s.relayHandle.frames++
+	s.r.mu.Unlock()
+	s.r.server.Broadcast(s.relayKey, method, params)
+}
+
 func (s *relaySupervisor) broadcastNotification(notification appwire.Notification) {
 	s.backoff.Reset()
 	s.consecutiveFailures = 0
@@ -564,7 +586,7 @@ func (s *relaySupervisor) broadcastNotification(notification appwire.Notificatio
 	if s.source.ID() == appwire.LocalSourceID {
 		notification = enrichOutputImageNotification(s.thread.SessionID, s.thread.CWD, s.argsByCallID, notification)
 	}
-	s.r.server.Broadcast(s.relayKey, notification.Method, notification.Params)
+	s.broadcast(notification.Method, notification.Params)
 	s.r.wakeNavigation(s.relayHandle, s.thread, s.source, notification)
 }
 
@@ -660,8 +682,35 @@ func (s *relaySupervisor) subscribeForRecovery() (hubRelaySubscriptionResult, bo
 }
 
 func (r *hubRelay) startRelay(ctx context.Context, source appsource.Source, params appwire.ThreadReadParams, thread appwire.Thread) error {
+	return r.startRelayAfterRead(ctx, source, params, thread, nil)
+}
+
+// beginRead notes, before a non-atomic source is read for a client, what the
+// thread's relay has sent so far, for startRelayAfterRead. It returns nil when
+// the client's connection already receives the relay's frames.
+func (r *hubRelay) beginRead(ctx context.Context, source appsource.Source, params appwire.ThreadReadParams) *relayReadStart {
+	if _, atomic := source.(appsource.RelaySessionSource); atomic {
+		return nil
+	}
+	relayKey, _, err := relayDeliveryTarget(source, params)
+	if err != nil || appserver.Subscribed(ctx, relayKey) {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	start := &relayReadStart{handle: r.relayed[relayKey]}
+	if start.handle != nil {
+		start.frames = start.handle.frames
+	}
+	return start
+}
+
+// startRelayAfterRead registers the caller for the frames that follow the
+// answer it just read. When frames went by between the start of that read and
+// the registration, the caller's first frame is a resync.
+func (r *hubRelay) startRelayAfterRead(ctx context.Context, source appsource.Source, params appwire.ThreadReadParams, thread appwire.Thread, readStart *relayReadStart) error {
 	_, err := appserver.RetrySubscription(ctx, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, r.startRelayOnce(ctx, source, params, thread)
+		return struct{}{}, r.startRelayOnce(ctx, source, params, thread, readStart)
 	})
 	return err
 }

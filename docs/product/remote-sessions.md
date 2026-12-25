@@ -37,6 +37,11 @@ The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/status/changed` notification, so a status frame cannot re-enable an
 action the read path masked.
 
+A fork of a remote session carries the client's `clientMutationId` to the owning
+hub when that hub announces `threadForkIdempotency`, so asking again after a lost
+answer returns the fork it already made. An older owning hub receives the fork
+without the id and makes a session for every request.
+
 ## Messages between hosts
 
 Sessions on a controller and on a host connected to it can list and
@@ -123,9 +128,12 @@ filesystem.
 
 The host's hub owns session recovery. The controller reports the host
 unavailable when the SSH channel is gone and re-reads the session after
-reconnection. A forwarded mutation whose response is lost is reported as
-outcome unknown rather than retried blindly, because the controller cannot tell
-whether the host applied it.
+reconnection. A mutation the controller could not forward, because the channel
+was gone before it was sent, is refused as not accepted with automatic retry,
+so clients [keep the message and send it later](message-recovery.md#while-the-sessions-machine-is-away).
+A forwarded mutation whose response is lost is reported as outcome unknown
+rather than retried blindly, because the controller cannot tell whether the
+host applied it.
 
 A page the controller has already read in full is served from its retained
 window, so continuing that page keeps working while the host is detached; only

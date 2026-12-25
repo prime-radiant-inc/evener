@@ -251,8 +251,11 @@ public final class ThreadStore {
                 let inputs = QueuedMessageInputs(state.model.pendingMutations, local: [])
                 let queue = frame.queue
                 needsQueueInput = queue.ids.indices.contains { index in
-                    let count = queue.imageCount(at: index) + queue.fileCount(at: index)
-                    return count > 0 && inputs.input(entry: queue.ids[index], mutation: queue.clientMutationIds[safe: index]).isEmpty
+                    guard queue.imageCount(at: index) + queue.fileCount(at: index) > 0 else { return false }
+                    let input = inputs.input(entry: queue.ids[index], mutation: queue.clientMutationIds[safe: index])
+                    // The pushed set names an image without its bytes.
+                    return input.isEmpty
+                        || input.contains { $0.type == InputItemTypeValue.image && $0.data.isEmpty && $0.url.isEmpty }
                 }
             }
             guard case .warning = notification else { return }

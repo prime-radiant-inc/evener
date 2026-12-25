@@ -1693,7 +1693,7 @@ test("a Resume the hub never answers is bounded by a large finite cap and can be
     // The ordinary 30s transport budget must not fail a legitimate restore.
     await vi.advanceTimersByTimeAsync(30_000);
     // The bounded cap still settles the promise instead of hanging forever.
-    await vi.advanceTimersByTimeAsync(RESUME_REQUEST_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(RESUME_REQUEST_TIMEOUT_MS - 30_000);
     await rejected;
     // The cap retired the abandoned request's transport, so the hub observed
     // the abandonment and could unwind the resume's ownership.

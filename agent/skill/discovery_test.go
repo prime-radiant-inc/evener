@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/internal/bundled"
 )
 
@@ -92,6 +93,81 @@ func TestSkillDiscoveryPrecedence(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("qualified collision missing: %+v", c.Diagnostics)
+	}
+}
+
+// projectSkills returns the non-bundled skills discovery found for env, keyed
+// by catalog name with the SKILL.md each one came from.
+func projectSkills(env execenv.ExecutionEnvironment, extraDirs ...string) map[string]string {
+	found := map[string]string{}
+	for name, d := range Discover(env, DiscoverOptions{ExtraDirs: extraDirs}).Entries {
+		if !d.Bundled && !d.Unavailable {
+			found[name] = d.Meta.SkillFile
+		}
+	}
+	return found
+}
+
+// Discovery walks every directory from the git root down to the working
+// directory, nearer directories shadow farther ones, and extra directories
+// shadow them all, the later extra winning.
+func TestSkillDiscoveryWalksGitRootToCwdThenExtraDirs(t *testing.T) {
+	root := fixtureRoot(t)
+	project := filepath.Join(root, "project")
+	cwd := filepath.Join(project, "nested")
+	extraFirst, extraLast := t.TempDir(), t.TempDir()
+	const doc = "---\nname: %s\ndescription: fixture\n---\nbody\n"
+	write := func(dir, name string) string {
+		return portableWriteSkill(t, dir, name, strings.ReplaceAll(doc, "%s", name))
+	}
+	rootDir, projectDir, cwdDir := filepath.Join(root, "skills"), filepath.Join(project, "skills"), filepath.Join(cwd, "skills")
+	write(rootDir, "shared")
+	write(projectDir, "shared")
+	cwdShared := write(cwdDir, "shared")
+	rootOnly, projectOnly, cwdOnly := write(rootDir, "root-only"), write(projectDir, "project-only"), write(cwdDir, "cwd-only")
+	write(extraFirst, "shared")
+	extraShared := write(extraLast, "shared")
+	extraOnly := write(extraLast, "extra-only")
+
+	withGit := &agenttest.FakeEnv{WorkDir: cwd, GitRoot: root}
+	want := map[string]string{"shared": cwdShared, "root-only": rootOnly, "project-only": projectOnly, "cwd-only": cwdOnly}
+	if got := projectSkills(withGit); !reflect.DeepEqual(got, want) {
+		t.Fatalf("skills from the git root to cwd = %v, want %v", got, want)
+	}
+
+	// A missing extra directory is skipped without hiding the others.
+	wantWithExtras := map[string]string{"shared": extraShared, "root-only": rootOnly, "project-only": projectOnly, "cwd-only": cwdOnly, "extra-only": extraOnly}
+	if got := projectSkills(withGit, extraFirst, filepath.Join(root, "missing-extra"), extraLast); !reflect.DeepEqual(got, wantWithExtras) {
+		t.Fatalf("skills with extra directories = %v, want %v", got, wantWithExtras)
+	}
+
+	// Without a git root, discovery stays in the working directory.
+	wantLocal := map[string]string{"shared": cwdShared, "cwd-only": cwdOnly}
+	if got := projectSkills(&agenttest.FakeEnv{WorkDir: cwd}); !reflect.DeepEqual(got, wantLocal) {
+		t.Fatalf("skills without a git repository = %v, want %v", got, wantLocal)
+	}
+}
+
+// A working directory that is blank or absent contributes no project skills.
+// The process's own directory holds a skills directory, and so does a
+// directory literally named by the whitespace, so a blank cwd read as "." or
+// as a relative name would find a skill.
+func TestSkillDiscoveryWithoutUsableCwdFindsNoProjectSkills(t *testing.T) {
+	process := fixtureRoot(t)
+	const blank = " \t "
+	portableWriteSkill(t, filepath.Join(process, "skills"), "probe", "---\nname: probe\ndescription: fixture\n---\nbody\n")
+	portableWriteSkill(t, filepath.Join(process, blank, "skills"), "probe", "---\nname: probe\ndescription: fixture\n---\nbody\n")
+	t.Chdir(process)
+	for name, env := range map[string]execenv.ExecutionEnvironment{
+		"nil environment": nil,
+		"blank cwd":       &agenttest.FakeEnv{WorkDir: blank},
+		"absent cwd":      &agenttest.FakeEnv{WorkDir: filepath.Join(process, "does-not-exist")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := projectSkills(env); len(got) != 0 {
+				t.Fatalf("project skills = %v, want none", got)
+			}
+		})
 	}
 }
 
