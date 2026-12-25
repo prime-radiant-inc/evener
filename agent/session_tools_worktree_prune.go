@@ -147,7 +147,20 @@ func prunePolicy() laneSweepPolicy {
 			if tErr != nil {
 				return false, "rev-parse HEAD failed: " + tErr.Error(), tErr
 			}
-			return disposableOrMergeCheckFailure(run, strings.TrimSpace(tipOut), sc.BaseSHA, sc.MergeTarget)
+			ok, reason, dErr := disposableOrMergeCheckFailure(run, strings.TrimSpace(tipOut), sc.BaseSHA, sc.MergeTarget)
+			if dErr != nil || !ok {
+				return ok, reason, dErr
+			}
+			tip, exists, bErr := laneBranchTip(run, sc.BranchOrName())
+			if bErr != nil {
+				return false, "branch check failed: " + bErr.Error(), bErr
+			}
+			if exists {
+				if branchOK, branchReason, mErr := disposableOrMergeCheckFailure(run, tip, sc.BaseSHA, sc.MergeTarget); mErr != nil || !branchOK {
+					return branchOK, branchReason, mErr
+				}
+			}
+			return ok, reason, nil
 		},
 		disposableBranch: disposableOrMergeCheckFailure,
 	}
@@ -610,6 +623,20 @@ func (s *Session) collectLane(run worktree.GitRunner, metaDir, name, branch, pat
 		return fmt.Errorf("deleting sidecar for %q: %w", name, err)
 	}
 	return nil
+}
+
+// laneBranchTip resolves the branch a lane's removal deletes, whose commits the
+// lane's HEAD need not reach: another commit or branch may be checked out.
+// exists is false when there is no such branch to delete.
+func laneBranchTip(run worktree.GitRunner, branch string) (tip string, exists bool, err error) {
+	out, err := run("rev-parse", "--verify", "refs/heads/"+branch)
+	if err != nil {
+		if gone, probeErr := branchGone(run, branch); probeErr == nil && gone {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("resolving branch %q: %w", branch, err)
+	}
+	return strings.TrimSpace(out), true, nil
 }
 
 // disposableReason judges whether tip is disposable per spec §5's shared

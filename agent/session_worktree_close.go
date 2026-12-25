@@ -156,7 +156,7 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	if locked {
 		st = worktree.ClassifyReason(reason, s.id, lane.delegateID)
 	}
-	collectible, evalErr := laneAutoCollectible(run, lanePath, sc.BaseSHA, sc.MergeTarget)
+	collectible, evalErr := laneAutoCollectible(run, lanePath, lane.branch, sc.BaseSHA, sc.MergeTarget)
 	if evalErr != nil || !collectible {
 		if !s.unlockLaneIfOwn(run, worktree.EvDisposeChanged, st, lanePath, metaDir, lane.delegateID) {
 			return "", false
@@ -417,14 +417,29 @@ func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, 
 	return lane.delegateID + " at " + lanePath
 }
 
-// laneAutoCollectible applies the D0-auto disposal predicate (spec §D0): a lane
+// laneAutoCollectible reports whether an automatic collector may remove a lane
+// and delete its branch: the checkout passes laneHeadAutoCollectible and the
+// branch, which HEAD need not reach, holds nothing unmerged either.
+func laneAutoCollectible(run worktree.GitRunner, lanePath, branch, baseSHA, mergeTarget string) (bool, error) {
+	ok, err := laneHeadAutoCollectible(run, lanePath, baseSHA, mergeTarget)
+	if err != nil || !ok {
+		return false, err
+	}
+	tip, exists, err := laneBranchTip(run, branch)
+	if err != nil || !exists {
+		return err == nil, err
+	}
+	return laneAutoCollectibleBranch(run, tip, baseSHA, mergeTarget)
+}
+
+// laneHeadAutoCollectible applies the D0-auto disposal predicate (spec §D0): a lane
 // is collectible when it is Unchanged (clean tree AND tip == recorded base) OR
 // clean and ancestry-merged into its LOCAL merge_target branch. It never runs
 // the cherry/patch-equivalence arm and never consults remote-tracking refs, so
 // automatic disposal (no human in the loop) never deletes commits that are not
 // reachable from a local branch. A dirty tree is never collectible. Any
 // predicate git failure is returned as err so the caller can fail safe to KEEP.
-func laneAutoCollectible(run worktree.GitRunner, lanePath, baseSHA, mergeTarget string) (bool, error) {
+func laneHeadAutoCollectible(run worktree.GitRunner, lanePath, baseSHA, mergeTarget string) (bool, error) {
 	unchanged, err := worktree.Unchanged(run, lanePath, baseSHA)
 	if err != nil {
 		return false, err

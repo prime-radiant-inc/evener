@@ -233,6 +233,9 @@ worktree isolation* below).
 
 Two safety rules worth knowing:
 
+- **The lane branch is judged along with `HEAD`.** A lane can have another commit
+  or branch checked out, so `dispose`, `prune`, close-time collection and the
+  residue sweeps delete a lane branch only when its own tip passes the same test.
 - **Dirty or unmerged worktrees are never silently destroyed.** Both `remove` (without
   `force`) and `prune` leave them alone and tell you why.
 - **A branch someone kept building on is never collected**, even if evener once tracked

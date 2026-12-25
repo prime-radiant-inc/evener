@@ -168,7 +168,7 @@ func (s *Session) residueSweepPolicy() laneSweepPolicy {
 		grace:        laneGrace,
 		abortOnError: false,
 		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, error) {
-			ok, err := laneAutoCollectible(run, lanePath, sc.BaseSHA, sc.MergeTarget)
+			ok, err := laneAutoCollectible(run, lanePath, sc.BranchOrName(), sc.BaseSHA, sc.MergeTarget)
 			if err != nil {
 				return false, "auto-collectible check failed: " + err.Error(), err
 			}

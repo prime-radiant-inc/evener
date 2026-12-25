@@ -346,7 +346,25 @@ func (s *Session) disposeEvaluateLane(run worktree.GitRunner, id, lanePath strin
 		}
 		return fmt.Errorf("manage_worktree dispose: %s has %s (%s); merge them first or pass force to discard them", id, aheadDesc, reason)
 	}
-	return nil // collectible (or force-overridden)
+	if force {
+		return nil
+	}
+	branch := sc.BranchOrName()
+	branchTip, exists, bErr := laneBranchTip(run, branch)
+	if bErr != nil {
+		return fmt.Errorf("manage_worktree dispose: %s: %w", id, bErr)
+	}
+	if !exists {
+		return nil
+	}
+	disposable, reason, dErr = disposableReason(run, branchTip, sc.BaseSHA, sc.MergeTarget)
+	if dErr != nil {
+		return fmt.Errorf("manage_worktree dispose: %s merge evaluation: %w", id, dErr)
+	}
+	if !disposable {
+		return fmt.Errorf("manage_worktree dispose: %s branch %s holds commits that are not checked out in the lane (%s); merge them first or pass force to discard them", id, branch, reason)
+	}
+	return nil
 }
 
 // disposeEvaluateHalfRemoved judges the half-removed residue arm (spec §P1
