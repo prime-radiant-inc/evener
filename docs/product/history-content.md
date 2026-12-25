@@ -443,6 +443,10 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+A provider can give a tool call the id of a call in an earlier round. The later
+call has its own live state from its start until its own result is recorded, also
+when the earlier round's end reaches the overlay after the later call's entry.
+
 A subagent that is used again, after its idle runtime was unloaded or its
 session closed, continues the history its readers hold. The daemon's updates go
 on from the last row it sent for that subagent, so they include the message the
