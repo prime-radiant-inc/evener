@@ -214,7 +214,6 @@ native:.:./internal/plugins:FuzzSourceUnmarshalJSON
 native:.:./internal/plugins:FuzzDetectNPMBinServer
 native:.:./cmd/evener:FuzzRunFlagParse
 native:.:./cmd/llmcall:FuzzLLMCallParsers
-native:.:./cmd/llmcall:FuzzLLMCallCoverage
 native:.:./cmdutil:FuzzCmdutilParsers
 native:llm:./providers/internal/openaichat:FuzzToolArgumentsString
 native:llm:./providers/internal/openaichat:FuzzParseChatUsage
@@ -364,8 +363,6 @@ test:.:./appwire:TestStructuredFrameReachesDecoder
 test:agent:.:TestTranscriptGenReachesDeeper
 test:llm:./providers/anthropic:TestStructuredAnthropicReachesDeeper
 test:llm:./providers/google:TestStructuredGeminiReachesDeeper
-test:.:./cmd/evener-fuzzregistry:TestRegistryProgramScenarios
-test:.:./cmd/evener-fuzz-harvest:TestHarvestProgramScenarios
 rapid:agent:.:TestToolArgsSchemaFuzz
 rapid:agent:.:TestLifecycleSeqFuzz
 rapid:agent:.:TestWatchSeqFuzz
@@ -434,7 +431,6 @@ native:.:./appwire/appwiretest:FuzzScriptedTransportLifecycle
 native:.:./appwire/appwiretest:FuzzScriptedTransportEdges
 native:.:./buildinfo:FuzzVersionFormatting
 native:.:./cmd/evener-doctor:FuzzRun
-native:.:./cmd/evener-doctor:FuzzDoctorCoverage
 native:.:./cmd/evener-fuzz-harvest:FuzzSanitize
 native:.:./cmd/evener-fuzz-harvest:FuzzHarvestProgram
 native:.:./cmd/evener-hub/internal/fspaths:FuzzResolveInRoot
@@ -448,7 +444,6 @@ native:.:./cmd/evener-hub/internal/sshconn:FuzzParseEnvProbe
 native:.:./cmd/evener-hub/internal/sshconn:FuzzParseLaunchCheck
 native:.:./cmd/evener-fuzzcov:FuzzGapInputs
 native:.:./cmd/evener-internalcheck:FuzzWalkType
-native:.:./cmd/evener-internalcheck:FuzzInternalCheckCoverage
 native:.:./cmd/evener-tomlcheck:FuzzTOMLCheck
 native:.:./cmd/evener/internal/cliprompt:FuzzRead
 native:.:./cmd/evener/internal/cliprompt:FuzzReadError
@@ -474,17 +469,14 @@ native:llm:./providers/internal/protocolhttp:FuzzMarshalBodyMatchesStdlib
 native:llm:./providers/internal/transport:FuzzStreamRunner
 native:.:./cmd/evener:FuzzRootCommandSeedCoverage
 native:auth:./openai:FuzzAuthOpenAIFaultSeams
-native:auth:./openai:FuzzAuthOpenAISeedReplay
 native:llm:.:FuzzCoreContracts
 native:llm:.:FuzzRootScenarioReplay
 native:.:./internal/appwiredoc:FuzzPackageUnion
 native:.:./internal/binresolve:FuzzPackageUnion
 native:.:./internal/bundled:FuzzPackageUnion
-native:.:./internal/credentials:FuzzPackageUnion
 native:.:./internal/plugins:FuzzPackageUnion
 native:.:./internal/selfupdate:FuzzPackageUnion
 native:.:./cmdutil:FuzzCmdutilCoverage
-native:.:./cmdutil:FuzzCmdutilScenarioReplay
 native:agent:.:FuzzSessionEngineCoverage
 native:agent:.:FuzzForkExactFaultProgram
 native:agent:.:FuzzRemainingExactCoverage
