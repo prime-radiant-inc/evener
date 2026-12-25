@@ -668,7 +668,7 @@ func (r *Runner) checkRequests(records map[int]*Record) {
 		}
 		idle := !slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool { return x.Session == c.ID && !x.Side })
 		for i, e := range rec.Entries {
-			if e.Kind != "USER_INPUT" && e.Kind != "STEERING" {
+			if e.Kind != "USER_INPUT" && e.Kind != "STEERING" || e.Old { // what a copy took over is the business of its source
 				continue
 			}
 			folded := slices.ContainsFunc(rec.Entries[i:], func(x Entry) bool { return x.Kind == "CHECKPOINT" || x.Kind == "SUMMARY" })

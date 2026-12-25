@@ -131,7 +131,10 @@ func (r *Runner) wake() {
 		if chat.ID == "" || chat.Daemon == nil || !chat.Daemon.Exited {
 			continue
 		}
-		r.oneMore(chat, 900+chat.Slot)
+		if !r.oneMore(chat, 900+chat.Slot) {
+			x := r.Sent[len(r.Sent)-1]
+			r.W.fault("refused", fmt.Sprintf("%s takes no message for chat %d though all is quiet: %s", x.Client, chat.Slot, x.Why))
+		}
 	}
 }
 
