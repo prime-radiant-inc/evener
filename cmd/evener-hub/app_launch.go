@@ -351,6 +351,8 @@ func (c *hubLaunchController) TrustRepo(ctx context.Context, params appwire.Laun
 			return approveIn(func(m *launchconfig.Meta) *launchconfig.MetaTrust { return &m.LocalTrust })
 		}
 	case "mcp.json":
+		// The hash picks the file. Without a match, any file that exists stands in,
+		// so the mismatch is reported as a change rather than a missing file.
 		status = resolved.MCP
 		for _, named := range resolved.NamedMCP {
 			if status == nil || status.Trust == launchconfig.TrustAbsent || named.Hash == params.Hash {

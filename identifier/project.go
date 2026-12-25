@@ -105,17 +105,11 @@ func ResolveProjectWith(path string, resolver Resolver) (Project, error) {
 // resolves to it, or in its directory outside Git. A path counts whether it lies
 // there by name or by following links.
 func PathsInProject(project Project, paths []string) []string {
-	if len(paths) == 0 {
-		return nil
-	}
 	root, rootErr := os.Stat(project.CanonicalPath)
 	below := func(path string) bool {
 		for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
 			if owner, err := ResolveProject(dir); err == nil {
-				if owner == project {
-					return true
-				}
-				// Another spelling of the project's directory still matches.
+				// Compared as files, so another spelling of the project's directory matches.
 				if info, err := os.Stat(owner.CanonicalPath); err == nil && rootErr == nil && os.SameFile(info, root) {
 					return true
 				}
