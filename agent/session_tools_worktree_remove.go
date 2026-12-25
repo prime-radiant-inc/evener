@@ -71,7 +71,7 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err := guardRemoveDirty(run, target, forceDirty); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	discardWarning, err := guardRemoveUnreferencedCommits(run, porcelain, target, force)
+	discardWarning, err := guardUnreferencedCommits(run, "remove", porcelain, target, force)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
 	}
@@ -292,10 +292,10 @@ func guardRemoveDirty(run worktree.GitRunner, target string, forceDirty bool) er
 	return nil
 }
 
-// guardRemoveUnreferencedCommits refuses to remove a lane whose worktree record
-// alone holds commits, whether or not its folder still exists. force removes it
-// anyway and gets a warning naming the HEAD to recover them from.
-func guardRemoveUnreferencedCommits(run worktree.GitRunner, porcelain []worktree.PorcelainEntry, target string, force bool) (warning string, err error) {
+// guardUnreferencedCommits refuses op on a lane whose worktree record alone
+// holds commits, whether or not its folder still exists. force goes ahead and
+// gets a warning naming the HEAD to recover them from.
+func guardUnreferencedCommits(run worktree.GitRunner, op string, porcelain []worktree.PorcelainEntry, target string, force bool) (warning string, err error) {
 	entry, ok := porcelainEntryAt(porcelain, target)
 	if !ok {
 		return "", nil
@@ -305,13 +305,13 @@ func guardRemoveUnreferencedCommits(run worktree.GitRunner, porcelain []worktree
 		if force {
 			return "", nil //nolint:nilerr // force discards whether or not they can be counted
 		}
-		return "", fmt.Errorf("manage_worktree remove: checking for commits held only by HEAD: %w", err)
+		return "", fmt.Errorf("manage_worktree %s: checking for commits held only by HEAD: %w", op, err)
 	}
 	if n == 0 {
 		return "", nil
 	}
 	if !force {
-		return "", fmt.Errorf("manage_worktree remove: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", target, n)
+		return "", fmt.Errorf("manage_worktree %s: %s has %d commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", op, target, n)
 	}
 	return fmt.Sprintf("Discarded %d commit(s) that no branch holds; recover them from %s.", n, entry.Head), nil
 }
@@ -405,7 +405,7 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 	// delegateRecordQuiescent no longer counts a session's own undelivered
 	// render as work.
 	for _, dlg := range cascade.StableDelegateIDs {
-		if _, err := s.worktreeDispose(ctx, dlg, false, false); err != nil {
+		if _, err := s.worktreeDispose(ctx, dlg, disposeOptions{}); err != nil {
 			// Name dispose's own force, not remove's: remove's force runs
 			// the sanctioned cascade and never widens a cascaded dispose's
 			// gates, so re-invoking remove force:true would only loop.
