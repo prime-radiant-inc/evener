@@ -138,11 +138,13 @@ func (r *Runner) checkTurndowns() {
 func (r *Runner) outOfStep(x turndown) bool {
 	return slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
 		return t.what == "storage" && t.client == x.client && t.within(x.asked-time.Second, x.at)
-	}) && slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+	}) && (slices.ContainsFunc(r.W.replies, func(y ask) bool { // or past a reply
+		return y.client == x.client.ID && max(y.at-x.asked.Microseconds(), x.asked.Microseconds()-y.at) < 5e6
+	}) || slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		sent := time.Duration(s.At) * time.Microsecond
 		return s.Client == x.client.ID && s.Taken && sent < x.asked && sent > x.asked-time.Minute &&
 			!slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool { return c.Marker == s.Marker && c.At <= x.asked.Microseconds() })
-	})
+	}))
 }
 
 // checkRefusals finds messages that a client took and then handed back or gave
