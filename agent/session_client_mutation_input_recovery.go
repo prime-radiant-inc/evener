@@ -52,10 +52,9 @@ type HeadlessRecovery struct {
 }
 
 // RecoverTranscribed reconciles pending client-mutation input after a crash:
-// recorded steering is finalized, unrecorded queue claims return to the queue
-// head, recorded-but-uncompleted turns settle uncertain, and a claimed start
-// that never reached the transcript settles interrupted. Holds, parked input and
-// starts that no owner claimed are left as they were.
+// recorded steering is finalized, claims that never reached the transcript wait
+// again, and recorded-but-uncompleted turns settle uncertain. Holds, parked input
+// and starts that no owner claimed are left as they were.
 func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscriptIndex) (HeadlessRecovery, error) {
 	var recovery HeadlessRecovery
 	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
@@ -174,31 +173,12 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					// nothing of this one has happened.
 					continue
 				}
+				// An owner records a claim in the transcript, and then marks it
+				// incorporated, before it sends anything. This one has neither
+				// mark, so nothing was sent and it waits again.
 				record := snapshot.Journal[id]
-				if pending.Method == clientMutationMethodQueue {
-					// A claimed queue entry that never reached the transcript did
-					// not run: put it back at the head.
-					if err := returnClaimedQueuedMutation(snapshot, id, pending, &record); err != nil {
-						return err
-					}
-					record.ExecutionState = "accepted"
-					snapshot.Journal[id] = record
-				} else {
-					text := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input}).Text
-					record.OperationState = clientMutationOperationTerminal
-					record.ExecutionState = "interrupted"
-					record.ProjectionState = appwire.MutationProjectionReflected
-					record.Payload = nil
-					snapshot.Journal[id] = record
-					delete(snapshot.PendingExecutions, id)
-					delete(snapshot.BudgetReservations, id)
-					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
-						TurnID:           pending.TurnID,
-						ClientMutationID: id,
-						Status:           "interrupted",
-						Reason:           "owner stopped before dispatch",
-						WriteUserText:    text,
-					})
+				if err := returnClaimedInput(snapshot, id, pending, &record); err != nil {
+					return err
 				}
 				if snapshot.ActiveTurnID == pending.TurnID {
 					snapshot.ActiveTurnID = ""

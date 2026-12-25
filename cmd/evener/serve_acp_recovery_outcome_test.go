@@ -5,8 +5,11 @@ package main
 import (
 	"context"
 	"os"
+	"runtime"
 	"slices"
+	"syscall"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
@@ -14,6 +17,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // A recovery outcome persisted before a crash mid-write replays on the next
@@ -38,6 +42,20 @@ func TestACPWorkerRecoveryReplaysOutcomeWithoutDuplicatingRecordedUserRow(t *tes
 	claim, ok, err := input.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim: %+v ok=%t err=%v", claim, ok, err)
+	}
+	// A Stop names the turn before its row is written, and its owner dies
+	// before the Stop is through.
+	died := make(chan struct{})
+	go func() {
+		defer close(died)
+		_, err := input.InterruptTurn(appwire.TurnInterruptParams{ClientMutationID: "recover-stop"},
+			agent.HeadlessInterruptSample{Running: true, CancelAndWait: runtime.Goexit})
+		t.Errorf("the owner outlived its Stop: %v", err)
+	}()
+	<-died
+	input, err = agent.NewHeadlessClientMutationStore(stateDir, sessionID, agent.HeadlessClientMutationConfig{UpdateMeta: store.UpdateMeta})
+	if err != nil {
+		t.Fatalf("reopen input journal after the Stop: %v", err)
 	}
 	first, err := input.RecoverTranscribed(agent.HeadlessTranscriptIndex{
 		Turns: map[string]agent.HeadlessTranscriptTurn{}, Completions: map[string]agent.HeadlessCompletion{},
@@ -157,4 +175,83 @@ func TestACPResumeRunsTheMessageThatWaitedBehindTheLostTurn(t *testing.T) {
 		t.Errorf("the harness received %q, want each message once, in order", prompts)
 	}
 	stopWorker(t, done, stop)
+}
+
+// An owner writes a message down before it gives it to the harness. One that a
+// killed owner had only taken runs once when the thread is resumed. One that the
+// harness may have had is closed and is not sent again.
+func TestACPResumeOfTheTurnItsOwnerWasKilledIn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// open begins a turn, kills the owner in it and returns the turn's id.
+		open    func(t *testing.T, f *acpMCPFixture, client *appwire.Client, entry rendezvous.Entry, kill func()) string
+		status  string
+		prompts []string
+	}{
+		"before the message was written down": {
+			open: func(t *testing.T, f *acpMCPFixture, _ *appwire.Client, entry rendezvous.Entry, kill func()) string {
+				kill()
+				input, err := agent.NewHeadlessClientMutationStore(f.state, entry.SessionID, agent.HeadlessClientMutationConfig{})
+				if err != nil {
+					t.Fatalf("open input journal: %v", err)
+				}
+				if _, err := input.AcceptTurnStart(appwire.TurnStartParams{
+					ClientMutationID: "taken", Input: []appwire.InputItem{{Type: "text", Text: "taken"}},
+				}, acpHumanActor(), false); err != nil {
+					t.Fatalf("accept start: %v", err)
+				}
+				claim, ok, err := input.ClaimNextTurn(false)
+				if err != nil || !ok {
+					t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+				}
+				return claim.TurnID
+			},
+			status:  appwire.TurnStatusCompleted,
+			prompts: []string{"taken", "after"},
+		},
+		"while the harness had the message": {
+			open: func(_ *testing.T, f *acpMCPFixture, client *appwire.Client, entry rendezvous.Entry, kill func()) string {
+				held := f.startHeldTurn(client, entry)
+				kill()
+				return held.Turn.ID
+			},
+			status:  appwire.TurnStatusInterrupted,
+			prompts: []string{"hold", "after"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer"))
+			owner := startDelegationServe(t, f)
+			client, entry := dialDelegationServe(f.ctx, t, owner)
+			turnID := tc.open(t, f, client, entry, func() {
+				if err := syscall.Kill(-owner.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+					t.Fatalf("kill the owner: %v", err)
+				}
+				_ = owner.wait(t, 15*time.Second)
+				client.Close()
+			})
+
+			resumed := startDelegationServe(t, f, "--resume", entry.SessionID)
+			client, entry = dialDelegationServe(f.ctx, t, resumed)
+			defer client.Close()
+			f.waitTurnSettled(client, entry, appwire.Turn{ID: turnID})
+			after, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
+				Ref: entry.WorkspaceRef, ExpectedInstanceID: entry.SessionID, ClientMutationID: "after",
+				Input: []appwire.InputItem{{Type: "text", Text: "after"}},
+			})
+			if err != nil {
+				t.Fatalf("turn/start after the resume: %v", err)
+			}
+			f.waitTurnSettled(client, entry, after.Turn)
+
+			turns := readOwnerThread(t, client, entry).Turns
+			at := slices.IndexFunc(turns, func(turn appwire.Turn) bool { return turn.ID == turnID })
+			if turns[at].Status != tc.status {
+				t.Errorf("the turn is %q after the resume, want %q", turns[at].Status, tc.status)
+			}
+			if prompts := readPromptTextsAt(t, f.wd); !slices.Equal(prompts, tc.prompts) {
+				t.Errorf("the harness received %q, want %q", prompts, tc.prompts)
+			}
+		})
+	}
 }
