@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -128,7 +129,9 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 	var grouper apptranscript.TurnGrouper
 	reg := &apptranscript.ToolCallRegistry{Names: map[string]string{}, CommRawArgs: map[string]string{}, CommAuthorship: map[string]*schema.TranscriptAuthorship{}}
 	identityReg := &apptranscript.ToolCallRegistry{Names: map[string]string{}, CommRawArgs: map[string]string{}, CommAuthorship: map[string]*schema.TranscriptAuthorship{}}
+	var lastShown *turnState // the turn of the item added last
 	add := func(s *turnState, item appwire.ThreadItem, entryIndex, part int) int {
+		lastShown = s
 		item.Version = uint64(entryIndex)
 		s.items = append(s.items, item)
 		s.positions = append(s.positions, appwire.ThreadItemPosition{Entry: uint64(entryIndex), Item: uint32(part)})
@@ -143,6 +146,36 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 				s.items[at].Status = appwire.TurnStatusInterrupted
 				s.items[at].Version = version
 			}
+		}
+	}
+	// pending is the calls no result has answered yet, of either format, with
+	// the assistant text recorded last.
+	lastText := reg
+	pending := func() *apptranscript.ToolCallRegistry {
+		all := apptranscript.ToolCallRegistry{CommRawArgs: maps.Clone(reg.CommRawArgs), CommAuthorship: maps.Clone(reg.CommAuthorship),
+			LastAssistantText: lastText.LastAssistantText, LastAssistantTurnID: lastText.LastAssistantTurnID}
+		maps.Copy(all.CommRawArgs, identityReg.CommRawArgs)
+		maps.Copy(all.CommAuthorship, identityReg.CommAuthorship)
+		return &all
+	}
+	// settle records the pending calls as items of the turn shown last, where
+	// flushProjection shows them, once an entry ends their wait.
+	settle := func(entryIndex int) {
+		if lastShown == nil {
+			return
+		}
+		at := lastShown.positions[len(lastShown.positions)-1]
+		wire := []appwire.Turn{{ID: lastShown.id, Items: []appwire.ThreadItem{{Position: &at}}}}
+		if apptranscript.FlushUnpairedCommunicates(&wire, pending()) {
+			placeFlushed(wire[0].ID, wire[0].Items, 1)
+			for _, item := range wire[0].Items[1:] {
+				n := add(lastShown, item, entryIndex, 0)
+				lastShown.positions[n] = *item.Position
+			}
+		}
+		for _, reg := range []*apptranscript.ToolCallRegistry{reg, identityReg} {
+			clear(reg.CommRawArgs)
+			clear(reg.CommAuthorship)
 		}
 	}
 	for i, entry := range entries {
@@ -169,6 +202,9 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 			}
 			id, isNew := grouper.Place(&entry, entryIndex)
 			if isNew {
+				if apptranscript.EndsWaitForResults(&entry) {
+					settle(entryIndex)
+				}
 				turns = append(turns, &turnState{id: id, legacy: true, calls: map[string]int{}})
 			}
 			s := turns[len(turns)-1]
@@ -178,6 +214,9 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 				s.model = entry.Model
 			}
 			items, parts := apptranscript.ProjectTurnParts(id, entryIndex, entry, reg, nil, apptranscript.ToolResultOutputImages)
+			if reg.LastAssistantTurnID == id {
+				lastText = reg
+			}
 			for j, item := range items {
 				if apptranscript.MergesByCallID(item) {
 					if at, ok := s.calls[item.CallID]; ok {
@@ -201,6 +240,9 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		grouper = apptranscript.TurnGrouper{}
 		s := byID[entry.TurnID]
 		if s == nil {
+			if apptranscript.EndsWaitForResults(&entry) {
+				settle(entryIndex)
+			}
 			execution := entry.TurnKind == schema.TurnSpanExecution || entry.TurnKind == ""
 			s = &turnState{id: entry.TurnID, execution: execution, open: execution}
 			turns = append(turns, s)
@@ -281,6 +323,9 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		identityReg.Names = seed
 		items, parts := apptranscript.ProjectEntryParts(s.id, entryIndex, entry, identityReg, nil, apptranscript.ToolResultOutputImages)
 		identityReg.Names = nil
+		if identityReg.LastAssistantTurnID == s.id {
+			lastText = identityReg
+		}
 		added := map[int]int{} // part -> item
 		for j, item := range items {
 			if entry.Kind == schema.TurnTool || entry.Kind == schema.TurnToolResults {
@@ -372,7 +417,7 @@ func referenceProjectionAndRegistry(t testing.TB, path string) ([]referenceTurn,
 		}
 		out = append(out, referenceTurn{turn: turn, model: s.model})
 	}
-	return out, reg
+	return out, pending()
 }
 
 // flushProjection is projection plus a communicate call the transcript ends
@@ -429,11 +474,23 @@ func flushProjection(reg *apptranscript.ToolCallRegistry, projection []reference
 	wireTurns := []appwire.Turn{last.turn}
 	before := len(last.turn.Items)
 	if apptranscript.FlushUnpairedCommunicates(&wireTurns, reg) {
-		remapFlushPositions(wireTurns[0].ID, wireTurns[0].Items[before:])
+		placeFlushed(wireTurns[0].ID, wireTurns[0].Items, before)
 		last.turn = wireTurns[0]
 		out[lastShown] = last
 	}
 	return out
+}
+
+// placeFlushed puts the flushed items, items[from:], at the reserved positions
+// after the item before them: of that item's entry, or of the next one when
+// that item was itself flushed.
+func placeFlushed(turnID string, items []appwire.ThreadItem, from int) {
+	if items[from-1].Position.Item > 1<<31 {
+		for i := from; i < len(items); i++ {
+			items[i].Position.Entry++
+		}
+	}
+	remapFlushPositions(turnID, items[from:])
 }
 
 // referenceTurns is the reference projection's wire turns that hold items:
