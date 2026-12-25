@@ -3,9 +3,11 @@ package evener_test
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -521,6 +523,429 @@ func TestFingerprintInstallTreeIgnoresViteCacheChurn(t *testing.T) {
 	}
 }
 
+// anyFailure is installCase.wantExit for a run that must fail with a status
+// the case cannot name (it comes from tar, install or mv, which differ by
+// platform).
+const anyFailure = -1
+
+// releaseArchive is the shape of the archive the fake curl serves.
+type releaseArchive int
+
+const (
+	archiveComplete   releaseArchive = iota // evener under the platform's root directory
+	archiveWrongRoot                        // evener under a directory install.sh does not look in
+	archiveNoBinary                         // the root directory holds no evener
+	archiveNotTarball                       // bytes tar cannot read
+)
+
+// mktempFault makes the fake mktemp answer with a directory install.sh cannot use.
+type mktempFault int
+
+const (
+	mktempWorks mktempFault = iota
+	mktempPrintsNothing
+	mktempPrintsMissingDir
+)
+
+var (
+	fetchNothing = []string(nil)
+	fetchArchive = []string{"archive"}
+	fetchBoth    = []string{"archive", "checksums.txt"}
+)
+
+const (
+	releaseBinaryBody = "#!/bin/sh\necho evener\n"
+	defaultInstallBin = "$ROOT/home/.local/bin"
+	defaultInstallDir = "$ROOT/home/.local/share/evener/bin"
+	defaultAsset      = "evener_darwin_arm64.tar.gz"
+	releaseDownload   = "https://github.com/prime-radiant-inc/evener/releases/"
+)
+
+// installCase is one run of install.sh against fake uname and curl and a
+// fixture release archive. A path field may start with $ROOT, the case's own
+// directory: it is the working directory of the run, everything the case
+// installs goes into it, and the run is judged by comparing it before and
+// after. A path without $ROOT reaches install.sh as written (a relative path).
+type installCase struct {
+	name string
+
+	// The platform uname reports and the release asset install.sh must ask
+	// for. The zero values are Darwin, arm64 and evener_darwin_arm64.tar.gz.
+	osName, archName, asset string
+
+	// EVENER_INSTALL_VERSION; empty leaves it unset, which means latest.
+	version string
+
+	// The environment install.sh reads. HOME is $ROOT/home unless noHome.
+	noHome                      bool
+	prefix, bindir, shareBindir string
+
+	// Fixtures.
+	archive   releaseArchive
+	knobs     map[string]string // EVENER_FAKE_CURL_* switches
+	noShaTool bool              // PATH holds neither sha256sum nor shasum
+	mktemp    mktempFault
+	blockers  []string // regular files created first, where a directory is needed
+	legacy    []string // directories created under HOME first
+
+	// Expectations.
+	wantExit   int      // 0, an exact status, or anyFailure
+	wantFetch  []string // what curl was asked for, in order: "archive", "checksums.txt"
+	wantAdvice bool     // the run points at the snapshot channel
+	// wantShare and wantBin are where evener and its link land on success.
+	// Empty means a refusal: no file or link in the tree may change.
+	wantShare, wantBin string
+	// createsDirs marks a refusal that comes after install made its
+	// directories; only files and links are compared then.
+	createsDirs bool
+}
+
+type installResult struct {
+	root, out     string
+	exit          int
+	urls          []string
+	before, after map[string]string
+}
+
+// installScriptTools are the programs install.sh runs from PATH besides the
+// fake uname and curl. A run without a sha256 tool links just these.
+var installScriptTools = []string{"basename", "cat", "cp", "grep", "install", "ln", "mktemp", "mv", "rm", "sed", "tar", "tr", "wc"}
+
+// runInstallCase runs install.sh for tc in a fresh root directory that
+// already holds an older install under HOME.
+func runInstallCase(t *testing.T, tc installCase) installResult {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("release archive install integration test")
+	}
+
+	repoRoot, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	root, fixtures := t.TempDir(), t.TempDir()
+	expand := func(p string) string { return strings.ReplaceAll(p, "$ROOT", root) }
+	osName, archName := cmp.Or(tc.osName, "Darwin"), cmp.Or(tc.archName, "arm64")
+	asset := cmp.Or(tc.asset, defaultAsset)
+
+	home := filepath.Join(root, "home")
+	writeOlderInstall(t, home)
+	for _, name := range tc.legacy {
+		if err := os.MkdirAll(filepath.Join(home, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, blocker := range tc.blockers {
+		path := expand(blocker)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	archive := filepath.Join(fixtures, asset)
+	archiveRoot := strings.TrimSuffix(asset, ".tar.gz")
+	switch tc.archive {
+	case archiveComplete:
+		writeInstallReleaseArchive(t, archive, archiveRoot, "evener")
+	case archiveWrongRoot:
+		writeInstallReleaseArchive(t, archive, "evener_elsewhere", "evener")
+	case archiveNoBinary:
+		writeInstallReleaseArchive(t, archive, archiveRoot, "README")
+	case archiveNotTarball:
+		if err := os.WriteFile(archive, []byte("not a tarball"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archiveBytes, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(archiveBytes)
+
+	fakeBin, urlFile := writeInstallScriptFakeBin(t, fixtures, osName, archName)
+	path := fakeBin + string(os.PathListSeparator) + os.Getenv("PATH")
+	if tc.noShaTool {
+		tools := filepath.Join(fixtures, "tools")
+		if err := os.Mkdir(tools, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range installScriptTools {
+			real, err := exec.LookPath(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, filepath.Join(tools, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path = fakeBin + string(os.PathListSeparator) + tools
+	}
+	if tc.mktemp != mktempWorks {
+		writeExecutable(t, filepath.Join(fakeBin, "mktemp"), "#!/bin/sh\nprintf '%s\\n' \"$EVENER_FAKE_MKTEMP_OUTPUT\"\n")
+	}
+
+	overrides := map[string]string{
+		"PATH":                      path,
+		"HOME":                      home,
+		"PREFIX":                    expand(tc.prefix),
+		"BINDIR":                    expand(tc.bindir),
+		"EVENER_SHARE_BINDIR":       expand(tc.shareBindir),
+		"EVENER_INSTALL_VERSION":    tc.version,
+		"EVENER_FAKE_CURL_ARCHIVE":  archive,
+		"EVENER_FAKE_CURL_SHA256":   hex.EncodeToString(digest[:]),
+		"EVENER_FAKE_CURL_URL_FILE": urlFile,
+	}
+	if tc.noHome {
+		overrides["HOME"] = ""
+	}
+	if tc.mktemp == mktempPrintsMissingDir {
+		overrides["EVENER_FAKE_MKTEMP_OUTPUT"] = filepath.Join(root, "no-such-tmpdir")
+	}
+	maps.Copy(overrides, tc.knobs)
+
+	before := snapshotInstallTree(t, root)
+	out, runErr := combinedOutputRetryingETXTBSY(root, overlayEnv(os.Environ(), overrides), "sh", filepath.Join(repoRoot, "install.sh"))
+	res := installResult{root: root, out: string(out), before: before, after: snapshotInstallTree(t, root)}
+	var exitErr *exec.ExitError
+	switch {
+	case runErr == nil:
+	case errors.As(runErr, &exitErr):
+		res.exit = exitErr.ExitCode()
+	default:
+		t.Fatalf("run install.sh: %v", runErr)
+	}
+	if recorded, err := os.ReadFile(urlFile); err == nil {
+		res.urls = strings.Split(strings.TrimSpace(string(recorded)), "\n")
+	}
+	return res
+}
+
+// check judges one run: exit status, the downloads it made, and exactly which
+// files and links in the root changed.
+func (tc installCase) check(t *testing.T, res installResult) {
+	t.Helper()
+
+	if tc.wantExit == anyFailure {
+		if res.exit == 0 {
+			t.Fatalf("install succeeded; output = %s", res.out)
+		}
+	} else if res.exit != tc.wantExit {
+		t.Fatalf("exit status = %d, want %d; output = %s", res.exit, tc.wantExit, res.out)
+	}
+
+	base := releaseDownload + "latest/download/"
+	if tc.version != "" && tc.version != "latest" {
+		base = releaseDownload + "download/" + tc.version + "/"
+	}
+	var wantURLs []string
+	for _, fetch := range tc.wantFetch {
+		name := fetch
+		if fetch == "archive" {
+			name = cmp.Or(tc.asset, defaultAsset)
+		}
+		wantURLs = append(wantURLs, base+name)
+	}
+	if !slices.Equal(res.urls, wantURLs) {
+		t.Fatalf("download URLs = %q, want %q; output = %s", res.urls, wantURLs, res.out)
+	}
+
+	// The snapshot diff names every changed file and link, so a binary or
+	// link anywhere else, a leftover stage file, or a touched older install
+	// fails here.
+	var wantChanged []string
+	if tc.wantShare != "" {
+		for _, dir := range []string{tc.wantShare, tc.wantBin} {
+			rel, err := filepath.Rel(res.root, filepath.Join(strings.ReplaceAll(dir, "$ROOT", res.root), "evener"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantChanged = append(wantChanged, rel)
+		}
+		slices.Sort(wantChanged)
+	}
+	ignoreDirs := tc.wantShare != "" || tc.createsDirs
+	if changed := changedInstallEntries(res.before, res.after, ignoreDirs); !slices.Equal(changed, wantChanged) {
+		t.Fatalf("changed entries = %q, want %q; output = %s", changed, wantChanged, res.out)
+	}
+
+	if gotAdvice := strings.Contains(res.out, "EVENER_INSTALL_VERSION=snapshot"); gotAdvice != tc.wantAdvice {
+		t.Fatalf("snapshot advice = %v, want %v; output = %s", gotAdvice, tc.wantAdvice, res.out)
+	}
+	if (tc.knobs["EVENER_FAKE_CURL_EXIT"] != "" || tc.knobs["EVENER_FAKE_CURL_404"] != "") && !strings.Contains(res.out, fakeCurlDiagnostic) {
+		t.Fatalf("curl diagnostic sentinel was lost; output = %s", res.out)
+	}
+
+	if tc.wantShare == "" {
+		return
+	}
+	installed := filepath.Join(strings.ReplaceAll(tc.wantShare, "$ROOT", res.root), "evener")
+	info, err := os.Stat(installed)
+	if err != nil {
+		t.Fatalf("installed binary: %v", err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Fatalf("installed binary mode = %v, want 0755", info.Mode().Perm())
+	}
+	if body, err := os.ReadFile(installed); err != nil || string(body) != releaseBinaryBody {
+		t.Fatalf("installed binary = %q (err %v), want the archive's evener", body, err)
+	}
+	link := filepath.Join(strings.ReplaceAll(tc.wantBin, "$ROOT", res.root), "evener")
+	if target, err := os.Readlink(link); err != nil || target != installed {
+		t.Fatalf("link %s -> %q (err %v), want %s", link, target, err, installed)
+	}
+}
+
+// writeOlderInstall puts a previous install under home's default layout, so a
+// refusal that touches it, or a layout that ignores its own directories and
+// replaces it, shows up as a change.
+func writeOlderInstall(t *testing.T, home string) {
+	t.Helper()
+	share := filepath.Join(home, ".local", "share", "evener", "bin")
+	bin := filepath.Join(home, ".local", "bin")
+	for _, dir := range []string{share, bin} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(share, "evener"), []byte("older evener"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(share, "evener-older"), filepath.Join(bin, "evener")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// snapshotInstallTree describes every entry under root without following links.
+func snapshotInstallTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	entries := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			entries[rel] = "dir"
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			entries[rel] = "link " + target
+		default:
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			entries[rel] = fmt.Sprintf("file %v %s", info.Mode().Perm(), body)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", root, err)
+	}
+	return entries
+}
+
+func changedInstallEntries(before, after map[string]string, ignoreDirs bool) []string {
+	var changed []string
+	for _, entries := range []map[string]string{before, after} {
+		for rel := range entries {
+			if before[rel] == after[rel] || (ignoreDirs && (before[rel] == "dir" || after[rel] == "dir")) {
+				continue
+			}
+			changed = append(changed, rel)
+		}
+	}
+	slices.Sort(changed)
+	return slices.Compact(changed)
+}
+
+func curlFails(httpStatus, curlExit string) map[string]string {
+	return map[string]string{"EVENER_FAKE_CURL_HTTP_CODE": httpStatus, "EVENER_FAKE_CURL_EXIT": curlExit}
+}
+
+// TestInstallScript runs install.sh through every layout it can install into
+// and every condition under which it must refuse. Each refusal leaves the
+// older install, and every other file in the case's root, untouched.
+func TestInstallScript(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []installCase{
+		// Platforms and versions, each into the default layout.
+		{name: "linux amd64 latest", osName: "Linux", archName: "x86_64", asset: "evener_linux_amd64.tar.gz", wantFetch: fetchBoth, wantShare: defaultInstallDir, wantBin: defaultInstallBin},
+		{name: "linux amd64 pinned", osName: "Linux", archName: "x86_64", asset: "evener_linux_amd64.tar.gz", version: "v1.2.3", wantFetch: fetchBoth, wantShare: defaultInstallDir, wantBin: defaultInstallBin},
+		{name: "darwin arm64 latest", wantFetch: fetchBoth, wantShare: defaultInstallDir, wantBin: defaultInstallBin},
+		{name: "darwin arm64 pinned", version: "v1.2.3", wantFetch: fetchBoth, wantShare: defaultInstallDir, wantBin: defaultInstallBin},
+		{name: "uname amd64", osName: "Linux", archName: "amd64", asset: "evener_linux_amd64.tar.gz", wantFetch: fetchBoth, wantShare: defaultInstallDir, wantBin: defaultInstallBin},
+		{name: "uname aarch64", archName: "aarch64", wantFetch: fetchBoth, wantShare: defaultInstallDir, wantBin: defaultInstallBin},
+		{name: "checksums prefixed with dist/", knobs: map[string]string{"EVENER_FAKE_CURL_SUM_PREFIX": "dist/"}, wantFetch: fetchBoth, wantShare: defaultInstallDir, wantBin: defaultInstallBin},
+
+		// Layouts.
+		{name: "PREFIX wins over HOME", version: "v1.2.3", prefix: "$ROOT/prefix", wantFetch: fetchBoth, wantShare: "$ROOT/prefix/share/evener/bin", wantBin: "$ROOT/prefix/bin"},
+		{name: "PREFIX without HOME", osName: "Linux", archName: "x86_64", asset: "evener_linux_amd64.tar.gz", noHome: true, prefix: "$ROOT/prefix", wantFetch: fetchBoth, wantShare: "$ROOT/prefix/share/evener/bin", wantBin: "$ROOT/prefix/bin"},
+		{name: "BINDIR and EVENER_SHARE_BINDIR", version: "v1.2.3", bindir: "$ROOT/commands", shareBindir: "$ROOT/payload", wantFetch: fetchBoth, wantShare: "$ROOT/payload", wantBin: "$ROOT/commands"},
+		{name: "BINDIR alone", bindir: "$ROOT/commands", wantFetch: fetchBoth, wantShare: defaultInstallDir, wantBin: "$ROOT/commands"},
+		{name: "EVENER_SHARE_BINDIR alone", shareBindir: "$ROOT/payload", wantFetch: fetchBoth, wantShare: "$ROOT/payload", wantBin: defaultInstallBin},
+
+		// Refusals before anything is downloaded.
+		{name: "unsupported OS", osName: "Plan9", archName: "x86_64", wantExit: 1, wantFetch: fetchNothing},
+		{name: "unsupported architecture", osName: "Linux", archName: "riscv64", wantExit: 1, wantFetch: fetchNothing},
+		{name: "no release for linux arm64", osName: "Linux", archName: "arm64", wantExit: 1, wantFetch: fetchNothing},
+		{name: "no release for darwin amd64", osName: "Darwin", archName: "x86_64", wantExit: 1, wantFetch: fetchNothing},
+		{name: "neither HOME nor PREFIX", noHome: true, wantExit: 1, wantFetch: fetchNothing},
+		{name: "relative PREFIX", prefix: "prefix", wantExit: 1, wantFetch: fetchNothing},
+		{name: "relative PREFIX behind absolute BINDIR and EVENER_SHARE_BINDIR", prefix: "prefix", bindir: "$ROOT/commands", shareBindir: "$ROOT/payload", wantExit: 1, wantFetch: fetchNothing},
+		{name: "relative BINDIR", bindir: "commands", wantExit: 1, wantFetch: fetchNothing},
+		{name: "relative EVENER_SHARE_BINDIR", shareBindir: "payload", wantExit: 1, wantFetch: fetchNothing},
+		{name: "mktemp prints nothing", mktemp: mktempPrintsNothing, wantExit: 1, wantFetch: fetchNothing},
+		{name: "mktemp prints a missing directory", mktemp: mktempPrintsMissingDir, wantExit: 1, wantFetch: fetchNothing},
+
+		// Download failures keep curl's own status; only latest points at snapshot.
+		{name: "archive latest 404", version: "latest", knobs: curlFails("404", "22"), wantExit: 22, wantFetch: fetchArchive, wantAdvice: true},
+		{name: "archive latest 401", version: "latest", knobs: curlFails("401", "22"), wantExit: 22, wantFetch: fetchArchive},
+		{name: "archive latest 403", version: "latest", knobs: curlFails("403", "22"), wantExit: 22, wantFetch: fetchArchive},
+		{name: "archive latest 429", version: "latest", knobs: curlFails("429", "22"), wantExit: 22, wantFetch: fetchArchive},
+		{name: "archive latest 500", version: "latest", knobs: curlFails("500", "22"), wantExit: 22, wantFetch: fetchArchive},
+		{name: "archive latest DNS failure", version: "latest", knobs: curlFails("000", "6"), wantExit: 6, wantFetch: fetchArchive},
+		{name: "archive latest TLS failure", version: "latest", knobs: curlFails("000", "35"), wantExit: 35, wantFetch: fetchArchive},
+		{name: "archive latest redirect failure", version: "latest", knobs: curlFails("000", "47"), wantExit: 47, wantFetch: fetchArchive},
+		{name: "archive latest receive failure", version: "latest", knobs: curlFails("000", "56"), wantExit: 56, wantFetch: fetchArchive},
+		{name: "archive pinned 404", version: "v1.2.3", knobs: curlFails("404", "22"), wantExit: 22, wantFetch: fetchArchive},
+		{name: "checksums.txt cannot be downloaded", version: "v1.2.3", knobs: map[string]string{"EVENER_FAKE_CURL_404": "checksums.txt"}, wantExit: 1, wantFetch: fetchBoth},
+
+		// Verification: nothing unverified is installed.
+		{name: "no sha256 tool", noShaTool: true, wantExit: 1, wantFetch: fetchBoth},
+		{name: "digest does not match", knobs: map[string]string{"EVENER_FAKE_CURL_BAD_SHA": "1"}, wantExit: 1, wantFetch: fetchBoth},
+		{name: "checksums.txt lists another archive", knobs: map[string]string{"EVENER_FAKE_CURL_SUM_NAME": "evener_linux_amd64.tar.gz"}, wantExit: 1, wantFetch: fetchBoth},
+		{name: "checksums.txt entry behind an unexpected path prefix", knobs: map[string]string{"EVENER_FAKE_CURL_SUM_PREFIX": "build/artifacts/"}, wantExit: 1, wantFetch: fetchBoth},
+		{name: "checksums.txt lists the archive twice", knobs: map[string]string{"EVENER_FAKE_CURL_SUM_DUPLICATE": "1"}, wantExit: 1, wantFetch: fetchBoth},
+
+		// A verified archive that cannot be installed.
+		{name: "archive is not a tarball", archive: archiveNotTarball, wantExit: anyFailure, wantFetch: fetchBoth},
+		{name: "archive lacks its root directory", prefix: "$ROOT/prefix", archive: archiveWrongRoot, wantExit: 1, wantFetch: fetchBoth},
+		{name: "archive lacks evener", archive: archiveNoBinary, wantExit: 1, wantFetch: fetchBoth, createsDirs: true},
+		{name: "share directory cannot be created", shareBindir: "$ROOT/blocked/payload", blockers: []string{"$ROOT/blocked"}, wantExit: anyFailure, wantFetch: fetchBoth, createsDirs: true},
+		{name: "bin directory cannot be created", bindir: "$ROOT/blocked/commands", blockers: []string{"$ROOT/blocked"}, wantExit: anyFailure, wantFetch: fetchBoth, createsDirs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.check(t, runInstallCase(t, tc))
+		})
+	}
+}
+
 func TestInstallScriptInstallsReleaseArchive(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -560,7 +985,7 @@ func TestInstallScriptInstallsReleaseArchive(t *testing.T) {
 			home := t.TempDir()
 			fixtures := t.TempDir()
 			archive := filepath.Join(fixtures, tc.asset)
-			writeInstallReleaseArchive(t, archive, strings.TrimSuffix(tc.asset, ".tar.gz"))
+			writeInstallReleaseArchive(t, archive, strings.TrimSuffix(tc.asset, ".tar.gz"), "evener")
 
 			fakeBin, urlFile := writeInstallScriptFakeBin(t, fixtures, tc.osName, tc.archName)
 
@@ -873,7 +1298,7 @@ func runInstallScript(t *testing.T, script, osName, archName string, knobs map[s
 	fixtures := t.TempDir()
 	root := installArchiveRoot(osName, archName)
 	archive := filepath.Join(fixtures, root+".tar.gz")
-	writeInstallReleaseArchive(t, archive, root)
+	writeInstallReleaseArchive(t, archive, root, "evener")
 	fakeBin, urlFile := writeInstallScriptFakeBin(t, fixtures, osName, archName)
 
 	overrides := map[string]string{
@@ -978,6 +1403,8 @@ case "$(basename "$url")" in
     # serves a digest that cannot match.
     if [ -n "${EVENER_FAKE_CURL_BAD_SHA:-}" ]; then
       sum="0000000000000000000000000000000000000000000000000000000000000000"
+    elif [ -n "${EVENER_FAKE_CURL_SHA256:-}" ]; then
+      sum=$EVENER_FAKE_CURL_SHA256
     elif command -v sha256sum >/dev/null 2>&1; then
       sum=$(sha256sum "$EVENER_FAKE_CURL_ARCHIVE" | cut -d' ' -f1)
     else
@@ -1045,7 +1472,7 @@ func TestInstallScriptWarnsAboutLegacySerf(t *testing.T) {
 			}
 			fixtures := t.TempDir()
 			archive := filepath.Join(fixtures, "evener_darwin_arm64.tar.gz")
-			writeInstallReleaseArchive(t, archive, "evener_darwin_arm64")
+			writeInstallReleaseArchive(t, archive, "evener_darwin_arm64", "evener")
 			fakeBin, urlFile := writeInstallScriptFakeBin(t, fixtures, "Darwin", "arm64")
 
 			env := installTestEnv(t, home, map[string]string{
@@ -1551,37 +1978,34 @@ func assertNoEvenerDevInstalled(t *testing.T, dirs ...string) {
 	}
 }
 
-// writeInstallReleaseArchive writes a release archive as releases ship it:
-// evener alone. evener-dev is dev tooling with no install path and no longer
-// rides in the archive.
-func writeInstallReleaseArchive(t *testing.T, path, root string) {
+// writeInstallReleaseArchive writes a release archive holding one executable,
+// file, under root. Releases ship evener alone: evener-dev is dev tooling with
+// no install path and no longer rides in the archive.
+func writeInstallReleaseArchive(t *testing.T, path, root, file string) {
 	t.Helper()
 
-	file, err := os.Create(path)
+	archive, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("create release archive: %v", err)
 	}
-	defer file.Close()
+	defer archive.Close()
 
-	gz := gzip.NewWriter(file)
+	gz := gzip.NewWriter(archive)
 	defer gz.Close()
 
 	tw := tar.NewWriter(gz)
 	defer tw.Close()
 
-	for _, bin := range []string{"evener"} {
-		body := fmt.Sprintf("#!/bin/sh\necho %s\n", bin)
-		header := &tar.Header{
-			Name: filepath.ToSlash(filepath.Join(root, bin)),
-			Mode: 0o755,
-			Size: int64(len(body)),
-		}
-		if err := tw.WriteHeader(header); err != nil {
-			t.Fatalf("write tar header: %v", err)
-		}
-		if _, err := tw.Write([]byte(body)); err != nil {
-			t.Fatalf("write tar body: %v", err)
-		}
+	header := &tar.Header{
+		Name: filepath.ToSlash(filepath.Join(root, file)),
+		Mode: 0o755,
+		Size: int64(len(releaseBinaryBody)),
+	}
+	if err := tw.WriteHeader(header); err != nil {
+		t.Fatalf("write tar header: %v", err)
+	}
+	if _, err := tw.Write([]byte(releaseBinaryBody)); err != nil {
+		t.Fatalf("write tar body: %v", err)
 	}
 }
 
