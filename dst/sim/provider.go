@@ -246,12 +246,16 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 			c.notice = strings.Contains(m.text(), "-notification ")
 			folded = folded || strings.Contains(m.text(), "[CONTEXT ")
 			seen = watchNote.MatchString(m.text())
+			above := len(c.Users)
 			for _, found := range message.FindAllStringSubmatch(report.ReplaceAllString(m.text(), ""), -1) {
 				if found[1] == brief && brief[0] == 'd' {
 					c.Users, c.Marker = nil, "" // what stands above was said to the one that called the helper
 				}
 				if found[1][0] == 'd' && c.Marker != "" && c.Marker[0] == 'm' {
 					continue // a notice about a delegate quotes its brief
+				}
+				if strings.HasPrefix(m.text(), "[CONTEXT ") && slices.Contains(c.Users[min(above, len(c.Users)):], found[1]) {
+					continue // a checkpoint names the first message and then keeps them all
 				}
 				c.Users = append(c.Users, found[1])
 				c.Marker, c.Round, script = found[1], 0, parseScript(found[2])
