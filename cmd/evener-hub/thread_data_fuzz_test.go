@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/schema"
 
@@ -16,47 +14,6 @@ import (
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
-
-type threadDataSource struct {
-	*scriptedAppSource
-	listErr error
-	readErr error
-	threads []appwire.Thread
-}
-
-func (s *threadDataSource) ListThreads(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
-	if s.listErr != nil {
-		return appwire.ThreadListResponse{}, s.listErr
-	}
-	return appwire.ThreadListResponse{Data: s.threads}, nil
-}
-
-func (s *threadDataSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	if s.readErr != nil {
-		return appwire.ThreadReadResponse{}, s.readErr
-	}
-	return s.scriptedAppSource.ReadThread(ctx, params)
-}
-
-func pastIndexFixture(t *testing.T) (*hubcore.PastIndex, string, string) {
-	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-0123456789")
-	id := "02wMz5Txv1C3Hut0M8GCeB"
-	meta := schema.SessionMeta{
-		ID: id, Name: "Past title", ProfileID: "openai", Model: "gpt-5",
-		CreatedAt: time.Unix(1_700_000_000, 0), UpdatedAt: time.Unix(1_700_000_100, 0),
-		EnvInfo: schema.EnvironmentInfo{WorkingDir: filepath.Join(root, "work")}, TurnCount: 3,
-	}
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatal(err)
-	}
-	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
-	return past, stateDir, id
-}
 
 func FuzzThreadData(f *testing.F) {
 	for i := range uint8(6) {

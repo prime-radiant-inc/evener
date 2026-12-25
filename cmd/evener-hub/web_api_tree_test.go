@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
@@ -613,4 +614,39 @@ func TestAppThreadTreeEntryCarriesOnlyItsOwnWatches(t *testing.T) {
 func (s *WebServer) navigationTreeInputs(ctx context.Context) ([]schema.SessionMeta, []hubcore.LiveEntry, map[string]identifier.Project) {
 	snapshot := s.navigationSnapshot(ctx)
 	return snapshot.metas, snapshot.live, snapshot.projects
+}
+
+// A remote source in the registry feeds the navigation tree inputs, the
+// remote thread snapshot (with a ref on every row) and the source manifest.
+func TestRemoteRegistrySourceFeedsNavigationInputsAndThreadSnapshot(t *testing.T) {
+	stamp := int64(1_700_000_000)
+	thread := appwire.Thread{
+		ID: "thread-1", SessionID: "thread-1", Source: "remote", Name: "remote title",
+		CWD: "/work/project", ModelProvider: "provider/model", CreatedAt: stamp - 10, UpdatedAt: stamp,
+		Status: appwire.ThreadStatus{Type: "active"},
+		Turns:  []appwire.Turn{{ID: "turn-1", Status: appwire.TurnStatusCompleted}},
+		Evener: appwire.EvenerThread{Ref: "remote:thread-1", ActiveTurnID: "turn-2",
+			Capabilities: appwire.ThreadCapabilities{Send: true, Steer: true, Interrupt: true, Clear: true, Shutdown: true, Queue: true},
+			Usage:        &appwire.EvenerUsage{InputTokens: 2, OutputTokens: 3, TotalTokens: 5}},
+	}
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{})
+	registry := appsource.NewRegistry()
+	registry.Add(&scriptedAppSource{id: "remote", thread: thread})
+	web.sources = registry
+
+	metas, live, _ := web.navigationTreeInputs(t.Context())
+	if len(metas) != 1 || len(live) != 1 {
+		t.Fatalf("navigation inputs: metas=%d live=%d, want one of each for the remote thread", len(metas), len(live))
+	}
+	threads := web.refreshRemoteThreadSnapshot(t.Context()).threads
+	if len(threads) != 1 || threads[0].ID != "thread-1" || threads[0].Evener.Ref != "remote:thread-1" {
+		t.Fatalf("remote thread snapshot = %+v, want the remote thread with its ref", threads)
+	}
+	var manifest []string
+	for _, source := range web.apiTreeSources() {
+		manifest = append(manifest, source.ID)
+	}
+	if !slices.Equal(manifest, []string{"local", "remote"}) {
+		t.Fatalf("source manifest = %v, want local and remote", manifest)
+	}
 }
