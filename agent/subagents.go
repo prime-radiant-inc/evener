@@ -2448,6 +2448,11 @@ func (s *Session) launchSubagentRun(runCtx context.Context, sub *subagent, runCa
 			s.settleStoppedSubagentRun(runCtx, sub, stopReason)
 			return
 		}
+		if s.delegateController != nil && sub.sess.owningDelegateID != "" {
+			if err := s.delegateController.collectOwedWatchNews(sub.sess.owningDelegateID); err != nil {
+				s.emit(warningDataFromError("collect the watch news a delegate is owed", err))
+			}
+		}
 		sub.run(runCtx, input, inputProvenance)
 	}()
 }

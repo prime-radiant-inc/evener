@@ -367,6 +367,13 @@ func (c *delegateTreeController) deliverColdWatchSendsOf(sourceID string, receiv
 }
 
 func (c *delegateTreeController) deliverColdWatchSend(store *jobstore.Store, state jobstore.WatchSendState) error {
+	savedAt := state.UpdatedAt
+	if state.EndNotice {
+		savedAt = time.Time{}
+	}
+	if c.stopQuietsNews(state.ReceiverDelegateID, savedAt) {
+		return nil
+	}
 	receipt, err := c.AcquireWatchDelivery(state.SourceDelegateID, state.SourceDelegateGeneration, state.ReceiverDelegateID, state.DeliveryID, state.UpdateSeq)
 	if err != nil {
 		return err
@@ -379,10 +386,6 @@ func (c *delegateTreeController) deliverColdWatchSend(store *jobstore.Store, sta
 	attentionID := stableWatchAttentionID(state)
 	if _, err := receiver.appendDelegateNotificationDurably(attentionID, stableWatchNotificationContent(state.Frame)); err != nil {
 		return err
-	}
-	savedAt := state.UpdatedAt
-	if state.EndNotice {
-		savedAt = time.Time{}
 	}
 	if err := armWatchNews(c, receiver, takerID, attentionID, savedAt); err != nil {
 		return err
@@ -424,6 +427,40 @@ func (c *delegateTreeController) stopHoldsWatchSend(sourceID, receiverID string)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.stopIntersectsWatchLocked(sourceID, receiverID)
+}
+
+func (c *delegateTreeController) stopQuietsNews(delegateID string, savedAt time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stopQuietsNewsLocked(delegateID, savedAt)
+}
+
+// collectOwedWatchNews brings the delegate, at the start of a run, the sends that
+// waited for it at their sources, so that its first request holds them. What
+// cannot go out now stays owed, and its source is woken for it.
+func (c *delegateTreeController) collectOwedWatchNews(delegateID string) error {
+	c.mu.Lock()
+	resumed := c.stopHistory.resumed[delegateID]
+	delete(c.stopHistory.resumed, delegateID)
+	c.mu.Unlock()
+	var err error
+	if resumed {
+		err = c.deliverColdWatchSends(map[string]struct{}{delegateID: {}})
+	}
+	for _, source := range c.watchSourceSessions() {
+		if source.jobManager == nil || source.owningDelegateID == delegateID {
+			continue
+		}
+		for _, delivery := range source.jobManager.pendingWatchSendDeliveries(func(state *jobstore.WatchSendState) bool {
+			return state.StableReceiver && state.ReceiverDelegateID == delegateID
+		}) {
+			if _, failed := source.jobManager.deliverPendingWatchSend(delivery.cfg, delivery.state, true); failed != nil {
+				source.jobManager.kick()
+				break
+			}
+		}
+	}
+	return err
 }
 
 func (c *delegateTreeController) stopIntersectsWatchLocked(sourceID, receiverID string) bool {

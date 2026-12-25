@@ -470,13 +470,16 @@ type delegateStopHistory struct {
 	// inProcess holds the delegates whose stop was requested in this process.
 	// The journal does not tell a user's stop from the end of a session, so
 	// for an earlier one only news of that time is known to come after a stop.
-	inProcess     map[string]bool
+	inProcess map[string]bool
+	// resumed holds the delegates that began a run in this process after a
+	// stop, until that run has asked for the news the stop kept at its source.
+	resumed       map[string]bool
 	running       bool
 	requestedHere bool
 }
 
 func newDelegateStopHistory() delegateStopHistory {
-	return delegateStopHistory{parents: make(map[string]string), completedAt: make(map[string]time.Time), inProcess: make(map[string]bool)}
+	return delegateStopHistory{parents: make(map[string]string), completedAt: make(map[string]time.Time), inProcess: make(map[string]bool), resumed: make(map[string]bool)}
 }
 
 func (h *delegateStopHistory) apply(event delegatestore.Event) {
@@ -501,6 +504,9 @@ func (h *delegateStopHistory) apply(event delegatestore.Event) {
 			}
 		}
 	case event.RunStarted != nil:
+		if _, stopped := h.completedAt[event.DelegateID]; stopped && h.running {
+			h.resumed[event.DelegateID] = true
+		}
 		delete(h.completedAt, event.DelegateID)
 		delete(h.inProcess, event.DelegateID)
 	}
