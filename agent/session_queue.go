@@ -907,18 +907,43 @@ func (s *Session) drainSteering() []steeringMessage {
 // and that finalization the steer is in flight (steeringInFlight), which is
 // what keeps reflectDurableClientSteering from putting it back in the queue.
 func (s *Session) popSteeringHead() (steeringMessage, bool) {
-	return s.popSteering(false)
+	return s.popSteering(steeringHolds{})
 }
 
-// popSteering is popSteeringHead for a drain that may hold other sessions'
-// messages: holdPeers skips them, leaving them queued in their order.
-func (s *Session) popSteering(holdPeers bool) (steeringMessage, bool) {
+// steeringHolds names the queued steering that waits for the user. A drain
+// takes everything else and leaves the held entries queued in their order.
+type steeringHolds struct {
+	// peers: other sessions' messages wait (holdsPeerMessages).
+	peers bool
+	// sent: a Stop parked the steers a person sent (userSteeringHeld).
+	sent bool
+}
+
+// keep reports whether msg stays queued. The daemon's own steering and
+// human-note edits always go with the turn that runs.
+func (h steeringHolds) keep(msg steeringMessage) bool {
+	if msg.Source == events.SteeringSourcePeer {
+		return h.peers
+	}
+	return h.sent && msg.ClientMutationID != "" && msg.Kind != events.SteeringKindHumanNote
+}
+
+// withoutHeldSteering takes out of msgs, a copy of the steering queue, what
+// waits for the user, and returns the holds it applied. It is the one place
+// that decides what a drain delivers. The holds are read after the queue: an
+// entry is queued only once the store has settled its hold, so a held one
+// cannot be in msgs unseen.
+func (s *Session) withoutHeldSteering(msgs []steeringMessage) ([]steeringMessage, steeringHolds) {
+	holds := steeringHolds{peers: s.holdsPeerMessages(), sent: s.userSteeringHeld()}
+	return slices.DeleteFunc(msgs, holds.keep), holds
+}
+
+// popSteering is popSteeringHead for a drain that leaves held entries queued.
+func (s *Session) popSteering(holds steeringHolds) (steeringMessage, bool) {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
 	s.mu.Lock()
-	head := slices.IndexFunc(s.steeringQueue, func(msg steeringMessage) bool {
-		return !holdPeers || msg.Source != events.SteeringSourcePeer
-	})
+	head := slices.IndexFunc(s.steeringQueue, func(msg steeringMessage) bool { return !holds.keep(msg) })
 	if head < 0 {
 		s.mu.Unlock()
 		return steeringMessage{}, false
@@ -1072,9 +1097,9 @@ func (s *Session) recordedSteeringAwaitingMark() (ids []string, recorded func(st
 // is now in the transcript that no model request has read. A pass that only
 // retired failed selections, or drained nothing, delivered nothing.
 func (s *Session) injectDrainedSteering() (delivered bool) {
-	batch, holdPeers := s.peekSteeringForTurn()
+	batch, holds := s.peekSteeringForTurn()
 	for range batch {
-		msg, ok := s.popSteering(holdPeers)
+		msg, ok := s.popSteering(holds)
 		if !ok {
 			break
 		}
@@ -1473,12 +1498,11 @@ func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID str
 
 // hasPendingSteering reports whether the next drain would deliver anything.
 func (s *Session) hasPendingSteering() bool {
-	holdPeers := s.holdsPeerMessages()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.ContainsFunc(s.steeringQueue, func(msg steeringMessage) bool {
-		return !holdPeers || msg.Source != events.SteeringSourcePeer
-	})
+	msgs := slices.Clone(s.steeringQueue)
+	s.mu.Unlock()
+	msgs, _ = s.withoutHeldSteering(msgs)
+	return len(msgs) > 0
 }
 
 // hasRunnableUserSteering reports whether user steering is pending that the

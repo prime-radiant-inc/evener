@@ -2916,6 +2916,11 @@ func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queue
 	delivered := s.injectDrainedSteering()
 	switch s.carrierSteerOutcome(identity) {
 	case carrierSteerUndelivered:
+		if s.userSteeringHeld() {
+			// A Stop parked the steer before the drain took it. The Stop
+			// cancels this turn, so nothing failed.
+			return nil
+		}
 		// The steer this turn exists to carry is back in the queue: its
 		// transcript append failed. A model request now would carry nothing,
 		// and a clean completion would let the drain ladder claim the same
