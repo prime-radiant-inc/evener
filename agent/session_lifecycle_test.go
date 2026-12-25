@@ -1692,6 +1692,7 @@ func TestSelectDrainNextAction(t *testing.T) {
 		{"text entry while awaiting runs", drainInputs{Awaiting: true, QueuedText: "reply"}, runQueued, true},
 		{"carrier while awaiting runs", drainInputs{Awaiting: true, QueuedCarrier: true}, runQueued, true},
 		{"nothing queued while awaiting goes idle", drainInputs{Awaiting: true}, goIdle, true},
+		{"notification does not run while awaiting", drainInputs{Awaiting: true, NotificationsPending: true}, goIdle, true},
 		{"image-only entry runs", drainInputs{QueuedImages: 1}, runQueued, false},
 		{"skill-only entry runs", drainInputs{QueuedSkills: 1}, runQueued, false},
 		{"skill-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedSkills: 1}, runQueued, true},
@@ -1707,6 +1708,7 @@ func TestSelectDrainNextAction(t *testing.T) {
 		{"nothing pending arms the goal gate", drainInputs{}, armGoalGate, false},
 		{"deferred continuation runs after a notification turn", drainInputs{RanKind: EntryNotification, HaveDeferredCont: true}, runDeferredContInline, true},
 		{"notification turn with nothing deferred goes idle", drainInputs{RanKind: EntryNotification}, goIdle, true},
+		{"notification turn does not run another notification", drainInputs{RanKind: EntryNotification, NotificationsPending: true}, goIdle, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

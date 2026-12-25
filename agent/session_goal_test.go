@@ -683,8 +683,9 @@ func TestContinuationEventOmitsFullPrompt(t *testing.T) {
 	}
 }
 
-// Only an active goal continues: with no goal, no continuation is offered, and
-// an active goal's continuation carries its objective.
+// Only an active goal continues: with no goal or a blocked one, no
+// continuation is offered, and an active goal's continuation carries its
+// objective.
 func TestCurrentGoalContinuationNeedsAnActiveGoal(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
@@ -695,5 +696,9 @@ func TestCurrentGoalContinuationNeedsAnActiveGoal(t *testing.T) {
 	text, ok := s.currentGoalContinuation()
 	if !ok || !strings.Contains(text, "ship the release") {
 		t.Fatalf("continuation = %q, %v, want one that carries the objective", text, ok)
+	}
+	s.setGoalTerminal(goal.StatusBlocked, "stopped")
+	if _, ok := s.currentGoalContinuation(); ok {
+		t.Fatal("a blocked goal offered a continuation")
 	}
 }

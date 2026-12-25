@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -662,6 +663,13 @@ func TestResponsesContinuationDisableIgnoresRequestsWithIncompleteIdentity(t *te
 		if _, planned := planContinuationWithAnchor(t, sess, false); planned.HistoryMode != llm.HistoryModeResponsesDelta {
 			t.Fatalf("%s: plan mode = %q after disabling an unkeyable request, want the delta untouched", name, planned.HistoryMode)
 		}
+		if got := len(sess.responsesContinuationDisabled); got != 0 {
+			t.Fatalf("%s: %d disabled entries recorded for an unkeyable request, want none", name, got)
+		}
+	}
+	sess.disableResponsesContinuationForRequest(delta, false)
+	if got := len(sess.responsesContinuationDisabled); got != 1 {
+		t.Fatalf("disabled entries = %d after disabling a keyable request, want 1", got)
 	}
 }
 
@@ -669,7 +677,17 @@ func TestResponsesContinuationDisableIgnoresRequestsWithIncompleteIdentity(t *te
 // the request unchanged as full history.
 func TestResponsesContinuationWithoutEnabledSupportUsesFullHistory(t *testing.T) {
 	t.Parallel()
-	sess := newContinuationPlanningSession(t)
+	var planCalls atomic.Int32
+	client := llm.NewClient()
+	client.Register(&agenttest.FakeAdapter{
+		Provider: "openai",
+		PlanResponsesContinuationFunc: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+			planCalls.Add(1)
+			return phase4DIContinuationPlan(req), nil
+		},
+	})
+	sess := newPhase9ContinuationSession(t, t.TempDir(), client)
+	t.Cleanup(sess.Close)
 	sess.cfg.testOnly.responsesContinuationSupportRegistry = map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport{}
 	req, planned := planContinuationWithAnchor(t, sess, false)
 	if planned.HistoryMode != llm.HistoryModeFullHistory || planned.PreviousResponseID != "" || planned.Continuation != nil {
@@ -677,6 +695,9 @@ func TestResponsesContinuationWithoutEnabledSupportUsesFullHistory(t *testing.T)
 	}
 	if len(planned.Messages) != len(req.Messages) {
 		t.Fatalf("plan carries %d messages, want all %d", len(planned.Messages), len(req.Messages))
+	}
+	if got := planCalls.Load(); got != 0 {
+		t.Fatalf("provider was asked to plan %d times, want none without enabled support", got)
 	}
 }
 
