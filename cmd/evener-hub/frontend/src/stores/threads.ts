@@ -1328,7 +1328,7 @@ function putThreadModels(
     supersededWatchedInstance !== threadInstanceID(watchedModel)
   )
     supersededInstances.add(supersededWatchedInstance);
-  for (const instanceThreadId of supersededInstances) discardSupersededInstanceCanceled(ref, instanceThreadId);
+  for (const instanceThreadId of supersededInstances) void discardSupersededInstanceCanceled(ref, instanceThreadId);
 }
 
 // The observing half of §6's cross-tab removal. Observation only: a model
@@ -1340,10 +1340,10 @@ function putThreadModels(
 // instance completes, and a tab without IndexedDB never mints one but also has
 // no durable rows to remove - so the rows this guard could skip are exactly
 // none (pinned by the earliest-publication test in threads.test.ts).
-function discardSupersededInstanceCanceled(targetRef: string, supersededThreadId: string): void {
+function discardSupersededInstanceCanceled(targetRef: string, supersededThreadId: string): Promise<void> {
   const runtime = mutationRuntime;
-  if (!runtime) return;
-  void runtime.storage
+  if (!runtime) return Promise.resolve();
+  return runtime.storage
     .discardCanceledOfInstance(targetRef, supersededThreadId)
     .then(() => {
       if (!isCurrentMutationRuntime(runtime)) return;
@@ -1975,9 +1975,11 @@ async function applyClearResponse(
   const model = hydrateThread({ thread: response.thread }, targetRef, Date.now());
   const closedInstanceId = record.payload.expectedInstanceId;
   const pastClear = (held: ThreadModel | undefined) => heldPastClear(held, closedInstanceId, model);
-  if (pastClear(trackedThreadModel(targetRef))) {
-    // Rows canceled in the session already on screen keep their Retry.
-    if (typeof closedInstanceId === "string") discardSupersededInstanceCanceled(targetRef, closedInstanceId);
+  // A replayed answer is as old as the first, so the replacement can hold more.
+  const replayed = response.receipt.disposition === "replayed";
+  if (replayed || pastClear(trackedThreadModel(targetRef))) {
+    // Rows canceled in the replacement, or in a later session, keep their Retry.
+    if (typeof closedInstanceId === "string") await discardSupersededInstanceCanceled(targetRef, closedInstanceId);
   } else {
     // The cleared model must never publish while the ref's canceled rows are
     // still durable: a Retry pressed against the published state, or a
@@ -2020,11 +2022,12 @@ async function applyClearResponse(
       // This authoritative replacement retired the shell's pending read, so
       // publishThreadHydration will never clear its verification metadata.
       const cacheLifetimes = releaseCacheShell(state.cacheLifetimes, targetRef);
+      const authoritative = !replayed && response.thread.evener.mutationStateAuthoritative === true;
       const mutationAuthorityRefs = new Set(state.mutationAuthorityRefs);
-      if (response.thread.evener.mutationStateAuthoritative === true) mutationAuthorityRefs.add(targetRef);
+      if (authoritative) mutationAuthorityRefs.add(targetRef);
       else mutationAuthorityRefs.delete(targetRef);
       const mutationSnapshotRefs = new Set(state.mutationSnapshotRefs);
-      if (response.thread.evener.mutationStateAuthoritative === true) mutationSnapshotRefs.add(targetRef);
+      if (authoritative) mutationSnapshotRefs.add(targetRef);
       else mutationSnapshotRefs.delete(targetRef);
       return {
         cacheLifetimes,
@@ -2039,8 +2042,10 @@ async function applyClearResponse(
   // Reconnect owns a client that is not ready.
   const client = getWiredClient();
   if (client?.state !== "ready") return;
-  if (pendingThread) void retryTrackedHydration(client, getReadyEpoch(), targetRef).catch(() => {});
-  if (pendingWatched) void retryWatchedHydration(client, getReadyEpoch(), targetRef).catch(() => {});
+  if (pendingThread || (replayed && !keepTracked))
+    void retryTrackedHydration(client, getReadyEpoch(), targetRef).catch(() => {});
+  if (pendingWatched || (replayed && !keepWatched))
+    void retryWatchedHydration(client, getReadyEpoch(), targetRef).catch(() => {});
 }
 
 function dispatchGenerationReady(): boolean {

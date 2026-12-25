@@ -389,6 +389,9 @@ for the background queue.
   a model of the session the Clear closed. A model that already shows the new
   session, or a later one, keeps its rows, its saved copy and its canceled
   messages. A read the answer overtakes is discarded and issued again.
+  A repeated answer that replaces the closed session's model always causes that
+  read, because the new session may hold more by then. It proves nothing about
+  pending messages and leaves the new session's canceled ones.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
   check (`evener/mutation/status`). [Recovery](message-recovery.md) compares
   uncertain rows with history. An unchanged Retry reuses the identity. Edits

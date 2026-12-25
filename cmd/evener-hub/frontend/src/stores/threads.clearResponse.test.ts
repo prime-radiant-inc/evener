@@ -12,8 +12,13 @@ import { resetConnectionStoreForTests } from "./connection";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests, transcriptCacheHubScope } from "./outlineTranscriptSync";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "./threads";
-import { clearResponse, flushUntil, readResponse } from "./threadsSessionActionsTestUtils";
+import {
+  installHydrationRetrySchedulerForTests,
+  resetThreadsStoreForTests,
+  setMutationStorageForTests,
+  threadsStore,
+} from "./threads";
+import { clearResponse, flushIndexedDBUntil, flushUntil, readResponse } from "./threadsSessionActionsTestUtils";
 import { flushUntilArrived, queueIntent } from "./threadsStopDurabilityTestUtils";
 import { MemoryTranscriptCachePort } from "./transcriptCachePort";
 
@@ -214,4 +219,82 @@ test("the first clear answer keeps rows the replacement's own frames already del
 
   expect(shown("threads")).toEqual({ threadId: REPLACEMENT, turns: ["live"] });
   expect(shown("watchedThreads")).toEqual({ threadId: REPLACEMENT, turns: ["live"] });
+});
+
+const reads = (fake: FakeClient) => fake.calls.filter((call) => call.method === "thread/read").length;
+
+test.each(["the read", "the connection"])(
+  "a repeated clear answer over the closed session settles, empties it and ends on the replacement after %s fails",
+  async (failure) => {
+    const retries: (() => void)[] = [];
+    const restoreScheduler = installHydrationRetrySchedulerForTests((_attempt, retry) => {
+      retries.push(retry);
+      return () => undefined;
+    });
+    try {
+      const fake = await openedSession();
+      const answer = deferred<ThreadReadResponse>();
+      fake.on("thread/clear", (params) => clearAnswer(params, "replayed"));
+      fake.on("thread/read", () => answer.promise);
+      const before = reads(fake);
+      await threadsStore.getState().clearThread(REF);
+      await clearSettled();
+      expect(shown("threads")).toEqual({ threadId: REPLACEMENT, turns: [] });
+      expect(shown("watchedThreads")).toEqual({ threadId: REPLACEMENT, turns: [] });
+      // One for the pane and one for the watch.
+      expect(reads(fake) - before).toBe(2);
+
+      if (failure === "the connection") fake.emitStateChange("reconnecting");
+      answer.reject(new Error("socket lost"));
+      if (failure === "the read") await flushUntilArrived("both retries", () => retries.length === 2);
+      fake.on("thread/read", () => sessionRead(REPLACEMENT, ["after"]));
+      if (failure === "the connection") fake.emitReady();
+      else for (const retry of retries) retry();
+      await flushUntilArrived(
+        "the replacement's rows",
+        () => shown("threads").turns?.length === 1 && shown("watchedThreads").turns?.length === 1,
+      );
+      expect(shown("threads")).toEqual({ threadId: REPLACEMENT, turns: ["after"] });
+      expect(shown("watchedThreads")).toEqual({ threadId: REPLACEMENT, turns: ["after"] });
+      // The reads' storage work may not outlive the case.
+      await flushIndexedDBUntil(() => false);
+    } finally {
+      restoreScheduler();
+    }
+  },
+);
+
+test("a repeated clear answer over the closed session drops only that session's canceled rows", async () => {
+  const fake = await openedSession();
+  const answer = deferred<void>();
+  fake.on("thread/clear", async (params) => {
+    await answer.promise;
+    return clearAnswer(params, "replayed");
+  });
+  const clearing = threadsStore.getState().clearThread(REF);
+  await flushUntilArrived("the clear to be sent", () => fake.calls.some((c) => c.method === "thread/clear"));
+  const closed = await storage.enqueueIntent({ ...queueIntent("stopped before the clear"), threadId: CLOSED });
+  const kept = await storage.enqueueIntent({ ...queueIntent("stopped after the clear"), threadId: REPLACEMENT });
+  await storage.cancelUnattempted(REF);
+  fake.on("thread/read", () => sessionRead(REPLACEMENT, ["after"]));
+  answer.resolve();
+  await clearing;
+  await clearSettled();
+  await flushIndexedDBUntil(() => false);
+
+  expect(await storage.getOutbox(closed.clientMutationId)).toBeUndefined();
+  expect((await storage.getOutbox(kept.clientMutationId))?.state).toBe("canceled");
+});
+
+test.each([
+  { disposition: "applied", current: true },
+  { disposition: "replayed", current: false },
+])("a clear answer ($disposition) is current mutation state: $current", async ({ disposition, current }) => {
+  const fake = await openedSession();
+  fake.on("thread/clear", (params) => clearAnswer(params, disposition));
+  fake.on("thread/read", () => new Promise(() => {}));
+  await threadsStore.getState().clearThread(REF);
+  await clearSettled();
+  const { mutationAuthorityRefs, mutationSnapshotRefs } = threadsStore.getState();
+  expect([mutationAuthorityRefs.has(REF), mutationSnapshotRefs.has(REF)]).toEqual([current, current]);
 });
