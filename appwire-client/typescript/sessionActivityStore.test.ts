@@ -1717,12 +1717,55 @@ test.each([
   });
   const store = owner(client, "subtree");
   store.start();
+  store.observe("delegates");
   await activityState(store, () => store.getSnapshot().summaryState.permanent);
   store.observe("jobs");
   await vi.advanceTimersByTimeAsync(120000);
-  expect(store.getSnapshot().jobs.complete).toBe(true);
-  expect(store.getSnapshot().summaryState.permanent).toBe(true);
   expect(callsTo(client, "evener/thread/activity/read")).toBe(reads);
+  // The agents are read when they are observed and after the first refusal.
+  expect(callsTo(client, "evener/thread/delegates/list")).toBe(2);
+  expect(store.getSnapshot()).toMatchObject({
+    delegates: { complete: true },
+    jobs: { complete: true },
+    summaryState: { permanent: true },
+  });
+});
+
+test("agents whose change was left to a summary that stays refused are read again", async () => {
+  const { client } = exitingSession();
+  const context = { ...activityContext("live"), reportPreview: true };
+  client.on("evener/thread/activity/read", () => {
+    throw missingThread();
+  });
+  client.on("evener/thread/delegates/list", () => ({
+    context,
+    scope: "subtree",
+    delegates: [],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/jobs/list", () => ({ ...jobsFixture([]), context, scope: "subtree" }));
+  const store = owner(client, "subtree");
+  store.start();
+  store.observe("delegates");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(store.getSnapshot().summaryState.permanent).toBe(true);
+  const agentReads = callsTo(client, "evener/thread/delegates/list");
+
+  const again = deferred<SessionActivitySummary>();
+  client.on("evener/thread/activity/read", () => again.promise);
+  store.observe("jobs");
+  await vi.advanceTimersByTimeAsync(100);
+  expect(store.getSnapshot().summaryState.loading).toBe(true);
+  activityChanged(client, ["summary", "delegates"]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(callsTo(client, "evener/thread/delegates/list")).toBe(agentReads);
+  client.on("evener/thread/activity/read", () => {
+    throw missingThread();
+  });
+  again.reject(missingThread());
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(callsTo(client, "evener/thread/delegates/list")).toBe(agentReads + 1);
+  expect(store.getSnapshot().summaryState.permanent).toBe(true);
 });
 
 /** What the hub answers a subscribing read while it cannot reach the daemon. */
