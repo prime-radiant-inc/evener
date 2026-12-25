@@ -1535,6 +1535,11 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// value (Depth==0, Preview==nil) means "no queued messages".
     public var queue: QueueState
     public var pendingMutations: [PendingMutation]
+    /// WaitingInputUnknown says that this answer could not tell which accepted
+    /// input still waits: no daemon answered for it, and its saved record could
+    /// not be read or may be out of date. Queue and PendingMutations are then
+    /// empty for want of an answer, and a client keeps the waiting input it shows.
+    public var waitingInputUnknown: Bool
     /// MutationStateAuthoritative identifies a daemon snapshot that can settle
     /// uncertain sends. Saved transcript data cannot prove a mutation absent.
     public var mutationStateAuthoritative: Bool
@@ -1770,6 +1775,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         contextWindowSource: String = "",
         queue: QueueState = QueueState(),
         pendingMutations: [PendingMutation] = [],
+        waitingInputUnknown: Bool = false,
         mutationStateAuthoritative: Bool = false,
         tasks: TaskAggregate? = nil,
         goal: GoalState? = nil,
@@ -1835,6 +1841,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.contextWindowSource = contextWindowSource
         self.queue = queue
         self.pendingMutations = pendingMutations
+        self.waitingInputUnknown = waitingInputUnknown
         self.mutationStateAuthoritative = mutationStateAuthoritative
         self.tasks = tasks
         self.goal = goal
@@ -1902,6 +1909,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         case contextWindowSource
         case queue
         case pendingMutations
+        case waitingInputUnknown
         case mutationStateAuthoritative
         case tasks
         case goal
@@ -1974,6 +1982,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.contextWindowSource = try container.decodeIfPresent(String.self, forKey: .contextWindowSource) ?? ""
         self.queue = try container.decodeIfPresent(QueueState.self, forKey: .queue) ?? QueueState()
         self.pendingMutations = try container.decodeIfPresent([PendingMutation].self, forKey: .pendingMutations) ?? []
+        self.waitingInputUnknown = try container.decodeIfPresent(Bool.self, forKey: .waitingInputUnknown) ?? false
         self.mutationStateAuthoritative = try container.decodeIfPresent(Bool.self, forKey: .mutationStateAuthoritative) ?? false
         self.tasks = try container.decodeIfPresent(TaskAggregate.self, forKey: .tasks)
         self.goal = try container.decodeIfPresent(GoalState.self, forKey: .goal)
@@ -2087,6 +2096,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         try container.encode(self.queue, forKey: .queue)
         if !self.pendingMutations.isEmpty {
             try container.encode(self.pendingMutations, forKey: .pendingMutations)
+        }
+        if self.waitingInputUnknown {
+            try container.encode(self.waitingInputUnknown, forKey: .waitingInputUnknown)
         }
         if self.mutationStateAuthoritative {
             try container.encode(self.mutationStateAuthoritative, forKey: .mutationStateAuthoritative)

@@ -49,7 +49,7 @@ func TestStopPassKeepsALostResultWarningAcrossAPermanentAckFailure(t *testing.T)
 	c.stop.deliveries[token] = struct{}{}
 	c.mu.Unlock()
 
-	permanent := fmt.Errorf("test: store latched unusable: %w", delegatestore.ErrStoreUnusable)
+	permanent := fmt.Errorf("test: store closed: %w", delegatestore.ErrStoreClosed)
 	var faultFired bool
 	c.appendFault = func(appended []delegatestore.Event) error {
 		if delegateEventsAcknowledgeDelivery(appended, failedID) {
@@ -65,8 +65,8 @@ func TestStopPassKeepsALostResultWarningAcrossAPermanentAckFailure(t *testing.T)
 
 	// The premise: the permanent failure really did short-circuit the pass, so
 	// the assertion below is about the early return and nothing else.
-	if !errors.Is(err, delegatestore.ErrStoreUnusable) {
-		t.Fatalf("acknowledge error = %v, want the permanent unusable-store error", err)
+	if !errors.Is(err, delegatestore.ErrStoreClosed) {
+		t.Fatalf("acknowledge error = %v, want the permanent closed-store error", err)
 	}
 	if !faultFired {
 		t.Fatal("the injected acknowledgment fault never fired: the pass did not reach the " +
