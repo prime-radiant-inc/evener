@@ -43,6 +43,7 @@ small-modules primeradiant.com/evener/invariant
 - primeradiant.com/evener/cmd/evener-hub/internal/hubtest  # test helper
 - primeradiant.com/evener/cmd/evener-hub/internal/hubtestenv  # test helper
 - primeradiant.com/evener/cmd/evener-hub/internal/testperm  # test helper
+- primeradiant.com/evener/execsupport/fsatomic/fsatomictest  # test helper
 - primeradiant.com/evener/execsupport/orphanpipe/orphanpipetest  # test helper
 - primeradiant.com/evener/gittest  # test helper
 - primeradiant.com/evener/internal/acpdiag/diagfixture  # test helper

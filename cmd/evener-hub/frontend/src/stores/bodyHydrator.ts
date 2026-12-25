@@ -26,6 +26,7 @@ import {
   liveCodeCallRaw,
   markItemIdentityOnly,
   memoryFileTarget,
+  noteLeft,
   OUTLINE_COMMAND_OUTPUT_LIMIT,
   parseArgs,
   shellCommand,
@@ -389,7 +390,10 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         stripped = true;
       }
       if (rawBytes > (toolDetail === "on-demand" && !display ? 0 : COMMAND_RAW_LIMIT)) {
-        outline.raw = display ? { version: 1, display_id: display } : undefined;
+        // The row's words tell a cleared note from a written one by the stored
+        // empty note, so that marker stays with the row.
+        const clearedNote = item.toolName === "notes_agent_set" && noteLeft(item)?.trim() === "";
+        outline.raw = display ? { version: 1, display_id: display } : clearedNote ? { agentNote: "" } : undefined;
         stripped = true;
       }
       // A pruned skeleton reaches this function with its body already gone;
@@ -456,6 +460,9 @@ export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemMode
     outlineMeta: item.outlineMeta ?? body.outlineMeta,
     bodyOmitted: false,
   };
+  // The display can settle a row past its recorded status (a call cut off with
+  // its daemon). Only a newer record of the row says otherwise.
+  if (item.status !== undefined && (body.version ?? 0) <= (item.version ?? 0)) layered.status = item.status;
   // A running tool overlay lays live output, status, and images over the
   // recorded call row; layering a resident body keeps those overlay-owned
   // fields instead of reverting them to the recorded snapshot.

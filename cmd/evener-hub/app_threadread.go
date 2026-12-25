@@ -172,7 +172,7 @@ func unavailableThreadReadResponseOwned(
 		captured, err := withDeletionTargetOwnership(ctx, cfg, params.Ref, params.ThreadID, "", func() (bool, error) {
 			delivery := ""
 			// Use one retained candidate for delivery identity and disk projection.
-			entry, hasPast = savedEntryForRead(ctx, cfg, params)
+			entry, hasPast = threadReadEntry(ctx, cfg, params)
 			if hasPast && entry.Row().ID != "" {
 				// The identity the request named, not the session that answers
 				// for it: a relay delivers the conversation's live frames under
@@ -213,7 +213,7 @@ func unavailableThreadReadResponseOwned(
 			return appwire.ThreadReadResponse{}, false, nil
 		}
 	} else {
-		entry, hasPast = savedEntryForRead(ctx, cfg, params)
+		entry, hasPast = threadReadEntry(ctx, cfg, params)
 	}
 	if hasPast {
 		response, ok, err := pastEntryItemReadResponseOwned(ctx, cfg, params, entry, configureWindow)
@@ -309,7 +309,7 @@ func savedHistoryStampFor(ctx context.Context, cfg hubcore.WebConfig, params app
 			// in particular this pays for no roster snapshot or ancestry walk.
 			return nil
 		}
-		if rosterEstablishesAbsence(ctx, cfg, params) {
+		if threadReadAbsence(ctx, cfg, params) {
 			return daemonlessReadError(err)
 		}
 		return unknownOwnerReadError(err)
@@ -328,6 +328,16 @@ func savedHistoryStampFor(ctx context.Context, cfg hubcore.WebConfig, params app
 // same question: a daemon skipped by the local route lookup because it is
 // incompatible still owns its children, and only persisted ancestry can say so.
 func rosterEstablishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadReadParams) bool {
+	return establishesAbsence(ctx, cfg, params, func(ctx context.Context, cfg hubcore.WebConfig, view rosterView, ref, threadID string) (hubcore.LiveEntry, bool, error) {
+		return lookupDaemonOwnerIn(ctx, cfg, view, ref, threadID, false)
+	})
+}
+
+// daemonOwnerLookup answers which live daemon owns a thread from one roster
+// publication.
+type daemonOwnerLookup func(ctx context.Context, cfg hubcore.WebConfig, view rosterView, ref, threadID string) (hubcore.LiveEntry, bool, error)
+
+func establishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadReadParams, ownerOf daemonOwnerLookup) bool {
 	if cfg.Roster == nil {
 		return false
 	}
@@ -348,16 +358,16 @@ func rosterEstablishesAbsence(ctx context.Context, cfg hubcore.WebConfig, params
 	}
 	// A conversation that was cleared has two identities a daemon can serve it
 	// under: the one its ref names and the session that answers for it now.
-	if !snapshotOwnsNo(ctx, cfg, snapshot, threadID) {
+	if !snapshotOwnsNo(ctx, cfg, snapshot, threadID, ownerOf) {
 		return false
 	}
 	current := savedSessionID(cfg, params.Ref, threadID)
-	return current == threadID || snapshotOwnsNo(ctx, cfg, snapshot, current)
+	return current == threadID || snapshotOwnsNo(ctx, cfg, snapshot, current, ownerOf)
 }
 
 // snapshotOwnsNo reports whether a complete roster publication establishes that
 // no daemon owns the session threadID names.
-func snapshotOwnsNo(ctx context.Context, cfg hubcore.WebConfig, snapshot hubcore.OwnershipSnapshot, threadID string) bool {
+func snapshotOwnsNo(ctx context.Context, cfg hubcore.WebConfig, snapshot hubcore.OwnershipSnapshot, threadID string, ownerOf daemonOwnerLookup) bool {
 	// Every confirmed process, not the per-session listing: two daemons can
 	// overlap on one session, and the entry the listing drops may be the one
 	// whose workspace ref or reported children name this thread. Absence is a
@@ -383,7 +393,7 @@ func snapshotOwnsNo(ctx context.Context, cfg hubcore.WebConfig, snapshot hubcore
 	// ancestry and its second result only says whether that owner is
 	// incompatible, so both cases leave ownership established, not absent. An
 	// unverifiable chain or incomplete scan comes back as an error.
-	if owner, _, err := lookupDaemonOwnerIn(ctx, cfg, rosterViewOf(snapshot.RosterSnapshot), localAppRef(threadID), threadID, false); err != nil || owner.SessionID != "" {
+	if owner, _, err := ownerOf(ctx, cfg, rosterViewOf(snapshot.RosterSnapshot), localAppRef(threadID), threadID); err != nil || owner.SessionID != "" {
 		return false
 	}
 	return true
@@ -408,7 +418,7 @@ func pastThreadTurnsListOwned(
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, true, err
 	}
-	entry, ok := savedEntryForRead(ctx, cfg, readParams)
+	entry, ok := threadReadEntry(ctx, cfg, readParams)
 	if !ok {
 		return appwire.ThreadTurnsListResponse{}, false, nil
 	}
@@ -488,6 +498,9 @@ func pastThreadItemReadResponseOwned(
 	defer appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
 	entry, ok := pastEntryForRead(cfg, params)
 	if !ok {
+		entry, ok = derivedEntryForRead(ctx, cfg, params)
+	}
+	if !ok {
 		return appwire.ThreadReadResponse{}, false, nil
 	}
 	return pastEntryItemReadResponseOwned(ctx, cfg, params, entry, configureWindow)
@@ -513,7 +526,10 @@ func pastEntryItemReadResponseOwned(
 	// and only the fields and totals the metadata carried are omitted.
 	meta, metaErr := entry.MetaFor()
 	degraded := metaErr != nil
-	includeTotals := !degraded
+	// A derived entry does not know where a delegate's own history begins after
+	// context copied from its parent, so it cannot tell whose usage and failures
+	// a total would count.
+	includeTotals := !degraded && !entry.Derived()
 	divergenceTurn := 0
 	if !degraded {
 		divergenceTurn = meta.DivergenceTurn
@@ -537,6 +553,9 @@ func pastEntryItemReadResponseOwned(
 			return appwire.ThreadReadResponse{}, true, err
 		}
 		thread = attachPastThreadSkills(meta, projected, fullDiagnostics)
+	}
+	if !isMetadataRead(ctx) {
+		thread = stampUnfinishedInput(ctx, cfg, entry, thread)
 	}
 	if query := params.AnswerContinuation; query != nil {
 		verdict := appwire.AnswerContinuationVerdict{AncestorTurnID: query.AncestorTurnID, CandidateTurnID: query.CandidateTurnID}
@@ -763,7 +782,7 @@ func (o *sessionOperations) fetchHistoryItems(ctx context.Context, params appwir
 		// A dead local route with the roster establishing absence is an
 		// archived session: its saved index answers the same positions under
 		// its own incarnation.
-		if isDeadSessionError(err) && rosterEstablishesAbsence(ctx, o.cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}) {
+		if isDeadSessionError(err) && threadReadAbsence(ctx, o.cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}) {
 			saved, found, savedErr := fetchSavedHistoryItems(ctx, o.cfg, params)
 			if savedErr != nil {
 				return appwire.ThreadHistoryItemsFetchResponse{}, savedErr
@@ -810,7 +829,7 @@ func enrichFetchedHistoryItems(
 // fetchSavedHistoryItems answers items/fetch from the saved index. Positions
 // from another incarnation are stale, never a partial answer.
 func fetchSavedHistoryItems(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, bool, error) {
-	entry, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+	entry, ok := threadReadEntry(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
 	if !ok {
 		return appwire.ThreadHistoryItemsFetchResponse{}, false, nil
 	}
@@ -2245,7 +2264,7 @@ func pastRowThreadStatus(ctx context.Context, cfg hubcore.WebConfig, row hubcore
 		}
 		status = subState
 	}
-	_, required, err := restartRequiredDaemon(ctx, cfg, localAppRef(row.ID), row.ID)
+	_, required, err := threadReadOwner(ctx, cfg, localAppRef(row.ID), row.ID)
 	if err != nil {
 		return status, isDaemonDiscoveryError(err), err
 	}
@@ -2340,6 +2359,29 @@ func stampPastHumanNote(entry hubcore.PastEntry, thread appwire.Thread) appwire.
 		return thread
 	}
 	thread.Evener.HumanNote = note
+	return thread
+}
+
+// stampUnfinishedInput stamps the input a stopped session accepted and never
+// recorded, which only its journal still holds, so a client shows it as waiting
+// instead of losing it. A running daemon is the only authority over its own
+// queue: the journal is read first and the roster asked second, so a daemon
+// that started in between leaves the stamp off rather than have its input
+// reported from the file it is changing. That answer, and the one for a journal
+// that cannot be read, says that it does not know what waits; the read still
+// serves the history.
+func stampUnfinishedInput(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	sessionID := entry.Row().ID
+	queue, pending, err := agent.ReadPersistedClientMutationProjection(ctx, entry.StateDir, sessionID)
+	if err == nil && queue.Depth == 0 && len(pending) == 0 {
+		return thread
+	}
+	if err != nil || (cfg.Roster != nil && !threadReadAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: localAppRef(sessionID)})) {
+		thread.Evener.WaitingInputUnknown = true
+		return thread
+	}
+	thread.Evener.Queue = queue
+	thread.Evener.PendingMutations = pending
 	return thread
 }
 
@@ -2450,6 +2492,12 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	thread = stampSavedScratchDir(ctx, cfg, entry, thread, scratchDirFromMeta(meta))
 	thread.Evener.VisionModel = meta.VisionModel
 	thread.Evener.Access = appwire.SessionAccess(meta.Config.Sandbox, meta.Config.SandboxNet)
+	if entry.Derived() {
+		// Every action refuses a delegate without its metadata file, and no
+		// surviving record holds its sandbox.
+		requireArchiveResume(&thread, true)
+		thread.Evener.Access = nil
+	}
 	return thread, nil
 }
 
@@ -2728,9 +2776,9 @@ func pastTranscriptPath(entry hubcore.PastEntry) string {
 func computePastEntryTurns(cfg hubcore.WebConfig, entry hubcore.PastEntry) ([]appwire.Turn, error) {
 	transcriptPath := pastTranscriptPath(entry)
 	reg := apptranscript.NewToolCallRegistry()
-	turns, err := pastTranscriptCache.ItemTurnsFromFile(transcriptPath, transcript.DefaultMaxLineBytes, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+	turns, err := pastTranscriptCache.ItemTurnsFromFile(transcriptPath, transcript.DefaultMaxLineBytes, apptranscript.SettlingUnpaired(reg, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
 		return appItemsFromReplayTurn(turnID, entryIndex, turn, reg)
-	})
+	}))
 	if err != nil {
 		return nil, err
 	}

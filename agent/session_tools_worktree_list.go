@@ -367,7 +367,7 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 				if entry.Branch == laneBranch {
 					laneBranch = ""
 				}
-				if n, ok := laneAheadCount(run, e.Path, entry.BaseSHA, laneBranch); ok {
+				if n, _, ok := laneAheadCount(run, e.Path, entry.BaseSHA, laneBranch); ok {
 					entry.AheadCommits = n
 				} else {
 					entry.AheadUnknown = true

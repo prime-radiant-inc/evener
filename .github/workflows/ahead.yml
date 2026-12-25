@@ -11,30 +11,14 @@ on:
   # rebuilt.
   merge_group:
     types: [checks_requested]
-  # Removed from the queue, for a conflict too, which stops `pull_request`.
-  pull_request_target:
-    types: [dequeued, closed]
 
 permissions: {}
 
 jobs:
-  clean-up:
-    if: github.event.action == 'closed'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    steps:
-      # Most pull requests never had such a branch.
-      - run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/ahead/$NUMBER" || true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-
   dispatch:
     if: >-
-      github.event.action != 'closed' && (github.event_name != 'pull_request_review' ||
-      (github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name == github.repository))
+      github.event_name != 'pull_request_review' ||
+      (github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # One at a time. None is cancelled, because its check would then stand as
@@ -70,23 +54,28 @@ jobs:
           done
 
           # An approval adds its own pull request. A change of the queue takes the
-          # newest two by last update: search cannot sort by approval.
-          numbers="${APPROVED:-$(gh api -X GET search/issues -f sort=updated -f per_page=2 --jq '.items[].number' \
+          # newest two by last update that can be merged: search cannot sort by
+          # approval.
+          numbers="${APPROVED:-$(gh api -X GET search/issues -f sort=updated -f per_page=10 --jq '.items[].number' \
             -f q="repo:$GITHUB_REPOSITORY is:pr is:open base:main draft:false review:approved -is:queued")}"
+          places=2
           for number in $numbers; do
+            [ "$places" -gt 0 ] || break
             [[ "$queued" != *" $number "* ]] || continue
             # Anyone may submit a review; reviewDecision counts those that count for merging.
-            head="$(gh pr view "$number" --json state,isDraft,baseRefName,isCrossRepository,reviewDecision,headRefOid \
-              --jq 'select(.state == "OPEN" and .baseRefName == "main" and .reviewDecision == "APPROVED"
+            head="$(gh pr view "$number" --json state,isDraft,baseRefName,isCrossRepository,reviewDecision,mergeable,headRefOid \
+              --jq 'select(.state == "OPEN" and .baseRefName == "main" and .reviewDecision == "APPROVED" and .mergeable != "CONFLICTING"
                 and (.isDraft or .isCrossRepository | not)).headRefOid')"
             [ -n "$head" ] || continue
             branch="ahead/$number"
             gh api -X PATCH "$api/git/refs/heads/$branch" -f sha="$end" -F force=true >/dev/null 2>&1 ||
               gh api "$api/git/refs" -f ref="refs/heads/$branch" -f sha="$end" >/dev/null
+            # GitHub also refuses to merge a change of a workflow file here.
             tree="$(gh api "$api/merges" -f base="$branch" -f head="$head" --jq .commit.tree.sha)" ||
               { echo "#$number does not merge onto $end."; continue; }
             # The queue's end holds it already.
             [ -n "$tree" ] || continue
+            places=$((places - 1))
 
             runs="$(gh api "$api/actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=$branch&per_page=100")"
             jq -e --arg tree "$tree" 'any(.workflow_runs[]; .head_commit.tree_id == $tree and .conclusion != "cancelled")' \
@@ -96,4 +85,11 @@ jobs:
             done
             gh api "$api/actions/workflows/ci.yml/dispatches" -f ref="$branch" -f "inputs[base]=$end"
             echo "#$number is being tested on $end."
+          done
+
+          # GitHub blocks the event that would say a pull request was closed
+          # (pull_request_target) in public repositories.
+          for ref in $(gh api --paginate "$api/git/matching-refs/heads/ahead/" --jq '.[].ref'); do
+            [[ "$(gh pr view "${ref##*/}" --json state --jq .state)" =~ ^(MERGED|CLOSED)$ ]] || continue
+            gh api -X DELETE "$api/git/$ref" >/dev/null
           done

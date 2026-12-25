@@ -9,15 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
-var (
-	// ErrStoreClosed is returned by operations on a closed Store.
-	ErrStoreClosed = errors.New("delegatestore: store is closed")
-	// ErrStoreUnusable is returned once a failed rollback has left the file
-	// in an unknown state; the Store refuses further appends.
-	ErrStoreUnusable = errors.New("delegatestore: store is unusable")
-)
+// ErrStoreClosed is returned by operations on a closed Store.
+var ErrStoreClosed = errors.New("delegatestore: store is closed")
 
 type fileOps struct {
 	write    func(*os.File, []byte) (int, error)
@@ -26,20 +23,33 @@ type fileOps struct {
 }
 
 type Store struct {
-	mu       sync.Mutex
-	path     string
-	f        *os.File
-	seq      uint64
-	ops      fileOps
-	unusable error
-	closed   bool
+	mu   sync.Mutex
+	path string
+	f    *os.File
+	seq  uint64
+	ops  fileOps
+	// refused is the batch whose rollback failed too, nil when there is none.
+	// While it is set the log's bytes past refused.durable are uncertain, and
+	// every operation but Close takes them back before it uses the log.
+	refused *refusedBatch
+	closed  bool
+}
+
+// refusedBatch is a batch the disk refused together with its rollback, so the
+// log may hold any part of it past the last durable byte.
+type refusedBatch struct {
+	// durable is the log's length before the batch.
+	durable int64
+	// record is what the batch may have left there. Only these bytes are the
+	// store's to cut; any others are another writer's.
+	record []byte
 }
 
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("delegatestore: path is empty")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("delegatestore: create parent directory: %w", err)
 	}
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
@@ -78,11 +88,11 @@ func (s *Store) loadLocked() ([]Event, error) {
 }
 
 // CheckRetirementReady validates that the primary log is strictly readable and
-// reconstructible and that the store has not latched a sticky write/rollback
-// failure. It reads the original file bytes with the same strict decoder as
-// Store.Load, under the same critical section, without closing the store or
-// appending an event. A corrupt primary is reported as an error; it is never
-// repaired from an in-memory snapshot.
+// reconstructible and that no batch the disk refused still stands in it. It
+// reads the original file bytes with the same strict decoder as Store.Load,
+// under the same critical section, without closing the store or appending an
+// event. A corrupt primary is reported as an error; it is never repaired from an
+// in-memory snapshot.
 func (s *Store) CheckRetirementReady() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,10 +156,10 @@ func (s *Store) AppendBatch(state State, events []Event) ([]Event, State, error)
 		err = io.ErrShortWrite
 	}
 	if err != nil {
-		return nil, nil, s.rollbackLocked(offset, fmt.Errorf("delegatestore: write batch: %w", err))
+		return nil, nil, s.rollbackLocked(offset, record, fmt.Errorf("delegatestore: write batch: %w", err))
 	}
 	if err := s.ops.sync(s.f); err != nil {
-		return nil, nil, s.rollbackLocked(offset, fmt.Errorf("delegatestore: sync batch: %w", err))
+		return nil, nil, s.rollbackLocked(offset, record, fmt.Errorf("delegatestore: sync batch: %w", err))
 	}
 	s.seq += uint64(len(assigned))
 	return cloneEvents(assigned), accepted, nil
@@ -165,6 +175,10 @@ func (s *Store) Close() error {
 	if s.f == nil {
 		return nil
 	}
+	// Whoever opens the log next takes what it finds for records. The batch's
+	// caller already has its error, so a disk that still refuses does not keep
+	// the store open.
+	_ = s.takeBackRefusedLocked()
 	if err := s.f.Close(); err != nil {
 		return fmt.Errorf("delegatestore: close %s: %w", s.path, err)
 	}
@@ -225,7 +239,8 @@ func (s *Store) initializeOrRecover() error {
 	return nil
 }
 
-// writeVersionHeader writes and syncs a fresh version header. Callers must
+// writeVersionHeader writes and syncs a fresh version header and the log's
+// name, which is new or was never confirmed when the log is empty. Callers must
 // ensure the file is empty with its offset at zero.
 func (s *Store) writeVersionHeader() error {
 	header, err := json.Marshal(versionRecord{Version: CurrentVersion})
@@ -243,42 +258,76 @@ func (s *Store) writeVersionHeader() error {
 	if err := s.ops.sync(s.f); err != nil {
 		return fmt.Errorf("delegatestore: sync version header: %w", err)
 	}
+	if err := fsatomic.SyncDir(filepath.Dir(s.path)); err != nil {
+		return fmt.Errorf("delegatestore: sync log name: %w", err)
+	}
 	return nil
 }
 
-func (s *Store) rollbackLocked(offset int64, operationErr error) error {
-	if err := s.ops.truncate(s.f, offset); err != nil {
-		rollbackErr := fmt.Errorf("delegatestore: rollback truncate: %w", err)
-		return s.latchRollbackFailureLocked(operationErr, rollbackErr)
-	}
-	if _, err := s.f.Seek(offset, io.SeekStart); err != nil {
-		rollbackErr := fmt.Errorf("delegatestore: rollback seek: %w", err)
-		return s.latchRollbackFailureLocked(operationErr, rollbackErr)
-	}
-	if err := s.ops.sync(s.f); err != nil {
-		rollbackErr := fmt.Errorf("delegatestore: rollback sync: %w", err)
-		return s.latchRollbackFailureLocked(operationErr, rollbackErr)
+// rollbackLocked takes back record, which failed with operationErr after some
+// part of it was written at offset.
+func (s *Store) rollbackLocked(offset int64, record []byte, operationErr error) error {
+	if err := s.truncateLocked(offset); err != nil {
+		s.refused = &refusedBatch{durable: offset, record: record}
+		return fmt.Errorf("delegatestore: append failed and rollback failed: %w", errors.Join(operationErr, err))
 	}
 	return operationErr
 }
 
-func (s *Store) latchRollbackFailureLocked(operationErr, rollbackErr error) error {
-	combined := errors.Join(operationErr, rollbackErr)
-	s.unusable = combined
-	return fmt.Errorf("delegatestore: append failed and rollback failed: %w", combined)
+// truncateLocked makes offset the durable end of the log.
+func (s *Store) truncateLocked(offset int64) error {
+	if err := s.ops.truncate(s.f, offset); err != nil {
+		return fmt.Errorf("delegatestore: rollback truncate: %w", err)
+	}
+	if _, err := s.f.Seek(offset, io.SeekStart); err != nil {
+		return fmt.Errorf("delegatestore: rollback seek: %w", err)
+	}
+	if err := s.ops.sync(s.f); err != nil {
+		return fmt.Errorf("delegatestore: rollback sync: %w", err)
+	}
+	return nil
 }
 
+// takeBackRefusedLocked repeats the rollback the disk refused, if one is owed,
+// and returns the disk's error while it cannot be done.
+func (s *Store) takeBackRefusedLocked() error {
+	if s.refused == nil {
+		return nil
+	}
+	durable, record := s.refused.durable, s.refused.record
+	info, err := s.f.Stat()
+	if err != nil {
+		return fmt.Errorf("delegatestore: measure the refused batch: %w", err)
+	}
+	if info.Size() > durable {
+		// One byte more than the batch wrote is enough to tell it from what
+		// another writer left.
+		left := make([]byte, min(info.Size()-durable, int64(len(record))+1))
+		if _, err := io.ReadFull(io.NewSectionReader(s.f, durable, int64(len(left))), left); err != nil {
+			return fmt.Errorf("delegatestore: read the refused batch: %w", err)
+		}
+		if !bytes.HasPrefix(record, left) {
+			return fmt.Errorf("delegatestore: another writer changed %s after a refused batch", s.path)
+		}
+	}
+	// A log cut below its durable end must not be padded back to it.
+	if err := s.truncateLocked(min(info.Size(), durable)); err != nil {
+		return fmt.Errorf("delegatestore: take back the refused batch: %w", err)
+	}
+	s.refused = nil
+	return nil
+}
+
+// ensureUsableLocked reports why the log cannot be used: the store is closed,
+// or the disk still refuses to take its last batch back.
 func (s *Store) ensureUsableLocked() error {
 	if s.closed {
 		return ErrStoreClosed
 	}
-	if s.unusable != nil {
-		return fmt.Errorf("%w after failed rollback: %w", ErrStoreUnusable, s.unusable)
-	}
 	if s.f == nil {
 		return errors.New("delegatestore: store has no file")
 	}
-	return nil
+	return s.takeBackRefusedLocked()
 }
 
 func defaultFileOps() fileOps {

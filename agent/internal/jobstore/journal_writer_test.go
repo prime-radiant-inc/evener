@@ -90,7 +90,7 @@ func TestWithStorePassesOverAStoreThatCannotWrite(t *testing.T) {
 	t.Cleanup(func() { _ = broken.Close() })
 	appendNote(t, broken, "first")
 	broken.mu.Lock()
-	broken.unusable = ErrStoreClosed
+	broken.refused = new(refusedAppend)
 	broken.mu.Unlock()
 	if err := WithStore(path, func(store *Store) error { return store.Append(noteEvent("second")) }); err != nil {
 		t.Fatalf("append beside the broken store: %v", err)

@@ -461,13 +461,9 @@ func (c *delegateTreeController) CompleteStartInput(claim delegateInputClaim, co
 	}
 	if !committed {
 		terminal, finish := c.startInputFailureBatch(lease, failure)
-		if _, finishErr := c.appendLocked(terminal, finish); finishErr != nil {
-			live.recoveryRequired = true
-			return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, finishErr
-		}
-		plans, generationCancel := c.generationFinishedPlansLocked(lease, finish.RunFinished.DeliveryID)
+		plans, generationCancel, finishErr := c.settleFailedStartLocked(lease, live, []delegatestore.Event{terminal, finish})
 		cancel = generationCancel
-		return plans, nil
+		return plans, finishErr
 	}
 	live.binding.ready = true
 	live.activityAt = c.now()
@@ -520,16 +516,13 @@ func (c *delegateTreeController) FailCommittedStart(lease delegateLease, failure
 		DelegateID:         lease.delegateID,
 		ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: closeReason},
 	}
-	closurePlan, appendErr := c.appendResumabilityClosureLocked(lease.delegateID, terminal, finish, closure)
+	plans, generationCancel, appendErr := c.settleFailedStartLocked(lease, live, []delegatestore.Event{terminal, finish, closure})
 	if appendErr != nil {
-		live.recoveryRequired = true
-		return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, false, &delegateCommittedStartFailureError{
+		return plans, false, &delegateCommittedStartFailureError{
 			disposition: delegateCommittedStartFailureAppendFailed,
 			cause:       appendErr,
 		}
 	}
-	plans, generationCancel := c.generationFinishedPlansLocked(lease, finish.RunFinished.DeliveryID)
-	plans.updates[0] = closurePlan
 	cancel = generationCancel
 	return plans, false, nil
 }
@@ -556,13 +549,91 @@ func (c *delegateTreeController) FailCommittedRestart(lease delegateLease, failu
 		return delegateMutationPlans{}, errDelegateTargetBusy
 	}
 	terminal, finish := c.committedStartFailureBatch(lease, failure)
-	if _, appendErr := c.appendLocked(terminal, finish); appendErr != nil {
-		live.recoveryRequired = true
-		return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, appendErr
-	}
-	plans, generationCancel := c.generationFinishedPlansLocked(lease, finish.RunFinished.DeliveryID)
+	plans, generationCancel, appendErr := c.settleFailedStartLocked(lease, live, []delegatestore.Event{terminal, finish})
 	cancel = generationCancel
-	return plans, nil
+	return plans, appendErr
+}
+
+// settleFailedStartLocked appends failed, the batch that ends a committed start,
+// and releases its generation. A journal that refuses the batch leaves the
+// generation open behind the recovery latch, and keeps the batch for
+// retryFailedStart while the journal can recover. The caller holds c.mu, and
+// runs the returned cancel after releasing it.
+func (c *delegateTreeController) settleFailedStartLocked(lease delegateLease, live *delegateLiveState, failed []delegatestore.Event) (delegateMutationPlans, context.CancelFunc, error) {
+	var closurePlan delegateUpdatePlan
+	var err error
+	closes := failed[len(failed)-1].ResumabilityClosed != nil
+	if closes {
+		closurePlan, err = c.appendResumabilityClosureLocked(lease.delegateID, failed...)
+	} else {
+		_, err = c.appendLocked(failed...)
+	}
+	if err != nil {
+		live.recoveryRequired = true
+		live.failedStart = nil
+		if delegateJournalCanRecover(err) {
+			live.failedStart = failed
+		}
+		return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, nil, err
+	}
+	plans, cancel := c.generationFinishedPlansLocked(lease, delegateDeliveryID(lease.delegateID, lease.generation))
+	if closes {
+		plans.updates[0] = closurePlan
+	}
+	return plans, cancel, nil
+}
+
+// failedStartOwedLocked reports whether lease's start still owes its failure to
+// the journal and a retry may append it: no stop or close owns the generation.
+// The caller holds c.mu.
+func (c *delegateTreeController) failedStartOwedLocked(lease delegateLease) (*delegateLiveState, bool) {
+	aggregate, live, err := c.exactLeaseLocked(lease)
+	return live, err == nil && live.failedStart != nil && c.finalizationRetryableLocked(aggregate)
+}
+
+func (c *delegateTreeController) failedStartOwed(lease delegateLease) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, owed := c.failedStartOwedLocked(lease)
+	return owed
+}
+
+// retryFailedStart appends the failure lease's start still owes. It reports
+// whether this call settled the generation.
+func (c *delegateTreeController) retryFailedStart(lease delegateLease) (delegateMutationPlans, bool) {
+	c.mu.Lock()
+	live, owed := c.failedStartOwedLocked(lease)
+	if !owed {
+		c.mu.Unlock()
+		return delegateMutationPlans{}, false
+	}
+	plans, cancel, err := c.settleFailedStartLocked(lease, live, live.failedStart)
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return plans, err == nil
+}
+
+// discardStartOnceSettled has discard run once lease's failed start is settled,
+// by a retry or by a stop. A stop that has settled it already keeps the child as
+// the stopped delegate's own, since the next start may be using it.
+func (c *delegateTreeController) discardStartOnceSettled(lease delegateLease, discard func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, live, err := c.exactLeaseLocked(lease); err == nil {
+		live.discardStart = discard
+	}
+}
+
+// discardStartRuntime forgets the runtime of a failed start that its delegate
+// kept, so the delegate's next start restores one of its own.
+func (c *delegateTreeController) discardStartRuntime(delegateID string, runtime *Session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.clearResidentRuntimeIfExactLocked(delegateID, runtime) {
+		c.evidenceVersion++
+	}
 }
 
 // finishStoppedStartLocked closes the generation a covering stop is ending, and
@@ -880,6 +951,18 @@ func (c *delegateTreeController) releaseGenerationLocked(lease delegateLease) co
 	live.recoveryRequired = false
 	live.finalizationRecoveryRequired = false
 	live.recoveryRunnerPending = false
+	live.failedStart = nil
+	if discard := live.discardStart; discard != nil {
+		live.discardStart = nil
+		// A close takes the child down itself and leaves the lane to the sweep.
+		if !c.closing {
+			generationCancel := cancel
+			cancel = func() {
+				generationCancel()
+				discard()
+			}
+		}
+	}
 	live.intent = ""
 	live.quietSequence = 0
 	live.quietNotified = false

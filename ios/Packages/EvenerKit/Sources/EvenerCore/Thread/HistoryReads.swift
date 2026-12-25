@@ -48,6 +48,7 @@ extension ThreadModel {
             ?? thread.turns.first(where: { $0.status == ThreadWireValues.Status.inProgress })?.id
         queue = evener.queue
         pendingMutations = evener.pendingMutations
+        waitingInputUnknown = evener.waitingInputUnknown
         conversationProvenance = evener.conversationProvenance
         tasks = evener.tasks
         if let diagnostics = evener.diagnostics {
@@ -93,6 +94,14 @@ extension ThreadModel {
         updatedAt = wireInstant(seconds: thread.updatedAt)
     }
 
+    /// Keeps the waiting input `held` shows for the same thread when the read
+    /// behind this model could not tell what waits.
+    mutating func keepWaitingInput(of held: ThreadModel) {
+        guard waitingInputUnknown, held.threadId == threadId else { return }
+        queue = held.queue
+        pendingMutations = held.pendingMutations
+    }
+
     /// Installs the figures a turn moves, complete: a read and a status frame
     /// carry the same ones, and one left out is one the session has not got.
     mutating func apply(_ meters: ThreadMeters) {
@@ -119,6 +128,7 @@ extension ThreadModel {
         next.conversationProvenance = fields.conversationProvenance ?? conversationProvenance
         next.diagnostics = fields.diagnostics ?? diagnostics
         next.access = fields.access ?? access
+        next.keepWaitingInput(of: self)
         // A read never names these; they carry over.
         next.turns = turns
         next.history = history
@@ -324,10 +334,10 @@ extension ThreadSyncState {
     /// Folds one backfill page. Returns false when the page carried no
     /// snapshot identity or the model holds no versioned history, which this
     /// port does not merge (the reference's unversioned turn merge is left
-    /// out).
-    mutating func mergeOlderItemPage(_ page: ThreadHistoryTurnsListResponse) -> Bool {
+    /// out). A page read again keeps the held older cursor.
+    mutating func mergeOlderItemPage(_ page: ThreadHistoryTurnsListResponse, takeCursor: Bool = true) -> Bool {
         guard model.history != nil, page.snapshot != nil else { return false }
-        mergeVersionedPage(page, takeCursor: true)
+        mergeVersionedPage(page, takeCursor: takeCursor)
         return true
     }
 
