@@ -60,3 +60,19 @@ func (r *Runner) nextStart(p *Call) bool {
 			!slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool { return c.Marker == s.Marker && c.At <= p.At })
 	})
 }
+
+// stopStays reports whether a client may keep showing that nobody knows what
+// became of a Stop: no daemon runs the session, and the client sent nothing
+// after the Stop. See docs/product/message-recovery.md, "A Stop whose session
+// has no daemon".
+func (r *Runner) stopStays(client string, c *Chat) bool {
+	last := int64(-1)
+	for _, e := range r.Ends {
+		if e.Session == c.ID && e.Why == "stopped" {
+			last = max(last, e.At)
+		}
+	}
+	return last >= 0 && c.Daemon != nil && c.Daemon.Exited && !slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+		return s.Client == client && s.Chat == c.Slot && s.Taken && s.At > last
+	})
+}

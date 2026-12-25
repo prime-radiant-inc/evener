@@ -226,6 +226,9 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if x.State == "uncertain" && web && len(x.Controls) > 0 && r.stoppedAfter(c, markerOf(x.Text)) {
 					continue // docs/product/message-recovery.md: the Stop wins, and the person decides about it
 				}
+				if x.State == "uncertain" && x.Text == "" && r.stopStays(id, c) {
+					continue
+				}
 				if x.State == "uncertain" && r.versions.tellsServed(c) && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
 					w.fault("stuck", what)
