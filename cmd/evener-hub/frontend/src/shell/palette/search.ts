@@ -83,14 +83,22 @@ function itemSearchTexts(item: ItemModel, projected: ReadonlyMap<string, readonl
   return texts;
 }
 
+// A search query without its quote characters. Quotes are the hub's phrase
+// syntax for a search across sessions; a scan of one session's loaded text
+// has no phrases, so a quoted query is read as its words, here and in the
+// session's Find the words are handed to.
+export function withoutQuotes(query: string): string {
+  return query.replaceAll('"', "");
+}
+
 export function findInSessionMatches(
   model: ThreadModel,
   query: string,
   config: TranscriptDisplayConfigV1,
 ): InSessionMatch[] {
   // The shared find needle: case and the shape of whitespace never decide a
-  // match, here or in the session's Find.
-  const q = findNeedle(query);
+  // match, here or in the session's Find, and neither do quote characters.
+  const q = findNeedle(withoutQuotes(query));
   if (!q) return [];
   const projected = projectedSearchTexts(model, config);
   const out: InSessionMatch[] = [];
@@ -127,7 +135,7 @@ export function buildSnippet(text: string, hit: number, len: number): HighlightP
 
 export function highlightParts(text: string, query: string): HighlightPart[] {
   if (!query) return [{ text, mark: false }];
-  const needle = findNeedle(query);
+  const needle = findNeedle(withoutQuotes(query));
   const i = findIndexIn(text, needle);
   if (i < 0) return [{ text, mark: false }];
   return [

@@ -23,6 +23,7 @@ import {
   highlightParts,
   messageMatchRows,
   messageSnippets,
+  withoutQuotes,
 } from "./search";
 
 // --- fetchSearch: typed AppWire request ---
@@ -732,4 +733,18 @@ test("messageSnippets takes each session's snippet from its newest hit", () => {
     { text: "search party", mark: true },
   ]);
   expect(snippets.has("local:m2")).toBe(false);
+});
+
+// --- quoted queries: the quotes are the hub's phrase syntax. A session scan
+// has no phrases, so it reads a quoted query as the query's words ---
+
+test("a quoted query scans a session as its words", () => {
+  const model = modelWithTurns([turn("t1", [item("i1", "the search party met")])]);
+  expect(withoutQuotes('a "b c" d')).toBe("a b c d");
+  expect(highlightParts("the search party met", '"search party"')).toEqual(
+    highlightParts("the search party met", "search party"),
+  );
+  expect(findInSessionMatches(model, '"search party"', VIEW)).toEqual(
+    findInSessionMatches(model, "search party", VIEW),
+  );
 });

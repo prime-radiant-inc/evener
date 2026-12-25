@@ -1510,6 +1510,28 @@ test("choosing a thought or action row in In session hands Find the words and th
   await waitFor(() => expect(screen.getByTestId("find-request").getAttribute("data-item")).toBe("call1"));
 });
 
+test("a quoted search offers the session's matching rows and hands Find the words without the quotes", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", { turns: [turn([item("msg1", "the search party met")])] });
+
+  render(
+    <>
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>
+      <FindProbe />
+    </>,
+  );
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), '"search party"');
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+
+  await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
+  await waitFor(() => expect(screen.getByTestId("find-request").getAttribute("data-query")).toBe("search party"));
+  expect(screen.getByTestId("find-request").getAttribute("data-item")).toBe("msg1");
+});
+
 test("a Tools-preset call's own lines are offered In session and hand Find the call", async () => {
   const user = userEvent.setup();
   scriptSearch({ live: [], past: [] });
@@ -2953,25 +2975,28 @@ test("openSearchPalette recognizes qualified /plugin:name catalog commands for c
   expect(fake.calls.some((call) => call.method === "turn/start")).toBe(false);
 });
 
+// A job notification whose matching phrase sits only in the clipped raw
+// disclosure its row hides: Find can land on it, the palette's own scan cannot.
+const clippedJobNotification: ItemModel = {
+  id: "i-job",
+  turnId: "t1",
+  type: "steering",
+  text: [
+    '<job-notification job_id="j1" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="900" exit_code="0">',
+    "Job j1 completed.",
+    "excerpt:",
+    "clipped-secret-phrase-only-in-raw-disclosure",
+    "tail-output-padding ".repeat(40),
+    "</job-notification>",
+  ].join("\n"),
+};
+
 test("openSearchPalette offers Find in session for a clipped job-notification excerpt in a fully loaded session while keeping truly unmatched queries open", async () => {
   const user = userEvent.setup();
   scriptSearch({ live: [], past: [] });
-  const clippedNotification: ItemModel = {
-    id: "i-job",
-    turnId: "t1",
-    type: "steering",
-    text: [
-      '<job-notification job_id="j1" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="900" exit_code="0">',
-      "Job j1 completed.",
-      "excerpt:",
-      "clipped-secret-phrase-only-in-raw-disclosure",
-      "tail-output-padding ".repeat(40),
-      "</job-notification>",
-    ].join("\n"),
-  };
   focusSession("ref_a", {
     // Fully loaded session: no olderCursor.
-    turns: [turn([clippedNotification])],
+    turns: [turn([clippedJobNotification])],
   });
   const request = renderHook(() => useFindRequest("ref_a", "p1"));
 
@@ -2998,6 +3023,27 @@ test("openSearchPalette offers Find in session for a clipped job-notification ex
   expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
   await user.keyboard("{Enter}");
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("a quoted search offers Find in session for a match only the raw text holds, and hands Find the words", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", { turns: [turn([clippedJobNotification])] });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), '"clipped-secret-phrase"');
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "clipped-secret-phrase", target: "p1" });
 });
 
 test("preserves an explicitly selected In session row across streaming assistant updates while the query is unchanged", async () => {

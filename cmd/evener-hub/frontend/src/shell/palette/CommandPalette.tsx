@@ -99,6 +99,7 @@ import {
   type InSessionMatch,
   messageMatchRows,
   messageSnippets,
+  withoutQuotes,
 } from "./search";
 
 const CLASS = {
@@ -721,7 +722,7 @@ function PaletteBody({
   const findableOnlyIds = useMemo(() => {
     if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_FINDABLE_IDS;
     if (inSessionMatches.length > 0 && !(seekingOlder && olderPreviewMatchId === null)) return EMPTY_FINDABLE_IDS;
-    const ids = findableItemIds(activeThread, displayConfig, trimmedQuery);
+    const ids = findableItemIds(activeThread, displayConfig, withoutQuotes(trimmedQuery));
     if (inSessionItemIds.size === 0 || ids.size === 0) return ids;
     const rawOnly = new Set<string>();
     for (const id of ids) {
@@ -1038,7 +1039,7 @@ function PaletteBody({
       // land on (a call's plain text, a thought the view hides) stays a
       // listing and only closes the palette.
       const { sessionRef } = runContext();
-      const words = query.trim();
+      const words = withoutQuotes(query.trim());
       const focused = focusedModel(sessionRef);
       const landable =
         focused !== undefined &&
@@ -1509,11 +1510,11 @@ function buildView(args: {
           : undefined,
       });
       if (findInSessionItemId !== null && findInSessionBeforePreviews) {
-        push({ kind: "findInSession", query: trimmed, itemId: findInSessionItemId });
+        push({ kind: "findInSession", query: withoutQuotes(trimmed), itemId: findInSessionItemId });
       }
       for (const match of inSessionMatches) push({ kind: "insession", match });
       if (findInSessionItemId !== null && !findInSessionBeforePreviews) {
-        push({ kind: "findInSession", query: trimmed, itemId: findInSessionItemId });
+        push({ kind: "findInSession", query: withoutQuotes(trimmed), itemId: findInSessionItemId });
       }
       if (hasOlder) {
         let status: "idle" | "searching" | "unavailable" = "idle";
