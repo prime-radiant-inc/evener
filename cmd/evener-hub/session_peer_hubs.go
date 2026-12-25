@@ -27,7 +27,7 @@ type controllerHubs struct {
 }
 
 // add keeps client until its connection ends. Adding it again changes nothing.
-func (c *controllerHubs) add(id string, client appwire.SessionHubClient, lifetime context.Context) {
+func (c *controllerHubs) add(lifetime context.Context, id string, client appwire.SessionHubClient) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.clients == nil {
@@ -85,7 +85,7 @@ func (o *sessionOperations) registerPeerHubs() {
 			return out, err
 		}
 		if client, lifetime := appserver.SessionToolsPeerClient(ctx); client != nil && validPeerHubID(params.HubID) && params.HubID != o.hubID {
-			o.controllers.add(params.HubID, client, lifetime)
+			o.controllers.add(lifetime, params.HubID, client)
 		}
 		return appwire.SessionToolsPeerResponse{HubID: o.hubID}, nil
 	})

@@ -138,7 +138,7 @@ func TestPeersSearchMatchesRefsAsTheyAreShown(t *testing.T) {
 func TestPeersNameAClearedSessionByItsReplyAddress(t *testing.T) {
 	t.Parallel()
 	cleared := peerEntry(10, "second")
-	cleared.Entry.WorkspaceRef = "local:original"
+	cleared.WorkspaceRef = "local:original"
 	controller, host := newMessageHub(t), newMessageHub(t, cleared)
 	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
 	refs, _ := listedRefs(t, controller.owner, "local:caller", appwire.SessionPeersRequest{Search: "alpha:original"})
@@ -177,10 +177,10 @@ func TestControllerOutlivesOneOfItsBridges(t *testing.T) {
 		older, closeOlder := context.WithCancel(t.Context())
 		newer, closeNewer := context.WithCancel(t.Context())
 		defer closeOlder()
-		owner.controllers.add("controller-id", first, older)
-		owner.controllers.add("controller-id", second, newer)
+		owner.controllers.add(older, "controller-id", first)
+		owner.controllers.add(newer, "controller-id", second)
 		// A bridge may identify itself again, which changes nothing.
-		owner.controllers.add("controller-id", first, older)
+		owner.controllers.add(older, "controller-id", first)
 		if live := owner.controllers.clients["controller-id"]; len(live) != 2 || live[1] != appwire.SessionHubClient(second) {
 			t.Fatalf("live bridges = %+v", live)
 		}
