@@ -235,7 +235,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if (x.State == "queued" || x.State == "held") && parked {
 					continue // Stop holds it until the person writes again
 				}
-				if x.State == "held" && r.stoppedAfter(c, markerOf(x.Text)) {
+				if x.State == "held" && r.stoppedAfter(c, cmp.Or(answers(x.Text), markerOf(x.Text))) {
 					continue // it had not left the device when Stop was pressed, and waits for the person to send it
 				}
 				if x.State == "sending" || x.State == "queued" || x.State == "waiting" || x.State == "held" {
@@ -618,6 +618,16 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	return c != nil && slices.ContainsFunc(r.Ends, func(e End) bool {
 		return e.Session == c.ID && e.Why == "stopped" && e.At <= to && r.heededAt(e) >= from
 	})
+}
+
+var question = regexp.MustCompile(`^\[answers\]\n1\. \[Q (\S+)\]`)
+
+// answers is the message whose question a text answers, or nothing.
+func answers(text string) string {
+	if m := question.FindStringSubmatch(text); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // stoppedAfter reports whether somebody pressed Stop, or ended the session, after a
