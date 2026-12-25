@@ -821,6 +821,10 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			w.known("between syncs", what)
 			continue
 		}
+		if at := slices.IndexFunc(r.chats(), func(x *Chat) bool { return x.ID == c.Session }); at >= 0 && r.endedByDisk(records[r.chats()[at].Slot], c) {
+			w.known("a full disk ended a turn that no message had begun", what)
+			continue
+		}
 		w.fault("lost", what)
 	}
 }
@@ -882,6 +886,20 @@ func (r *Runner) diedUnsaved(session string, from, to time.Duration) bool {
 			at := time.Duration(e.At) * time.Microsecond
 			return e.Why == "died" && e.Session == session && at >= t.from && at <= t.to
 		})
+	})
+}
+
+// endedByDisk reports whether the disk took nothing when an answer was to be
+// saved, and its turn, which a notice had begun, is saved as one that failed.
+// The daemon runs only the turn of a message again (endTurnCutByDisk).
+func (r *Runner) endedByDisk(rec *Record, c *Call) bool {
+	from, to := time.Duration(c.At)*time.Microsecond, time.Duration(c.Ended)*time.Microsecond+time.Second
+	if rec == nil || !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.what == "full disk" && t.to >= from && t.from <= to }) {
+		return false
+	}
+	return slices.ContainsFunc(rec.Entries, func(end Entry) bool {
+		at := end.At.Sub(Epoch)
+		return end.Broken != "" && at >= from && at <= to && !slices.ContainsFunc(rec.Entries, func(e Entry) bool { return e.Turn == end.Turn && e.Kind == "USER_INPUT" })
 	})
 }
 
