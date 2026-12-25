@@ -8,6 +8,17 @@ transcript already holds its final answer: that message is settled and its
 [turn finished](lifecycles.md#turn) instead of answered a second time. Input
 accepted after the answer keeps its own turn.
 
+An answer that says a mutation is applied, a replayed one included, follows a
+journal write that survives a power cut: the new contents are synced, renamed
+into place, and the directory that holds the name is synced too, as is the
+state directory that holds a newly created `mutations/`. A filesystem that
+cannot sync directories is accepted as it is. When a sync fails after the
+rename, the change has taken effect but may still be lost, so the sender of
+input learns that the outcome is unknown and keeps its copy. The daemon keeps
+the input too and runs it, and a retry of the same mutation is answered
+only after a sync succeeds. A daemon's own transition, such as a claim, and a
+Stop that has already ended its turn carry on.
+
 The iPhone conversation composer keeps selected slash references in the draft
 text beside the exact UTF-16 locations and kinds selected by the user. An
 identically spelled occurrence typed as prose carries no selection. The

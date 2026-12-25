@@ -173,3 +173,20 @@ func TestInputClaimStoredWithAnErrorIsNotClaimedAgain(t *testing.T) {
 		h.refuse(t)
 	})
 }
+
+// A claim acknowledges nothing to a client, so a journal directory that cannot
+// be synced does not keep accepted input from its turn.
+func TestInputClaimRunsWhenTheJournalDirectoryCannotSync(t *testing.T) {
+	t.Parallel()
+	forEachClaimPath(t, func(t *testing.T, h *claimRetryHarness) {
+		fs := newPowerCutFS()
+		fs.failSync(syscall.EIO)
+		h.sess.clientMutations.fs = fs
+		if ran, announced := h.run(); !ran || !announced {
+			t.Fatalf("ran = %t, announced = %t, want the input to run", ran, announced)
+		}
+		if ran, _ := h.run(); ran {
+			t.Fatal("the input ran twice")
+		}
+	})
+}

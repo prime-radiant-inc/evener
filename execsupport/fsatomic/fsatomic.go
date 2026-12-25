@@ -110,12 +110,21 @@ func Remove(path string) error {
 // SyncDir flushes dir's entries so a rename or removal inside it survives a
 // crash. A filesystem that cannot sync directories at all is tolerated.
 func SyncDir(dir string) error {
+	return SyncDirWith(dir, os.Open)
+}
+
+// SyncDirWith is SyncDir for a store that reaches its files through its own
+// filesystem: open is that filesystem's read-only open.
+func SyncDirWith[F interface {
+	Sync() error
+	Close() error
+}](dir string, open func(name string) (F, error)) error {
 	if runtime.GOOS == "windows" {
 		// Windows cannot flush a directory through a handle; NTFS journals
 		// the rename itself.
 		return nil
 	}
-	d, err := os.Open(dir)
+	d, err := open(dir)
 	if err != nil {
 		return fmt.Errorf("open directory %s: %w", dir, err)
 	}

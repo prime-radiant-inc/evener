@@ -1201,14 +1201,7 @@ func writeOutputMetaBytes(f afero.File, b []byte, syncWrites bool) error {
 }
 
 func syncParentDir(fs afero.Fs, path string) error {
-	dir, err := fs.Open(filepath.Dir(path))
-	if err != nil {
-		return fmt.Errorf("jobstore: open output metadata directory: %w", err)
-	}
-	defer func() {
-		_ = dir.Close()
-	}()
-	if err := dir.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
+	if err := fsatomic.SyncDirWith(filepath.Dir(path), fs.Open); err != nil {
 		return fmt.Errorf("jobstore: sync output metadata directory: %w", err)
 	}
 	return nil

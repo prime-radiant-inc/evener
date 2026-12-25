@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,11 +21,15 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 var (
 	errClientMutationMismatch = errors.New("client mutation ID reused with a different method or payload")
 	errClientMutationOwner    = errors.New("client mutation owner is no longer active")
+	// errClientMutationNotDurable marks a committed effect whose rename could
+	// not be confirmed to survive a power cut.
+	errClientMutationNotDurable = errors.New("client mutation snapshot not confirmed durable")
 )
 
 func validateSessionActor(actor schema.SessionActor) error {
@@ -498,6 +503,9 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		}
 		return nil
 	}, effectWithFiles)
+	if errors.Is(err, errClientMutationNotDurable) {
+		s.carryUnconfirmedInput()
+	}
 	if err != nil {
 		return clientMutationLookup{}, err
 	}
@@ -505,6 +513,18 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		return clientMutationLookup{}, clientMutationRejectionError(lookup.Record)
 	}
 	return lookup, nil
+}
+
+// carryUnconfirmedInput shows and runs input whose acceptance took effect but
+// could not be confirmed durable. The client learns that the outcome is
+// unknown; the daemon holds the input and must not wait for a retry to run it.
+func (s *Session) carryUnconfirmedInput() {
+	s.unparkRootDelegateAttention()
+	s.reflectDurableInputQueue()
+	s.reflectDurableClientSteering()
+	s.wakeForPendingQueuedInput()
+	s.wakeForPendingSteering()
+	s.wakeRunnableClientMutationStartAfterFence()
 }
 
 func inputHasFileItems(input []appwire.InputItem) bool {
@@ -1671,6 +1691,8 @@ func (s *Session) InterruptClientMutation(
 	// Session.mu, and the store serializer must never wait on it.
 	claimedRecorded := s.claimedQueuedRecordedInTranscript()
 	returnedClaim := false
+	// An effect that landed without a confirmed sync has settled the Stop, so the
+	// steps below still owe the session what it released.
 	if err := s.clientMutations.update(lookup.Lease, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		returned, finalizeErr := finalizeClientMutationInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
 		if finalizeErr != nil {
@@ -1683,7 +1705,7 @@ func (s *Session) InterruptClientMutation(
 		}
 		*record = terminal
 		return nil
-	}); err != nil {
+	}); err != nil && !errors.Is(err, errClientMutationNotDurable) {
 		current := s.clientMutations.snapshot().Journal[params.ClientMutationID]
 		if current.OperationState == clientMutationOperationTerminal {
 			s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
@@ -2223,6 +2245,12 @@ type clientMutationStore struct {
 	interruptCallbacksCompleted map[string]struct{}
 	nextOwnerToken              uint64
 	faults                      clientMutationFaults
+	// effectDurable reports that the last effect's rename is known to survive
+	// a power cut. A store starts without that knowledge: the process that
+	// wrote the snapshot it loaded may have died between rename and sync.
+	effectDurable bool
+	// journalDirDurable reports the same for the journal directory's own name.
+	journalDirDurable bool
 }
 
 type clientMutationLease struct {
@@ -2297,6 +2325,9 @@ func (s *clientMutationStore) executeAtomic(
 		}
 		switch current.OperationState {
 		case clientMutationOperationApplied, clientMutationOperationRejected, clientMutationOperationTerminal:
+			if err := s.confirmEffectLocked(); err != nil {
+				return clientMutationLookup{}, err
+			}
 			return clientMutationLookup{
 				Disposition: clientMutationDispositionReplayed,
 				Record:      cloneClientMutationRecord(current),
@@ -2377,15 +2408,8 @@ func (s *clientMutationStore) executeAtomic(
 		return clientMutationLookup{}, err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
-	if renamed {
-		s.commitStateLocked(next)
-	}
-	if err != nil {
+	if err := s.commitEffectLocked(next); err != nil {
 		return clientMutationLookup{}, err
-	}
-	if !renamed {
-		return clientMutationLookup{}, errors.New("client mutation snapshot was not committed")
 	}
 	return clientMutationLookup{
 		Disposition: clientMutationDispositionReserved,
@@ -2411,6 +2435,9 @@ func (s *clientMutationStore) reservePrepared(
 		}
 		switch current.OperationState {
 		case clientMutationOperationApplied, clientMutationOperationRejected, clientMutationOperationTerminal:
+			if err := s.confirmEffectLocked(); err != nil {
+				return clientMutationLookup{}, err
+			}
 			return clientMutationLookup{
 				Disposition: clientMutationDispositionReplayed,
 				Record:      cloneClientMutationRecord(current),
@@ -2523,17 +2550,7 @@ func (s *clientMutationStore) update(lease *clientMutationLease, mutate func(*cl
 	}
 
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
-	if renamed {
-		s.commitStateLocked(next)
-	}
-	if err != nil {
-		return err
-	}
-	if !renamed {
-		return errors.New("client mutation snapshot was not committed")
-	}
-	return nil
+	return s.commitEffectLocked(next)
 }
 
 func (s *clientMutationStore) interruptCallbackCompleted(clientMutationID string) bool {
@@ -2576,7 +2593,48 @@ func (s *clientMutationStore) clearInterruptCallbackCompleted(clientMutationID s
 	delete(s.interruptCallbacksCompleted, clientMutationID)
 }
 
-// commitStateLocked publishes a generation that is already durable. The caller
+// commitEffectLocked writes a generation, makes it durable and publishes it. An
+// error that wraps errClientMutationNotDurable reports a generation that took
+// effect but that a power cut may still undo.
+func (s *clientMutationStore) commitEffectLocked(next clientMutationSnapshot) error {
+	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	if !renamed {
+		if err == nil {
+			err = errors.New("client mutation snapshot was not committed")
+		}
+		return err
+	}
+	s.effectDurable = false
+	if err == nil {
+		err = s.confirmEffectLocked()
+	}
+	s.commitStateLocked(next)
+	return err
+}
+
+// confirmEffectLocked makes the last effect's rename survive a power cut. No
+// client is told that a mutation is applied before it succeeds, a replay
+// included. A reservation needs no sync of its own: the effect that follows
+// covers it, and losing one that ended in a rejection loses no accepted work.
+func (s *clientMutationStore) confirmEffectLocked() error {
+	if s.stateDir == "" || s.effectDurable {
+		return nil
+	}
+	journalDir := filepath.Dir(clientMutationFilePath(s.stateDir, s.sessionID))
+	if err := fsatomic.SyncDirWith(journalDir, s.fs.Open); err != nil {
+		return fmt.Errorf("%w: %w", errClientMutationNotDurable, err)
+	}
+	if !s.journalDirDurable {
+		if err := fsatomic.SyncDirWith(s.stateDir, s.fs.Open); err != nil {
+			return fmt.Errorf("%w: %w", errClientMutationNotDurable, err)
+		}
+		s.journalDirDurable = true
+	}
+	s.effectDurable = true
+	return nil
+}
+
+// commitStateLocked publishes a generation that is already stored. The caller
 // holds mu for the whole read-modify-write; this narrows the window a reader
 // can contend on to the assignment itself.
 func (s *clientMutationStore) commitStateLocked(next clientMutationSnapshot) {
@@ -2706,15 +2764,10 @@ func (s *clientMutationStore) mutate(mutate func(*clientMutationSnapshot) error)
 		return err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
-	if renamed {
-		s.commitStateLocked(next)
-	}
-	if err != nil {
+	// A transition of the daemon's own answers no client. It has taken effect,
+	// so reporting it as failed would strand the work it moved.
+	if err := s.commitEffectLocked(next); err != nil && !errors.Is(err, errClientMutationNotDurable) {
 		return err
-	}
-	if !renamed {
-		return errors.New("client mutation snapshot was not committed")
 	}
 	return nil
 }
