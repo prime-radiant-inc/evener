@@ -7,6 +7,8 @@ import {
   needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
+  runsWithoutDaemon,
+  servedWithoutDaemon,
   TURN_CONTINUATION_TEXT,
 } from "@evener/appwire-client";
 // threads.ts tracks the ThreadModel for every ref currently open in a pane,
@@ -84,7 +86,6 @@ import {
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
   StoreMessageError,
-  servedWithoutDaemon,
   type ThreadSubscriptionLease,
   UnansweredForks,
   WireError,
@@ -102,6 +103,7 @@ import {
   canRemoveQueuedMessage,
   DIRECT_FALLBACK_METHODS,
   deliveredSourceIds,
+  isUnansweredStop,
   type MutationDiscoveryReason,
   MutationDispatcher,
   neverLeftClient,
@@ -114,6 +116,7 @@ import {
   recordedInputLineage,
   settledSourceIds,
   transcriptMutationIds,
+  unansweredStopsHoldingUnsent,
   validConsumedClientMutationIds,
 } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
@@ -2377,6 +2380,11 @@ export function transientRefusalRetryPending(targetRef: string): boolean {
   return transientRefusalCancels.has(targetRef);
 }
 
+// When the unanswered requests of a session no daemon runs may go out again,
+// per ref. Each may start a daemon, so while they stay unanswered the pauses
+// between them double up to a minute, the pace of an idle recovery scan.
+const daemonlessResends = new Map<string, { pauseMs: number; dueAt: number }>();
+
 function handleDiscoveredMutations(
   runtime: MutationRuntime,
   targetRefs: string[],
@@ -2410,7 +2418,11 @@ function handleDiscoveredMutations(
         runtime.idleRecovery.set(ref, last);
         return false;
       }
-      runtime.idleRecovery.set(ref, { key, retryAt: now + 60_000 });
+      // Only a read sends an unanswered request again, so one that waits out
+      // its pause is read when that ends. A resend re-queues under a new row,
+      // so a pause it starts always comes with a new key.
+      const dueAt = daemonlessResends.get(ref)?.dueAt ?? 0;
+      runtime.idleRecovery.set(ref, { key, retryAt: dueAt > now ? dueAt : now + 60_000 });
       return true;
     });
   } else {
@@ -2516,7 +2528,18 @@ async function refreshUncertainMutationAuthority(
   targetRef: string,
 ): Promise<void> {
   const records = await runtime.storage.listOutbox(targetRef);
-  if (!records.some((record) => record.state === "blockedUnknown")) return;
+  // A Stop that holds nothing asks for no read while no daemon runs its
+  // session: the hub tells a subscriber when one serves it again, and that read
+  // delivers it.
+  const model = threadsStore.getState().threads.get(targetRef);
+  const stopsRest =
+    model !== undefined &&
+    runsWithoutDaemon(model.status, model.servingFacts) &&
+    unansweredStopsHoldingUnsent(records).length === 0;
+  if (
+    !records.some((record) => record.state === "blockedUnknown" && !(stopsRest && record.method === "turn/interrupt"))
+  )
+    return;
   if (!isCurrentMutationRuntime(runtime) || currentDispatchClient() !== client || dispatchReadyEpoch !== epoch) return;
   if (pendingMutationReconciliations.has(targetRef) || pendingThreadHydrations.has(targetRef)) return;
   await handleReady(client, epoch, targetRef);
@@ -6951,15 +6974,28 @@ async function publishAndReconcileThreadHydration(
         // Saved snapshots contain no authoritative daemon receipt history, even
         // after an incompatible daemon has been stopped. Persist uncertainty so
         // reopening that saved snapshot cannot release an already accepted send.
-        if (
-          !mutationStateAuthoritative ||
-          published.status.type === "restartRequired" ||
-          published.status.type === "notLoaded"
-        ) {
+        // Where the hub establishes that no daemon runs the session, no later
+        // read can tell either: only a request starts one, so the originals go
+        // out again. A Stop does not: there is no turn to end, and it must not
+        // start a daemon. A session that waits to be resumed keeps them all.
+        const live =
+          mutationStateAuthoritative &&
+          published.status.type !== "restartRequired" &&
+          published.status.type !== "notLoaded";
+        const resends =
+          !live &&
+          servedWithoutDaemon(hydration.response) &&
+          hydration.response.thread.evener.resumeRequired !== true &&
+          performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
+        if (live) {
+          daemonlessResends.delete(ref);
+        } else {
           await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
-            if (record.state === "submitting")
+            if (record.state !== "submitting") continue;
+            if (isUnansweredStop(record)) await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown");
+            else if (!resends || record.method === "thread/clear")
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
           }
           // Only a message behind a parked Clear can start a stopped session,
@@ -6980,17 +7016,22 @@ async function publishAndReconcileThreadHydration(
             }
           }
           notifyMutationPersistence([ref]);
-        } else {
+        }
+        if (live || resends) {
           // restoreProvenAbsent reopens EVERY blockedUnknown row of the ref
           // that this read did not name. A scoped caller must reopen only its
           // own record: every other blocked row joins the set this reopen
           // excludes, so it stays blockedUnknown for a later target-wide
           // reconciliation. An unscoped caller keeps that whole-target reopen.
           let reopenExcludedIds = authoritativeIds;
-          if (reopenOnlyClientMutationId !== undefined) {
+          if (resends || reopenOnlyClientMutationId !== undefined) {
             reopenExcludedIds = new Set(authoritativeIds);
             for (const record of await runtime.storage.listOutbox(ref)) {
-              if (record.state === "blockedUnknown" && record.clientMutationId !== reopenOnlyClientMutationId)
+              if (record.state !== "blockedUnknown") continue;
+              if (
+                (resends && record.method === "turn/interrupt") ||
+                (reopenOnlyClientMutationId !== undefined && record.clientMutationId !== reopenOnlyClientMutationId)
+              )
                 reopenExcludedIds.add(record.clientMutationId);
             }
             if (!current()) return;
@@ -7011,6 +7052,10 @@ async function publishAndReconcileThreadHydration(
           // the fallback's own storage failure waives it - exactly the
           // storage-blocked waiver.
           const requeued = await runtime.dispatcher.restoreProvenAbsent(ref, reopenExcludedIds);
+          if (resends && requeued.length > 0) {
+            const pauseMs = Math.min(60_000, 2 * (daemonlessResends.get(ref)?.pauseMs ?? 1_000));
+            daemonlessResends.set(ref, { pauseMs, dueAt: performance.now() + pauseMs });
+          }
           noteCommittedOutboxRows(
             ref,
             requeued.map((row) => ({ clientMutationId: row.clientMutationId, undelivered: row.state !== "canceled" })),
@@ -8181,6 +8226,7 @@ async function handleReady(
 ): Promise<void> {
   const targetedResync = targetRef !== undefined;
   if (targetRef) dispatchableMutationRefs.delete(targetRef);
+  else daemonlessResends.clear();
   const runtime = getMutationRuntime();
   const discoveredPinnedRefs =
     runtime && !targetedResync
@@ -10507,6 +10553,7 @@ export function resetThreadsStoreForTests(): void {
   mutationStateGenerations.clear();
   discoveryReadGenerations.clear();
   dispatchableMutationRefs.clear();
+  daemonlessResends.clear();
   for (const cancelRetry of transientRefusalCancels.values()) cancelRetry();
   transientRefusalCancels.clear();
   for (const retry of resumeRetries.values()) retry.cancel?.();

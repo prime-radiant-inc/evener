@@ -289,6 +289,10 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
         return false
     }
 
+    /// Is still to be done, or may have been: nothing behind it goes out
+    /// before it.
+    var holdsItsPlace: Bool { state == .submitting || state == .blockedUnknown }
+
     /// A queue-only action has no new message text to preview.
     public var inputPreview: String {
         if isQueueOnlySteer { return String(localized: "Send queued messages now") }
