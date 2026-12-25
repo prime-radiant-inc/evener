@@ -125,6 +125,50 @@ struct ThreadReducerTests {
         #expect(active.model.status == ThreadStatus(type: "active"))
     }
 
+    /// The figures a turn moves come with the status, complete, so a phone
+    /// that was open through the turn holds what a read returns.
+    @Test func aStatusChangeCarriesTheFiguresAReadReturns() {
+        func read(_ type: String, _ meters: ThreadMeters) -> ThreadModel {
+            plain(status: type) {
+                $0.contextPressure = meters.contextPressure
+                $0.contextUsed = meters.contextUsed
+                $0.contextWindow = meters.contextWindow
+                $0.contextAssumed = meters.contextAssumed
+                $0.compactionThreshold = meters.compactionThreshold
+                $0.usage = meters.usage
+                $0.cost = meters.cost
+                $0.workMillis = meters.workMillis
+                $0.activeTurnStartedAt = meters.activeTurnStartedAt
+            }.model
+        }
+        let before = ThreadMeters(
+            contextPressure: 0.5, contextUsed: 50, contextWindow: 100, contextAssumed: true, compactionThreshold: 80,
+            usage: EvenerUsage(inputTokens: 1, outputTokens: 1, totalTokens: 2), cost: "~$0.01", workMillis: 10)
+        var running = before
+        running.activeTurnStartedAt = 1_000_000
+        let after = ThreadMeters(
+            contextPressure: 0.3, contextUsed: 60, contextWindow: 200,
+            usage: EvenerUsage(inputTokens: 7, outputTokens: 5, totalTokens: 12), cost: "~$0.07", workMillis: 40)
+        var state = plain { $0.contextUsed = 1 }
+        for (type, meters) in [("idle", before), ("active", running), ("idle", after), ("idle", ThreadMeters())] {
+            state = state.applying(
+                .statusChanged(
+                    ThreadStatusChangedParams(
+                        threadId: K.threadId, ref: K.ref, status: ThreadStatus(type: type), meters: meters)))
+            let model = state.model
+            let fresh = read(type, meters)
+            #expect(model.contextPressure == fresh.contextPressure)
+            #expect(model.contextUsed == fresh.contextUsed)
+            #expect(model.contextWindow == fresh.contextWindow)
+            #expect(model.contextAssumed == fresh.contextAssumed)
+            #expect(model.compactionThreshold == fresh.compactionThreshold)
+            #expect(model.usage == fresh.usage)
+            #expect(model.cost == fresh.cost)
+            #expect(model.workMillis == fresh.workMillis)
+            #expect(model.activeTurnStartedAt == fresh.activeTurnStartedAt)
+        }
+    }
+
     @Test func aNonActiveStatusClearsTheWorkClockAnchorAndAnActiveOneKeepsIt() {
         let model = plain(status: "active") { $0.activeTurnStartedAt = 1_000_000 }
         #expect(model.model.activeTurnStartedAt == K.instant(1_000_000))

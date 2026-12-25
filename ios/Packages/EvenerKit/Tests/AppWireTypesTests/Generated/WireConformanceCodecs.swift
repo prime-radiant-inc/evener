@@ -1163,6 +1163,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(ThreadListResponse.self, from: json)
     case "ThreadMetadataReadParams":
         return try reencode(ThreadMetadataReadParams.self, from: json)
+    case "ThreadMeters":
+        return try reencode(ThreadMeters.self, from: json)
     case "ThreadModelChangedParams":
         return try reencode(ThreadModelChangedParams.self, from: json)
     case "ThreadModelRetryParams":
@@ -2852,6 +2854,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: ThreadListParams? = nil
     let _: ThreadListResponse? = nil
     let _: ThreadMetadataReadParams? = nil
+    let _: ThreadMeters? = nil
     let _: ThreadModelChangedParams? = nil
     let _: ThreadModelRetryParams? = nil
     let _: ThreadModelSetParams? = nil

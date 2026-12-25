@@ -31,7 +31,7 @@ import {
   hydrateThread,
   mergeOlderItemPage,
 } from "./transcriptHistory";
-import type { AnyNotification, EvenerDelegateInfo, ThreadReadResponse, Turn } from "./types.gen";
+import type { AnyNotification, EvenerDelegateInfo, ThreadMeters, ThreadReadResponse, Turn } from "./types.gen";
 import { NOTIFICATION_NAMES } from "./types.gen";
 import { RAW_WARNING_FRAME_MAX_CHARS } from "./warningFold";
 import { WarningCodeContextBudget } from "./warnings";
@@ -2624,7 +2624,7 @@ test("a job notification for another thread leaves the model untouched", () => {
   ).toBe(model);
 });
 
-test("capabilities/goal/context*/usage/workMillis/activeTurnStartedAt survive live notifications untouched - no wire push exists for any of them", () => {
+test("goal/context*/usage/workMillis/activeTurnStartedAt survive a status change that carries none of them", () => {
   let model = testHydrate({
     evener: {
       ref: "ref_t",
@@ -2667,15 +2667,63 @@ test("capabilities/goal/context*/usage/workMillis/activeTurnStartedAt survive li
   expect(model.activeTurnStartedAt).toBe(before.activeTurnStartedAt);
 });
 
-// The work-clock anchor (activeTurnStartedAt) is the sole snapshot-only evener
-// field with a rest-state exception to "survives untouched": it has no live
-// push to refresh it, so a cold hydrate mid-turn (server/appwire_read_handlers.go
-// sets evener.activeTurnId, agent stamps ActiveTurnStartedAt) leaves a live anchor
-// that would keep clocking now-minus-anchor forever once the turn ends. The
-// reducer clears it on the two transitions it already handles — thread/status/
-// changed to any non-active status, and turn/completed — so the model never
-// carries a live anchor while at rest. StatusRow.tsx:130 feeds it to
-// totalWorkMillis unconditionally, so a stale anchor is a ticking idle clock.
+// The figures a turn moves ride thread/status/changed as one block, the same a
+// read carries: a client that was open through the turn ends with the model a
+// client that reads now gets.
+test("a status change's meters give an open client the figures a read returns", () => {
+  const evener = { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 } };
+  const before: ThreadMeters = {
+    contextUsed: 500,
+    contextWindow: 100_000,
+    contextPressure: 0.005,
+    contextAssumed: true,
+    compactionThreshold: 80_000,
+    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    cost: "~$0.01",
+    workMillis: 10,
+  };
+  const figures = (model: ThreadModel) => ({
+    contextUsed: model.contextUsed,
+    contextWindow: model.contextWindow,
+    contextPressure: model.contextPressure,
+    contextAssumed: model.contextAssumed,
+    compactionThreshold: model.compactionThreshold,
+    usage: model.usage,
+    cost: model.cost,
+    workMillis: model.workMillis,
+    activeTurnStartedAt: model.activeTurnStartedAt,
+  });
+  const told: [string, ThreadMeters][] = [
+    ["active", { ...before, activeTurnStartedAt: 1_700_000_000_000 }],
+    [
+      "idle",
+      {
+        contextUsed: 900,
+        contextWindow: 200_000,
+        contextPressure: 0.0045,
+        usage: { inputTokens: 7, outputTokens: 5, totalTokens: 12 },
+        cost: "~$0.07",
+        workMillis: 40,
+      },
+    ],
+    // A block without a figure says a read has none either.
+    ["idle", {}],
+  ];
+  let model = testHydrate({ evener: { ...evener, ...before } });
+  for (const [type, meters] of told) {
+    model = applyNotification(
+      model,
+      { method: "thread/status/changed", params: { threadId: "thr_t", ref: "ref_t", status: { type }, meters } },
+      2000,
+    );
+    expect(figures(model)).toEqual(figures(testHydrate({ status: { type }, evener: { ...evener, ...meters } })));
+  }
+});
+
+// The work-clock anchor (activeTurnStartedAt) belongs to a running turn, so a
+// status that ends the turn clears it even when the frame carries no figures.
+// StatusRow.tsx feeds it to totalWorkMillis unconditionally, so a stale anchor
+// is a ticking idle clock.
 test("thread/status/changed to a non-active status clears the live work-clock anchor", () => {
   // Wire shapes: hydrate evener.activeTurnStartedAt is epoch-ms (reducer.ts:266
   // epochMsToISO); ThreadStatusChangedParams is {threadId, ref?, status} with

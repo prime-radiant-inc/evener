@@ -2274,6 +2274,98 @@ public struct ThreadMetadataReadParams: Codable, Hashable, Sendable {
     }
 }
 
+public struct ThreadMeters: Codable, Hashable, Sendable {
+    public var contextPressure: Double
+    public var contextUsed: Int
+    public var contextWindow: Int
+    public var contextAssumed: Bool
+    public var compactionThreshold: Int
+    public var usage: EvenerUsage?
+    public var cost: String
+    public var workMillis: Int
+    public var activeTurnStartedAt: Int
+
+    public init(
+        contextPressure: Double = 0,
+        contextUsed: Int = 0,
+        contextWindow: Int = 0,
+        contextAssumed: Bool = false,
+        compactionThreshold: Int = 0,
+        usage: EvenerUsage? = nil,
+        cost: String = "",
+        workMillis: Int = 0,
+        activeTurnStartedAt: Int = 0
+    ) {
+        self.contextPressure = contextPressure
+        self.contextUsed = contextUsed
+        self.contextWindow = contextWindow
+        self.contextAssumed = contextAssumed
+        self.compactionThreshold = compactionThreshold
+        self.usage = usage
+        self.cost = cost
+        self.workMillis = workMillis
+        self.activeTurnStartedAt = activeTurnStartedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case contextPressure
+        case contextUsed
+        case contextWindow
+        case contextAssumed
+        case compactionThreshold
+        case usage
+        case cost
+        case workMillis
+        case activeTurnStartedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ThreadMeters()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.contextPressure = try container.decodeIfPresent(Double.self, forKey: .contextPressure) ?? 0
+        self.contextUsed = try container.decodeIfPresent(Int.self, forKey: .contextUsed) ?? 0
+        self.contextWindow = try container.decodeIfPresent(Int.self, forKey: .contextWindow) ?? 0
+        self.contextAssumed = try container.decodeIfPresent(Bool.self, forKey: .contextAssumed) ?? false
+        self.compactionThreshold = try container.decodeIfPresent(Int.self, forKey: .compactionThreshold) ?? 0
+        self.usage = try container.decodeIfPresent(EvenerUsage.self, forKey: .usage)
+        self.cost = try container.decodeIfPresent(String.self, forKey: .cost) ?? ""
+        self.workMillis = try container.decodeIfPresent(Int.self, forKey: .workMillis) ?? 0
+        self.activeTurnStartedAt = try container.decodeIfPresent(Int.self, forKey: .activeTurnStartedAt) ?? 0
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        if self.contextPressure != 0 {
+            try container.encode(self.contextPressure, forKey: .contextPressure)
+        }
+        if self.contextUsed != 0 {
+            try container.encode(self.contextUsed, forKey: .contextUsed)
+        }
+        if self.contextWindow != 0 {
+            try container.encode(self.contextWindow, forKey: .contextWindow)
+        }
+        if self.contextAssumed {
+            try container.encode(self.contextAssumed, forKey: .contextAssumed)
+        }
+        if self.compactionThreshold != 0 {
+            try container.encode(self.compactionThreshold, forKey: .compactionThreshold)
+        }
+        try container.encodeIfPresent(self.usage, forKey: .usage)
+        if !self.cost.isEmpty {
+            try container.encode(self.cost, forKey: .cost)
+        }
+        if self.workMillis != 0 {
+            try container.encode(self.workMillis, forKey: .workMillis)
+        }
+        if self.activeTurnStartedAt != 0 {
+            try container.encode(self.activeTurnStartedAt, forKey: .activeTurnStartedAt)
+        }
+    }
+}
+
 public struct ThreadModelChangedParams: Codable, Hashable, Sendable {
     public var threadId: String
     public var ref: String
@@ -3722,6 +3814,15 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
     /// A LIVE (post-cut) Stop keeps ordinary delivery order whatever its
     /// vintage — the absent id never outlives the turn it would have named.
     public var endedTurnId: String
+    /// Meters carries the thread's context, token, cost and work figures as a
+    /// read returns them now, so a client that is already open shows the same
+    /// ones. A turn's figures settle at its end, which is a status change; when
+    /// they move with no turn running, the daemon repeats the resting status to
+    /// carry them.
+    ///
+    /// ABSENT MEANS "NO UPDATE": an older daemon and a descendant's frame omit
+    /// it. Present, it is complete, and a figure it omits is one a read omits.
+    public var meters: ThreadMeters?
 
     public init(
         threadId: String = "",
@@ -3732,7 +3833,8 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         awaitingAnswer: Bool? = nil,
         capabilities: ThreadCapabilities? = nil,
         activeTurnId: String = "",
-        endedTurnId: String = ""
+        endedTurnId: String = "",
+        meters: ThreadMeters? = nil
     ) {
         self.threadId = threadId
         self.ref = ref
@@ -3743,6 +3845,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         self.capabilities = capabilities
         self.activeTurnId = activeTurnId
         self.endedTurnId = endedTurnId
+        self.meters = meters
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -3755,6 +3858,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         case capabilities
         case activeTurnId
         case endedTurnId
+        case meters
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3772,6 +3876,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         self.capabilities = try container.decodeIfPresent(ThreadCapabilities.self, forKey: .capabilities)
         self.activeTurnId = try container.decodeIfPresent(String.self, forKey: .activeTurnId) ?? ""
         self.endedTurnId = try container.decodeIfPresent(String.self, forKey: .endedTurnId) ?? ""
+        self.meters = try container.decodeIfPresent(ThreadMeters.self, forKey: .meters)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -3789,6 +3894,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         if !self.endedTurnId.isEmpty {
             try container.encode(self.endedTurnId, forKey: .endedTurnId)
         }
+        try container.encodeIfPresent(self.meters, forKey: .meters)
     }
 }
 

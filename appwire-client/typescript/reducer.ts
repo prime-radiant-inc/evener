@@ -25,7 +25,7 @@ import {
   withoutEphemeralFlushRows,
   withoutNewerPageOmissions,
 } from "./transcriptHistory";
-import { upsertStableDelegate } from "./transcriptItems";
+import { threadMeterFields, upsertStableDelegate } from "./transcriptItems";
 import type {
   AnyNotification,
   HistoryUpdatedParams,
@@ -477,12 +477,14 @@ function applyNotificationToThread<M extends ThreadModel>(
         ...(heldChip !== undefined && !endedWaitChip ? { modelRetry: heldChip } : {}),
         ...(n.params.activeTurnId ? { runningTurnId: n.params.activeTurnId } : {}),
         status,
-        // The work-clock anchor (activeTurnStartedAt) has no live push to
-        // refresh it, so a cold-hydrated live anchor would keep clocking
-        // now-minus-anchor forever once the turn ends (StatusRow.tsx feeds it to
-        // totalWorkMillis unconditionally). Drop it on any non-active
-        // transition so the model never carries a live anchor while at rest.
-        activeTurnStartedAt: status.type === "active" ? model.activeTurnStartedAt : undefined,
+        // The context, token, cost and work figures, complete: a figure the
+        // block leaves out is one a read leaves out too. A frame without the
+        // block (an older daemon's, a descendant's) updates none of them.
+        ...(n.params.meters ? threadMeterFields(n.params.meters) : {}),
+        // The work-clock anchor belongs to a running turn. Dropped at rest
+        // whatever the frame carries, so the clock never ticks while nothing
+        // runs (StatusRow.tsx feeds it to totalWorkMillis unconditionally).
+        ...(status.type === "active" ? {} : { activeTurnStartedAt: undefined }),
         // A usage-limit wait belongs to ONE running turn, so it ends with that
         // turn's status the same way the anchor above does. The daemon's own
         // end-of-wait signal (a no-delay quota_exceeded retry) does not cover
