@@ -381,7 +381,13 @@ export type { FrameworkFreeStore, StoreListener } from "./frameworkFreeStore";
 export { createFrameworkFreeStore } from "./frameworkFreeStore";
 export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
 export type { HistoryServingFacts } from "./historyServing";
-export { historyFallback, historyReplacesWindow, historyServingFacts, servedWithoutDaemon } from "./historyServing";
+export {
+  historyFallback,
+  historyReplacesWindow,
+  historyServingFacts,
+  runsWithoutDaemon,
+  servedWithoutDaemon,
+} from "./historyServing";
 export type { NormalizedHostDiagnostic } from "./hostDiagnostic";
 export {
   latestOperationFromPage,

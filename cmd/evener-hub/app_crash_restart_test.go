@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -23,16 +24,26 @@ import (
 // and a queued follow-up, and the daemons the hub starts for that session. The
 // processes are entries in alive: one that is not there is dead.
 type crashedSession struct {
-	t       *testing.T
-	files   *unfinishedInputFixture
-	cfg     hubcore.WebConfig
-	ref     string
-	first   rendezvous.Entry
-	launch  func(context.Context) error
-	mu      sync.Mutex
-	alive   map[int]bool
-	starts  int
-	arrived []string
+	t        *testing.T
+	files    *unfinishedInputFixture
+	cfg      hubcore.WebConfig
+	ref      string
+	endpoint string
+	first    rendezvous.Entry
+	launch   func(context.Context) error
+	mu       sync.Mutex
+	alive    map[int]bool
+	starts   int
+	arrived  []string
+}
+
+// took records a mutation that reached the daemon, and is its receipt.
+func (s *crashedSession) took(mutationID string) appwire.MutationReceipt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.arrived = append(s.arrived, mutationID)
+	id := s.files.meta.ID
+	return appwire.MutationReceipt{ClientMutationID: mutationID, ThreadID: id, InstanceID: id}
 }
 
 // newCrashedSession lists the first daemon as alive when serving, and as
@@ -46,19 +57,36 @@ func newCrashedSession(t *testing.T, serving bool, age time.Duration) *crashedSe
 
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: appwire.LocalSourceID})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		// One endpoint stands for every daemon of the session, also a dead one.
+		if !s.anyAlive() {
+			return appwire.ThreadReadResponse{}, appwire.Unavailable("no daemon runs")
+		}
 		thread := liveProjectThread(id, workingDir)
 		thread.Evener.InstanceID = id
-		thread.Evener.Capabilities = appwire.ThreadCapabilities{Send: true, Queue: true}
+		thread.Evener.Capabilities = appwire.ThreadCapabilities{Send: true, Queue: true, Steer: true, Compact: true}
 		return appwire.ThreadReadResponse{Thread: thread}, nil
 	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+		return appwire.TurnStartResponse{Receipt: s.took(params.ClientMutationID)}, nil
+	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodTurnQueue, func(_ context.Context, params appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.arrived = append(s.arrived, params.ClientMutationID)
-		return appwire.TurnQueueResponse{Receipt: appwire.MutationReceipt{ClientMutationID: params.ClientMutationID, ThreadID: id, InstanceID: id}}, nil
+		return appwire.TurnQueueResponse{Receipt: s.took(params.ClientMutationID)}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodTurnSteer, func(_ context.Context, params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
+		return appwire.TurnSteerResponse{Receipt: s.took(params.ClientMutationID)}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodTurnDrainAsSteer, func(_ context.Context, params appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
+		return appwire.TurnDrainAsSteerResponse{Receipt: s.took(params.ClientMutationID)}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodTurnPromoteQueuedAsSteer, func(_ context.Context, params appwire.TurnPromoteQueuedAsSteerParams) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
+		return appwire.TurnPromoteQueuedAsSteerResponse{Receipt: s.took(params.ClientMutationID)}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadCompactStart, func(context.Context, appwire.ThreadCompactStartParams) (appwire.EmptyResponse, error) {
+		return appwire.EmptyResponse{}, nil
 	})
 	server := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	t.Cleanup(server.Close)
+	s.endpoint = "ws" + strings.TrimPrefix(server.URL, "http")
 
 	s.first = stubDaemonEntry(id, workingDir, exitedPID(t))
 	s.first.StartedAt = time.Now().Add(-age)
@@ -76,21 +104,36 @@ func newCrashedSession(t *testing.T, serving bool, age time.Duration) *crashedSe
 	s.cfg.Spawner = &fakeRPCSpawner{resume: func(ctx context.Context, _ hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		s.mu.Lock()
 		s.starts++
-		entry := s.first
-		entry.PID += 1000 * s.starts
+		pid := s.first.PID + 1000*s.starts
 		s.mu.Unlock()
 		if s.launch != nil {
 			if err := s.launch(ctx); err != nil {
 				return rendezvous.Entry{}, err
 			}
 		}
-		entry.Endpoint = "ws" + strings.TrimPrefix(server.URL, "http")
-		entry.StartedAt = time.Now().UTC()
-		s.setAlive(entry.PID, true)
-		writeRendezvous(t, s.files.runDir, entry)
-		return entry, nil
+		return s.serve(pid), nil
 	}}
 	return s
+}
+
+// serve is a daemon for the session coming up as process pid.
+func (s *crashedSession) serve(pid int) rendezvous.Entry {
+	entry := s.first
+	entry.PID, entry.Endpoint, entry.StartedAt = pid, s.endpoint, time.Now().UTC()
+	s.setAlive(pid, true)
+	writeRendezvous(s.t, s.files.runDir, entry)
+	return entry
+}
+
+// die ends the daemon that serves the session now, and lets the hub see it.
+func (s *crashedSession) die() {
+	s.t.Helper()
+	live, ok := liveDaemonForThread(s.cfg.Roster, s.files.meta.ID)
+	if !ok {
+		s.t.Fatal("no daemon serves the session")
+	}
+	s.setAlive(live.PID, false)
+	s.cfg.Roster.Refresh()
 }
 
 func (s *crashedSession) setAlive(pid int, alive bool) {
@@ -103,6 +146,12 @@ func (s *crashedSession) isAlive(pid int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.alive[pid]
+}
+
+func (s *crashedSession) anyAlive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Contains(slices.Collect(maps.Values(s.alive)), true)
 }
 
 // Probe answers for the daemons that are alive.
@@ -160,20 +209,21 @@ func TestTheRestartOfACrashedSessionReachesOpenClients(t *testing.T) {
 		t.Fatalf("open the crashed session: %v", err)
 	}
 	web.crashRestarts.restart(t.Context(), s.gone(true))
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case notification, open := <-client.Notifications():
-			if !open {
-				t.Fatal("the hub ended the connection of the client that had the session open")
+	testwait.Until(t, "the open client to be told of the new daemon", func() bool {
+		for {
+			select {
+			case notification, open := <-client.Notifications():
+				if !open {
+					t.Fatal("the hub ended the connection of the client that had the session open")
+				}
+				if notification.Method == appwire.NotifyEvenerThreadResync {
+					return true
+				}
+			default:
+				return false
 			}
-			if notification.Method == appwire.NotifyEvenerThreadResync {
-				return
-			}
-		case <-deadline:
-			t.Fatal("the client that had the session open was not told of its new daemon")
 		}
-	}
+	})
 }
 
 // A session that dies again before it finished a message waits like one that did
@@ -182,23 +232,24 @@ func TestASessionThatCrashesAgainWaitsForItsNextRestart(t *testing.T) {
 	s := newCrashedSession(t, true, time.Minute)
 	hub, _ := newHubRPCTestServerWithWeb(t, s.cfg)
 	defer hub.Close()
-	var died time.Time
-	for start := 1; start <= 2; start++ {
-		live, ok := liveDaemonForThread(s.cfg.Roster, s.files.meta.ID)
-		if !ok {
-			t.Fatalf("the session is not served before crash %d", start)
+	id, locks := s.files.meta.ID, s.cfg.ResumeLocks
+	// A pause that is over is still on record.
+	paused := func() bool { return locks.ResumePauseLeft(id) > -time.Hour }
+	s.launch = func(context.Context) error {
+		if s.daemonStarts() > 1 && !paused() {
+			t.Error("the hub started the session at once after its second crash")
 		}
-		died = time.Now()
-		s.setAlive(live.PID, false)
-		s.cfg.Roster.Refresh()
-		testwait.Until(t, "the hub to start the session again", s.served)
-		if got := s.daemonStarts(); got != start {
-			t.Fatalf("the hub started %d daemons, want %d", got, start)
-		}
+		return nil
 	}
-	if waited := time.Since(died); waited < time.Second {
-		t.Fatalf("the session was started again %v after its second crash", waited)
+	s.die()
+	testwait.Until(t, "the hub to start the session again", s.served)
+	if paused() {
+		t.Fatal("the session waited after its first crash")
 	}
+	s.die()
+	testwait.Until(t, "the session to wait or start after its second crash", func() bool { return paused() || s.daemonStarts() > 1 })
+	// Nothing is left to start when the pause is over.
+	locks.HoldCrashRestart(id, true)
 }
 
 // A person's message starts a stopped session too. Whichever of the two is

@@ -7,7 +7,7 @@ import {
 	type QuestionDefinition,
 	type QuestionSelections,
 } from "./questionAnswers";
-import { type SqliteSync, withSavepoint } from "./sqliteSync";
+import { type SqliteSync, type SqliteSyncParam, withSavepoint } from "./sqliteSync";
 import type { ComposerMention } from "@evener/appwire-client";
 
 export interface DraftComposerMetadata {
@@ -44,9 +44,37 @@ export interface DraftDestination {
 	sessionRef: string;
 }
 
+/** The draft database itself failed a call: a full disk, a lock, an I/O error.
+ * It can work again. Any other failure of the repository comes from what is
+ * saved, which reads the same way every time. */
+export class DraftStorageRefusedError extends Error {
+	constructor(readonly refusal: unknown) {
+		super(refusal instanceof Error ? refusal.message : String(refusal));
+	}
+}
+
+/** The same connection, whose own failures carry their kind. */
+function markingRefusals(db: SqliteSync): SqliteSync {
+	const mark = <T>(call: () => T): T => {
+		try {
+			return call();
+		} catch (error) {
+			throw new DraftStorageRefusedError(error);
+		}
+	};
+	return {
+		execSync: (sql) => mark(() => db.execSync(sql)),
+		runSync: (sql, ...params) => mark(() => db.runSync(sql, ...params)),
+		getFirstSync: <T>(sql: string, ...params: SqliteSyncParam[]) => mark(() => db.getFirstSync<T>(sql, ...params)),
+		getAllSync: <T>(sql: string, ...params: SqliteSyncParam[]) => mark(() => db.getAllSync<T>(sql, ...params)),
+	};
+}
+
 export class DraftRepository {
 	readonly creation: CreationDraftRepository;
-	constructor(private readonly db: SqliteSync) {
+	private readonly db: SqliteSync;
+	constructor(db: SqliteSync) {
+		this.db = markingRefusals(db);
 		this.creation = new CreationDraftRepository(db);
 		db.execSync(`CREATE TABLE IF NOT EXISTS draft_images (
       hub_id TEXT NOT NULL, session_ref TEXT NOT NULL, id TEXT NOT NULL,

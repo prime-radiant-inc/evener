@@ -64,6 +64,9 @@ func loadClientMutationSnapshotFS(fs afero.Fs, stateDir, sessionID string) (clie
 		snapshot.HumanNote = &cleaned
 	}
 	forgetRunningTurnNoOneOwns(&snapshot)
+	if err := settleDeadQueueReservations(&snapshot, sessionID); err != nil {
+		return clientMutationSnapshot{}, err
+	}
 	return snapshot, nil
 }
 
@@ -120,10 +123,11 @@ func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessio
 	if err != nil {
 		return appwire.QueueState{}, nil, err
 	}
-	// A failed input keeps its execution until its failure is recorded too.
+	// A failed input keeps its execution until its failure is recorded too. A
+	// resume records the failure and never runs the input.
 	maps.DeleteFunc(snapshot.PendingExecutions, func(id string, pending appwire.PendingMutation) bool {
 		turnID, ok := incorporated[id]
-		return ok && turnID == pending.TurnID
+		return pending.ExecutionState == "failureRecording" || ok && turnID == pending.TurnID
 	})
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, nil
@@ -189,7 +193,6 @@ func readSettledClientMutationSnapshot(ctx context.Context, stateDir, sessionID 
 	if err != nil {
 		return clientMutationSnapshot{}, nil, err
 	}
-	releaseDeadQueueReservations(&snapshot)
 	recorded := map[string]clientMutationTranscriptItems{}
 	for _, pending := range snapshot.PendingExecutions {
 		// Only an execution the store has not settled needs the transcript's

@@ -7,6 +7,7 @@ import {
   needsHarnessReconnect,
   retiresBootGeneration,
   retryEligibility,
+  runsWithoutDaemon,
   servedWithoutDaemon,
   TURN_CONTINUATION_TEXT,
 } from "@evener/appwire-client";
@@ -97,8 +98,10 @@ import {
   canEditQueuedMessage,
   canRemoveQueuedMessage,
   DIRECT_FALLBACK_METHODS,
+  isUnansweredStop,
   type MutationDiscoveryReason,
   MutationDispatcher,
+  neverLeftClient,
   notificationMutationIdentities,
   type PendingMessageFile,
   type PendingMessageImage,
@@ -107,6 +110,7 @@ import {
   recordedInputLineage,
   settledSourceIds,
   transcriptMutationIds,
+  unansweredStopsHoldingUnsent,
   validConsumedClientMutationIds,
 } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
@@ -468,6 +472,7 @@ export interface ThreadsStoreState {
   // request. It is gated: a non-empty selection requires the target's
   // advertised capabilities.skillInput to be true, and a refusal throws
   // before anything durable is written (composerMutationIntent's own gate).
+  // onEnqueued hears the id of the outbox row that holds the message, if one does.
   send(
     ref: string,
     text: string,
@@ -476,6 +481,7 @@ export interface ThreadsStoreState {
     commandNames?: readonly string[],
     mentions?: readonly ComposerMention[],
     compositionOwnerId?: string,
+    onEnqueued?: (clientMutationId: string) => void,
   ): Promise<void>;
   // Re-issues the failed turn's continuation. `expectedTurnId` is the failure
   // the rendered action belonged to: activation rechecks the canonical latest
@@ -1909,6 +1915,26 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 type MutationPersistenceListener = (targetRefs: string[], committed?: MutationCommit) => void;
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
 
+// What the person did with a message that provably never left this client: took
+// it back, or, with `requeuedAs`, put it in line again under a new id.
+interface UnsentMessageChange {
+  clientMutationId: string;
+  requeuedAs?: string;
+}
+type UnsentMessageListener = (change: UnsentMessageChange) => void;
+const unsentMessageListeners = new Set<UnsentMessageListener>();
+
+export function subscribeUnsentMessages(listener: UnsentMessageListener): () => void {
+  unsentMessageListeners.add(listener);
+  return () => unsentMessageListeners.delete(listener);
+}
+
+function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void {
+  if (!neverLeftClient(record)) return;
+  for (const listener of unsentMessageListeners)
+    listener({ clientMutationId: record.clientMutationId, ...(requeuedAs === undefined ? {} : { requeuedAs }) });
+}
+
 function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
   return runtime?.active === true && mutationRuntime === runtime;
 }
@@ -2416,7 +2442,18 @@ async function refreshUncertainMutationAuthority(
   targetRef: string,
 ): Promise<void> {
   const records = await runtime.storage.listOutbox(targetRef);
-  if (!records.some((record) => record.state === "blockedUnknown")) return;
+  // A Stop that holds nothing asks for no read while no daemon runs its
+  // session: the hub tells a subscriber when one serves it again, and that read
+  // delivers it.
+  const model = threadsStore.getState().threads.get(targetRef);
+  const stopsRest =
+    model !== undefined &&
+    runsWithoutDaemon(model.status, model.servingFacts) &&
+    unansweredStopsHoldingUnsent(records).length === 0;
+  if (
+    !records.some((record) => record.state === "blockedUnknown" && !(stopsRest && record.method === "turn/interrupt"))
+  )
+    return;
   if (!isCurrentMutationRuntime(runtime) || currentDispatchClient() !== client || dispatchReadyEpoch !== epoch) return;
   if (pendingMutationReconciliations.has(targetRef) || pendingThreadHydrations.has(targetRef)) return;
   await handleReady(client, epoch, targetRef);
@@ -3668,6 +3705,7 @@ export async function retryBlockedMutation(
     // registration trackOutboxWrite just took, so unreadable storage cannot
     // strand the guard on a row that no longer exists.
     noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record, minted.clientMutationId);
     notifyMutationPersistence([record.targetRef]);
   }
   // Shared storage can become blocked after this tab's authoritative snapshot.
@@ -3751,7 +3789,10 @@ export async function editQueuedMutation(
   const { record, stopEpoch } = await capture;
   if (!record || !canEditQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return undefined;
   const recovery = await runtime.storage.editQueuedMessage(record, { stopEpoch });
-  if (recovery) noteHandledMutation(clientMutationId);
+  if (recovery) {
+    noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record);
+  }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
   return recovery;
@@ -3764,7 +3805,10 @@ export async function removeQueuedMutation(clientMutationId: string, targetRef: 
   const { record, stopEpoch } = await capture;
   if (!record || !canRemoveQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return false;
   const removed = await runtime.storage.removeQueuedMessage(record, { stopEpoch });
-  if (removed) noteHandledMutation(clientMutationId);
+  if (removed) {
+    noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record);
+  }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
   return removed;
@@ -4886,7 +4930,9 @@ function captureComposerStopBarrier(ref: string): Promise<number> | undefined {
   return captured;
 }
 
-async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<void> {
+// Resolves to the id of the durable row it wrote; a send that went out directly
+// has none.
+async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined> {
   // The recovery fence is enforced at the shared admission every durable
   // action funnels through (enqueueMutationIntent's central check), so the
   // alternate send paths - the palette's slash fallthrough, the ask dock's
@@ -4908,8 +4954,9 @@ async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<
   // the composer already marked owns the marker, so this call does not end it.
   const release = markInputSubmission(intent.targetRef);
   try {
-    await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
+    const record = await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
     if (sendResumesModel(intent.targetRef)) void resumeFencedForSend(intent.targetRef);
+    return record?.clientMutationId;
   } finally {
     release();
   }
@@ -5833,6 +5880,7 @@ async function enqueueMutation(
   optimisticDisplay: unknown,
   attachments?: readonly MutationAttachment[],
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
+  onCommitted?: (record: MutationOutboxRecord) => void,
 ): Promise<void> {
   await enqueueCommittedMutation(
     {
@@ -5844,7 +5892,7 @@ async function enqueueMutation(
       attachments: [...(attachments ?? [])],
       optimisticDisplay,
     },
-    undefined,
+    onCommitted,
     durableWrite,
   );
   notifyMutationPersistence([ref]);
@@ -6754,7 +6802,8 @@ async function publishAndReconcileThreadHydration(
         // reopening that saved snapshot cannot release an already accepted send.
         // Where the hub establishes that no daemon runs the session, no later
         // read can tell either: only a request starts one, so the originals go
-        // out again. A session that waits to be resumed keeps them.
+        // out again. A Stop does not: there is no turn to end, and it must not
+        // start a daemon. A session that waits to be resumed keeps them all.
         const live =
           mutationStateAuthoritative &&
           published.status.type !== "restartRequired" &&
@@ -6766,11 +6815,18 @@ async function publishAndReconcileThreadHydration(
           performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
         if (live) {
           daemonlessResends.delete(ref);
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, true, () =>
+            runtime.storage.listOutbox(ref),
+          );
         } else {
-          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, false, () =>
+            runtime.storage.listOutbox(ref),
+          );
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
-            if (record.state === "submitting" && (!resends || record.method === "thread/clear"))
+            if (record.state !== "submitting") continue;
+            if (isUnansweredStop(record)) await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown");
+            else if (!resends || record.method === "thread/clear")
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
           }
           // Only a message behind a parked Clear can start a stopped session,
@@ -6799,10 +6855,14 @@ async function publishAndReconcileThreadHydration(
           // excludes, so it stays blockedUnknown for a later target-wide
           // reconciliation. An unscoped caller keeps that whole-target reopen.
           let reopenExcludedIds = authoritativeIds;
-          if (reopenOnlyClientMutationId !== undefined) {
+          if (resends || reopenOnlyClientMutationId !== undefined) {
             reopenExcludedIds = new Set(authoritativeIds);
             for (const record of await runtime.storage.listOutbox(ref)) {
-              if (record.state === "blockedUnknown" && record.clientMutationId !== reopenOnlyClientMutationId)
+              if (record.state !== "blockedUnknown") continue;
+              if (
+                (resends && record.method === "turn/interrupt") ||
+                (reopenOnlyClientMutationId !== undefined && record.clientMutationId !== reopenOnlyClientMutationId)
+              )
                 reopenExcludedIds.add(record.clientMutationId);
             }
             if (!current()) return;
@@ -9238,9 +9298,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     }
   },
 
-  async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId) {
+  async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId, onEnqueued) {
     const stopBarrier = captureComposerStopBarrier(ref);
-    await sendMutationIntent(
+    const clientMutationId = await sendMutationIntent(
       await composerMutationIntent(
         ref,
         "send",
@@ -9249,6 +9309,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       ),
       stopBarrier,
     );
+    if (clientMutationId !== undefined) onEnqueued?.(clientMutationId);
   },
 
   async continueTurn(ref, expectedTurnId) {
@@ -9334,6 +9395,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async interrupt(ref) {
+    const runningTurnId = trackedThreadModel(ref)?.runningTurnId;
     cancelPendingUserIntents(ref);
     // Same mid-swap reach as forceStop's cancel above: a Stop pressed on the
     // old ref while a resume is moving its rows to the resumed ref must cancel
@@ -9344,7 +9406,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // the session started for itself, a boundary between two turns of one
     // drain, a cold client -- and stale in the race where a turn rolls over
     // between the click and the request. Neither refusal is what the button
-    // means. "Stop" means stop what you are doing.
+    // means. "Stop" means stop what you are doing. The page keeps the turn for
+    // itself: a Stop that got no answer must not go again to a later one.
     await enqueueMutation(
       ref,
       "turn/interrupt",
@@ -9355,6 +9418,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // ref's non-attempted rows turn "canceled" in the same transaction that
       // enqueues the interrupt, so both are durable or neither is.
       "interruptAndCancel",
+      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record.clientMutationId, runningTurnId),
     );
   },
 

@@ -154,6 +154,13 @@ public final class MutationRuntime {
     @ObservationIgnored private var settleFailures: [String: (count: Int, at: Duration)] = [:]
     /// Targets whose last read found an unreadable history.
     @ObservationIgnored private var unreadHistories: Set<String> = []
+    /// Targets whose last read found no daemon and left only Stops to answer.
+    /// The scan does not read them again: only something else starts a daemon.
+    @ObservationIgnored private var restingStops: Set<String> = []
+    /// The turn that ran when the person pressed each waiting Stop, where the
+    /// phone knew it. No record holds it, so it is unknown after a restart of
+    /// the app.
+    @ObservationIgnored private var stoppedTurns: [String: String] = [:]
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
 
     /// How often waiting work is looked at again while connected.
@@ -241,6 +248,7 @@ public final class MutationRuntime {
         source.observeReadFailures { [weak self] error in
             self?.readFailed(error, for: ref)
         }
+        if restingStops.contains(ref) { kick(ref) }
     }
 
     public func detach(_ ref: String) {
@@ -298,9 +306,11 @@ public final class MutationRuntime {
             } else if let params = try? notification.params(as: .threadPendingMutationsChanged) {
                 try? store.pruneRefusedPromotions(params.ref, pending: params.pendingMutations)
             } else if let params = try? notification.params(as: .evenerThreadResync),
-                !store.accepted(for: params.ref).isEmpty {
-                // Another client's Clear arrives as a resync. Only a settle
-                // tells whether an accepted copy still waits.
+                restingStops.contains(params.ref) || !store.accepted(for: params.ref).isEmpty {
+                // The hub asks for a new read once a daemon serves the session,
+                // which a resting Stop waits for. Another client's Clear arrives
+                // as a resync too, and only a settle tells whether an accepted
+                // copy still waits.
                 await settle([params.ref])
             }
         }
@@ -315,7 +325,7 @@ public final class MutationRuntime {
         let open = targets.filter(isOpen)
         await dispatcher.dispatch(open)
         let readable = targets.intersection(unreadHistories).filter { sources[$0]?.source?.historyUnreadable == false }
-        await settle(targets.subtracting(open).filter(settleIsDue).union(readable))
+        await settle(targets.subtracting(open).subtracting(restingStops).filter(settleIsDue).union(readable))
     }
 
     /// Whether the scan may settle `targetRef` again: the shared retry
@@ -349,6 +359,7 @@ public final class MutationRuntime {
         settles[targetRef] = (generation, token)
         openTargets[targetRef] = nil
         unreadHistories.remove(targetRef)
+        restingStops.remove(targetRef)
         defer {
             if settles[targetRef]?.token == token { settles[targetRef] = nil }
         }
@@ -393,6 +404,7 @@ public final class MutationRuntime {
         do {
             try dispatcher.reconcileIdentities(ids)
             if read.thread.evener.mutationStateAuthoritative, !restartRequired, !notLoaded, !resumeRequired {
+                try store.settleUnansweredStops(targetRef) { stop, _ in isStale(stop, by: read) }
                 // The projection is complete: a parked row it does not name
                 // never landed, and an accepted copy it does not name has.
                 try store.restoreProvenAbsent(targetRef, authoritativeIds: ids)
@@ -401,10 +413,14 @@ public final class MutationRuntime {
             } else {
                 // Without a complete projection, a request that went out is
                 // of unknown outcome; it waits for a read that can tell. A
-                // Stop needs no such read once no daemon runs the session:
-                // the turn it was to end is not running.
+                // Stop that holds a message still to be done settles once no
+                // daemon runs the session: only that message can start one.
+                // Any other Stop whose turn is known stays: that turn runs
+                // again when the session next starts, and the Stop ends it.
                 if read.servedWithoutDaemon {
-                    try store.settleUnansweredStops(targetRef)
+                    try store.settleUnansweredStops(targetRef) { stop, holdsWork in
+                        holdsWork || isStale(stop, by: read)
+                    }
                     try store.retireReplacedInstanceAccepted(by: MutationTarget(
                         ref: targetRef, threadId: read.thread.id, instanceId: read.thread.evener.instanceId.nonEmpty))
                 }
@@ -422,7 +438,8 @@ public final class MutationRuntime {
                 // No later read can tell what became of the rest: only a
                 // request starts a daemon. The originals go out again under
                 // their own ids, so the session's journal answers each or
-                // runs it once.
+                // runs it once. A Stop waits for the daemon that another
+                // request or client starts.
                 if read.servedWithoutDaemon, !resumeRequired {
                     offeredAgain = try store.reopenUnanswered(targetRef)
                 }
@@ -463,6 +480,10 @@ public final class MutationRuntime {
             do { try adopt(read.thread, for: recoverySend) } catch { settleFailed(targetRef); return }
         }
         guard !restartRequired, !resumeRequired, !parked else {
+            if parked, read.servedWithoutDaemon,
+               store.outbox(for: targetRef).filter(\.holdsItsPlace).allSatisfy(\.payload.isStop) {
+                restingStops.insert(targetRef)
+            }
             settleFailed(targetRef)
             return
         }
@@ -472,6 +493,15 @@ public final class MutationRuntime {
         openTargets[targetRef] = generation
         settles[targetRef] = nil
         await dispatcher.dispatch([targetRef])
+    }
+
+    /// Whether a Stop with no answer must not go out again: its request names
+    /// no turn, so it could end a later one when its own turn is over or
+    /// unknown. One whose request is still out waits for that answer.
+    private func isStale(_ stop: MutationRecord, by read: ThreadHistoryReadResponse) -> Bool {
+        guard !dispatcher.attempting.contains(stop.clientMutationId) else { return false }
+        guard let turnId = stoppedTurns[stop.clientMutationId] else { return true }
+        return !read.servedWithoutDaemon && read.showsEnd(ofTurn: turnId)
     }
 
     /// No later read of a deleted session can open the target or confirm an
@@ -693,14 +723,18 @@ public final class MutationRuntime {
 
     /// Stop, as one durable step: cancels the target's messages that never
     /// went out, raises its stop epoch, and enqueues the interrupt.
+    /// `runningTurnId` is the turn the person saw running, nil when the phone
+    /// knew none.
     @discardableResult
-    public func stop(_ target: MutationTarget) throws -> MutationRecord {
+    public func stop(_ target: MutationTarget, runningTurnId: String?) throws -> MutationRecord {
         let record = try store.enqueueInterruptAndCancel(MutationIntent(
             targetRef: target.ref,
             threadId: target.threadId,
             instanceId: target.expectedInstanceId,
             payload: .interrupt(TurnInterruptParams(ref: target.ref, expectedInstanceId: target.expectedInstanceId))
         ))
+        stoppedTurns = stoppedTurns.filter { store.outbox($0.key) != nil }
+        stoppedTurns[record.clientMutationId] = runningTurnId
         kick(target.ref)
         return record
     }
@@ -721,8 +755,8 @@ public final class MutationRuntime {
         return released
     }
 
-    /// Discards a message a Stop held or whose delivery is unknown. Removing a
-    /// parked head lets the next message go.
+    /// Discards a message that has not gone out, that a Stop held, or whose
+    /// delivery is unknown. Removing a parked head lets the next message go.
     @discardableResult
     public func discardUndelivered(_ clientMutationId: String, on ref: String) throws -> Bool {
         let discarded = try store.discardUndelivered(clientMutationId, targetRef: ref)

@@ -1188,12 +1188,24 @@ test("Send now on a message a Stop held sends it after that Stop", async () => {
 	await runtime.stop();
 });
 
-// A Stop goes out behind a message it held, and its answer is lost with the
-// connection. The next read is `saved`; one more message is written after it.
-async function loseStopThenRead(status: string, facts: object, resumeRequired = false) {
+// The turn that runs when loseStop's Stop is pressed.
+const STOPPED_TURN = "turn-stopped";
+
+// A Stop goes out behind a message it held (mutation-1), its answer is lost
+// with the connection, and the phone is connected again. read() is the
+// session's own read, and what any later one answers.
+async function loseStop({ knowsTurn = true, database = openDatabase() } = {}) {
 	let nextId = 0;
-	const runtime = new NativeMutationRuntime(openDatabase(), {
+	let tick = () => {};
+	let now = 1_000;
+	const runtime = new NativeMutationRuntime(database, {
 		createMutationId: () => `mutation-${++nextId}`,
+		now: () => now,
+		setInterval: (callback) => {
+			tick = callback;
+			return 1;
+		},
+		clearInterval: () => {},
 	});
 	const client = new FakeClient("connecting");
 	client.on("turn/start", appliedReceipt);
@@ -1202,58 +1214,211 @@ async function loseStopThenRead(status: string, facts: object, resumeRequired = 
 	});
 	await registerAndStart(runtime, client);
 	await runtime.submit(request("send"));
-	await runtime.submit(request("interrupt"));
+	await runtime.submit({ ...request("interrupt"), ...(knowsTurn ? { runningTurnId: STOPPED_TURN } : {}) });
 	client.emitStateChange("ready");
-	const live = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
-	await runtime.reconcileAuthoritativeRead(live!, readResponse("ref-1"));
+	const read = async (response: ThreadReadResponse) => {
+		client.on("thread/read", () => response);
+		const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+		return runtime.reconcileAuthoritativeRead(lease!, response);
+	};
+	await read(readResponse("ref-1"));
 	await vi.waitFor(async () =>
 		expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "submitting", attempted: true }),
 	);
 	client.emitStateChange("reconnecting");
 	client.emitStateChange("ready");
-	const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
-	const outcome = await runtime.reconcileAuthoritativeRead(lease!, {
-		...readResponse("ref-1", { status, authoritative: false, resumeRequired }),
-		...facts,
-	});
-	await runtime.submit(request("send"));
-	const starts = () =>
+	const sent = (method: string) =>
 		client.calls
-			.filter((call) => call.method === "turn/start")
+			.filter((call) => call.method === method)
 			.map((call) => (call.params as { clientMutationId: string }).clientMutationId);
-	return { runtime, client, outcome, starts };
+	const scanAfter = (milliseconds: number) => {
+		now += milliseconds;
+		tick();
+	};
+	return { runtime, client, read, sent, scanAfter };
 }
 
-test("a Stop whose session lost its daemon lets the next message go", async () => {
-	const { runtime, client, starts } = await loseStopThenRead("notLoaded", { servedFrom: "saved-index" });
-	await vi.waitFor(() => expect(starts()).toEqual(["mutation-3"]));
-	expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
-	expect(client.calls.filter((call) => call.method === "turn/interrupt")).toHaveLength(1);
-	// What the Stop held waits for the person, as after an answered one.
-	expect(await runtime.storage.getOutbox("mutation-1")).toMatchObject({ state: "canceled" });
-	expect(await runtime.storage.readStopEpoch(nativeMutationTargetKey("hub-1", "ref-1"))).toBe(1);
+const NO_DAEMON = { servedFrom: "saved-index" };
+
+function savedRead(facts: object = NO_DAEMON, status = "notLoaded", resumeRequired = false): ThreadReadResponse {
+	return { ...readResponse("ref-1", { status, authoritative: false, resumeRequired }), ...facts };
+}
+
+// The answer of a daemon that runs loseStop's session.
+function liveRead(evener: object, turns: object[] = [], answer: object = {}): ThreadReadResponse {
+	const response = readResponse("ref-1", { status: "active" });
+	return {
+		...response,
+		...answer,
+		thread: { ...response.thread, turns, evener: { ...response.thread.evener, ...evener } },
+	} as ThreadReadResponse;
+}
+
+test.each(["before", "after"])(
+	"a Stop whose session lost its daemon lets a message written %s the read go",
+	async (written) => {
+		const { runtime, read, sent } = await loseStop();
+		if (written === "before") await runtime.submit(request("send"));
+		await read(savedRead());
+		if (written === "after") await runtime.submit(request("send"));
+		await vi.waitFor(() => expect(sent("turn/start")).toEqual(["mutation-3"]));
+		expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
+		expect(sent("turn/interrupt")).toEqual(["mutation-2"]);
+		// What the Stop held waits for the person, as after an answered one.
+		expect(await runtime.storage.getOutbox("mutation-1")).toMatchObject({ state: "canceled" });
+		expect(await runtime.storage.readStopEpoch(nativeMutationTargetKey("hub-1", "ref-1"))).toBe(1);
+		await runtime.stop();
+	},
+);
+
+test("a lost Stop that holds no message ends the turn its session runs again", async () => {
+	const { runtime, client, read, sent } = await loseStop();
+	await read(savedRead());
+	// The dispatch that read started, and one more look at the waiting work.
+	await runtime.connectionReady();
+	expect(sent("turn/interrupt")).toEqual(["mutation-2"]);
+	expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "blockedUnknown" });
+
+	client.on("turn/interrupt", appliedReceipt);
+	await read(liveRead({ activeTurnId: STOPPED_TURN }));
+	await vi.waitFor(() => expect(sent("turn/interrupt")).toEqual(["mutation-2", "mutation-2"]));
+	await vi.waitFor(async () => expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined());
 	await runtime.stop();
 });
 
 test.each([
-	["the live read failed", "notLoaded", { servedFrom: "saved-index", fallbackReason: "live-read-failed" }],
-	["the hub sends no serving facts", "notLoaded", {}],
-	["the daemon needs a restart", "restartRequired", { servedFrom: "saved-index" }],
-])("a lost Stop keeps its place while its daemon may still run: %s", async (_name, status, facts) => {
-	const { runtime, starts } = await loseStopThenRead(status, facts);
+	["still runs", liveRead({ activeTurnId: STOPPED_TURN }), true],
+	["is unfinished and about to run again", liveRead({}, [{ id: STOPPED_TURN, status: "inProgress" }]), true],
+	[
+		"waits as input that is about to run",
+		liveRead({ pendingMutations: [{ clientMutationId: "elsewhere", method: "turn/start", turnId: STOPPED_TURN }] }),
+		true,
+	],
+	["is not among the changes the answer carries", liveRead({}, [], { deltaOnly: true }), true],
+	["ended before another one began", liveRead({ activeTurnId: "turn-later" }), false],
+	["ended", liveRead({}, [{ id: STOPPED_TURN, status: "completed" }]), false],
+	[
+		"ended, as the changes say",
+		liveRead({}, [], { deltaOnly: true, changes: { turns: [{ id: STOPPED_TURN, status: "interrupted" }] } }),
+		false,
+	],
+	["is not in the history", liveRead({}, [{ id: "turn-later", status: "completed" }]), false],
+])("a lost Stop goes again only while the turn it was pressed against can run: it %s", async (_name, live, goes) => {
+	for (const stoppedBetween of [true, false]) {
+		const { runtime, client, read, sent } = await loseStop();
+		if (stoppedBetween) await read(savedRead());
+		client.on("turn/interrupt", appliedReceipt);
+		await read(live);
+		await runtime.connectionReady();
+		await vi.waitFor(async () => expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined());
+		expect(sent("turn/interrupt")).toHaveLength(goes ? 2 : 1);
+		await runtime.stop();
+	}
+});
+
+test.each([
+	["no daemon runs its session", savedRead()],
+	["a daemon runs its session", liveRead({ activeTurnId: STOPPED_TURN })],
+])("a lost Stop is over when the app does not know its turn and %s", async (_name, response) => {
+	const { runtime, client, read, sent } = await loseStop({ knowsTurn: false });
+	client.on("turn/interrupt", appliedReceipt);
+	await read(response);
+	await runtime.connectionReady();
+	expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
+	expect(sent("turn/interrupt")).toEqual(["mutation-2"]);
+	await runtime.stop();
+});
+
+test("a lost Stop does not outlive the app", async () => {
+	const database = openDatabase();
+	const { runtime, read } = await loseStop({ database });
+	await read(savedRead());
+	expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "blockedUnknown" });
+	await runtime.stop();
+
+	const restarted = new NativeMutationRuntime(database, { createMutationId: () => "unused" });
+	const client = new FakeClient("ready");
+	await registerAndStart(restarted, client);
+	const lease = restarted.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await restarted.reconcileAuthoritativeRead(lease!, liveRead({ activeTurnId: STOPPED_TURN }));
+	await restarted.connectionReady();
+	expect(await restarted.storage.getOutbox("mutation-2")).toBeUndefined();
+	expect(client.calls).toEqual([]);
+	await restarted.stop();
+});
+
+test("a lost Stop holds the lost message before it, and lets that message go once the person sends it", async () => {
+	const { runtime, client, read, sent } = await loseStop();
+	client.on("turn/interrupt", appliedReceipt);
+	client.on("turn/start", () => {
+		throw new Error("connection lost");
+	});
+	await runtime.submit(request("send"));
+	await read(readResponse("ref-1", { status: "active" }));
+	await vi.waitFor(async () =>
+		expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: true }),
+	);
+	// The Stop's answer is lost as well.
+	await runtime.submit({ ...request("interrupt"), runningTurnId: STOPPED_TURN });
+	await runtime.storage.markAttempted("mutation-4");
+	client.on("turn/start", appliedReceipt);
+	await read(savedRead());
+	await runtime.connectionReady();
+	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "canceled" });
+	expect(await runtime.storage.getOutbox("mutation-4")).toMatchObject({ state: "blockedUnknown" });
+	expect(sent("turn/start")).toEqual(["mutation-3"]);
+
+	const targetKey = nativeMutationTargetKey("hub-1", "ref-1");
+	await expect(runtime.releaseCanceled("mutation-3", targetKey)).resolves.toBe(true);
+	await runtime.connectionReady();
+	await vi.waitFor(() => expect(sent("turn/start")).toEqual(["mutation-3", "mutation-3"]));
+	expect(await runtime.storage.getOutbox("mutation-4")).toBeUndefined();
+	await runtime.stop();
+});
+
+test("a message behind a lost Stop goes once its session can be read again", async () => {
+	const { runtime, client, read, sent, scanAfter } = await loseStop();
+	await read(savedRead());
+	client.on("thread/read", () => {
+		throw new Error("read failed");
+	});
+	const reads = () => client.calls.filter((call) => call.method === "thread/read").length;
+	await runtime.submit(request("send"));
+	await vi.waitFor(() => expect(reads()).toBe(1));
+	expect(sent("turn/start")).toEqual([]);
+
+	client.on("thread/read", () => savedRead());
+	// The next look is paced, however often waiting work is scanned.
+	scanAfter(2_000);
+	await runtime.connectionReady();
+	expect(reads()).toBe(1);
+	scanAfter(30_000);
+	await vi.waitFor(() => expect(sent("turn/start")).toEqual(["mutation-3"]));
+	await runtime.stop();
+});
+
+test.each([
+	["the live read failed", savedRead({ servedFrom: "saved-index", fallbackReason: "live-read-failed" })],
+	["the hub sends no serving facts", savedRead({})],
+	["the daemon needs a restart", savedRead(NO_DAEMON, "restartRequired")],
+])("a lost Stop keeps its place while its daemon may still run: %s", async (_name, response) => {
+	const { runtime, read, sent } = await loseStop();
+	await runtime.submit(request("send"));
+	await read(response);
 	await runtime.connectionReady();
 	expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "blockedUnknown" });
 	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: false });
-	expect(starts()).toEqual([]);
+	expect(sent("turn/start")).toEqual([]);
 	await runtime.stop();
 });
 
 test("a lost Stop settles on a stopped session that needs a resume, and messages wait for that resume", async () => {
-	const { runtime, outcome, starts } = await loseStopThenRead("notLoaded", { servedFrom: "saved-index" }, true);
-	expect(outcome).toBe("blocked");
+	const { runtime, read, sent } = await loseStop();
+	await runtime.submit(request("send"));
+	expect(await read(savedRead(NO_DAEMON, "notLoaded", true))).toBe("blocked");
 	expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
 	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: false });
-	expect(starts()).toEqual([]);
+	expect(sent("turn/start")).toEqual([]);
 	await runtime.stop();
 });
 

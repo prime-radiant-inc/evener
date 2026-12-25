@@ -545,7 +545,7 @@ func claimableSteeringCarrier(snapshot *clientMutationSnapshot, steering steerin
 		return "", ""
 	}
 	for _, pending := range snapshot.PendingExecutions {
-		if !steering.noStartRunner && isClaimableStartPending(pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
+		if !steering.noStartRunner && isClaimableStartPending(pending) && !startParked(snapshot, pending) && !steeringWaitsAheadOfStart(snapshot, steering, pending) {
 			return "", ""
 		}
 	}
@@ -1355,8 +1355,8 @@ func reserveClientMutationTurnID(snapshot *clientMutationSnapshot, record *clien
 }
 
 // releaseHoldsBehindStart lets go of what a Stop parked. The start that ends
-// the wait, just accepted, runs ahead of all of it, so the parked messages and
-// steers get new places behind it, in the order they had.
+// the wait, just accepted, runs ahead of all of it, so the parked messages, steers
+// and starts get new places behind it, in the order they had.
 func releaseHoldsBehindStart(snapshot *clientMutationSnapshot) {
 	var parked []string
 	if snapshot.SteeringHeld {
@@ -1364,6 +1364,11 @@ func releaseHoldsBehindStart(snapshot *clientMutationSnapshot) {
 	}
 	if snapshot.QueueHeld {
 		parked = append(parked, clientMutationQueueClientMutationIDs(snapshot.InputQueue)...)
+	}
+	for id, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodStart && startParked(snapshot, pending) {
+			parked = append(parked, id)
+		}
 	}
 	place := func(id string) uint64 {
 		sequence, _ := clientMutationStartSequence(snapshot.Journal[id].StableTurnID)
@@ -1380,6 +1385,10 @@ func releaseHoldsBehindStart(snapshot *clientMutationSnapshot) {
 		if pending, ok := snapshot.PendingExecutions[id]; ok {
 			pending.TurnID = record.StableTurnID
 			snapshot.PendingExecutions[id] = pending
+		}
+		if reservation, ok := snapshot.BudgetReservations[id]; ok && reservation.TurnID != "" {
+			reservation.TurnID = record.StableTurnID
+			snapshot.BudgetReservations[id] = reservation
 		}
 	}
 	snapshot.QueueHeld = false
@@ -1534,21 +1543,31 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 	return false
 }
 
-// releaseDeadQueueReservations lets go of the queue entries that in-flight
-// records hold when nobody carries those out: the process that reserved them is
-// gone, or their effect could not be saved. No retry has to come. The records
-// keep their entry ids, so a retry that does come acts on the same messages or
-// is refused. An in-flight turn/queue names only the entry it has yet to add, so
-// it holds none.
-func releaseDeadQueueReservations(snapshot *clientMutationSnapshot) {
+// settleDeadQueueReservations decides the queue entries that in-flight records
+// hold in a snapshot just loaded: the process that reserved them is gone, and no
+// retry has to come. A cancel is carried out, because the person removed its
+// message; a retry that does come is a replay. Every other record lets go of its
+// entries but keeps their ids, so a retry acts on the same messages or is
+// refused. An in-flight turn/queue names only the entry it has yet to add, so it
+// holds none.
+func settleDeadQueueReservations(snapshot *clientMutationSnapshot, sessionID string) error {
 	for id, record := range snapshot.Journal {
-		if record.OperationState == clientMutationOperationInFlight &&
-			record.Method != clientMutationMethodQueue &&
-			len(record.StableQueueEntryIDs) != 0 {
-			record.reservationReleased = true
-			snapshot.Journal[id] = record
+		if record.OperationState != clientMutationOperationInFlight ||
+			record.Method == clientMutationMethodQueue ||
+			len(record.StableQueueEntryIDs) == 0 {
+			continue
 		}
+		if record.Method == clientMutationMethodCancel {
+			var response appwire.TurnCancelQueuedResponse
+			if err := applyCancelQueuedInput(sessionID, snapshot, &record, &response, nil); err != nil {
+				return fmt.Errorf("carry out queue cancellation %q: %w", id, err)
+			}
+		} else {
+			record.reservationReleased = true
+		}
+		snapshot.Journal[id] = record
 	}
+	return nil
 }
 
 // retakeQueueReservation gives a retried record its queue entries back. A drain

@@ -72,6 +72,11 @@ func (s *clientMutationStore) retirementInputPending() bool {
 		return true
 	}
 	for _, record := range state.Journal {
+		// A dead process's request runs only if its client retries it, so it owes
+		// this daemon nothing.
+		if record.reservationReleased {
+			continue
+		}
 		if record.OperationState == clientMutationOperationInFlight || record.ExecutionState == "accepted" || record.ExecutionState == "claimed" {
 			return true
 		}
