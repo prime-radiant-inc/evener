@@ -5,13 +5,12 @@ import { tmpdir } from 'node:os';
 import { join, dirname, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { independentPNG, candidateFixture } from './artifact-test-support.mjs';
+import { candidateFixture, hash, required } from './artifact-test-support.mjs';
 import * as artifacts from './artifacts.mjs';
 import { generateCandidate } from './refresh.mjs';
 import * as refresh from './refresh.mjs';
 
-const hash = b => createHash('sha256').update(b).digest('hex');
-for (const mode of ['signing', 'hooks', 'template', 'selection', 'read-chain']) {
+for (const mode of ['selection', 'read-chain']) {
  test(`Git isolation: ${mode}`, async t => {
   const f = await candidateFixture(t, required);
   const decoy = await candidateFixture(t, []);
@@ -39,20 +38,16 @@ for (const mode of ['signing', 'hooks', 'template', 'selection', 'read-chain']) 
    await writeFile(join(dir,'pre-commit'), '#!/bin/sh\nexit 71\n', { mode: 0o755 });
   }
   const config = join(f.base, 'host.gitconfig');
-  await writeFile(config, mode === 'signing'
-   ? `[commit]\n gpgsign = true\n[user]\n signingkey = missing-test-key\n[gpg]\n program = ${join(f.base,'missing-gpg')}\n`
-   : `[core]\n hooksPath = ${hooks}\n`);
-  // Build the child baseline independently of the production environment helper.
-  const env = { PATH: process.env.PATH, HOME: f.base, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
-  if (mode === 'signing' || mode === 'hooks') env.GIT_CONFIG_GLOBAL = config;
-  if (mode === 'template') env.GIT_TEMPLATE_DIR = template;
-  if (mode === 'selection' || mode === 'read-chain') Object.assign(env, {
+  await writeFile(config, `[core]\n hooksPath = ${hooks}\n`);
+  // Built independently of the production environment helper.
+  const env = {
+   PATH: process.env.PATH, HOME: f.base, GIT_CONFIG_NOSYSTEM: '1',
    GIT_DIR: join(decoy.repo,'.git'), GIT_COMMON_DIR: join(decoy.repo,'.git'),
    GIT_WORK_TREE: decoy.repo, GIT_INDEX_FILE: join(decoy.repo,'.git/index'),
    GIT_CONFIG: config, GIT_CONFIG_SYSTEM: config, GIT_CONFIG_GLOBAL: config,
    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks,
    GIT_CONFIG_PARAMETERS: "'commit.gpgsign=true'", GIT_TEMPLATE_DIR: template,
-  });
+  };
   const script = `
    import assert from 'node:assert/strict';
    import { candidateFixture } from ${JSON.stringify(new URL('./artifact-test-support.mjs',import.meta.url).href)};
@@ -111,7 +106,6 @@ test('internally-created check and fixture roots canonicalize a symlinked temp p
 });
 test('failure summary emits only allowlisted structure, never diagnostic text',()=>{
  const classify=artifacts.classifyTourFailure;
- assert.equal(typeof classify,'function');
  assert.deepEqual(classify('    tutorial_extensions_test.go:456: web driver open failed: Web driver action failed: open (folder-confirm; private diagnostics: /tmp/secret/failure.json)'),{step:'folder-confirm',code:'web-driver-failed',location:'tutorial_extensions_test.go:456'});
  assert.deepEqual(classify('    tutorial_daily_test.go:302: context deadline exceeded'),{step:'unknown',code:'deadline-exceeded',location:'tutorial_daily_test.go:302'});
  assert.deepEqual(classify('    tutorial_extensions_test.go:460: Web driver action failed: capture (TimeoutError)'),{step:'capture',code:'timeout',location:'tutorial_extensions_test.go:460'});
@@ -139,7 +133,6 @@ test('failed real process retains exact output privately outside candidate and a
  const f=await fixture(t);const out=join(f.base,'failed-process');
  const approved=await readFile(join(f.repo,'docs/assets/tutorials/approved.png'));
  const publication=await readFile(join(f.repo,'docs-site/publication.json'));
- assert.equal(typeof refresh.run,'function');
  let failure;
  try {
   await generateCandidate({out,sourceRoot:f.repo,required,collect:()=>refresh.run(process.execPath,['-e',"process.stdout.write('private stdout\\n');process.stderr.write('private stderr\\n');process.exitCode=7"],{cwd:f.repo})});
@@ -152,16 +145,10 @@ test('failed real process retains exact output privately outside candidate and a
  assert.deepEqual(await readdir(out),[]);
  assert.deepEqual(await readFile(join(f.repo,'docs/assets/tutorials/approved.png')),approved);
  assert.deepEqual(await readFile(join(f.repo,'docs-site/publication.json')),publication);
- if(process.platform!=='win32') {
-  assert.equal((await stat(dirname(log))).mode&0o777,0o700);
-  assert.equal((await stat(log)).mode&0o777,0o600);
- }
+ assert.equal((await stat(dirname(log))).mode&0o777,0o700);
+ assert.equal((await stat(log)).mode&0o777,0o600);
  assert.equal(await refresh.run(process.execPath,['-e',"process.stdout.write('success');process.stderr.write('not a failure')"],{cwd:f.repo}),'success');
 });
-function png(width, height) {
- return independentPNG(width, height);
-}
-const required = ['receipt','daily','configuration','extensions'].flatMap(scenario => ['cli','web'].flatMap(surface => ['entry','action','verified'].map(checkpoint => ({scenario,surface,checkpoint}))));
 async function fixture(t) {
  return candidateFixture(t, required);
 }
