@@ -103,12 +103,36 @@ client-mutation turn under the same ID with a recorded reopen marker; the
 [execution owner](../../agent/session_execution.go) retains that protocol rather
 than applying the declared graph as a blanket journal-write guard.
 
+A daemon that dies during a tool call leaves the turn and the call `inProgress`
+in history. The next run of the session settles the call there as `interrupted`,
+for every client and every later read. A restore completes the turn it abandons;
+a turn that recovery reclaims records its reopen, and either record ends the
+calls the turn was still awaiting, however many rounds follow. The transcript
+[index](../../internal/transcriptindex/build.go) and
+[whole-file reader](../../internal/apptranscript/logical_turn.go) derive this
+from the recorded entries, so older transcripts read the same way. A legacy
+entry names no turn, and a daemon that writes such entries may still be running
+the call, so history leaves a legacy call without a result `inProgress`.
+
+The [model](../../agent/history_repair.go) hears the same: its request answers
+the call with an error saying that the output was never recorded and that the
+call may not have finished. A reclaimed turn
+[records that result](../../agent/session_execution_answered.go) behind its
+reopen, once for each call its last round left without one, and a message
+already delivered gets its delivery result instead. A final answer among them
+does not count as the turn's accepted reply: the turn goes on, and only its
+completion names that reply. The recorded result is
+readable in the call's body and leaves the call `interrupted`. When other input
+already follows the round, the result stays in the model's request alone, because
+a result recorded there would no longer follow its call.
+
 A turn whose final answer is recorded is over even if the daemon died before it
 recorded the end. [Restore](../../agent/session_execution_answered.go) records
 the missing tool results and a `completed` completion dated to the answer, and
-does not call the model for that turn again. If a later turn already follows
-that answer, only the completion is recorded, because tool results must stand
-right behind their calls. A message that only reported progress does not end the
+does not call the model for that turn again. A call cut off beside the answer
+then reads `failed`, with a result that says its outcome is unknown. If a later
+turn already follows that answer, only the completion is recorded, because tool
+results must stand right behind their calls. A message that only reported progress does not end the
 turn, and neither does an answer a configured Stop hook had not yet decided on:
 those turns are reclaimed. The hook's decision is saved only with the
 completion, so an answer it had already allowed also runs again if the daemon
@@ -384,7 +408,7 @@ check.
 
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
-| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go) |
+| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts the calls its last round was awaiting, and then the results they miss. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go) |
 | Session metadata — [metadata file](../../agent/schema/snapshot.go) | Every save reaches the disk before it replaces the file, and its directory entry with it, so a power cut leaves the last save or the one before it, whole. A save over a file that cannot be read is refused and leaves it as it is, and a running session warns and works on. A damaged file is not rebuilt from other records: they do not hold every choice it did, the sandbox among them. A session that no daemon holds open stays closed until its metadata file is restored. | [Power loss and damaged files](../../agent/schema/snapshot_power_loss_test.go) |
 | Task list — [saved list](../../agent/task/task_store.go) of the session that owns it | A save is on disk, with its directory entry, before the change counts as made. A list that cannot be decoded all the same is unknown, not empty: the task tool and the Tasks panel report the damage, and nothing changes the file until a person repairs or removes it. The session goes on without the list, but its daemon does not retire, and a delegate with a committed plan does not restore without its own. | [Power loss](../../agent/task/task_store_power_loss_test.go), [unreadable list](../../agent/task/task_store_publication_regression_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
