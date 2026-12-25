@@ -30,6 +30,10 @@ ancestor names the ancestor's scratch: the descendant's session-scoped document
 read cannot serve it, and the row shows the file as a non-opening marker rather
 than a control that would open an unreadable document.
 
+A stored file and the folders made for it are on the disk before the message
+that names it is recorded. A power cut cannot keep the message and lose the
+file, unless the system empties its temporary folder at boot.
+
 Hub ingress enforces the shared attachment caps before anything is forwarded or
 spawned: at most 8 attachment items, 8 MiB per image, 20 MiB per file and
 cumulatively across files, and 64 MiB across all attachments. File input is a
@@ -204,11 +208,21 @@ images. A client keeps the bytes an earlier read gave it for the same image; one
 that has none shows the image without a preview until its next read, which the
 iPhone asks for as soon as the queue names the message. An input a turn took
 leaves the set only after `history/updated` has shown it in the transcript, so
-it is never missing from both. An ordinary send or steer costs two such frames:
-one when the daemon accepts it and one when a turn takes it.
+it is never missing from both. The queue's own frame can arrive before the set
+moves. Until it does, a client keeps showing a message that left the queue, as
+on its way, unless the daemon has named its input as retired: someone removed
+it. A steer that takes waiting messages is then one message with every word it
+brings.
 
-An accepted steer with no turn to join, one that a Stop parked included, reads on
-the web and the iPhone as delivering with the next turn, not as still being sent.
+What the session says it holds under an id is the message, also on the client
+that sent it, whose own copy of a steer holds only the words typed with it. The
+own copy stands alone until the session names the message, and afterwards adds
+only what the session leaves out, such as the bytes of a photo.
+
+An ordinary send or steer costs two such frames: one when the daemon accepts it
+and one when a turn takes it. An accepted steer with no turn to join, one that a
+Stop parked included, reads on the web and the iPhone as delivering with the next
+turn, not as still being sent.
 
 ## Messages from other sessions
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -69,7 +70,7 @@ func loadOrCreateInstallationID(fs afero.Fs, stateDir string, acquire installati
 	if id := readValidInstallationID(fs, path); id != "" {
 		return id
 	}
-	if err := fs.MkdirAll(stateDir, 0o700); err != nil {
+	if err := fsatomic.MkdirAllFS(fs, stateDir, 0o700); err != nil {
 		return ""
 	}
 	lockPath := path + ".lock"

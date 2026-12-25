@@ -1021,6 +1021,20 @@ identity replaces the existing watch and reports `replaced_existing=true`.
 **Timers are additive:** every timer create adds an independent watch, even with
 identical arguments. To replace a timer, clear its `watch_id` and create another.
 
+A timer that a delegate armed for itself fires while the delegate rests, as often
+as it would while the delegate runs. Until it has fired for the last time, was
+cleared, or was ended by a Stop or by a failed run of the delegate, it counts as
+work of the delegate, like a running background command, and keeps the delegate's
+runtime resident (see
+[Capacity and discovery requirements](#capacity-and-discovery-requirements)). A
+run fails here when its error stops the delegate's automatic turns, such as a
+provider refusal or used-up retries: no timer could wake the delegate then, and a
+message still resumes it. A run that finished normally or ran out of budget
+leaves its timers armed. The delegate still reads as idle and holds no running
+slot. No other watch keeps a runtime: a resting delegate's own event watch can fire only when one of its
+background commands ends, and the running command holds the runtime itself. A
+watch another session receives does not hold the delegate it observes.
+
 #### Output matching
 
 - `output_match` is a Go/RE2 regular expression over the watched job's retained output
@@ -1433,6 +1447,15 @@ Semantics:
   commit below the stop fence are discarded, as are queued deliveries that
   cannot commit below it. This is distinct from the persistent client Stop
   hold, which parks execution until the client accepts a new start.
+- A delegate stop also ends every timer the stopped delegates armed for
+  themselves, at rest or running, including one that a tool call still in flight
+  arms behind the stop, in a run or in a notification turn. So does the stop of
+  an agent by the `run_code` script that started it, and the end of a script for
+  each agent it did not await, unless the agent has since started a newer run.
+  An agent that was awaited and settled keeps its timers when the script ends.
+  The user's Stop of one delegate ends that delegate's own timers and leaves
+  those of its descendants. Watches that other sessions hold and that deliver to
+  a stopped delegate stay armed, and the result lists them.
 - If graceful stop needs internal forceful cleanup after timeout, that is an implementation detail of `job_stop`; there is no separate model-facing `job_kill`.
 - Implementations may continue escalation asynchronously after returning `running/stop_pending`; terminal notification remains armed and must report the eventual final state. If an implementation completes escalation before returning, it must still stay within the caller-visible wait budget or return `running/stop_pending`.
 - `job_stop` must actually signal/abort the runtime before finalizing as stopped/cancelled.
@@ -2248,6 +2271,12 @@ before the capacity backstop is needed. Release checks generation and lifecycle
 safety gates; a refused attempt can leave the runtime resident and retry later.
 The timer is not a deadline guarantee. Releasing runtime memory preserves the
 durable delegate and its resumability.
+
+Neither release takes a subtree in which a delegate holds an armed timer of its
+own. Capacity reclamation takes another resting subtree instead. If none is left,
+the start is refused, and the refusal names what frees a place. Once the last
+timer has ended, the next idle-release window or the next start that needs the
+place takes the runtime.
 
 **`job_list` windowing.** `job_list` paginates the newest-first listing with `limit` (default 50, max 100) and `offset` (default 0); a truncated or offset listing reports its window and the full filtered total (`showing 51-100 of 257 jobs.`) so a page size can never be mistaken for a system cap.
 

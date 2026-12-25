@@ -18,7 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useConnectionStore } from "../../../stores/connection";
 import { olderTranscriptPageKey } from "../../../stores/entryTranscriptRoutes";
 import {
-  clearedOutlineGap,
+  hubOutlineGap,
   limitOutlineTurns,
   outlineBounds,
   readerOutlineSession,
@@ -193,8 +193,8 @@ function useReaderWindow(
 ) {
   const turns = tail?.history?.turns;
   const fallback = historyFallback(tail?.servingFacts);
-  // Clear leaves a display boundary, but only the hub can fill the gap.
-  const oldest = localOldest ?? (tail && clearedOutlineGap(tail.ref, tail)?.session.oldest);
+  // Clear or a refused write leaves a display boundary, but only the hub can fill the gap.
+  const oldest = localOldest ?? (tail && hubOutlineGap(tail.ref, tail)?.session.oldest);
   const saved = useMemo(() => {
     if (!oldest || !turns || (localOldest && !fallback)) return;
     const { first } = outlineBounds(turns);
@@ -297,8 +297,9 @@ function useTranscriptInternal(
     // A background owner can commit edits while this reader is unmounted.
     if (!session || saved?.storedAuthority === session.storedAuthority) return saved;
   });
-  // A write can trim the shared tail before this pane has asked for a page.
-  // Carry only the range this view actually displayed, never a replacement.
+  // A write can trim the shared tail before this pane has asked for a page, or
+  // while it replaces the page this pane held. Carry only the tail this view
+  // last rendered with, never a later replacement.
   const displayed = useRef<{ viewId: string; turns: TurnModel[] } | undefined>(undefined);
   const previous = displayed.current;
   const trimmed =
@@ -309,7 +310,17 @@ function useTranscriptInternal(
     session.tailTrims.get(previous.turns) === tail.history.turns
       ? holdPage(session, viewId, previous.turns, false, "fill")
       : undefined;
-  const held = forThisView(page) ?? trimmed;
+  const own = forThisView(page);
+  // While storage refuses writes, the hub's older rows join the shared tail.
+  // Once the tail reaches past this pane's page, it covers the whole page.
+  const covered =
+    own &&
+    !session &&
+    tail?.history &&
+    comparePositions(outlineBounds(tail.history.turns).first, outlineBounds(own.turns).first) < 0
+      ? holdPage(own.session, viewId, tail.history.turns, false)
+      : undefined;
+  const held = covered ?? own ?? trimmed;
   // A remount can precede the cache open. Keep the pane's range until hydration
   // and avoid consuming its capture against a tail that lacks the anchor.
   const [retained, setRetained] = useState(() => {
@@ -321,9 +332,10 @@ function useTranscriptInternal(
   const restoring =
     retained?.session.ref === ref && retained.viewId === view?.id && (!tail || session) ? retained : undefined;
   useLayoutEffect(() => {
-    displayed.current = !restoring && !held && tail?.history ? { viewId, turns: tail.history.turns } : undefined;
-    if (trimmed) setPage(trimmed);
-  }, [restoring, held, viewId, tail?.history, trimmed]);
+    displayed.current = !restoring && tail?.history ? { viewId, turns: tail.history.turns } : undefined;
+    const next = covered ?? trimmed;
+    if (next) setPage(next);
+  }, [restoring, viewId, tail?.history, covered, trimmed]);
   useLayoutEffect(() => view?.setReaderPage(held ?? restoring), [view, held, restoring]);
   useLayoutEffect(() => {
     if (!restoring) {
@@ -570,7 +582,14 @@ function useTranscriptInternal(
       )
         .then((result) => {
           const history = model?.history;
-          if (pending.current.get(id) !== request || !result || !history) return;
+          if (pending.current.get(id) !== request) return;
+          // The disk copy can pause before a render retires its page key.
+          if (!result && !forward && session.paused) {
+            const entry = committedEntry();
+            const paging = id === viewId ? rememberConsumer(entry, viewId, view, standalone) : entry.paging;
+            return paging.request(id);
+          }
+          if (!result || !history) return;
           const anchor = forward && !sweep ? firstVisible.current : undefined;
           publish((current) => {
             // Live edits can reach the held rows while the adjacent range is reading.
@@ -605,7 +624,22 @@ function useTranscriptInternal(
       pending.current.set(id, request);
       return request;
     },
-    [session, readerActive, viewId, search, display, searching, held, forThisView, cancelLocal, newerKey, hubPageKey],
+    [
+      session,
+      readerActive,
+      viewId,
+      view,
+      standalone,
+      committedEntry,
+      search,
+      display,
+      searching,
+      held,
+      forThisView,
+      cancelLocal,
+      newerKey,
+      hubPageKey,
+    ],
   );
   const loadOlder = useCallback(
     (reason?: ReaderPage["requestedOlder"]) =>

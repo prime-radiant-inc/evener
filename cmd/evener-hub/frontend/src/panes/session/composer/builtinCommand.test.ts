@@ -1,4 +1,4 @@
-import { matchBuiltinInvocation } from "@evener/appwire-client";
+import { matchBuiltinInvocation, RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -116,6 +116,29 @@ test("a successful argless command (no self-toast) resolves ok with no toast pus
   const outcome = await runBuiltinCommand(match, runCtx("ref_a"));
   expect(outcome).toEqual({ ok: true });
   expect(pushes).toEqual([]);
+});
+
+test("a compaction that outlasts its request is not shown as a failure", async () => {
+  const fake = await seedThread("ref_a");
+  fake.on("thread/compact/start", () => {
+    throw new RequestTimeoutError("no answer in time");
+  });
+  const match = matchBuiltinInvocation("/compact", allBuiltins())!;
+  expect(await runBuiltinCommand(match, runCtx("ref_a"))).toEqual({ ok: true });
+  expect(pushes).toEqual([]);
+});
+
+test.each([
+  ["refused", () => new WireError("answer the question first", -32000, {})],
+  ["cut off with the connection", () => new Error("FakeClient: socket closed")],
+])("a compaction that is %s is shown as a failure", async (_how, failure) => {
+  const fake = await seedThread("ref_a");
+  fake.on("thread/compact/start", () => {
+    throw failure();
+  });
+  const match = matchBuiltinInvocation("/compact", allBuiltins())!;
+  expect(await runBuiltinCommand(match, runCtx("ref_a"))).toMatchObject({ ok: false });
+  expect(pushes.map((push) => push.kind)).toEqual(["error"]);
 });
 
 test("a successful free-arg command (goal) resolves ok, no toast, live chrome is threadsStore's own concern", async () => {
