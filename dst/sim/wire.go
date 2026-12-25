@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -250,6 +251,17 @@ func (c *Client) answered(s *socket, data []byte) {
 	from := s.asks[m.ID.String()]
 	delete(s.asks, m.ID.String())
 	if m.Error == nil {
+		if bytes.Contains(data, []byte(`"pendingEscalations":[{`)) { // a client that comes later hears of the request this way
+			var x struct {
+				Result json.RawMessage `json:"result"`
+			}
+			_ = json.Unmarshal(data, &x)
+			for _, q := range requests(x.Result) {
+				if _, ok := c.w.Requests[q.ID]; !ok {
+					c.w.Requests[q.ID] = q
+				}
+			}
+		}
 		if from.method == "turn/interrupt" {
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
 		}
