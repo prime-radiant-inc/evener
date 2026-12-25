@@ -284,7 +284,10 @@ continue from them.
 
 `evener/thread/history/read` and `evener/thread/history/turns/list` take the
 existing read and page parameters and add serving facts to their results.
-The shared browser/native client upgrades history requests to these methods.
+The shared browser/native client and the iPhone upgrade history requests to these
+methods. A hub that does not know them is asked with the plain ones for as long as
+that connection lasts; the next connection may lead to an updated hub, which is
+asked anew.
 Manager history reads use them too. Content selection and subscription rules
 above are unchanged.
 
