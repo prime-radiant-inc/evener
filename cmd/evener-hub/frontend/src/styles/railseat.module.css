@@ -21,8 +21,7 @@
  * grid of cells, not a glyph box). Live/compact thoughts' .icon is a
  * single-line variant whose container (.label / .compactSummary) owns the
  * desktop pull. railseat.contract.test.ts pins the seat and every consumer's
- * wiring, and the layoutguard case transcript-rail-icon-seats measures the
- * column they share.
+ * wiring.
  *
  * align-self: flex-start + height: 1lh pin the seat to line 1 no matter how
  * the row wraps below it. font-size matches the rows' first text line because
