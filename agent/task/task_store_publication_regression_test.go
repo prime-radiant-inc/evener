@@ -2,6 +2,7 @@ package task
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,15 +15,14 @@ import (
 func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 	t.Parallel()
 
-	for _, failAt := range []int{0, 1, 2, 3} {
+	for failAt := range 10 {
 		t.Run("append/fault-"+string(rune('0'+failAt)), func(t *testing.T) {
 			base := afero.NewMemMapFs()
 			store := NewTaskStore("/state", "append").SetFs(base)
 			before := store.View()
 			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
-			if _, err := store.Append([]TaskInput{{Description: "new", Prompt: "prompt"}}); err == nil {
-				t.Fatalf("Append fault %d unexpectedly succeeded", failAt)
-			}
+			_, err := store.Append([]TaskInput{{Description: "new", Prompt: "prompt"}})
+			requireSaveFault(t, err, base, store.path, failAt)
 			if got := store.View(); !reflect.DeepEqual(got, before) {
 				t.Fatalf("live state after rejected Append = %#v, want %#v", got, before)
 			}
@@ -49,9 +49,8 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 				t.Fatal(err)
 			}
 			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
-			if _, err := store.Update([]TaskUpdate{{ID: added[0].ID, Status: TaskDone, Notes: "done"}}); err == nil {
-				t.Fatalf("Update fault %d unexpectedly succeeded", failAt)
-			}
+			_, err = store.Update([]TaskUpdate{{ID: added[0].ID, Status: TaskDone, Notes: "done"}})
+			requireSaveFault(t, err, base, store.path, failAt)
 			if got := store.View(); !reflect.DeepEqual(got, before) {
 				t.Fatalf("live state after rejected Update = %#v, want %#v", got, before)
 			}
@@ -74,9 +73,8 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 			store := NewTaskStore("/state", "populate").SetFs(base)
 			before := store.View()
 			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
-			if err := store.PopulateFromTemplates([]TaskTemplate{{Title: "seed", Prompt: "prompt"}}, nil); err == nil {
-				t.Fatalf("PopulateFromTemplates fault %d unexpectedly succeeded", failAt)
-			}
+			err := store.PopulateFromTemplates([]TaskTemplate{{Title: "seed", Prompt: "prompt"}}, nil)
+			requireSaveFault(t, err, base, store.path, failAt)
 			if got := store.View(); !reflect.DeepEqual(got, before) {
 				t.Fatalf("live state after rejected population = %#v, want %#v", got, before)
 			}
@@ -92,6 +90,18 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 			}
 			assertReloadedTasks(t, base, store.path, got)
 		})
+	}
+}
+
+// requireSaveFault fails unless a mutation reported the injected filesystem
+// fault and left no temporary file behind, whichever step of the save it met.
+func requireSaveFault(t *testing.T, err error, fs afero.Fs, path string, failAt int) {
+	t.Helper()
+	if !errors.Is(err, fault.ErrInjected) {
+		t.Fatalf("mutation with fault %d = %v, want the injected fault", failAt, err)
+	}
+	if left, globErr := afero.Glob(fs, path+".*"); globErr != nil || len(left) != 0 {
+		t.Fatalf("mutation with fault %d left %q beside the list, %v", failAt, left, globErr)
 	}
 }
 
@@ -180,9 +190,40 @@ func TestTaskStore_LoadFailurePreservesOriginalBytesAndFencesMutation(t *testing
 	}
 }
 
+// A Load that cannot read the file reports the filesystem fault, fences
+// mutation like any failed Load, and leaves the file as it was.
+func TestTaskStore_LoadReadFaultFencesMutation(t *testing.T) {
+	t.Parallel()
+	for _, failAt := range []int{0, 1} {
+		t.Run("fault-"+string(rune('0'+failAt)), func(t *testing.T) {
+			base := afero.NewMemMapFs()
+			seed := NewTaskStore("/state", "load-fault").SetFs(base)
+			if _, err := seed.Append([]TaskInput{{Description: "existing", Prompt: "prompt"}}); err != nil {
+				t.Fatal(err)
+			}
+			original, err := afero.ReadFile(base, seed.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			store := NewTaskStore("/state", "load-fault").SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
+			if err := store.Load(); !errors.Is(err, fault.ErrInjected) {
+				t.Fatalf("Load = %v, want the injected fault", err)
+			}
+			if err := store.LoadError(); !errors.Is(err, ErrTaskStoreUnavailable) || !errors.Is(err, fault.ErrInjected) {
+				t.Fatalf("LoadError = %v, want the unavailable fence around the injected fault", err)
+			}
+			if _, err := store.Append([]TaskInput{{Description: "overwrite", Prompt: "prompt"}}); !errors.Is(err, ErrTaskStoreUnavailable) {
+				t.Fatalf("Append after a failed Load = %v, want the unavailable fence", err)
+			}
+			assertBytesUnchanged(t, base, store.path, original)
+		})
+	}
+}
+
 func TestTaskStore_ApplyBatchRejectedMutationPreservesPublishedState(t *testing.T) {
 	t.Parallel()
-	for _, failAt := range []int{0, 1, 2, 3} {
+	for failAt := range 10 {
 		t.Run("fault-"+string(rune('0'+failAt)), func(t *testing.T) {
 			base := afero.NewMemMapFs()
 			store := NewTaskStore("/state", "apply-batch").SetFs(base)
@@ -196,12 +237,11 @@ func TestTaskStore_ApplyBatchRejectedMutationPreservesPublishedState(t *testing.
 				t.Fatal(err)
 			}
 			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
-			if _, err := store.ApplyBatch(
+			_, err = store.ApplyBatch(
 				[]TaskInput{{Description: "new", Prompt: "prompt"}},
 				[]TaskUpdate{{ID: added[0].ID, Status: TaskDone}},
-			); err == nil {
-				t.Fatalf("ApplyBatch fault %d unexpectedly succeeded", failAt)
-			}
+			)
+			requireSaveFault(t, err, base, store.path, failAt)
 			if got := store.View(); !reflect.DeepEqual(got, before) {
 				t.Fatalf("live state after rejected ApplyBatch = %#v, want %#v", got, before)
 			}

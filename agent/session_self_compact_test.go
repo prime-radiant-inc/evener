@@ -158,12 +158,8 @@ func TestRunPreCompactHook_HandoffIsOneShot(t *testing.T) {
 
 // TestRunPreCompactHook_StampsEachSourceItsOwnKind is the plugin-less case
 // (no hookRunner): runPreCompactHook merges the pinned-note handoff and the
-// goal objective into one messages slice, and flushSteeringTurnRecords used
-// to stamp every record in that slice SteeringKindPrecompactHook regardless
-// of which of the three sources produced it. With no plugin loaded at all,
-// that made a plugin-less session emit ONLY mislabelled records — a goal
-// objective confidently labeled as a hook. Each source must carry its own
-// kind instead.
+// goal objective into one messages slice, and each record must carry the kind
+// of the source that produced it.
 func TestRunPreCompactHook_StampsEachSourceItsOwnKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
@@ -238,14 +234,14 @@ func TestRunPreCompactHook_PluginModelContextKeepsPrecompactHookKind(t *testing.
 	}
 }
 
-// TestFlushSteeringTurnRecords_EmitsPerRecordKind pins the mechanism:
-// flushSteeringTurnRecords must emit each record's OWN kind, not one constant
+// TestEmitSteeringTurnRecords_EmitsPerRecordKind pins the mechanism:
+// emitSteeringTurnRecords must emit each record's OWN kind, not one constant
 // shared across the whole batch. Uses
 // collectEvents (session_parity_test.go) rather than reading s.Events()
 // directly since NewSession itself emits onto the channel (SESSION_START)
 // before this test's own sends, so a fixed read-order assumption would pick
 // up the wrong event.
-func TestFlushSteeringTurnRecords_EmitsPerRecordKind(t *testing.T) {
+func TestEmitSteeringTurnRecords_EmitsPerRecordKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	evs, mu, doneCh := collectEvents(s)
@@ -259,7 +255,7 @@ func TestFlushSteeringTurnRecords_EmitsPerRecordKind(t *testing.T) {
 	if len(records) != 3 {
 		t.Fatalf("records = %d, want 3", len(records))
 	}
-	s.flushSteeringTurnRecords(records)
+	s.emitSteeringTurnRecords(records)
 	s.Close()
 	<-doneCh
 
@@ -801,18 +797,19 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	})
 	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), blockingProvider+"/model")
 
-	s := newSession(t, withClient(client), withProfile(profile))
+	dir := t.TempDir()
+	s := newSession(t, withClient(client), withProfile(profile), withStateDir(dir))
 	seedNumberedSessionHistory(t, s, 12) // > PreserveRecentTurns(6): forces an actual checkpoint fold for the first (losing) attempt
 
 	s.setPinnedNote("REMEMBER: the API signature")
 
-	var transcriptWrites atomic.Int32
-	updateSessionTestConfig(s, func(cfg *testConfig) {
-		cfg.appendCompactionTurn = func(schema.Turn) error {
-			transcriptWrites.Add(1)
-			return nil
+	recordedHandoffs := func() int {
+		n := 0
+		for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+			n += countSteering([]schema.Turn{entry.Turn}, noteHandoffPrefix)
 		}
-	})
+		return n
+	}
 
 	errA := make(chan error, 1)
 	go func() {
@@ -826,7 +823,7 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	if s.pinnedNote() == "" {
 		t.Fatal("the pinned note was cleared before any fold won publication -- a losing attempt's side effects must not commit eagerly")
 	}
-	if n := transcriptWrites.Load(); n != 0 {
+	if n := recordedHandoffs(); n != 0 {
 		t.Fatalf("expected no transcript writes before any fold has published, got %d", n)
 	}
 
@@ -858,7 +855,7 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	if n := countSteering(currentHistory(t, s), noteHandoffPrefix); n != 1 {
 		t.Fatalf("expected exactly one note handoff turn in the published history, got %d", n)
 	}
-	if n := transcriptWrites.Load(); n != 1 {
+	if n := recordedHandoffs(); n != 1 {
 		t.Fatalf("expected exactly one transcript write (the winning retry's), got %d", n)
 	}
 }

@@ -180,9 +180,8 @@ func TestSteeringOnlyCarrierInterruptCancelsTheModelRequestAndMatchesTurnAuthori
 // stranded on either of those is permanent rather than merely untidy: the
 // pending steer that reserved the id still owns it, so forgetRunningTurnNoOneOwns
 // (the load-time sweep for ids nobody will settle) deliberately leaves it
-// alone, and AcceptClientMutationStart's precondition then refuses every later
-// turn/start with "turn is already active" -- across restarts, for the life of
-// the session.
+// alone, and nothing a person sends later runs -- across restarts, for the life
+// of the session.
 func TestSteeringOnlyCarrierHandsBackAClaimTheTurnNeverUsed(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -227,19 +226,19 @@ func TestSteeringOnlyCarrierHandsBackAClaimTheTurnNeverUsed(t *testing.T) {
 
 			if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
 				t.Fatalf("ActiveTurnID = %q after a wake whose turn never ran: the claim was never handed back, "+
-					"and a pending steer owns it so nothing at load will clear it -- every later turn/start is refused", got)
+					"and a pending steer owns it so nothing at load will clear it -- nothing sent later runs", got)
 			}
 		})
 	}
 }
 
-// TestSteeringOnlyCarrierStrandedClaimWouldRefuseTheNextTurnStart names the
-// consequence the test above exists to prevent, on the one case where the
-// session is still open enough to prove it: a stranded claim is not a bookkeeping
-// wart, it is a session that can never start another turn.
-func TestSteeringOnlyCarrierStrandedClaimWouldRefuseTheNextTurnStart(t *testing.T) {
+// TestASteerWhoseWakeNeverRanDoesNotHoldUpTheNextMessage names the consequence
+// the test above exists to prevent, on the one case where the session is still
+// open enough to prove it: a stranded claim is not a bookkeeping wart, it is a
+// session that can never start another turn.
+func TestASteerWhoseWakeNeverRanDoesNotHoldUpTheNextMessage(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t)
+	sess := newOrderTestSession(t, t.TempDir(), nil)
 	if err := sess.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
@@ -255,10 +254,7 @@ func TestSteeringOnlyCarrierStrandedClaimWouldRefuseTheNextTurnStart(t *testing.
 		t.Fatalf("ProcessPendingUserInput on a cancelled context = %v, want context.Canceled", err)
 	}
 
-	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "cm-start-after-the-wake",
-		Input:            []appwire.InputItem{{Type: "text", Text: "hello"}},
-	}); err != nil {
-		t.Fatalf("turn/start after a wake that never ran: %v -- the carrier's claim is still holding the session's turn identity", err)
-	}
+	startMutation(t, sess, "start")
+	runServeProbes(t, sess)
+	assertTurnsSaid(t, sess, []string{"steer"}, []string{"start"})
 }

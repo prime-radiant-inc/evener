@@ -98,6 +98,9 @@ type sessionActivityJobIndex struct {
 	// Established proves a complete fold in the current source incarnation,
 	// even while a later append is being folded in bounded steps.
 	Established bool
+	// Admission is the newest delegate admission when this fold was opened. A
+	// descendant admitted after it began its journal later than this source.
+	Admission uint64
 }
 type sessionActivityIndex struct {
 	scanCalls uint64

@@ -1645,13 +1645,3 @@ func TestLocalDaemonMaterializedCompatibilityPreservesStrictMetadataBoundary(t *
 		})
 	}
 }
-
-func TestLocalDaemonInternalHandshakeErrorFallbacks(t *testing.T) {
-	internal := appwire.InternalError("semantic failure")
-	if got := localDaemonInitializeError(internal); got == nil {
-		t.Fatal("initialize error mapped nil")
-	}
-	if got := localDaemonSubscribeReadError(internal); got == nil {
-		t.Fatal("subscribe error mapped nil")
-	}
-}

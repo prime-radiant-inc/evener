@@ -57,7 +57,7 @@ func restoreWithInitFault(t *testing.T, deferSideEffects bool, fault func(string
 // job manager, agents, plugins or tools is never handed to the caller.
 func TestNewSession_StartStepFailureIsReturned(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"new_job_manager", "builtin_agents", "init_plugins", "register_core_tools"} {
+	for _, point := range []string{"new_job_manager", "builtin_agents", "init_plugins", "register_core_tools", "register_minimal_tools"} {
 		t.Run(point, func(t *testing.T) {
 			t.Parallel()
 			injected := errors.New("injected " + point)
@@ -65,7 +65,11 @@ func TestNewSession_StartStepFailureIsReturned(t *testing.T) {
 			client.Register(&fakeAdapter{name: "openai"})
 			sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
 				MaxSubagentDepth: 1,
-				testOnly:         testConfig{skipGitSnapshot: true, sessionInitFault: failInitAt(point, injected)},
+				testOnly: testConfig{
+					skipGitSnapshot:             true,
+					minimalWorktreeToolRegistry: point == "register_minimal_tools",
+					sessionInitFault:            failInitAt(point, injected),
+				},
 			})
 			if sess != nil {
 				t.Cleanup(sess.Close)
@@ -107,5 +111,18 @@ func TestRunDeferredRestoreSideEffects_StepFailureIsReturned(t *testing.T) {
 				t.Fatalf("deferred side effects = %v, want the injected fault", err)
 			}
 		})
+	}
+}
+
+// A session with no job manager has no restore side effects to settle, and a
+// nil session has nothing to run.
+func TestRunDeferredRestoreSideEffects_NothingToSettleIsNoError(t *testing.T) {
+	t.Parallel()
+	var nilSession *Session
+	if err := nilSession.runDeferredRestoreSideEffects(); err != nil {
+		t.Fatalf("nil session: %v", err)
+	}
+	if err := (&Session{}).runDeferredRestoreSideEffects(); err != nil {
+		t.Fatalf("session without a job manager: %v", err)
 	}
 }

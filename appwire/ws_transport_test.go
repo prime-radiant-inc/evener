@@ -70,6 +70,14 @@ func TestWSTransportRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDialWebSocketWithHeadersRejectsInvalidURL(t *testing.T) {
+	transport, err := DialWebSocketWithHeaders(t.Context(), "://bad", nil, nil)
+	if err == nil {
+		_ = transport.Close()
+		t.Fatal("dial of an invalid URL succeeded")
+	}
+}
+
 // TestDialWebSocketWithHeadersOffersPerMessageDeflate pins the dial-side
 // transport compression defaults: the upgrade request advertises RFC 7692
 // permessage-deflate, and both a below-threshold and an above-threshold
