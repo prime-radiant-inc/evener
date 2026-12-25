@@ -213,7 +213,6 @@ func (s *RemoteHubSource) StartTurn(ctx context.Context, params appwire.TurnStar
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	var out appwire.TurnStartResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnStart, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnStartResponse{}, err
@@ -228,7 +227,6 @@ func (s *RemoteHubSource) SteerTurn(ctx context.Context, params appwire.TurnStee
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	var out appwire.TurnSteerResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnSteer, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnSteerResponse{}, err
@@ -243,7 +241,6 @@ func (s *RemoteHubSource) ResolveSandboxEscalation(ctx context.Context, params a
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	return s.call(ctx, appwire.MethodEvenerSandboxEscalationResolve, remote, nil)
 }
 
@@ -256,7 +253,6 @@ func (s *RemoteHubSource) StopDelegate(ctx context.Context, params appwire.Deleg
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	var out appwire.DelegateStopResponse
 	err = s.call(ctx, appwire.MethodEvenerDelegateStop, remote, &out)
 	return out, err
@@ -320,7 +316,6 @@ func (s *RemoteHubSource) InterruptTurn(ctx context.Context, params appwire.Turn
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	var out appwire.TurnInterruptResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnInterrupt, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnInterruptResponse{}, err
