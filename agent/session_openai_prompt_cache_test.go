@@ -161,3 +161,10 @@ func TestPromptCacheDefaults_AnthropicRowDropsBothFields(t *testing.T) {
 		t.Fatalf("PromptCacheRetention = %q, want empty — the anthropic row does not send it", got)
 	}
 }
+
+// The auxiliary-call hook passes the session's metadata stamper a request that
+// may be absent; stamping nothing must not panic.
+func TestApplyModelRequestMetadata_NilRequestIsIgnored(t *testing.T) {
+	t.Parallel()
+	(&Session{id: "session-123", profile: NewOpenAIProfile("gpt-5")}).applyModelRequestMetadata(nil)
+}

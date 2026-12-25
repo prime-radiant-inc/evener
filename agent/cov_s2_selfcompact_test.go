@@ -106,6 +106,20 @@ func TestS2Cov_MaybeNudgeSelfCompact_NudgesOnceThenLatches(t *testing.T) {
 	}
 }
 
+// TestS2Cov_SelfCompactWithoutContextManagerDoesNothing covers the guard for a
+// session that has no context manager: nothing is elicited or nudged.
+func TestS2Cov_SelfCompactWithoutContextManagerDoesNothing(t *testing.T) {
+	t.Parallel()
+	sess := &Session{}
+	sess.maybeElicitNoteBeforeCompaction(context.Background(), nil, 0)
+	if got := sess.pinnedNote(); got != "" {
+		t.Fatalf("PinnedNote = %q, want empty", got)
+	}
+	if sess.maybeNudgeSelfCompact(0) {
+		t.Fatal("nudged a session with no context manager")
+	}
+}
+
 // chanCollector accumulates warning messages from a session's event stream.
 // done closes when drain has consumed every event (after the session's Events
 // channel closes on Close), so a test can wait for all warnings to be recorded
