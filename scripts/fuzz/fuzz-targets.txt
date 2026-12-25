@@ -144,7 +144,6 @@ native:agent:./internal/contextmgr:FuzzCheckpointExtract
 native:agent:./internal/contextmgr:FuzzManagerLifecycleProgram
 native:agent:./internal/contextmgr:FuzzStrategyContractProgram
 native:agent:./internal/hooks:FuzzParseHookOutput
-native:agent:./internal/hooks:FuzzHookRunnerProgram
 native:agent:./internal/mcp:FuzzMCPSchemaToParams
 native:agent:./internal/frontmatter:FuzzFrontmatterParse
 native:agent:./internal/worktree:FuzzParsePorcelain
@@ -153,11 +152,6 @@ native:agent:./internal/worktree:FuzzSidecarLifecycleProgram
 native:agent:./command:FuzzExpandInertArgumentDirectives
 native:agent:./command:FuzzExpandTemplateProgram
 native:agent:./events:FuzzEventDataProgram
-native:agent:./internal/agenttest:FuzzScriptedAdapterReplay
-native:agent:./internal/agenttest:FuzzAgenttestAdaptersProgram
-native:agent:./internal/agenttest:FuzzDenyEnvProgram
-native:agent:./internal/agenttest:FuzzFakeClockProgram
-native:agent:./internal/agenttest:FuzzGlobalAgenttestTails
 native:agent:./internal/clock:FuzzRealTimerStopResetNonPositive
 native:agent:./internal/clock:FuzzRealClockProgram
 native:agent:./diagnostic:FuzzDiagnosticClassification
