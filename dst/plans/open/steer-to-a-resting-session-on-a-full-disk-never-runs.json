@@ -1,0 +1,37 @@
+{
+	"name": "steer-to-a-resting-session-on-a-full-disk-never-runs",
+	"seed": 3170551,
+	"clients": [
+		{
+			"id": "expo-1",
+			"kind": "expo"
+		}
+	],
+	"steps": [
+		{
+			"at": 194,
+			"do": "start",
+			"on": "expo-1",
+			"chat": 1,
+			"text": "m1 [say 3 164]"
+		},
+		{
+			"at": 12736,
+			"do": "script",
+			"chat": 1,
+			"text": "steer m2 [wait 818]"
+		},
+		{
+			"at": 12736,
+			"do": "full",
+			"n": 3853,
+			"for": 778
+		}
+	],
+	"uses": [
+		"script",
+		"eyes"
+	],
+	"wake": true,
+	"guards": "^stuck"
+}
