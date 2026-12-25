@@ -21,6 +21,7 @@ import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import {
   installHydrationRetrySchedulerForTests,
+  installResumeRetrySchedulerForTests,
   notifyReadyForMutationDispatch,
   resendRecoveryMutation,
   resetThreadsStoreForTests,
@@ -179,6 +180,48 @@ test("a second send while the Send-resumes drive is in flight parks and rides th
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   const parked = await storage.listOutbox(ref);
   expect(parked.filter((record) => record.method === "turn/start")).toHaveLength(2);
+});
+
+// The resume needs the hub, so a press made while the hub is away stores the
+// message and leaves the resume to the paced retry.
+test("a send on a Send-resumes ref while the hub is away waits, then resumes and goes out once", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const retries: Array<() => void> = [];
+  const restoreResumeRetryScheduler = installResumeRetrySchedulerForTests((_attempt, retry) => {
+    retries.push(retry);
+    return () => {};
+  });
+  try {
+    const fake = connectMutationClient();
+    const ref = "local:away-fenced";
+    fake.on("thread/read", () => resumeOnlySnapshot(ref));
+    await threadsStore.getState().ensureThread(ref);
+    await refreshPendingTurnsProjection(ref);
+    fake.emitStateChange("reconnecting");
+
+    await threadsStore.getState().send(ref, "written while away");
+    await vi.waitFor(() => expect(retries).toHaveLength(1));
+    expect(await storage.listOutbox(ref)).toMatchObject([{ method: "turn/start", attempted: false }]);
+
+    fake.emitReady();
+    await vi.waitFor(() => expect(pendingTurnEntries(ref)).toHaveLength(1));
+    expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+    fake.on("thread/resume", () => {
+      fake.on("thread/read", () => readResponse(ref));
+      return readResponse(ref);
+    });
+    fake.on("turn/start", (params) => ({
+      receipt: mutationReceipt(params.clientMutationId),
+      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+    }));
+    retries[0]?.();
+    await waitFor(async () => expect(await storage.listOutbox(ref)).toEqual([]));
+    expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
+  } finally {
+    restoreResumeRetryScheduler();
+  }
 });
 
 // A message written behind a waiting one goes out as a queued message. Nothing

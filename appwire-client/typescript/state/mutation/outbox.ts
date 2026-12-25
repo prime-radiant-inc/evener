@@ -431,8 +431,8 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
   // Wake sibling tabs into discovery for work this tab already settled locally:
   // a retire deletes shared rows (a recovery this tab will never re-project),
   // and only the siblings still cache the stale projection. Best effort, like
-  // a commit's announce: a sibling that is not ready drops the wake, and the
-  // row's deletion means no storage scan re-names the ref afterwards, so the
+  // a commit's announce: a sibling that never gets the wake keeps the row, whose
+  // deletion means no storage scan re-names the ref afterwards, so the
   // sibling's own reconnect re-read or pane remount is what clears the row.
   announceCrossTabWork(targetRef: string): void {
     tryOrUndefined(() =>
@@ -458,16 +458,18 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
   // can be queued while everything is fine and RUN after stop() drained the queue
   // or after the connection dropped — which is why every entry asks this and the
   // execution path asks it again, rather than four ad-hoc checks that each cover
-  // one moment. Two exceptions, both deliberate:
+  // one moment. Three exceptions, all deliberate:
   //
   //   - "enqueue": a commit that just landed is durable and announcing it costs
   //     nothing, so it is allowed even as the outbox stops (enqueueIntent owns
   //     the readiness decision for it);
   //   - "startup": the first scan runs whether or not the host is ready, so an
-  //     app that opens offline still learns what is waiting.
+  //     app that opens offline still learns what is waiting;
+  //   - "broadcast": a peer may write while no connection is ready, and the
+  //     next message here must be ordered behind the peer's.
   #mayDiscover(reason: MutationDiscoveryReason): boolean {
     if (reason === "enqueue") return true;
-    return this.#started && (reason === "startup" || this.#isReady());
+    return this.#started && (reason === "startup" || reason === "broadcast" || this.#isReady());
   }
 
   // Whether dispatching is possible at all right now, read off the one client

@@ -1954,24 +1954,21 @@ describe("useThreadsStore.send", () => {
     });
   });
 
-  // Issue #195's RCA / PR #211's rejected transport-queuing design: a
-  // mutation whose first attempt may already be executing server-side must
-  // never blind-retry across a reconnect - it could double-fire a
-  // non-idempotent method like turn/start. Unlike the read-only actions
-  // (listJobs and siblings, gated through requireReadyClient), the mutation
-  // outbox's own enqueueMutationIntent (stores/threads.ts) checks
-  // client.state itself and rejects synchronously with no ready-wait -
-  // representative of the whole outbox family (steer/queue/interrupt/
-  // drainAsSteer/promoteQueuedAsSteer/cancelQueued all funnel through the
-  // same gate).
-  test("rejects synchronously while reconnecting, unlike the read-only actions (representative outbox mutation)", async () => {
-    const fake = connectFakeClient();
+  // A message is durable before any transport, so it waits for the connection.
+  // A control judges state this client cannot see while it is away, so it is
+  // refused at once and leaves nothing behind to act later.
+  test("a control pressed while reconnecting is refused and stores nothing", async () => {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await threadsStore.getState().ensureThread("ref_a");
+    const before = fake.calls.length;
     fake.emitStateChange("reconnecting");
 
-    await expect(threadsStore.getState().send("ref_a", "hello")).rejects.toThrow(
-      /cannot enqueue mutation while reconnecting/,
-    );
-    expect(fake.calls).toHaveLength(0); // never sent
+    await expect(threadsStore.getState().interrupt("ref_a")).rejects.toBeInstanceOf(Error);
+    await expect(threadsStore.getState().drainAsSteer("ref_a", "words")).rejects.toBeInstanceOf(Error);
+    expect(await storage.listOutbox()).toEqual([]);
+    expect(fake.calls).toHaveLength(before);
   });
 });
 
