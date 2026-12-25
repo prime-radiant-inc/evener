@@ -308,7 +308,7 @@ type WebConfig struct {
 }
 
 // CreationIdempotencyAvailable reports whether the creation store opened cleanly
-// and can accept keyed thread/start mutations.
+// and can accept keyed thread/start and thread/fork mutations.
 func (c WebConfig) CreationIdempotencyAvailable() bool {
 	return c.CreationStore != nil && c.CreationStoreErr == nil
 }

@@ -186,7 +186,7 @@ extension WireMethod where Params == ThreadResumeParams, Result == ThreadResumeR
 }
 
 extension WireMethod where Params == ThreadForkParams, Result == ThreadForkResponse {
-    /// Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model.
+    /// Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. An optional `clientMutationId` (features.threadForkIdempotency) makes the request safe to repeat: the same id with the same parameters answers with the fork it already made, and with other parameters it is refused.
     public static var threadFork: WireMethod<ThreadForkParams, ThreadForkResponse> { WireMethod<ThreadForkParams, ThreadForkResponse>("thread/fork") }
 }
 
