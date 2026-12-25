@@ -74,7 +74,7 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	askPending := envelope.PendingQuestion != nil
 	pendingQuestion := envelope.PendingQuestion
 	pendingEscalations := envelope.PendingEscalations
-	statusType := appStatus(status.State, processing)
+	statusType := s.compactingStatusLocked(appStatus(status.State, processing))
 	// A failure summary describes the failed turn the session rests on, so it
 	// shows only while the status says so: the next turn moves the status
 	// before any facet re-samples the summary (S1c). The one summary a working
@@ -488,8 +488,10 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 	// its handler and state gate to report that the action is currently safe.
 	// A client reading a status and the capabilities beside it is reading one
 	// decision, so no window can open where the two describe different threads.
-	status := appStatus(state, processing)
-	active := status == appwire.ThreadStatusActive
+	status := s.compactingStatusLocked(appStatus(state, processing))
+	// A compaction makes the thread active, but no turn stands in the way of a
+	// message or a clear: both are taken while it runs.
+	active := status == appwire.ThreadStatusActive && (s.processing || s.appCompactingThreadID == "")
 	closed := status == appwire.ThreadStatusClosed
 	if s.acpHarness != "" {
 		live := !closed && s.appEnvelope.Failure == nil
@@ -615,6 +617,17 @@ func (s *Server) ensureAppProjectorLocked(threadID string) {
 		ref = appwire.Ref{SourceID: s.appSourceID, ThreadID: threadID}.String()
 	}
 	s.appProjector = appprojector.NewAppEventProjector(threadID, ref)
+}
+
+// compactingStatusLocked is status with the running compaction in it: a thread
+// that rests between turns is active while its session compacts at a client's
+// request. Every status the root publishes or serves goes through it. Callers
+// hold s.mu.
+func (s *Server) compactingStatusLocked(status string) string {
+	if s.appCompactingThreadID != "" && appwire.IsRestingThreadStatus(status) {
+		return appwire.ThreadStatusActive
+	}
+	return status
 }
 
 // appStatus is the daemon's ONE answer to "what is this thread doing". The

@@ -149,6 +149,7 @@ type serveServer interface {
 	// SetProcessingTurn publishes a running execution's TurnID; serve
 	// installs it as each session's execution-started func.
 	SetProcessingTurn(string)
+	SetCompacting(threadID string, running bool)
 	SetState(string)
 	SetCancelFunc(context.CancelFunc)
 	SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions)
