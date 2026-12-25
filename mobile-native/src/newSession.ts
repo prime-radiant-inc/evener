@@ -578,7 +578,6 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			);
 			set({ submitting: true, error: null, diagnostic: null });
 			let startDispatched = false;
-			let retriesUnconfirmedStart = false;
 			creationRequested = false;
 			try {
 				const pluginSelection = pluginSelectionFromOverrides(launchOverrides);
@@ -612,8 +611,6 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				const previousContent = unconfirmedContent;
 				const previousMutationId = clientMutationId;
 				const previousBlocked = lastStartBlocked;
-				// A key is kept only while the start it went out with is unconfirmed.
-				retriesUnconfirmedStart = retryId !== null && retryId === previousMutationId;
 				// Recorded before the save, which marks the saved draft unconfirmed
 				// only while its content is what this start sends.
 				unconfirmedContent = currentContent;
@@ -680,11 +677,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				const wireMessage = error instanceof WireError ? error.message : "";
 				// The hub says when it refused a start before any session existed
 				// (#3184): the draft isn't one that may have started, so Start stays.
-				// A hub that could not reach the host speaks only for this press: an
-				// earlier unconfirmed one may have started there, so its key stays.
-				const leavesEarlierStartUnconfirmed =
-					retriesUnconfirmedStart && error instanceof WireError && error.evenerErrorInfo === "sessionUnavailable";
-				if (startDispatched && data?.mutationOutcome === "notAccepted" && !leavesEarlierStartUnconfirmed) {
+				if (startDispatched && data?.mutationOutcome === "notAccepted") {
 					unconfirmedContent = null;
 					clientMutationId = null;
 					lastStartBlocked = false;
