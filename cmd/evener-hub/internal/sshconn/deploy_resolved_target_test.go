@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -135,12 +135,12 @@ func TestEnsureFreshHostPushDeployRecordsTarget(t *testing.T) {
 	}
 }
 
-// TestInstallerPreservesSymlinkedInstallLayout pins the round-eight High
-// that the installer fallback canonicalized the user-facing `bin/evener` symlink
-// to the real binary under `share/evener/bin` before deriving BINDIR. installerDirs
-// then produced nested paths like share/evener/bin/share/evener/bin and installed
-// to the wrong location. The run target and BINDIR must be the user-facing symlink
-// and its directory; only identity checks may canonicalize.
+// An installer deploy with no configured evener_path installs over the evener
+// the host already has. That one lives outside the installer's default
+// directory here, so a deploy that stopped looking for it would show. The run
+// target and BINDIR are the user-facing symlink and its directory, never the
+// binary it points to: deriving BINDIR from that would nest a second share
+// layout inside the first.
 func TestInstallerPreservesSymlinkedInstallLayout(t *testing.T) {
 	origSHA, origDirty, origChannel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
 	t.Cleanup(func() {
@@ -148,8 +148,8 @@ func TestInstallerPreservesSymlinkedInstallLayout(t *testing.T) {
 	})
 	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = "newsha", "", "snapshot"
 
-	const link = "/home/dev/.local/bin/evener"
-	const canonical = "/home/dev/.local/share/evener/bin/evener"
+	const link = "/usr/local/bin/evener"
+	const canonical = "/usr/local/share/evener/bin/evener"
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"} // no evener_path
 	var installerJoined string
 	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
