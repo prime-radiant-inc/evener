@@ -550,9 +550,11 @@ struct MutationRuntimeTests {
         let (_, stop) = try await loseStop(runtime)
         answerReadsAndStarts { savedRead(harness: "codex") }
         await runtime.connected(generation: 2)
+        // The message starts the read that settles the Stop: the scan leaves a
+        // Stop with nothing behind it alone.
         let next = try runtime.submit(.send, to: testTarget, input: text("next"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(stop.clientMutationId) == nil })
         await scanPastBackoff(runtime)
-        #expect(runtime.store.outbox(stop.clientMutationId) == nil)
         #expect(runtime.store.outbox(next.clientMutationId)?.state == .submitting)
         #expect(connection.calls(to: .turnStart).isEmpty)
         #expect(connection.calls(to: .threadResume).isEmpty)
