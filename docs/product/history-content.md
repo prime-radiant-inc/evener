@@ -461,6 +461,28 @@ Keeping both paths carries two response contracts and two merge policies;
 remove that compatibility path only when legacy methods and their clients are
 retired together.
 
+## Older pages after a re-read
+
+A client holds an unbroken run of rows down from the live end and one cursor
+for what is older. A latest-window read that merges into held rows returns a
+cursor of its own, for the rows below its window. One rule decides which of
+the two continues, on the web and in the Expo app
+([`olderFrontier.ts`](../../appwire-client/typescript/olderFrontier.ts)):
+
+- The held cursor continues while held rows reach further back than the
+  window. It points below everything held, so nothing is loaded twice.
+- The read's cursor continues when the window reaches at least as far back,
+  or when a hub refused the held cursor. A hub names cursors for its own run,
+  so a restart refuses every earlier one. A cursor counts as good until it is
+  refused.
+
+A refused page re-reads the latest window and asks again in the same scroll
+with the read's cursor. A second refusal ends the attempt; the next scroll
+starts over. The rows held below the window stay on screen. When the thread
+advertises `pageBefore`, the request also names the oldest of them as `before`,
+which moves the cursor past them. Any other hub pages down through them, and
+each row merges into the copy already held.
+
 ## Browser transcript cache
 
 The browser caches recorded history by session, turn and item. The

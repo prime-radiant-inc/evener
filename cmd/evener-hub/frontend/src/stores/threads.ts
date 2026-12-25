@@ -71,8 +71,11 @@ import {
   mutationErrorData,
   notificationPreservesConversation,
   notificationRoutingKey,
+  olderFrontierOf,
+  olderPageBefore,
   pruneBackgroundHistoryBodies,
   readDisposition,
+  refuseOlderCursor,
   resolvePendingEscalation,
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
@@ -452,7 +455,9 @@ export interface ThreadsStoreState {
   // default (no opts) is the lean includeTurns:false read.
   watchThread(ref: string, opts?: { includeTurns?: boolean }): Promise<void>;
   releaseWatchedThread(ref: string): void;
-  loadOlderTurns(ref: string): Promise<void>;
+  /** `afterRefusal` marks the one page that follows a refused cursor's re-read:
+   * refused again, it waits for the next demand. */
+  loadOlderTurns(ref: string, afterRefusal?: boolean): Promise<void>;
   // skillNames carries the composer's canonical skill selections for the
   // request. It is gated: a non-empty selection requires the target's
   // advertised capabilities.skillInput to be true, and a refusal throws
@@ -8929,7 +8934,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     await threadsStore.getState().refreshThread(ref);
   },
 
-  async loadOlderTurns(ref) {
+  async loadOlderTurns(ref, afterRefusal = false) {
     beginHistoryHold(ref);
     try {
       // A shell's cursor belongs to whichever window the reconcile settles on;
@@ -8974,6 +8979,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (!capturedCursor && !gap) return;
       const savedPageRequest = savedFallbackPageParams(model, ref, gap?.before);
       const local = localOutlineSession(ref);
+      // The durable range has its own edge; only a memory-held one is rebased.
+      const rebase = !local && model.capabilities?.pageBefore ? olderPageBefore(model) : undefined;
       const publish = (next: ThreadModel) => {
         advanceOlderPageGeneration(ref, capturedPageGeneration);
         putThreadModel(ref, next);
@@ -8986,7 +8993,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       };
       // A memory-only page can be older than the latest authoritative read.
       // If the model rejects it, ask for the range again under that read.
-      if (!local && capturedCursor && !gap && !savedPageRequest) {
+      if (!local && capturedCursor && !gap && !savedPageRequest && !rebase) {
         const held = takePrefetchedOlderPage(ref, capturedCursor);
         if (held) {
           const merged = mergeOlderItemPage(model, held);
@@ -8998,12 +9005,19 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       }
       let page: OlderPage | undefined;
       try {
-        const params = savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before);
+        const params = savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before ?? rebase);
         page = await readOlderPage(client, params, stillOwned);
       } catch (error) {
         if (isStaleCursorError(error)) {
           if (!stillOwned()) return;
+          const refused = threadsStore.getState().threads.get(ref);
+          if (refused && capturedCursor && !savedPageRequest) putThreadModel(ref, refuseOlderCursor(refused));
+          if (afterRefusal) return;
           await refreshTrackedThread(client, capturedEpoch, capturedRef, true);
+          // The demand goes on from the read's cursor, if the read brought one.
+          const reread = threadsStore.getState().threads.get(ref);
+          if (reread?.olderCursor && olderFrontierOf(reread) !== "unknown")
+            await threadsStore.getState().loadOlderTurns(ref, true);
           return;
         }
         throw error;

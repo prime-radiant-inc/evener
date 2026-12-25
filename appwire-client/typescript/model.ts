@@ -584,6 +584,10 @@ export interface ThreadModel {
    * field, treating an absent value as `"unknown"` (olderFrontierOf).
    */
   olderFrontier?: OlderFrontier;
+  /** The oldest row held without a gap up to the live end, when olderCursor
+   * stands above it: a hub that pages from a position is asked from here, so
+   * no held row is loaded again (olderPageBefore). Never saved. */
+  olderRebase?: ThreadItemPosition;
   lastFrameAt: number; // liveness input
   // The in-flight model-call retry, when one is pending (evener/thread/modelRetry).
   // Liveness input, and deliberately NOT a lastFrameAt restamp: the model has
