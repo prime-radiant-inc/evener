@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -140,68 +141,171 @@ func TestLocalDaemonErrorMappingRemainingBranches(t *testing.T) {
 	}
 }
 
+// localRefRejectionKind says what a call reports when its ref names no entry.
+type localRefRejectionKind int
+
+const (
+	// refRejectionPlain refuses a missing ref with a session-unavailable wire
+	// error and no mutation outcome. StartTurn is here: it carries a mutation
+	// id but returns the raw entry error without marking it not accepted.
+	refRejectionPlain localRefRejectionKind = iota
+	// refRejectionMutation refuses a missing ref as a terminal not-accepted
+	// mutation carrying the caller's mutation id.
+	refRejectionMutation
+)
+
 func TestLocalDaemonSourceRejectsUnknownReferenceAcrossRPCSurface(t *testing.T) {
-	s := NewLocalDaemonSource("local", nil, nil)
+	const mutationID = "mutation-ref-rejection"
 	ctx := context.Background()
-	ref := "local:missing"
-	calls := map[string]func() error{
-		"read":  func() error { _, err := s.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref}); return err },
-		"turns": func() error { _, err := s.ListTurns(ctx, appwire.ThreadTurnsListParams{Ref: ref}); return err },
-		"start turn": func() error {
-			_, err := s.StartTurn(ctx, appwire.TurnStartParams{ClientMutationID: "test-mutation", Ref: ref})
+	calls := []struct {
+		name string
+		kind localRefRejectionKind
+		call func(s *LocalDaemonSource, ref string) error
+	}{
+		{"read", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref})
 			return err
-		},
-		"steer": func() error {
-			_, err := s.SteerTurn(ctx, appwire.TurnSteerParams{ClientMutationID: "test-mutation", Ref: ref})
+		}},
+		{"turns", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.ListTurns(ctx, appwire.ThreadTurnsListParams{Ref: ref})
 			return err
-		},
-		"resolve": func() error { return s.ResolveSandboxEscalation(ctx, appwire.SandboxEscalationResolveParams{Ref: ref}) },
-		"interrupt": func() error {
-			_, err := s.InterruptTurn(ctx, appwire.TurnInterruptParams{ClientMutationID: "test-mutation", Ref: ref})
+		}},
+		{"start turn", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.StartTurn(ctx, appwire.TurnStartParams{ClientMutationID: mutationID, Ref: ref})
 			return err
-		},
-		"queue": func() error {
-			_, err := s.QueueTurn(ctx, appwire.TurnQueueParams{ClientMutationID: "test-mutation", Ref: ref})
+		}},
+		{"steer", refRejectionMutation, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.SteerTurn(ctx, appwire.TurnSteerParams{ClientMutationID: mutationID, Ref: ref})
 			return err
-		},
-		"drain": func() error {
-			_, err := s.DrainAsSteer(ctx, appwire.TurnDrainAsSteerParams{ClientMutationID: "test-mutation", ExpectedQueueRevision: 0, Ref: ref})
+		}},
+		{"resolve", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			return s.ResolveSandboxEscalation(ctx, appwire.SandboxEscalationResolveParams{Ref: ref})
+		}},
+		{"interrupt", refRejectionMutation, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.InterruptTurn(ctx, appwire.TurnInterruptParams{ClientMutationID: mutationID, Ref: ref})
 			return err
-		},
-		"compact":  func() error { return s.CompactThread(ctx, appwire.ThreadCompactStartParams{Ref: ref}) },
-		"shutdown": func() error { return s.ShutdownThread(ctx, appwire.ThreadShutdownParams{Ref: ref}) },
-		"model":    func() error { return s.SetThreadModel(ctx, appwire.ThreadModelSetParams{Ref: ref}) },
-		"effort":   func() error { return s.SetThreadReasoningEffort(ctx, appwire.ThreadReasoningEffortSetParams{Ref: ref}) },
-		"name":     func() error { return s.SetThreadName(ctx, appwire.ThreadNameSetParams{Ref: ref}) },
-		"goal":     func() error { _, err := s.GoalSet(ctx, appwire.GoalSetParams{Ref: ref}); return err },
-		"clear": func() error {
+		}},
+		{"queue", refRejectionMutation, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.QueueTurn(ctx, appwire.TurnQueueParams{ClientMutationID: mutationID, Ref: ref})
+			return err
+		}},
+		{"drain", refRejectionMutation, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.DrainAsSteer(ctx, appwire.TurnDrainAsSteerParams{ClientMutationID: mutationID, ExpectedQueueRevision: 0, Ref: ref})
+			return err
+		}},
+		{"promote queued", refRejectionMutation, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.PromoteQueuedAsSteer(ctx, appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: mutationID, Ref: ref})
+			return err
+		}},
+		{"cancel queued", refRejectionMutation, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.CancelQueued(ctx, appwire.TurnCancelQueuedParams{ClientMutationID: mutationID, Ref: ref})
+			return err
+		}},
+		{"compact", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			return s.CompactThread(ctx, appwire.ThreadCompactStartParams{Ref: ref})
+		}},
+		{"shutdown", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			return s.ShutdownThread(ctx, appwire.ThreadShutdownParams{Ref: ref})
+		}},
+		{"model", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			return s.SetThreadModel(ctx, appwire.ThreadModelSetParams{Ref: ref})
+		}},
+		{"effort", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			return s.SetThreadReasoningEffort(ctx, appwire.ThreadReasoningEffortSetParams{Ref: ref})
+		}},
+		{"name", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			return s.SetThreadName(ctx, appwire.ThreadNameSetParams{Ref: ref})
+		}},
+		{"goal", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.GoalSet(ctx, appwire.GoalSetParams{Ref: ref})
+			return err
+		}},
+		{"clear", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
 			_, err := s.ClearThread(ctx, appwire.ThreadClearParams{Ref: ref, ClientMutationID: "clear-mutation", ExpectedInstanceID: "session"})
 			return err
-		},
-		"tasks": func() error { _, err := s.ListTasks(ctx, appwire.TaskListParams{Ref: ref}); return err },
-		"jobs":  func() error { _, err := s.ListJobs(ctx, appwire.JobsListParams{Ref: ref}); return err },
-		"jobOutput": func() error {
+		}},
+		{"tasks", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.ListTasks(ctx, appwire.TaskListParams{Ref: ref})
+			return err
+		}},
+		{"jobs", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.ListJobs(ctx, appwire.JobsListParams{Ref: ref})
+			return err
+		}},
+		{"jobOutput", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
 			_, err := s.JobOutput(ctx, appwire.JobsOutputParams{Ref: ref, JobID: "job_1"})
 			return err
-		},
-		"jobGet": func() error {
+		}},
+		{"jobGet", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
 			_, err := s.JobGet(ctx, appwire.JobsGetParams{Ref: ref, JobID: "job_1"})
 			return err
-		},
-		"subscribe": func() error { _, err := s.SubscribeThread(ctx, appwire.ThreadReadParams{Ref: ref}); return err },
+		}},
+		{"subscribe", refRejectionPlain, func(s *LocalDaemonSource, ref string) error {
+			_, err := s.SubscribeThread(ctx, appwire.ThreadReadParams{Ref: ref})
+			return err
+		}},
 	}
-	for name, call := range calls {
-		t.Run(name, func(t *testing.T) {
-			if err := call(); err == nil {
-				t.Fatal("expected error")
-			}
-		})
+	refs := []struct {
+		name, ref string
+		missing   bool
+		foreign   bool
+	}{
+		{name: "missing", ref: "local:missing", missing: true},
+		{name: "malformed", ref: "not-a-valid-ref"},
+		{name: "foreign", ref: "remote:present", foreign: true},
 	}
-	if _, err := s.entryForRef("broken", ""); err == nil {
-		t.Fatal("malformed ref accepted")
-	}
-	if _, err := s.entryForRef("other:thread", ""); err == nil {
-		t.Fatal("foreign ref accepted")
+	for _, tc := range calls {
+		for _, rc := range refs {
+			t.Run(tc.name+"/"+rc.name, func(t *testing.T) {
+				var dials atomic.Int32
+				daemon := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dials.Add(1) }))
+				t.Cleanup(daemon.Close)
+				s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+					return []LocalDaemonEntry{{Entry: rendezvous.Entry{
+						Protocol:  appwire.ProtocolVersion,
+						Endpoint:  "ws" + strings.TrimPrefix(daemon.URL, "http"),
+						SourceID:  "local",
+						ThreadID:  "present",
+						SessionID: "present",
+					}}}
+				}, daemon.Client())
+
+				err := tc.call(s, rc.ref)
+
+				if err == nil {
+					t.Fatal("ref accepted")
+				}
+				if got := dials.Load(); got != 0 {
+					t.Fatalf("a rejected ref dialed the daemon %d times", got)
+				}
+				if got := errors.Is(err, ErrSourceNotFound); got != rc.foreign {
+					t.Fatalf("errors.Is(ErrSourceNotFound) = %v, want %v (error %T)", got, rc.foreign, err)
+				}
+				var wire appwire.WireError
+				isWire := errors.As(err, &wire)
+				if isWire != rc.missing {
+					t.Fatalf("errors.As(WireError) = %v, want %v (error %T)", isWire, rc.missing, err)
+				}
+				if !rc.missing {
+					return
+				}
+				data, ok := wire.Data.(appwire.ErrorData)
+				if !ok || data.EvenerErrorInfo != appwire.ErrorSessionUnavailable {
+					t.Fatalf("wire error = %#v, want session unavailable", wire)
+				}
+				if tc.kind == refRejectionMutation {
+					if data.ClientMutationID != mutationID ||
+						data.MutationOutcome != appwire.MutationOutcomeNotAccepted ||
+						data.RetryDisposition != appwire.RetryDispositionNone {
+						t.Fatalf("wire error = %#v, want terminal rejection for %q", wire, mutationID)
+					}
+					return
+				}
+				if data.ClientMutationID != "" || data.MutationOutcome != "" {
+					t.Fatalf("wire error = %#v, want no mutation outcome", wire)
+				}
+			})
+		}
 	}
 }
 
