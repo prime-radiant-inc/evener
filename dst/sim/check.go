@@ -481,6 +481,11 @@ func (r *Runner) accepted() map[string]bool {
 					} `json:"input"`
 				} `json:"payload"`
 			} `json:"journal"`
+			Pending map[string]struct { // holds the text also of a queued message that was turned into a steer
+				Input []struct {
+					Text string `json:"text"`
+				} `json:"input"`
+			} `json:"pending_executions"`
 		}
 		b, err := os.ReadFile(f)
 		if err != nil || json.Unmarshal(b, &j) != nil {
@@ -490,6 +495,13 @@ func (r *Runner) accepted() map[string]bool {
 			for _, x := range e.Payload.Input {
 				for _, m := range markersIn(x.Text) {
 					out[m] = out[m] || e.State != "terminal"
+				}
+			}
+		}
+		for _, e := range j.Pending {
+			for _, x := range e.Input {
+				for _, m := range markersIn(x.Text) {
+					out[m] = true
 				}
 			}
 		}
