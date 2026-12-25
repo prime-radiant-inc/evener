@@ -1188,6 +1188,61 @@ func TestToolRegistry_Register_RecoversPanicInSchemaCompilation(t *testing.T) {
 	}
 }
 
+func TestRegister_KeepsExecuteThatIsAlreadySet(t *testing.T) {
+	var executeCalls, execCalls int
+	r := NewRegistry()
+	if err := r.Register(RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "preset_execute", Description: "x"},
+		Execute: func(context.Context, any) (any, error) {
+			executeCalls++
+			return "direct", nil
+		},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			execCalls++
+			return "from-exec", nil
+		},
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	got := r.Get("preset_execute")
+	if got == nil {
+		t.Fatal("tool not registered")
+	}
+	out, err := got.Execute(context.Background(), map[string]any{})
+	if err != nil || out != "direct" {
+		t.Fatalf("Execute = %v, %v, want the preset Execute's result", out, err)
+	}
+	if executeCalls != 1 || execCalls != 0 {
+		t.Fatalf("calls: Execute=%d Exec=%d, want 1 and 0", executeCalls, execCalls)
+	}
+}
+
+func TestRegister_BridgedExecuteRejectsNonMapArgs(t *testing.T) {
+	var execCalls int
+	r := NewRegistry()
+	if err := r.Register(RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "bridge_reject", Description: "x"},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			execCalls++
+			return "ok", nil
+		},
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	got := r.Get("bridge_reject")
+	if got == nil {
+		t.Fatal("tool not registered")
+	}
+	for _, args := range []any{"not-a-map", nil, []any{"x"}} {
+		if _, err := got.Execute(context.Background(), args); err == nil {
+			t.Errorf("Execute(%#v) succeeded, want an error for non-map arguments", args)
+		}
+	}
+	if execCalls != 0 {
+		t.Fatalf("Exec ran %d times for rejected arguments, want 0", execCalls)
+	}
+}
+
 func TestRegister_ReusesCompiledSchemaOnReregistration(t *testing.T) {
 	// Regression test: registerCoreTools re-registers tools that were already
 	// registered by NewRegistry. Previously, each Register call recompiled
