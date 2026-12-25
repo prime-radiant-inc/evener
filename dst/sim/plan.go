@@ -175,7 +175,7 @@ func Generate(seed uint64, kinds Kinds) Plan {
 		p.Slow = r.in(5, 400)
 	}
 	p.Think = r.pickInt(0, 0, 200, 3000, 20000)
-	g := &generator{r: &r, p: &p, features: uses, down: map[string]int64{}}
+	g := &generator{r: &r, p: &p, features: uses, down: map[string]int64{}, came: map[string]bool{}}
 	for _, f := range uses {
 		if f.Settings != nil {
 			p.Settings += f.Settings(g)
@@ -219,7 +219,8 @@ func (c ClientPlan) profile() string {
 type generator struct {
 	r        *rng
 	p        *Plan
-	features []*Feature // the ones this plan uses
+	features []*Feature      // the ones this plan uses
+	came     map[string]bool // of these, the ones that made a step
 	at       int64
 	rest     int64 // how long nothing happens before the next step
 	marker   int
