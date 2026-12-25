@@ -1,0 +1,53 @@
+{
+ "name": "message-sent-while-the-conversation-cannot-be-read",
+ "guards": "^(unanswered|lost|repeated|stuck|refused|harness)",
+ "seed": 1026042,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 199,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [wait 1374]"
+  },
+  {
+   "at": 424,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [ask]",
+   "mode": "queue"
+  },
+  {
+   "at": 6112,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 8270,
+   "do": "badfile",
+   "chat": 1,
+   "text": "transcript.jsonl$",
+   "mode": "read",
+   "for": 36880
+  },
+  {
+   "at": 8722,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m11 [say]"
+  }
+ ],
+ "uses": [
+  "disk"
+ ],
+ "wake": true
+}
