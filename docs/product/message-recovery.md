@@ -62,6 +62,11 @@ gets another history check after a minute. A new send, a peer notification,
 reconnect or renewed focus wakes recovery immediately. A failed check stays
 eligible for the next scan. Waiting never authorizes a resend.
 
+A message that the browser reopens by itself after a history check keeps its
+place among the messages of its session. The messages behind it wait, however
+often the check repeats. A **Retry** that a person presses moves the message to
+the end.
+
 On connection or reconnect, the browser runs at most two offscreen history
 recovery reads at once. Open panes and independent watches read immediately.
 Opening a retained conversation starts its queued read or reuses the read
@@ -90,7 +95,11 @@ identity and attempt evidence as the wire's one retained evidence row, so a
 late receipt or refusal still reconciles through it, whichever generation the
 authoritative feed names; repeated requeues bound retention to that one
 evidence row beside the live successor, and the wire's settlement or removal
-retires it with the rest.
+retires it with the rest. The live successor always owns the row and its
+controls, whether a press or an automatic history check requeued the message
+and wherever the evidence row sorts. When a daemon stops before it settles such
+a message, its saved session cannot prove the outcome: Retry stays disabled,
+and **Edit message** and **Remove from queue** let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
