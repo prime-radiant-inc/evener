@@ -69,6 +69,7 @@ var _ = Register(&Feature{
 
 // copying is a copy that was asked for.
 type copying struct {
+	born time.Duration // when it was asked for
 	Step
 	from   int         // the conversation that it is made of
 	before string      // the message that it is made up to; "" for a copy of the whole
@@ -225,6 +226,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		if source == nil || s == nil {
 			return
 		}
+		s.born = asked
 		first := ""
 		if s.typed != nil || s.params != "" {
 			first = markerOf(s.Text)
@@ -355,7 +357,7 @@ func (r *Runner) checkCopy(c *Chat, rec, source *Record) {
 	for _, e := range source.Entries {
 		if e.Kind == "USER_INPUT" {
 			if whole {
-				if e.At.After(Epoch.Add(c.Born - 2*time.Second)) {
+				if e.At.After(Epoch.Add(c.copying.born - 2*time.Second)) {
 					break
 				}
 			} else if slices.Contains(markersIn(e.Text), c.copying.before) {
