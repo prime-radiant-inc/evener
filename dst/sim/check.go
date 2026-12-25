@@ -861,7 +861,7 @@ func (r *Runner) cutInTurn(c *Call) bool {
 		if e.at < c.At {
 			return e.at >= c.At-underWay // the answer found nobody
 		}
-		if c.Done && e.at > c.Ended+(unsynced+tenth).Microseconds() {
+		if c.Done && e.at > c.Ended+(unsynced+tenth).Microseconds()+r.heldUp() {
 			return false
 		}
 		return c.Did != "say" || slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
@@ -914,18 +914,25 @@ func (r *Runner) diedUnsaved(session string, from, to time.Duration) bool {
 	})
 }
 
+// heldUp is how long this run may keep a daemon from writing down an answer
+// that it has, in microseconds.
+func (r *Runner) heldUp() int64 {
+	held := int64(0)
+	if r.Plan.Lag > 0 {
+		held = 4e6 // a goroutine may get no processor for that long
+	}
+	for _, s := range r.Plan.Steps { // a step that waits for a moment of the daemon can hold it there
+		if s.When != nil && s.When.On == "daemon" {
+			held = max(held, s.When.For*1000)
+		}
+	}
+	return held
+}
+
 // disturbed reports whether the daemon that asked for this answer was killed
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
-	saving := int64(3e5)
-	if r.Plan.Lag > 0 {
-		saving += 4e6 // a goroutine may get no processor for that long
-	}
-	for _, s := range r.Plan.Steps { // a daemon that is held has not come to write it
-		if s.When != nil && s.When.On == "daemon" {
-			saving = max(saving, 3e5+s.When.For*1000)
-		}
-	}
+	saving := 3e5 + r.heldUp()
 	for _, d := range r.Ends {
 		// A request on its way outlives the daemon that sent it.
 		from, until := c.At-underWay, d.At
