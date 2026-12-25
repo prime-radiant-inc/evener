@@ -109,6 +109,7 @@ struct PendingBubble: View, Equatable {
 
     private var symbol: String {
         switch pending.state {
+        case _ where pending.awaitsHistory: "clock"
         case .sending: "arrow.up.circle"
         case .queued, .nextTurn: "clock"
         case .held: "pause.circle"
@@ -119,6 +120,7 @@ struct PendingBubble: View, Equatable {
     private var state: Text {
         let words: Text =
             switch pending.state {
+            case _ where pending.awaitsHistory: Text("Conversation couldn’t load")
             case .sending: Text("Sending", comment: "Under a message on its way to the hub.")
             case .queued: Text("Queued", comment: "Under a message waiting in the session's queue for the turn to end.")
             case .nextTurn: Text("Delivers with the next turn", comment: "Under a message the session has while no turn runs.")
