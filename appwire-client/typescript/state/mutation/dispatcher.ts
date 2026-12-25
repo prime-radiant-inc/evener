@@ -192,6 +192,9 @@ export interface MutationDispatcherOptions<A extends MutationAttachmentRef = Mut
   // after any reconnect hydration, rather than once at durable enqueue.
   prepareHumanNoteResponse?: (record: MutationOutboxRecord<A>) => (response: NotesHumanSetResponse) => void;
   onHumanNoteReconciled?: (record: MutationRecord<A>) => void;
+  // Fired when a receipt proves the record's delivery, before any of the
+  // settlement's writes, so a host knows it even when storage refuses them.
+  onDelivered?: (record: MutationOutboxRecord<A>) => void;
   // Turns a dehydrated record into the payload a dispatch or replay would
   // send. Runs before any attempt evidence is written, so a record whose bytes
   // cannot be hydrated is judged on its own merits instead of looking like a
@@ -210,6 +213,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   readonly #onClearResponse: NonNullable<MutationDispatcherOptions<A>["onClearResponse"]>;
   readonly #prepareHumanNoteResponse: NonNullable<MutationDispatcherOptions<A>["prepareHumanNoteResponse"]>;
   readonly #onHumanNoteReconciled: NonNullable<MutationDispatcherOptions<A>["onHumanNoteReconciled"]>;
+  readonly #onDelivered: NonNullable<MutationDispatcherOptions<A>["onDelivered"]>;
   readonly #hydratePayload: MutationDispatcherOptions<A>["hydratePayload"];
   readonly #dispatching = new Map<string, Promise<void>>();
   readonly #requestedRuns = new Map<string, number>();
@@ -238,6 +242,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     this.#onClearResponse = options.onClearResponse ?? (() => undefined);
     this.#prepareHumanNoteResponse = options.prepareHumanNoteResponse ?? (() => () => undefined);
     this.#onHumanNoteReconciled = options.onHumanNoteReconciled ?? (() => undefined);
+    this.#onDelivered = options.onDelivered ?? (() => undefined);
     this.#hydratePayload = options.hydratePayload;
   }
 
@@ -707,6 +712,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
           return "stop";
         applyHumanNoteResponse?.({ note: result.note, receipt });
       }
+      this.#onDelivered(record);
       // A drain's own receipt names the queue intents it consumed (durable
       // across a replay, unlike a live push): settle them the same way any
       // other authoritative feed does, through reconcileIdentities -- BEFORE

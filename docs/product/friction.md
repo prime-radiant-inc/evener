@@ -352,7 +352,8 @@ dispatcher's admission and refuses when this tab can see an earlier undelivered
 or in-flight durable send for the same ref, but it carries none of the durable
 row's guarantees. Three gaps remain. (1) Per-ref ordering: the guard reads this
 tab's in-memory snapshot — its own enqueues plus any non-canceled rows a
-successful outbox read has observed — so a durable row another tab wrote after
+successful outbox read has observed, less the rows whose delivery the daemon has
+proven — so a durable row another tab wrote after
 this page's last successful read, a row from a previous session this page never
 read, or a concurrent enqueue in another tab still in flight is invisible, and a
 later send can reach the daemon ahead of an earlier undelivered one for the ref.

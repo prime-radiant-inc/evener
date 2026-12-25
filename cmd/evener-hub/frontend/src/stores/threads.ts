@@ -1793,16 +1793,16 @@ let dispatchReadyClient: AppwireClientLike | null = null;
 let dispatchReadyEpoch = -1;
 const dispatchableMutationRefs = new Set<string>();
 // Per ref, the clientMutationIds of that ref's durably committed rows this tab
-// has not yet proven handled. The fallback's ordering guard asks exactly one
+// has not yet seen settled. The fallback's ordering guard asks exactly one
 // question - does this ref have a committed row that has not been delivered? -
-// and this map answers it with the rows themselves rather than a boolean that
-// has to be guessed at. Deliberately NOT the mutation pins: that is a
+// and this map answers it, less the rows in provenDeliveries, with the rows
+// themselves rather than a boolean that has to be guessed at. Deliberately NOT the mutation pins: that is a
 // retention pin, and a canceled row (which leaves only on an explicit Retry or
 // the thread going away) keeps a ref pinned with nothing left to deliver.
 //   - a commit whose row is not born-canceled adds that row's id (every writer
 //     can name its row: the send funnel from the record, the recovery writes
 //     from the record they create or the id they reopen);
-//   - a settle that proves delivery (settleReceipt / settleApplied) removes it;
+//   - a settle write that landed (settleReceipt / settleApplied) removes it;
 //   - a successful read replaces the ref's ids with the non-canceled rows it
 //     observed - also how a persisted row this tab never committed (a reload,
 //     another tab) enters the set;
@@ -1812,23 +1812,29 @@ const dispatchableMutationRefs = new Set<string>();
 //     storage is unreadable is precisely the reorder this guard exists to
 //     prevent.
 const undeliveredMutationIds = new Map<string, Set<string>>();
-// Whether the guard's question is answered yes for a ref, for the places that
-// want a bool (the fallback admission, disarmQuiescedMutationArm).
+// The ids whose delivery the daemon proved while their settle has not landed.
+// Storage that refuses the settle leaves the durable row reading as
+// undelivered, so the proof is kept beside the rows and outlives every read of
+// them. An id leaves when its row is settled or gone.
+const provenDeliveries = new Set<string>();
+// The guard's question for the fallback admission.
 function hasUndeliveredMutation(ref: string): boolean {
-  return (undeliveredMutationIds.get(ref)?.size ?? 0) > 0;
+  for (const id of undeliveredMutationIds.get(ref) ?? []) if (!provenDeliveries.has(id)) return true;
+  return false;
 }
 function noteUndeliveredMutation(ref: string, clientMutationId: string): void {
   const ids = undeliveredMutationIds.get(ref) ?? new Set<string>();
   ids.add(clientMutationId);
   undeliveredMutationIds.set(ref, ids);
 }
-// A proven delivery, from the two settle writes (see the runtime's storage
-// wiring). This is what clears a settled row - no read required, so a settle
+// A row that is settled or gone, from the two settle writes (see the runtime's
+// storage wiring) and every write that removes rows. This is what clears a settled row - no read required, so a settle
 // whose clearing refresh fails cannot leave the guard armed forever. Only the
 // id removal lives here; the read invalidation is separate and unconditional
 // (see noteMutationStateChange), because a settle for a row this tab never
 // registered still changed the ref's outbox.
 function noteHandledMutation(clientMutationId: string): void {
+  provenDeliveries.delete(clientMutationId);
   for (const [ref, ids] of undeliveredMutationIds) {
     if (!ids.delete(clientMutationId)) continue;
     if (ids.size === 0) undeliveredMutationIds.delete(ref);
@@ -1838,6 +1844,7 @@ function noteHandledMutation(clientMutationId: string): void {
 // exactly the rows that read observed as non-canceled work.
 function replaceUndeliveredMutations(ref: string, clientMutationIds: Iterable<string>): void {
   const ids = new Set(clientMutationIds);
+  for (const id of undeliveredMutationIds.get(ref) ?? []) if (!ids.has(id)) provenDeliveries.delete(id);
   if (ids.size === 0) undeliveredMutationIds.delete(ref);
   else undeliveredMutationIds.set(ref, ids);
 }
@@ -2129,7 +2136,7 @@ function foregroundDispatchReady(ref: string): boolean {
 // that set for its own sake, and the clause's absence only means "the client is
 // current and the ref is not fenced" - the admission the fallback needs. The
 // refs that DO hold durable work are covered separately, by the fallback's own
-// ordering guard: undeliveredMutationIds (the committed rows this tab has not
+// ordering guard: hasUndeliveredMutation (a committed row this tab has not
 // proven delivered) plus inflightDurableEnqueues (a durable enqueue for the ref
 // still in flight).
 function currentDispatchClient(
@@ -2567,25 +2574,31 @@ function getMutationRuntime(): MutationRuntime | null {
         if (isCurrentMutationRuntime(runtime)) threadsStore.setState({ mutationWriteStalled: waiting });
       },
     });
-  // A proven delivery is what resolves a committed row's id: the two settle
-  // writes are the only place this tab learns that a committed row reached the
-  // daemon. `settleReceipt` is the dispatcher's receipt commit and
-  // `settleApplied` the live-submission reconciliation. This is what clears a
-  // settled row: no read has to succeed for the guard to stand down. The
+  // A settle resolves a committed row's id. `settleReceipt` is the
+  // dispatcher's receipt commit and `settleApplied` the live-submission
+  // reconciliation. This is what clears a settled row: no read has to succeed
+  // for the guard to stand down. A settle that found no row resolves the id as
+  // well. A `settleApplied` that storage refuses still carries the authority's
+  // proof of delivery; the dispatcher's onDelivered carries a receipt's. The
   // invalidation is unconditional and comes with the settled record's own ref,
   // so a settle for a row this tab never registered still invalidates that
   // ref's in-flight reads (see noteMutationStateChange).
   const settleReceipt = storage.settleReceipt.bind(storage);
   storage.settleReceipt = async (clientMutationId, projectionState, queueEntryIds) => {
     const settled = await settleReceipt(clientMutationId, projectionState, queueEntryIds);
-    if (settled) noteHandledMutation(clientMutationId);
+    noteHandledMutation(clientMutationId);
     return settled;
   };
   const settleApplied = storage.settleApplied.bind(storage);
   storage.settleApplied = async (clientMutationId, options) => {
-    const settled = await settleApplied(clientMutationId, options);
-    if (settled) noteHandledMutation(clientMutationId);
-    return settled;
+    try {
+      const settled = await settleApplied(clientMutationId, options);
+      noteHandledMutation(clientMutationId);
+      return settled;
+    } catch (error) {
+      provenDeliveries.add(clientMutationId);
+      throw error;
+    }
   };
   // The settlement's wire sweep retires the wire's sibling rows from storage;
   // their in-memory registrations resolve through this listener, fired inside
@@ -2678,6 +2691,9 @@ function getMutationRuntime(): MutationRuntime | null {
     },
     onRefused: (record) => {
       if (isCurrentMutationRuntime(runtime)) publishUnsentMessage({ clientMutationId: effectiveWireId(record) });
+    },
+    onDelivered: (record) => {
+      provenDeliveries.add(record.clientMutationId);
     },
     onClearResponse: applyClearResponse,
     onHumanNoteReconciled: (record) => {
@@ -5544,7 +5560,7 @@ export function noteSaveWaits(ref: string): boolean {
 // fallback in enqueueMutationIntent and its no-IndexedDB branch. It re-earns the
 // admission the dispatcher would grant (currentDispatchClient, which re-checks
 // the wired client and the ref's fences) and refuses to jump earlier durable
-// work for the ref: undeliveredMutationIds holds the committed rows this tab has
+// work for the ref: hasUndeliveredMutation sees the committed rows this tab has
 // not proven delivered, and inflightDurableEnqueues counts durable enqueues
 // whose write has not settled yet. Returns the client to dispatch against, or
 // null when a fence or either ordering guard refuses it - the caller decides
@@ -5632,7 +5648,8 @@ async function trackOutboxWrite<T>(
 }
 
 // Remove a ref's dispatch arm once the ref is genuinely idle: it has no
-// undelivered durable work (a non-canceled outbox row) and no durable enqueue
+// unsettled durable work (a non-canceled outbox row, also one whose delivery is
+// proven but whose settle the dispatcher still owes) and no durable enqueue
 // still in flight. Ownership is deliberately NOT consulted - the arm is shared
 // state, and with ownership two clicks can each decline to remove it (A's
 // because B was still in flight at A's failure, B's because B never added it),
@@ -5642,7 +5659,7 @@ async function trackOutboxWrite<T>(
 // whose only row is canceled (which leaves only on an explicit Retry or the
 // thread going away) stays pinned forever.
 function disarmQuiescedMutationArm(ref: string): void {
-  if (!hasUndeliveredMutation(ref) && (inflightDurableEnqueues.get(ref) ?? 0) === 0) {
+  if (!undeliveredMutationIds.has(ref) && (inflightDurableEnqueues.get(ref) ?? 0) === 0) {
     dispatchableMutationRefs.delete(ref);
   }
 }
@@ -5800,8 +5817,8 @@ async function enqueueMutationIntent(
     // so the waiver does not wait for the reconcile's own watchdog.
     //
     // A fallback send must not jump an earlier durable send for the ref, and
-    // two in-memory facts cover what this tab can see. undeliveredMutationIds
-    // holds the ref's committed rows this tab has not proven delivered. (Not
+    // two in-memory facts cover what this tab can see. hasUndeliveredMutation
+    // sees the ref's committed rows this tab has not proven delivered. (Not
     // the mutation pins: that is a retention pin, and a canceled row keeps a
     // ref pinned with nothing left to deliver, so reading it would refuse the
     // fallback for a ref whose only row a Stop already canceled.) And
@@ -5840,7 +5857,8 @@ async function enqueueMutationIntent(
       throw error;
     }
     // The admission above proved the ref has no undelivered work and no enqueue
-    // in flight, so it is idle: drop the arm - see disarmQuiescedMutationArm.
+    // in flight: drop the arm unless a settle is still owed - see
+    // disarmQuiescedMutationArm.
     disarmQuiescedMutationArm(ref);
     //
     // The forfeited cross-tab Stop fence: this send carries no click-time stop
@@ -10687,6 +10705,7 @@ export function resetThreadsStoreForTests(): void {
   retireAllOwnedHydrations();
   inflightDurableEnqueues.clear();
   undeliveredMutationIds.clear();
+  provenDeliveries.clear();
   mutationStateGenerations.clear();
   discoveryReadGenerations.clear();
   dispatchableMutationRefs.clear();
