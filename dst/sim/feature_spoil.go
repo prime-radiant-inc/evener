@@ -257,6 +257,7 @@ var _ = Register(&Feature{
 		"spoil": func(r *Runner, _ *Client, s Step) { // and the daemon is gone
 			if c := r.Chats[s.Chat]; c != nil && c.Daemon != nil {
 				if !c.Daemon.Exited {
+					r.disturb("kill").daemon = true
 					r.W.K.Kill(c.Daemon, "killed by the plan")
 				}
 				r.spoil(c, s, losable)
