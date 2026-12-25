@@ -500,8 +500,13 @@ instant can still overwrite one another.
 Queued messages show the names and sizes the hub supplies for staged files.
 Each waiting message has its own card above the composer, and a row under the
 last one steers the running turn with all queued messages.
-It shows there and not in the transcript. A message on its way to the hub, or
-one the dock has no room to show, is in the transcript.
+It shows there and not in the transcript. A message on its way, or one the dock
+has no room to show, is in the transcript.
+A steer the session accepted while no turn runs, or one a Stop parked, is in the
+transcript too and says that it delivers with the next turn. Messages the
+session has accepted show on every phone, whichever client sent them.
+The queue of a session that has shut down is there as well, without **Edit**,
+**Remove** or **Steer now** until the session resumes.
 This leaves any text you are composing in place.
 Available photo previews stay with a message through **Steer now**.
 **Edit** restores the full text and its skill and command selections to the
@@ -579,9 +584,10 @@ nothing of it is left running:
 ios/scripts/test-live.sh
 ```
 
-Swift CI runs the pairing and empty-Board cases from this suite. They exercise
-credential approval, the AppWire handshake and the navigation manifest against
-the Go hub from the same checkout, using the repository's pinned Go toolchain.
+Swift CI runs the same command against the Go hub from the same checkout,
+using the repository's pinned Go toolchain. One test makes the hub ask GitHub
+for the newest release, so it is skipped unless `EVENER_UPDATE_CHECK_E2E=1`
+is set as well.
 
 [Building and distributing](../docs/design/mobile/ios-build-distribution.md)
 says what each lane of Swift CI proves and which changes run it. When a test

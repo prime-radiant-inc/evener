@@ -263,7 +263,8 @@ func TestHubRPCThreadResumeSpawnsAndReadsDaemon(t *testing.T) {
 	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.Ref != "" && params.Ref != "local:th_resumed" {
-			t.Fatalf("ref=%q", params.Ref)
+			t.Errorf("ref=%q", params.Ref)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{Thread: resumed}, nil
 	})
@@ -274,7 +275,8 @@ func TestHubRPCThreadResumeSpawnsAndReadsDaemon(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != "sess_old" {
-				t.Fatalf("resume session=%q", req.SessionID)
+				t.Errorf("resume session=%q", req.SessionID)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			entry := rendezvous.Entry{
 				// The probe, not this PID, decides whether the entry is
@@ -495,7 +497,8 @@ func TestHubRPCThreadResumeConfirmsSpawnAfterDiscoveryFailure(t *testing.T) {
 				}
 				if fault == "listing" || fault == "confirmed" {
 					if err := os.WriteFile(filepath.Join(runDir, "1.json"), []byte("{"), 0o600); err != nil {
-						t.Fatal(err)
+						t.Error(err)
+						return rendezvous.Entry{}, errCallbackCheckFailed
 					}
 				}
 				return entry, nil
@@ -661,7 +664,8 @@ func TestHubRPCThreadResumeReplacesIncompatibleRosterDaemon(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != sessionID {
-				t.Fatalf("resume session=%q", req.SessionID)
+				t.Errorf("resume session=%q", req.SessionID)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			resumeCalls++
 			entry := rendezvous.Entry{
@@ -952,7 +956,8 @@ func TestHubRPCTurnStartResumesPastThread(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			entry := rendezvous.Entry{
 				PID:        106,
@@ -998,7 +1003,8 @@ func TestHubRPCTurnStartResumesPastThreadAfterRelaySubscribeUnavailable(t *testi
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			return rendezvous.Entry{
 				Protocol:   appwire.ProtocolVersion,
@@ -1117,7 +1123,8 @@ func TestHubRPCTurnStartResumesPastThreadAndRelaysNotifications(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			entry := rendezvous.Entry{
 				PID:        107,
@@ -1213,7 +1220,8 @@ func TestHubRPCTurnStartResumesPastThreadAfterLocalTransportError(t *testing.T) 
 			spawner := &fakeRPCSpawner{
 				resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 					if req.WorkingDir != workingDir {
-						t.Fatalf("resume request=%+v", req)
+						t.Errorf("resume request=%+v", req)
+						return rendezvous.Entry{}, errCallbackCheckFailed
 					}
 					resumeCalled = true
 					entry := rendezvous.Entry{
@@ -1231,7 +1239,8 @@ func TestHubRPCTurnStartResumesPastThreadAfterLocalTransportError(t *testing.T) 
 					writeRendezvous(t, runDir, entry)
 					if refreshFailure {
 						if err := os.WriteFile(filepath.Join(runDir, "1.json"), []byte("{"), 0600); err != nil {
-							t.Fatal(err)
+							t.Error(err)
+							return rendezvous.Entry{}, errCallbackCheckFailed
 						}
 					}
 

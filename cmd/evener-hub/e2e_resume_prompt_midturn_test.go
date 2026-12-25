@@ -16,11 +16,10 @@ import (
 // turn/start whose turn never finished.
 //
 // The claim under test is that the caller's NEW prompt runs once the session is
-// resumed. A resumed session that keeps the dead turn's claim (the durable
+// resumed. The resumed session keeps the dead turn's claim (the durable
 // snapshot names an ActiveTurnID, and that turn's own pending start owns it, so
-// load deliberately preserves it) can instead reject the new turn/start with
-// Conflict("turn is already active") — the session is live, the new prompt is
-// refused, and the client returns the text to the composer.
+// load deliberately preserves it), and that must not cost the caller the
+// prompt.
 //
 // The assertion is made in two steps at the model boundary, the only place that
 // cannot lie, and it pins ORDER as well as delivery: the recovered prompt must

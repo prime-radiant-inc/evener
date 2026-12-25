@@ -97,17 +97,6 @@ func TestCommunicatePreviewDecoderMatchesWholeMessageFeed(t *testing.T) {
 			if strings.Join(got, "") != strings.Join(want, "") {
 				t.Fatalf("byte-by-byte decoding = %q, whole-message decoding = %q", strings.Join(got, ""), strings.Join(want, ""))
 			}
-			// The split may merge adjacent deltas (a byte of an escape decodes to
-			// nothing), so compare the concatenation and the final message.
-			var dd communicatePreviewDecoder
-			dd.field = "message"
-			gotFinal, _ := dd.message(args)
-			var dw communicatePreviewDecoder
-			dw.field = "message"
-			wantFinal, _ := dw.message(args)
-			if gotFinal != wantFinal {
-				t.Fatalf("byte-by-byte final message = %q, whole feed = %q", gotFinal, wantFinal)
-			}
 		})
 	}
 }
@@ -118,19 +107,14 @@ func TestCommunicatePreviewDecoderMatchesWholeMessageFeed(t *testing.T) {
 // cases a byte-per-delta test can miss only if the decoder is order-sensitive.
 func TestCommunicatePreviewDecoderChunkInvariance(t *testing.T) {
 	args := `{"intent":"report","message":"quote \" backslash \\ unicode \u00e9 pair \ud83d\ude00 done"}`
+	const want = "quote \" backslash \\ unicode \u00e9 pair \U0001f600 done"
 	for split := 0; split <= len(args); split++ {
 		var d communicatePreviewDecoder
 		d.field = "message"
-		if _, ok := d.message(args[:split]); !ok && split < len(args) {
-			// A prefix that has not reached the value yet is not an error; the
-			// decoder is expected to keep waiting.
-			continue
-		}
-		got, _ := d.message(args)
-		var whole communicatePreviewDecoder
-		whole.field = "message"
-		want, _ := whole.message(args)
-		if got != want {
+		// A prefix that has not reached the value yet is not an error; the
+		// decoder is expected to keep waiting.
+		_, _ = d.message(args[:split])
+		if got, _ := d.message(args); got != want {
 			t.Fatalf("split at %d (%q | %q): message = %q, want %q", split, args[:split], args[split:], got, want)
 		}
 	}

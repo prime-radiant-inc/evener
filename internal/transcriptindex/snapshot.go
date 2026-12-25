@@ -2,6 +2,7 @@ package transcriptindex
 
 import (
 	"context"
+	"errors"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
@@ -82,13 +83,27 @@ func (s *Snapshot) ExecutionFrontier() (string, error) {
 // falls back to the full prefix replay, including in-place summaries,
 // contributors, and pending communicates, using the same canonical builder as
 // the sidecar.
+//
+// The sidecar is derived data: a read that finds it damaged rebuilds it from
+// the transcript and runs fn again, once. A refusing handle answers the
+// refusal instead.
 func (x *Index) ReadAt(length int64, fn func(*Snapshot) error) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	_, err := x.readWindow(func(_ *reader) (Window, error) {
-		return Window{}, x.readAtLocked(length, fn)
-	})
-	return err
+	read := func() error {
+		_, err := x.readWindow(func(_ *reader) (Window, error) {
+			return Window{}, x.readAtLocked(length, fn)
+		})
+		return err
+	}
+	err := read()
+	if !errors.Is(err, errCorrupt) {
+		return err
+	}
+	if err := x.locked(true, func() error { return x.extend(max(length, x.meta.Length)) }); err != nil {
+		return err
+	}
+	return read()
 }
 
 // readAtLocked runs with both the handle and sidecar locks held.
