@@ -205,21 +205,37 @@ func TestScrubSessionDecisionsNoStores(t *testing.T) {
 	}
 }
 
-// A scrub that cannot reach the archive store's database reports it instead of
-// claiming the session's decisions are gone. The database path sits under a
-// regular file, so opening it really fails.
-func TestScrubSessionDecisionsArchiveError(t *testing.T) {
+// A scrub that cannot clear one of the hub's stores reports it instead of
+// claiming the session's traces are gone. A database path under a regular file
+// cannot be opened, and a closed search index cannot be written.
+func TestScrubSessionDecisionsReportsEachStoreItCannotClear(t *testing.T) {
 	t.Parallel()
 	blocker := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(blocker, "index.db")))
-	if err := archive.Delete("", "session", "s1"); err == nil {
-		t.Fatal("the archive store at an unreachable path deleted without error")
+	unreachable := filepath.Join(blocker, "index.db")
+	search, err := hubcore.OpenMessageSearch(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	s := &WebServer{cfg: hubcore.WebConfig{Archive: archive}}
-	if errs := s.scrubSessionDecisions("s1"); len(errs) == 0 {
-		t.Fatal("scrubbing through an unreachable archive store reported no error")
+	if err := search.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  hubcore.WebConfig
+	}{
+		{name: "archive", cfg: hubcore.WebConfig{Archive: closeOnCleanup(t, hubcore.NewArchiveStore(unreachable))}},
+		{name: "favorite", cfg: hubcore.WebConfig{Favorite: closeOnCleanup(t, hubcore.NewFavoriteStore(unreachable))}},
+		{name: "seen marker", cfg: hubcore.WebConfig{SessionSeen: closeOnCleanup(t, hubcore.NewSessionSeenStore(unreachable))}},
+		{name: "message search", cfg: hubcore.WebConfig{MessageSearch: search}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &WebServer{cfg: tc.cfg}
+			if errs := s.scrubSessionDecisions("s1"); len(errs) == 0 {
+				t.Fatal("scrubbing a store that cannot be cleared reported no error")
+			}
+		})
 	}
 }
