@@ -2484,6 +2484,90 @@ func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
 	})
 }
 
+// A child that reported or was saved had a transcript, so a missing one is lost
+// and its attention unknown: the read fails. A first run that ended before the
+// child was saved, or whose input was refused because the transcript could not
+// be created, leaves nothing to lose.
+func TestLoadSessionDelegateStatus_LostTranscript(t *testing.T) {
+	t.Parallel()
+	const (
+		rootID  = "attnlostroot"
+		childID = "childattnlost"
+		rowID   = "dlg_attnlost"
+	)
+	finished := func(status delegatestore.OutcomeStatus, reason string, disposition delegatestore.RunDisposition, packet delegatestore.PacketKind) delegatestore.Event {
+		return delegatestore.Event{
+			Kind:       delegatestore.EventDelegateRunFinished,
+			DelegateID: rowID,
+			RunFinished: &delegatestore.RunFinished{
+				Generation:  1,
+				Outcome:     delegatestore.Outcome{Status: status, Reason: reason, EndedAt: time.Unix(15, 0).UTC()},
+				Disposition: disposition,
+				DeliveryID:  rowID + "/delivery/1",
+				Packet:      &delegatestore.TerminalPacket{Kind: packet, Message: json.RawMessage(`"ended"`)},
+			},
+		}
+	}
+	firstRun := delegateControllerRunStartedEvent(rowID, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC())
+	reported := finished(delegatestore.OutcomeCompleted, "", delegatestore.DispositionReported, delegatestore.PacketReported)
+	failed := finished(delegatestore.OutcomeFailed, "runtime_lost", delegatestore.DispositionTerminalError, delegatestore.PacketTerminalError)
+	refused := finished(delegatestore.OutcomeFailed, delegateInputPersistFailed, delegatestore.DispositionTerminalError, delegatestore.PacketTerminalError)
+	tests := []struct {
+		name      string
+		events    []delegatestore.Event
+		saved     bool
+		wantError bool
+	}{
+		{name: "first run open, child never saved", events: []delegatestore.Event{firstRun}},
+		{name: "first run failed, child never saved", events: []delegatestore.Event{firstRun, failed}},
+		{name: "child saved", events: []delegatestore.Event{firstRun}, saved: true, wantError: true},
+		{name: "child reported", events: []delegatestore.Event{firstRun, reported}, wantError: true},
+		{name: "first input refused, child saved", events: []delegatestore.Event{firstRun, refused}, saved: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := t.TempDir()
+			writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "lost"))
+			if err := os.Remove(transcriptPath(stateDir, childID)); err != nil {
+				t.Fatalf("remove child transcript: %v", err)
+			}
+			if tt.saved {
+				savePastActivityMeta(t, stateDir, childID, "lost")
+			}
+			store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl"))
+			if err != nil {
+				t.Fatalf("open journal: %v", err)
+			}
+			defer func() { _ = store.Close() }()
+			existing, err := store.Load()
+			if err != nil {
+				t.Fatalf("load journal: %v", err)
+			}
+			state, err := delegatestore.Fold(existing)
+			if err != nil {
+				t.Fatalf("fold journal: %v", err)
+			}
+			if _, _, err := store.AppendBatch(state, tt.events); err != nil {
+				t.Fatalf("append runs: %v", err)
+			}
+			rows, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
+			if tt.wantError {
+				if err == nil {
+					t.Fatalf("a lost transcript read as no attention owed: %+v", rows)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("load delegate status: %v", err)
+			}
+			if len(rows) != 1 || rows[0].DelegateID != rowID || rows[0].NeedsAttention {
+				t.Fatalf("delegate status = %+v, want one row owing nothing", rows)
+			}
+		})
+	}
+}
+
 // The historical status must read pending attention from the journal, not from
 // the child transcript alone: a child delegate's transcript keeps a report's
 // rendered message after the journal resolved it, so the transcript read would
