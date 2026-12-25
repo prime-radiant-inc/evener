@@ -849,24 +849,23 @@ The frontend unit gate sizes Vitest from the machine's spare capacity through
 actually use (affinity- and cgroup-quota-aware, not the host's advertised count)
 minus the 1-minute load average rounded up, clamped to at least one and at most
 four. A checkout where the helper cannot be read falls back to a flat four.
-`vite.config.ts` applies the same spare-capacity rule through
-`scripts/defaultMaxWorkers.mjs` when Vitest runs directly without `--maxWorkers`
-(such as a bare `npx vitest run`). On top of that, `vitest_run_args`
-(scripts/lib/gate-budgets.sh) and vite.config.ts's default never hand Vitest
-fewer than two workers. That floor is a correctness bound, not a tuning one,
-and it lives there rather than in the shared helper: see the vmThreads note
-below. The four is a ceiling, not a fixed pool: Vitest's own default pool is
-`os.availableParallelism()`, which oversubscribes a host under the combined
-load of sibling Go streams or concurrent local workloads and starves otherwise
-causal completions past their test deadlines. Both levers are start-time
-readings of a lagging metric, not admission control: runs that begin together
-can still stack. Neither widens a timeout or replaces an awaitable completion
-with polling. The heavy local gates compete for CPU, so run `make test-web`,
-`make vet` and `make lint` one at a time. Before a push, run
+When Vitest runs directly without `--maxWorkers` (such as a bare `npx vitest
+run`), vite.config.ts's default applies a simpler form of that rule: advertised
+CPUs minus the rounded-up 1-minute load average, at most four. On top of that,
+`vitest_run_args` (scripts/lib/gate-budgets.sh) and vite.config.ts's default
+never hand Vitest fewer than two workers. That floor is a correctness bound, not a tuning one, and it lives there rather than in the shared helper: see
+the vmThreads note below. The four is a ceiling, not a fixed pool: Vitest's own
+default pool is `os.availableParallelism()`, which oversubscribes a 10-core host
+under the combined load of `make test`'s sibling Go streams and starves otherwise
+causal IndexedDB mutation completions past their test deadlines. Both levers are
+start-time readings of a lagging metric, not admission control: runs that begin
+together can still stack. Neither widens a timeout or replaces an awaitable
+completion with polling. The heavy local gates compete for CPU, so run `make
+test-web`, `make vet` and `make lint` one at a time. Before a push, run
 `make lint-changed` instead of the full `make lint` set, which CI runs.
 
 `LOAD_AWARE_LOAD1` replaces the measured load average for every budget the helper
-and `defaultMaxWorkers.mjs` size. The CI `tests` lanes set it to 0, because a fresh runner's own checkout
+sizes. The CI `tests` lanes set it to 0, because a fresh runner's own checkout
 and cache restore are still in the one-minute average when the gate starts, which
 would otherwise shrink every Go budget on a 4-core runner. Vitest file isolation
 prevents worker-count or file assignment from sharing module stores, panes, or

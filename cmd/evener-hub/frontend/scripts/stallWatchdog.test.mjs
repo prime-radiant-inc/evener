@@ -1,8 +1,8 @@
 // Pins the vitest stall watchdog (scripts/stallWatchdog.mjs): a test file that
-// stops reporting progress fails the run, naming the file and its phase, once
-// Vitest's own deadline for that phase and the watchdog's grace have passed.
+// stops reporting progress for the watchdog's limit fails the run, naming the
+// file and where it stopped.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,16 +11,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { StallWatchdog, stallWatchdog } from "./stallWatchdog.mjs";
 
 const frontend = fileURLToPath(new URL("../", import.meta.url));
-const GRACE = 1_000;
-const SUBPROCESS_GRACE = 3_000;
-const HOOK_TIMEOUT = 60_000;
+const LIMIT = 1_000;
+const SUBPROCESS_LIMIT = 3_000;
 
 function watchdog() {
   const clock = { at: 0 };
   const stalls = [];
   const dog = new StallWatchdog({
-    graceMs: GRACE,
-    hookTimeoutMs: HOOK_TIMEOUT,
+    limitMs: LIMIT,
     onStall: (report) => stalls.push(report),
     now: () => clock.at,
     checkEveryMs: 0,
@@ -38,81 +36,60 @@ function fakeModule(name) {
   return { type: "module", id: `mod:${name}`, moduleId: `/repo/${name}`, relativeModuleId: name };
 }
 
-function fakeTest(module, name, timeout) {
-  return { type: "test", id: `${module.id}:${name}`, module, fullName: name, options: { timeout } };
+function fakeTest(module, name) {
+  return { type: "test", id: `${module.id}:${name}`, module, fullName: name };
 }
 
-test("a file that stops while importing stalls once the grace has passed", async () => {
+function fakeVitest(config = {}) {
+  return { config: { reporters: [], ...config }, onClose: () => {} };
+}
+
+test("a file that stops while importing stalls once the limit has passed", () => {
   const { dog, stalls, advance } = watchdog();
   const file = fakeModule("a.test.ts");
-  await dog.onTestRunStart([{ moduleId: file.moduleId }]);
+  dog.onTestRunStart();
   dog.onTestModuleQueued(file);
-  advance(GRACE - 1);
+  advance(LIMIT - 1);
   assert.equal(dog.check(), undefined);
   advance(1);
   const report = dog.check();
   assert.deepEqual(
-    report.stalled.map(({ file: name, phase }) => ({ file: name, phase })),
-    [{ file: "a.test.ts", phase: "import" }],
+    report.stalled.map(({ file: name, where }) => ({ file: name, where })),
+    [{ file: "a.test.ts", where: "importing" }],
   );
   assert.equal(stalls.length, 1);
   assert.equal(dog.check(), undefined, "a run is reported at most once");
 });
 
-test("a running test has its own timeout before the grace starts, including concurrent tests and unbounded timeouts", async () => {
+test("a stall names the test or hook the file stopped in", () => {
   const { dog, advance } = watchdog();
   const file = fakeModule("a.test.ts");
-  await dog.onTestRunStart([{ moduleId: file.moduleId }]);
-  dog.onTestModuleQueued(file);
-  dog.onTestModuleCollected(file);
-  const slow = fakeTest(file, "suite > slow case", 30_000);
-  const fast = fakeTest(file, "suite > fast concurrent case", 5_000);
-  dog.onTestCaseReady(slow);
-  dog.onTestCaseReady(fast);
-  dog.onTestCaseResult(fast);
-  advance(30_000 + GRACE - 1);
-  assert.equal(dog.check(), undefined);
-  advance(1);
-  const [stalled] = dog.check().stalled;
-  assert.equal(stalled.phase, "test");
-  assert.equal(stalled.name, "suite > slow case");
-
-  // Vitest treats timeout: 0 as unbounded; the watchdog must not shrink it to graceMs.
-  const unbounded = watchdog();
-  await unbounded.dog.onTestRunStart([{ moduleId: file.moduleId }]);
-  unbounded.dog.onTestModuleQueued(file);
-  unbounded.dog.onTestModuleCollected(file);
-  unbounded.dog.onTestCaseReady(fakeTest(file, "suite > unbounded", 0));
-  unbounded.advance(10 * GRACE);
-  assert.equal(unbounded.dog.check(), undefined);
-});
-
-test("a running hook has hookTimeout before the grace starts", async () => {
-  const { dog, advance } = watchdog();
-  const file = fakeModule("a.test.ts");
-  await dog.onTestRunStart([{ moduleId: file.moduleId }]);
+  dog.onTestRunStart();
   dog.onTestModuleQueued(file);
   dog.onTestModuleCollected(file);
   dog.onHookStart({ name: "beforeAll", entity: file });
-  advance(HOOK_TIMEOUT + GRACE - 1);
-  assert.equal(dog.check(), undefined);
-  advance(1);
+  assert.equal(dog.running.get(file.moduleId).where, 'in beforeAll of "a.test.ts"');
+  dog.onHookEnd({ name: "beforeAll", entity: file });
+  const testCase = fakeTest(file, "suite > slow case");
+  dog.onTestCaseReady(testCase);
+  dog.onHookStart({ name: "beforeEach", entity: testCase });
+  dog.onHookEnd({ name: "beforeEach", entity: testCase });
+  advance(LIMIT);
   const [stalled] = dog.check().stalled;
-  assert.equal(stalled.phase, "hook");
-  assert.equal(stalled.name, "beforeAll");
+  assert.equal(stalled.where, 'in test "suite > slow case"');
 });
 
-test("progress restarts a file's allowance, and a finished file never stalls", async () => {
+test("progress restarts a file's allowance, and a finished file never stalls", () => {
   const { dog, advance } = watchdog();
   const file = fakeModule("a.test.ts");
   const other = fakeModule("b.test.ts");
-  await dog.onTestRunStart([{ moduleId: file.moduleId }, { moduleId: other.moduleId }]);
+  dog.onTestRunStart();
   dog.onTestModuleQueued(file);
   dog.onTestModuleQueued(other);
   dog.onTestModuleCollected(other);
   for (let step = 0; step < 5; step++) {
-    advance(GRACE - 1);
-    const testCase = fakeTest(file, `case ${step}`, 5_000);
+    advance(LIMIT - 1);
+    const testCase = fakeTest(file, `case ${step}`);
     dog.onTestCaseReady(testCase);
     dog.onTestCaseResult(testCase);
     if (step === 0) dog.onTestModuleEnd(other);
@@ -120,55 +97,52 @@ test("progress restarts a file's allowance, and a finished file never stalls", a
   }
 });
 
-test("a run with files left and none running stalls once the grace has passed unless cancelling", async () => {
+test("nothing stalls once coverage or the run has ended", () => {
   const { dog, advance } = watchdog();
-  await dog.onTestRunStart([{ moduleId: "/repo/a.test.ts" }, { moduleId: "/repo/b.test.ts" }]);
-  advance(GRACE);
-  const report = dog.check();
-  assert.deepEqual(report.stalled, []);
-  assert.equal(report.unstarted, 2);
-
-  const bailed = watchdog();
-  bailed.dog.onInit({ isCancelling: true, config: { hookTimeout: HOOK_TIMEOUT } });
-  await bailed.dog.onTestRunStart([{ moduleId: "/repo/a.test.ts" }]);
-  bailed.advance(10 * GRACE);
-  assert.equal(bailed.dog.check(), undefined);
-});
-
-test("a shard waits only on its own files", async () => {
-  const { dog, advance } = watchdog();
-  const mine = fakeModule("a.test.ts");
-  const sequencer = class {
-    shard(specifications) {
-      return specifications.filter((specification) => specification.moduleId === mine.moduleId);
-    }
-  };
-  dog.onInit({ config: { shard: { index: 1, count: 2 }, sequence: { sequencer }, hookTimeout: HOOK_TIMEOUT } });
-  await dog.onTestRunStart([{ moduleId: mine.moduleId }, { moduleId: "/repo/other-shard.test.ts" }]);
-  dog.onTestModuleQueued(mine);
-  dog.onTestModuleEnd(mine);
-  advance(GRACE);
-  assert.equal(dog.check(), undefined);
-});
-
-test("nothing stalls once coverage or the run has ended, and inspector sessions skip installation", async () => {
-  const { dog, advance } = watchdog();
-  const file = fakeModule("a.test.ts");
-  await dog.onTestRunStart([{ moduleId: file.moduleId }, { moduleId: "/repo/never-run.test.ts" }]);
-  dog.onTestModuleQueued(file);
+  dog.onTestRunStart();
+  dog.onTestModuleQueued(fakeModule("a.test.ts"));
   dog.onCoverage();
-  advance(10 * GRACE);
+  advance(10 * LIMIT);
   assert.equal(dog.check(), undefined);
+});
 
-  const plugin = stallWatchdog({ graceMs: GRACE });
-  const inspected = { config: { inspector: { enabled: true }, reporters: [] }, onClose: () => {} };
-  plugin.configureVitest({ vitest: inspected });
+test("debugging sessions skip installation, and other runs install it once", () => {
+  const inspected = fakeVitest({ inspector: { enabled: true } });
+  stallWatchdog({ limitMs: LIMIT, debuggerAttached: () => false }).configureVitest({ vitest: inspected });
   assert.equal(inspected.config.reporters.length, 0);
 
-  const normal = { config: { hookTimeout: HOOK_TIMEOUT, reporters: [] }, onClose: () => {} };
+  const attached = fakeVitest();
+  stallWatchdog({ limitMs: LIMIT, debuggerAttached: () => true }).configureVitest({ vitest: attached });
+  assert.equal(attached.config.reporters.length, 0);
+
+  const plugin = stallWatchdog({ limitMs: LIMIT, debuggerAttached: () => false });
+  const normal = fakeVitest();
   plugin.configureVitest({ vitest: normal });
   plugin.configureVitest({ vitest: normal });
   assert.equal(normal.config.reporters.length, 1);
+});
+
+// The default debugger check sees an inspector opened on this process outside
+// Vitest's own flags, the way node --inspect-brk or an editor's debug terminal
+// opens one.
+test("a process with an inspector open skips installation by default", () => {
+  const install = `import { stallWatchdog } from ${JSON.stringify(pathToFileURL(path.join(frontend, "scripts", "stallWatchdog.mjs")).href)};
+const vitest = { config: { reporters: [] }, onClose: () => {} };
+stallWatchdog({ limitMs: 1000 }).configureVitest({ vitest });
+console.log(vitest.config.reporters.length);
+`;
+  const reporters = (...flags) => {
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    const child = spawnSync(process.execPath, [...flags, "--input-type=module", "-e", install], {
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(child.status, 0, child.stderr);
+    return child.stdout.trim();
+  };
+  assert.equal(reporters(), "1");
+  assert.equal(reporters("--inspect=127.0.0.1:0"), "0");
 });
 
 // A worker thread that opens a FIFO nobody writes blocks inside the kernel, the
@@ -183,7 +157,7 @@ test("a run with a worker blocked in a filesystem call fails, naming the file", 
   writeFileSync(
     path.join(dir, "vitest.config.mjs"),
     `import { stallWatchdog } from ${JSON.stringify(pathToFileURL(path.join(frontend, "scripts", "stallWatchdog.mjs")).href)};
-export default { plugins: [stallWatchdog({ graceMs: ${SUBPROCESS_GRACE} })], test: { include: ["*.test.mjs"], pool: "vmThreads", maxWorkers: 2 } };
+export default { plugins: [stallWatchdog({ limitMs: ${SUBPROCESS_LIMIT} })], test: { include: ["*.test.mjs"], pool: "vmThreads", maxWorkers: 2 } };
 `,
   );
   writeFileSync(
