@@ -1,0 +1,14 @@
+{
+ "name": "copy-whose-source-is-deleted",
+ "guards": "^(misplaced|lost|repeated|disagree|harness)",
+ "seed": 1249945,
+ "clients": [{"id": "ios-1", "kind": "ios"}],
+ "steps": [
+  {"at": 50, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [say]"},
+  {"at": 4000, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [say]"},
+  {"at": 8000, "do": "fork", "on": "ios-1", "chat": 1, "mode": "aside", "n": 2},
+  {"at": 11000, "do": "open", "on": "ios-1", "chat": 1},
+  {"at": 12000, "do": "end", "on": "ios-1", "chat": 1},
+  {"at": 16000, "do": "delete", "on": "ios-1", "chat": 1}
+ ]
+}
