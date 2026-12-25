@@ -1,0 +1,111 @@
+{
+	"seed": 2100309,
+	"think": 20000,
+	"clients": [
+		{
+			"id": "web-1",
+			"kind": "web"
+		},
+		{
+			"id": "web-2",
+			"kind": "web",
+			"profile": "p-web-1"
+		},
+		{
+			"id": "web-3",
+			"kind": "web"
+		}
+	],
+	"steps": [
+		{
+			"at": 85,
+			"do": "start",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m1 [many 3 192] [say 3 118]"
+		},
+		{
+			"at": 1835,
+			"do": "open",
+			"on": "web-1",
+			"chat": 1
+		},
+		{
+			"at": 1838,
+			"do": "cut",
+			"on": "web-3",
+			"mode": "silent",
+			"for": 10596
+		},
+		{
+			"at": 1841,
+			"do": "send",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m2 [say 6 103]"
+		},
+		{
+			"at": 2303,
+			"do": "model",
+			"on": "web-1",
+			"chat": 1,
+			"text": "sim/sim-1"
+		},
+		{
+			"at": 37842,
+			"do": "notes",
+			"on": "web-2",
+			"chat": 1,
+			"text": "note 444"
+		},
+		{
+			"at": 37845,
+			"do": "full",
+			"n": 2475,
+			"for": 22
+		},
+		{
+			"at": 38401,
+			"do": "stall",
+			"on": "web-2",
+			"for": 2611
+		},
+		{
+			"at": 38519,
+			"do": "stop",
+			"on": "web-2",
+			"chat": 1
+		},
+		{
+			"at": 38890,
+			"do": "open",
+			"on": "web-3",
+			"chat": 1
+		},
+		{
+			"at": 38905,
+			"do": "edit",
+			"on": "web-3",
+			"chat": 1,
+			"text": "m3 [run 504] [say]"
+		},
+		{
+			"at": 39053,
+			"do": "crash",
+			"on": "hub",
+			"mode": "during",
+			"n": 6,
+			"for": 139
+		},
+		{
+			"at": 41142,
+			"do": "answer",
+			"on": "web-2",
+			"chat": 1
+		}
+	],
+	"uses": [
+		"manage"
+	],
+	"wake": true
+}
