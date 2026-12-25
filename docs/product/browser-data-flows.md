@@ -301,7 +301,9 @@ for the background queue.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
    in memory. After commit the shared model keeps the latest 40 cached items
    and any saved prefix that only exists in memory. A pane already showing a
-   larger opening page keeps it in its own window. On remount, a live pane
+   larger opening page keeps it in its own window. A pane whose window reaches the
+   live tail takes the tail's recorded rows before they roll off, including rows
+   another tab saved first. On remount, a live pane
    can show the current tail immediately; a detached pane restores its anchor.
    Each pane can page into the prefix at the oldest cached row. If a write fails or
    storage evicts the copy, readers keep the rows they show. Until the cache
