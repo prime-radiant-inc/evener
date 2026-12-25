@@ -65,19 +65,7 @@ func TestReadersAcceptEveryBatchTheStoreWrites(t *testing.T) {
 func TestReadersPlaceNoDefaultLimitOnALine(t *testing.T) {
 	const width = 129 << 20
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	created := createdEvent("dlg_before", "")
-	created.Seq = 1
-	if _, _, err := store.AppendBatch(make(State), []Event{created}); err != nil {
-		_ = store.Close()
-		t.Fatalf("AppendBatch: %v", err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	writeDelegateJournal(t, path, 1)
 	committed, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -94,16 +82,13 @@ func TestReadersPlaceNoDefaultLimitOnALine(t *testing.T) {
 		t.Fatalf("ScanEvents returned %d events (torn tail %v), want the committed event and the wide line reported torn", len(scanned), diagnostics.TornTail)
 	}
 
-	const page = 4 << 10
-	var cursor PageCursor
-	for cursor.Journal.Offset < committed.Size() {
-		if _, _, err := ReadPage(context.Background(), path, &cursor, page, 1); err != nil {
-			t.Fatalf("ReadPage over the committed lines: %v", err)
-		}
-	}
 	// Stand the cursor where paging the hole's first 128 MiB leaves it, holding
 	// the zero bytes read so far, so one page crosses the width.
-	const carried = 128 << 20
+	const (
+		page    = 4 << 10
+		carried = 128 << 20
+	)
+	cursor := PageCursor{Header: true}
 	cursor.Journal.Offset = committed.Size() + carried
 	cursor.Journal.Pending = make([]byte, carried, carried+page)
 	if _, complete, err := ReadPage(context.Background(), path, &cursor, page, 1); err != nil || complete {
