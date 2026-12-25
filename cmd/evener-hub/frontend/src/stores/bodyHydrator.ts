@@ -48,10 +48,6 @@ export const BODY_HYDRATOR_BATCH_MS = 16;
 /** The hub accepts at most this many positions in one bounded read. */
 export const BODY_HYDRATOR_MAX_BATCH = 64;
 export const BODY_HYDRATOR_MAX_CONCURRENT = 2;
-/** Body reads in flight per connection, across sessions. The hub runs at most
- * 16 slow reads at a time on one connection (slowReadDispatchCap in
- * internal/appserver/config.go); half stay free for thread and activity reads. */
-export const BODY_HYDRATOR_MAX_PER_CONNECTION = 8;
 /** An open row's failed read repeats after this pause, doubling up to the cap. */
 export const BODY_HYDRATOR_RETRY_MS = 1_000;
 export const BODY_HYDRATOR_RETRY_MAX_MS = 30_000;
@@ -131,12 +127,6 @@ interface LayeredTurn {
 }
 
 type BodyClient = Pick<AppwireClientLike, "threadHistoryItemsFetch"> & Partial<Pick<AppwireClientLike, "onReady">>;
-
-interface ConnectionReads {
-  inFlight: number;
-  /** Hydrators with a ready batch and no room on the connection. */
-  waiting: Set<BodyHydrator>;
-}
 
 export interface BodyHydratorOptions {
   client?: BodyClient;
@@ -507,9 +497,7 @@ function layerRows<T>(rows: readonly T[], layer: (row: T, index: number) => T): 
  * incarnation of one session; a new incarnation starts a new instance.
  */
 export class BodyHydrator {
-  static readonly #connections = new WeakMap<BodyClient, ConnectionReads>();
   readonly #client: BodyClient | undefined;
-  readonly #connection: ConnectionReads | undefined;
   readonly #stopReady: (() => void) | undefined;
   readonly #incarnation: string;
   readonly #threadId: string | undefined;
@@ -578,11 +566,7 @@ export class BodyHydrator {
     this.#maxConcurrent = options.maxConcurrent ?? BODY_HYDRATOR_MAX_CONCURRENT;
     this.#storageStallMs = options.storageStallMs ?? STORAGE_STALL_MS;
     this.#now = options.now ?? Date.now;
-    if (this.#client !== undefined) {
-      this.#connection = BodyHydrator.#connections.get(this.#client) ?? { inFlight: 0, waiting: new Set() };
-      BodyHydrator.#connections.set(this.#client, this.#connection);
-      this.#stopReady = this.#client.onReady?.(() => this.#retryNow());
-    }
+    this.#stopReady = this.#client?.onReady?.(() => this.#retryNow());
   }
 
   get revision(): number {
@@ -883,7 +867,6 @@ export class BodyHydrator {
   close(): void {
     this.#closed = true;
     this.#stopReady?.();
-    this.#connection?.waiting.delete(this);
     this.#clearTimer();
     for (const pending of this.#pending.values()) {
       for (const resolve of pending.waiters) resolve(undefined);
@@ -955,27 +938,15 @@ export class BodyHydrator {
   #flush(): void {
     if (this.#closed) return;
     if (this.#held) return;
-    const connection = this.#connection;
     while (this.#inFlight < this.#maxConcurrent) {
-      if (connection !== undefined && connection.inFlight >= BODY_HYDRATOR_MAX_PER_CONNECTION) {
-        if (this.#pending.size > 0) connection.waiting.add(this);
-        return;
-      }
       const batch = this.#takeBatch();
       if (batch.length === 0) {
         this.#schedule();
         return;
       }
       this.#inFlight += 1;
-      if (connection !== undefined) connection.inFlight += 1;
       void this.#runBatch(batch).finally(() => {
         this.#inFlight -= 1;
-        if (connection !== undefined) {
-          connection.inFlight -= 1;
-          const waiting = [...connection.waiting];
-          connection.waiting.clear();
-          for (const hydrator of waiting) hydrator.#flush();
-        }
         this.#flush();
       });
     }

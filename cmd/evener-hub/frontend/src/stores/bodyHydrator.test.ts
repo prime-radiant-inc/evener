@@ -31,7 +31,6 @@ import {
   BODY_HYDRATOR_MAX_BATCH,
   BODY_HYDRATOR_MAX_CONCURRENT,
   BODY_HYDRATOR_MAX_ITEMS,
-  BODY_HYDRATOR_MAX_PER_CONNECTION,
   BODY_HYDRATOR_RETRY_MAX_MS,
   BODY_HYDRATOR_RETRY_MS,
   BodyHydrator,
@@ -748,25 +747,6 @@ describe("a body an open row wants", () => {
     const settled = reads.length;
     await vi.advanceTimersByTimeAsync(LONG);
     expect(reads).toHaveLength(settled);
-  });
-
-  test("sessions sharing a connection share its room, and every row is served", async () => {
-    let running = 0;
-    let peak = 0;
-    const { client } = hub(async (params) => {
-      running += 1;
-      peak = Math.max(peak, running);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      running -= 1;
-      return served(params);
-    });
-    const sessions = Array.from({ length: 3 * BODY_HYDRATOR_MAX_PER_CONNECTION }, (_, index) =>
-      session(client, `ref_${index}`),
-    );
-    for (const hydrator of sessions) openRow(hydrator, row(1));
-    await vi.advanceTimersByTimeAsync(LONG);
-    expect(peak).toBe(BODY_HYDRATOR_MAX_PER_CONNECTION);
-    expect(sessions.every((hydrator) => hydrator.bodyFor(row(1)) !== undefined)).toBe(true);
   });
 
   test("a reconnect asks at once, whatever pause was running", async () => {

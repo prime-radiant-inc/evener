@@ -263,8 +263,7 @@ for the background queue.
    and at once when the connection comes back. Closing the row or the
    conversation ends that. A position the hub reports missing is not asked for
    again unless the row gets a newer version. Each session sends at most two
-   reads of 64 bodies at a time, and all sessions on a connection together send
-   at most eight, half of the slow reads the hub runs at once for one connection.
+   reads of 64 bodies at a time.
    If a local page fails to load in either direction, the reader keeps its
    place. Retry requests the same range without another scroll. Search Older
    can also retry a failed older page.
