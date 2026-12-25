@@ -159,6 +159,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			ceilingReachabilityExcluded:   append([]string(nil), descriptor.CeilingReachabilityExcluded...),
 			deniedToolNames:               s.unavailableMemoryToolNames(),
 			isolation:                     descriptor.Isolation,
+			ownWorktree:                   descriptor.Isolation == "worktree",
 			communicateOutputSchema:       cloneMap(resultSchema),
 			parentWatchGranted:            descriptor.ParentWatchGranted,
 			jobActivityClock:              s.jobActivityClock,

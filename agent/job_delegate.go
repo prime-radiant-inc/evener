@@ -49,8 +49,9 @@ type delegateWorktreeReport struct {
 	HeadSHA string `json:"head_sha"`
 	Ahead   int    `json:"ahead_commits"`
 	Dirty   bool   `json:"dirty"`
-	// Unchanged means disposing the lane can lose nothing: no commits past the
-	// base on HEAD or the branch, and nothing modified, staged or untracked.
+	// Unchanged means no commits past the base on HEAD or the branch, and nothing
+	// modified, staged or untracked. Ignored files do not count, and disposal
+	// deletes them with the folder.
 	Unchanged bool `json:"unchanged,omitempty"`
 	// DisposalHint carries the completion nudge. It MUST be exported: an
 	// unexported field is silently dropped by encoding/json. Empty (and
@@ -296,6 +297,10 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	}
 }
 
+// saveIgnoredFilesClause is the parent's half of a delegate naming ignored
+// files to keep: disposal deletes them with the folder.
+const saveIgnoredFilesClause = " First copy out any ignored file the delegate asked you to keep."
+
 func (s *Session) delegateDisposalHint(desc delegatestore.Descriptor, delegateID string, dirty, unchanged bool) string {
 	if s == nil || !isDelegateID(delegateID) {
 		return ""
@@ -309,12 +314,12 @@ func (s *Session) delegateDisposalHint(desc delegatestore.Descriptor, delegateID
 		return ""
 	}
 	if dirty {
-		return fmt.Sprintf("Inspect or resume this delegate before disposal; manage_worktree op=dispose id=%s refuses dirty worktrees, and force_dirty discards uncommitted changes.", delegateID)
+		return fmt.Sprintf("Inspect or resume this delegate before disposal; manage_worktree op=dispose id=%s refuses dirty worktrees, and force_dirty discards uncommitted changes.", delegateID) + saveIgnoredFilesClause
 	}
 	if unchanged {
-		return fmt.Sprintf("This delegate's worktree is unchanged. Once it needs no follow-up, dispose it: manage_worktree op=dispose id=%s. Disposal permanently ends the delegate.", delegateID)
+		return fmt.Sprintf("This delegate's worktree is unchanged. Once it needs no follow-up, dispose it: manage_worktree op=dispose id=%s. Disposal permanently ends the delegate.", delegateID) + saveIgnoredFilesClause
 	}
-	return fmt.Sprintf("Once this delegate needs no follow-up, dispose its worktree: manage_worktree op=dispose id=%s. Add keep_branch=true to keep unmerged commits on its branch. Disposal permanently ends the delegate.", delegateID)
+	return fmt.Sprintf("Once this delegate needs no follow-up, dispose its worktree: manage_worktree op=dispose id=%s. Add keep_branch=true to keep unmerged commits on its branch. Disposal permanently ends the delegate.", delegateID) + saveIgnoredFilesClause
 }
 
 func (s *Session) useDelegateWorktreeControlPolicy(env *execenv.LocalExecutionEnvironment, mainRoot string) error {

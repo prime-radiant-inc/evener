@@ -1548,6 +1548,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.spawn.subscriberCount = subscriberCount
 	subCfg.spawn.forwardJobEvent = nil
 	subCfg.spawn.parentWatchGranted = false
+	subCfg.spawn.ownWorktree = false
 	if frozen != nil {
 		subCfg.spawn.rolePromptOverride = ""
 		subCfg.spawn.activatedSkillNames = nil
@@ -1557,6 +1558,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 		subCfg.spawn.deniedToolNames = nil
 		subCfg.spawn.communicateOutputSchema = nil
 		subCfg.spawn.isolation = frozen.Isolation
+		subCfg.spawn.ownWorktree = frozen.Isolation == "worktree"
 		subCfg.spawn.delegationAllowance = frozen.DelegationAllowance
 	}
 	subCfg.spawn.parentSessionID = s.id
@@ -1812,6 +1814,7 @@ func (s *Session) applyCallerContext(ctx context.Context, subCfg *SessionConfig)
 	}
 	if isolation, ok := ctx.Value(ctxIsolation).(string); ok {
 		subCfg.spawn.isolation = isolation
+		subCfg.spawn.ownWorktree = isolation == "worktree"
 	}
 	// The granted delegation_allowance (validated by createDelegate against this
 	// session's own allowance) shapes the child's grant capability. The delegate
