@@ -183,6 +183,16 @@ struct AppModelLiveTests {
         let residents = ResidentDaemons(hub: scope)
         await residents.refresh()
         #expect(residents.inventory != nil)
+        await scope.session.close()
+    }
+
+    /// The hub asks GitHub for the newest release, so this needs an opt-in of
+    /// its own.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["EVENER_UPDATE_CHECK_E2E"] == "1"))
+    func theHubAnswersAnUpdateCheck() async throws {
+        let app = try app()
+        await app.start()
+        let scope = try #require(app.hub)
         await scope.updates.refresh(channel: "release")
         #expect(scope.updates.check?.channel == "release")
         #expect(!scope.updates.combinedUpdate)
