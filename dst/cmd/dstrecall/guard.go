@@ -126,7 +126,7 @@ func (o *options) replay(p program, plans []string) (map[string]string, error) {
 func (f finding) became(guards *regexp.Regexp, marked bool) string {
 	undone := false
 	for _, x := range f.Problems {
-		if x.Kind == "harness" {
+		if x.Kind == "harness" || x.Kind == "missed" {
 			undone = true
 		} else if guards.MatchString(x.Kind + ": " + x.What) {
 			return reports

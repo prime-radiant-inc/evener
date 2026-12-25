@@ -71,6 +71,7 @@ func Main(evener func()) {
 	shrink := flag.Bool("shrink", false, "cut each failing plan down to the steps that matter")
 	want := flag.String("want", "", "with -shrink: keep a problem that matches this regular expression, not the first one")
 	planFile := flag.String("plan", "", "run this plan, or every plan in this directory, instead of a seed's")
+	missed := flag.String("missed", "", "let a plan pass that only missed its moment, and name it in a line that begins with this")
 	results := flag.String("results", "", "append one JSON line per run to this file")
 	flag.StringVar(&o.Root, "root", "/dev/shm/evener-dst", "directory for results; the disks of the runs live in RAM")
 	flag.BoolVar(&o.Echo, "v", false, "print every event")
@@ -189,6 +190,7 @@ func Main(evener func()) {
 	ran, total, bad, mute := 0, 0, 0, 0
 	began := simrt.RealNow()
 	var failed []*Result
+	var late []string          // plans that -missed lets pass
 	first := map[int]*Result{} // with -twice: runs whose other half is still to come
 	var again, swept *Plan
 	reached := true // the last run of a sweep came to its fault
@@ -244,7 +246,9 @@ func Main(evener func()) {
 		}
 		reached = r.Came > 0
 		total++
-		if r.bad() {
+		if *missed != "" && r.missed() {
+			late = append(late, r.Plan.title())
+		} else if r.bad() {
 			bad++
 			if *shrink {
 				failed = append(failed, r)
@@ -273,7 +277,14 @@ func Main(evener func()) {
 	if err != nil {
 		fatal(err)
 	}
-	fmt.Printf("%d runs, %d with problems, %d without an answer\n", total, bad, mute)
+	fmt.Printf("%d runs, %d with problems, %d without an answer", total, bad, mute)
+	if len(late) > 0 {
+		fmt.Printf(", %d missed their moment", len(late))
+	}
+	fmt.Println()
+	for _, name := range late {
+		fmt.Printf("%s%s missed its moment, so this run says nothing about its defect. It needs a new seed: see \"A plan that missed its moment\" in dst/README.md\n", *missed, name)
+	}
 	if sum != nil {
 		sum.t.Print(os.Stdout)
 	}
@@ -367,7 +378,16 @@ func (r *Result) bad() bool {
 		return r.Died != "" || len(r.Problems) > 0
 	}
 	guards := regexp.MustCompile(r.Plan.Guards)
-	return slices.ContainsFunc(r.Problems, func(x Problem) bool { return x.Kind == "harness" || guards.MatchString(x.Kind+": "+x.Detail) })
+	return slices.ContainsFunc(r.Problems, func(x Problem) bool {
+		return x.Kind == "harness" || x.Kind == "missed" || guards.MatchString(x.Kind+": "+x.Detail)
+	})
+}
+
+// missed reports whether nothing else is wrong with the run than that a step of
+// the plan was not carried out or came to nothing. Any change to the program can
+// do that to a plan, because it moves the times of everything after it.
+func (r *Result) missed() bool {
+	return r.Died == "" && len(r.Problems) > 0 && !slices.ContainsFunc(r.Problems, func(x Problem) bool { return x.Kind != "missed" })
 }
 
 func (r *Result) print() {

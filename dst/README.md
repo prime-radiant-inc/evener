@@ -138,7 +138,7 @@ them, and CI does so on pull requests; every one must end without a problem. Whe
 defect is fixed, add its plan here, with times or named moments (`when` with a `file`),
 or with the kind of `line` that a write holds, instead of counted disk writes, so that it
 still means the same after the code has changed. A plan with `guards` also fails when one of its steps came to nothing: a fault
-that struck nobody, a moment that never came. `dst/plans/open` holds plans of
+that struck nobody, a moment that never came (see below). `dst/plans/open` holds plans of
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
 
@@ -153,6 +153,23 @@ contain, such as a screen, is refused, and so is one when the iPhone takes no pa
 
 `dst/plans/open` holds the plans of defects that are not repaired yet; a run lists such a
 defect as known. With the repair, that entry goes and the plan moves up to `dst/plans`.
+
+### A plan that missed its moment
+
+A change that breaks nothing can still move the times and random numbers of a run. A plan
+may then go past what it is kept for: its Stop comes after the turn has ended, or its crash
+finds nobody. Such a problem has the kind `missed`. The run goes on and everything is
+checked, but nothing is known about the defect that the plan is kept for. On a pull request
+CI names these plans in a warning and passes; the nightly run and `make crash-sim-plans`
+fail, until the plan has a new seed. With any other problem in the same run, the plan fails
+everywhere.
+
+To find a seed, change `seed` in a copy of the plan and run the copy with `-plan`, one
+number after the other, until it ends without a problem. Then make sure that the plan
+gets to its defect again: with `undo`, `make crash-sim-guards` must say `reports it`;
+without, compare the steps around the moment in the output of `-v` with what the plan is
+kept for. When many plans miss their moment at once, or no seed gets there, look first
+at whether the program still does what the step asks for.
 
 ## Parts
 
@@ -244,7 +261,8 @@ has come of it. Such a request must not make another copy.
 - When a check fails on current code, first assume that the simulator is wrong.
   Read the trace, then confirm the bug on real processes with `real/run.mjs`.
 - `harness` problems mean that a program used something the simulated machine
-  does not have. Add it; do not ignore it.
+  does not have. Add it; do not ignore it. `missed` is only for a step of a plan that was
+  not carried out or came to nothing.
 
 ## Known differences from a real machine
 

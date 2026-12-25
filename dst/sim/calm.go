@@ -97,7 +97,7 @@ func (r *Runner) turnedDown(x turndown) {
 		return
 	}
 	if r.Plan.Guards != "" && x.why != "pending" {
-		r.W.fault("harness", fmt.Sprintf("a step of this plan was not carried out: %s: %s", x.what, x.why))
+		r.W.fault("missed", fmt.Sprintf("a step of this plan was not carried out: %s: %s", x.what, x.why))
 	}
 	c := x.client
 	if c == nil || !c.Running() || !c.joined {

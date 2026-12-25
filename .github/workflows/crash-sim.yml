@@ -65,8 +65,12 @@ jobs:
           dst/clients/ios/build.sh
 
       # Every run mounts a disk in memory for itself, which takes root.
+      # A change that breaks nothing can still move a plan past its moment. A pull
+      # request gets a warning for that; the nightly run fails.
       - name: Replay the plans of fixed defects
-        run: sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim-plans
+        env:
+          MISSED: ${{ github.event_name == 'pull_request' && '::warning::' || '' }}
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim-plans CRASH_SIM_MISSED="$MISSED"
 
       - name: Search with new seeds
         if: github.event_name != 'pull_request'

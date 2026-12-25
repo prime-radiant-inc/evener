@@ -184,7 +184,7 @@ func (r *Runner) due(s Step, otherwise string) (came func()) {
 func (r *Runner) checkDues() {
 	for _, x := range r.dues {
 		if r.Plan.Guards != "" && !x.came {
-			r.W.fault("harness", fmt.Sprintf("a step of this plan came to nothing: %s: %s", x.missed, x.step))
+			r.W.fault("missed", fmt.Sprintf("a step of this plan came to nothing: %s: %s", x.missed, x.step))
 		}
 	}
 }

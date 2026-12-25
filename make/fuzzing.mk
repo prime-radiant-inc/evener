@@ -277,6 +277,9 @@ CRASH_SIM_RUNS ?= 100
 CRASH_SIM_JOBS ?= 2
 CRASH_SIM_LIMIT ?= 0s
 CRASH_SIM_RESULTS ?= .build/dst/results.jsonl
+# With a text here, crash-sim-plans passes a plan that only missed its moment,
+# and names it in a line that begins with this text.
+CRASH_SIM_MISSED ?=
 
 ## Build the crash simulator, which runs the real hub, daemons and clients on
 ## one simulated machine. See dst/README.md.
@@ -292,9 +295,10 @@ crash-sim-build:
 ##   cmd/evener-hub/frontend, and the iPhone client that
 ##   dst/clients/ios/build.sh builds; no network or provider.
 ## fails-when: What a plan guards against comes back, or a plan cannot be
-##   carried out.
+##   carried out. A plan that only missed its moment passes with
+##   CRASH_SIM_MISSED, which pull requests set.
 crash-sim-plans: crash-sim-build
-	@DST_REBUILD=1 $(CRASH_SIM) -clients $(CRASH_SIM_CLIENTS) -plan dst/plans -j $(CRASH_SIM_JOBS)
+	@DST_REBUILD=1 $(CRASH_SIM) -clients $(CRASH_SIM_CLIENTS) -plan dst/plans -j $(CRASH_SIM_JOBS) -missed '$(CRASH_SIM_MISSED)'
 
 ## Take each repair out again that a plan in dst/plans names under undo, and
 ## see whether the plan reports it.
