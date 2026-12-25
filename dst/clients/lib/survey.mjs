@@ -99,8 +99,9 @@ export function changes(early, late) {
 export const outdated = (was, now) => (now === undefined ? [] : changes(was, now).filter((line) => line.startsWith("was ")));
 
 // What reopening a page put right. A part of it that folds by itself then is not gone: `all` is the page with everything
-// unfolded, read after it was opened anew.
-export function reopened(was, now, all = []) {
+// unfolded, read after it was opened anew. Nor is a part new that was folded and is not any more: `folds` says how many
+// parts of the page were folded before and after.
+export function reopened(was, now, all = [], folds = [0, 0]) {
   const there = new Set(all.map((line) => `was ${line}`));
-  return changes(was, now).filter((line) => !there.has(line));
+  return changes(was, now).filter((line) => !there.has(line) && !(folds[1] < folds[0] && line.startsWith("now ")));
 }
