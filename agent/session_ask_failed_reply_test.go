@@ -29,10 +29,13 @@ type failedReplySession struct {
 
 func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedReplySession {
 	t.Helper()
-	noted := func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") }
-	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+	steps := []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
-	}, noted, noted)
+	}}
+	for range 2 {
+		steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") })
+	}
+	adapter := newFakeAdapter("openai", steps...)
 	client := llm.NewClient()
 	client.Register(adapter)
 	f := &failedReplySession{client: client}
