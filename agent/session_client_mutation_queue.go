@@ -1535,10 +1535,11 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 }
 
 // releaseDeadQueueReservations lets go of the queue entries that in-flight
-// records hold in a snapshot just loaded: the process that reserved them is
-// gone, and no retry has to come. The records keep their entry ids, so a retry
-// that does come acts on the same messages or is refused. An in-flight turn/queue
-// names only the entry it has yet to add, so it holds none.
+// records hold when nobody carries those out: the process that reserved them is
+// gone, or their effect could not be saved. No retry has to come. The records
+// keep their entry ids, so a retry that does come acts on the same messages or
+// is refused. An in-flight turn/queue names only the entry it has yet to add, so
+// it holds none.
 func releaseDeadQueueReservations(snapshot *clientMutationSnapshot) {
 	for id, record := range snapshot.Journal {
 		if record.OperationState == clientMutationOperationInFlight &&

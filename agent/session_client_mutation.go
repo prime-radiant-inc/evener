@@ -170,9 +170,9 @@ type clientMutationRecord struct {
 	// the payload names each file by content hash only, so the journal stays
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
-	// reservationReleased is process-local: it marks an in-flight record whose
-	// process died, which holds none of its StableQueueEntryIDs until a retry
-	// takes it over.
+	// reservationReleased is process-local: it marks an in-flight record that
+	// nobody carries out, which holds none of its StableQueueEntryIDs until a
+	// retry takes it over.
 	reservationReleased bool
 }
 
@@ -507,6 +507,9 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		return nil
 	}, effectWithFiles)
 	if err != nil {
+		// The queued messages it held may run now, and nothing else says so.
+		s.wakeRunnableClientMutationStartAfterFence()
+		s.wakeForPendingQueuedInput()
 		return clientMutationLookup{}, err
 	}
 	if lookup.Record.OperationState == clientMutationOperationRejected {
@@ -2266,6 +2269,12 @@ func (s *clientMutationStore) executeAtomic(
 		}
 	}
 
+	committed := false
+	defer func() {
+		if !committed {
+			s.releaseAbandonedReservationsLocked()
+		}
+	}()
 	next := cloneClientMutationSnapshot(s.state)
 	current = next.Journal[request.ClientMutationID]
 	if effect != nil {
@@ -2283,6 +2292,7 @@ func (s *clientMutationStore) executeAtomic(
 	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed {
 		s.commitStateLocked(next)
+		committed = true
 	}
 	if err != nil {
 		return clientMutationLookup{}, err
@@ -2294,6 +2304,16 @@ func (s *clientMutationStore) executeAtomic(
 		Disposition: clientMutationDispositionReserved,
 		Record:      cloneClientMutationRecord(current),
 	}, nil
+}
+
+// releaseAbandonedReservationsLocked lets go of the queued messages that a
+// command held whose effect was not saved. Its sender may never retry it, and
+// the messages must not wait for that. Every command that holds some runs under
+// s.mu from its reservation to its effect, so an in-flight one is abandoned.
+func (s *clientMutationStore) releaseAbandonedReservationsLocked() {
+	next := cloneClientMutationSnapshot(s.state)
+	releaseDeadQueueReservations(&next)
+	s.commitStateLocked(next)
 }
 
 func (s *clientMutationStore) reservePrepared(

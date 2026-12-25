@@ -1,0 +1,60 @@
+{
+ "seed": 1,
+ "clients": [
+  {
+   "id": "expo-1",
+   "kind": "expo"
+  }
+ ],
+ "steps": [
+  {
+   "at": 200,
+   "do": "start",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 3000,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m2 [wait 2500]"
+  },
+  {
+   "at": 3600,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m3 [say]"
+  },
+  {
+   "at": 4300,
+   "do": "edit",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m4 [say]"
+  },
+  {
+   "at": 4300,
+   "do": "fail",
+   "on": "daemon",
+   "chat": 1,
+   "text": "mutations/",
+   "mode": "io",
+   "n": 3,
+   "for": 300,
+   "when": {
+    "on": "daemon",
+    "file": "mutations/",
+    "op": 3,
+    "after": true,
+    "for": 1,
+    "limit": 2000
+   }
+  }
+ ],
+ "wake": true,
+ "undo": "abandoned-command-lets-go.patch",
+ "guards": "^stuck: "
+}
