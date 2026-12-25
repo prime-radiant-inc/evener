@@ -549,10 +549,15 @@ Summary counts describe the requested scope independently of downloaded rows.
 Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
-an established empty source. Current job sources need no repeated probe; invalidated
-unchanged sources revalidate their file evidence without replaying records.
+an established empty source. Current job sources of a live session need no
+repeated probe; invalidated unchanged sources revalidate their file evidence
+without replaying records.
 Cold sources are never created or scanned merely for a badge. Source replacement
 or shrinkage retires establishment rather than rebuilding replacement history.
+A summary of a saved session checks each established job source against its file
+before it uses the source's counts, because the process that ran the session
+sends this reader no notice when it appends. A changed file is folded further
+within the same budget.
 Establishing retained child ancestry may advance the root delegate journal in
 bounded steps. Optional summary `refreshPending` identifies bounded recovery of
 established source evidence; its absence means no such demand. Cold unknown
