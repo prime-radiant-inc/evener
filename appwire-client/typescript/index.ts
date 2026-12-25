@@ -625,7 +625,7 @@ export type {
   ThreadModel,
   TurnModel,
 } from "./model";
-export { hasForeignHarness, needsHarnessReconnect, SYSTEM_PRELUDE_TURN_ID } from "./model";
+export { harnessFailedTitle, hasForeignHarness, needsHarnessReconnect, SYSTEM_PRELUDE_TURN_ID } from "./model";
 export type { PickerModelRow, PickerRow } from "./modelCatalogPickerRows";
 export { buildPickerRows, pickableModelRows, rowMeta, unavailableLine } from "./modelCatalogPickerRows";
 export type { ModelCatalog, ModelCatalogDiagnostic, ModelCatalogEntry } from "./modelCatalogTypes";

@@ -1,4 +1,4 @@
-import type { HarnessDiagnostic, ThreadReadResponse } from "@evener/appwire-client";
+import type { HarnessDiagnostic, ThreadReadResponse, Turn } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -558,6 +558,7 @@ test("a conversation whose harness generation failed explains itself", async () 
       evener: {
         ref,
         capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        harness: "codex",
         failure: { title },
         queue: { revision: 0 },
       },
@@ -571,6 +572,42 @@ test("a conversation whose harness generation failed explains itself", async () 
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
   const notice = await screen.findByTestId("harness-failure-notice");
   expect(notice.textContent).toContain(title);
+});
+
+// A native session resting on an ordinary failed turn carries the same envelope
+// title. Its transcript shows that failure, and no harness has failed.
+test.each([undefined, "evener"])("a native session's failed turn is not a harness failure (%s)", async (harness) => {
+  const fake = connectReadyFakeClient();
+  const ref = "local:native-failed-turn";
+  const turn: Turn = {
+    id: "turn_1",
+    status: "failed",
+    itemsView: "",
+    items: [{ id: "user_1", type: "userMessage", text: "go" }],
+    error: { message: "MESSAGE-MARKER", title: "FAILURE-TITLE-MARKER" },
+  };
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "systemError" },
+      turns: [turn],
+      evener: {
+        ref,
+        ...(harness === undefined ? {} : { harness }),
+        capabilities: CAPABILITIES,
+        failure: { title: "FAILURE-TITLE-MARKER" },
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
+  await flushPendingTurnsProjectionForTests();
+  expect(await screen.findByTestId("turn-failure")).toBeTruthy();
+  expect(screen.queryByTestId("harness-failure-notice")).toBeNull();
 });
 
 const THREAD_HARNESS_FAILURE: HarnessDiagnostic = {
@@ -593,6 +630,7 @@ test("a failed harness generation shows its diagnostic", async () => {
       evener: {
         ref,
         capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        harness: "codex",
         failure: { title: "FAILURE-TITLE-MARKER" },
         harnessFailure: THREAD_HARNESS_FAILURE,
         harnessFailureText: "TEXT-MARKER",

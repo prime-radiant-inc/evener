@@ -442,6 +442,18 @@ export function needsHarnessReconnect(thread: Pick<ThreadModel, "harness" | "res
   return hasForeignHarness(thread) && thread.resumeRequired === true;
 }
 
+/**
+ * Why a foreign thread's harness generation can take no more input, or
+ * undefined while none has failed. A native session resting on a failed turn
+ * carries a failure title too, but its transcript already shows that failure.
+ */
+export function harnessFailedTitle(
+  thread: Pick<ThreadModel, "harness" | "status" | "failureTitle">,
+): string | undefined {
+  if (!hasForeignHarness(thread) || thread.status.type !== "systemError") return undefined;
+  return thread.failureTitle || undefined;
+}
+
 export interface ThreadModel {
   ref: string;
   servingFacts?: HistoryServingFacts;
@@ -466,12 +478,13 @@ export interface ThreadModel {
   status: ThreadStatus;
   /** Foreign runtime on the owning host. Native sessions omit it. */
   harness?: string;
-  // The envelope failure's title (EvenerThread.Failure.Title): the sanitized
-  // explanation an owner whose harness generation failed serves alongside a
-  // read-only transcript — a restore failure or a mid-flight vendor exit. No
-  // transcript row carries it, so the panes read it from the model. Snapshot-
-  // authoritative like the harness identity: a fresh read without it clears
-  // a held title.
+  // The envelope failure's title (EvenerThread.Failure.Title). On a foreign
+  // thread it explains a failed harness generation (a restore failure or a
+  // mid-flight vendor exit), which no transcript row carries. On a native
+  // session it is the headline of the failed turn the session rests on, or of
+  // the usage limit a working one waits out. harnessFailedTitle tells them
+  // apart. Snapshot-authoritative like the harness identity: a fresh read
+  // without it clears a held title.
   failureTitle?: string;
   // The thread's last harness failure (EvenerThread.harnessFailure and its
   // hub-rendered harnessFailureText), kept together because the clients render
