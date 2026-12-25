@@ -224,7 +224,12 @@ brings.
 What the session says it holds under an id is the message, also on the client
 that sent it, whose own copy of a steer holds only the words typed with it. The
 own copy stands alone until the session names the message, and afterwards adds
-only what the session leaves out, such as the bytes of a photo.
+only what the session leaves out, such as the bytes of a photo. The steer's
+receipt already says which waiting messages it took. From then on the browser
+and the iPhone app show each of them as on its way beside the own copy, with no
+queue actions, until all of them become the one message when the session names
+the steer. There a steer sent without words or attachments has no row of its own
+beside them.
 
 An ordinary send or steer costs two such frames: one when the daemon accepts it
 and one when a turn takes it. An accepted steer with no turn to join, one that a

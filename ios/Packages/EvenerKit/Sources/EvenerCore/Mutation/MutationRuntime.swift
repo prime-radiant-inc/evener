@@ -853,6 +853,8 @@ public final class MutationRuntime {
         )
         projected.attachmentItems = attachments
         if case .promote(let params) = record.payload { projected.promotedEntryId = params.expectedEntryId }
+        if kind == .drain { projected.takenEntryIds = record.queueEntryIds ?? [] }
+        projected.isQueueOnlySteer = record.isQueueOnlySteer
         return projected
     }
 }
