@@ -215,6 +215,35 @@ func TestRedactLaunchCheckDiagnostic(t *testing.T) {
 	}
 }
 
+// Which environment variables count as secrets is decided by the name alone,
+// whatever its case: every value whose name says key, token, secret, password
+// or credential is scrubbed from a diagnostic, and no other value is.
+func TestRedactLaunchCheckDiagnosticScrubsEverySensitiveName(t *testing.T) {
+	tests := []struct {
+		name      string
+		sensitive bool
+	}{
+		{"LAUNCH_CHECK_API_KEY", true},
+		{"LAUNCH_CHECK_ACCESS_TOKEN", true},
+		{"LAUNCH_CHECK_CLIENT_SECRET", true},
+		{"LAUNCH_CHECK_DB_PASSWORD", true},
+		{"LAUNCH_CHECK_CLOUD_CREDENTIAL", true},
+		{"launch_check_lowercase_token", true},
+		{"LAUNCH_CHECK_PLAIN_SETTING", false},
+		{"LAUNCH_CHECK_REGION", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			value := "value-of-" + strings.ToLower(tc.name)
+			t.Setenv(tc.name, value)
+			got := redactLaunchCheckDiagnostic("provider said " + value)
+			if scrubbed := !strings.Contains(got, value); scrubbed != tc.sensitive {
+				t.Fatalf("redactLaunchCheckDiagnostic scrubbed = %v for %s, want %v: %q", scrubbed, tc.name, tc.sensitive, got)
+			}
+		})
+	}
+}
+
 func FuzzLaunchCheckProgram(f *testing.F) {
 	for scenario := range uint8(11) {
 		f.Add(scenario, "credential-value-123")

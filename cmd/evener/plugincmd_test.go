@@ -258,6 +258,11 @@ func TestSourceDescription_ShowsThePin(t *testing.T) {
 			want: "git-subdir: https://example.com/plugins.git/sub@v2",
 		},
 		{
+			name: "unknown kind names the kind",
+			src:  plugins.Source{Kind: plugins.SourceKind("odd")},
+			want: "unknown: odd",
+		},
+		{
 			name: "directory has no pin",
 			src:  plugins.Source{Kind: plugins.SourceDirectory, Path: "/srv/plugins"},
 			want: "directory: /srv/plugins",
