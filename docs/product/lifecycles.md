@@ -495,6 +495,14 @@ links identify source-owned recovery rules and focused preservation tests; they
 do not imply every combination is covered or that every test is an end-to-end
 check.
 
+Whichever store first needs a directory in the state tree creates it with
+[`fsatomic.MkdirAll`](../../execsupport/fsatomic/fsatomic.go), which puts the
+names of the new directories on the disk with it. The transcript and the
+journals do the same with the name of a new file. So a power cut cannot take
+the first session of a new project, or a message accepted in it, along with a
+directory that was new. A directory that is there costs no sync, so saves do
+not pay for this.
+
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
 | Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts every call it left unanswered, and then the results its last round misses. Results the disk refused are recorded in their turn before any later entry. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again; a client message's turn that the stop cut short stays owed instead and is reclaimed the same way as after a crash. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go), [turns the disk cut short](../../agent/session_cut_turn_test.go), [refused results](../../agent/session_refused_results_test.go) |

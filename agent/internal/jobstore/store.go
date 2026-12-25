@@ -11,12 +11,15 @@ import (
 	"hash"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // ErrStoreClosed is returned when an operation is attempted after Close.
@@ -114,6 +117,10 @@ type Store struct {
 	// Open, which leaves this false, so the durable write path is unchanged. The
 	// on-disk bytes are identical either way.
 	disableSync bool
+
+	// nameSynced records that the journal's name is on disk. The first append to
+	// an empty journal puts it there, so one that holds records has it.
+	nameSynced bool
 
 	// The tail cursor: the folds of the file's leading bytes, so a reload re-reads
 	// and re-decodes only what was appended since the last one. The file on disk
@@ -249,6 +256,7 @@ func openFs(fs afero.Fs, path string) (*Store, error) {
 	s.journalSize, s.journalMod, s.sampled = info.Size(), info.ModTime(), true
 	s.observedSize, s.observedMod, s.observed = info.Size(), info.ModTime(), true
 	s.named = info
+	s.nameSynced = info.Size() != 0
 	if info.Size() == 0 {
 		return s, nil
 	}
@@ -1804,13 +1812,21 @@ func (s *Store) ensureWritableLocked() error {
 	return s.takeBackRefusedLocked()
 }
 
-// syncLocked fsyncs the underlying file, unless the store was opened with sync
-// disabled (the fuzz-only fast path). Production stores always sync.
+// syncLocked fsyncs the underlying file, and its name with the first records,
+// unless the store was opened with sync disabled (the fuzz-only fast path).
+// Production stores always sync.
 func (s *Store) syncLocked() error {
 	if s.disableSync {
 		return nil
 	}
-	return s.f.Sync()
+	if err := s.f.Sync(); err != nil || s.nameSynced {
+		return err
+	}
+	if err := fsatomic.SyncDirFS(s.fs, filepath.Dir(s.path)); err != nil {
+		return err
+	}
+	s.nameSynced = true
+	return nil
 }
 
 func (s *Store) writeLineLocked(line []byte) error {

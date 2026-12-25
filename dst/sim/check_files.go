@@ -169,9 +169,12 @@ func (l *ledger) check(r *Runner) {
 			}
 		}
 	}
+	tornOut := func(session string) bool {
+		return slices.ContainsFunc(r.spoils, func(s spoiled) bool { return s.kind == "helper record" && strings.Contains(s.path, session) })
+	}
 	for _, m := range slices.Sorted(maps.Keys(l.w.Recorded)) {
 		s := l.w.Recorded[m]
-		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !r.cutInTurn(r.roundOf(s.In, m)) {
+		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !tornOut(s.In) && !r.cutInTurn(r.roundOf(s.In, m)) {
 			l.w.fault("lost", fmt.Sprintf("%s was told at %.3fs that %s is recorded, but no record holds it", s.By, s.At.Seconds(), m))
 		}
 	}

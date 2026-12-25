@@ -168,6 +168,8 @@ the session had a title therefore shows the title as soon as navigation has it.
 A browser tab restored from a saved layout keeps its saved title until the
 conversation has been read or navigation names it. When neither knows a title,
 the tab and the pane's heading show the session's ref.
+The title an Android conversation was opened by comes last before the stand-in,
+and only until a Clear puts another session under the ref.
 
 For [session questions](session-questions.md), **S09** owns the atomic pending
 set and its boot/revision identity. **S11** compares an answer's expected pair

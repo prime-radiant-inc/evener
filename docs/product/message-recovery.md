@@ -559,7 +559,11 @@ messages behind it, until the session starts.
   on touch and hold.
 - Every client that has the session open hears that a daemon serves it again, and
   reads it anew. It does not matter who started the daemon, or whether the
-  client that did lost its connection before the daemon was ready.
+  client that did lost its connection before the daemon was ready. After a
+  forced stop that read also gives a client its controls back that stayed
+  connected all along. What it sent before the stop is still refused: the hub
+  first [waits for the client to answer a ping](../../cmd/evener-hub/app_sources.go),
+  and only what comes after the answer counts as sent since.
 - A session that waits for a person keeps its fence, and the hub reports its
   messages as blocked: it was force-stopped, its daemon must be restarted, it
   runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
@@ -716,9 +720,10 @@ A message leaves the phone only after a read of its session on the current
 connection. A read that finds the session replaced by another client's Clear
 counts like any other, so the next message goes to the replacement. A message
 written before the Clear names the replaced session; the daemon refuses it, and
-its row offers the text back. The device that pressed Clear shows the Clear's own
-answer at once and then reads the replacement, which brings its title and lets
-messages leave. When the phone's storage fails while such a read is
+its row offers the text back, as [unconfirmed](#a-refusal-after-a-lost-answer) when
+it had already gone out without an answer. The device that pressed Clear shows the
+Clear's own answer at once and then reads the replacement, which brings its title
+and lets messages leave. When the phone's storage fails while such a read is
 being taken in, the client reads the session again by itself, at growing
 intervals, until messages can leave.
 
@@ -727,8 +732,9 @@ action away. A model change, a rename or another direct action pressed meanwhile
 goes out at once, by the capabilities of the last read and of every status since;
 one that a status has withdrawn is refused. The client refuses direct actions,
 sending nothing, while another session opens or while it reads a replacement the
-hub has named for this one, so none reaches a session the person has not seen.
-It refuses them too after a read that says the session is gone, or whose answer
+hub has named for this one. An action pressed before the phone hears of a Clear
+[can still reach the replacement](friction.md#c15-session-actions-after-a-clear-elsewhere).
+The client refuses direct actions too after a read that says the session is gone, or whose answer
 it cannot take in, until a later read succeeds.
 
 A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
@@ -920,6 +926,28 @@ reconstruct an association that was never stored.
 remains deferred. These controls do not establish the cause of a reported
 screenshot duplicate; only a reproduced identity/projection case can establish
 that cause.
+
+### A refusal after a lost answer
+
+A message whose answer is lost goes out again under its own id. When that attempt
+is refused for good, the refusal speaks for the earlier one only if the daemon
+recorded it in its journal. After any other refusal the earlier attempt may have
+arrived, for example in a conversation that another client has cleared since, or
+at a daemon that then began a Clear. The Android client therefore shows such a
+message as not confirmed, not as refused:
+
+- **Check** reads the session again and shows its end. The row goes by itself with
+  the first read that names the message, and no read sends it again.
+- **Discard** drops it, and Edit, for a message without attachments, brings its
+  text back. What is sent then is a new message.
+- A message whose only attempt was refused was not sent, and its row says so with
+  the reason, also when the message was parked while that attempt was out. An
+  attempt that a busy hub or an absent machine turned away does not count.
+- A refused Stop keeps its reason, because pressing Stop again runs nothing twice.
+
+The recovery row keeps this in the state it already has: `blockedUnknown` when an
+earlier attempt is open, `submitting` otherwise (`transferToRecovery` in
+`mutationOutboxStorage.ts`).
 
 ## Owners and checks
 

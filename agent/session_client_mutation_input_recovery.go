@@ -53,9 +53,9 @@ type HeadlessRecovery struct {
 
 // RecoverTranscribed reconciles pending client-mutation input after a crash:
 // recorded steering is finalized, unrecorded queue claims return to the queue
-// head, recorded-but-uncompleted turns settle uncertain, and a start that
-// never reached the transcript settles interrupted. Holds and parked input are
-// left as they were.
+// head, recorded-but-uncompleted turns settle uncertain, and a claimed start
+// that never reached the transcript settles interrupted. Holds, parked input and
+// starts that no owner claimed are left as they were.
 func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscriptIndex) (HeadlessRecovery, error) {
 	var recovery HeadlessRecovery
 	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
@@ -164,6 +164,11 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			recordedUser := hasMark && mark.User &&
 				(mark.StableTurnID == "" || mark.StableTurnID == pending.TurnID)
 			if !recordedUser && pending.ExecutionState != "incorporated" {
+				if pending.Method == clientMutationMethodStart && pending.ExecutionState == "accepted" {
+					// Every owner claims a start before it records or sends it, so
+					// nothing of this one has happened.
+					continue
+				}
 				record := snapshot.Journal[id]
 				if pending.Method == clientMutationMethodQueue {
 					// A claimed queue entry that never reached the transcript did

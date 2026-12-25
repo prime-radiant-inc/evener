@@ -749,8 +749,8 @@ public final class ComposerStore {
                let record = runtime.store.waitingInput(clientMutationId, targetRef: ref) {
                 return record.canRestoreDraft ? [.edit, .remove] : [.remove]
             }
-            let isUnsent = runtime.store.outbox(clientMutationId)?.isUnsent == true
-            return isUnsent || row.state == .uncertain ? [.remove] : []
+            // The row can be older than what the phone knows of its message.
+            return runtime.store.outbox(clientMutationId)?.isDiscardable == true ? [.remove] : []
         case .queue:
             guard runtime.isConnected, let thread = source.thread, !shutDownStatuses.contains(thread.status.type),
                 let entry = liveEntry(of: row, in: thread)

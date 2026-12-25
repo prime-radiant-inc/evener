@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -241,5 +243,195 @@ func TestHeadlessRecoveryCompletedTranscriptFinalizesWithoutOutcome(t *testing.T
 	}
 	if _, ok, err := reopened.ClaimNextTurn(false); err != nil || !ok {
 		t.Fatalf("ClaimNextTurn after recovery ok=%t err=%v, want the fresh queue entry", ok, err)
+	}
+}
+
+// A start that no owner had claimed is no part of the turn its owner died in. It
+// runs once, in the order of acceptance, unless a Stop named it or parked what
+// is ahead of it.
+func TestHeadlessRecoveryLeavesAnUnclaimedStartWaiting(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, store *HeadlessClientMutationStore, id string) string {
+		t.Helper()
+		return acceptHeadlessStart(t, store, id, id, false).Turn.ID
+	}
+	queue := func(t *testing.T, store *HeadlessClientMutationStore, id string) {
+		t.Helper()
+		if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+			ClientMutationID: id, ExpectedInstanceID: headlessSessionID, Input: headlessTextInput(id),
+		}, schema.SessionActor{Kind: "human"}); err != nil {
+			t.Fatalf("queue %s: %v", id, err)
+		}
+	}
+	claim := func(t *testing.T, store *HeadlessClientMutationStore) HeadlessInputClaim {
+		t.Helper()
+		claimed, ok, err := store.ClaimNextTurn(false)
+		if err != nil || !ok {
+			t.Fatalf("claim = %+v ok=%t err=%v", claimed, ok, err)
+		}
+		return claimed
+	}
+	run := func(t *testing.T, store *HeadlessClientMutationStore) string {
+		t.Helper()
+		turnID := start(t, store, "running")
+		if err := store.IncorporateClaim(claim(t, store)); err != nil {
+			t.Fatal(err)
+		}
+		return turnID
+	}
+	for name, tc := range map[string]struct {
+		// leave brings the store to where its owner died and names the turns the
+		// transcript holds, by the message that opened each.
+		leave   func(t *testing.T, store *HeadlessClientMutationStore) map[string]string
+		settled []string
+		runs    []string
+	}{
+		"behind the turn its owner died in": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				running := run(t, store)
+				start(t, store, "first")
+				queue(t, store, "second")
+				start(t, store, "third")
+				return map[string]string{"running": running}
+			},
+			settled: []string{"running uncertain"},
+			runs:    []string{"first", "second", "third"},
+		},
+		"behind a claim that was never recorded": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				start(t, store, "running")
+				claim(t, store)
+				start(t, store, "first")
+				return nil
+			},
+			settled: []string{"running interrupted"},
+			runs:    []string{"first"},
+		},
+		"alone, naming the active slot": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				start(t, store, "first")
+				return nil
+			},
+			runs: []string{"first"},
+		},
+		"recorded all the same": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				return map[string]string{"first": start(t, store, "first")}
+			},
+			settled: []string{"first uncertain"},
+		},
+		"named by a Stop": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				armStopFence(t, store, "stop", start(t, store, "first"))
+				return nil
+			},
+			settled: []string{"first interrupted"},
+		},
+		"behind a turn that a Stop named": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				running := run(t, store)
+				start(t, store, "first")
+				armStopFence(t, store, "stop", running)
+				return map[string]string{"running": running}
+			},
+			settled: []string{"running interrupted"},
+			runs:    []string{"first"},
+		},
+		"behind a message that a Stop parked": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				running := run(t, store)
+				queue(t, store, "parked")
+				start(t, store, "behind")
+				armStopFence(t, store, "stop", running)
+				return map[string]string{"running": running}
+			},
+			settled: []string{"running interrupted"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+			index := HeadlessTranscriptIndex{Turns: map[string]HeadlessTranscriptTurn{}, Completions: map[string]HeadlessCompletion{}}
+			for id, turnID := range tc.leave(t, store) {
+				index.Turns[id] = HeadlessTranscriptTurn{TurnID: turnID, StableTurnID: turnID, User: true}
+			}
+
+			var settled, ran []string
+			// The second restart finds everything as the first one left it.
+			for range 2 {
+				reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				recovery, err := reopened.RecoverTranscribed(index)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, outcome := range recovery.Outcomes {
+					settled = append(settled, outcome.ClientMutationID+" "+outcome.Status)
+					if err := reopened.AcknowledgeRecoveryOutcome(outcome); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for {
+					next, ok, err := reopened.ClaimNextTurn(false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !ok {
+						break
+					}
+					ran = append(ran, next.ClientMutationID)
+					if err := reopened.IncorporateClaim(next); err != nil {
+						t.Fatal(err)
+					}
+					if err := reopened.CompleteTurn(next, "terminal"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if !slices.Equal(settled, tc.settled) || !slices.Equal(ran, tc.runs) {
+				t.Fatalf("recovery settled %q and ran %q, want %q and %q", settled, ran, tc.settled, tc.runs)
+			}
+		})
+	}
+}
+
+// What a reader is shown of a stopped session's input is what its next owner
+// finds waiting, under the same turn.
+func TestHeadlessRecoveryKeepsTheInputAReaderIsShown(t *testing.T) {
+	t.Parallel()
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	accepted := acceptHeadlessStart(t, store, "start", "work", false)
+	if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+		ClientMutationID: "queued", ExpectedInstanceID: headlessSessionID, Input: headlessTextInput("after"),
+	}, schema.SessionActor{Kind: "human"}); err != nil {
+		t.Fatal(err)
+	}
+	shownQueue, shown, err := ReadPersistedClientMutationProjection(t.Context(), stateDir, headlessSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(shown, func(pending appwire.PendingMutation) bool {
+		return pending.ClientMutationID == "start" && pending.TurnID == accepted.Turn.ID
+	}) {
+		t.Fatalf("a reader is shown %+v, want the start under turn %q", shown, accepted.Turn.ID)
+	}
+
+	reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := reopened.RecoverTranscribed(HeadlessTranscriptIndex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, waiting := reopened.QueueProjection()
+	if len(recovery.Outcomes) != 0 || !reflect.DeepEqual(waiting, shown) || !reflect.DeepEqual(queue, shownQueue) {
+		t.Fatalf("after recovery %+v and %+v wait and %+v settled, want what the reader was shown: %+v and %+v",
+			waiting, queue, recovery.Outcomes, shown, shownQueue)
+	}
+	if next, ok, err := reopened.ClaimNextTurn(false); err != nil || !ok || next.TurnID != accepted.Turn.ID {
+		t.Fatalf("the next turn to run is %+v ok=%t err=%v, want the start's %q", next, ok, err, accepted.Turn.ID)
 	}
 }

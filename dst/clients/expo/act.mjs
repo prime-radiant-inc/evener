@@ -40,6 +40,7 @@ const ACTIONS = {
   press,
   visit: async (phone, { page, more }) => ended(await visit(phone, page, more)),
   notes,
+  latest,
   survey: async (phone, { of }) => ended(await survey(phone, of, (session) => open(phone, { session }))),
 };
 const IN_SESSION = new Set(["send", "draft", "stop", "answer", "edit-pending", "remove-pending", "retry-pending", "steer-pending", "clear", "load-older", "notes", ...manage.IN_SESSION, ...sessions.IN_SESSION]);
@@ -186,6 +187,20 @@ async function ghostAction(phone, key, labels, then) {
   });
   if (!result.taken && phone.route.key !== from) await phone.back();
   return result;
+}
+// Opens the messages that the list only counts, and says whether they are all there.
+async function latest(phone) {
+  const screen = session(phone);
+  if (screen === null) return refused("no session is open");
+  const folded = waiting(screen).filter(({ drawn }) => !drawn).map(({ ghost }) => ghost.key);
+  if (folded.length === 0) return taken;
+  const { key: from } = phone.route;
+  await phone.press(moreQueued(screen));
+  const missing = () => (phone.route.key === from ? folded : folded.filter((key) => bubbleOf(phone.screen, key) === null));
+  const all = await phone.until(() => missing().length === 0, PATIENCE);
+  const n = missing().length;
+  if (phone.route.key !== from) await phone.back();
+  return all ? taken : refused(`the list counts ${folded.length} more, and ${n} of them are not behind it`);
 }
 async function pressGhost(phone, bubble, labels, then) {
   const done = () => (then === undefined ? taken : then());

@@ -610,6 +610,10 @@ func (r *Runner) checkWire() {
 	w := r.W
 	for _, x := range w.Refusals {
 		at := time.Duration(x.At) * time.Microsecond
+		if r.versions != nil && x.mutation != "" && r.versions.declined[x.mutation] { // an older daemon does that; nothing may get lost by it
+			w.known("refused by an older version", fmt.Sprintf("%s of %s: %s", x.Method, x.Client, x.Message))
+			continue
+		}
 		if x.Method == "turn/drainAsSteer" && x.Info == "conflict" && r.client(x.Client) != nil { // it acts on what waits when it arrives
 			w.fault("refused", fmt.Sprintf("the hub refused %s of %s: %s", x.Method, x.Client, x.Message))
 		}
@@ -655,7 +659,12 @@ func (r *Runner) checkWire() {
 			w.known("cleared meanwhile", what)
 			continue
 		}
-		if x.Answer && x.Info == "conflict" && r.repliedBefore(x) { // docs/product/session-input.md: a question takes one reply
+		// docs/product/session-input.md: a question takes one reply. Tabs of one
+		// browser deliver each other's words, so the first tab may hear it about
+		// the reply of the second.
+		if x.Answer && x.Info == "conflict" && slices.ContainsFunc(w.Refusals, func(y Refusal) bool {
+			return y.Answer && y.mutation == x.mutation && r.repliedBefore(y)
+		}) {
 			continue
 		}
 		w.fault("refused", what)
@@ -676,9 +685,10 @@ func (r *Runner) idleStops(c *Client, rows []Row) {
 	}
 }
 
-// repliedBefore reports whether another message or reply went to the question
-// that x was meant to answer. A client sees what it sent itself and takes the
-// question away; the program sends without looking.
+// repliedBefore reports whether the question that x was meant to answer had
+// its one reply: a message or a reply that somebody else sent after it stood.
+// A client sees what it sent itself and takes the question away; the program
+// sends without looking.
 func (r *Runner) repliedBefore(x Refusal) bool {
 	chat := r.chatOf(x.Thread)
 	if chat == nil {

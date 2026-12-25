@@ -1379,7 +1379,7 @@ test("a session that ended while a note waited refuses it on reconnect", async (
 });
 
 test("a due note judges the session by the read of the new connection, not the one before it", async () => {
-  const { fake, seen, response, write, connection } = await openSession("ref-a");
+  const { fake, seen, response, result, write, connection } = await openSession("ref-a");
   write("kept words");
   await connection("reconnecting");
   await advance(10_000);
@@ -1398,8 +1398,96 @@ test("a due note judges the session by the read of the new connection, not the o
   await settleStorage();
   await advance(10_000);
   await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true });
+  expect(result.current?.error).toBeTruthy();
+  expect(seen).toHaveLength(0);
+});
+
+for (const [change, apply] of [
+  [
+    "its conversation is cleared",
+    (thread: ThreadReadResponse["thread"]) => {
+      thread.evener.instanceId = "instance-b";
+    },
+  ],
+  [
+    "the session's note is changed elsewhere",
+    (thread: ThreadReadResponse["thread"]) => {
+      thread.evener.humanNote = "newer note";
+    },
+  ],
+] as const) {
+  test(`a waiting note is kept unsent when ${change}, and leaving the field again saves it`, async () => {
+    const ref = "ref-a";
+    const { seen, response, result, owner, write, connection } = await openSession(ref);
+    write("kept words");
+    await connection("reconnecting");
+    await advance(10_000);
+    apply(response.thread);
+    await connection("ready");
+    await advance(60_000);
+    await settleStorage();
+    expect(seen).toHaveLength(0);
+    expect(await storage.listOutbox()).toEqual([]);
+    expect(result.current).toMatchObject({ text: "kept words", dirty: true, saved: false });
+    expect(result.current?.error).toBeTruthy();
+
+    act(() => {
+      focusHumanNote(ref, owner);
+      blurHumanNote(ref, owner);
+    });
+    await advance(10_000);
+    await settleStorage();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ note: "kept words", expectedInstanceId: response.thread.evener.instanceId });
+  });
+}
+
+test("a waiting note is sent when the session's note became this draft's own earlier save", async () => {
+  const { fake, seen, response, write, connection } = await openSession("ref-a");
+  // The first save reaches the daemon, but its answer never arrives.
+  fake.on("notes/human/set", (params) => {
+    seen.push(params);
+    return new Promise(() => {});
+  });
+  write("first words");
+  await advance(10_000);
+  await settleStorage();
   expect(seen).toHaveLength(1);
-  expect(seen[0]).toMatchObject({ note: "kept words", expectedInstanceId: "instance-b" });
+  write("second words");
+  await connection("reconnecting");
+  await advance(10_000);
+  response.thread.evener.humanNote = "first words";
+  await connection("ready");
+  await advance(60_000);
+  await settleStorage();
+  const queued = (await storage.listOutbox()).map(({ payload }) => payload.note);
+  expect([...seen.map(({ note }) => note), ...queued]).toContain("second words");
+});
+
+test("a note due while its session is still being claimed is not sent into the conversation that replaced it", async () => {
+  const ref = "ref-a";
+  const { seen } = noteHarness();
+  const model = noteModel(ref, { instanceId: "instance-a" });
+  let claimed!: () => void;
+  const claim = new Promise<void>((resolve) => {
+    claimed = resolve;
+  });
+  const ensureThread = vi.spyOn(threadsStore.getState(), "ensureThread").mockReturnValue(claim);
+  onTestFinished(() => ensureThread.mockRestore());
+  threadsStore.setState({ threads: new Map([[ref, model]]) });
+  syncHumanNote(ref, "");
+  editHumanNote(ref, "kept words");
+  const { result } = renderHook(() => useHumanNoteDraft(ref));
+  act(() => blurHumanNote(ref, Symbol("owner")));
+  await advance(10_000);
+  act(() => threadsStore.setState({ threads: new Map([[ref, { ...model, instanceId: "instance-b" }]]) }));
+  claimed();
+  await settleStorage();
+  expect(result.current).toMatchObject({ text: "kept words", dirty: true });
+  expect(result.current?.error).toBeTruthy();
+  expect(seen).toHaveLength(0);
+  expect(await storage.listOutbox()).toEqual([]);
 });
 
 test("a client failure never puts its own text beside the note", async () => {

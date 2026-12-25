@@ -3228,7 +3228,7 @@ describe("a carried queue row behind a page of tool rows", () => {
     expect(carried()).toEqual(["q1"]);
 
     const rows = renderHook(() => usePendingMessages("ref_a"));
-    await act(flushPendingTurnsProjectionForTests);
+    await flushPendingTurnsProjectionForTests();
     expect(rows.result.current).toHaveLength(1);
     hub.answer = () => page(40);
     await act(refresh);

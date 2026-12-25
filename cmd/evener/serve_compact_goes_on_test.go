@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -85,6 +86,11 @@ func TestRunServeCompactionGoesOnWithoutItsClient(t *testing.T) {
 						return http.ErrServerClosed
 					}
 				}
+				// The server learns from the session's events that a turn ended, and
+				// ProcessInput does not wait for that.
+				testwait.Until(t, "the last turn to end at the server", func() bool {
+					return readServerThread(t, state.srv.Server).Thread.Status.Type == appwire.ThreadStatusIdle
+				})
 				model.armed.Store(true)
 
 				client, leave := context.WithCancel(ctx)

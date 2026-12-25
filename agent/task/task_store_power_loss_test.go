@@ -16,11 +16,13 @@ func descriptions(tasks []Task) []string {
 }
 
 func TestSavedTasksOutliveAPowerCut(t *testing.T) {
+	// The project is new: only the state root was there before.
+	const dir = "/state/projects/one"
 	fs, err := fault.NewPowerLossFs("/state")
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := NewTaskStore("/state", "session").SetFs(fs)
+	store := NewTaskStore(dir, "session").SetFs(fs)
 	if err := store.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +33,7 @@ func TestSavedTasksOutliveAPowerCut(t *testing.T) {
 		}
 		want = append(want, name)
 		for cut, after := range fs.AfterPowerLoss() {
-			restored := NewTaskStore("/state", "session").SetFs(after)
+			restored := NewTaskStore(dir, "session").SetFs(after)
 			if err := restored.Load(); err != nil {
 				t.Fatalf("after the %s task, %s: %v", name, cut, err)
 			}
