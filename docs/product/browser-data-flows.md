@@ -307,6 +307,8 @@ for the background queue.
   cancels unattempted sends as it records the session interrupt.
   A Clear with no answer from a stopped session moves to a recovery row that
   [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
+  Messages written after a Clear take the new conversation's instance in
+  IndexedDB before they go out.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. Force Stop uses a separate recovery socket. Resume can change

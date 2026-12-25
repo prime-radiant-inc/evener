@@ -111,4 +111,93 @@ struct ClearOutboxTests {
         #expect(runtime.store.outbox(clear.clientMutationId)?.state == .blockedUnknown)
         #expect(runtime.store.outbox(message.clientMutationId)?.attempted == false)
     }
+
+    // MARK: Messages behind a Clear
+
+    private func clearReceipt(_ id: String) -> MutationReceipt {
+        var receipt = receipt(id, projection: .reflected)
+        receipt.threadId = "thread-2"
+        receipt.instanceId = "instance-2"
+        return receipt
+    }
+
+    @Test func aMessageWrittenAfterAClearGoesToTheNewConversation() async throws {
+        let runtime = makeRuntime()
+        let answer = Gate()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.threadClear) { params in
+            await answer.wait()
+            return ThreadClearResponse(receipt: clearReceipt(params.clientMutationId))
+        }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        try runtime.clear(testTarget)
+        #expect(await settled { answer.arrivals == 1 })
+        _ = try send("during", on: runtime)
+        #expect(connection.calls(to: .turnStart).isEmpty)
+        answer.open()
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        // The phone still shows the cleared conversation until its next read.
+        _ = try send("before the next read", on: runtime)
+        #expect(await settled { connection.calls(to: .turnStart).count == 2 })
+        #expect(try connection.params(of: .turnStart).map(\.expectedInstanceId) == ["instance-2", "instance-2"])
+    }
+
+    @Test func aClearThatWasRefusedMovesNoMessage() async throws {
+        let runtime = makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.threadClear) { throw mutationError($0.clientMutationId, outcome: .notAccepted) }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        try runtime.clear(testTarget)
+        _ = try send("next", on: runtime)
+        #expect(await settled { connection.calls(to: .turnStart).count == 1 })
+        #expect(try connection.params(of: .turnStart).map(\.expectedInstanceId) == ["instance-1"])
+    }
+
+    /// The message was sent before the Clear, so the old conversation may have
+    /// taken it already.
+    @Test func aMessageRepeatedAfterAClearStaysWithTheOldConversation() async throws {
+        let runtime = makeRuntime()
+        connection.isConnected = false
+        let first = try send("first", on: runtime)
+        let refused = try #require(try runtime.store.transferToRecovery(
+            first.clientMutationId, kind: .rejected, deliveryUncertain: true))
+        try runtime.store.discardRecovery(first.clientMutationId, targetRef: testTarget.ref)
+        clock.advance(by: .seconds(1))
+        let clear = try runtime.clear(testTarget)
+        try runtime.resend(refused, barrier: runtime.stopBarrier(for: testTarget.ref))
+        try runtime.store.settleReceipt(
+            clear.clientMutationId, projectionState: .reflected,
+            replacement: MutationTarget(ref: testTarget.ref, threadId: "thread-2", instanceId: "instance-2"))
+        let row = try #require(runtime.store.outbox(first.clientMutationId))
+        #expect(row.instanceId == testTarget.instanceId)
+    }
+
+    /// The Clear was carried out, its answer was lost, and the phone still
+    /// shows the conversation it cleared.
+    @Test func aMessageWrittenBeforeTheReadBehindAnUnansweredClearIsNotRefused() async throws {
+        let runtime = makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.threadClear) { _ in throw HubConnectionError.connectionLost }
+        let clear = try runtime.clear(testTarget)
+        #expect(await settled { runtime.store.outbox(clear.clientMutationId)?.attempted == true })
+        connection.isConnected = false
+        let message = try runtime.submit(
+            .send, to: testTarget, input: [InputItem(type: InputItemTypeValue.text, text: "next")],
+            barrier: runtime.stopBarrier(for: testTarget.ref), provisional: true)
+        connection.isConnected = true
+        connection.on(.evenerThreadHistoryRead) { _ in
+            var capabilities = ThreadCapabilities()
+            capabilities.send = true
+            var read = historyRead(capabilities: capabilities)
+            read.thread.id = "thread-2"
+            read.thread.evener.instanceId = "instance-2"
+            return read
+        }
+        connection.on(.threadClear) { ThreadClearResponse(receipt: clearReceipt($0.clientMutationId)) }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        await runtime.connected(generation: 1)
+        #expect(await settled { runtime.store.accepted(message.clientMutationId) != nil })
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+        #expect(try connection.params(of: .turnStart).map(\.expectedInstanceId) == ["instance-2"])
+    }
 }
