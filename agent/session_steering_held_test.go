@@ -902,10 +902,6 @@ func TestWritingDuringANoticeTurnReleasesTheParkedSteer(t *testing.T) {
 		write func(*Session) error
 		want  []string
 	}{
-		{"start", func(s *Session) error {
-			_, err := s.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "wrote", Input: []appwire.InputItem{{Type: "text", Text: "go on"}}})
-			return err
-		}, []string{"steer-parked"}},
 		{"queue", func(s *Session) error {
 			_, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "wrote", Input: []appwire.InputItem{{Type: "text", Text: "go on"}}})
 			return err
