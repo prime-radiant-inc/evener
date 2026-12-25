@@ -109,6 +109,7 @@ func (r *Runner) Settle() {
 	}
 	r.settled()
 	r.lookAtForms()
+	r.returnToUnsent()
 	if r.Plan.Wake {
 		r.wake()
 	}
@@ -213,6 +214,28 @@ func (r *Runner) retryFirst() {
 			_ = c.Start()
 			r.W.Run(5*time.Second, nil)
 		}
+	}
+}
+
+// returnToUnsent opens a conversation again in a client that wrote there and
+// whose message no hub has. A phone cannot say by itself what became of a
+// message whose answer was lost: it finds out when the conversation is opened.
+func (r *Runner) returnToUnsent() {
+	known, opened := r.accepted(), map[string]bool{}
+	for _, s := range r.Sent {
+		c := r.client(s.Client)
+		at := fmt.Sprint(s.Client, " ", s.Chat)
+		if _, there := known[s.Marker]; there || !s.Taken || s.Withdrawn != "" || s.starting || opened[at] || c == nil || !c.Running() {
+			continue
+		}
+		opened[at] = true
+		if i := slices.IndexFunc(r.chats(), func(x *Chat) bool { return x.Slot == s.Chat && x.ID != "" }); i >= 0 {
+			r.act(c, map[string]any{"do": "open", "session": r.refOf(r.chats()[i])})
+			r.W.Run(5*time.Second, nil)
+		}
+	}
+	if len(opened) > 0 {
+		r.settled()
 	}
 }
 
