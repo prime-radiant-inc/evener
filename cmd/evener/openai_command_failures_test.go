@@ -215,6 +215,18 @@ func TestOpenAICommandsNormalizeTheInstanceName(t *testing.T) {
 		}
 	})
 
+	t.Run("status of a blank instance reads the default instance", func(t *testing.T) {
+		stateDir := t.TempDir()
+		codexRecord(t, stateDir, codexInstance)
+		var stdout, stderr bytes.Buffer
+		if err := runOpenAIStatus([]string{"--state-dir", stateDir, "--instance", " "}, &stdout, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		if !hasField(stdout.String(), "state=signed-in") {
+			t.Errorf("status of a blank instance = %q, want the default instance's record", stdout.String())
+		}
+	})
+
 	t.Run("logout", func(t *testing.T) {
 		stateDir := t.TempDir()
 		codex := codexRecord(t, stateDir, codexInstance)
