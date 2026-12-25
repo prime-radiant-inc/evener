@@ -169,6 +169,13 @@ rows recorded before a resume rewrote the conversation ref do not follow the
 resumed conversation, and keystrokes typed inside a crash window are
 best-effort.
 
+What the browser's storage refuses in this outbox, such as a send behind a waiting
+message, a Stop, a Clear or a queue action, is reported in the app's words, never
+the browser's (`MutationStorageError` in
+[mutationOutboxIndexedDB.ts](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
+keeps the browser's error as its cause). A refused send keeps its draft. A hub's
+refusal keeps the hub's own text.
+
 ### Browser seat and selection ownership
 
 A conversation seat exists as pane identity: placement mints a fresh seat for
