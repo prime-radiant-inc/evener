@@ -568,8 +568,26 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			w.known("R01", what)
 			continue
 		}
+		if r.cutInTurn(c) {
+			w.known("between syncs", what)
+			continue
+		}
 		w.fault("lost", what)
 	}
+}
+
+// cutInTurn reports whether the power went while the turn of this answer was
+// still going on. The daemon syncs the rounds of a turn at its end, or with the
+// first entry a second after the last sync (writeTranscriptDeferredLocked).
+func (r *Runner) cutInTurn(c *Call) bool {
+	return slices.ContainsFunc(r.cuts, func(at int64) bool {
+		if at < c.At {
+			return false
+		}
+		return slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
+			return x.Session == c.Session && x.Marker == c.Marker && x.Round > c.Round && x.At <= at && (!x.Done || x.Ended+2e6 >= at)
+		})
+	})
 }
 
 // disturbed reports whether the daemon that asked for this answer was killed

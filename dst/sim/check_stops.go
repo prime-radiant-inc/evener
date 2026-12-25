@@ -12,6 +12,7 @@ import (
 // pressed Stop and nobody has done anything since: what waits then goes on
 // waiting until the person writes again (docs/product/session-input.md). A turn
 // that begins before the daemon has heard of the Stop is what the Stop ends.
+// Background work goes on after a Stop, and its reports have turns of their own.
 func (r *Runner) checkStops() {
 	for _, e := range r.Ends {
 		if e.Why != "stopped" {
@@ -28,7 +29,7 @@ func (r *Runner) checkStops() {
 		}
 		for _, p := range r.W.Provider.Calls {
 			at := time.Duration(p.At) * time.Microsecond
-			if p.Session != e.Session || p.Side || !p.Done || p.Round > 0 || at < done || at >= next {
+			if p.Session != e.Session || p.Side || p.notice || !p.Done || p.Round > 0 || at < done || at >= next {
 				continue
 			}
 			waited := slices.ContainsFunc(r.Sent, func(s *Submission) bool {

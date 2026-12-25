@@ -25,6 +25,7 @@ var _ = Register(&Feature{
 				r.links[c.ID].Down = true
 			}
 			w.Off = true
+			r.cuts = append(r.cuts, w.Now().Microseconds())
 			w.K.First().PowerOff(s.Mode == "lazy", func(p *kernel.Proc) bool {
 				return p.Label == "provider" || slices.ContainsFunc(w.Clients, func(c *Client) bool { return c.Proc == p })
 			})

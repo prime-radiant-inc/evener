@@ -52,6 +52,7 @@ type Call struct {
 	Done    bool          `json:"done"` // the whole answer was handed to the network
 	Ended   int64         `json:"ended"`
 	Side    bool          `json:"side"` // not part of a conversation, such as naming
+	notice  bool          // the last word is a report of a job or a helper, not a person's
 	bare    bool          // answers with text instead of the communicate tool
 	heard   []chatMessage // the request, until it is answered
 }
@@ -211,6 +212,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	for _, m := range body.Messages {
 		switch m.Role {
 		case "user":
+			c.notice = strings.Contains(m.text(), "-notification ")
 			folded = folded || strings.Contains(m.text(), "[CONTEXT ")
 			for _, found := range message.FindAllStringSubmatch(report.ReplaceAllString(m.text(), ""), -1) {
 				if found[1][0] == 'd' && c.Marker != "" && c.Marker[0] == 'm' {
@@ -218,7 +220,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 				}
 				c.Users = append(c.Users, found[1])
 				c.Marker, c.Round, script = found[1], 0, parseScript(found[2])
-				asker = true
+				asker, c.notice = true, false
 			}
 			if c.Round > 0 {
 				asker = false

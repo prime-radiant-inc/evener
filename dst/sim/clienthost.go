@@ -257,6 +257,9 @@ func ms(t time.Time) float64 { return float64(t.UnixNano()/1000) / 1000 }
 
 // do sends one request to the client and carries out what it did.
 func (c *Client) do(req map[string]any) json.RawMessage {
+	if c.Proc == nil { // it crashed while somebody was about to do this
+		return nil
+	}
 	c.changed = true
 	if req["op"] != "view" {
 		c.did++

@@ -61,6 +61,7 @@ type Runner struct {
 	Restarts int
 	Film     *Film
 	Ends     []End
+	cuts     []int64                                 // when the power went
 	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
 	editing  map[*Client]bool                        // who has a waiting message on the way back to the box
 	unsure   map[string]bool                         // by marker: messages opened for editing that may still wait in the queue, as the client said
