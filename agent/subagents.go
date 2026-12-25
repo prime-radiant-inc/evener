@@ -3558,6 +3558,7 @@ type delegateTerminalWorktreeReport struct {
 	HeadSHA      string `json:"head_sha"`
 	Ahead        int    `json:"ahead"`
 	Dirty        bool   `json:"dirty"`
+	Unchanged    bool   `json:"unchanged,omitempty"`
 	DisposalHint string `json:"disposal_hint,omitempty"`
 }
 
@@ -3707,6 +3708,7 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 			HeadSHA:      inputs.worktree.HeadSHA,
 			Ahead:        inputs.worktree.Ahead,
 			Dirty:        inputs.worktree.Dirty,
+			Unchanged:    inputs.worktree.Unchanged,
 			DisposalHint: inputs.worktree.DisposalHint,
 		}
 	}

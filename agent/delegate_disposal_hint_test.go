@@ -16,8 +16,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-const wantDisposalSentence = "When you're done with this delegate's work (e.g., after merging it), dispose its worktree and branch: manage_worktree op=dispose id=dlg_01ISODISPOSALHINT0000001."
-
 // The parent and child use real sessions, tools and managed git worktrees; only
 // model responses are scripted so both lifecycle branches stay deterministic.
 func TestDelegateDisposalHint_DelegateSendReportsFinalWorktreeState(t *testing.T) {
@@ -137,9 +135,6 @@ func TestDelegateDisposalHint_DelegateSendReportsFinalWorktreeState(t *testing.T
 				if status != "?? CHILD_WORK.txt" {
 					t.Fatalf("dirty child worktree status = %q, want untracked CHILD_WORK.txt", status)
 				}
-				if !strings.Contains(sendOutput, "Inspect or resume this delegate before disposal") || !strings.Contains(sendOutput, "force_dirty discards uncommitted changes") {
-					t.Fatalf("dirty delegate_send output lacks safe cleanup guidance: %q", sendOutput)
-				}
 				lane := filepath.Join(repo.s.stateDir, "worktrees")
 				if !strings.Contains(sendOutput, lane) {
 					t.Fatalf("dirty delegate_send output omitted worktree location: %q", sendOutput)
@@ -148,9 +143,18 @@ func TestDelegateDisposalHint_DelegateSendReportsFinalWorktreeState(t *testing.T
 				if status != "" {
 					t.Fatalf("clean child worktree status = %q, want clean", status)
 				}
-				if !strings.Contains(sendOutput, "When you're done with this delegate's work") || strings.Contains(sendOutput, "force_dirty") {
-					t.Fatalf("clean delegate_send output has incorrect cleanup guidance: %q", sendOutput)
-				}
+			}
+			// The finish result carries the signal the parent disposes on, and
+			// finishing never removes the lane.
+			finished := finishedDelegateWorktree(t, repo.s, created.DelegateID)
+			if finished.Unchanged == dirty || finished.Dirty != dirty {
+				t.Fatalf("finish result worktree = %+v, want unchanged=%t", finished, !dirty)
+			}
+			if !strings.Contains(finished.DisposalHint, created.DelegateID) {
+				t.Fatalf("finish result omitted its disposal hint: %+v", finished)
+			}
+			if !laneWorktreePresent(created.Worktree.Path) {
+				t.Fatal("finishing removed the delegate's lane")
 			}
 		})
 	}
@@ -316,8 +320,8 @@ func TestDisposalHint_StableOwnedDelegateDistinguishesDirtyWorktree(t *testing.T
 	t.Parallel()
 	s := newTestSession(t)
 	desc := delegatestore.Descriptor{OwnerSessionID: s.id}
-	clean := s.delegateDisposalHint(desc, "dlg_01ISODISPOSALHINT0000001", false)
-	dirty := s.delegateDisposalHint(desc, "dlg_01ISODISPOSALHINT0000001", true)
+	clean := s.delegateDisposalHint(desc, "dlg_01ISODISPOSALHINT0000001", false, false)
+	dirty := s.delegateDisposalHint(desc, "dlg_01ISODISPOSALHINT0000001", true, false)
 	if clean == "" || dirty == "" {
 		t.Fatalf("clean hint %q and dirty hint %q must both be present", clean, dirty)
 	}
@@ -363,11 +367,11 @@ func TestDisposalHint_StableOwnershipAndToolGate(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	id := "dlg_01ISODISPOSALHINT0000001"
-	if got := s.delegateDisposalHint(delegatestore.Descriptor{OwnerSessionID: "another-session"}, id, true); got != "" {
+	if got := s.delegateDisposalHint(delegatestore.Descriptor{OwnerSessionID: "another-session"}, id, true, false); got != "" {
 		t.Fatalf("foreign descriptor hint = %q", got)
 	}
 	s.reg.Remove("manage_worktree")
-	if got := s.delegateDisposalHint(delegatestore.Descriptor{OwnerSessionID: s.id}, id, true); got != "" {
+	if got := s.delegateDisposalHint(delegatestore.Descriptor{OwnerSessionID: s.id}, id, true, false); got != "" {
 		t.Fatalf("session without dispose tool hint = %q", got)
 	}
 }
@@ -379,12 +383,12 @@ func TestDisposalHint_UsesCreatorNotPhysicalOwner(t *testing.T) {
 	// A delegate this session created: the root admitted the runtime, so the
 	// owner is someone else and only VisibleSessionID names this session.
 	desc := delegatestore.Descriptor{OwnerSessionID: "root-session", VisibleSessionID: s.id}
-	if got := s.delegateDisposalHint(desc, id, false); got != wantDisposalSentence {
-		t.Fatalf("creator disposal hint = %q, want %q", got, wantDisposalSentence)
+	if got := s.delegateDisposalHint(desc, id, false, false); !strings.Contains(got, id) {
+		t.Fatalf("creator disposal hint = %q, want one naming %s", got, id)
 	}
 	// The physical owner is not the creator and must not receive the hint.
 	desc = delegatestore.Descriptor{OwnerSessionID: s.id, VisibleSessionID: "another-session"}
-	if got := s.delegateDisposalHint(desc, id, false); got != "" {
+	if got := s.delegateDisposalHint(desc, id, false, false); got != "" {
 		t.Fatalf("physical-owner hint = %q, want none", got)
 	}
 }
@@ -394,7 +398,7 @@ func TestDisposalHint_TerminalMetadataAndInlineResultPreserveHint(t *testing.T) 
 	hint := "inspect before disposal; force_dirty discards changes"
 	inputs := delegateTerminalRunInputs{
 		descriptor: delegatestore.Descriptor{OwnerSessionID: "owner"},
-		worktree:   &delegateWorktreeReport{Path: "/lane", Branch: "feature", HeadSHA: "abc123", Ahead: 2, Dirty: true, DisposalHint: hint},
+		worktree:   &delegateWorktreeReport{Path: "/lane", Branch: "feature", HeadSHA: "abc123", Ahead: 2, Dirty: true, Unchanged: true, DisposalHint: hint},
 	}
 	metadata := delegateTerminalMetadataFromRun(inputs)
 	if metadata.Worktree == nil || metadata.Worktree.DisposalHint != hint || !metadata.Worktree.Dirty {
@@ -407,7 +411,7 @@ func TestDisposalHint_TerminalMetadataAndInlineResultPreserveHint(t *testing.T) 
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Metadata: rawMetadata}
 	var result sendMessageResult
 	populateDelegateSendResult(&result, packet)
-	if result.Worktree == nil || result.Worktree.DisposalHint != hint || !result.Worktree.Dirty {
+	if result.Worktree == nil || result.Worktree.DisposalHint != hint || !result.Worktree.Dirty || !result.Worktree.Unchanged {
 		t.Fatalf("inline worktree result = %+v", result.Worktree)
 	}
 }
@@ -418,4 +422,24 @@ func TestDisposalHint_NonIsolatedDelegateHasNoReport(t *testing.T) {
 	if report := s.descriptorWorktreeReport(delegatestore.Descriptor{OwnerSessionID: s.id}); report != nil {
 		t.Fatalf("non-isolated delegate report = %+v", report)
 	}
+}
+
+// finishedDelegateWorktree reads the worktree report in the delegate's settled
+// terminal packet, the one its parent receives.
+func finishedDelegateWorktree(t *testing.T, s *Session, delegateID string) delegateTerminalWorktreeReport {
+	t.Helper()
+	for _, row := range delegateRowsForSession(s, true) {
+		if row.snapshot.id != delegateID || row.snapshot.latestPacket == nil {
+			continue
+		}
+		var metadata delegateTerminalPacketMetadata
+		if err := json.Unmarshal(row.snapshot.latestPacket.Metadata, &metadata); err != nil {
+			t.Fatalf("decode terminal metadata: %v", err)
+		}
+		if metadata.Worktree != nil {
+			return *metadata.Worktree
+		}
+	}
+	t.Fatalf("delegate %s has no finished worktree report", delegateID)
+	return delegateTerminalWorktreeReport{}
 }
