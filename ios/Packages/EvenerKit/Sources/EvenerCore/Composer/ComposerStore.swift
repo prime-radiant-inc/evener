@@ -730,17 +730,18 @@ public final class ComposerStore {
     // mutation runtime does not offer yet.
 
     /// What `row` can be asked to do now. A queued message's actions go to
-    /// the hub, so none are on offer while it is away, and none for an entry
-    /// the hub gave no id or that has left the queue. This phone's own
-    /// message can only be dropped, and only once its delivery is unknown.
+    /// the session's daemon, so none are on offer while the hub is away or the
+    /// session is shut down, and none for an entry the hub gave no id or that
+    /// has left the queue. This phone's own message can only be dropped, and
+    /// only once its delivery is unknown.
     public func actions(for row: PendingRow) -> Set<WaitingMessageAction> {
         switch row.origin {
         case .pending:
             return row.state == .uncertain ? [.remove] : []
         case .queue:
-            guard runtime.isConnected, let thread = source.thread, let entry = liveEntry(of: row, in: thread) else {
-                return []
-            }
+            guard runtime.isConnected, let thread = source.thread, !shutDownStatuses.contains(thread.status.type),
+                let entry = liveEntry(of: row, in: thread)
+            else { return [] }
             var actions: Set<WaitingMessageAction> = [.remove]
             let controls = SessionControls(
                 statusType: thread.status.type, capabilities: thread.capabilities, queueDepth: thread.queue?.depth ?? 0)

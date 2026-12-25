@@ -231,13 +231,14 @@ owner; a presentation classifier is not another transaction owner.
 | Plugin display classification (web) | `failed` (broken), `ended` (disabled), `idle` (installed and enabled) | [`PluginRow.tsx`](../../cmd/evener-hub/frontend/src/panes/plugins/PluginRow.tsx), not plugin installation or removal authority |
 | MCP OAuth credential | Record state `ok`, `refresh_pending`, `reauth_required`; visible state `unsigned`, `signed_in`, `needs_auth`, `reauth_required`, `refreshing`; pending required scopes and denied scope sets | [`agent/mcpauth`](../../agent/mcpauth) token store and `TokenManager`; hub and CLI login services, daemon and probe readers |
 | Workspace, pane lifetime, user interface reading demand | Client runtime records | [`shell/workspace.ts`](../../cmd/evener-hub/frontend/src/shell/workspace.ts), [`shell/paneLifetime.ts`](../../cmd/evener-hub/frontend/src/shell/paneLifetime.ts) |
-| Composer outbox and pending send | Outbox `submitting`, `blockedUnknown`, `canceled`, `superseded`; pending turn also `accepted`, `claimed`; recovery `rejected`, `orphaned`, `editing` | Shared [`state/mutation`](../../appwire-client/typescript/state/mutation); web [IndexedDB storage](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts) and [thread store](../../cmd/evener-hub/frontend/src/stores/threads.ts); native [SQLite-backed runtime](../../mobile-native/src/nativeMutationRuntime.ts) |
+| Composer outbox and pending send | Outbox `submitting`, `blockedUnknown`, `canceled`, `superseded`; pending turn also `accepted`, `claimed`, `held`; recovery `rejected`, `orphaned`, `editing` | Shared [`state/mutation`](../../appwire-client/typescript/state/mutation); web [IndexedDB storage](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts) and [thread store](../../cmd/evener-hub/frontend/src/stores/threads.ts); native [SQLite-backed runtime](../../mobile-native/src/nativeMutationRuntime.ts) |
 
 `superseded` retires dispatch of a predecessor, not its evidence: its identity
 and attempt evidence remain available to settle a late receipt or refusal.
 The [record types](../../appwire-client/typescript/state/mutation/records.ts)
 separate local outbox state, accepted copies and recovery kind from the daemon's
-mutation admission and transcript projection.
+mutation admission and transcript projection. `held` is input a session accepted
+and [shut down before running](message-recovery.md#input-a-stopped-session-still-holds).
 
 ### MCP OAuth
 
