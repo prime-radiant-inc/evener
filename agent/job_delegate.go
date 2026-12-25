@@ -160,23 +160,15 @@ func (s *Session) resolveDelegateRestoreProfileRef(base *provider.Profile, profi
 	return base.WithModel(model), nil
 }
 
-// sandboxHostProber probes the live host for the sandbox resolver. It resolves
-// go on the PATH spawned commands get, which is the login shell's when this
-// daemon was started outside one and so inherited a PATH without the developer
-// tool directories.
-func sandboxHostProber() sandbox.RealProber {
-	return sandbox.RealProber{CommandPATH: execenv.LoginShellPATH()}
-}
-
 func (s *Session) sandboxHostFacts() sandbox.HostFacts {
 	if s == nil {
-		return sandboxHostProber().Probe()
+		return execenv.SandboxHostProber().Probe()
 	}
 	s.sandboxHostFactsOnce.Do(func() {
 		if s.cfg.testOnly.sandboxProber != nil {
 			s.sandboxHostFactsValue = s.cfg.testOnly.sandboxProber.Probe()
 		} else {
-			s.sandboxHostFactsValue = sandboxHostProber().Probe()
+			s.sandboxHostFactsValue = execenv.SandboxHostProber().Probe()
 		}
 		s.sandboxHostFactsValue.AddSessionCredentialDirs(s.cfg.MCPOAuthStoreRoot, s.cfg.RendezvousDir)
 	})

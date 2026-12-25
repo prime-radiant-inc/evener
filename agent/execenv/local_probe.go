@@ -170,6 +170,14 @@ func LoginShellPATH() string {
 	return path
 }
 
+// SandboxHostProber is the prober the sandbox resolver runs against this host.
+// It resolves go on the login shell's PATH, which this process gives its spawned
+// commands in place of the one it inherited, so the Go toolchain it finds is
+// the one a spawned command runs.
+func SandboxHostProber() sandbox.RealProber {
+	return sandbox.RealProber{CommandPATH: LoginShellPATH()}
+}
+
 // LoginShellPATHProbe is LoginShellPATH with the failure made distinct: the
 // second result is a short human-readable reason when the probe could not run
 // (start failure or timeout), and "" for every definitive answer, including an

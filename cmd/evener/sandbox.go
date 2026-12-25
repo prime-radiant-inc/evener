@@ -13,7 +13,7 @@ import (
 )
 
 var probeSandboxHost = func() sandbox.HostFacts {
-	return sandbox.RealProber{CommandPATH: execenv.LoginShellPATH()}.Probe()
+	return execenv.SandboxHostProber().Probe()
 }
 
 // provisionSandbox is cmdutil.ProvisionSandbox against the real host probe;

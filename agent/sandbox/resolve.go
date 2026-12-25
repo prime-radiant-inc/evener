@@ -1086,10 +1086,8 @@ func scopesFor(policy SandboxPolicy, host HostFacts, layout GitLayout, worktree 
 		// Spawned procs additionally read the common git dir + system roots (to
 		// execute), the host's developer-toolchain directories (macOS ships git and
 		// friends as xcrun shims that exec the real binary out of the active
-		// developer directory — ruled 2026-08-06), the Go toolchain the go on PATH
-		// runs from (a go invocation execs its compile and vet tools out of its
-		// GOROOT, which an install under the home directory keeps outside the
-		// system read roots), the user's global git config
+		// developer directory — ruled 2026-08-06), the Go toolchain root
+		// (HostFacts.GoRoot), the user's global git config
 		// FILES (git fatals on a present-but-unreadable ~/.gitconfig, so without
 		// them git was unusable in this mode on any host with a global config —
 		// read-only and file-exact, ruled 2026-08-07), the session's hook/MCP-server

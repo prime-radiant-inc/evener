@@ -80,7 +80,7 @@ func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) 
 				if cfg.testOnly.sandboxProber != nil {
 					facts = cfg.testOnly.sandboxProber.Probe()
 				} else {
-					facts = sandboxHostProber().Probe()
+					facts = execenv.SandboxHostProber().Probe()
 				}
 				wrapper, err := sandbox.NewCodeWorkerWrapper(facts, exePath)
 				if err == nil {

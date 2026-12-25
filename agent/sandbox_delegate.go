@@ -691,7 +691,7 @@ func provisionRestoredSandbox(cfg SessionConfig, env execenv.ExecutionEnvironmen
 	if !ok {
 		return fmt.Errorf("restore session sandbox: execution environment does not support sandboxing (mode %q)", cfg.Sandbox)
 	}
-	prober := sandbox.Prober(sandboxHostProber())
+	prober := sandbox.Prober(execenv.SandboxHostProber())
 	if cfg.testOnly.sandboxProber != nil {
 		prober = cfg.testOnly.sandboxProber
 	}

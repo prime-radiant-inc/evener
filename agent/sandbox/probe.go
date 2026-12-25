@@ -195,10 +195,9 @@ type HostFacts struct {
 	// run `go test` in restricted mode at all.
 	//
 	// READ-ONLY, and only consulted by restricted mode (the other modes' spawned
-	// layer already reads everything but the denylist). It follows PATH, so it is
-	// treated as untrusted input like every other configured root. Empty when no
-	// go is on PATH or it does not answer with a toolchain directory; a session
-	// never fails to start over it.
+	// layer already reads everything but the denylist). Empty when no go is on
+	// PATH or it does not answer with a toolchain directory; a session never
+	// fails to start over it.
 	GoRoot string
 
 	// XDGCacheHome is $XDG_CACHE_HOME, which moves ~/.cache and with it Go's
@@ -505,9 +504,7 @@ func (p RealProber) Probe() HostFacts {
 	if system == nil {
 		system = hostProbeSystem{}
 	}
-	if p.CommandPATH != "" {
-		system = commandPathSystem{probeSystem: system, commandPath: p.CommandPATH}
-	}
+	system = commandPathSystem{probeSystem: system, commandPath: p.CommandPATH}
 	return probeHost(system)
 }
 
