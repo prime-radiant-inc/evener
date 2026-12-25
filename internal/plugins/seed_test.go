@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -152,7 +153,7 @@ func TestSeedDefaultMarketplaces_AFailedLookupNeverReplacesTheFile(t *testing.T)
 				t.Fatalf("SeedDefaultMarketplaces = %v, %v; want the lookup error and no seed", seeded, err)
 			}
 			after, err := os.ReadFile(m.marketplacesFile())
-			if err != nil || string(after) != string(before) {
+			if err != nil || !bytes.Equal(after, before) {
 				t.Fatalf("marketplaces file = %q, %v; want it unchanged", after, err)
 			}
 		})
