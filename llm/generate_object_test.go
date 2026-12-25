@@ -300,6 +300,14 @@ func TestGenerateObject_ConfigurationErrors(t *testing.T) {
 	if _, err := StreamGenerateObject(context.Background(), opts); !errors.As(err, new(*ConfigurationError)) {
 		t.Fatalf("StreamGenerateObject without a schema error = %v, want a ConfigurationError", err)
 	}
+
+	opts.Schema, opts.Model = map[string]any{"type": "object"}, ""
+	if res, err := GenerateObject(context.Background(), opts); err == nil || res != nil {
+		t.Fatalf("GenerateObject without a model = %v, %v, want only an error", res, err)
+	}
+	if res, err := StreamGenerateObject(context.Background(), opts); err == nil || res != nil {
+		t.Fatalf("StreamGenerateObject without a model = %v, %v, want only an error", res, err)
+	}
 }
 
 func TestGenerateObject_RejectsABadSchemaWithoutAnObject(t *testing.T) {
