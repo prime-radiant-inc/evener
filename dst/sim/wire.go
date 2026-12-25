@@ -196,8 +196,9 @@ func (x Refusal) queueMoved() bool {
 // somebody else's message or for a report of background work, so that the
 // person could not know. An answer has its turn to itself.
 func (r *Runner) together(x Refusal) bool {
-	return !x.Answer && (slices.ContainsFunc(r.W.began[x.Thread], func(at int64) bool {
-		return at > x.Asked-1e6 && at < x.At+3e6
+	near := func(at int64) bool { return at > x.Asked-1e6 && at < x.At+3e6 }
+	return !x.Answer && (slices.ContainsFunc(r.W.began[x.Thread], near) || slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool {
+		return !c.Side && strings.HasSuffix(x.Thread, ":"+c.Session) && near(c.At) // no client may have heard of a short turn
 	}) || slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		return s.Taken && s.Client != x.Client && s.At <= x.At && s.At > x.At-3e6
 	}))

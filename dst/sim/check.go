@@ -172,7 +172,7 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 				if x.State == "sending" && unsure {
 					continue // it waits for the person to decide about the one before
 				}
-				if m := markersIn(x.Text); c.Daemon != nil && c.Daemon.Exited && len(m) > 0 && accepted[m[0]] {
+				if m := markersIn(x.Text); (c.Daemon == nil || c.Daemon.Exited) && len(m) > 0 && accepted[m[0]] {
 					continue // it runs when the session is resumed
 				}
 				if x.State == "sending" || x.State == "queued" {
@@ -621,12 +621,13 @@ func (r *Runner) checkRequests(records map[int]*Record) {
 			continue
 		}
 		idle := !slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool { return x.Session == c.ID && !x.Side })
-		for _, e := range rec.Entries {
+		for i, e := range rec.Entries {
 			if e.Kind != "USER_INPUT" && e.Kind != "STEERING" {
 				continue
 			}
+			folded := slices.ContainsFunc(rec.Entries[i:], func(x Entry) bool { return x.Kind == "CHECKPOINT" || x.Kind == "SUMMARY" })
 			for _, m := range markersIn(e.Text) {
-				if idle && r.past(m) { // the history goes to the model with the next message
+				if (idle || folded) && r.past(m) { // the history goes to the model with the next message
 					continue
 				}
 				if !asked[m] && !r.stoppedChat(c) {
