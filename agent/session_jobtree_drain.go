@@ -1279,6 +1279,8 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	wake, notify := newDrainWake()
 	s.SetNotifyFunc(notify)
 	defer s.SetNotifyFunc(nil)
+	s.jobTreeDraining.Store(true)
+	defer s.jobTreeDraining.Store(false)
 
 	// The pre-drain turn ended with the run's final answer: watch notifications
 	// queued before it are stale and are cut here, while a completion queued
@@ -1310,7 +1312,8 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	//
 	// bgArmed is the set observed by the previous pass that went on to block in
 	// waitDrainWake: the FIRST announcement fires only when the condition
-	// survives one park. A job that is finishing right now — the ordinary
+	// survives one whole park. A park that a wake cut short does not count,
+	// whatever raised the wake. A job that is finishing right now — the ordinary
 	// launch-background-and-end-turn handoff — finalizes during that park and
 	// its completion wake delivers a notification turn instead, so it is never
 	// announced; a job that is genuinely not finishing meets the next recheck
@@ -1766,6 +1769,9 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 			return lastResult, err
 		}
 		wakePending = wokeByWait
+		if wokeByWait {
+			bgArmed = ""
+		}
 	}
 }
 

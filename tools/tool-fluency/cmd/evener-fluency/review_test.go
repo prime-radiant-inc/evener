@@ -173,7 +173,7 @@ func TestRenderPacketShowsTheMessageTheAppShows(t *testing.T) {
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
 		assistantTurn(fluencyToolCall("communicate", `{"content":"Short note.","output":{"message":"Structured body."},"end_turn":true}`)),
 	})
-	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+	tr, err := doctor.Transcript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestRenderPacketShowsTheFullDelegateBrief(t *testing.T) {
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
 		assistantTurn(fluencyToolCall("delegate", string(args))),
 	})
-	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+	tr, err := doctor.Transcript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestRenderPacketShowsTheFullDelegateSendMessage(t *testing.T) {
 			writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
 				assistantTurn(fluencyToolCall("delegate_send", string(args))),
 			})
-			tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+			tr, err := doctor.Transcript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -275,7 +275,7 @@ func TestRenderPacketShowsDelegateSendRecipient(t *testing.T) {
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
 		assistantTurn(fluencyToolCall("delegate_send", string(args))),
 	})
-	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+	tr, err := doctor.Transcript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestRenderPacketShowsTheFullBriefForEachTaskListStep(t *testing.T) {
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
 		assistantTurn(fluencyToolCall("delegate", string(args))),
 	})
-	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+	tr, err := doctor.Transcript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestRenderPacketLabelsHarnessSteering(t *testing.T) {
 	parent := schema.NewTurn(schema.TurnSteering, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{textPart("also cover the retry path")}})
 	parent.SteeringSource = events.SteeringSourceParent
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{harness, user, parent})
-	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+	tr, err := doctor.Transcript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
 	if err != nil {
 		t.Fatal(err)
 	}

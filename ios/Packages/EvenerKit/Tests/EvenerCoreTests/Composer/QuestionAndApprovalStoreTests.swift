@@ -33,7 +33,7 @@ struct QuestionStoreTests {
 
     @Test func batchesTheLiveQuestionsAndSeedsRecommendations() {
         source.thread = askingThread([("c1", true), ("c2", false)])
-        let store = QuestionStore(source: source) { _ in }
+        let store = QuestionStore(source: source) { _ in nil }
         store.reconcile()
         #expect(store.questions.map(\.key) == [askID("c1"), askID("c2")])
         #expect(store.answers[askID("c1")]?.resolution == .option(labels: ["Yes"]))
@@ -42,7 +42,7 @@ struct QuestionStoreTests {
 
     @Test func aOneTapAnswerMovesToTheNextUnansweredQuestion() throws {
         source.thread = askingThread([("c1", false), ("c2", false)])
-        let store = QuestionStore(source: source) { _ in }
+        let store = QuestionStore(source: source) { _ in nil }
         store.reconcile()
         let batch = try #require(store.batches.first)
         store.setResolution(.option(labels: ["No"]), for: askID("c1"))
@@ -53,7 +53,7 @@ struct QuestionStoreTests {
 
     @Test func thePersonMovesTheCardByAnsweringAndBySteppingEitherWay() throws {
         source.thread = askingThread([("c1", false), ("c2", false)])
-        let store = QuestionStore(source: source) { _ in }
+        let store = QuestionStore(source: source) { _ in nil }
         store.reconcile()
         let batch = try #require(store.batches.first)
         let opened = questionOnShow(in: store)
@@ -69,7 +69,7 @@ struct QuestionStoreTests {
 
     @Test func aQuestionThatArrivesOrLeavesIsNotThePersonsMove() throws {
         source.thread = askingThread([("c1", false), ("c2", false)])
-        let store = QuestionStore(source: source) { _ in }
+        let store = QuestionStore(source: source) { _ in nil }
         let empty = questionOnShow(in: store)
         store.reconcile()
         let batch = try #require(store.batches.first)
@@ -104,7 +104,10 @@ struct QuestionStoreTests {
     @Test func sendingComposesTheReplyAndHidesTheQuestionsUntilTheirEchoResolvesThem() throws {
         source.thread = askingThread([("c1", false), ("c2", false)])
         var sent: [String] = []
-        let store = QuestionStore(source: source) { sent.append($0) }
+        let store = QuestionStore(source: source) { text in
+            sent.append(text)
+            return nil
+        }
         store.reconcile()
         let batch = try #require(store.batches.first)
         #expect(store.send(batch.id) == .notReady)
@@ -148,7 +151,7 @@ struct QuestionStoreTests {
 
     @Test func questionsAnsweredElsewhereLeaveTheDock() {
         source.thread = askingThread([("c1", true)])
-        let store = QuestionStore(source: source) { _ in }
+        let store = QuestionStore(source: source) { _ in nil }
         store.reconcile()
         store.setNote("first question only", for: askID("c1"))
         var answered = askingThread([("c1", true)], resolvedAfter: true)
@@ -164,6 +167,94 @@ struct QuestionStoreTests {
         #expect(store.answers.isEmpty)
     }
 
+    @Test func anAnswerTakenBackBeforeItLeftOffersItsQuestionAgain() throws {
+        let connection = FakeHubConnection()
+        connection.isConnected = false
+        source.thread = askingThread([("c1", false)])
+        let runtime = MutationRuntime(
+            store: MutationOutboxStore(persistence: InMemoryPersistence(), key: "outbox", now: { Date() }),
+            connection: connection,
+            clock: ManualClock()
+        )
+        let composer = ComposerStore(ref: testTarget.ref, runtime: runtime, source: source, persistence: InMemoryPersistence(), draftKey: "d")
+        let store = QuestionStore(source: source) { try composer.sendText($0).clientMutationId }
+        composer.onTakenBack = { store.takeBack($0) }
+        store.reconcile()
+        store.setResolution(.option(labels: ["No"]), for: askID("c1"))
+        #expect(store.send(try #require(store.batches.first).id) == .sent)
+        let record = try #require(runtime.store.outbox(for: testTarget.ref).first)
+
+        // Held by a Stop it is still the person's to send.
+        try runtime.store.cancelUnattempted(testTarget.ref)
+        store.reconcile()
+        #expect(store.questions.isEmpty)
+
+        #expect(try composer.discardHeld(record.clientMutationId))
+        #expect(store.questions.map(\.key) == [askID("c1")])
+        #expect(store.answers[askID("c1")]?.resolution == .option(labels: ["No"]))
+        #expect(store.send(try #require(store.batches.first).id) == .sent)
+        #expect(store.questions.isEmpty)
+    }
+
+    /// Answers the one live question of a session whose hub refuses the first
+    /// message for good; `meanwhile` runs before the hub answers. Returns once
+    /// the refused message is in recovery.
+    private func answerRefused(
+        cause: String = "", meanwhile: @escaping @MainActor (MutationRuntime, String) throws -> Void = { _, _ in }
+    ) async throws -> (store: QuestionStore, runtime: MutationRuntime, connection: FakeHubConnection) {
+        let connection = FakeHubConnection()
+        source.response = historyRead()
+        source.thread = askingThread([("c1", false)])
+        let runtime = MutationRuntime(
+            store: MutationOutboxStore(persistence: InMemoryPersistence(), key: "outbox", now: { Date() }),
+            connection: connection,
+            clock: ManualClock()
+        )
+        var refused = false
+        connection.handlers["turn/start"] = { [weak runtime] params in
+            let id = try params.decode(TurnStartParams.self).clientMutationId
+            if !refused, let runtime {
+                refused = true
+                try meanwhile(runtime, id)
+                throw mutationError(id, outcome: .notAccepted, cause: cause)
+            }
+            return try JSONValue(encoding: TurnStartResponse(receipt: receipt(id)))
+        }
+        let composer = ComposerStore(ref: testTarget.ref, runtime: runtime, source: source, persistence: InMemoryPersistence(), draftKey: "d")
+        let store = QuestionStore(source: source) { try composer.sendText($0).clientMutationId }
+        runtime.attach(source, to: testTarget.ref) { store.takeBack($0) }
+        store.reconcile()
+        store.setResolution(.option(labels: ["No"]), for: askID("c1"))
+        #expect(store.send(try #require(store.batches.first).id) == .sent)
+        #expect(await settled { !runtime.refused(for: testTarget.ref).isEmpty })
+        return (store, runtime, connection)
+    }
+
+    @Test(arguments: ["", "journaledRejection"])
+    func anAnswerRefusedForGoodOffersItsQuestionAgainAndEachAnswerGoesOutOnce(cause: String) async throws {
+        let (store, runtime, connection) = try await answerRefused(cause: cause)
+        #expect(store.questions.map(\.key) == [askID("c1")])
+        #expect(store.answers[askID("c1")]?.resolution == .option(labels: ["No"]))
+        #expect(store.send(try #require(store.batches.first).id) == .sent)
+        #expect(await settled { connection.calls(to: .turnStart).count == 2 && runtime.store.outbox(for: testTarget.ref).isEmpty })
+        #expect(store.questions.isEmpty)
+        let sent = try connection.params(of: .turnStart).map(\.clientMutationId)
+        #expect(Set(sent).count == 2)
+        #expect(runtime.refused(for: testTarget.ref).map(\.clientMutationId) == [sent[0]])
+    }
+
+    @Test func aRefusedAnswerStaysTheAnswerWhileAnotherAttemptMayHaveLanded() async throws {
+        let (store, _, _) = try await answerRefused { runtime, id in try runtime.store.markAttempted(id) }
+        #expect(store.questions.isEmpty)
+    }
+
+    @Test func aRefusedAnswerDoesNotBringBackAQuestionAnsweredElsewhere() async throws {
+        let (store, _, _) = try await answerRefused { [source] _, _ in
+            source.thread = askingThread([("c1", false)], resolvedAfter: true)
+        }
+        #expect(store.questions.isEmpty)
+    }
+
     @Test func theAnswersGoOutAsAPlainSendThroughTheComposer() throws {
         let connection = FakeHubConnection()
         source.thread = askingThread([("c1", true)])
@@ -173,7 +264,7 @@ struct QuestionStoreTests {
             clock: ManualClock()
         )
         let composer = ComposerStore(ref: testTarget.ref, runtime: runtime, source: source, persistence: InMemoryPersistence(), draftKey: "d")
-        let store = QuestionStore(source: source) { try composer.sendText($0) }
+        let store = QuestionStore(source: source) { try composer.sendText($0).clientMutationId }
         store.reconcile()
         #expect(store.send(try #require(store.batches.first).id) == .sent)
         let record = try #require(runtime.store.outbox(for: testTarget.ref).first)

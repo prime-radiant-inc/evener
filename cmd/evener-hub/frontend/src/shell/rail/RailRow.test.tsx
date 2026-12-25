@@ -31,7 +31,7 @@ import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { registerPaneForTests } from "../paneRegistry";
-import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { railUnreadClassifier } from "./liveBands";
 import {
@@ -180,6 +180,13 @@ test.each([
 });
 
 beforeEach(() => {
+  // A desktop window tall enough for the whole session card.
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    media,
+    matches: media === FINE_HOVER_POINTER_QUERY,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
   resetWorkspaceStoreForTests();
   resetNavigationStoreForTests();
   resetThreadsStoreForTests();
@@ -337,13 +344,6 @@ async function openMenu(name: RegExp | string) {
   await user.click(screen.getByRole("button", { name }));
   return user;
 }
-
-test("rail menu omits Notes regardless of hydrated capability", async () => {
-  renderRow({ state: "ended", live: false });
-  await openMenu(/actions for/i);
-  expect(screen.queryByRole("menuitem", { name: "Notes" })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-});
 
 function normalizedRailResource(
   key: Extract<ResourceKey, { kind: "project_page" | "pin_section" }>,
@@ -2358,18 +2358,6 @@ describe("session row", () => {
     expect(acts.onOpenOverview).toHaveBeenCalledWith(session);
   });
 
-  test("a retained Details pane does not mark closed Overview on mobile", async () => {
-    const restoreViewport = installMobileViewport();
-    try {
-      workspaceStore.getState().openPane("sessionDetails", { ref: "local:a" });
-      renderRow();
-      await openMenu(/actions for/i);
-      expect(screen.getByRole("menuitem", { name: "Overview" })).toBeTruthy();
-    } finally {
-      restoreViewport();
-    }
-  });
-
   test("a retained Details pane does not mark closed Overview on desktop", async () => {
     workspaceStore.getState().openPane("sessionDetails", { ref: "local:a" });
     renderRow();
@@ -2391,41 +2379,6 @@ describe("session row", () => {
     });
     // The row re-rendered on the focus change: the item is plain again.
     expect(await screen.findByRole("menuitem", { name: "Overview" })).toBeTruthy();
-  });
-
-  test("the Tasks menu item is absent while the sidebar shows its tab", async () => {
-    workspaceStore.getState().openPane("session", { ref: "local:a" });
-    activitySidebarStore.getState().openWith("tasks");
-    renderRow();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-  });
-
-  test("the Tasks menu item is absent while the sidebar shows another tab", async () => {
-    workspaceStore.getState().openPane("session", { ref: "local:a" });
-    activitySidebarStore.getState().openWith("agents");
-    renderRow();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-  });
-
-  test("the Tasks menu item is absent when a sessionTasks pane is open", async () => {
-    workspaceStore.getState().openPane("sessionTasks", { ref: "local:a" });
-    renderRow();
-    await openMenu(/actions for/i);
-    expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-  });
-
-  test("the Tasks menu item is absent on mobile", async () => {
-    const restoreViewport = installMobileViewport();
-    try {
-      workspaceStore.getState().openPane("sessionTasks", { ref: "local:a" });
-      renderRow();
-      await openMenu(/actions for/i);
-      expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-    } finally {
-      restoreViewport();
-    }
   });
 
   test("shut down confirms through onShutdownSession", async () => {

@@ -518,6 +518,60 @@ type listingAdapter struct {
 
 func (a *listingAdapter) LiveModels(context.Context) ([]registry.Model, error) { return a.models, nil }
 
+// An instance whose registry record cannot resolve (a base that names no
+// provider, a pseudo-provider with no protocol) is not served: CanServe says
+// no and every dispatching entry point fails with a ConfigurationError rather
+// than reaching the network. A record that does resolve is served.
+func TestClientServesOnlyInstancesTheRegistryResolves(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		provider registry.Provider
+		serves   bool
+	}{
+		{"base names no provider", registry.Provider{Base: "no-such-provider", APIKey: "k"}, false},
+		{"no protocol and no base", registry.Provider{APIKey: "k"}, false},
+		{"empty key env list", registry.Provider{Base: "openai", APIKeyEnv: []string{}}, true},
+		{"literal key", registry.Provider{Base: "openai", APIKey: "k"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := registry.Load(
+				registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+				registry.WithStateRoot(t.TempDir()),
+				registry.WithEnv(func(string) (string, bool) { return "", false }),
+				registry.WithInstances(map[string]registry.Provider{"edge": tc.provider}),
+			)
+			if err != nil {
+				t.Fatalf("registry: %v", err)
+			}
+			c := llm.NewClient(llm.WithRegistry(r))
+			if got := c.CanServe("edge", "gpt-5.5"); got != tc.serves {
+				t.Fatalf("CanServe = %v, want %v", got, tc.serves)
+			}
+			if c.CanServe("not-an-instance", "gpt-5.5") {
+				t.Fatal("CanServe claimed an instance nobody configured")
+			}
+			if tc.serves {
+				return
+			}
+			req := llm.Request{Provider: "edge", Model: "gpt-5.5", Messages: []llm.Message{llm.User("hi")}}
+			ctx := context.Background()
+			var cfgErr *llm.ConfigurationError
+			if _, err := c.Complete(ctx, req); !errors.As(err, &cfgErr) {
+				t.Fatalf("Complete error = %v, want a ConfigurationError", err)
+			}
+			if _, err := c.Stream(ctx, req); !errors.As(err, &cfgErr) {
+				t.Fatalf("Stream error = %v, want a ConfigurationError", err)
+			}
+			if _, err := c.Models(ctx, "edge"); !errors.As(err, &cfgErr) {
+				t.Fatalf("Models error = %v, want a ConfigurationError", err)
+			}
+		})
+	}
+}
+
 func TestClientProviderNamesUnionsOverridesAndInstances(t *testing.T) {
 	t.Parallel()
 	srv, _ := responsesServer(t)
