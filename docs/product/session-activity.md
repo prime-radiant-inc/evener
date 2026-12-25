@@ -1788,6 +1788,8 @@ next page, even if every row so far belongs to the other list. Switching lists
 keeps the pages already loaded. A failed page stays retryable while the other
 catalog can still advance. On reconnect, the Board keeps the older hub’s rows
 until fresh data replaces them or the manifest confirms the catalog is empty.
+A Projects section that was empty before a reconnect shows and is read again
+while the hub counts a project; only the new connection's own catalog hides it.
 
 While the React Native Board is visible, it retries failed reads of the mixed
 catalog until they succeed or the hub reports it empty. Each chip shows the
