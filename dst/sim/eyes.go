@@ -47,6 +47,7 @@ type gaze struct {
 
 // length is how many rows of an open list its user has loaded.
 type length struct {
+	of         string // the session it belongs to
 	acts, most int
 	short      time.Duration // since when it shows fewer; zero while it does not
 	told       bool
@@ -304,14 +305,17 @@ func (r *Runner) causeOf(c *Client, g *gaze, what, says string) {
 // Nothing that is listed there goes away while all of the list stands open and
 // nobody touches the client.
 func (r *Runner) compareLengths(c *Client, g *gaze, v *ViewState) {
-	lengths := map[string]*length{}
+	lengths, of := map[string]*length{}, ""
+	if v.Open != nil {
+		of = v.Open.Ref
+	}
 	for page, rows := range v.Listed {
 		if v.Folded {
 			continue
 		}
 		l := g.lengths[page]
-		if l == nil || l.acts != c.acts || v.Phase != "ready" {
-			l = &length{acts: c.acts}
+		if l == nil || l.acts != c.acts || l.of != of || v.Phase != "ready" {
+			l = &length{acts: c.acts, of: of}
 		}
 		lengths[page] = l
 		switch now := r.W.Now(); {
