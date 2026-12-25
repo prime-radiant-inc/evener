@@ -379,6 +379,11 @@ tab keeps showing the message as on its way until it has it.
   for a live read that failed, does not end it.
 - The copy ends with its conversation, when a Clear replaces it or the tab leaves
   the session. It is in memory only: a reloaded tab reads the session anew.
+- The tab that removed the row does the same for itself while a read of the
+  session is out: the conversation it draws takes the update that names the
+  message only with the answer. The message stays on its way until then, also
+  when the read fails and is repeated or the connection is lost. A message that
+  was canceled is not named, and goes with the answer.
 
 ## A Stop with no answer
 
