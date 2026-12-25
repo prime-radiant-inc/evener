@@ -4768,6 +4768,39 @@ test("notes/urls pushes for a different thread are ignored (same object returned
   );
 });
 
+const queueFrame = (revision: number | undefined, ids: string[], threadId = "thr_t"): AnyNotification =>
+  ({
+    method: "thread/queueChanged",
+    params: { threadId, ref: "ref_t", queue: { revision, depth: ids.length, ids } },
+  }) as AnyNotification;
+
+test("queue frames a read overtook do not bring an older queue back", () => {
+  let model = testHydrate({ evener: { queue: { revision: 25, depth: 1, ids: ["waiting"] } } });
+  for (const revision of [21, 22, 23, 24]) model = applyNotification(model, queueFrame(revision, []), 1000 + revision);
+  expect(model.queue).toMatchObject({ revision: 25, ids: ["waiting"] });
+  expect(model.lastFrameAt).toBe(1024);
+
+  model = applyNotification(model, queueFrame(25, ["same revision"]), 2000);
+  expect(model.queue?.ids).toEqual(["same revision"]);
+  model = applyNotification(model, queueFrame(26, []), 3000);
+  expect(model.queue).toMatchObject({ revision: 26, ids: [] });
+});
+
+test("a queue frame of the conversation that replaced this one starts a new queue", () => {
+  const model = testHydrate({ evener: { queue: { revision: 25, depth: 1, ids: ["waiting"] } } });
+  expect(applyNotification(model, queueFrame(1, ["first"], "thr_after_clear"), 2000).queue?.ids).toEqual(["first"]);
+});
+
+test("the first queue frame of a model without a queue is taken", () => {
+  const model = { ...testHydrate(), queue: null };
+  expect(applyNotification(model, queueFrame(3, ["first"]), 2000).queue?.ids).toEqual(["first"]);
+});
+
+test("a queue frame without a revision is taken", () => {
+  const model = testHydrate({ evener: { queue: { revision: 25, depth: 1, ids: ["waiting"] } } });
+  expect(applyNotification(model, queueFrame(undefined, []), 2000).queue?.ids).toEqual([]);
+});
+
 // Every notification the wire names is classified here, so a new one fails this
 // table until someone decides whether it can change `turns`: the phone store
 // refetches when a transcript-shaped frame leaves `turns` untouched.

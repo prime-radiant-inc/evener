@@ -629,7 +629,7 @@ func TestClientMutation_BudgetSerializesDirectTurnAgainstQueuedFinalSlot(t *test
 
 	go func() {
 		<-start
-		results <- sess.claimDirectClientMutationTurn(0)
+		results <- sess.claimDirectClientMutationTurn(0, true)
 	}()
 	go func() {
 		<-start

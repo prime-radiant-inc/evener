@@ -195,18 +195,13 @@ all of them.
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
 whether for somebody's message, setting or goal, for a schedule or after a hub
-start, it sends every subscriber `evener/thread/resync`, and the client's
-re-read subscribes it to the new daemon. It does not matter whether the client
-that asked for the daemon lost its connection before the daemon was ready, or
-whether the hub replaced a daemon that was retiring. The hub does not subscribe
-on a client's behalf, because a daemon takes a subscription for somebody who can
-answer an approval.
-
-That holds for a session of the hub's own machine. For a session of a remote
-host the resync brings the client a fresh read, which reaches the host as a
-snapshot. The hub's own [subscription at the host](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
-stays on the saved history, so the new daemon's frames arrive only after the
-hub's relay attaches to the host again.
+start, it sends every subscriber of the session `evener/thread/resync`, and the
+client's re-read subscribes it to the new daemon. The subscribers of a delegate
+get that signal [once the daemon serves the delegate](session-activity.md). It
+does not matter whether the client that asked for the daemon lost its connection
+before the daemon was ready, or whether the hub replaced a daemon that was
+retiring. The hub does not subscribe on a client's behalf, because a daemon
+takes a subscription for somebody who can answer an approval.
 
 A session of a remote host is read first and subscribed when the answer is in.
 What the host sent meanwhile is in neither the answer nor a later frame, so a
@@ -217,11 +212,25 @@ arrive behind updates that are newer than it. The page
 [keeps those updates](history-content.md#outline-history-reads), on screen and in
 its saved outline.
 
+A read can also overtake changes of the queue that were sent before it. A
+`thread/queueChanged` with a lower revision than the queue held for the same
+thread does not replace it, so a waiting message stays on screen. A Clear starts
+a new thread with a new queue.
+
 A session whose daemon speaks another protocol is read from saved history, and
 that read withholds every action. When that daemon is gone, by a forced shutdown,
 an exit or a crash, or a daemon of the hub's own version serves the session
-instead, the hub sends `evener/thread/resync` to the readers of the session and of
-its delegates, and they read again.
+instead, the hub sends the same resync to the readers of the session and of its
+delegates.
+
+A hub that relays a session of a remote host is a subscriber of that host's
+hub, and its clients' re-reads reach the host as snapshots. Its
+[remote source](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
+therefore answers a resync of the host's hub itself: it repeats its own
+subscribed read, then passes the resync on. A resync that a daemon sent goes
+straight through, because the subscription it arrived on is intact. When the
+repeated read fails, the hub's relay attaches to the host anew and sends its
+clients a resync for that.
 
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
@@ -303,7 +312,9 @@ for the background queue.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
    in memory. After commit the shared model keeps the latest 40 cached items
    and any saved prefix that only exists in memory. A pane already showing a
-   larger opening page keeps it in its own window. On remount, a live pane
+   larger opening page keeps it in its own window. A pane whose window reaches the
+   live tail takes the tail's recorded rows before they roll off, including rows
+   another tab saved first. On remount, a live pane
    can show the current tail immediately; a detached pane restores its anchor.
    Each pane can page into the prefix at the oldest cached row. If a write fails or
    storage evicts the copy, readers keep the rows they show. Until the cache
@@ -391,11 +402,16 @@ for the background queue.
   retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` tells every other open tab and device
   of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  The store notes in memory which starts arrived with no parked message ahead
+  of them, because the set does not say.
   A read marked `waitingInputUnknown` replaces neither the queue nor the pending
   input the store holds.
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
+  The receipt of a steer that took waiting messages settles their saved copies.
+  Their rows stay, as delivering, until the session names the steer with their
+  words.
   An accepted message that an authoritative page of rows does not name, such as
   one filled by a long turn's tool calls, is settled by the daemon journal's
   answer. The store asks once until the outbox or the named messages change.
@@ -418,12 +434,14 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
+  A Clear with no answer from a stopped session moves to a recovery row that
+  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
+  Messages written after a Clear take the new conversation's instance in
+  IndexedDB before they go out.
   An interrupt with no answer settles when an unsent message waits behind it and
   a read's serving facts establish that
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
   With nothing behind it, it stays and goes out again on the next live read.
-  A Clear with no answer from a stopped session moves to a recovery row that
-  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. A [compaction](lifecycles.md#requested-compaction) goes on after its

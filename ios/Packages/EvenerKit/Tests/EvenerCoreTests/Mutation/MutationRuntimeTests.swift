@@ -460,7 +460,8 @@ struct MutationRuntimeTests {
         #expect(await settled { runtime.store.accepted(queued.clientMutationId) != nil })
 
         connection.on(.turnDrainAsSteer) {
-            TurnDrainAsSteerResponse(receipt: receipt($0.clientMutationId, consumed: [queued.clientMutationId]))
+            TurnDrainAsSteerResponse(
+                receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"], consumed: [queued.clientMutationId]))
         }
         let drain = try runtime.submit(.drain(expectedQueueRevision: 7), to: testTarget, input: text("now"), barrier: barrier)
         #expect(await settled { connection.calls(to: .turnDrainAsSteer).count == 1 })
@@ -469,6 +470,38 @@ struct MutationRuntimeTests {
         #expect(sent.expectedQueueRevision == 7)
         #expect(sent.clientMutationId == drain.clientMutationId)
         #expect(sent.input == text("now"))
+        // The steer's own copy says which queue entries left with it.
+        #expect(await settled { runtime.store.accepted(drain.clientMutationId) != nil })
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.takenEntryIds) == [["q1"]])
+    }
+
+    /// A steer of the queue alone has nothing to show beside the messages it
+    /// took. It keeps its row when none of them has one.
+    @Test func aSteerOfTheQueueAloneShowsOnlyTheMessagesItTook() async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(status: ThreadStatusValue.active, queued: []) }
+        connection.on(.turnDrainAsSteer) {
+            TurnDrainAsSteerResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"]))
+        }
+        let drain = try runtime.submit(
+            .drain(expectedQueueRevision: 7), to: testTarget, input: [], barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(drain.clientMutationId) != nil })
+        let pending = runtime.pendingInputs(for: testTarget.ref)
+        #expect(pending.map(\.id) == [drain.clientMutationId])
+
+        let listed = PendingRows(
+            queue: QueueState(depth: 1, ids: ["q1"], texts: ["first"]), statusType: ThreadStatusValue.active, pending: pending)
+        #expect(listed.shown.map(\.origin) == [.queue(index: 0, entryId: "q1")])
+
+        let first = PendingMutation(
+            clientMutationId: "m1", method: "turn/queue", input: text("first"), executionState: "accepted",
+            queueEntryIds: ["q1"])
+        let left = PendingRows(
+            queue: QueueState(), statusType: ThreadStatusValue.active, pending: pending, projected: [first])
+        #expect(left.shown.map(\.origin) == [.pending(clientMutationId: "m1")])
+
+        let alone = PendingRows(queue: QueueState(), statusType: ThreadStatusValue.active, pending: pending)
+        #expect(alone.shown.map(\.origin) == [.pending(clientMutationId: drain.clientMutationId)])
     }
 
     @Test func aPromoteNamesItsQueuedEntryAndShowsTheQueuedText() async throws {
