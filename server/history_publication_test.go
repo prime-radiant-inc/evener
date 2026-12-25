@@ -202,8 +202,7 @@ func TestHistoryPublicationSideWriteWithoutPendingFrontier(t *testing.T) {
 }
 
 func TestHistoryPublicationReplacementRejectsOldProducer(t *testing.T) {
-	r := newThreadHistories(2, 1024)
-	t.Cleanup(r.close)
+	r := newTestThreadHistories(t)
 	path := writeDelegateTranscript(t, "same-instance", "replacement-178")
 	old := &historyPublication{paired: true}
 	r.publications.Store("same-instance", old)

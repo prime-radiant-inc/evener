@@ -425,7 +425,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, err, nil)
 	}
 	if err := runtime.preseedInput(sub.sess, message, started.transcriptPath, s.transcriptAuthor()); err != nil {
-		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, delegatePermanentStartFailure(err, "input_persist_failed"))
+		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, delegatePermanentStartFailure(err, delegatestore.ReasonInputPersistFailed))
 		s.sendersWG.Done()
 		return runtime.stableSendFailureOutcomeAfterDispatch(ctx, started, waiter, maxWaitMS, plans, errors.Join(err, completeErr), nil)
 	}
@@ -561,6 +561,7 @@ func populateDelegateSendResult(result *sendMessageResult, packet delegatestore.
 				HeadSHA:      metadata.Worktree.HeadSHA,
 				Ahead:        metadata.Worktree.Ahead,
 				Dirty:        metadata.Worktree.Dirty,
+				Unchanged:    metadata.Worktree.Unchanged,
 				DisposalHint: metadata.Worktree.DisposalHint,
 			}
 		}
@@ -631,6 +632,13 @@ func (runtime delegateRuntime) stableSendFailureOutcomeAfterDispatch(ctx context
 		afterDispatch()
 	}
 	result := delegateFailedSendResult(started, plans, errors.Join(cause, executeErr), runtime.owner.toolNameMap())
+	if runtime.owner.delegateController.failedStartOwed(started.lease) {
+		// Nobody waits for a report the journal has yet to take: it reaches the
+		// owner as a notification once a retry settles the start.
+		runtime.owner.delegateController.withdrawInlineWaiter(started.lease.delegateID, started.lease.generation, waiter)
+		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
+		return delegateSendOutcome{result: result}
+	}
 	if waiter == nil || result.Action == "recovery_required" {
 		return delegateSendOutcome{result: result}
 	}

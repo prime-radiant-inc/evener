@@ -1740,6 +1740,9 @@ func (w *WebServer) navigationSubagentParent(ctx context.Context, ref string) (p
 	if w.cfg.Past != nil {
 		if entry, ok := w.cfg.Past.FindIndexed(id); ok {
 			row := entry.Row()
+			if conversation := row.Ref().String(); conversation != ref {
+				return conversation, "session", nil
+			}
 			switch {
 			case row.IsSubagent && row.ParentSessionID != "":
 				return row.ParentSessionID, "subagent", nil
@@ -1762,6 +1765,9 @@ func (w *WebServer) navigationSubagentParent(ctx context.Context, ref string) (p
 				return entry.SessionID, "subagent", nil
 			}
 		}
+	}
+	if entry, ok := derivedEntryForRead(ctx, w.cfg, appwire.ThreadReadParams{ThreadID: id}); ok {
+		return entry.Row().ParentSessionID, "subagent", nil
 	}
 	return "", "", nil
 }

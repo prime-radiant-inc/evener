@@ -1,5 +1,5 @@
 import { WireError } from "@evener/appwire-client";
-import { MutationStorageError, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
+import { isStorageRefusal, MutationStorageError, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
 
 export class ConflictError extends Error {
   constructor(message: string) {
@@ -39,38 +39,14 @@ export function isStorageTimeout(error: unknown): boolean {
   return error instanceof MutationStorageTimeoutError;
 }
 
-// The DOMException names IndexedDB uses when storage itself refuses: a full
-// origin, a browser that denies this origin storage, a schema version another
-// tab moved, a connection closed under the transaction, a transaction the
-// browser aborted, an internal failure. Names that judge the record written
-// (DataError, DataCloneError, ConstraintError: its key, its payload, a
-// duplicate id) or that only this code's own bugs raise (NotFoundError for a
-// missing store, TransactionInactiveError for a request on a finished
-// transaction) are absent on purpose. An AbortError cannot stand in for a
-// record judgment: the outbox adapter races a transaction's body against its
-// completion, so a body that throws rejects with its own error before the
-// abort it causes is reported, and IDBConnection rejects an open whose schema
-// upgrade threw with IDBUpgradeError, not the abort.
-const STORAGE_REFUSAL_NAMES: ReadonlySet<string> = new Set([
-  "QuotaExceededError",
-  "SecurityError",
-  "VersionError",
-  "InvalidStateError",
-  "UnknownError",
-  "AbortError",
-]);
-
 // Whether an outbox operation failed because storage did, not because of what
 // it was asked to write: the adapter's own storage errors (a timeout, a
-// refused, blocked or superseded open) or a storage refusal IndexedDB raised.
-// Only these earn the send fallback and the storage-blocked reconcile record;
-// the outbox's own validation errors keep their ordinary meaning. IndexedDB's
-// are matched by name because DOMExceptions from another realm fail
-// instanceof.
+// refused, blocked or superseded open, a refused read or write) or a storage
+// refusal IndexedDB raised. Only these earn the send fallback and the
+// storage-blocked reconcile record; the outbox's own validation errors keep
+// their ordinary meaning.
 export function isStorageFailure(error: unknown): boolean {
-  if (error instanceof MutationStorageError) return true;
-  const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
-  return typeof name === "string" && STORAGE_REFUSAL_NAMES.has(name);
+  return error instanceof MutationStorageError || isStorageRefusal(error);
 }
 
 // FRAME_TIMES_WINDOW_MS matches widgets/cadence's own WINDOW_MS exactly

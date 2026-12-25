@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -561,5 +562,25 @@ func TestHookEventWarningsNameThePluginAndTheEvent(t *testing.T) {
 	}
 	if UnsupportedHookEventWarning("demo-plugin", "Event") == UnknownHookEventWarning("demo-plugin", "Event") {
 		t.Error("a reserved event and an unknown event produce the same warning")
+	}
+}
+
+// A hooks file whose event groups or handlers have the wrong shape fails as a
+// whole and returns no partial hooks or diagnostics.
+func TestParsePluginHooks_WrongShapeReturnsNothing(t *testing.T) {
+	for _, data := range []string{
+		`{"PreToolUse":{}}`,
+		`{"PreToolUse":[{"hooks":[1]}]}`,
+	} {
+		hooks, unsupported, unknown, err := parsePluginHooksDiag([]byte(data), "/p", "n")
+		if err == nil || hooks != nil || unsupported != nil || unknown != nil {
+			t.Fatalf("parsePluginHooksDiag(%s) = hooks:%v unsupported:%v unknown:%v err:%v, want only an error", data, hooks, unsupported, unknown, err)
+		}
+	}
+}
+
+func TestCaptureUnknownFields_MalformedHandlerKeepsNone(t *testing.T) {
+	if unknown := captureUnknownFields(json.RawMessage(`{`)); unknown != nil {
+		t.Fatalf("captureUnknownFields(malformed) = %v, want nil", unknown)
 	}
 }

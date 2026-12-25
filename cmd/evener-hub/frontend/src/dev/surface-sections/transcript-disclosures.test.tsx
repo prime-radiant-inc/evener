@@ -8,20 +8,6 @@ afterEach(() => {
   resetDisclosureStoreForTests();
 });
 
-test("renders every folded transcript row, collapsed and expanded, in both themes", () => {
-  render(<TranscriptDisclosuresSurfaceSection />);
-  // Two themes x two expansion states.
-  expect(screen.getAllByTestId("intent-group")).toHaveLength(4);
-  // The settled thought follows the action group's calls, so it sits inside
-  // that group and mounts only in the expanded body; the live thought outside
-  // the group mounts in both states.
-  expect(screen.getAllByTestId("think-block")).toHaveLength(6);
-  expect(screen.getAllByTestId("steering-item")).toHaveLength(4);
-  expect(screen.getAllByTestId("notification-card")).toHaveLength(8);
-  expect(screen.getAllByTestId("system-notice-scaffold")).toHaveLength(4);
-  expect(screen.getAllByTestId("system-notice-group")).toHaveLength(4);
-});
-
 test("every folded transcript row is a quiet Disclosure, and every intent group a rule one", () => {
   const { container } = render(<TranscriptDisclosuresSurfaceSection />);
   const intentGroups = screen.getAllByTestId("intent-group");

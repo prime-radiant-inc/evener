@@ -223,17 +223,22 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 		// ready bindings — its cleanup would no-op and leave the delegate
 		// running in the controller's live state forever, ineligible for every
 		// later start. The launch refused after the commit, so the generation
-		// is failed the way any unlaunched start is, quiescence report
+		// is failed the way a finished run is settled, quiescence report
 		// included, or the delegate stays refused as still finalizing.
-		plans, finishErr := s.delegateController.FinishGeneration(started.lease, delegatePermanentStartFailure(launchErr, "launch_failed"))
-		if executeErr := s.executeDelegateMutationPlans(plans); finishErr == nil {
-			finishErr = executeErr
+		failed := subagentFinalize{
+			finish:    delegatePermanentStartFailure(launchErr, "launch_failed"),
+			lease:     started.lease,
+			stableRun: true,
 		}
-		s.releaseFinishedGeneration(started.lease, sub.sess)
+		failed.finish.endedAt = sub.sess.sclock().Now()
+		finishErr := sub.settleRun(failed)
 		s.emit(warningDataFromError("launch delegate attention", errors.Join(launchErr, finishErr)))
 		// The run never started, so no request presented the trigger. Drop the
 		// latch and leave the row durably queued for the next drive.
 		sub.sess.clearAcceptedDelegateTrigger()
+		if s.delegateController.finalizationRetryOwed(started.lease, finishErr) {
+			sub.scheduleFinalizationRetry(failed, jobNotificationRetryInitialDelay)
+		}
 		s.delegateController.retryDelegateAttentionLater()
 	}
 	return true
@@ -346,6 +351,10 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	}
 	if restored {
 		candidate := sub
+		// Bind before admission: once admitted, a wake can start the child's
+		// next generation, whose lease a later bind would replace. A resident
+		// child keeps the binding of its last start for the same reason.
+		bindDelegateActivityToOwner(candidate.sess, s.delegateController, started.lease, owner)
 		tracked, inserted, trackErr := owner.subagents.admitReconstructed(candidate, attach)
 		if trackErr != nil {
 			candidate.sess.discardRestoredCandidate()
@@ -364,7 +373,6 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	if restored && owner.delegateRestoreBeforeSideEffects != nil {
 		owner.delegateRestoreBeforeSideEffects(sub.sess)
 	}
-	bindDelegateActivityToOwner(sub.sess, s.delegateController, started.lease, owner)
 	if restored && len(gates) != 0 {
 		if err := gates[0].add(owner, sub, started); err != nil {
 			finishRestore(nil, err)

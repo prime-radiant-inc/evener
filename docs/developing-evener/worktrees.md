@@ -35,7 +35,7 @@ One tool, selected by `operation`:
 | `remove` | Deletes a worktree (and, optionally, its branch). | `name` (required), `force` (retire this session's own retained-idle children under the lane and allow unverified branch deletion), `force_dirty` (skip the dirty-tree safety check), `delete_branch` (also delete the branch, if it's safe to) |
 | `prune` | Sweeps every managed worktree in one call and removes the ones that are safe to remove. | `orphaned_delegate_days` (optional; also release delegate-lane locks whose parent session provably cannot act — default 0 keeps the locked-lane rule absolute) |
 | `unlock` | Releases a direct worktree-isolated delegate's lane lock without retiring it, so the parent can switch in and recover its work when the delegate can no longer be reached or revived. The delegate stays resumable and its worktree, branch and uncommitted work stay in place; a later send re-locks the lane. | `id` (required — the `dlg_…` delegate id) |
-| `dispose` | Retires one finished delegate isolation lane by its delegate id — unlocks it, removes the worktree, deletes its branch, and marks the delegate disposed. | `id` (required — the `dlg_…` delegate id), `force` (discard unmerged commits), `force_dirty` (discard uncommitted changes) |
+| `dispose` | Retires one finished delegate isolation lane by its delegate id — unlocks it, removes the worktree, deletes its branch (or keeps it), and marks the delegate disposed. | `id` (required — the `dlg_…` delegate id), `keep_branch` (keep the branch, merged or not), `force` (discard unmerged commits), `force_dirty` (discard uncommitted changes) |
 
 `list` pages over both sections as one list, not each separately: `limit` and
 `offset` window the managed and unmanaged worktrees under the managed root
@@ -62,26 +62,32 @@ outside it — worktree file access is confined to the worktree itself. The typi
 loop is: `create` → work → commit → `exit` → review/merge from the main checkout →
 `remove`.
 
-## Finishing a merged task
+## Who cleans up, and when
 
-The [default system prompt](../../agent/prompts/system.md.tmpl) asks the model to
-remove its local task worktree and branch after verifying that all work at the
-current tip landed upstream, unless its human partner asked to keep them. The
-model checks for uncommitted or untracked work, later commits, running work and
-required deliverables, moves to a surviving checkout, and verifies both removals.
-Anything still needed or not captured upstream stays, with the reason reported.
-Shared branches, remote branches and other sessions' work are outside this cleanup.
+"No changes" means no commits past the base and no modified, staged or untracked
+files. Files git ignores do not count, and they go when the folder goes: they are
+disposable, so anything worth keeping is committed or handed over first.
 
-Managed task lanes use `remove` with `delete_branch=true`; a parent retires its
-finished delegates' isolation lanes with `dispose`. An isolated delegate reports
-its own lane ready for the parent rather than removing it. Squash/rebase merge
-evidence may justify `force=true`, but cleanup keeps `force_dirty=false` and honors
-live-work protections. These are model instructions, not new automatic collectors.
+The [default system prompt](../../agent/prompts/system.md.tmpl) asks for this:
 
-The same finishing guidance asks the model to list its scratch directory and remove
-unneeded temporary files, logs, copies and generated artifacts before reporting.
-It preserves needed files and reports why, leaving runtime-owned and other
-sessions' files alone. A link in the report is not itself a retention reason.
+- **A delegate, before it reports done,** commits what matters, stops processes it
+  started, deletes the temp files, installs and build output it created, and names
+  any ignored file its parent should keep. It leaves its own lane in place.
+- **A parent, once it needs no more follow-up from a delegate,** disposes the
+  delegate's lane, with `keep_branch` when the commits are unmerged, after copying
+  out any ignored file the delegate asked it to keep.
+- **A session, for worktrees it created,** removes each one once everything worth
+  keeping is committed, without waiting for the merge. `remove` keeps the branch
+  unless its commits are already upstream and the call passes `delete_branch=true`.
+  `prune` deletes a kept branch once it merges.
+
+Deleting an unmerged branch requires upstream verification (`force=true`).
+Squash/rebase merge evidence may justify it; cleanup keeps `force_dirty=false` and
+honors live-work protections. Shared branches, remote branches and other sessions'
+work are outside this cleanup.
+
+These are model instructions. The automatic collectors (see *Delegate worktree
+isolation* below) are separate.
 
 ## Lock semantics
 
@@ -140,7 +146,10 @@ What this means day to day:
 ## Disposal and recovery: `remove`, `prune`, `unlock`, and `dispose`
 
 `remove` deletes one named worktree. Before it does, it checks that removal is safe:
-uncommitted changes block it unless you pass `force_dirty`; commits that were never merged
+uncommitted changes block it unless you pass `force_dirty`; commits checked out on a
+detached `HEAD` that no branch, tag or remote ref holds block it unless you pass `force`,
+because the worktree's record is the only thing holding them, even once the folder is gone (with
+`force`, the result's warning gives the `HEAD` to recover them from); commits that were never merged
 anywhere block *branch* deletion even with `delete_branch: true`, unless you also pass
 `force` (deleting the worktree and abandoning the branch — orphaned but not gone — are
 different levels of destructive). If you ask it to delete the branch too, it only does
@@ -175,6 +184,10 @@ never takes `force`; anything it declines to remove is `remove`'s job, or a deli
   then judges
   the lane by these same gates; a work-holding orphan is unlocked and reported
   kept.
+
+`prune` ends with `git worktree prune`, which drops the records of worktrees whose
+folders are gone. It skips that step, and says why, while such a record is the only
+thing holding commits from a detached `HEAD`. Put them on a branch and prune again.
 
 `dispose` retires one finished **delegate isolation lane** by its delegate id — the
 synchronous move a live session makes the moment it finishes a lane's work, rather
@@ -231,8 +244,23 @@ gone once its owner closes, rather than lingering for post-close inspection. Lan
 that are unmerged, only rebase/squash-merged, or dirty are still kept (see *Delegate
 worktree isolation* below).
 
+With `keep_branch`, `dispose` removes the folder and keeps the branch, merged or
+not. Uncommitted changes still refuse without `force_dirty`, and commits on a
+detached `HEAD` that no branch, tag or remote ref holds refuse without `force`, as
+they do for `remove`. The result names the branch. The lane's removal record
+stays, so `prune` deletes the branch once it merges, as it does for a branch
+`remove` keeps. If the folder is already gone, `keep_branch` also removes git's
+record of it, unless someone else holds its lock, so the branch can be checked
+out again.
+
+Disposal permanently ends the delegate, so a lane is never disposed just because
+the delegate finished: a parent often sends a follow-up.
+
 Two safety rules worth knowing:
 
+- **The lane branch is judged along with `HEAD`.** A lane can have another commit
+  or branch checked out, so `dispose`, `prune`, close-time collection and the
+  residue sweeps delete a lane branch only when its own tip passes the same test.
 - **Dirty or unmerged worktrees are never silently destroyed.** Both `remove` (without
   `force`) and `prune` leave them alone and tell you why.
 - **A branch someone kept building on is never collected**, even if evener once tracked
@@ -292,7 +320,10 @@ locked by the child's own session marker also cannot be entered by the parent's
 `switch` while the child is live.
 
 Every job result from an isolated delegate reports the lane's path, its branch, how
-many commits it's ahead of where it started, and whether it's dirty. That's enough for
+many commits it's ahead of where it started, whether it's dirty, and whether it is
+`unchanged` (nothing past the base on `HEAD` or the branch, and a clean tree), in
+which case disposal loses no commits or uncommitted work. Ignored files still go
+with the folder. That's enough for
 the parent to merge a lane's work from the main checkout at any point between jobs,
 without switching into the lane itself — in fact it can't: the delegate holds the
 lock on its own lane for as long as the delegate exists, so `switch` into a live

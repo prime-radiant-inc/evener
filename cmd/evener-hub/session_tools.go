@@ -888,7 +888,11 @@ func fetchSavedTranscriptItem(
 	// the session it was minted for. journal is the session that answered the
 	// read which minted this cursor, so the fetch opens it; the ref still
 	// decides whether this hub's saved index answers at all.
-	entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{Ref: ref, ThreadID: journal})
+	params := namedSessionParams(appwire.ThreadReadParams{Ref: ref, ThreadID: journal})
+	entry, ok := pastEntryForRead(cfg, params)
+	if !ok {
+		entry, ok = derivedEntryForFollowUp(ctx, cfg, params)
+	}
 	if !ok {
 		return appwire.SessionFetchResponse{}, appwire.TranscriptItemCursorStale()
 	}
@@ -1424,11 +1428,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		return appwire.ThreadReadResponse{}, err
 	}
 	if cfg.Roster != nil {
-		if _, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
+		if _, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID); required || ownershipErr != nil {
 			if err := refreshReadRoster(ctx, cfg.Roster, "resolve"); err != nil {
 				// Refresh may fail on an unrelated marker. Recheck the target
 				// before allowing its saved, non-authoritative projection.
-				_, required, ownershipErr = restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
+				_, required, ownershipErr = threadReadOwner(ctx, cfg, params.Ref, params.ThreadID)
 				if ctx.Err() != nil || (!required && !isDaemonDiscoveryError(ownershipErr)) {
 					return appwire.ThreadReadResponse{}, appwire.Unavailable(err.Error())
 				}
@@ -1540,6 +1544,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		}
 		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
 	}
+	readStart := relays.beginRead(ctx, source, sourceParams)
 	read, err := liveThreadRead(ctx, relays, source, sourceParams, params.LiveOnly, func(readCtx context.Context) (*hubThreadReadResult, error) {
 		return readSource(readCtx, source, sourceParams)
 	})
@@ -1609,7 +1614,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		allowPast := allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if _, local := localPastThreadID(params); local && cfg.Roster != nil && daemonOwnershipMayHaveChanged(err) {
 			refreshErr := refreshReadRoster(ctx, cfg.Roster, "hub")
-			_, required, ownershipErr := restartRequiredDaemon(ctx, cfg, params.Ref, params.ThreadID)
+			_, required, ownershipErr := threadReadOwner(ctx, cfg, params.Ref, params.ThreadID)
 			if ctx.Err() != nil {
 				return appwire.ThreadReadResponse{}, ctx.Err()
 			}
@@ -1643,6 +1648,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 					if err == nil {
 						read, err = readSource(ctx, source, sourceParams)
 						recovered = err == nil
+						// A refusal from the discovered owner is judged as a first
+						// read's would be: that owner is serving the session.
+						if isLiveOwnerAnswer(err) {
+							allowPast = false
+						}
 					}
 					if ctx.Err() != nil {
 						if read != nil {
@@ -1670,7 +1680,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			// shape or asked for ServingFacts; an ordinary saved fallback takes
 			// no roster snapshot.
 			wantAbsence := needsOwnSavedReadShape(params) || appwire.HistoryServingFactsRequested(ctx)
-			absenceConfirmed := wantAbsence && rosterEstablishesAbsence(ctx, cfg, params)
+			absenceConfirmed := wantAbsence && threadReadAbsence(ctx, cfg, params)
 			archived := needsOwnSavedReadShape(params) && absenceConfirmed
 			savedParams := savedFallbackReadParams(params)
 			if archived {
@@ -1915,7 +1925,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// An answer-continuation read is a verdict-only query: it must never
 		// attach a relay, because SubscribeThread reissues the read with a
 		// subscription the query's own validation forbids.
-		if err := relays.startRelay(ctx, source, sourceParams, resp.Thread); err != nil {
+		if err := relays.startRelayAfterRead(ctx, source, sourceParams, resp.Thread, readStart); err != nil {
 			return appwire.ThreadReadResponse{}, err
 		}
 	}

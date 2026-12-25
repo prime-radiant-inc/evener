@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -154,10 +156,21 @@ func runAttach(args []string, stderr io.Writer, deps mainDeps) (err error) {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
-	stream := appwire.NewStreamTransport(newStdioStream(stdin, stdout))
+	if stdout == io.Writer(os.Stdout) {
+		// Go ends a process whose own stdout breaks before the write returns.
+		// Ignoring the signal lets the write report the hang-up instead.
+		signal.Ignore(syscall.SIGPIPE)
+	}
+	stdio := newStdioStream(stdin, stdout)
 	// A signal ends the bridge: the pump is one long-lived call, so without this
 	// an operator could not stop an attached bridge except by killing it.
-	return proxyAppWire(ctx, origin.String(), token, record, stream)
+	err = proxyAppWire(ctx, origin.String(), token, record, appwire.NewStreamTransport(stdio))
+	if stdio.hungUp.Load() {
+		// The peer closing is the normal end of a bridge, whether a read or a
+		// write notices it first.
+		return nil
+	}
+	return err
 }
 
 // proxyAppWire dials the hub's loopback AppWire edge and pumps Messages in both
@@ -249,16 +262,28 @@ func pumpTransport(ctx context.Context, from, to appwire.Transport, errs chan<- 
 // newStdioStream adapts separate stdin/stdout handles to the
 // io.ReadWriteCloser a StreamTransport needs. Close is a no-op: the process
 // exiting is what ends the channel.
-func newStdioStream(r io.Reader, w io.Writer) stdioStream {
-	return stdioStream{Reader: r, Writer: w}
+func newStdioStream(r io.Reader, w io.Writer) *stdioStream {
+	return &stdioStream{Reader: r, Writer: w}
 }
 
 type stdioStream struct {
 	io.Reader
 	io.Writer
+	// hungUp records a write that found the peer gone. The transport reports
+	// such a write as a short one when part of the frame was already out, so
+	// its error alone cannot tell.
+	hungUp atomic.Bool
 }
 
-func (stdioStream) Close() error { return nil }
+func (s *stdioStream) Write(p []byte) (int, error) {
+	n, err := s.Writer.Write(p)
+	if errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) {
+		s.hungUp.Store(true)
+	}
+	return n, err
+}
+
+func (*stdioStream) Close() error { return nil }
 
 // readAuthToken loads the hub's capability token from its state root. The
 // basename comes from hubedge.TokenFileName rather than a duplicated literal,

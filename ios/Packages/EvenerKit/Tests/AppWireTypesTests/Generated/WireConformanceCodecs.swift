@@ -751,6 +751,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(PendingAskState.self, from: json)
     case "PendingMutation":
         return try reencode(PendingMutation.self, from: json)
+    case "PendingMutationsChangedParams":
+        return try reencode(PendingMutationsChangedParams.self, from: json)
     case "PendingQuestion":
         return try reencode(PendingQuestion.self, from: json)
     case "PinSection":
@@ -1165,6 +1167,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(ThreadListResponse.self, from: json)
     case "ThreadMetadataReadParams":
         return try reencode(ThreadMetadataReadParams.self, from: json)
+    case "ThreadMeters":
+        return try reencode(ThreadMeters.self, from: json)
     case "ThreadModelChangedParams":
         return try reencode(ThreadModelChangedParams.self, from: json)
     case "ThreadModelRetryParams":
@@ -2190,6 +2194,8 @@ func decodeNotificationParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireNotification<ThreadQueueChangedParams>.threadQueueChanged, named: method, from: json)
     case "thread/conversation-provenance/changed":
         return try decodeParams(WireNotification<ConversationProvenanceChangedParams>.threadConversationProvenanceChanged, named: method, from: json)
+    case "thread/pending-mutations/changed":
+        return try decodeParams(WireNotification<PendingMutationsChangedParams>.threadPendingMutationsChanged, named: method, from: json)
     case "evener/thread/name/changed":
         return try decodeParams(WireNotification<ThreadNameChangedParams>.evenerThreadNameChanged, named: method, from: json)
     case "thread/model/changed":
@@ -2652,6 +2658,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: PendingAskPage? = nil
     let _: PendingAskState? = nil
     let _: PendingMutation? = nil
+    let _: PendingMutationsChangedParams? = nil
     let _: PendingQuestion? = nil
     let _: PinSection? = nil
     let _: PinSectionDeleteParams? = nil
@@ -2859,6 +2866,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: ThreadListParams? = nil
     let _: ThreadListResponse? = nil
     let _: ThreadMetadataReadParams? = nil
+    let _: ThreadMeters? = nil
     let _: ThreadModelChangedParams? = nil
     let _: ThreadModelRetryParams? = nil
     let _: ThreadModelSetParams? = nil

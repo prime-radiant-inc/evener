@@ -355,13 +355,23 @@ type delegateLiveState struct {
 	// quiescent run's first stated line still lands the moment its call starts.
 	intentPublishedAt time.Time
 	recoveryRequired  bool
-	// finalizationRecoveryRequired prevents a failed runner finalizer from
-	// retrying around the stop-only external-state recovery path.
+	// finalizationRecoveryRequired holds a generation whose finish the journal
+	// did not take. The runner's own paced retry settles it, or a stop closes
+	// it; nothing else may finish it.
 	finalizationRecoveryRequired bool
 	// recoveryRunnerPending fences stop recovery until the exact runner that
-	// encountered a finalization failure has completed all retained-runtime writes.
+	// encountered a finalization failure has completed all retained-runtime writes,
+	// and again for the length of each retry.
 	recoveryRunnerPending bool
-	activityAt            time.Time
+	// failedStart is the settlement of a committed start that failed while the
+	// journal refused it. A paced retry appends it, or a stop closes the
+	// generation; nothing else may finish it.
+	failedStart []delegatestore.Event
+	// discardStart takes back what a failed start kept while its generation was
+	// open. It runs once whoever settles the generation has, before a stop that
+	// covers it completes and admits the next start.
+	discardStart func()
+	activityAt   time.Time
 	// activityReports counts the activity reports that advanced activityAt, so a
 	// reader can tell new progress from the passing of time.
 	activityReports      uint64
@@ -429,6 +439,8 @@ type delegateSnapshot struct {
 	// else the folded journal value — the read's join, applied here so a frame
 	// and a read agree for every row state.
 	latestIntent string
+	// diagnostics says what a read could not learn about this delegate.
+	diagnostics []string
 }
 
 // delegateWorktreeSnapshot is the process-local read model used by

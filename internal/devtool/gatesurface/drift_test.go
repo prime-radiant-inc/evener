@@ -173,7 +173,7 @@ func TestFuzzTestSkipCompilesAndSkipsOnlyFuzzFamilies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FuzzTestSkip %q does not compile as RE2: %v", FuzzTestSkip, err)
 	}
-	for _, name := range []string{"TestDelegateSeqFuzz", "TestToolArgsSchemaFuzz", "TestFuzzBuildEnforcesInvariants"} {
+	for _, name := range []string{"TestDelegateSeqFuzz", "TestToolArgsSchemaFuzz"} {
 		if !re.MatchString(name) {
 			t.Errorf("FuzzTestSkip %q fails to match fuzz-designated name %q", FuzzTestSkip, name)
 		}

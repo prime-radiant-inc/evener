@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -362,32 +361,24 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 				entry.AheadUnknown = true
 			}
 			if entry.HasMetadata && entry.BaseSHA != "" {
-				aheadOut, aErr := run("-C", e.Path, "rev-list", "--count", entry.BaseSHA+"..HEAD")
-				n, convErr := strconv.Atoi(strings.TrimSpace(aheadOut))
-				switch {
-				case aErr != nil, convErr != nil:
-					entry.AheadUnknown = true
-				default:
+				// A checked-out lane branch is HEAD; naming it would only judge
+				// the same commit twice.
+				laneBranch := sidecars[origIdx].BranchOrName()
+				if entry.Branch == laneBranch {
+					laneBranch = ""
+				}
+				if n, _, ok := laneAheadCount(run, e.Path, entry.BaseSHA, laneBranch); ok {
 					entry.AheadCommits = n
+				} else {
+					entry.AheadUnknown = true
 				}
 				// A failed merge read leaves Merged false, which reads as
 				// "unmerged" — the direction that keeps the lane rather than
 				// inviting its removal, so it needs no unknown marker.
-				if tipOut, tErr := run("-C", e.Path, "rev-parse", "HEAD"); tErr == nil {
-					tip := strings.TrimSpace(tipOut)
-					// A 0-commit lane (tip == baseSHA) is "unchanged", not
-					// "merged": isAncestor(base, main) is trivially true since
-					// the branch was cut from main, but that is not evidence of
-					// a merge — it is the absence of any work to merge. Skip
-					// the Merged check so the lane reads as "0 ahead" rather
-					// than the misleading "merged".
-					if tip != entry.BaseSHA {
-						if mr, mErr := worktree.Merged(run, tip, entry.MergeTarget, entry.BaseSHA); mErr == nil {
-							entry.Merged = mr.Merged
-							entry.MergedArm = mr.Arm
-							entry.MergeTargetUnknown = mr.TargetUnknown
-						}
-					}
+				if merged, err := laneMerged(run, e.Path, laneBranch, entry.BaseSHA, entry.MergeTarget); err == nil {
+					entry.Merged = merged.Merged
+					entry.MergedArm = merged.Arm
+					entry.MergeTargetUnknown = merged.TargetUnknown
 				}
 			}
 		}
@@ -407,4 +398,37 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 		Truncated:      truncated,
 		NextOffset:     nextOffset,
 	}, nil
+}
+
+// laneMerged reports whether the commits a lane holds past its base, at HEAD and
+// on branch when one is named, are all merged into mergeTarget. An unmerged tip
+// decides the result. A tip at the base holds nothing to merge: the base is
+// trivially an ancestor of the target, which is no evidence of a merge, so a
+// lane with no commits reads as not merged.
+func laneMerged(run worktree.GitRunner, lanePath, branch, baseSHA, mergeTarget string) (worktree.MergedResult, error) {
+	head, err := run("-C", lanePath, "rev-parse", "HEAD")
+	if err != nil {
+		return worktree.MergedResult{}, err
+	}
+	tips := []string{strings.TrimSpace(head)}
+	if branch != "" {
+		tip, exists, err := laneBranchTip(run, branch)
+		if err != nil {
+			return worktree.MergedResult{}, err
+		}
+		if exists {
+			tips = append(tips, tip)
+		}
+	}
+	var result worktree.MergedResult
+	for _, tip := range tips {
+		if tip == baseSHA {
+			continue
+		}
+		result, err = worktree.Merged(run, tip, mergeTarget, baseSHA)
+		if err != nil || !result.Merged {
+			return result, err
+		}
+	}
+	return result, nil
 }

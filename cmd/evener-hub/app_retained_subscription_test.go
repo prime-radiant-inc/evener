@@ -231,6 +231,15 @@ func TestHubRPCSubscribedPastReadReceivesIndependentResume(t *testing.T) {
 		Items: []appwire.ThreadItem{{Type: "agentMessage", ID: "resumed-item", Text: "live update"}},
 	})
 
+	// The resume itself tells the reader to re-read, ahead of any frame.
+	select {
+	case got := <-reader.Notifications():
+		if got.Method != appwire.NotifyEvenerThreadResync {
+			t.Fatalf("method=%q", got.Method)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for the resume's resync")
+	}
 	select {
 	case got := <-reader.Notifications():
 		if got.Method != appwire.NotifyHistoryUpdated {

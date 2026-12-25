@@ -340,7 +340,7 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 // on the string (and a BigInt of it), never on Number(raw): Number() rounds a
 // value with more precision than a double holds, so "1.0000000000000000001"
 // becomes 1. Exported so a surface that reports its own validation error
-// (mobile-native's parseLaunchScalar) shares this rule instead of repeating
+// shares this rule instead of repeating
 // Number()'s rounding.
 export function isExactSafeInteger(raw: string): boolean {
   const value = raw.trim();
