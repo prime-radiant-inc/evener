@@ -83,10 +83,17 @@ type Noise struct {
 // listen measures the noise over d, and finds what the hub tells the clients
 // again and again.
 func (r *Runner) listen(d time.Duration) {
-	r.noise = &Noise{Files: map[string]int{}}
-	frames := r.W.frames
-	r.W.repeats = map[string]int{}
-	r.W.Run(d, nil)
+	frames := 0
+	for range 3 { // a timer may still start a turn, which is no silence; a third one is no accident
+		r.noise = &Noise{Files: map[string]int{}}
+		r.W.repeats = map[string]int{}
+		asked := len(r.W.Provider.Calls)
+		frames = r.W.frames
+		r.W.Run(d, nil)
+		if len(r.W.Provider.Calls) == asked {
+			break
+		}
+	}
 	said := r.W.repeats
 	r.W.repeats = nil
 	for _, k := range slices.Sorted(maps.Keys(said)) {
