@@ -184,6 +184,14 @@ human-note edits use the same steering rail, with daemon-sourced task steering
 rows carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
+While no daemon runs the session, the hub answers a read from the saved journal,
+so what waits stays on every screen until the next daemon takes it. When the
+journal cannot be read, or a daemon may be changing it, the answer carries
+`waitingInputUnknown` beside an empty queue and set. History is served all the
+same, and a client keeps the waiting inputs it shows until a read or a frame can
+tell. One that has none yet shows none: nothing can name them to it before a
+daemon runs.
+
 Every client holds the same set of waiting inputs, whether it was open when they
 changed or opens later. The browser and the iPhone show all of them.
 The daemon keeps the accepted inputs no turn has recorded, a steer a Stop parked
@@ -204,14 +212,6 @@ parked message or steer is ahead of it, and the user's next Send still goes out
 as a Send that runs first. A client that opens or reconnects between the
 acceptance of an ordinary start and its turn, while older messages are parked,
 shows that start as going with the next turn too, until its turn begins.
-
-While no daemon runs the session, the hub answers a read from the saved journal,
-so what waits stays on every screen until the next daemon takes it. When the
-journal cannot be read, or a daemon may be changing it, the answer carries
-`waitingInputUnknown` beside an empty queue and set. History is served all the
-same, and a client keeps the waiting inputs it shows until a read or a frame can
-tell. One that has none yet shows none: nothing can name them to it before a
-daemon runs.
 
 ## Messages from other sessions
 
