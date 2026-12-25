@@ -55,6 +55,6 @@
   }
  ],
  "wake": true,
- "undo": "abandoned-command-lets-go.patch",
+ "undo": "command-without-effect-is-settled.patch",
  "guards": "^stuck: "
 }
