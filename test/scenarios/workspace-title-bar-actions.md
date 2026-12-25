@@ -274,17 +274,12 @@ find $HOME/.local/state/evener/projects -name "$SID*" -delete
 ## Sharp edges
 
 - **Interrupt wiring** (kata `k7t8`) — **confirmed still fixed; this step is
-  a regression guard, not a repro.** `cmd/evener/serve.go` wraps each turn in a
-  per-turn `context.WithCancel(ctx)` and registers the cancel via
-  `srv.SetCancelFunc` for the duration of the turn (`:957`, `:965`, `:977`),
-  clearing it on completion (`:986`). The armed cancel answers only "is a cancel
-  armed right now": `capabilities.interrupt` advertises harness support and
-  follows the retry-safe turn/interrupt handler, which `cmd/evener/serve.go`
-  installs at startup (#1375), so a wired idle daemon reports it even though no
-  cancel is armed. The REST `/interrupt` handler returns 503 if no cancel
-  is registered (mirrors the appwire path's `Unavailable` semantics) — so a
-  stale interrupt on an idle session surfaces an honest error rather than a
-  silent 204.
+  a regression guard, not a repro.** `cmd/evener/serve.go` runs each turn under
+  a per-turn `context.WithCancel(ctx)` and hands the cancel to the bridge's
+  mutation runner for the duration of the turn, which is what `turn/interrupt`
+  cancels. `capabilities.interrupt` advertises harness support: it follows the
+  turn/interrupt handler installed at startup, so a wired idle daemon reports it
+  with no turn running.
 - **Interrupt semantics** (kata `0ax1`, fixed). A successful
   interrupt cancels the in-flight turn but keeps the session
   alive. State transitions `active → idle` (NOT `closed`),
