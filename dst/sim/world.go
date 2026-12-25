@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"simrt"
 	"syscall"
 	"time"
@@ -309,6 +310,12 @@ func (w *World) runaway(busy bool) bool {
 	}
 	if w.turns++; (busy || w.turns%1024 == 0) && memoryMB() > memoryLimit {
 		w.fault("harness", fmt.Sprintf("this run used more than %d MB", memoryLimit))
+		if w.Keep { // log/heap tells what holds it
+			if f, err := os.Create(w.path("log/heap")); err == nil {
+				_ = pprof.Lookup("heap").WriteTo(f, 0)
+				f.Close()
+			}
+		}
 		return true
 	}
 	return false
