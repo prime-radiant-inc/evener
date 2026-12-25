@@ -76,7 +76,9 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // because work the session owns can start its next turn without user input. A
 // queue parked by a Stop is not claimable and reads as resting -- nothing will
 // move it until the user acts (kata wms7). Live child activity belongs to the
-// child's wire state, not the settled parent's.
+// child's wire state, not the settled parent's. Work a stopped session holds
+// (failClosed) cannot start until the stop ends, so the session reads as
+// resting until then.
 //
 // Precedence: the override raises a resting state ONLY. A session awaiting
 // its user projects as awaiting even with autonomy in flight: a session that
@@ -86,7 +88,7 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // told to give. TestWireState_AwaitingOutranksAutonomy pins this.
 func (s *Session) WireState() string {
 	state := s.restingWireState()
-	if appwire.IsRestingThreadStatus(state) && s.sessionWorkPending() {
+	if appwire.IsRestingThreadStatus(state) && s.failedClosedRefusal() == nil && s.sessionWorkPending() {
 		return string(SessionProcessing)
 	}
 	return state

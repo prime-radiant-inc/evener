@@ -797,7 +797,10 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 		// The provider's step runs inside the round, before the session
 		// records anything for it: poisoning the shared tail here lands
 		// before the COMMUNICATE append that would otherwise announce
-		// "never delivered".
+		// "never delivered". The session reopens a poisoned transcript by
+		// path, so the file stays out of its place for as long as the test
+		// reads the stopped session.
+		away := sess.TranscriptPath() + ".away"
 		script.script(func(llm.Request) (llm.Response, error) {
 			w, _, err := transcript.OpenWriterForSessionWithFS(boundaryTearingFs{Fs: afero.NewOsFs(), marker: []byte(`"kind":"COMMUNICATE"`)}, sess.TranscriptPath(), sess.ID())
 			if err != nil {
@@ -809,6 +812,9 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 			}
 			if !w.Poisoned() {
 				return llm.Response{}, errors.New("setup: the torn write did not poison the shared tail")
+			}
+			if err := os.Rename(sess.TranscriptPath(), away); err != nil {
+				return llm.Response{}, err
 			}
 			return parityCommunicate("poison-1", "never delivered", true), nil
 		})
@@ -840,6 +846,9 @@ func TestUnrecordedAppendFailsClosed(t *testing.T) {
 			}
 		}
 
+		if err := os.Rename(away, sess.TranscriptPath()); err != nil {
+			t.Fatal(err)
+		}
 		ps.close(t)
 		if got := visibleFailClosedDiagnostics(ps.seenSnapshot()); got != 1 {
 			t.Fatalf("%d visible fail-closed diagnostics, want 1", got)

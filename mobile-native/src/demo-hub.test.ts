@@ -1195,7 +1195,7 @@ describe("native demonstration hub's fleet sessions", () => {
 			expect(stopped.status.type).toBe("idle");
 			expect(stopped.queue?.texts).toEqual(["One more thing"]);
 			expect(ghosts(stopped, [], null, [], true)).toEqual([
-				expect.objectContaining({ state: "held", buttons: ["sendNow", "cancel"] }),
+				expect.objectContaining({ state: "queued", buttons: ["sendNow", "cancel"] }),
 			]);
 			await promoteQueued(client, fleetSessionRef("s-pr2138"), { index: 0, id: second, instanceId });
 			const sent = await service.open(fleetSessionRef("s-pr2138"));
