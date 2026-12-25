@@ -1351,13 +1351,15 @@ func (c *slowUploadConn) Write(p []byte) (int, error) {
 	const chunk = 64 << 10
 	written := 0
 	for written < len(p) {
+		// The delay comes before the write, so the host cannot have the whole
+		// request, and answer it, while the upload is still being paid for.
+		time.Sleep(c.perChunk)
 		end := min(written+chunk, len(p))
 		n, err := c.Conn.Write(p[written:end])
 		written += n
 		if err != nil {
 			return written, err
 		}
-		time.Sleep(c.perChunk)
 	}
 	return written, nil
 }
