@@ -167,14 +167,70 @@ public final class TranscriptPresentation {
         let version: UInt?
     }
     private var viewportBodies: [String: BodyDemand] = [:]
+    /// Bodies the hub said it does not hold. Within one history only a newer
+    /// version of the row can bring one.
+    @ObservationIgnored private var missingBodies: Set<BodyDemand> = []
+    /// The pauses between reads of an open row's body, each with the
+    /// connection its read failed on.
+    @ObservationIgnored private var bodyPauses: [Task<Void, Never>: Int] = [:]
+    /// The reads of rows opened in Find, which the viewport does not ask for.
+    @ObservationIgnored private var findBodyReads: [String: Task<Void, Never>] = [:]
     public func visibleDemand(for blockIDs: [String]) -> [BodyDemand] {
         // Typing in Find can reveal an outline match. It searches downloaded text only.
         guard !showingLocatedHistory, find == nil, thread.canReadBodies else { return [] }
         return blockIDs.compactMap { viewportBodies[$0] }
     }
 
+    /// Reads the bodies `demand` names. After a failed read the open rows
+    /// among them ask again, for as long as they stay open and the caller is
+    /// not cancelled: after a growing pause, and at once on a new connection.
+    /// Every other row waits for its next demand.
     public func hydrateVisible(_ demand: [BodyDemand]) async {
-        try? await thread.hydrateBodies(at: demand.map(\.position))
+        var wanted = demand
+        var failures = 0
+        while !closed, !Task.isCancelled {
+            wanted.removeAll(where: missingBodies.contains)
+            guard !wanted.isEmpty else { return }
+            let connection = thread.connectionEpoch
+            do {
+                try await thread.hydrateBodies(at: wanted.map(\.position))
+                return
+            } catch let missing as MissingBodies where wanted.contains(where: { missing.positions.contains($0.position) }) {
+                missingBodies.formUnion(wanted.filter { missing.positions.contains($0.position) })
+                continue
+            } catch {
+                failures += 1
+            }
+            if await reconnected(from: connection, within: RetryBackoff.delay(afterFailures: failures)) { failures = 0 }
+            let asked = Set(wanted.map(\.position))
+            wanted = openBodies.filter { asked.contains($0.position) }
+        }
+    }
+
+    /// The bodies the open rows still lack.
+    private var openBodies: [BodyDemand] {
+        blocks.compactMap { block in
+            switch block.content {
+            case .row(_, isOpen: true), .step(_, isOpen: true): viewportBodies[block.id]
+            default: nil
+            }
+        }
+    }
+
+    /// Waits out `pause`, or returns true as soon as bodies can be read over
+    /// a newer connection than `connection`.
+    private func reconnected(from connection: Int, within pause: Duration) async -> Bool {
+        let sleep = Task { [clock = thread.clock] in _ = try? await clock.sleep(for: pause) }
+        bodyPauses[sleep] = connection
+        endBodyPausesOnNewConnection()
+        await withTaskCancellationHandler { await sleep.value } onCancel: { sleep.cancel() }
+        bodyPauses[sleep] = nil
+        return sleep.isCancelled
+    }
+
+    private func endBodyPausesOnNewConnection() {
+        guard thread.canReadBodies else { return }
+        for (sleep, connection) in bodyPauses where connection != thread.connectionEpoch { sleep.cancel() }
     }
 
     /// Opens what the block folds, or folds it again: an action group, a
@@ -187,10 +243,16 @@ public final class TranscriptPresentation {
         opened[blockID] = !(isShownOpen(blockID) ?? opened[blockID] ?? false)
         saveFolds()
         arrange()
+        findBodyReads.removeValue(forKey: blockID)?.cancel()
         // Opening this disclosure requests its evidence. An automatic Find match does not.
         if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
-            Task { await hydrateVisible([body]) }
+            findBodyReads[blockID] = Task { await hydrateVisible([body]) }
         }
+    }
+
+    private func endFindBodyReads() {
+        for read in findBodyReads.values { read.cancel() }
+        findBodyReads.removeAll()
     }
 
     /// Whether the disclosure `id` is open as the blocks show it; nil when
@@ -740,6 +802,7 @@ public final class TranscriptPresentation {
             }
         }
         stopSearchingEarlier()
+        endFindBodyReads()
         boardHitUnavailable = false
         find = nil
         transcript.enableFullSearch(false)
@@ -919,6 +982,8 @@ public final class TranscriptPresentation {
     /// The scope closed: nothing is arranged from now on.
     func close() {
         stopSearchingEarlier()
+        endFindBodyReads()
+        for pause in bodyPauses.keys { pause.cancel() }
         cancelBoardHit()
         locatedHistoryLoad?.cancel()
         closed = true
@@ -938,6 +1003,7 @@ public final class TranscriptPresentation {
             _ = transcript.dockShowsWaiting
             _ = thread.unplacedWarnings
             _ = thread.isConnectionReady
+            _ = thread.canReadBodies
             _ = thread.isReading
             _ = thread.model?.olderCursor
             _ = thread.olderPages.state
@@ -951,6 +1017,7 @@ public final class TranscriptPresentation {
                     self.transcript.project()
                 }
                 self.arrange()
+                self.endBodyPausesOnNewConnection()
                 self.follow()
             }
         }
@@ -966,6 +1033,7 @@ public final class TranscriptPresentation {
         if let indexed, indexed.bodyOmitted != true, !showingLocatedHistory { transcript.project() }
         if arrangedInstance != transcript.displayInstance || (isReady && !transcript.loaded) {
             arrangedInstance = transcript.displayInstance
+            missingBodies = []
             blocks = []
             replies = [:]
             isReady = false

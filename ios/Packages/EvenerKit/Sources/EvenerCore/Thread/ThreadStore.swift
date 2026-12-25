@@ -81,7 +81,7 @@ public final class ThreadStore {
     @ObservationIgnored private let wire: any ThreadWire
     @ObservationIgnored private let history: ThreadHistoryWire
     @ObservationIgnored private let lease: ThreadLease
-    @ObservationIgnored private let clock: any SessionClock
+    @ObservationIgnored let clock: any SessionClock
     @ObservationIgnored private let diagnose: @MainActor (ThreadSyncDiagnostic) -> Void
     private var readInFlight = false
     @ObservationIgnored private var rereadRequested = false
@@ -98,7 +98,7 @@ public final class ThreadStore {
     private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var nextWarningID = 0
     /// Counts connection changes, so a page from before one is dropped.
-    @ObservationIgnored private var connectionEpoch = 0
+    @ObservationIgnored private(set) var connectionEpoch = 0
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var checkpointLoad: Task<ConversationCheckpoint?, Never>?
     @ObservationIgnored private var reconnectCheckpoint: ConversationCheckpoint?
@@ -524,6 +524,8 @@ public final class ThreadStore {
             acceptResumedRead(read, answer: answer, checkpoint: checkpoint)
             return true
         } catch let error as WireCallError where error.evenerErrorInfo == ErrorInfo.transcriptItemCursorStale.rawValue {
+            return false
+        } catch is MissingBodies {
             return false
         } catch where isMethodNotFound(error) || (error as? WireCallError)?.evenerErrorInfo == ErrorInfo.outlineUnsupported.rawValue {
             if epoch == connectionEpoch { supportsOutline = false }
@@ -952,6 +954,9 @@ public final class ThreadStore {
                         requestRead()
                     }
                     throw error
+                } catch let missing as MissingBodies {
+                    if current() { requestRead() }
+                    throw missing
                 }
                 guard let bodies = fetched, current() else {
                     if current() { requestRead() }
