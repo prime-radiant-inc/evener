@@ -140,6 +140,7 @@ func (o *options) run() error {
 			v = o.search(p)
 		}
 		_ = os.Remove(filepath.Join(o.out, p.name, "dst"))
+		_ = os.RemoveAll(filepath.Join(o.out, p.name, "work", "ios")) // half a gigabyte
 		all = append(all, v)
 		if !o.aggregate {
 			b, _ := json.Marshal(v)
@@ -179,6 +180,11 @@ func (o *options) run() error {
 }
 
 var goFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/\S+\.go$`)
+
+var (
+	swiftFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/ios/`)
+	otherFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/(?:[^i]|i[^o]|io[^s]|ios[^/])`)
+)
 
 // program is the current code with one fix taken out.
 type program struct {
@@ -221,6 +227,19 @@ func (o *options) build(name, patch string) program {
 	if _, err := os.Stat(filepath.Join(work, "src")); err == nil {
 		p.env = append(p.env, "EVENER_SRC="+filepath.Join(work, "src"),
 			"DST_WEB_DIST="+filepath.Join(work, "web"), "DST_EXPO_DIST="+filepath.Join(work, "expo"))
+		if swiftFile.Match(text) {
+			if !slices.Contains(strings.Split(o.clients, ","), "ios") {
+				if !otherFile.Match(text) {
+					return fail(errors.New("the patch changes only iPhone code, and -clients leaves the iPhone out"), nil)
+				}
+				return p
+			}
+			host := filepath.Join(work, "ios")
+			if out, err := exec.CommandContext(context.Background(), "dst/clients/ios/build.sh", "--source", filepath.Join(work, "src"), "--out", host).CombinedOutput(); err != nil {
+				return fail(err, out[max(0, len(out)-2000):])
+			}
+			p.env = append(p.env, "EVENER_IOS_HOST_BUILD="+host)
+		}
 	}
 	return p
 }

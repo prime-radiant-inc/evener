@@ -143,8 +143,9 @@ or a case of `dst/recall`. `make crash-sim-guards` (`dstrecall -plans dst/plans`
 program without each of these repairs and says whether the plan reports it. One that stays
 silent guards nothing any more, because the code around it has changed: it was `never
 reached`, or `reached, not noticed`. The command ends with an error then. The nightly job
-runs it; every patch takes a build. The iPhone client is not built anew for a patch, so a
-plan for a repair in Swift names none.
+runs it; every patch takes a build. For a patch in Swift, `dstrecall -clients …,ios`
+builds an iPhone host of its own, which takes minutes; a patch of nothing but Swift that the host does not
+contain, such as a screen, is refused, and so is one when the iPhone takes no part.
 
 `dst/plans/open` holds the plans of defects that are not repaired yet; a run lists such a
 defect as known. With the repair, that entry goes and the plan moves up to `dst/plans`.

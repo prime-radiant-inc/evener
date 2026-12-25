@@ -132,8 +132,31 @@ func undo(overlay map[string]string, work, patch string, m *marks) (string, erro
 			return "", err
 		}
 	}
+	if err := inHost(slices.Collect(maps.Keys(seen)), src); err != nil {
+		return "", err
+	}
 	id := fmt.Sprintf("%x", sha256.Sum256(text))
 	return id, os.WriteFile(filepath.Join(src, "undone"), []byte(id), 0o644)
+}
+
+// inHost refuses a patch of nothing but iPhone code that the iPhone host does
+// not contain, such as a screen: the program would be the one with the fix.
+func inHost(names []string, src string) error {
+	if slices.ContainsFunc(names, func(name string) bool { return !strings.HasPrefix(name, "ios/") }) {
+		return nil
+	}
+	var sums []string
+	for _, root := range []string{".", src} {
+		out, err := exec.CommandContext(context.Background(), "python3", "dst/clients/ios/kit/assemble.py", "--digest", "dst/clients/ios/kit", filepath.Join(root, "ios/Packages")).Output()
+		if err != nil {
+			return fmt.Errorf("the sources of the iPhone host: %w", err)
+		}
+		sums = append(sums, string(out))
+	}
+	if sums[0] == sums[1] {
+		return errors.New("the patch changes only iPhone code that the iPhone host does not contain")
+	}
+	return nil
 }
 
 func apply(dir, patch string) error {
