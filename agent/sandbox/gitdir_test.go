@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -473,4 +474,417 @@ func isUnder(p, dir string) bool {
 		return true
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// bareGitDirWorkspace is a main checkout built without the git binary: a .git
+// directory holding only the given config (none when empty). Everything the
+// classifier derives from it is structural.
+func bareGitDirWorkspace(t *testing.T, config string) string {
+	t.Helper()
+	root := clean(t.TempDir())
+	gitDir := filepath.Join(root, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if config != "" {
+		if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// classifyWithIncludes classifies a bare main checkout whose .git/config carries
+// the given text, returning the workspace root and the include targets the
+// classifier added to ProtectedPaths beyond the ones an empty config yields.
+func classifyWithIncludes(t *testing.T, config string) (root string, added []string, err error) {
+	t.Helper()
+	baseline, baselineErr := ClassifyWorkspace(bareGitDirWorkspace(t, ""), nil)
+	if baselineErr != nil {
+		t.Fatalf("classify a config-less checkout: %v", baselineErr)
+	}
+	root = bareGitDirWorkspace(t, config)
+	layout, err := ClassifyWorkspace(root, nil)
+	if err != nil {
+		return root, nil, err
+	}
+	if len(layout.ProtectedPaths) < len(baseline.ProtectedPaths) {
+		t.Fatalf("protected paths shrank below the empty-config set: %v", layout.ProtectedPaths)
+	}
+	return root, layout.ProtectedPaths[len(baseline.ProtectedPaths):], nil
+}
+
+// TestClassifyReadsQuotedIncludePaths pins how a quoted include value is read: a
+// git-escaped quote or backslash stays part of the name instead of ending it
+// early (which would let an include slip past protection), and a value git
+// itself rejects is not followed.
+func TestClassifyReadsQuotedIncludePaths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string // the protected include target, relative to the workspace; empty when the value is ignored
+	}{
+		{name: "escaped quote", value: `"../quote\".conf"`, want: `quote".conf`},
+		{name: "escaped backslash", value: `"../slash\\.conf"`, want: `slash\.conf`},
+		{name: "newline escape", value: `"../line\nname"`, want: "line\nname"},
+		{name: "tab escape", value: `"../tab\tname"`, want: "tab\tname"},
+		{name: "backspace escape", value: `"../back\bname"`, want: "back\bname"},
+		{name: "unknown escape", value: `"../bad\q"`},
+		{name: "trailing backslash", value: `"../trailing\`},
+		{name: "unterminated quote", value: `"../unterminated`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, added, err := classifyWithIncludes(t, "[include]\n\tpath = "+tc.value+"\n")
+			if err != nil {
+				t.Fatalf("ClassifyWorkspace: %v", err)
+			}
+			var want []string
+			if tc.want != "" {
+				want = []string{filepath.Join(root, tc.want)}
+			}
+			if !slices.Equal(added, want) {
+				t.Errorf("include targets protected = %q, want %q", added, want)
+			}
+		})
+	}
+}
+
+// TestClassifyFindsIncludesAcrossSections: include directives are found under
+// include and includeIf headers (any case, same-line or following lines, quoted
+// or with a trailing comment, even under a header missing its bracket), in file
+// order, and a path key in any other section is not an include.
+func TestClassifyFindsIncludesAcrossSections(t *testing.T) {
+	t.Parallel()
+	config := strings.Join([]string{
+		"# ignored",
+		"; ignored too",
+		"[include] path = ../one.conf",
+		`[includeIf "gitdir:fixture"]`,
+		`path = "../two\".conf"`,
+		"other = ../notpath.conf",
+		"not-a-key-value-line",
+		"[other] path = ../ignored.conf",
+		"path = ../ignored-too.conf",
+		"[INCLUDE]",
+		"path = ../three.conf ; comment",
+		"[include",
+		"path = ../four.conf",
+	}, "\n")
+	root, added, err := classifyWithIncludes(t, config)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	want := []string{
+		filepath.Join(root, "one.conf"),
+		filepath.Join(root, `two".conf`),
+		filepath.Join(root, "three.conf"),
+		filepath.Join(root, "four.conf"),
+	}
+	if !slices.Equal(added, want) {
+		t.Errorf("include targets protected = %q, want %q", added, want)
+	}
+}
+
+// writeIncludeChain writes links worktree-local config files, the first
+// included by .git/config and each including the next, and returns their
+// paths.
+func writeIncludeChain(t *testing.T, root string, links int) []string {
+	t.Helper()
+	paths := make([]string, links)
+	for i := range paths {
+		paths[i] = filepath.Join(root, "chain"+strconv.Itoa(i)+".cfg")
+	}
+	appendFile(t, filepath.Join(root, ".git", "config"), "[include]\n\tpath = ../chain0.cfg\n")
+	for i := 0; i+1 < links; i++ {
+		appendFile(t, paths[i], "[include]\n\tpath = chain"+strconv.Itoa(i+1)+".cfg\n")
+	}
+	return paths
+}
+
+// TestClassifyFollowsIncludeChainsToTheDepthLimit: git reads an include chain as
+// deep as it goes, so the classifier follows it up to its depth limit and, past
+// it, refuses rather than leaving the tail unprotected.
+func TestClassifyFollowsIncludeChainsToTheDepthLimit(t *testing.T) {
+	t.Parallel()
+	t.Run("at the limit", func(t *testing.T) {
+		t.Parallel()
+		root := bareGitDirWorkspace(t, "")
+		chain := writeIncludeChain(t, root, gitConfigIncludeMaxDepth)
+		layout, err := ClassifyWorkspace(root, nil)
+		if err != nil {
+			t.Fatalf("ClassifyWorkspace: %v", err)
+		}
+		for _, link := range chain {
+			mustContain(t, layout.ProtectedPaths, link, "ProtectedPaths (include chain)")
+		}
+	})
+	t.Run("past the limit", func(t *testing.T) {
+		t.Parallel()
+		root := bareGitDirWorkspace(t, "")
+		writeIncludeChain(t, root, gitConfigIncludeMaxDepth+1)
+		if layout, err := ClassifyWorkspace(root, nil); err == nil {
+			t.Fatalf("classified an include chain deeper than the limit: %+v", layout)
+		}
+	})
+}
+
+// TestClassifyTerminatesOnIncludeCycles: configs that include each other (or
+// themselves) are each protected once and classification still succeeds.
+func TestClassifyTerminatesOnIncludeCycles(t *testing.T) {
+	t.Parallel()
+	root := bareGitDirWorkspace(t, "[include]\n\tpath = ../a.cfg\n[include]\n\tpath = config\n")
+	appendFile(t, filepath.Join(root, "a.cfg"), "[include]\n\tpath = b.cfg\n")
+	appendFile(t, filepath.Join(root, "b.cfg"), "[include]\n\tpath = a.cfg\n[include]\n\tpath = b.cfg\n")
+	layout, err := ClassifyWorkspace(root, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	for _, name := range []string{"a.cfg", "b.cfg"} {
+		mustContain(t, layout.ProtectedPaths, filepath.Join(root, name), "ProtectedPaths (cyclic include)")
+	}
+}
+
+// TestClassifyGlobIncludes: a glob include cannot be listed, so one that could
+// match inside a writable region (the worktree, a git directory under it, or a
+// directory above it) is refused; a glob confined to non-writable space and a
+// home-relative include are skipped.
+func TestClassifyGlobIncludes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, value string }{
+		{"relative to the config dir", `*.conf`},
+		{"relative above the config dir", `../*.conf`},
+		{"single character", `../x?.conf`},
+		{"character class below the worktree", `../sub/[ab].conf`},
+		{"absolute beneath the worktree", `{ROOT}/*.conf`},
+		{"absolute above the worktree", `/*.conf`},
+		{"quoted", `"../*.conf"`},
+	} {
+		t.Run("refused "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := bareGitDirWorkspace(t, "")
+			value := strings.ReplaceAll(tc.value, "{ROOT}", root)
+			appendFile(t, filepath.Join(root, ".git", "config"), "[include]\n\tpath = "+value+"\n")
+			if layout, err := ClassifyWorkspace(root, nil); err == nil {
+				t.Fatalf("classified a glob include %q that could reach a writable root: %+v", value, layout)
+			}
+		})
+	}
+	t.Run("skipped outside every writable root", func(t *testing.T) {
+		t.Parallel()
+		root, added, err := classifyWithIncludes(t, "[include]\n\tpath = /etc/*.conf\n[include]\n\tpath = ~/.gitconfig\n[include]\n\tpath = ~/*.conf\n")
+		if err != nil {
+			t.Fatalf("ClassifyWorkspace(%s): %v", root, err)
+		}
+		if len(added) != 0 {
+			t.Errorf("includes outside every writable root were protected: %q", added)
+		}
+	})
+}
+
+// TestClassifyRefusesNestedGlobInclude: the glob check applies to every config
+// in an include chain, not only .git/config.
+func TestClassifyRefusesNestedGlobInclude(t *testing.T) {
+	t.Parallel()
+	root := bareGitDirWorkspace(t, "[include]\n\tpath = ../nested.cfg\n")
+	appendFile(t, filepath.Join(root, "nested.cfg"), "[include]\n\tpath = *.cfg\n")
+	if layout, err := ClassifyWorkspace(root, nil); err == nil {
+		t.Fatalf("classified a nested glob include that could reach a writable root: %+v", layout)
+	}
+}
+
+// TestClassifyIncludeOfWritableGitMetadataLeavesItProtectedOnly: an include
+// that names a git metadata path the sandbox would otherwise leave writable
+// moves it to the protected set.
+func TestClassifyIncludeOfWritableGitMetadataLeavesItProtectedOnly(t *testing.T) {
+	t.Parallel()
+	root := bareGitDirWorkspace(t, "[include]\n\tpath = objects\n")
+	layout, err := ClassifyWorkspace(root, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	objects := filepath.Join(root, ".git", "objects")
+	mustContain(t, layout.ProtectedPaths, objects, "ProtectedPaths (included metadata path)")
+	if slices.Contains(layout.WritablePaths, objects) {
+		t.Errorf("a protected path is also writable: %v", layout.WritablePaths)
+	}
+	mustContain(t, layout.WritablePaths, filepath.Join(root, ".git", "refs"), "WritablePaths (untouched metadata)")
+	assertNoWritableProtected(t, layout)
+}
+
+// TestClassifyWithoutAConfigFile: a git directory with no config yet has no
+// includes to follow and still classifies.
+func TestClassifyWithoutAConfigFile(t *testing.T) {
+	t.Parallel()
+	layout, err := ClassifyWorkspace(bareGitDirWorkspace(t, ""), nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	if layout.Kind != MainCheckout {
+		t.Errorf("Kind = %v, want MainCheckout", layout.Kind)
+	}
+}
+
+// TestRemoveProtectedFromWritable: a writable entry is dropped when it equals a
+// protected path or sits beneath one, and kept when it only shares a name
+// prefix or contains the protected path.
+func TestRemoveProtectedFromWritable(t *testing.T) {
+	t.Parallel()
+	protected := []string{"/ws/.git/config"}
+	writable := []string{"/ws/.git/config", "/ws/.git/config/nested", "/ws/.git/config2", "/ws/.git", "/other"}
+	got := removeProtectedFromWritable(writable, protected)
+	want := []string{"/ws/.git/config2", "/ws/.git", "/other"}
+	if !slices.Equal(got, want) {
+		t.Errorf("removeProtectedFromWritable = %v, want %v", got, want)
+	}
+	if writable[0] != "/ws/.git/config" || len(writable) != 5 {
+		t.Errorf("removeProtectedFromWritable modified its input: %v", writable)
+	}
+}
+
+// TestClassifyRefusesUnusableGitPointers: a .git entry that is not a readable
+// pointer to a recognizable git directory is a classification error, not a
+// guessed grant.
+func TestClassifyRefusesUnusableGitPointers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, workspace string)
+	}{
+		{"not a pointer", func(t *testing.T, workspace string) {
+			t.Helper()
+			writeGitEntry(t, workspace, "not a gitdir pointer\n")
+		}},
+		{"dangling symlink", func(t *testing.T, workspace string) {
+			t.Helper()
+			if err := os.Symlink(filepath.Join(filepath.Dir(workspace), "missing-gitdir"), filepath.Join(workspace, ".git")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"relative pointer of no known shape", func(t *testing.T, workspace string) {
+			t.Helper()
+			writeGitEntry(t, workspace, "gitdir: ../not-a-worktree\n")
+		}},
+		{"modules directory outside a git directory", func(t *testing.T, workspace string) {
+			t.Helper()
+			writeGitEntry(t, workspace, "gitdir: "+filepath.Join(filepath.Dir(workspace), "modules", "not-git")+"\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workspace := filepath.Join(clean(t.TempDir()), "workspace")
+			if err := os.Mkdir(workspace, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, workspace)
+			if layout, err := ClassifyWorkspace(workspace, nil); err == nil {
+				t.Fatalf("classified an unusable .git pointer: %+v", layout)
+			}
+		})
+	}
+}
+
+func writeGitEntry(t *testing.T, workspace, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(workspace, ".git"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestClassifySubmoduleNamedBelowADirectory: a pointer into <super>/.git/modules
+// classifies as a submodule however deep the module's name nests, with its
+// config and hooks protected.
+func TestClassifySubmoduleNamedBelowADirectory(t *testing.T) {
+	t.Parallel()
+	base := clean(t.TempDir())
+	moduleGit := filepath.Join(base, "super", ".git", "modules", "libs", "nested")
+	workspace := filepath.Join(base, "super", "libs", "nested")
+	for _, dir := range []string{moduleGit, workspace} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeGitEntry(t, workspace, "gitdir: "+moduleGit+"\n")
+	layout, err := ClassifyWorkspace(workspace, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	if layout.Kind != Submodule || layout.GitDir != moduleGit {
+		t.Fatalf("layout = kind %v gitdir %q, want a submodule at %q", layout.Kind, layout.GitDir, moduleGit)
+	}
+	mustContain(t, layout.ProtectedPaths, filepath.Join(moduleGit, "config"), "ProtectedPaths")
+	mustContain(t, layout.ProtectedPaths, filepath.Join(moduleGit, "hooks"), "ProtectedPaths")
+	mustContain(t, layout.ProtectedPaths, filepath.Join(workspace, ".git"), "ProtectedPaths (pointer file)")
+}
+
+// TestClassifyProtectsEveryNestedSubmoduleConfig: a superproject protects the
+// config and hooks of each submodule git directory under .git/modules,
+// including a submodule of a submodule, without reading object storage, and an
+// unreadable directory does not stop the rest from being protected.
+func TestClassifyProtectsEveryNestedSubmoduleConfig(t *testing.T) {
+	t.Parallel()
+	root := bareGitDirWorkspace(t, "")
+	modules := filepath.Join(root, ".git", "modules")
+	moduleGits := []string{
+		filepath.Join(modules, "alpha"),
+		filepath.Join(modules, "alpha", "modules", "inner"),
+		filepath.Join(modules, "libs", "deep"),
+		filepath.Join(modules, "zeta"),
+	}
+	for _, gitDir := range moduleGits {
+		if err := os.MkdirAll(gitDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		appendFile(t, filepath.Join(gitDir, "config"), "[core]\n")
+	}
+	// A config-named file inside object storage is not a submodule config.
+	storage := filepath.Join(modules, "alpha", "objects", "pack", "config")
+	if err := os.MkdirAll(filepath.Dir(storage), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, storage, "[core]\n")
+	if os.Geteuid() != 0 {
+		locked := filepath.Join(modules, "locked")
+		if err := os.Mkdir(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	}
+
+	layout, err := ClassifyWorkspace(root, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	for _, gitDir := range moduleGits {
+		mustContain(t, layout.ProtectedPaths, filepath.Join(gitDir, "config"), "ProtectedPaths (submodule config)")
+		mustContain(t, layout.ProtectedPaths, filepath.Join(gitDir, "hooks"), "ProtectedPaths (submodule hooks)")
+	}
+	for _, p := range layout.ProtectedPaths {
+		if strings.Contains(p, string(filepath.Separator)+"objects"+string(filepath.Separator)) {
+			t.Errorf("object storage contributed a protected path: %q", p)
+		}
+	}
+}
+
+// TestIsUnderAnyRoot: a path is under a root when it is the root or beneath it;
+// a root nested inside the path, a sibling sharing a name prefix, and an empty
+// root do not count.
+func TestIsUnderAnyRoot(t *testing.T) {
+	t.Parallel()
+	roots := []string{"", "/ws/main"}
+	for path, want := range map[string]bool{
+		"/ws/main":        true,
+		"/ws/main/nested": true,
+		"/ws":             false,
+		"/ws/main2":       false,
+		"/other":          false,
+	} {
+		if got := isUnderAnyRoot(path, roots); got != want {
+			t.Errorf("isUnderAnyRoot(%q, %v) = %v, want %v", path, roots, got, want)
+		}
+	}
+	if isUnderAnyRoot("/ws/main", nil) {
+		t.Error("isUnderAnyRoot with no roots = true")
+	}
 }

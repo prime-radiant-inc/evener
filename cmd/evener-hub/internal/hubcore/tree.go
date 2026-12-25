@@ -586,7 +586,9 @@ func truncateTitle(s string) string {
 	return s[:offset] + "…"
 }
 
-// ShortID renders an unnamed session ID compactly.
+// ShortID renders an unnamed session ID compactly. Clients know a title of this
+// form as a stand-in and show any other title they have for the session instead
+// (sessionTitle in appwire-client/typescript, SessionTitle in EvenerCore).
 func ShortID(id string) string {
 	if len(id) <= 14 {
 		return id

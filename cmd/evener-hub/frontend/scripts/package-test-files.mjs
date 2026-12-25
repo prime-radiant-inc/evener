@@ -167,15 +167,14 @@ export function describeTestingImportsOutsideTests(files, read, dir) {
 // alias check covers.
 export function describeAppImports(files, read, dir) {
   const repoRoot = path.resolve(dir, "..", "..");
-  // The trees the package must not reach into: the WHOLE web app (its scripts
-  // and configs are the app too, not only src), and the mobile tree. This
+  // The tree the package must not reach into: the WHOLE web app (its scripts
+  // and configs are the app too, not only src). This
   // is broader than the value-derivation's consumer src trees on purpose -- a
   // package file reaching into cmd/evener-hub/frontend/scripts is as much a
   // dependency on the app as one reaching into src. scripts/sdk repo tooling
   // sits outside all of these and stays allowed.
   const appTrees = [
     path.join(repoRoot, "cmd", "evener-hub", "frontend"),
-    path.join(repoRoot, "mobile-native"),
   ];
   const intoAppTree = (resolved) =>
     appTrees.some((tree) => resolved === tree || resolved.startsWith(tree + path.sep));
@@ -190,7 +189,7 @@ export function describeAppImports(files, read, dir) {
   }
   if (offenders.length === 0) return "";
   return [
-    "the AppWire package must not import from the app or the mobile trees:",
+    "the AppWire package must not import from the app tree:",
     ...offenders.map((line) => `  ${line}`),
     "Move the file into the package, or restate the type it needs locally.",
   ].join("\n");

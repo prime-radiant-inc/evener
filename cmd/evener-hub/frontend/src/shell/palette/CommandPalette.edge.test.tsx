@@ -110,7 +110,7 @@ beforeEach(() => {
   resetTranscriptDisplayStoreForTests();
   localStorage.clear();
   window.history.pushState({}, "", "/");
-  // @ts-expect-error jsdom baseline has no matchMedia.
+  // @ts-expect-error each test starts without matchMedia.
   delete window.matchMedia;
 });
 afterEach(() => {

@@ -63,6 +63,9 @@ func loadClientMutationSnapshotFS(fs afero.Fs, stateDir, sessionID string) (clie
 		snapshot.HumanNote = &cleaned
 	}
 	forgetRunningTurnNoOneOwns(&snapshot)
+	if err := settleDeadReservations(&snapshot, sessionID); err != nil {
+		return clientMutationSnapshot{}, err
+	}
 	return snapshot, nil
 }
 
@@ -202,8 +205,8 @@ func ClientMutationInputIdentities(data []byte, sessionID string) (map[string]st
 // forgetRunningTurnNoOneOwns drops an ActiveTurnID that no pending turn/start
 // or turn/queue names. A running turn does not survive the process that ran
 // it: an id left behind by an ungraceful exit has nothing that can ever settle
-// it, and AcceptClientMutationStart's "turn is already active" precondition
-// would then reject every later turn/start for the life of the session. An id
+// it, and every steering carrier and every turn the daemon starts for itself
+// would wait behind it for the life of the session. An id
 // a pending user turn still names is a different thing — that turn/start is
 // reclaimed and re-run by restore, and it needs its compare-and-commit target
 // intact. NextTurnSequence is deliberately untouched: ids stay monotonic
@@ -227,6 +230,15 @@ func forgetRunningTurnNoOneOwns(snapshot *clientMutationSnapshot) {
 	snapshot.ActiveTurnID = ""
 }
 
+// save writes next in place of the saved snapshot and reports whether it did.
+func (s *clientMutationStore) save(next clientMutationSnapshot, kind clientMutationWriteKind) (published bool, err error) {
+	published, err = saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, kind, s.faults)
+	if published && !s.dirNamed && s.stateDir != "" {
+		s.dirNamed = fsatomic.SyncDirFS(s.fs, s.stateDir) == nil
+	}
+	return published, err
+}
+
 func saveClientMutationSnapshotFS(
 	fs afero.Fs,
 	stateDir string,
@@ -234,7 +246,7 @@ func saveClientMutationSnapshotFS(
 	snapshot clientMutationSnapshot,
 	kind clientMutationWriteKind,
 	faults clientMutationFaults,
-) (renamed bool, err error) {
+) (published bool, err error) {
 	if stateDir == "" {
 		return true, nil
 	}
@@ -251,40 +263,18 @@ func saveClientMutationSnapshotFS(
 	if err := fs.MkdirAll(dir, 0o755); err != nil {
 		return false, fmt.Errorf("create client mutations dir: %w", err)
 	}
-	temp, err := afero.TempFile(fs, dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return false, fmt.Errorf("create temp client mutation snapshot: %w", err)
-	}
-	tempPath := temp.Name()
-	defer func() {
-		if temp != nil {
-			_ = temp.Close()
-		}
-		if !renamed {
-			_ = fs.Remove(tempPath)
-		}
-	}()
-
-	if _, err := temp.Write(data); err != nil {
-		return false, fmt.Errorf("write temp client mutation snapshot: %w", err)
-	}
-	if err := temp.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
-		return false, fmt.Errorf("sync temp client mutation snapshot: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return false, fmt.Errorf("close temp client mutation snapshot: %w", err)
-	}
-	temp = nil
-
 	if kind == clientMutationWriteEffect && faults.BeforeEffectSnapshotRename != nil {
 		if err := faults.BeforeEffectSnapshotRename(); err != nil {
 			return false, err
 		}
 	}
-	if err := fs.Rename(tempPath, path); err != nil {
-		return false, fmt.Errorf("rename client mutation snapshot: %w", err)
+	// A snapshot whose directory entry is not confirmed can be lost to the one
+	// it replaced, or altogether when it is the session's first, which has none
+	// to fall back on. The next save confirms the entry. Memory and file agree
+	// meanwhile, so the save stands.
+	if err := fsatomic.WriteFS(fs, path, data, 0o600); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+		return false, fmt.Errorf("save client mutation snapshot: %w", err)
 	}
-	renamed = true
 	if kind == clientMutationWriteEffect && faults.AfterEffectSnapshotRename != nil {
 		if err := faults.AfterEffectSnapshotRename(); err != nil {
 			return true, err

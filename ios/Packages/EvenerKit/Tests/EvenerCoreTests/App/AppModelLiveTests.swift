@@ -40,8 +40,12 @@ struct AppModelLiveTests {
         #expect(try await receiver.claim(first) == .rejected)
         guard case .approved(let envelope) = try await receiver.claim(second) else { Issue.record("Missing approved envelope"); return }
         let received = try second.openEnvelope(envelope)
-        let matchesHub = received.token == ProcessInfo.processInfo.environment["EVENER_LIVE_HUB_TOKEN"]
-        #expect(matchesHub)
+        let holdsTheHubToken = received.token == ProcessInfo.processInfo.environment["EVENER_LIVE_HUB_TOKEN"]
+        #expect(!holdsTheHubToken)
+        let signedIn = try await URLSessionHubHTTPClient().send(
+            HubHTTPRequest(method: .get, url: hub.hub.origin.url(path: "/api/debug/subscriptions"), headers: ["Authorization": "Bearer " + received.token]),
+            responseLimit: 1024 * 1024)
+        #expect(signedIn.status == 200)
         #expect(received.origin.serialized == advertised)
         _ = try await hub.session.call(.evenerDevicePairingCancel, DevicePairingParams(invitation: issued.invitation))
         await operatorScreen.create(origin: advertised, tailnet: false)
@@ -183,6 +187,16 @@ struct AppModelLiveTests {
         let residents = ResidentDaemons(hub: scope)
         await residents.refresh()
         #expect(residents.inventory != nil)
+        await scope.session.close()
+    }
+
+    /// The hub asks GitHub for the newest release, so this needs an opt-in of
+    /// its own.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["EVENER_UPDATE_CHECK_E2E"] == "1"))
+    func theHubAnswersAnUpdateCheck() async throws {
+        let app = try app()
+        await app.start()
+        let scope = try #require(app.hub)
         await scope.updates.refresh(channel: "release")
         #expect(scope.updates.check?.channel == "release")
         #expect(!scope.updates.combinedUpdate)

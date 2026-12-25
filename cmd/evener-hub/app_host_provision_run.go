@@ -234,15 +234,5 @@ func (p *hubHostProvisioner) runProvisionWork(ctx context.Context, work provisio
 		return
 	}
 	p.hosts.recordProgress(work.record.ID, fmt.Sprintf("%d selected items", len(work.selections)))
-	if p.hosts.testOnlyProvisionWork != nil {
-		p.hosts.testOnlyProvisionWork(ctx, work.record.ID)
-		work.release()
-		if ctx.Err() != nil {
-			p.hosts.recordTerminal(work.record.ID, hostops.StateInterrupted, false, operationsShutdownNote)
-			return
-		}
-		p.hosts.recordTerminal(work.record.ID, hostops.StateComplete, true, "Provisioned "+work.record.Host)
-		return
-	}
 	p.executeProvisionWork(ctx, work)
 }

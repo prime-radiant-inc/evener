@@ -100,7 +100,7 @@ func TestSummarizeFoldEscapesModelAuthoredFramesInPrompt(t *testing.T) {
 // never as something the person said.
 func TestForceCompactGivesTheSummarizerPeerMessagesAsAnAgents(t *testing.T) {
 	t.Parallel()
-	frame := `<session-notification from="local:sender">` + "\nship it\n</session-notification>"
+	frame := `<agent-peer-message from="local:sender">` + "\nship it\n</agent-peer-message>"
 	peer := schema.NewTurn(schema.TurnSteering, llm.User(frame))
 	peer.SteeringSource = events.SteeringSourcePeer
 	peer.SteeringKind = events.SteeringKindSessionMessage

@@ -279,6 +279,8 @@ describe("setTheme", () => {
   // and correspondingly, the DOM attribute is removed rather than set to
   // some placeholder value.
   test("system: removes the localStorage key entirely (not the literal string 'system') and removes data-theme", () => {
+    const { mql: prefersDark } = fakeMatchMedia(true);
+    vi.stubGlobal("matchMedia", () => prefersDark);
     prefsStore.getState().setTheme("light"); // start from a non-default value
     prefsStore.getState().setTheme("system");
     expect(localStorage.getItem(KEY("theme"))).toBeNull();
@@ -300,9 +302,8 @@ describe("setTheme", () => {
   });
 });
 
-// fakeMatchMedia stands in for window.matchMedia (which this project's own
-// jsdom test environment does not implement at all - confirmed empirically,
-// not assumed) so a test can both seed the OS's current preference and
+// fakeMatchMedia stands in for window.matchMedia (jsdom's own answers for one
+// fixed light-scheme window) so a test can both seed the OS's current preference and
 // simulate it changing later, via the same change-event contract the real
 // MediaQueryList carries.
 function fakeMatchMedia(initialMatches: boolean) {

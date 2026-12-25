@@ -289,10 +289,9 @@ func tfpSeedContinuationHistory(sess *Session) {
 }
 
 // FuzzTurnFallbackLifecycleProgram covers a full accepted user turn across the
-// response-continuation recovery and fallback paths. Its principal oracle is
-// durable coherence: every adapter request has a matching API-call transcript
-// record, requests remain provider/model complete, and each scenario reaches
-// the documented terminal state without a live provider or subprocess.
+// response-continuation recovery and fallback paths. Requests remain
+// provider/model complete, and each scenario reaches the documented terminal
+// state without a live provider or subprocess.
 func FuzzTurnFallbackLifecycleProgram(f *testing.F) {
 	for _, seed := range [][]byte{
 		{byte(tfpDirect), 0, 0, 0, 1},
@@ -663,8 +662,8 @@ func sefAwaitRequestedEvent(t *testing.T, sess *Session) events.SandboxEscalatio
 
 // FuzzSessionLoopRecoveryProgram keeps the loop-warning portion of the turn
 // boundary deterministic and independent of providers. It verifies repeated
-// signature detection, short-window rejection, question classification, and
-// that no stuck warning mutates the session's reasoning effort.
+// signature detection, short-window rejection, and that no stuck warning
+// mutates the session's reasoning effort.
 func FuzzSessionLoopRecoveryProgram(f *testing.F) {
 	for _, seed := range [][]byte{{0, 0, 0, 0}, {1, 1, 1, 1}, {2, 2, 2, 2}, {3, 0, 3, 3}, {3, 3, 3, 3}, {4, 0, 4, 4}, {4, 4, 4, 4}, {255, 255, 255, 255}, {}} {
 		f.Add(seed)
@@ -681,12 +680,6 @@ func FuzzSessionLoopRecoveryProgram(f *testing.F) {
 		}
 		if got := sess.cfg.ReasoningEffort; got != before {
 			t.Fatalf("stuck escalation %d changed effort from %q to %q", count, before, got)
-		}
-
-		text := []string{"", "status", "need input?", "next:", "spaces ?  "}[r.intn(5)]
-		wantQuestion := strings.HasSuffix(strings.TrimSpace(text), "?") || strings.HasSuffix(strings.TrimSpace(text), ":")
-		if got := looksLikeQuestion(text); got != wantQuestion {
-			t.Fatalf("looksLikeQuestion(%q) = %v, want %v", text, got, wantQuestion)
 		}
 
 		patLen := r.intn(3) + 1

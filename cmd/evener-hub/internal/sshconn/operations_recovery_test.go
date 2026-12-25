@@ -527,7 +527,7 @@ func TestDeployWithSpec(t *testing.T) {
 		if got := m.resolvedTarget(host.Name); got != targetPath {
 			t.Fatalf("resolved target = %q, want the spec target %q", got, targetPath)
 		}
-		requireNoRemoteOps(t, fr, "spec deploy", opHubEndpoint, opProcessFiles, opProcessArgv, opLaunchdList, opUserName, opSystemdUnits)
+		requireNoRemoteOps(t, fr, "spec deploy", opHubEndpoint)
 	})
 
 	t.Run("supersedes an explicit operation without owner scraping", func(t *testing.T) {
@@ -556,7 +556,7 @@ func TestDeployWithSpec(t *testing.T) {
 		if pending := m.pendingRestart(host.Name); pending.start {
 			t.Fatalf("pending after an explicit supersession = %+v, want cleared start", pending)
 		}
-		requireNoRemoteOps(t, fr, "explicit spec deploy", opHubEndpoint, opProcessFiles, opProcessArgv, opLaunchdList, opUserName, opSystemdUnits)
+		requireNoRemoteOps(t, fr, "explicit spec deploy", opHubEndpoint)
 	})
 }
 

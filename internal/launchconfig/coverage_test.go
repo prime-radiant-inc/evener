@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/afero"
 )
 
-func checkValidateRepoRelativePathResolutionError(t *testing.T) {
+func TestValidateRepoRelativePathResolutionError(t *testing.T) {
 	errSentinel := errors.New("rel failed")
 	err := validateRepoRelativePath("/repo", "child", func(string, string) (string, error) {
 		return "", errSentinel
@@ -20,7 +20,7 @@ func checkValidateRepoRelativePathResolutionError(t *testing.T) {
 	}
 }
 
-func checkCanonicalHashEncodeError(t *testing.T) {
+func TestCanonicalHashEncodeError(t *testing.T) {
 	sentinel := errors.New("encode failed")
 	_, err := canonicalHashTOML([]byte("model = \"x\""), func(io.Writer, Layer) error {
 		return sentinel
@@ -30,30 +30,10 @@ func checkCanonicalHashEncodeError(t *testing.T) {
 	}
 }
 
-func checkMergeAdditionalLaunchFields(t *testing.T) {
-	verbose := true
-	resolved, _ := mergeLayers(map[LayerName]Layer{
-		LayerLaunch: {
-			Verbose:                   &verbose,
-			ExportATIFPath:            "/tmp/session.atif",
-			ExportATIFProviderHandles: "resolved",
-		},
-	})
-	if resolved.Effective.Verbose == nil || !*resolved.Effective.Verbose {
-		t.Fatalf("verbose = %v", resolved.Effective.Verbose)
-	}
-	if resolved.Effective.ExportATIFPath != "/tmp/session.atif" {
-		t.Fatalf("export ATIF path = %q", resolved.Effective.ExportATIFPath)
-	}
-	if resolved.Effective.ExportATIFProviderHandles != "resolved" {
-		t.Fatalf("export ATIF provider handles = %q", resolved.Effective.ExportATIFProviderHandles)
-	}
-}
-
 // A launch must not run without settings the user saved, such as a sandbox, so it
 // stops. Listing MCP servers runs nothing under them, so it goes on and names the
 // file it could not read.
-func checkResolveMalformedLegacyProjectFile(t *testing.T) {
+func TestResolveMalformedLegacyProjectFile(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)
@@ -80,7 +60,7 @@ func checkResolveMalformedLegacyProjectFile(t *testing.T) {
 	}
 }
 
-func checkLoadProjectLayerLegacyStatError(t *testing.T) {
+func TestLoadProjectLayerLegacyStatError(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)
@@ -108,7 +88,7 @@ func (fs *statFailureFS) Stat(name string) (os.FileInfo, error) {
 	return fs.Fs.Stat(name)
 }
 
-func checkComputeTrustStateUnknownDecision(t *testing.T) {
+func TestComputeTrustStateUnknownDecision(t *testing.T) {
 	meta := Meta{Trust: MetaTrust{Hashes: []string{"hash"}, Decision: "pending"}}
 	if got := ComputeTrustState("hash", meta.Trust); got != TrustUntrusted {
 		t.Fatalf("ComputeTrustState = %q, want %q", got, TrustUntrusted)

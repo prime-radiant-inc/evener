@@ -1370,16 +1370,20 @@ describe("set default", () => {
   test("calls instanceSetDefault directly with no confirm dialog and no success toast", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/instance/setDefault", (params) => {
-      expect(params).toEqual({ name: "personal", originClientId: "test-tab" });
-      return { instances: [WORK, { ...PERSONAL, isDefault: true }], availableProviders: [] };
-    });
+    fake.on("evener/instance/setDefault", () => ({
+      instances: [WORK, { ...PERSONAL, isDefault: true }],
+      availableProviders: [],
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("personal");
     const user = userEvent.setup();
     const inspector = await openSheet(user, "personal");
     await user.click(within(inspector).getByRole("button", { name: /make default/i }));
-    await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/setDefault")).toBe(true));
+    await waitFor(() =>
+      expect(fake.calls.filter((c) => c.method === "evener/instance/setDefault").map((c) => c.params)).toEqual([
+        { name: "personal", originClientId: "test-tab" },
+      ]),
+    );
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -2261,15 +2265,13 @@ describe("credential dialogs against a moving endpoint", () => {
     const fake = connectReadyFakeClient();
     const WORK_FP = { ...WORK, endpointFingerprint: "fp-original" };
     fake.on("evener/instance/list", () => ({ instances: [WORK_FP], availableProviders: [] }));
-    fake.on("evener/auth/apiKey/set", (params) => {
-      expect(params).toEqual({
-        provider: "work",
-        value: "sk-secret",
-        expectedEndpointFingerprint: "fp-original",
-        originClientId: "test-tab",
-      });
-      return { provider: "work", supported: true, signedIn: true, activeSource: "store", hasStoredOAuth: false };
-    });
+    fake.on("evener/auth/apiKey/set", () => ({
+      provider: "work",
+      supported: true,
+      signedIn: true,
+      activeSource: "store",
+      hasStoredOAuth: false,
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
@@ -2278,7 +2280,16 @@ describe("credential dialogs against a moving endpoint", () => {
     const dialog = screen.getByRole("dialog", { name: "Set API key for work" });
     await user.type(within(dialog).getByLabelText(/api key/i, { selector: "input" }), "sk-secret");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(fake.calls.some((c) => c.method === "evener/auth/apiKey/set")).toBe(true));
+    await waitFor(() =>
+      expect(fake.calls.filter((c) => c.method === "evener/auth/apiKey/set").map((c) => c.params)).toEqual([
+        {
+          provider: "work",
+          value: "sk-secret",
+          expectedEndpointFingerprint: "fp-original",
+          originClientId: "test-tab",
+        },
+      ]),
+    );
   });
 });
 

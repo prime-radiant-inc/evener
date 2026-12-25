@@ -20,6 +20,7 @@ export {
   HydrationError,
   MutationDispatcher,
   RETRY_SAFE_MUTATION_METHODS,
+  unansweredStopsHoldingUnsent,
   validConsumedClientMutationIds,
 } from "./dispatcher";
 export type {
@@ -97,7 +98,12 @@ export type {
   QueuedMessageStorage,
   WebQueuedMessageStorage,
 } from "./queuedMessages";
-export { canEditQueuedMessage, canRemoveQueuedMessage, matchesQueuedMessageSnapshot } from "./queuedMessages";
+export {
+  canEditQueuedMessage,
+  canRemoveQueuedMessage,
+  matchesQueuedMessageSnapshot,
+  neverLeftClient,
+} from "./queuedMessages";
 export type {
   ClientIdentity,
   ClientIdentityStorage,

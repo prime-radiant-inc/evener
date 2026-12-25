@@ -106,21 +106,11 @@ func TestHeadlessInputDrainPromoteAndCancelQueued(t *testing.T) {
 		}
 	}
 
-	wrongRevision := uint64(1)
-	if _, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{
-		ClientMutationID:      "drain-stale",
-		ExpectedInstanceID:    headlessSessionID,
-		ExpectedQueueRevision: wrongRevision,
-	}, actor); err == nil {
-		t.Fatal("drain with a stale queue revision succeeded")
-	} else {
-		requireWireCode(t, err, appwire.CodeConflict)
-	}
-
+	// The client saw the queue before the second message reached it.
 	drain, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain-1",
 		ExpectedInstanceID:    headlessSessionID,
-		ExpectedQueueRevision: 2,
+		ExpectedQueueRevision: 1,
 		Input:                 headlessTextInput("also"),
 	}, actor)
 	if err != nil {

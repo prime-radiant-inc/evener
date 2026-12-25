@@ -713,6 +713,47 @@ func TestWalkProjectFilesAncestorIgnoreCacheAndSymlink(t *testing.T) {
 	}
 }
 
+// An ancestor directory the listing may not read contributes no ignore rules,
+// and a cancelled listing reports its cancellation.
+func TestWalkProjectFilesAncestorLimits(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	mustWriteProjectFile(t, filepath.Join(home, ".git", "HEAD"), "ref: refs/heads/main\n")
+	mustWriteProjectFile(t, filepath.Join(home, ".gitignore"), "*.tmp\n")
+	masked := filepath.Join(home, ".ssh")
+	mustWriteProjectFile(t, filepath.Join(masked, ".gitignore"), "*.txt\n")
+	mustWriteProjectFile(t, filepath.Join(masked, "sub", "kept.txt"), "x\n")
+	mustWriteProjectFile(t, filepath.Join(masked, "sub", "dropped.tmp"), "x\n")
+
+	canonical, err := filepath.EvalSymlinks(filepath.Join(masked, "sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(ctx context.Context, maskedRoots []string) (*projectIgnoreSet, error) {
+		ignores := &projectIgnoreSet{}
+		_, err := loadAncestorProjectIgnores(ctx, canonical, maskedRoots, newGlobBudget("list"), nil, ignores)
+		return ignores, err
+	}
+	for _, tc := range []struct {
+		name        string
+		maskedRoots []string
+		wantLayers  int
+	}{
+		{"nothing masked", nil, 2},
+		{"parent masked", []string{filepath.Dir(canonical)}, 1},
+	} {
+		ignores, err := load(t.Context(), tc.maskedRoots)
+		if err != nil || len(ignores.dirs) != tc.wantLayers {
+			t.Errorf("%s: %d ancestor layers, err %v, want %d", tc.name, len(ignores.dirs), err, tc.wantLayers)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := load(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled ancestor load = %v, want context.Canceled", err)
+	}
+}
+
 func TestGlobPreservesIgnoredDirRuleOverNestedNegation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
