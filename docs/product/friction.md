@@ -43,12 +43,13 @@ and should not be presented as reproduced production incidents.
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
-| [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
+| [R04](#r04-idle-child-blocks-parent-restore) | High | A child whose saved metadata is damaged is closed instead of waiting for repair | S08, S12, S13 |
 | [R05](#r05-goal-blocking-after-transient-failure) | Medium | A temporary execution failure leaves an authorized goal blocked | S09, S15 |
 | [R07](#r07-restored-goals-without-a-wake) | Medium | An active restored goal can remain idle until another turn arrives | S08, S09 |
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
 | [R09](#r09-a-crashed-session-the-hub-gave-up-on) | Medium | Messages read as waiting although nothing will run them | S03, S08, S11 |
 | [R10](#r10-sessions-stopped-without-a-crash-or-a-message) | Medium | Work stops with the machine and does not go on when it is back | S08, S09 |
+| [R11](#r11-a-session-whose-own-job-file-is-damaged) | Medium | A session with a damaged job file does not open, and its messages wait for ever | S08, S12 |
 | [H01](#h01-credential-store-failure-scope) | High | A credential-file problem prevents the entire hub from starting | S01, S06, S15 |
 | [H02](#h02-live-daemons-after-api-key-repair) | High | Saving a corrected API key leaves running sessions using the old key | S08, S15 |
 | [H03](#h03-host-journal-failure-scope) | High | Incomplete host-journal quarantine prevents unrelated local work | S06, S07 |
@@ -582,16 +583,17 @@ replaced target generations are not silently rearmed.
 
 ### R04 Idle child blocks parent restore
 
-**Current behavior.** Operational IO errors such as EACCES or EIO while preparing
-an idle retained delegate can abort restoration of its otherwise healthy parent.
-The child's resumable data is preserved, but unrelated parent work becomes
-unavailable until the child storage problem is fixed.
+**Current behavior.** A delegate whose command journal, transcript, metadata or
+working directory cannot be read is set aside, and its parent and the other
+delegates restore ([lifecycle rule](lifecycles.md#delegate)). Two cases remain
+outside that rule: a delegate whose session metadata can be read but not parsed
+is closed as not resumable, and does not return if the file is repaired later;
+and a resident agent below the root learns of an unavailable delegate of its own
+only when it is restored or when it sends to that delegate.
 
-**Evidence.** Parent [initialization](../../agent/session_init.go#L1202) calls
-[delegate restoration](../../agent/delegate_restore_idle.go), whose
-[resource error handling](../../agent/delegate_bootstrap.go) propagates the
-operational error. `delegate_resource_bootstrap_test.go` tests parent failure
-while leaving the child resumable, including EACCES/EIO scenarios.
+**Evidence.** [Setting aside and recovery](../../agent/delegate_storage.go) and
+the [restore-input classification](../../agent/delegate_bootstrap.go) that
+closes a delegate for corrupt metadata.
 
 **Decision.** Restore the parent and healthy delegates while the affected idle
 child remains temporarily unavailable. Preserve that child's identity, files,
@@ -602,14 +604,14 @@ result, the parent agent can wait, investigate or choose an alternative within
 the user's task. Temporary unavailability does not mean the child is finished,
 deleted or forgotten. Distinguish an idle child from an active process that may
 still change the workspace, and preserve required authoritative scratch.
-Implementation remains pending.
 
 **Acceptance.** Make one idle child's storage unreadable. The parent opens and
 can continue independent work, other children remain usable, and the parent
 agent receives the affected child's status and reason. Its identity, data and
 unfinished obligations remain intact. After storage heals, the child becomes
 available with its original state without requiring the user to repair the
-parent chat. An unavailable dependency is never reported as completed.
+parent chat. An unavailable dependency is never reported as completed. The same
+holds for metadata that cannot be parsed.
 
 ### R05 Goal blocking after transient failure
 
@@ -742,6 +744,34 @@ its session runs again.
 **Discuss.** Whether waiting messages, a cut-off turn or an active goal bring a
 session back after an ordinary restart of the machine, and what becomes of the
 setting then.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### R11 A session whose own job file is damaged
+
+**Current behavior.** A session whose own `jobs.jsonl` is damaged before its last
+line does not start. Messages sent to it keep waiting, and nothing in the client
+says why. No file changes: the conversation and the job file stay whole on disk.
+A cut-off last line and zero bytes at the end do not count as damage; the next
+append cuts them. A delegate's damaged job file sets only that delegate aside
+([R04](#r04-idle-child-blocks-parent-restore)).
+
+**Evidence.** The start reads the file twice and fails on either read:
+`repairStableWatchStoreForBootstrap` in
+[delegate_tree_watch.go](../../agent/delegate_tree_watch.go), and the job manager
+that [session_init.go](../../agent/session_init.go) opens.
+
+**Discuss.** How the conversation opens while the damaged file stays as it is.
+Two ways are known:
+
+- A second file takes the new commands. Background work goes on, but every
+  reader of the job file, older daemons among them, has to know the second file,
+  and it needs a rule for the day the first one is repaired.
+- The session opens without its job list. The conversation goes on and the saved
+  form stays the same, but the session can start no background command, watch or
+  delegate until the file is repaired, and every caller that expects a job
+  manager has to handle its absence.
 
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.

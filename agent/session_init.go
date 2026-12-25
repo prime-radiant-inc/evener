@@ -2000,6 +2000,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			s.maybeAutoSave()
 		}
 	}
+	s.tellUnavailableDelegates()
+	s.scheduleDelegateStorageRetry()
 	restoreComplete = true
 	return s, nil
 }
