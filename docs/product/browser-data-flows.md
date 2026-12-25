@@ -201,6 +201,10 @@ client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
 after missing any of it gets `evener/thread/resync` as its first frame. The
 other subscribers missed nothing and get none.
 
+A later read of such a session can be answered behind updates that are newer
+than the answer. The page [keeps those updates](history-content.md#outline-history-reads),
+on screen and in its saved outline.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
@@ -318,7 +322,9 @@ for the background queue.
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
   keeps a draft by working directory and saves each one with something to lose:
   text, choices and the launch ID of an unanswered Start in local storage,
-  attachment bytes in IndexedDB. A reload, a new tab or a return opens
+  attachment bytes in IndexedDB. Environment values and inline MCP server
+  definitions stay in the page's memory: the record leaves them out, says so, and
+  keeps only a one-way digest of the whole form. A reload, a new tab or a return opens
   [the saved form](message-recovery.md#the-new-session-form), and only Start sends
   it. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
@@ -326,7 +332,8 @@ for the background queue.
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
-  retry reuses the launch ID, also after a reload, and after the hub refuses a
+  retry reuses the launch ID, also after a reload once left-out settings are
+  entered again, and after the hub refuses a
   retry because it cannot reach the host while an earlier attempt's outcome is
   unknown. Success clears the saved form and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
@@ -360,6 +367,8 @@ for the background queue.
   retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` shows every other open tab and device
   the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  A read marked `waitingInputUnknown` replaces neither the queue nor the pending
+  input the store holds.
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
@@ -376,9 +385,15 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
-  When a read's serving facts establish that no daemon runs the session, an
-  interrupt with no answer [settles](message-recovery.md#a-stop-whose-session-has-no-daemon),
-  and a message or note save with no answer goes out
+  An interrupt with no answer goes out again on a live read only while the turn it
+  was pressed against [can still run](message-recovery.md#a-stop-with-no-answer);
+  the page keeps that turn in memory, never in IndexedDB. The person's Retry is a
+  new press and goes out whatever runs. The interrupt settles when a
+  message waits behind it and a read's serving facts establish that
+  [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
+  With nothing behind it, it stays and asks for no reads by itself while no daemon
+  runs the session.
+  From the same read, a message or note save with no answer goes out
   [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
   A Clear with no answer from a stopped session moves to a recovery row that
   [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).

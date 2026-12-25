@@ -6,8 +6,8 @@ import type { ThreadCapabilities, ThreadReadResponse } from "@evener/appwire-cli
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { activityChangedNotification, wireThread } from "@evener/appwire-client/testing/notifications";
 import { act, type ReactTestRenderer } from "react-test-renderer";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { markers } from "../markerTestUtils";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { hasTestID, markers } from "../markerTestUtils";
 import { NativeMutationRuntime } from "../nativeMutationRuntime";
 import {
 	alertRequests,
@@ -304,6 +304,28 @@ it("keeps the sheet and the words when the send fails, and says why", async () =
 	expect(renderedText(mounted)).toContain("Couldn't send this: The mutations database is unavailable");
 	expect(field(mounted).props.value).toBe("Stop subagent “Fix race in tree settle”: it's no longer needed.");
 	expect(sheetNavigation.goBack).not.toHaveBeenCalled();
+});
+
+it("keeps the driver's text out of a send the phone could not keep, and says so until storage works", async () => {
+	const submit = vi
+		.spyOn(runtime, "submit")
+		.mockRejectedValue(new Error("Error code 13: database or disk is full [driver-marker]"));
+	const accepts = vi.spyOn(runtime, "acceptsWrites").mockReturnValue(false);
+	const tree = await mount();
+	vi.useFakeTimers();
+	onTestFinished(() => void vi.useRealTimers());
+	await send(tree);
+	const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+	await wait(100_000);
+	expect(hasTestID(tree, "stop-send-failed")).toBe(true);
+	expect(renderedText(tree)).not.toContain("driver-marker");
+
+	accepts.mockReturnValue(true);
+	await wait(30_000);
+	expect(hasTestID(tree, "stop-send-failed")).toBe(false);
+	expect(submit).toHaveBeenCalledOnce();
+	expect(sheetNavigation.goBack).not.toHaveBeenCalled();
+	expect(sendDisabled(tree)).toBe(false);
 });
 
 it("waits for a fresh read of the coordinator after the connection comes back", async () => {

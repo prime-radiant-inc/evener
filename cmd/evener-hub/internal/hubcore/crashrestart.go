@@ -11,14 +11,17 @@ type crashRestart struct {
 	// held is whether a person stopped the session when no daemon was there to
 	// record it.
 	held bool
-	// tries counts the restarts since input, the messages the session had yet
-	// to finish at the last one, changed.
-	tries int
-	input []string
+	// restarts counts the daemons that came up since input, the messages the
+	// session had yet to finish before the last one, changed. unproven is
+	// whether nothing is known yet of what the last one finished.
+	restarts int
+	unproven bool
+	input    []string
 }
 
-// maxCrashRestarts is how often a session that finishes none of its input is
-// started again: at once, and after each length PauseResume's pause can have.
+// maxCrashRestarts is how many daemons a session gets that die before they
+// finish any of its input: one at once, and one after each length PauseResume's
+// pause can have. Each of them may repeat a command.
 const maxCrashRestarts = 7
 
 // crashRestartLocked is sessionID's entry, made when there is none. r.mu is
@@ -61,23 +64,30 @@ func (r *ResumeLocks) EndCrashRestart(sessionID string) (again bool) {
 	return again
 }
 
-// NextCrashRestart counts a restart of sessionID, which still has input to
-// finish. again reports that the last restart left the same input. ok is false
-// once the session was restarted often enough without finishing any of it.
-// Other input than last time means that a message was finished or accepted, and
-// starts the count afresh.
-func (r *ResumeLocks) NextCrashRestart(sessionID string, input []string) (again, ok bool) {
+// NextCrashRestart decides on another restart of sessionID, which has input to
+// finish. Other input than before the last restart means that a message was
+// finished or accepted, and starts the count afresh. Otherwise died reports,
+// once for each restart, that its daemon ended before it finished any, and ok
+// is false when that was the last daemon the session gets.
+func (r *ResumeLocks) NextCrashRestart(sessionID string, input []string) (died, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	restart := r.crashRestartLocked(sessionID)
 	if !slices.Equal(restart.input, input) {
-		restart.tries, restart.input = 0, slices.Clone(input)
+		restart.restarts, restart.unproven, restart.input = 0, false, slices.Clone(input)
 	}
-	if restart.tries == maxCrashRestarts {
-		return true, false
-	}
-	restart.tries++
-	return restart.tries > 1, true
+	died, restart.unproven = restart.unproven, false
+	return died, restart.restarts < maxCrashRestarts
+}
+
+// NoteCrashRestarted counts a restart that brought a daemon up. One that failed
+// ran nothing and does not count.
+func (r *ResumeLocks) NoteCrashRestarted(sessionID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	restart := r.crashRestartLocked(sessionID)
+	restart.restarts++
+	restart.unproven = true
 }
 
 // HoldCrashRestart keeps sessionID stopped after a crash, or no longer.
@@ -115,6 +125,6 @@ func (r *ResumeLocks) NoteSessionResumed(sessionID string, byPerson bool) {
 	}
 	restart.held = false
 	if byPerson {
-		restart.tries = 0
+		restart.restarts, restart.unproven = 0, false
 	}
 }

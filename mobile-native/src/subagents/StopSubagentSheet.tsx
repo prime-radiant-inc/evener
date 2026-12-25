@@ -8,6 +8,8 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, Text, TextInput, View } from "react-native";
 import { useConnection } from "../ConnectionProvider";
+import { mutationFailure, MutationNotKeptError } from "../conversation/state/conversationMutation";
+import { usePhoneStorageNotice } from "../usePhoneStorageNotice";
 import { getNativeMutationRuntime } from "../nativeMutationRuntime";
 import type { Routes } from "../screens";
 import { SendButton } from "../session/SendButton";
@@ -64,7 +66,8 @@ export function StopSubagentSheet({ route }: NativeStackScreenProps<Routes, "Sto
 	const [text, setText] = useState<string | null>(null);
 	const words = text ?? seed ?? "";
 	const edited = text !== null && text !== seed;
-	const [failure, setFailure] = useState<string | null>(null);
+	const [failure, setFailure] = useState<Error | null>(null);
+	usePhoneStorageNotice(failure, hubId, () => setFailure(null));
 	const [sending, setSending] = useState(false);
 	const sheet = useSheet({ dirty: edited, discardTitle: "Discard this message?" });
 
@@ -101,7 +104,7 @@ export function StopSubagentSheet({ route }: NativeStackScreenProps<Routes, "Sto
 				words.trim(),
 			);
 		} catch (error) {
-			setFailure(error instanceof Error ? error.message : String(error));
+			setFailure(mutationFailure(error));
 			setSending(false);
 			return;
 		}
@@ -148,8 +151,12 @@ export function StopSubagentSheet({ route }: NativeStackScreenProps<Routes, "Sto
 					{DELIVERY_WORDS[delivery]}
 				</Text>
 				{failure !== null ? (
-					<Text allowFontScaling={allowFontScaling} style={{ ...small, color: palette.dangerInk }}>
-						{`Couldn't send this: ${failure}`}
+					<Text
+						testID="stop-send-failed"
+						allowFontScaling={allowFontScaling}
+						style={{ ...small, color: palette.dangerInk }}
+					>
+						{failure instanceof MutationNotKeptError ? failure.message : `Couldn't send this: ${failure.message}`}
 					</Text>
 				) : null}
 			</ScrollView>

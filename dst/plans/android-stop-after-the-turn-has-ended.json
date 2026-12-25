@@ -29,5 +29,6 @@
    "on": "expo-1",
    "chat": 1
   }
- ]
+ ],
+ "undo": "refused-stop-settles.patch"
 }

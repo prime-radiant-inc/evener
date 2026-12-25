@@ -157,7 +157,7 @@ public final class MutationOutboxStore {
     /// behind it on the same target waits, as everything behind an unbound
     /// one does.
     public func nextDispatchable(_ targetRef: String) -> MutationRecord? {
-        let head = outbox(for: targetRef).first { $0.state == .submitting || $0.state == .blockedUnknown }
+        let head = outbox(for: targetRef).first(where: \.holdsItsPlace)
         guard let head, head.state == .submitting, head.provisional != true else { return nil }
         return head
     }
@@ -441,13 +441,21 @@ public final class MutationOutboxStore {
 
     // MARK: Settlement
 
-    /// Retires the target's Stops that went out and got no answer, as their
-    /// receipts would. What they held stays held.
-    func settleUnansweredStops(_ targetRef: String) throws {
+    /// Retires the target's Stops that went out, got no answer and that
+    /// `settles` names, as their receipts would. `holdsWork` tells it whether a
+    /// record behind the Stop is still to be done. One behind it that went out
+    /// before is there because the person released it after the Stop. What the
+    /// Stops held stays held.
+    func settleUnansweredStops(
+        _ targetRef: String, where settles: (_ stop: MutationRecord, _ holdsWork: Bool) -> Bool
+    ) throws {
         try commit { snapshot in
+            let lastWaiting = snapshot.outbox
+                .filter { $0.targetRef == targetRef && !$0.payload.isStop && $0.holdsItsPlace }
+                .map(\.intentSequence).max()
             snapshot.outbox.removeAll { row in
-                guard case .interrupt = row.payload else { return false }
-                return row.targetRef == targetRef && row.attempted
+                guard row.targetRef == targetRef, row.payload.isStop, row.attempted else { return false }
+                return settles(row, lastWaiting.map { row.intentSequence < $0 } ?? false)
             }
         }
     }
@@ -504,9 +512,7 @@ public final class MutationOutboxStore {
             guard var source = fromOutbox ?? fromRecovery ?? fromAccepted else { return false }
             Self.discardSupersededNoteRecovery(by: source, in: &snapshot)
             if case .clear = source.payload {
-                snapshot.outbox.removeAll {
-                    $0.targetRef == source.targetRef && $0.state == .canceled && $0.intentSequence < source.intentSequence
-                }
+                Self.returnHeldMessages(before: source, in: &snapshot)
                 if let replacement { Self.moveMessages(behind: source, to: replacement, in: &snapshot) }
             }
             if source.retainsAcceptedCopy(projectionState: projectionState) {
@@ -528,6 +534,25 @@ public final class MutationOutboxStore {
             snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
             snapshot.recovery.removeAll { $0.clientMutationId == clientMutationId }
             return true
+        }
+    }
+
+    /// Moves the messages a Stop held before `clear` to recovery: the
+    /// conversation they were written for is gone, so only the person can say
+    /// where they belong. A held control of that conversation ends with it.
+    private static func returnHeldMessages(before clear: MutationRecord, in snapshot: inout Snapshot) {
+        let held = snapshot.outbox.filter {
+            $0.targetRef == clear.targetRef && $0.state == .canceled && $0.intentSequence < clear.intentSequence
+        }
+        let ids = Set(held.map(\.clientMutationId))
+        snapshot.outbox.removeAll { ids.contains($0.clientMutationId) }
+        snapshot.recovery += held.filter(\.canRestoreDraft).map { row in
+            var row = row
+            row.provisional = nil
+            row.recoveryKind = .rejected
+            row.deliveryUncertain = row.attempted
+            row.settleRefusal = row.attempted ? nil : .instanceChanged
+            return row
         }
     }
 
@@ -601,14 +626,15 @@ public final class MutationOutboxStore {
     /// Puts the target's requests of unknown outcome back in their place in
     /// the line, for a session no daemon runs. One a later Stop followed is
     /// held instead: that Stop is over, so nothing would end the turn the
-    /// request starts. Whether any goes out again.
+    /// request starts. A Stop stays parked: there is no turn to end, and it
+    /// must not start a daemon. Whether any goes out again.
     func reopenUnanswered(_ targetRef: String) throws -> Bool {
         try commit { snapshot in
             let stopEpoch = snapshot.targets[targetRef]?.stopEpoch ?? 0
             var reopened = false
             for index in snapshot.outbox.indices {
                 let row = snapshot.outbox[index]
-                guard row.targetRef == targetRef, row.state == .blockedUnknown else { continue }
+                guard row.targetRef == targetRef, row.state == .blockedUnknown, !row.payload.isStop else { continue }
                 let held = stopEpoch > row.stopEpochAtEnqueue
                 snapshot.outbox[index].state = held ? .canceled : .submitting
                 if !held { reopened = true }
@@ -684,16 +710,16 @@ public final class MutationOutboxStore {
         }
     }
 
-    /// Discards the person's own message that a Stop held or whose delivery
-    /// could not be confirmed. A submitting row is still owed to the hub and
-    /// is never discarded.
+    /// Discards the person's own message that has not gone out, that a Stop
+    /// held, or whose delivery could not be confirmed. A row that is out and
+    /// may still be answered is never discarded.
     @discardableResult
     public func discardUndelivered(_ clientMutationId: String, targetRef: String) throws -> Bool {
         try commit { snapshot in
             let before = snapshot.outbox.count
             snapshot.outbox.removeAll {
                 $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
-                    && ($0.state == .blockedUnknown || $0.state == .canceled)
+                    && ($0.isUnsent || $0.state == .blockedUnknown || $0.state == .canceled)
             }
             return snapshot.outbox.count != before
         }

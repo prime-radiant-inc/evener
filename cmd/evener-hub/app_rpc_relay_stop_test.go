@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestHubRelayCanceledRecoveryDoesNotSubscribeAgain(t *testing.T) {
@@ -1280,7 +1281,7 @@ func TestHubRelayStartsForTheWaiterWhenItsStarterLeaves(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the waiting request was answered with %v although only the starter left", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the waiting request still waits for the relay its starter gave up")
 	}
 	<-source.freshStarted

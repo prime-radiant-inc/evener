@@ -382,7 +382,13 @@ export type { FrameworkFreeStore, StoreListener } from "./frameworkFreeStore";
 export { createFrameworkFreeStore } from "./frameworkFreeStore";
 export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
 export type { HistoryServingFacts } from "./historyServing";
-export { historyFallback, historyReplacesWindow, historyServingFacts, servedWithoutDaemon } from "./historyServing";
+export {
+  historyFallback,
+  historyReplacesWindow,
+  historyServingFacts,
+  runsWithoutDaemon,
+  servedWithoutDaemon,
+} from "./historyServing";
 export type { NormalizedHostDiagnostic } from "./hostDiagnostic";
 export {
   latestOperationFromPage,
@@ -669,6 +675,7 @@ export {
   applyOverlayEndForTranscriptHandoff,
   notificationPreservesConversation,
   notificationRoutingKey,
+  notificationsPastRead,
   notificationTargetsThread,
   notificationTouchesTranscript,
   pendingProjectionKey,
@@ -729,6 +736,7 @@ export { approvalWaiting, attentionNeedsYou, attentionState, normalizeWireState 
 export { isActionUnavailable, isThreadNotFound } from "./sessionErrors";
 export type { SessionHost } from "./sessionFacts";
 export { accessFacts, hostIdOf, loadedPluginNames, sessionHosts, sessionToolNames } from "./sessionFacts";
+export { isStandInTitle, sessionTitle } from "./sessionTitle";
 export type { SettingsHubGeneration } from "./settingsHubGeneration";
 export { createSettingsHubGeneration } from "./settingsHubGeneration";
 export { canReadSharedNotes, canWriteSharedNotes } from "./sharedNotesAvailability";
@@ -1102,6 +1110,7 @@ export {
   readWindowBounds,
   refuseOlderCursor,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";

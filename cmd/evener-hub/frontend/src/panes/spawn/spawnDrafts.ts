@@ -36,6 +36,7 @@ import { patchSelectionText, type SkillEditorValue, stagedImageRangesAddedBy } f
 import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import {
+  holdsUnkeptSettings,
   openDraftId,
   parseSavedDraft,
   readAttachmentBytes,
@@ -132,6 +133,10 @@ interface DraftFields {
   /** Keys (attachmentMarkerKey) of the attachments the saved form named and
    * storage no longer held. A reference to one of them holds Start. */
   missingAttachments: readonly string[];
+  /** The digest of the saved form this draft came from, when the record had left
+   * settings out (SavedSpawnDraft.omittedForm). Null once the person dismisses
+   * that or the session has started. */
+  omittedForm: string | null;
   /** The harness failure the last refused start returned, scoped to the host
    * and harness that attempt used so a draft that changes either stops showing
    * a failure about a launch it no longer describes. */
@@ -260,6 +265,7 @@ function blankDraft(cwd: string) {
       pendingStart: null,
       startDiagnostic: null,
       missingAttachments: [],
+      omittedForm: null,
     })),
     attachments: createAttachmentStore(),
     busyRef: { current: false },
@@ -303,14 +309,24 @@ function savedFields(fields: DraftFields): SavedSpawnFields {
   };
 }
 
-/** Digest of everything the person put into a form that is about to start. The
- * hub's defaults are left out, so a page that has not read them again still
- * recognizes the form an earlier page launched. */
-export function startFormKey(
-  cwd: string,
-  form: Omit<SavedSpawnFields, "pendingShares" | "modelChoiceRevision" | "harnessChosen" | "stagedImageRanges">,
-  attachments: readonly Pick<WebInputAttachment, "marker" | "kind" | "contentSha">[],
-): string {
+type StartForm = Omit<
+  SavedSpawnFields,
+  "pendingShares" | "modelChoiceRevision" | "harnessChosen" | "stagedImageRanges"
+>;
+type StartFormAttachments = readonly Pick<WebInputAttachment, "marker" | "kind" | "contentSha">[];
+
+function byName(settings: object): [string, unknown][] {
+  return Object.entries(settings).sort(([left], [right]) => (left < right ? -1 : 1));
+}
+
+/** Digest of everything the person put into a form that is about to start,
+ * including the settings its record leaves out: the one-way hash is all storage
+ * learns of them. The hub's defaults are not in it, so a page that has not read
+ * them again still recognizes the form an earlier page launched. Launch settings
+ * and environment variables count by name, because the order they were entered in
+ * is no part of the request. */
+export function startFormKey(cwd: string, form: StartForm, attachments: StartFormAttachments): string {
+  const { env, ...overrides } = form.advancedOverrides;
   // File mentions are editing-only identity, as in spawnRequestFingerprint.
   const mentions = form.mentions?.filter((mention) => mention.kind !== "file") ?? [];
   return computeTextDigest(
@@ -329,7 +345,8 @@ export function startFormKey(
       form.reasoningEffort,
       form.accessMode,
       form.manager,
-      form.advancedOverrides,
+      byName(overrides),
+      byName(env ?? {}),
       form.pluginSelection,
     ]),
   );
@@ -351,7 +368,11 @@ function compositionKey(body: SavedSpawnBody): string {
   ]);
 }
 
-function draftBody({ fields, attachments, saved }: DraftStores): SavedSpawnBody {
+interface DraftBody extends SavedSpawnBody {
+  omittedForm: string | null;
+}
+
+function draftBody({ fields, attachments, saved }: DraftStores): DraftBody {
   const state = fields.getState();
   const kept: SavedSpawnBody["attachments"] = [];
   for (const {
@@ -384,16 +405,26 @@ function draftBody({ fields, attachments, saved }: DraftStores): SavedSpawnBody 
       form: pendingStart.form,
       launch: pendingStart.launch,
     },
+    omittedForm: state.omittedForm,
   };
 }
 
+/** Whether the form still names the machine and the folder of a start that has no
+ * answer yet. That machine may have carried it out, so only the person moves
+ * such a form. */
+export function namesUnansweredStart({ pendingStart, busy, source }: DraftFields, cwd: string): boolean {
+  if (pendingStart === null || !(pendingStart.uncertain || busy)) return false;
+  return pendingStart.launch.source === source && pendingStart.launch.cwd === cwd;
+}
+
 /** A form with nothing to lose. An empty form is a valid start, so one whose
- * Start has no answer yet still has its key to lose. */
-function isBlankBody(body: SavedSpawnBody): boolean {
+ * Start has no answer yet still has its key to lose, also while the settings
+ * its record left out have not all been entered again. */
+function isBlankBody(body: DraftBody): boolean {
   return (
     body.fields.prompt.trim() === "" &&
     body.attachments.length === 0 &&
-    (body.pendingStart === null || body.pendingStart.form !== bodyFormKey(body))
+    (body.pendingStart === null || (body.omittedForm === null && body.pendingStart.form !== bodyFormKey(body)))
   );
 }
 
@@ -433,7 +464,9 @@ function saveDraft(draft: DraftStores): void {
   if (isCurrent && lastPrefillURL !== null) saved.url = lastPrefillURL;
   const id = saved.id ?? createSecureUUID();
   const revision = createSecureUUID();
-  if (!writeSavedDraft({ version: 1, id, revision, editedAt: Date.now(), url: saved.url, ...body })) return;
+  const omittedForm = body.omittedForm !== null || holdsUnkeptSettings(body.fields) ? bodyFormKey(body) : undefined;
+  if (!writeSavedDraft({ version: 1, id, revision, editedAt: Date.now(), url: saved.url, ...body, omittedForm }))
+    return;
   const droppedBytes = [...saved.storedBytes].filter(
     (held) => !body.attachments.some((item) => item.stagedId === held),
   );
@@ -475,6 +508,7 @@ function restoreDraft(record: SavedSpawnDraft): SpawnDraft {
     missingAttachments: stagedImageRanges
       .map((range) => attachmentMarkerKey(range.kind, range.marker))
       .filter((key) => !named.has(key)),
+    omittedForm: record.omittedForm ?? null,
   });
   for (const item of attachments) draft.saved.loading.add(item.stagedId);
   draft.attachments.getState().nextMarkerRef.current = Math.max(
@@ -558,8 +592,8 @@ export function resumeDraftSaving(draft: SpawnDraft): void {
  * one under its own id. */
 export function forgetStartedForm(clientMutationId: string): void {
   for (const record of savedDrafts()) {
-    if (record.pendingStart?.clientMutationId === clientMutationId && record.pendingStart.form === bodyFormKey(record))
-      removeSavedDraft(record);
+    if (record.pendingStart?.clientMutationId !== clientMutationId) continue;
+    if (record.pendingStart.form === (record.omittedForm ?? bodyFormKey(record))) removeSavedDraft(record);
   }
 }
 
@@ -572,7 +606,10 @@ function adoptStartFromOtherTab(event: StorageEvent): void {
   for (const draft of spawnDraftsStore.getState().drafts.values()) {
     if (draft.saved.id !== record.id || draft.busyRef.current) continue;
     const body = draftBody(draft);
-    if (compositionKey(body) !== draft.saved.composition || bodyFormKey(body) !== record.pendingStart.form) continue;
+    if (compositionKey(body) !== draft.saved.composition) continue;
+    // A copy still waiting for left-out settings is known by the digest it was
+    // saved with. Start compares the whole form again before it uses the key.
+    if (![body.omittedForm, bodyFormKey(body)].includes(record.pendingStart.form)) continue;
     draft.saved.adopting = true;
     draft.fields.setState({ pendingStart: { ...record.pendingStart, uncertain: true, fingerprint: null } });
     draft.saved.revision = record.revision;

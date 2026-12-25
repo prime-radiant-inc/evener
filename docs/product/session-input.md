@@ -103,8 +103,8 @@ is accepted all the same. It waits for the turn that runs, ends or is being
 recovered, runs after the messages queued before it and ahead of those queued
 after it, and no goal continuation or notification turn goes in between. A
 Stop's hold is the one
-exception: the start that releases it runs first, and the parked messages and
-steers follow in their own order. Another session's message, a human-note edit
+exception: the start that releases it runs first, and the parked messages, steers
+and starts follow in their own order. Another session's message, a human-note edit
 and the daemon's own steering have no place in this order: they ride in
 whichever turn runs next and get their own only when nothing else waits. The
 same goes for steering when the journal, written by an older version, does not
@@ -136,15 +136,17 @@ Drain and promote act on the queue as it is when they arrive, so a turn that
 takes a message at that moment sends neither back to the person. A drain steers
 every message that still waits, whatever revision of the queue the client saw. A
 start that waits is such a message: the drain takes it along in the place it was
-accepted in, and the receipt names it among the consumed ones. Two starts keep
-their own turn: the one that runs next anyway, whose prompt the drained words
-follow, and the reply to a question. A promote steers the message it names,
-wherever that stands now. A message a turn or another request took first is not
-sent twice, and no other message is steered in its place: a drain or promote
-that finds nothing left is applied with nothing to do and releases no hold. A
-drain is refused when the queue the client saw was empty and it brings no words
-of its own, and a promote when it names a message this session never queued.
-Cancel is refused when the message no longer stands where the client saw it.
+accepted in, and the receipt names it among the consumed ones. The start's own
+receipt then reports it removed, as that of a consumed queued message does, and
+the same start sent again runs nothing. Two starts keep their own turn: the one
+that runs next anyway, whose prompt the drained words follow, and the reply to a
+question. A promote steers the message it names, wherever that stands now. A
+message a turn or another request took first is not sent twice, and no other
+message is steered in its place: a drain or promote that finds nothing left is
+applied with nothing to do and releases no hold. A drain is refused when the
+queue the client saw was empty and it brings no words of its own, and a promote
+when it names a message this session never queued. Cancel is refused when the
+message no longer stands where the client saw it.
 
 Accepted input needs no further message to run. When a daemon crashes with some
 of it left, the hub
@@ -153,25 +155,33 @@ for it, unless a person stopped the session.
 
 Drain, promote and cancel reserve the waiting messages they name before they
 take them, and nothing else runs or takes a message while it is reserved. If the
-daemon dies between the two steps, the reservation ends with it: after the
-restart the messages run in their order without a retry, and the interrupted
-request is not completed on its own. A later retry under the same id acts on the
-ones of those messages that still wait. A message that another request has
-reserved in the meantime stays with that request: a drain goes on without it, and
-a promote or cancel of it is refused as not accepted.
+daemon dies between the two steps, the reservation ends with it:
+
+- A cancel is completed when the session's files are next read, so a removed
+  message neither runs nor shows. A later retry gets the recorded answer.
+- A drain or promote is not completed on its own: the messages run in their
+  order without a retry, and the open request does not keep an idle daemon from
+  retiring. A later retry under the same id acts on the ones of those messages
+  that still wait, and a drain also carries its typed text. A message that
+  another request has reserved in the meantime stays with that request: a drain
+  goes on without it, and a promote of it is refused as not accepted.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
-`SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
-removing one queued entry does not. Holds survive worker exit, Stop timeout and
-harness failure. An admitted Stop keeps durable ownership until it completes even
-if the requesting client disconnects, so a retry reports the recorded receipt as
-replayed. A harness failure retires the generation without setting a
-hold, so after a successful resume unparked input runs again; the uncertain
-prompt of a failed turn is never replayed automatically. A helper that still has
-news to take waits for the person too: while a hold stands, the retry that would
-bring it the news does not wake the session. ACP task reminders and
-human-note edits use the same steering rail, with daemon-sourced task steering
-rows carrying their `steeringKind` and user-sourced note steering carrying
+`SteeringHeld`. While either stands, delegates' reports to the session and the
+session's news for its idle delegates wait with them, and the retry that would
+pass that news on does not wake the session. A start that waits behind a parked
+message or a person's parked steer waits with it until the hold is released, or
+until nothing parked is left ahead of it. A start with nothing parked ahead of it
+runs once the Stop is done. A fresh start, queue, steer, drain or promote clears
+both holds and wakes the session for what waited; removing one queued entry does
+not. Holds survive worker exit, Stop timeout and harness
+failure. An admitted Stop keeps durable ownership until it completes even if the
+requesting client disconnects, so a retry reports the recorded receipt as
+replayed. A harness failure retires the generation without setting a hold, so
+after a successful resume unparked input runs again; the uncertain prompt of a
+failed turn is never replayed automatically. ACP task reminders and human-note
+edits use the same steering rail, with daemon-sourced task steering rows
+carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
 
 Every client shows the same waiting inputs, whether it was open when they
@@ -181,7 +191,8 @@ A read returns that set, and `thread/pending-mutations/changed` gives
 subscribers the whole new set each time it moves, with the same content a read
 carries except the bytes of waiting images. A client keeps the bytes an earlier
 read gave it for the same image; one that has none shows the image without a
-preview until its next read. An input a turn took leaves the set only after
+preview until its next read, which the iPhone asks for as soon as the queue
+names the message. An input a turn took leaves the set only after
 `history/updated` has shown it in the transcript, so it is never missing from
 both. The queue's own frame can arrive before the set moves. Until it does, a
 client keeps showing a message that left the queue, as on its way, unless the
@@ -192,6 +203,14 @@ What the session says it holds under an id is the message, also on the client
 that sent it, whose own copy of a steer holds only the words typed with it. The
 own copy stands alone until the session names the message, and afterwards adds
 only what the session leaves out, such as the bytes of a photo.
+
+While no daemon runs the session, the hub answers a read from the saved journal,
+so what waits stays on every screen until the next daemon takes it. When the
+journal cannot be read, or a daemon may be changing it, the answer carries
+`waitingInputUnknown` beside an empty queue and set. History is served all the
+same, and a client keeps the waiting inputs it shows until a read or a frame can
+tell. One that has none yet shows none: nothing can name them to it before a
+daemon runs.
 
 An ordinary send or steer costs two such frames: one when the daemon accepts it
 and one when a turn takes it. An accepted steer with no turn to join, a parked

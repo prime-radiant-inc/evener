@@ -75,8 +75,10 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // undelivered job notifications or claimable queued input reads as "active",
 // because work the session owns can start its next turn without user input. A
 // queue parked by a Stop is not claimable and reads as resting -- nothing will
-// move it until the user acts (kata wms7). Live child activity belongs to the
-// child's wire state, not the settled parent's. Work a stopped session holds
+// move it until the user acts (kata wms7). News for an idle delegate counts
+// when the delegate can be woken for it now, so not while a Stop holds it back.
+// Live child activity belongs to the child's wire state, not the settled
+// parent's, also while the child has news unread. Work a stopped session holds
 // (failClosed) cannot start until the stop ends, so the session reads as
 // resting until then.
 //
@@ -193,7 +195,22 @@ func (s *Session) sessionWorkPending() bool {
 }
 
 func (s *Session) nonMutationWorkPending() bool {
-	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.pendingRootDelegateAttention() || s.hasPendingDelegateAttentionArmRetry() || s.hasPendingDelegateAttention() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) || s.peekNotifications() > 0
+	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.hasPendingDelegateAttentionArmRetry() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) || s.notificationWakeOwed()
+}
+
+// notificationWakeOwed reports whether a notification wake has something to pass
+// on: a report for this session, news for one of its delegates, or the notice of
+// a job or a watch. Whoever sends such a wake for work already owed, or sends one
+// again that was turned away, asks this.
+func (s *Session) notificationWakeOwed() bool {
+	return s.pendingRootDelegateAttention() || s.delegateAttentionWakeOwed() || s.peekNotifications() > 0
+}
+
+// delegateAttentionWakeOwed reports whether a notification input of the root
+// would wake a delegate for news now. News a Stop holds back waits for the
+// person, and a delegate that already runs with its news unread needs no wake.
+func (s *Session) delegateAttentionWakeOwed() bool {
+	return s.hasPendingDelegateAttention() && s.delegateController.hasRunnableDelegateAttention() && !s.rootAttentionRailParked()
 }
 
 func (s *Session) hasPendingDelegateAttention() bool {

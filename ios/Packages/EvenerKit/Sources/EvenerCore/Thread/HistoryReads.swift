@@ -48,6 +48,7 @@ extension ThreadModel {
             ?? thread.turns.first(where: { $0.status == ThreadWireValues.Status.inProgress })?.id
         queue = evener.queue
         pendingMutations = evener.pendingMutations
+        waitingInputUnknown = evener.waitingInputUnknown
         conversationProvenance = evener.conversationProvenance
         tasks = evener.tasks
         if let diagnostics = evener.diagnostics {
@@ -107,6 +108,14 @@ extension ThreadModel {
         activeTurnStartedAt = wireInstant(milliseconds: meters.activeTurnStartedAt)
     }
 
+    /// Keeps the waiting input `held` shows for the same thread when the read
+    /// behind this model could not tell what waits.
+    mutating func keepWaitingInput(of held: ThreadModel) {
+        guard waitingInputUnknown, held.threadId == threadId else { return }
+        queue = held.queue
+        pendingMutations = held.pendingMutations
+    }
+
     /// `fields` laid over this model, as the reference spreads a read's
     /// fields over the held model: fields a read sets only when present keep
     /// the held value when absent; every other field is the read's.
@@ -119,6 +128,7 @@ extension ThreadModel {
         next.conversationProvenance = fields.conversationProvenance ?? conversationProvenance
         next.diagnostics = fields.diagnostics ?? diagnostics
         next.access = fields.access ?? access
+        next.keepWaitingInput(of: self)
         // A read never names these; they carry over.
         next.turns = turns
         next.history = history

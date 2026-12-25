@@ -410,21 +410,33 @@ for (const status of ["active", "idle"]) {
   });
 }
 
-test.each([
-  { daemon: "gone", facts: { servedFrom: "saved-index" }, settles: true },
-  {
-    daemon: "unread",
-    facts: { servedFrom: "saved-index", fallbackReason: "live-read-failed" },
-    settles: false,
-  },
-  { daemon: "unknown to an older hub", facts: {}, settles: false },
-])("a Stop with no answer settles only once its daemon is gone: $daemon", async ({ facts, settles }) => {
+// Saved history of a session, as a hub answers for one no daemon runs.
+function savedRead(facts: object = { servedFrom: "saved-index" }, resumeRequired = false): ThreadReadResponse {
+  const response = { ...readResponse("ref_a", { status: { type: "notLoaded" } }), ...facts };
+  Object.assign(response.thread.evener, { mutationStateAuthoritative: false, resumeRequired });
+  return response;
+}
+
+// The turn that runs when loseStop's Stop is pressed.
+const STOPPED_TURN = "turn-stopped";
+
+// The answer of a daemon that runs loseStop's session.
+function liveRead(evener: object = { activeTurnId: STOPPED_TURN }, turns: object[] = [], answer: object = {}) {
+  const response = readResponse("ref_a", { status: { type: "active" } });
+  Object.assign(response.thread, { turns });
+  Object.assign(response.thread.evener, evener);
+  return { ...response, ...answer } as ThreadReadResponse;
+}
+
+// A Stop on an active session gets no answer; every id is minted in order from
+// "lost-stop-1". serve() sets what the next reads of the session answer.
+async function loseStop(opened = liveRead()) {
   let mintedId = 0;
   const storage = new MutationOutboxIndexedDB({ createMutationId: () => `lost-stop-${++mintedId}` });
   setMutationStorageForTests(storage);
   const fake = connectFakeClient("connecting");
-  let snapshot: ThreadReadResponse = readResponse("ref_a", { status: { type: "active" } });
-  fake.on("thread/read", () => snapshot);
+  let snapshot = opened;
+  fake.on("thread/read", (params) => ({ ...snapshot, requestGeneration: params.requestGeneration }));
   fake.on("turn/interrupt", () => {
     throw new RequestTimeoutError("no answer");
   });
@@ -433,25 +445,167 @@ test.each([
   await threadsStore.getState().ensureThread("ref_a");
   await threadsStore.getState().interrupt("ref_a");
   await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/interrupt"));
+  const serve = (response: ThreadReadResponse) => {
+    snapshot = response;
+  };
+  const sent = (method: string) => fake.calls.filter((call) => call.method === method).length;
+  return { storage, fake, serve, sent };
+}
 
-  snapshot = { ...readResponse("ref_a", { status: { type: "notLoaded" } }), ...facts };
-  snapshot.thread.evener.mutationStateAuthoritative = false;
+test.each([
+  { daemon: "gone", written: "before", facts: { servedFrom: "saved-index" }, settles: true },
+  { daemon: "gone", written: "after", facts: { servedFrom: "saved-index" }, settles: true },
+  {
+    daemon: "unread",
+    written: "after",
+    facts: { servedFrom: "saved-index", fallbackReason: "live-read-failed" },
+    settles: false,
+  },
+  { daemon: "unknown to an older hub", written: "after", facts: {}, settles: false },
+])(
+  "a Stop with no answer lets a message written $written the read go only once its daemon is gone: $daemon",
+  async ({ written, facts, settles }) => {
+    const { storage, serve, sent } = await loseStop();
+    if (written === "before") await threadsStore.getState().send("ref_a", "next");
+    serve(savedRead(facts));
+    await threadsStore.getState().refreshThread("ref_a");
+    if (written === "after") await threadsStore.getState().send("ref_a", "next");
+    // A fixed pump: the refusing cases must show that nothing goes out, and no
+    // reconciliation may outlive the case.
+    await flushIndexedDBUntil(() => false, 60);
+    expect((await storage.getOutbox("lost-stop-1"))?.state).toBe(settles ? undefined : "blockedUnknown");
+    expect(sent("turn/start")).toBe(settles ? 1 : 0);
+    expect(sent("turn/interrupt")).toBe(1);
+  },
+);
+
+test("a Stop with no answer that holds no message ends the turn its session runs again", async () => {
+  const { storage, fake, serve, sent } = await loseStop();
+  serve(savedRead());
   await threadsStore.getState().refreshThread("ref_a");
-  await threadsStore.getState().send("ref_a", "next");
-  // A fixed pump: the refusing cases must show that nothing goes out, and no
-  // reconciliation may outlive the case.
   await flushIndexedDBUntil(() => false, 60);
-  expect((await storage.getOutbox("lost-stop-1"))?.state).toBe(settles ? undefined : "blockedUnknown");
-  expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(settles ? 1 : 0);
-  expect(fake.calls.filter((call) => call.method === "turn/interrupt")).toHaveLength(1);
+  expect((await storage.getOutbox("lost-stop-1"))?.state).toBe("blockedUnknown");
+  expect(sent("turn/interrupt")).toBe(1);
+
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  serve(liveRead());
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => sent("turn/interrupt") === 2);
+  await flushIndexedDBUntil(() => false, 60);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
 });
 
-// Saved history of a session, as a hub answers for one no daemon runs.
-function savedRead(facts: object = { servedFrom: "saved-index" }, resumeRequired = false): ThreadReadResponse {
-  const response = { ...readResponse("ref_a", { status: { type: "notLoaded" } }), ...facts };
-  Object.assign(response.thread.evener, { mutationStateAuthoritative: false, resumeRequired });
-  return response;
-}
+test.each([
+  { turn: "still runs", live: liveRead(), goes: true },
+  {
+    turn: "is unfinished and about to run again",
+    live: liveRead({}, [{ id: STOPPED_TURN, items: [], status: "inProgress" }]),
+    goes: true,
+  },
+  { turn: "ended before another one began", live: liveRead({ activeTurnId: "turn-later" }), goes: false },
+  { turn: "ended", live: liveRead({}, [{ id: STOPPED_TURN, items: [], status: "completed" }]), goes: false },
+])("a Stop with no answer goes again only while the turn it was pressed against can run: it $turn", async (test) => {
+  const { storage, fake, serve, sent } = await loseStop();
+  serve(savedRead());
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  serve(test.live);
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+  expect(sent("turn/interrupt")).toBe(test.goes ? 2 : 1);
+});
+
+test.each([
+  { read: "a daemon that runs its session", response: liveRead() },
+  { read: "a hub that runs no daemon for it", response: savedRead() },
+])("a Stop with no answer is over at the next read when the page does not know its turn: $read", async (test) => {
+  const { storage, fake, serve, sent } = await loseStop(liveRead({}));
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  serve(test.response);
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+  expect(sent("turn/interrupt")).toBe(1);
+});
+
+test("a Stop goes out for its turn alone, however often its answer is lost", async () => {
+  const { storage, serve, sent } = await loseStop();
+  for (const times of [2, 3]) {
+    // The daemon goes each time, so a new copy of the Stop waits for the next.
+    serve(savedRead());
+    await threadsStore.getState().refreshThread("ref_a");
+    await flushIndexedDBUntil(() => false, 60);
+    serve(liveRead());
+    await threadsStore.getState().refreshThread("ref_a");
+    await flushIndexedDBUntil(() => sent("turn/interrupt") === times);
+    await flushIndexedDBUntil(() => false, 60);
+    expect(sent("turn/interrupt")).toBe(times);
+  }
+  serve(liveRead({ activeTurnId: "turn-later" }));
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+  expect(sent("turn/interrupt")).toBe(3);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+});
+
+// The ids under which the session knows the Stops sent so far.
+const sentStops = (fake: ReturnType<typeof connectFakeClient>) =>
+  fake.calls
+    .filter((call) => call.method === "turn/interrupt")
+    .map((call) => (call.params as { clientMutationId: string }).clientMutationId);
+
+test.each([
+  { knew: "no turn", opened: liveRead({}) },
+  { knew: "a turn that is over", opened: liveRead() },
+])("Retry sends a Stop with no answer to the turn that runs then, when the page knew $knew", async ({ opened }) => {
+  const { storage, fake, serve } = await loseStop(opened);
+  await storage.markUnknown("lost-stop-1", "blockedUnknown");
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  serve(liveRead({ activeTurnId: "turn-later" }));
+  expect(await retryBlockedMutation("lost-stop-1")).toBe(true);
+  await flushIndexedDBUntil(() => false, 60);
+  expect(sentStops(fake)).toEqual(["lost-stop-1", "lost-stop-1"]);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+});
+
+test.each([
+  { runs: "the turn that ran at the Retry", next: liveRead({ activeTurnId: "turn-later" }), goes: true },
+  { runs: "another turn", next: liveRead({ activeTurnId: "turn-last" }), goes: false },
+])("a Stop pressed again whose answer is lost too goes out again only for $runs", async ({ next, goes }) => {
+  const { storage, fake, serve } = await loseStop(liveRead({}));
+  await storage.markUnknown("lost-stop-1", "blockedUnknown");
+  threadsStore.setState(({ threads }) => ({
+    threads: new Map(threads).set("ref_a", { ...threads.get("ref_a")!, runningTurnId: "turn-later" }),
+  }));
+  serve(liveRead({ activeTurnId: "turn-later" }));
+  await retryBlockedMutation("lost-stop-1");
+  await flushIndexedDBUntil(() => sentStops(fake).length === 2);
+  await flushIndexedDBUntil(() => false, 60);
+
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  serve(next);
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+  expect(sentStops(fake)).toHaveLength(goes ? 3 : 2);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+});
+
+test.each([
+  { knows: "the turn", opened: liveRead(), kept: ["blockedUnknown"] },
+  { knows: "no turn", opened: liveRead({}), kept: [] },
+])("Retry of a Stop starts no daemon when the page knows $knows", async ({ opened, kept }) => {
+  const { storage, fake, serve } = await loseStop(opened);
+  await storage.markUnknown("lost-stop-1", "blockedUnknown");
+  serve(savedRead());
+  await retryBlockedMutation("lost-stop-1");
+  await flushIndexedDBUntil(() => false, 60);
+  expect(sentStops(fake)).toEqual(["lost-stop-1"]);
+  const waiting = (await storage.listOutbox("ref_a")).filter((record) => record.state !== "superseded");
+  expect(waiting.map((record) => record.state)).toEqual(kept);
+});
 
 // The messages sent so far, by the id their session knows and in order.
 const sentMessages = (fake: ReturnType<typeof connectFakeClient>) =>
@@ -460,12 +614,12 @@ const sentMessages = (fake: ReturnType<typeof connectFakeClient>) =>
     .map((call) => (call.params as { clientMutationId: string }).clientMutationId);
 
 // A message whose answer is lost, in a session read as `saved` from then on.
-async function loseAnswer(saved: ThreadReadResponse) {
+async function loseAnswer(saved: ThreadReadResponse, opened = readResponse("ref_a", { status: { type: "idle" } })) {
   let mintedId = 0;
   const storage = new MutationOutboxIndexedDB({ createMutationId: () => `lost-answer-${++mintedId}` });
   setMutationStorageForTests(storage);
   const fake = connectFakeClient("connecting");
-  let snapshot = readResponse("ref_a", { status: { type: "idle" } });
+  let snapshot = opened;
   fake.on("thread/read", () => snapshot);
   fake.on("turn/start", () => {
     throw new RequestTimeoutError("no answer");
@@ -527,6 +681,58 @@ test.each(["Stop", "Remove"])("a message with no answer never goes again after a
   await threadsStore.getState().refreshThread("ref_a");
   await flushIndexedDBUntil(() => false, 60);
   expect(sentMessages(fake)).toEqual(["lost-answer-1"]);
+});
+
+test("a Stop with no answer holds the message with no answer before it, once no daemon runs their session", async () => {
+  const { storage, fake } = await loseAnswer(savedRead(), liveRead());
+  fake.on("turn/interrupt", () => {
+    throw new RequestTimeoutError("no answer");
+  });
+  const stopsSent = () => fake.calls.filter((call) => call.method === "turn/interrupt").length;
+  await threadsStore.getState().interrupt("ref_a");
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => stopsSent() === 1);
+  for (let read = 0; read < 2; read++) {
+    await threadsStore.getState().refreshThread("ref_a");
+    await flushIndexedDBUntil(() => false, 60);
+  }
+  expect(sentMessages(fake)).toEqual(["lost-answer-1"]);
+  expect(stopsSent()).toBe(1);
+  expect((await storage.listOutbox("ref_a")).map(({ method, state }) => ({ method, state }))).toEqual([
+    { method: "turn/start", state: "blockedUnknown" },
+    { method: "turn/interrupt", state: "blockedUnknown" },
+  ]);
+});
+
+test("a Stop with no answer causes no reads by itself once no daemon runs its session", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+  try {
+    const { storage, fake, serve, sent } = await loseStop();
+    const scan = async (times: number) => {
+      for (let i = 0; i < times; i++) {
+        await vi.advanceTimersByTimeAsync(2000);
+        await flushPendingTurnsProjectionForTests();
+      }
+    };
+    serve(savedRead());
+    await threadsStore.getState().refreshThread("ref_a");
+    await scan(5);
+    const reads = sent("thread/read");
+    await scan(150);
+    expect(sent("thread/read")).toBe(reads);
+    expect(sent("turn/interrupt")).toBe(1);
+
+    // While the hub cannot say so, a daemon may be running the turn.
+    serve(savedRead({ servedFrom: "saved-index", fallbackReason: "live-read-failed" }));
+    await threadsStore.getState().refreshThread("ref_a");
+    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+    serve(liveRead());
+    await scan(60);
+    expect(sent("turn/interrupt")).toBe(2);
+    expect(await storage.listOutbox("ref_a")).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a message no daemon answers goes again after growing pauses", async () => {

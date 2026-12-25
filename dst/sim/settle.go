@@ -171,13 +171,13 @@ func (r *Runner) reopenPhones() {
 
 // startAgain goes back to the form of a conversation that never began: whoever
 // left it while the client could not say whether the hub had heard finds the
-// text there and presses Start again. A phone keeps it for the next launch.
+// text there and presses Start again, also after the page or the app died.
 func (r *Runner) startAgain(c *Client) {
 	for _, s := range slices.Backward(r.Sent) {
 		if s.Client != c.ID || !s.starting {
 			continue
 		}
-		if chat := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && (s.boot == c.Boot || c.Host.Kind == "expo") && c.Host.Kind != "ios" && chat != nil && chat.First == s.Marker && chat.ID == "" {
+		if chat := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && c.Host.Kind != "ios" && chat != nil && chat.First == s.Marker && chat.ID == "" {
 			if v := c.Look(); v != nil && v.Starting != nil {
 				return // pressAgain does it
 			}

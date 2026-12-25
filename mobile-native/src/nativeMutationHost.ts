@@ -1,5 +1,9 @@
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import type { ConversationMutationSubmitter } from "./conversation/state/conversationMutation";
+import {
+	type ConversationMutationSubmitter,
+	mutationFailure,
+	NOT_KEPT_ON_PHONE,
+} from "./conversation/state/conversationMutation";
 import { NativeMutationRuntime, type NativeMutationReadLease } from "./nativeMutationRuntime";
 
 // One conversation screen's durable-mutation binding to the process-lifetime
@@ -24,24 +28,19 @@ export interface NativeMutationHost extends ConversationMutationSubmitter {
 	dispose(): void;
 }
 
-/** The refusal a mutation gets while no host is live: durable submission is
- * unavailable, so the store must surface a failure rather than durably accept
- * a message (or a Stop) that no registered client can dispatch. Offline sends go to the
- * runtime directly, so this shows only when the host couldn't be created
- * (the mutations database or the client binding) or the connection dropped
- * in the same instant; trying again covers both. */
-export const NATIVE_MUTATION_HOST_UNAVAILABLE = "Couldn't save this on the phone. Try again.";
-
 /** A submitter bound to a host that may not be live yet (or any more): while
  * the host lookup is null it refuses, so a submission is never admitted
- * without a registered client, and once a host exists it delegates to the
- * runtime. A screen keeps one stable submitter and hands the store this
+ * without a registered client that can dispatch it, and once a host exists it
+ * delegates to the runtime. Offline sends go to the runtime directly, so the
+ * refusal shows only when the host couldn't be created (the mutations database
+ * or the client binding) or the connection dropped in the same instant; trying
+ * again covers both. A screen keeps one stable submitter and hands the store this
  * ref-backed lookup. */
 export function createDurableSubmitter(host: () => NativeMutationHost | null): ConversationMutationSubmitter {
 	return {
 		submit: (request) => {
 			const live = host();
-			return live === null ? Promise.reject(new Error(NATIVE_MUTATION_HOST_UNAVAILABLE)) : live.submit(request);
+			return live === null ? Promise.reject(new Error(NOT_KEPT_ON_PHONE)) : live.submit(request);
 		},
 	};
 }
@@ -74,8 +73,14 @@ export function createNativeMutationHost(
 			});
 			return startPromise;
 		},
-		submit: (request) =>
-			unregister === undefined ? Promise.reject(new Error(NATIVE_MUTATION_HOST_UNAVAILABLE)) : runtime.submit(request),
+		submit: async (request) => {
+			if (unregister === undefined) throw new Error(NOT_KEPT_ON_PHONE);
+			try {
+				return await runtime.submit(request);
+			} catch (error) {
+				throw mutationFailure(error);
+			}
+		},
 		beginRead: (readTargetRef) =>
 			unregister === undefined ? undefined : runtime.beginAuthoritativeRead(hubId, readTargetRef, client),
 		reconcileRead: (lease, response) =>

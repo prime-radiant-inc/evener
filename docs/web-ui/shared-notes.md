@@ -62,7 +62,7 @@ If a save is refused, the panel keeps your draft and shows the error. Edit or re
 
 Tabs of one browser share that outbox, and any of them can send the save. A tab that shows a waiting save it did not send keeps showing it until the save no longer waits and the session's note has arrived; it then shows the session's note, without calling the save its own, and follows later changes. A save that merely disappears from the outbox is not reported as saved, and text typed in a tab is kept until the session holds it. A canceled or refused save shown in another tab ends the same way once a newer save replaces it.
 
-A save will not proceed if the session ends, loses notes capability, or changes instance before its deadline. Read-only sessions continue to show saved notes; links live in the Overview sidebar's Links tab.
+A save will not proceed if the session ends, loses notes capability, or changes instance before its deadline. While a session cannot take notes, its panel is read-only: it continues to show saved notes, and a draft that differs from your saved note stays readable in its place, with the error if its save failed. The collapsed summary, the phone's notes bar and its Session sheet row follow the same rule. A draft with every word removed leaves the saved note in view. When the session takes notes again, the editor returns with the same draft. Links live in the Overview sidebar's Links tab.
 
 ## Transcript updates
 

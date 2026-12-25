@@ -18,8 +18,10 @@ export { COMPOSER_METHODS, composerVerb, DIRECT_FALLBACK_METHODS, PENDING_TURN_M
 export type { HydrationErrorKind, MutationDispatchClientLookup, MutationDispatcherOptions } from "./dispatcher";
 export {
   HydrationError,
+  isUnansweredStop,
   MutationDispatcher,
   RETRY_SAFE_MUTATION_METHODS,
+  unansweredStopsHoldingUnsent,
   validConsumedClientMutationIds,
 } from "./dispatcher";
 export type {

@@ -170,9 +170,9 @@ type clientMutationRecord struct {
 	// the payload names each file by content hash only, so the journal stays
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
-	// reservationReleased is process-local: it marks an in-flight record whose
-	// process died, which holds none of its StableQueueEntryIDs until a retry
-	// takes it over.
+	// reservationReleased is process-local: it marks an in-flight record that
+	// nobody carries out, which holds none of its StableQueueEntryIDs until a
+	// retry takes it over.
 	reservationReleased bool
 }
 
@@ -507,7 +507,13 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		return nil
 	}, effectWithFiles)
 	if err != nil {
+		// The queued messages it held may run now, and nothing else says so.
+		s.wakeRunnableClientMutationStartAfterFence()
+		s.wakeForPendingQueuedInput()
 		return clientMutationLookup{}, err
+	}
+	if s.clientMutations.owesSave() {
+		s.waitForDisk()
 	}
 	if lookup.Record.OperationState == clientMutationOperationRejected {
 		return clientMutationLookup{}, clientMutationRejectionError(lookup.Record)
@@ -930,6 +936,24 @@ func isClaimableStartPending(pending appwire.PendingMutation) bool {
 		(pending.ExecutionState == "accepted" || pending.ExecutionState == "incorporated")
 }
 
+// startParked reports whether a Stop's hold keeps a waiting start: a message or
+// a person's steer it parked was accepted first, so the start waits behind it
+// until the hold is released.
+func startParked(snapshot *clientMutationSnapshot, pending appwire.PendingMutation) bool {
+	place, ordered := clientMutationStartSequence(pending.TurnID)
+	if !ordered || pending.ExecutionState != "accepted" {
+		return false
+	}
+	ahead := func(id string) bool {
+		parked, ordered := clientMutationStartSequence(snapshot.Journal[id].StableTurnID)
+		return ordered && parked < place
+	}
+	return snapshot.QueueHeld && slices.ContainsFunc(clientMutationQueueClientMutationIDs(snapshot.InputQueue), ahead) ||
+		snapshot.SteeringHeld && slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
+			return isSentSteering(snapshot.PendingExecutions[id].Method) && ahead(id)
+		})
+}
+
 // claimableClientMutationStartIDs returns the mutation ids of the starts the
 // claim path may claim, in the order the user spoke them: the inherited
 // recovered turn first, then each follow-up in reserved turn sequence order.
@@ -945,7 +969,8 @@ func isClaimableStartPending(pending appwire.PendingMutation) bool {
 //
 // It names none while the queue head may run: that message was accepted before
 // every waiting start (queueHeadClaimable), so it runs first. Nor does it while
-// leftover steering accepted before the oldest start waits for its carrier.
+// leftover steering accepted before the oldest start waits for its carrier. A
+// start behind something a Stop parked waits with it (startParked).
 func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapshot, steering steeringSample) []string {
 	steering.noStartRunner = false // The question is what a runner would claim.
 	if queueHeadClaimable(snapshot, steering) {
@@ -953,7 +978,7 @@ func (s *Session) claimableClientMutationStartIDs(snapshot *clientMutationSnapsh
 	}
 	startIDs := make([]string, 0, len(snapshot.PendingExecutions))
 	for id, pending := range snapshot.PendingExecutions {
-		if !isClaimableStartPending(pending) {
+		if !isClaimableStartPending(pending) || startParked(snapshot, pending) {
 			continue
 		}
 		startIDs = append(startIDs, id)
@@ -1952,7 +1977,7 @@ func (s *Session) hasWakeableClientMutationStart() bool {
 			return
 		}
 		for _, pending := range snapshot.PendingExecutions {
-			if !isClaimableStartPending(pending) || pending.TurnID == "" {
+			if !isClaimableStartPending(pending) || pending.TurnID == "" || startParked(snapshot, pending) {
 				continue
 			}
 			if pending.ExecutionState == "incorporated" && snapshot.ActiveTurnID == pending.TurnID {
@@ -2147,7 +2172,6 @@ func newClientMutationStoreFS(fs afero.Fs, stateDir, sessionID string, faults cl
 	if err != nil {
 		return nil, err
 	}
-	releaseDeadQueueReservations(&state)
 	return &clientMutationStore{
 		fs:                          fs,
 		stateDir:                    stateDir,
@@ -2202,8 +2226,8 @@ func (s *clientMutationStore) executeAtomic(
 		}
 	}
 
+	next := cloneClientMutationSnapshot(s.state)
 	if !exists {
-		next := cloneClientMutationSnapshot(s.state)
 		current = clientMutationRecord{
 			Actor:            request.Actor,
 			ClientMutationID: request.ClientMutationID,
@@ -2225,48 +2249,37 @@ func (s *clientMutationStore) executeAtomic(
 		next = cloneClientMutationSnapshot(next)
 		retainClientMutationJournal(&next, time.Now())
 		current = next.Journal[request.ClientMutationID]
-		next.ConversationRevision = s.state.ConversationRevision + 1
-		if _, err := s.save(next, clientMutationWriteReservation); err != nil {
-			return clientMutationLookup{}, err
-		}
-		s.commitStateLocked(next)
-		if current.OperationState != clientMutationOperationInFlight {
-			return clientMutationLookup{
-				Disposition: clientMutationDispositionReserved,
-				Record:      cloneClientMutationRecord(current),
-			}, nil
-		}
-		if s.faults.AfterReservation != nil {
-			if err := s.faults.AfterReservation(); err != nil {
-				return clientMutationLookup{}, err
-			}
-		}
 	} else {
-		next := cloneClientMutationSnapshot(s.state)
 		if current.reservationReleased {
 			retakeQueueReservation(&next, &current)
 		}
 		current.AttemptGeneration++
 		next.Journal[request.ClientMutationID] = current
-		next.ConversationRevision = s.state.ConversationRevision + 1
-		if _, err := s.save(next, clientMutationWriteReservation); err != nil {
+	}
+	next.ConversationRevision = s.state.ConversationRevision + 1
+	if _, err := s.save(next, clientMutationWriteReservation); err != nil {
+		return clientMutationLookup{}, err
+	}
+	s.commitStateLocked(next)
+	if current.OperationState != clientMutationOperationInFlight {
+		return clientMutationLookup{
+			Disposition: clientMutationDispositionReserved,
+			Record:      cloneClientMutationRecord(current),
+		}, nil
+	}
+	if s.faults.AfterReservation != nil {
+		if err := s.faults.AfterReservation(); err != nil {
 			return clientMutationLookup{}, err
-		}
-		s.commitStateLocked(next)
-		if current.OperationState != clientMutationOperationInFlight {
-			return clientMutationLookup{
-				Disposition: clientMutationDispositionReserved,
-				Record:      cloneClientMutationRecord(current),
-			}, nil
-		}
-		if s.faults.AfterReservation != nil {
-			if err := s.faults.AfterReservation(); err != nil {
-				return clientMutationLookup{}, err
-			}
 		}
 	}
 
-	next := cloneClientMutationSnapshot(s.state)
+	committed := false
+	defer func() {
+		if !committed {
+			s.settleAbandonedReservationsLocked()
+		}
+	}()
+	next = cloneClientMutationSnapshot(s.state)
 	current = next.Journal[request.ClientMutationID]
 	if effect != nil {
 		if err := effect(&next, &current); err != nil {
@@ -2281,19 +2294,43 @@ func (s *clientMutationStore) executeAtomic(
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
 	renamed, err := s.save(next, clientMutationWriteEffect)
-	if renamed {
+	// The reservation on disk is enough for a restart to carry a cancellation
+	// out, so it stands although the disk refused its effect.
+	stands := !renamed && current.Method == clientMutationMethodCancel
+	if renamed || stands {
 		s.commitStateLocked(next)
+		s.unsaved = stands
+		committed = true
 	}
-	if err != nil {
+	if err != nil && !stands {
 		return clientMutationLookup{}, err
 	}
-	if !renamed {
+	if !committed {
 		return clientMutationLookup{}, errors.New("client mutation snapshot was not committed")
 	}
 	return clientMutationLookup{
 		Disposition: clientMutationDispositionReserved,
 		Record:      cloneClientMutationRecord(current),
 	}, nil
+}
+
+// settleAbandonedReservationsLocked decides, as a restart would, the queued
+// messages of a command that ended without its effect. Its sender may never
+// retry it, and the messages must not wait for that. Every command that holds
+// some runs under s.mu from its reservation to its effect, so an in-flight one
+// is abandoned.
+func (s *clientMutationStore) settleAbandonedReservationsLocked() {
+	next := cloneClientMutationSnapshot(s.state)
+	if err := settleDeadQueueReservations(&next, s.sessionID); err == nil {
+		s.commitStateLocked(next)
+	}
+}
+
+// owesSave reports whether the disk still has to take a generation.
+func (s *clientMutationStore) owesSave() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unsaved
 }
 
 func (s *clientMutationStore) reservePrepared(
@@ -2635,10 +2672,7 @@ func (s *clientMutationStore) mutateSettled(mutate func(*clientMutationSnapshot)
 
 // saveUnsaved saves the generation a refused save left in memory, if any.
 func (s *clientMutationStore) saveUnsaved() error {
-	s.mu.Lock()
-	unsaved := s.unsaved
-	s.mu.Unlock()
-	if !unsaved {
+	if !s.owesSave() {
 		return nil
 	}
 	return s.mutate(func(*clientMutationSnapshot) error { return nil })

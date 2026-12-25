@@ -53,6 +53,8 @@ final class MutationDispatcher {
 
     private var running: [String: Task<Void, Never>] = [:]
     private var requestedRuns: [String: Int] = [:]
+    /// The records whose request is out and may still be answered.
+    private(set) var attempting: Set<String> = []
 
     /// The hub caps one status request at 64 ids.
     static let statusBatchSize = 64
@@ -121,7 +123,10 @@ final class MutationDispatcher {
             guard let marked = try? store.markAttempted(record.clientMutationId) else { return false }
             guard marked else { continue }
             guard self.transport(targetRef) === transport else { return true }
-            if await attempt(record, on: transport) == .stop { return false }
+            attempting.insert(record.clientMutationId)
+            let outcome = await attempt(record, on: transport)
+            attempting.remove(record.clientMutationId)
+            if outcome == .stop { return false }
         }
     }
 
