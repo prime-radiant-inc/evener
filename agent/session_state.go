@@ -487,6 +487,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		ParentSessionID:          parentID,
 		DivergenceTurn:           divergence,
 		ForkLabel:                s.fork.label,
+		WorkspaceRef:             s.workspaceRef,
 		IsSubagent:               isSubagent,
 		MemorySaveUnavailable:    memorySaveUnavailable,
 		DisplayHTMLAvailable:     displayHTMLAvailable,
@@ -616,7 +617,7 @@ func (s *Session) transitionProcessingAtBoundaryLocked(state SessionState) (tran
 func (s *Session) finishProcessingAtBoundaryEvents(ctx context.Context, transitioned bool, turnMS int64) {
 	if transitioned {
 		s.emit(events.TurnEndedData{TurnDurationMS: turnMS})
-		if err := s.drainPendingWatchSendsAtBoundary(ctx); err != nil {
+		if err := s.drainPendingWatchSends(ctx); err != nil {
 			s.emit(events.WarningData{Message: "watch send retry at processing boundary failed: " + err.Error()})
 		}
 		s.finishActiveProvenance()

@@ -393,8 +393,9 @@ public final class ConversationRefresher {
         }
         if let failure = store.readFailure,
            failure.permanent || failure.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue {
-            // The hub will not serve this history until something changes:
-            // like the conversation, wait for the row to move, not a timer.
+            // A saved copy nobody has open is not worth polling a history the
+            // hub refuses: it waits for the row to move, not a timer. A store
+            // that is open or held retries by itself.
             unreadable[ref] = mark
             return .failed
         }

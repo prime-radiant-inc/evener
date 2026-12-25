@@ -751,6 +751,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(PendingAskState.self, from: json)
     case "PendingMutation":
         return try reencode(PendingMutation.self, from: json)
+    case "PendingMutationsChangedParams":
+        return try reencode(PendingMutationsChangedParams.self, from: json)
     case "PendingQuestion":
         return try reencode(PendingQuestion.self, from: json)
     case "PinSection":
@@ -977,6 +979,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionMessageRequest.self, from: json)
     case "SessionMessageResponse":
         return try reencode(SessionMessageResponse.self, from: json)
+    case "SessionMessageSender":
+        return try reencode(SessionMessageSender.self, from: json)
     case "SessionObservationMetadata":
         return try reencode(SessionObservationMetadata.self, from: json)
     case "SessionOperationRequest":
@@ -1427,6 +1431,8 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<SessionRuntimeCancel, EmptyResponse>.evenerRuntimeSessionCancel, named: method, from: json)
     case "evener/hub/session-tools/input":
         return try decodeParams(WireMethod<SessionToolsInput, JSONValue>.evenerHubSessionToolsInput, named: method, from: json)
+    case "evener/hub/session-tools/peer":
+        return try decodeParams(WireMethod<SessionOperationRequest, SessionOperationResponse>.evenerHubSessionToolsPeer, named: method, from: json)
     case "thread/list":
         return try decodeParams(WireMethod<ThreadListParams, ThreadListResponse>.threadList, named: method, from: json)
     case "thread/read":
@@ -1808,6 +1814,8 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<SessionRuntimeCancel, EmptyResponse>.evenerRuntimeSessionCancel, named: method, from: json)
     case "evener/hub/session-tools/input":
         return try decodeResult(WireMethod<SessionToolsInput, JSONValue>.evenerHubSessionToolsInput, named: method, from: json)
+    case "evener/hub/session-tools/peer":
+        return try decodeResult(WireMethod<SessionOperationRequest, SessionOperationResponse>.evenerHubSessionToolsPeer, named: method, from: json)
     case "thread/list":
         return try decodeResult(WireMethod<ThreadListParams, ThreadListResponse>.threadList, named: method, from: json)
     case "thread/read":
@@ -2184,6 +2192,8 @@ func decodeNotificationParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireNotification<ThreadQueueChangedParams>.threadQueueChanged, named: method, from: json)
     case "thread/conversation-provenance/changed":
         return try decodeParams(WireNotification<ConversationProvenanceChangedParams>.threadConversationProvenanceChanged, named: method, from: json)
+    case "thread/pending-mutations/changed":
+        return try decodeParams(WireNotification<PendingMutationsChangedParams>.threadPendingMutationsChanged, named: method, from: json)
     case "evener/thread/name/changed":
         return try decodeParams(WireNotification<ThreadNameChangedParams>.evenerThreadNameChanged, named: method, from: json)
     case "thread/model/changed":
@@ -2646,6 +2656,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: PendingAskPage? = nil
     let _: PendingAskState? = nil
     let _: PendingMutation? = nil
+    let _: PendingMutationsChangedParams? = nil
     let _: PendingQuestion? = nil
     let _: PinSection? = nil
     let _: PinSectionDeleteParams? = nil
@@ -2759,6 +2770,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionMessageDelivery? = nil
     let _: SessionMessageRequest? = nil
     let _: SessionMessageResponse? = nil
+    let _: SessionMessageSender? = nil
     let _: SessionObservationMetadata? = nil
     let _: SessionOperationRequest? = nil
     let _: SessionOperationResponse? = nil

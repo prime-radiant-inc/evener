@@ -72,9 +72,7 @@ test("a thread usage object whose counts are all zero is no data, not a zero tot
 });
 
 // --- token unit label --------------------------------------------------------
-// Moved from mobile-native's transcriptPresentation.test.ts (D18 B3 round 3):
-// the web details panel and the native transcript footer both render a
-// SessionTokens scope, so the mapping lives once, here.
+// The web details panel renders a SessionTokens scope through this mapping.
 
 test("labels a whole-session total plainly", () => {
   expect(tokenUnitLabel("session")).toBe("tokens");

@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,6 +94,9 @@ type retirementResumeOptions struct {
 	// its SessionID, so forceStopAliases yields a multi-alias ownership group —
 	// the grouped shape a force stop persists and confirms across.
 	threadAlias string
+	// stateDir is where the saved session lives; defaults to a directory the
+	// past index does not take for a project.
+	stateDir string
 }
 
 type retirementStartResult struct {
@@ -109,6 +113,9 @@ func newRetirementResumeFixture(t *testing.T, opts retirementResumeOptions) *ret
 		waitEntered: make(chan struct{}),
 		exit:        make(chan struct{}),
 		turnEnded:   make(chan struct{}, 8),
+	}
+	if opts.stateDir != "" {
+		f.stateDir = opts.stateDir
 	}
 
 	// Seed a saved session the replacement daemon will restore.
@@ -1543,5 +1550,82 @@ func TestRetirementResumeAdmitsResumeOnlyFoldableGroupedSend(t *testing.T) {
 	}
 	if got := f.accepted.Load(); got != 1 {
 		t.Fatalf("accepted turns = %d, want 1 (the prompt must reach the replacement)", got)
+	}
+}
+
+// TestSteerToAStoppedSessionReachesItOnce covers the message of somebody whose
+// client still shows the session at work: the client steers, and the daemon it
+// steers is gone. The words belong in the session either way, and the client's
+// repeat of a request whose answer it lost must not add them again. The resumed
+// session is idle, so it asks its daemon for a turn that takes the words, as it
+// does for a later steer that finds it idle.
+func TestSteerToAStoppedSessionReachesItOnce(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "projects", "steered-0000000000")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newRetirementResumeFixture(t, retirementResumeOptions{stateDir: stateDir})
+	f.confirmExit(t)
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{
+		RunDir: f.runDir, Roster: f.roster, Spawner: f.spawner, ResumeLocks: f.locks, StateDir: f.stateDir,
+		Past: newRebuiltPastIndex(t, f.stateDir),
+	})
+	t.Cleanup(hub.Close)
+	client := dialHubRPCInitialized(t, hub)
+	steer := func(id, words string, want appwire.MutationDisposition) {
+		t.Helper()
+		var response appwire.TurnSteerResponse
+		if err := client.Request(t.Context(), appwire.MethodTurnSteer, appwire.TurnSteerParams{
+			Ref: f.ref, ClientMutationID: id, ExpectedInstanceID: f.sessionID,
+			Input: []appwire.InputItem{{Type: "text", Text: words}},
+		}, &response); err != nil {
+			t.Fatalf("steer %s: %v", id, err)
+		}
+		if response.Receipt.ClientMutationID != id || response.Receipt.Disposition != want {
+			t.Fatalf("receipt = %+v, want %q for %q", response.Receipt, want, id)
+		}
+	}
+	runPending := func() (turns int) {
+		t.Helper()
+		for {
+			_, ran, err := f.sess.ProcessPendingUserInput(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("run the steered session: %v", err)
+			}
+			if !ran {
+				return turns
+			}
+			turns++
+		}
+	}
+
+	steer("steer-after-exit", "STEERED-WORDS", appwire.MutationDispositionApplied)
+	steer("steer-after-exit", "STEERED-WORDS", appwire.MutationDispositionReplayed)
+	if got := f.launches.Load(); got != 1 {
+		t.Fatalf("resumes = %d, want 1", got)
+	}
+	if got := runPending(); got != 1 {
+		t.Fatalf("the steer ran %d turns, want 1", got)
+	}
+
+	// The daemon runs pending input when the session asks for it.
+	var asked atomic.Bool
+	f.sess.SetPendingUserInputWakeFunc(func() { asked.Store(true) })
+	steer("steer-while-idle", "MORE-WORDS", appwire.MutationDispositionApplied)
+	if !asked.Load() {
+		t.Fatal("an idle session accepted a steer and asked for no turn")
+	}
+	if got := runPending(); got != 1 {
+		t.Fatalf("the steer to the idle session ran %d turns, want 1", got)
+	}
+
+	saved, err := os.ReadFile(schema.SessionTranscriptPath(f.stateDir, f.sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, words := range []string{"STEERED-WORDS", "MORE-WORDS"} {
+		if got := bytes.Count(saved, []byte(words)); got != 1 {
+			t.Fatalf("the session records %s %d times, want once", words, got)
+		}
 	}
 }

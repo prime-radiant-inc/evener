@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -559,4 +560,112 @@ func sessionNameChangedEvents(evs []events.SessionEvent) []events.SessionNameCha
 		}
 	}
 	return changed
+}
+
+// A session that already has a title only accepts a compaction-derived name, and
+// only when the title it holds was itself derived from the prompt or from a
+// compaction; a user-chosen title is never replaced.
+func TestShouldApplySessionNameLockedPrecedence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		value, source string
+		incoming      string
+		want          bool
+	}{
+		{"untitled accepts a prompt name", "", "", sessionNameSourcePrompt, true},
+		{"untitled accepts a compaction name", "", "", sessionNameSourceCompaction, true},
+		{"prompt title accepts a compaction name", "named", sessionNameSourcePrompt, sessionNameSourceCompaction, true},
+		{"compaction title accepts a compaction name", "named", sessionNameSourceCompaction, sessionNameSourceCompaction, true},
+		{"prompt title keeps against a prompt name", "named", sessionNameSourcePrompt, sessionNameSourcePrompt, false},
+		{"user title keeps against a prompt name", "named", sessionNameSourceUser, sessionNameSourcePrompt, false},
+		{"user title keeps against a compaction name", "named", sessionNameSourceUser, sessionNameSourceCompaction, false},
+		{"user title keeps against an unknown source", "named", sessionNameSourceUser, "unknown", false},
+	} {
+		s := &Session{}
+		s.naming.value, s.naming.source = tc.value, tc.source
+		if got := s.shouldApplySessionNameLocked(tc.incoming); got != tc.want {
+			t.Errorf("%s: shouldApplySessionNameLocked = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A late name result never replaces a user-chosen title, whatever its source.
+func TestApplySessionNameResultKeepsAUserTitle(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	s.naming.value, s.naming.source = "manual", sessionNameSourceUser
+	for _, source := range []string{sessionNameSourceCompaction, sessionNameSourcePrompt} {
+		if err := s.applySessionNameResult(sessionNameResult{Name: "late", Source: source}, ungatedFoldRevision); err != nil {
+			t.Fatalf("applySessionNameResult(%s): %v", source, err)
+		}
+	}
+	if s.naming.value != "manual" || s.naming.source != sessionNameSourceUser {
+		t.Fatalf("naming = %q from %q, want the user title kept", s.naming.value, s.naming.source)
+	}
+}
+
+// A compaction turn with no text, or one that lands on a user-titled session,
+// is not named and returns no error.
+func TestNameSessionFromCompactionTurnSkipsTurnsItCannotName(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if err := s.nameSessionFromCompactionTurn(context.Background(), schema.NewTurn(schema.TurnSummary, llm.User(" "))); err != nil {
+		t.Fatalf("empty summary: %v", err)
+	}
+	s.naming.value, s.naming.source = "manual", sessionNameSourceUser
+	if err := s.nameSessionFromCompactionTurn(context.Background(), schema.NewTurn(schema.TurnSummary, llm.User("summary"))); err != nil {
+		t.Fatalf("user-titled session: %v", err)
+	}
+	if s.naming.value != "manual" {
+		t.Fatalf("title = %q, want the user title kept", s.naming.value)
+	}
+}
+
+// A provider failure while naming is returned to the caller as the provider's
+// error.
+func TestNameSessionFromTextReturnsTheProviderFailure(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{
+		Provider:  "openai",
+		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("unused") },
+		FaultResponder: func(llm.Request) error {
+			return llm.ErrorFromHTTPStatus("openai", 400, "bad request", nil, nil)
+		},
+	})
+	s := &Session{stateDir: t.TempDir(), id: "failure", client: client, profile: WithCheapModel(NewOpenAIProfile("main"), "cheap")}
+	s.cfg.LLMSleep = func(context.Context, time.Duration) error { return nil }
+	s.cfg.testOnly.namerClient = client
+	err := s.nameSessionFromText(context.Background(), sessionNameSourcePrompt, "fail")
+	if _, ok := errors.AsType[llm.Error](err); !ok {
+		t.Fatalf("nameSessionFromText error = %v, want the provider's llm.Error", err)
+	}
+	if s.naming.value != "" {
+		t.Fatalf("title = %q after a failed naming, want none", s.naming.value)
+	}
+}
+
+// A closing session starts no naming work for a compaction turn; an open one
+// names the session from it.
+func TestLaunchCompactionNamerStartsNothingWhileClosing(t *testing.T) {
+	t.Parallel()
+	summary := schema.NewTurn(schema.TurnSummary, llm.User("summary"))
+	for _, tc := range []struct {
+		name    string
+		closing bool
+		want    int32
+	}{
+		{"open", false, 1},
+		{"closing", true, 0},
+	} {
+		s := &Session{stateDir: t.TempDir(), profile: WithCheapModel(NewOpenAIProfile("main"), "cheap"), closing: tc.closing}
+		var named atomic.Int32
+		s.nameSessionFromTextFunc = func(context.Context, string, string) error { named.Add(1); return nil }
+		s.launchCompactionNamer(context.Background(), summary)
+		s.sendersWG.Wait()
+		if got := named.Load(); got != tc.want {
+			t.Errorf("%s: naming ran %d times, want %d", tc.name, got, tc.want)
+		}
+	}
 }

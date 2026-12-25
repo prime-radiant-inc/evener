@@ -242,7 +242,9 @@ func TestExplicitStopStillFinalizesUnderSignalMarkedContext(t *testing.T) {
 	}
 	select {
 	case err := <-f.processErr:
-		_ = err
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("stopped turn returned %v, want context.Canceled", err)
+		}
 	case <-time.After(5 * time.Second): // TRIPWIRE: explicit Stop round-trip well under 1s; hang guard
 		t.Fatal("stopped turn did not return")
 	}

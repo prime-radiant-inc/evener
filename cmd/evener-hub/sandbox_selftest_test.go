@@ -39,17 +39,6 @@ func (d *denyTransport) Attempts() []string {
 	return append([]string(nil), d.attempts...)
 }
 
-// installDenyTransport swaps http.DefaultTransport for a recording deny-dialer
-// and restores it when the test ends.
-func installDenyTransport(t *testing.T) *denyTransport {
-	t.Helper()
-	deny := &denyTransport{}
-	orig := http.DefaultTransport
-	http.DefaultTransport = deny
-	t.Cleanup(func() { http.DefaultTransport = orig })
-	return deny
-}
-
 // TestSandboxContainsMutatingHandlers is the B0 containment proof. It drives the
 // hub's mutating handlers — spawn, models, directory creation, and an action
 // verb — through the full handler stack and exercises the git-head AppWire

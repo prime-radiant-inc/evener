@@ -2922,7 +2922,7 @@ test("a normal /s/{ref} route keeps the rail and sets no single-pane marker", as
 
   expect(await screen.findByText(/loading transcript/i)).toBeTruthy();
   expect(document.querySelector("[data-single-pane]")).toBeNull();
-  // Desktop rail renders (default auto mode, jsdom's wide no-matchMedia
+  // Desktop rail renders (default auto mode, jsdom's 1024px-wide
   // viewport) - the contrast that proves the /thread case actually suppressed it.
   expect(await screen.findByTestId("rail-search")).toBeTruthy();
 });
