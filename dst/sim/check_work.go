@@ -283,6 +283,7 @@ func (r *Runner) checkWork(last bool) (open bool) {
 				case n > 1:
 					r.W.fault("repeated", fmt.Sprintf("report %s of %s was delivered %d times", x, names[h.session], n))
 				case !calm[h.session] || !calm[boss]:
+				case !h.received[x] && r.isUnreadable(boss):
 				case !h.received[x] && helpers[h.parent] != nil && helpers[h.parent].gaveUp.UnixNano() >= c.Daemon.Start: // it rests until somebody asks it again
 				case !h.received[x]:
 					r.W.fault("stuck", fmt.Sprintf("report %s of %s waits to be delivered for ever", x, names[h.session]))
@@ -308,6 +309,9 @@ func (r *Runner) checkWork(last bool) (open bool) {
 			}
 			if h.gaveUp.UnixNano() >= c.Daemon.Start {
 				continue // this daemon lets it rest until somebody asks it again
+			}
+			if r.isUnreadable(h.session) {
+				continue
 			}
 			for _, x := range slices.Sorted(maps.Keys(h.notices)) {
 				r.W.fault("stuck", fmt.Sprintf("%s has yet to be told %s", names[h.session], x))

@@ -51,11 +51,11 @@ func (r *Runner) stoppedAt(c *Chat, began int64) bool {
 	})
 }
 
-// cutOff reports whether a turn has neither come to an end of its own nor
-// given its last answer.
+// cutOff reports whether a turn has neither come to an end of its own, given
+// its last answer nor failed with an error that is recorded.
 func cutOff(entries []Entry, turn string) bool {
 	return !slices.ContainsFunc(entries, func(e Entry) bool {
-		return e.Turn == turn && (e.Final || e.Kind == "TURN_COMPLETION" && e.Broken != "interrupted")
+		return e.Turn == turn && (e.Final || e.Kind == "TURN_FAILURE" || e.Kind == "TURN_COMPLETION" && e.Broken != "interrupted")
 	})
 }
 

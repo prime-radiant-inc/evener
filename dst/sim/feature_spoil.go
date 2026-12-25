@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"os"
@@ -202,6 +203,14 @@ func (r *Runner) isSpoiled(path string) bool {
 // isLost reports whether a helper has lost a file that it cannot work without.
 func (r *Runner) isLost(session string) bool {
 	return slices.ContainsFunc(r.spoils, func(s spoiled) bool { return losable[s.kind] && strings.Contains(s.path, session) })
+}
+
+// isUnreadable reports whether a file that a helper needs is there and cannot be
+// read. What it is to be told waits until it can (docs/product/lifecycles.md).
+func (r *Runner) isUnreadable(session string) bool {
+	return slices.ContainsFunc(r.spoils, func(s spoiled) bool {
+		return losable[s.kind] && strings.Contains(s.path, session) && bytes.IndexByte(s.left, 0) >= 0
+	})
 }
 
 // pause is a short time, now and then none.
