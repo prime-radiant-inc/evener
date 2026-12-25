@@ -24,7 +24,6 @@ import {
   setMutationStorageForTests,
   settleEntryTranscriptForTests,
   threadsStore,
-  useThreadsStore,
 } from "./threads";
 import { flushIndexedDBUntil } from "./threadsSessionActionsTestUtils";
 
@@ -240,172 +239,15 @@ test("only a matching identity acknowledges and server text stays opaque", async
   expect(result.current).toMatchObject({ text: canonical, dirty: false, saved: true, error: null });
 });
 
-test("outbox disappearance alone is not canonical acknowledgment", async () => {
+test("outbox disappearance and a push are not canonical acknowledgment", async () => {
   const record = await persisted();
   syncHumanNote("ref-a", "A");
   const { result } = renderHook(() => useHumanNoteDraft("ref-a"));
   await waitFor(() => expect(result.current?.submitted?.id).toBe(record.clientMutationId));
   await storage.settleApplied(record.clientMutationId);
-  // Opening another session's note rereads the outbox for every draft.
-  act(() => syncHumanNote("ref-b", ""));
-  await act(async () => {
-    await flushIndexedDBUntil(() => false);
-  });
+  act(() => syncHumanNote("ref-a", "external authority"));
   expect(result.current).toMatchObject({ text: record.payload.note, dirty: true, saved: false });
 });
-
-// Another tab of this browser shares the outbox and can settle a save this tab
-// only shows. The panel's own sync effect feeds the session's note here, and
-// this tab's own attempts stay ambiguous so that the other tab settles.
-async function openSharedNote(savedNote: string) {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  workspaceStore.setState({
-    panes: [{ id: "p_session", type: "session", params: { ref: "ref-a" }, slot: "main" }],
-  });
-  const fake = new FakeClient("ready");
-  const response = hydrationResponse("ref-a", "instance-a");
-  response.thread.evener.humanNote = savedNote;
-  fake.on("thread/read", () => response);
-  fake.on("notes/human/set", () => {
-    throw new Error("ambiguous transport");
-  });
-  connectionStore.getState().connect(fake);
-  await threadsStore.getState().ensureThread("ref-a");
-  await threadsStore.getState().refreshThread("ref-a");
-  await settleEntryTranscriptForTests("ref-a");
-  const open = () =>
-    renderHook(() => {
-      const note = useThreadsStore((state) => state.threads.get("ref-a")?.humanNote ?? "");
-      useEffect(() => syncHumanNote("ref-a", note), [note]);
-      return useHumanNoteDraft("ref-a");
-    });
-  const push = (humanNote: string) => {
-    response.thread.evener.humanNote = humanNote;
-    act(() =>
-      fake.emitNotification({
-        method: "evener/notes/updated",
-        params: { ref: "ref-a", threadId: "thr_ref-a", humanNote },
-      }),
-    );
-  };
-  // One discovery interval, then every storage read it started.
-  const discover = () =>
-    act(async () => {
-      await vi.advanceTimersByTimeAsync(4_000);
-      await flushIndexedDBUntil(() => false, 40);
-    });
-  const otherTab = new MutationOutboxIndexedDB({ indexedDB: globalThis.indexedDB });
-  onTestFinished(() => otherTab.close());
-  return { open, push, discover, otherTab };
-}
-
-test.each([
-  ["reflected", "before"],
-  ["reflected", "after"],
-  ["pending", "before"],
-  ["pending", "after"],
-] as const)(
-  "a save another tab settled as %s, the update arriving %s the settlement, returns this tab to the session's note",
-  async (projection, update) => {
-    const { open, push, discover, otherTab } = await openSharedNote("earlier note");
-    const record = await persisted("waiting note\n");
-    const { result } = open();
-    await discover();
-    expect(result.current).toMatchObject({ text: "waiting note\n", submitted: { id: record.clientMutationId } });
-
-    if (update === "before") {
-      push("waiting note");
-      await discover();
-    }
-    await otherTab.settleReceipt(record.clientMutationId, projection);
-    await discover();
-    if (update === "after") {
-      // The record leaving the outbox proves nothing about the note yet.
-      expect(result.current).toMatchObject({ text: "waiting note\n", dirty: true, saved: false });
-      push("waiting note");
-      await discover();
-    }
-    expect(result.current).toMatchObject({ text: "waiting note", dirty: false, saved: false, error: null });
-    expect(result.current?.submitted).toBeUndefined();
-
-    push("later note from elsewhere");
-    expect(result.current).toMatchObject({ text: "later note from elsewhere", dirty: false });
-  },
-);
-
-test("a session note changed elsewhere does not end a save that still waits", async () => {
-  const { open, push, discover } = await openSharedNote("earlier note");
-  const record = await persisted("waiting note");
-  const { result } = open();
-  await discover();
-  push("another client's note");
-  await discover();
-  expect(result.current).toMatchObject({
-    text: "waiting note",
-    dirty: true,
-    saved: false,
-    submitted: { id: record.clientMutationId },
-  });
-});
-
-test("text typed over a save another tab settled stays an unsaved draft", async () => {
-  const { open, push, discover, otherTab } = await openSharedNote("earlier note");
-  const record = await persisted("waiting note");
-  const { result } = open();
-  await discover();
-  act(() => editHumanNote("ref-a", "typed here"));
-  await otherTab.settleReceipt(record.clientMutationId, "reflected");
-  push("waiting note");
-  await discover();
-  expect(result.current).toMatchObject({ text: "typed here", dirty: true, saved: false });
-  expect(result.current?.submitted).toBeUndefined();
-});
-
-test("this tab's own submitted text ends only when the session holds it, whichever tab settled the save", async () => {
-  const { open, push, discover, otherTab } = await openSharedNote("earlier note");
-  const { result } = open();
-  await discover();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-  act(() => editHumanNote("ref-a", "typed here\n"));
-  act(() => blurHumanNote("ref-a", Symbol("owner")));
-  await advance(10_000);
-  await act(async () => {
-    await flushIndexedDBUntil(() => result.current?.submitted !== undefined);
-  });
-  const id = result.current?.submitted?.id;
-  if (!id) throw new Error("the note was not submitted");
-  await otherTab.settleReceipt(id, "reflected");
-  push("another client's note");
-  await discover();
-  expect(result.current).toMatchObject({ text: "typed here\n", dirty: true, saved: false });
-  push("typed here");
-  await discover();
-  expect(result.current).toMatchObject({ text: "typed here", dirty: false, saved: false, error: null });
-  expect(result.current?.submitted).toBeUndefined();
-});
-
-test.each(["canceled", "rejected"] as const)(
-  "a %s save shown from another tab ends once a newer save replaced it",
-  async (state) => {
-    const { open, push, discover, otherTab } = await openSharedNote("earlier note");
-    const record = await persisted("stopped note");
-    if (state === "canceled") await otherTab.cancelUnattempted("ref-a");
-    else await otherTab.transferToRecovery(record.clientMutationId, state, "refusal sentinel");
-    const { result } = open();
-    await discover();
-    expect(result.current?.submitted?.state).toBe(state);
-    push("another client's note");
-    await discover();
-    expect(result.current).toMatchObject({ text: "stopped note", dirty: true, submitted: { state } });
-
-    const newer = await persisted("newer note");
-    await otherTab.settleReceipt(newer.clientMutationId, "reflected");
-    push("newer note");
-    await discover();
-    expect(result.current).toMatchObject({ text: "newer note", dirty: false, saved: false, error: null });
-    expect(result.current?.submitted).toBeUndefined();
-  },
-);
 
 test("a persisted older note cannot overwrite an unsubmitted newer draft", async () => {
   await persisted();

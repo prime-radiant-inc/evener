@@ -194,6 +194,8 @@ journal holds and the transcript does not.
   whichever client sent it, once per mutation ID. The recorded message replaces
   the row after a resume. Queue rows offer no Edit, Remove or Steer now until
   then, because changing the queue takes the daemon.
+- The iPhone shows such a queue in the transcript as going with the next turn,
+  and offers no action on it.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: the hub may have
@@ -322,6 +324,11 @@ is missing. The Send press captures its Stop barrier before asynchronous draft
 persistence, so a newer Stop leaves the fresh row canceled rather than dispatching
 it. Storage failure retains recoverable content and reports the failure.
 
+A Stop that is refused because no turn runs (`turnNotRunning`) or because no
+daemon serves the session (`sessionUnavailable`, not to be retried) has nothing
+left to do, so every client settles it and shows nothing. A Stop refused for any
+other reason stays visible as a refused Stop.
+
 ## While a stopped session cannot start
 
 A message for a stopped session resumes it. The resume can fail for a reason
@@ -343,16 +350,11 @@ offers it again, in order with the messages behind it, until the session starts.
   start no daemon of their own when it fails.
 - The cause may never pass, for example when the session's working directory is
   gone. The person can take the message back between two attempts: the browser
-  keeps its Edit and Remove.
+  keeps its Edit and Remove, and the iPhone offers Discard on touch and hold.
 - A session that waits for a person keeps its fence, and the hub reports its
   messages as blocked: it was force-stopped, its daemon must be restarted, it
   runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
   of such a session, or the session it moved to was stopped.
-
-A Stop that is refused because no turn runs (`turnNotRunning`) or because no
-daemon serves the session (`sessionUnavailable`, not to be retried) has nothing
-left to do, so every client settles it and shows nothing. A Stop refused for any
-other reason stays visible as a refused Stop.
 
 ## iPhone workspace
 
@@ -381,6 +383,14 @@ working agent, or resume). A message written against an instance that has
 since restarted, or that the session cannot take, never leaves the phone; it
 waits with the refused messages, saying why, for the person to edit or
 discard. A Stop holds provisional rows exactly as it holds other unsent ones.
+
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
+
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
 
 When the settle read finds that the session was deleted, or that its history
 failed for good, no later read can send or settle what the phone still has for

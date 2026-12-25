@@ -45,8 +45,23 @@ func WithStore(path string, use func(*Store) error) (err error) {
 	return use(store)
 }
 
+// handOver leaves the journal to a store that is about to open on it. It takes
+// a refused append back first, so that the next store does not read it as a
+// record. Where the disk refuses, the bytes are the next store's from then on,
+// and this one never cuts them.
+func (s *Store) handOver() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.takeBackRefusedLocked() != nil {
+		s.refused.wrote = nil
+	}
+}
+
+// canWrite reports whether the store can go on with its journal. After a
+// refused append it can, as soon as the disk lets it take that back; after
+// bytes that another writer put in its place it never can.
 func (s *Store) canWrite() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ensureOpenLocked() == nil
+	return !errors.Is(s.ensureWritableLocked(), errJournalChanged)
 }

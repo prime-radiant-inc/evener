@@ -12,9 +12,6 @@ import { readMutationPersistence, retryBlockedMutation, subscribeMutationPersist
 
 export interface HumanNoteDraft {
   text: string;
-  // The session's own note as the panel last received it, kept beside a draft
-  // that differs from it.
-  sessionNote: string;
   generation: number;
   dirty: boolean;
   saved: boolean;
@@ -24,9 +21,6 @@ export interface HumanNoteDraft {
     id: string;
     text: string;
     state: "submitting" | "blockedUnknown" | "canceled" | "rejected";
-    // Set only on a save read from the shared outbox, whose text nobody typed
-    // into this draft: the session's note when it was adopted.
-    adoptedOver?: string;
   };
   timer?: ReturnType<typeof setTimeout>;
   release?: () => void;
@@ -82,9 +76,6 @@ function observePersistence(): void {
 }
 function refreshPersistence(): void {
   const read = ++persistenceRead;
-  // A save submitted while this read runs may have committed behind it, so only
-  // one already submitted now can be found missing.
-  const submittedBefore = drafts.getState().records;
   void readMutationPersistence()
     .then(({ outbox, optimistic, recovery }) => {
       if (read !== persistenceRead) return;
@@ -124,7 +115,6 @@ function refreshPersistence(): void {
               id: effectiveWireId(record),
               text: record.payload.note,
               state: adopted.state,
-              adoptedOver: draft.sessionNote,
             },
           };
           put(record.targetRef, draft);
@@ -176,40 +166,10 @@ function refreshPersistence(): void {
           saved: false,
         });
       }
-      const waiting = new Set<string>();
-      for (const record of [...outbox, ...recovery])
-        if (!("state" in record && record.state === "superseded")) waiting.add(effectiveWireId(record));
-      for (const [ref, { submitted }] of submittedBefore)
-        if (submitted && !waiting.has(submitted.id)) followSettledNote(ref, submitted.id);
     })
     .catch(() => {
       /* Existing outbox retains the request when storage is unavailable. */
     });
-}
-// Another tab can settle a save this tab shows, and its acknowledgement stays
-// there. A save that left the outbox and recovery (settled, or kept only as an
-// accepted copy) no longer waits, but that alone says nothing about the note.
-// Together with the session's note it ends the draft: the session holds the
-// submitted text, or the note changed under a save nobody typed here. The draft
-// then shows the session's note and claims no save of its own.
-function followSettledNote(ref: string, submittedId: string): void {
-  const draft = get(ref);
-  const submitted = draft?.submitted;
-  if (!draft || submitted?.id !== submittedId) return;
-  if (submitted.generation !== draft.generation) {
-    // Words typed over the save stay, and nothing is saving them.
-    put(ref, { ...draft, submitted: undefined });
-    return;
-  }
-  const replaced = submitted.adoptedOver !== undefined && submitted.adoptedOver !== draft.sessionNote;
-  if (!replaced && !sameWords(submitted.text, draft.sessionNote)) return;
-  put(ref, { ...draft, text: draft.sessionNote, dirty: false, saved: false, error: null, submitted: undefined });
-  schedulePanelStoreEviction();
-}
-// The server stores a note with its whitespace tidied (docs/web-ui/shared-notes.md).
-function sameWords(left: string, right: string): boolean {
-  const words = (note: string) => note.trim().split(/\s+/).join(" ");
-  return words(left) === words(right);
 }
 function put(ref: string, draft: HumanNoteDraft): void {
   drafts.setState(({ records }) => ({ records: new Map(records).set(ref, draft) }));
@@ -228,23 +188,10 @@ export function syncHumanNote(ref: string, note: string): void {
   observePersistence();
   const draft = get(ref);
   if (!draft) {
-    put(ref, {
-      text: note,
-      sessionNote: note,
-      generation: 0,
-      dirty: false,
-      saved: false,
-      error: null,
-      focusOwners: new Set(),
-    });
+    put(ref, { text: note, generation: 0, dirty: false, saved: false, error: null, focusOwners: new Set() });
     refreshPersistence();
-  } else if (!draft.dirty && !draft.submitted) {
-    if (draft.text !== note) put(ref, { ...draft, text: note, sessionNote: note, saved: false });
-    else if (draft.sessionNote !== note) put(ref, { ...draft, sessionNote: note });
-  } else if (draft.sessionNote !== note) {
-    put(ref, { ...draft, sessionNote: note });
-    // The save may have settled before the note that shows it arrived.
-    if (draft.submitted) refreshPersistence();
+  } else if (!draft.dirty && !draft.submitted && draft.text !== note) {
+    put(ref, { ...draft, text: note, saved: false });
   }
 }
 export function editHumanNote(ref: string, text: string): void {
