@@ -112,6 +112,16 @@ func (r *Runner) recite(chat *Chat, lines []string) {
 	}
 }
 
+// waitedBehind reports whether the start of a script had to wait for an older
+// message, which still waited when the steer ran. A steer goes ahead of all
+// that waits.
+func (r *Runner) waitedBehind(x *recital, place map[string]int, start, steer *line) bool {
+	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+		at := place[s.Marker]
+		return s.Chat == x.chat.Slot && s.At < x.at.Microseconds() && place[steer.said.Marker] < at && at < place[start.said.Marker]
+	})
+}
+
 // checkRecitals compares the order in which things happened with the order in
 // which a script asked for them.
 func (r *Runner) checkRecitals(e *Evidence) {
@@ -136,9 +146,10 @@ func (r *Runner) checkRecitals(e *Evidence) {
 			if l.said == nil || l.outcome != agreed || place[l.said.Marker] == 0 {
 				continue
 			}
-			if l.verb == "start" { // it began at once, or it was refused
+			if l.verb == "start" { // it began at once, or waits behind what came before it
 				first = l
-			} else if first != nil && place[first.said.Marker] > place[l.said.Marker] && !x.joined(turn, l) {
+			} else if first != nil && place[first.said.Marker] > place[l.said.Marker] && !x.joined(turn, l) &&
+				(l.verb != "steer" || !r.waitedBehind(x, place, first, l)) {
 				r.W.fault("order", fmt.Sprintf("%s started %s before it had %s, but they ran the other way round", id, first.said.Marker, l.said.Marker))
 			}
 			if l.verb != "queue" {
