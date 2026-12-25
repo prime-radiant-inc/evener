@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -277,5 +278,62 @@ func TestHoldNamerParksTheNamerReply(t *testing.T) {
 				t.Fatal("the held namer request never returned")
 			}
 		})
+	}
+}
+
+// Tests branch on Contains, so a false answer has to mean the text is absent.
+func TestCallContainsReportsOnlyTextTheRequestCarries(t *testing.T) {
+	call := &Call{
+		Body: map[string]any{
+			"messages": []any{
+				map[string]any{"role": "user", "content": "hello world"},
+			},
+		},
+	}
+	if !call.Contains("world") {
+		t.Fatalf("Contains('world') should be true")
+	}
+	if call.Contains("missing") {
+		t.Fatalf("Contains('missing') should be false")
+	}
+}
+
+func TestNextOnClosedServerReturnsAnError(t *testing.T) {
+	srv, err := NewOn("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	_, err = srv.Next(nil)
+	if err == nil {
+		t.Fatalf("Next on closed server should error")
+	}
+}
+
+func TestNextStopsWaitingWhenDoneIsClosed(t *testing.T) {
+	srv, err := NewOn("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	done := make(chan struct{})
+	close(done)
+	_, err = srv.Next(done)
+	if err == nil {
+		t.Fatalf("Next with closed done should error")
+	}
+}
+
+func TestASecondAnswerToACallIsDropped(t *testing.T) {
+	c := &Call{reply: make(chan reply, 1)}
+	c.RespondText("first")
+	first, ok := <-c.reply
+	wantFirst := reply{text: "first"}
+	if !ok || !reflect.DeepEqual(first, wantFirst) {
+		t.Fatalf("first reply = %#v, %v; want %#v, true", first, ok, wantFirst)
+	}
+	c.RespondText("second")
+	if second, ok := <-c.reply; ok {
+		t.Fatalf("second RespondText published another reply: %#v", second)
 	}
 }
