@@ -53,6 +53,7 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	}
 	store := s.getOrCreateGoalStore()
 	s.goalUpdateMu.Lock()
+	toolsBefore := s.sessionToolInfos()
 
 	// Set the goal and read the in-turn flag and pending-ask set under s.mu so
 	// the write is mutually exclusive with the gate's "clear flag + settle" step
@@ -89,6 +90,7 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	s.mu.Unlock()
 	s.reportPromptRenderFailure(promptWarning)
 	s.emitCurrentGoalState()
+	s.emitToolInventoryChange(toolsBefore)
 	s.goalUpdateMu.Unlock()
 	s.syncGoalHoldTimer(holdActive, holdEpoch)
 	// The caller's answer confirms the goal, and the kick acts on it: save it
@@ -116,6 +118,7 @@ func (s *Session) ClearGoal() error {
 	}
 	defer release()
 	s.goalUpdateMu.Lock()
+	toolsBefore := s.sessionToolInfos()
 	s.mu.Lock()
 	s.getOrCreateGoalStore().Clear()
 	s.goalDependentsHeld = false
@@ -128,6 +131,7 @@ func (s *Session) ClearGoal() error {
 	s.mu.Unlock()
 	s.reportPromptRenderFailure(promptWarning)
 	s.emitCurrentGoalState()
+	s.emitToolInventoryChange(toolsBefore)
 	s.goalUpdateMu.Unlock()
 	s.syncGoalHoldTimer(holdActive, holdEpoch)
 	// Saved before the caller confirms it, or a crash brings the goal back.

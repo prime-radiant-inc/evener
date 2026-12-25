@@ -2878,6 +2878,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 	// to correct the subscribers with.
 	s.modelSwitchPublishMu.Lock()
 	defer s.modelSwitchPublishMu.Unlock()
+	toolsBefore := s.sessionToolInfos()
 	s.mu.Lock()
 	if s.closingOrClosedLocked() {
 		s.mu.Unlock()
@@ -3014,6 +3015,7 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 		ContextAssumed:         usage.Assumed,
 		CompactionThreshold:    usage.CompactionThreshold,
 	})
+	s.emitToolInventoryChange(toolsBefore)
 	// A pick accepted while this switch was publishing is still the queue's
 	// newest choice, and its acceptance was already published. The commit
 	// frame above names the model the session runs now, so without this the

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,12 +225,24 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 // sessionToolInfos maps the session's current callable tool inventory into
 // the wire diagnostics shape carried by SessionStart and inventory updates.
 func (s *Session) sessionToolInfos() []appwire.EvenerToolInfo {
+	if s.reg == nil {
+		return nil
+	}
 	tools := s.registeredToolInfos(s.mcpServerInfos())
 	out := make([]appwire.EvenerToolInfo, len(tools))
 	for i, tool := range tools {
 		out[i] = appwire.EvenerToolInfo{Name: tool.Name, Source: tool.Source}
 	}
 	return out
+}
+
+// emitToolInventoryChange announces the callable tool inventory when it differs
+// from before, the sessionToolInfos answer the caller took ahead of its
+// mutation. The caller must not hold s.mu.
+func (s *Session) emitToolInventoryChange(before []appwire.EvenerToolInfo) {
+	if tools := s.sessionToolInfos(); !slices.Equal(before, tools) {
+		s.emit(events.ToolInventoryData{Tools: tools})
+	}
 }
 
 // currentWorkSeedData captures the self-contained task and structured goal
