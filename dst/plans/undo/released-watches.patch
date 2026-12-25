@@ -1,39 +1,12 @@
 diff --git a/agent/delegate_tree_reclaim.go b/agent/delegate_tree_reclaim.go
-index e74e891eb8..ee259cf931 100644
+index 9ede2b2d97..5cf63cc999 100644
 --- a/agent/delegate_tree_reclaim.go
 +++ b/agent/delegate_tree_reclaim.go
-@@ -792,11 +792,6 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
- // Both reclamation paths share it: capacity pressure and the idle release
- // differ only in how they pick a claim, never in how they settle one.
- func (s *Session) teardownReclaimedRuntimes(entries []delegateRuntimeReclamationEntry) {
--	for _, entry := range entries {
--		if entry.runtime.jobManager != nil {
--			entry.runtime.jobManager.publishReleasedWatches()
--		}
--	}
- 	limit := s.idleTeardownConcurrency()
- 	for _, wave := range reclamationTeardownWaves(entries) {
- 		for start := 0; start < len(wave); start += limit {
-diff --git a/agent/session_activity_events.go b/agent/session_activity_events.go
-index 8354c4dba6..8dd2962c7b 100644
---- a/agent/session_activity_events.go
-+++ b/agent/session_activity_events.go
-@@ -126,18 +126,6 @@ func (jm *jobManager) noteWatchActivity(receiver string) {
- 	jm.watchActivityReceivers[receiver] = struct{}{}
- 	jm.watchActivityMu.Unlock()
- }
--
--// publishReleasedWatches tells the receivers of every watch that its armed
--// state moved: once the runtime is released, nothing proves that it is armed.
--func (jm *jobManager) publishReleasedWatches() {
--	jm.mu.Lock()
--	for _, cfg := range jm.watches {
--		jm.noteWatchActivity(cfg.receiverSessionID)
--	}
--	jm.mu.Unlock()
--	jm.publishWatchActivity()
--}
--
- func (jm *jobManager) publishWatchActivity() {
- 	jm.publishWatchActivityContext(noBound)
- }
+@@ -775,7 +775,6 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
+ 		return false
+ 	}
+ 	completed = true
+-	s.publishReleasedWatchActivity(slices.Collect(maps.Values(closed))...)
+ 
+ 	s.teardownReclaimedRuntimes(claim.entries)
+ 	return true

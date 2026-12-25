@@ -982,8 +982,9 @@ func (r *ResumeLocks) RecoveryEnded(sessionID string) bool {
 	return r.recovery[sessionID].ResumeRequired
 }
 
-// RecoverySequence is captured once when a transport is established. A
-// request read later cannot turn unread pre-recovery input into fresh intent.
+// RecoverySequence is captured when a transport is established, and again once
+// its client is known to have nothing older under way. A request read later
+// cannot turn unread pre-recovery input into fresh intent.
 func (r *ResumeLocks) RecoverySequence() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()

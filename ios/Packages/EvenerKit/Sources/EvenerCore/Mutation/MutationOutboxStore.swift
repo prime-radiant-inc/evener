@@ -718,8 +718,7 @@ public final class MutationOutboxStore {
         try commit { snapshot in
             let before = snapshot.outbox.count
             snapshot.outbox.removeAll {
-                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
-                    && ($0.isUnsent || $0.state == .blockedUnknown || $0.state == .canceled)
+                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef && $0.isDiscardable
             }
             return snapshot.outbox.count != before
         }

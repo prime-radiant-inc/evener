@@ -637,8 +637,13 @@ Summary `issues` identify unavailable physical sources encountered in the curren
 Watch state is `armed`, `ended` or `unknown`. A retained registration alone does
 not prove that its runtime still has an armed watch. Recorded delivery counts
 and end reasons remain useful, and retained watch history has a bounded lifetime.
-Releasing the runtime of an idle delegate makes the state of its armed watches
-unknown and invalidates the reads of their receivers, so an open view follows.
+Releasing a settled delegate's runtime while its session continues leaves the
+watches it held `unknown` and the watch counts of their receivers unknown.
+Restoring the runtime ends those watches; it does not arm them again. Disposing
+the delegate's worktree ends them too. Each of these changes invalidates
+`watches` for every affected receiver and its ancestors, once a read already
+returns the new state, so an open client agrees with one that has just
+connected. A runtime that held no watch sends nothing.
 
 ## Delegate reports and run identity
 

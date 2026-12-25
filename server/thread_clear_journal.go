@@ -74,7 +74,7 @@ func (j *threadClearJournalFile) persist(ref string) error {
 	if j.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(j.path), 0o700); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(j.path), 0o700); err != nil {
 		return fmt.Errorf("create thread clear journal directory: %w", err)
 	}
 	unlock, err := schema.LockFile(j.path + ".lock")

@@ -65,6 +65,10 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 	for _, id := range ids {
 		unheldAttention[id] = c.delegateOwesUnheldAttentionLocked(id)
 	}
+	unavailable := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		unavailable[id] = c.storageBlockLocked(id) != nil
+	}
 	c.mu.Unlock()
 	for _, id := range ids {
 		d, ok := descriptors[id]
@@ -73,6 +77,12 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 		}
 		if d.ChildSessionID == "" || d.TranscriptRef == "" || d.OwnerSessionID != c.rootSessionID {
 			blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+			continue
+		}
+		// An unavailable delegate and those below it do no work in this process,
+		// and what they owe is in the files the next bootstrap reads, so they
+		// hold nothing here.
+		if unavailable[id] {
 			continue
 		}
 		path, sessionID, refErr := delegateTranscriptPathFromRef(c.stateDir, d.TranscriptRef)
@@ -208,7 +218,7 @@ func (c *delegateTreeController) retirementOwnerScanLocked(members map[string]st
 			continue
 		}
 		descriptors[id] = a.Descriptor
-		if a.CurrentRunOpen || a.Phase != delegatestore.PhaseIdle && a.Phase != delegatestore.PhaseClosed || len(a.PendingDeliveries) != 0 || a.PendingStopSeq != 0 || a.PreparedTerminal != nil {
+		if a.CurrentRunOpen || a.Phase != delegatestore.PhaseIdle && a.Phase != delegatestore.PhaseClosed || c.hasDeliverableReportLocked(a) || a.PendingStopSeq != 0 || a.PreparedTerminal != nil {
 			block(id)
 		}
 		if live := c.live[id]; live != nil {
@@ -229,6 +239,15 @@ func (c *delegateTreeController) retirementOwnerScanLocked(members map[string]st
 	return blockers, sessions, exact, descriptors, ids
 }
 
+// hasDeliverableReportLocked reports whether aggregate holds a delivery this
+// process can make. One for an unavailable owner waits for the owner's return or
+// the next bootstrap. Callers must hold c.mu.
+func (c *delegateTreeController) hasDeliverableReportLocked(aggregate *delegatestore.Aggregate) bool {
+	return slices.ContainsFunc(aggregate.PendingDeliveries, func(delivery delegatestore.PendingDelivery) bool {
+		return c.storageBlockLocked(delivery.OwnerDelegateID) == nil
+	})
+}
+
 // delegateOwesUnheldAttentionLocked reports whether the delegate's durable
 // queue still holds a row a generation could present. A stop-held row is
 // deliberately quiet: it must neither re-drive the delegate nor block its
@@ -247,7 +266,7 @@ func (c *delegateTreeController) delegateOwesUnheldAttentionLocked(delegateID st
 func (c *delegateTreeController) retirementWakeBlockersLocked() []RetirementBlocker {
 	var blockers []RetirementBlocker
 	for id, aggregate := range c.durable {
-		if aggregate == nil || !aggregate.Resumable {
+		if aggregate == nil || !aggregate.Resumable || c.storageBlockLocked(id) != nil {
 			continue
 		}
 		if c.delegateOwesUnheldAttentionLocked(id) {

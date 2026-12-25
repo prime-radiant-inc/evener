@@ -1,0 +1,138 @@
+{
+ "name": "p4030074",
+ "seed": 4030074,
+ "slow": 161,
+ "clients": [
+  {
+   "id": "expo-1",
+   "kind": "expo"
+  }
+ ],
+ "steps": [
+  {
+   "at": 187,
+   "do": "start",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m1 [say 7 172]"
+  },
+  {
+   "at": 404,
+   "do": "rename",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "title 747"
+  },
+  {
+   "at": 408,
+   "do": "open",
+   "on": "expo-1",
+   "chat": 1
+  },
+  {
+   "at": 6447,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m5 [ask]",
+   "when": {
+    "on": "daemon",
+    "op": 9,
+    "after": true,
+    "for": 312,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 6447,
+   "do": "answer",
+   "on": "expo-1",
+   "chat": 1,
+   "n": 1,
+   "when": {
+    "on": "daemon",
+    "op": 0,
+    "from": "said",
+    "for": 13,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 6737,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m6 [ask]"
+  },
+  {
+   "at": 6737,
+   "do": "answer",
+   "on": "expo-1",
+   "chat": 1,
+   "n": 1,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "after": true,
+    "for": 417,
+    "limit": 8000
+   }
+  },
+  {
+   "at": 8115,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m7 [fail 607]"
+  },
+  {
+   "at": 8202,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m9 [say]"
+  },
+  {
+   "at": 8257,
+   "do": "answer",
+   "on": "expo-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 28,
+    "file": "mutations/",
+    "for": 1449,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 8406,
+   "do": "stop",
+   "on": "expo-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 8,
+    "file": "mutations/",
+    "from": "said",
+    "after": true,
+    "for": 1082,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 9096,
+   "do": "send",
+   "on": "expo-1",
+   "chat": 1,
+   "text": "m18 [say]"
+  }
+ ],
+ "uses": [
+  "choices",
+  "script",
+  "turns"
+ ],
+ "settings": "model_fallbacks = [\"spare/sim-2\", \"spare/sim-3\"]\n",
+ "wake": true
+}

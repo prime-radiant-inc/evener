@@ -60,7 +60,11 @@ var _ = Register(&Feature{
 				if file == c.File {
 					rec = e.Records[c.Slot]
 				}
-				for _, x := range rec.entries() {
+				entries := rec.entries()
+				if c.From != nil && file == c.File {
+					r.checkCopiedTasks(c, entries)
+				}
+				for _, x := range entries {
 					if x.Old { // a copy begins with an empty list
 						continue
 					}
@@ -85,6 +89,45 @@ var _ = Register(&Feature{
 		}
 	},
 })
+
+// checkCopiedTasks looks for changes that a copy could not make to a task that
+// its history tells of and that its source has.
+func (r *Runner) checkCopiedTasks(c *Chat, entries []Entry) {
+	told, failed := "", map[string]bool{}
+	for _, x := range entries {
+		for _, call := range x.Calls {
+			if x.Old {
+				told += call.State
+			} else if call.Result {
+				failed[call.ID] = call.Failed
+			}
+		}
+	}
+	titles := map[int]string{}
+	for _, f := range savedBy(c.From)["tasks"] {
+		var tasks []struct {
+			ID    int    `json:"id"`
+			Title string `json:"description"`
+		}
+		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &tasks) == nil {
+			for _, t := range tasks {
+				titles[t.ID] = t.Title
+			}
+		}
+	}
+	for _, x := range entries {
+		for _, call := range x.Calls {
+			if x.Old || call.Name != "task_list" || !failed[call.ID] {
+				continue
+			}
+			for _, id := range call.Tasks {
+				if titles[id] != "" && strings.Contains(told, titles[id]) {
+					r.W.known("a copy has no tasks", fmt.Sprintf("chat %d cannot change task %s, which it knows from chat %d", c.Slot, titles[id], c.From.Slot))
+				}
+			}
+		}
+	}
+}
 
 // checkTasks looks at one saved list. Every task has a number of its own.
 func (r *Runner) checkTasks(text []byte, file string) {

@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 )
 
 func sourceForThread(sources *appsource.Registry, ref, threadID string) (appsource.Source, error) {
@@ -551,15 +553,61 @@ func sessionRequestRecoveryEpoch(ctx context.Context, cfg hubcore.WebConfig, ref
 
 type sessionConnectionRecoveryKey struct{}
 
+// connectionRecovery names the newest recovery that a connection's client is
+// known to have behind it. What the client sent before that is refused, also
+// when the hub reads it late. sequence is the one that held when the hub read
+// the request at hand, latest the one that holds for the requests it reads now.
+type connectionRecovery struct {
+	sequence uint64
+	latest   *atomic.Uint64
+}
+
 func admitSessionConnection(ctx context.Context, cfg hubcore.WebConfig) context.Context {
 	if cfg.ResumeLocks == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, sessionConnectionRecoveryKey{}, cfg.ResumeLocks.RecoverySequence())
+	latest := &atomic.Uint64{}
+	latest.Store(cfg.ResumeLocks.RecoverySequence())
+	return withConnectionRecovery(ctx, latest)
+}
+
+func withConnectionRecovery(ctx context.Context, latest *atomic.Uint64) context.Context {
+	return context.WithValue(ctx, sessionConnectionRecoveryKey{}, connectionRecovery{sequence: latest.Load(), latest: latest})
+}
+
+// admitConnectionRequest keeps for a request what its connection had behind it
+// when the hub read the request.
+func admitConnectionRequest(ctx context.Context) context.Context {
+	if connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery); ok {
+		return withConnectionRecovery(ctx, connection.latest)
+	}
+	return ctx
+}
+
+// renewSessionConnection puts every recovery so far behind the connection of
+// the read that ctx carries, as a reconnect would. The client answers a ping
+// first: nothing it sent before the recovery can still be on its way then. A
+// client that does not answer keeps the refusals it has.
+func renewSessionConnection(ctx context.Context, cfg hubcore.WebConfig) context.Context {
+	connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery)
+	if !ok || cfg.ResumeLocks == nil {
+		return ctx
+	}
+	sequence := cfg.ResumeLocks.RecoverySequence()
+	if connection.latest.Load() < sequence {
+		if err := appserver.ConfirmPeer(ctx); err != nil {
+			return ctx
+		}
+		for known := connection.latest.Load(); known < sequence && !connection.latest.CompareAndSwap(known, sequence); {
+			known = connection.latest.Load()
+		}
+	}
+	return withConnectionRecovery(ctx, connection.latest)
 }
 
 func sessionConnectionRecoveryError(ctx context.Context, cfg hubcore.WebConfig, ref, threadID string) error {
-	sequence, ok := ctx.Value(sessionConnectionRecoveryKey{}).(uint64)
+	connection, ok := ctx.Value(sessionConnectionRecoveryKey{}).(connectionRecovery)
+	sequence := connection.sequence
 	if cfg.ResumeLocks == nil {
 		return nil
 	}

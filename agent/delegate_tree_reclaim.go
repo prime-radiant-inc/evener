@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -539,6 +540,7 @@ func (s *Session) reclaimDelegateRuntimeCapacity(required int) (err error) {
 		return err
 	}
 	completed = true
+	s.publishReleasedWatchActivity(slices.Collect(maps.Values(closed))...)
 
 	s.mu.Lock()
 	closeRuntime := s.cfg.testOnly.delegateRuntimeReclaimClose
@@ -773,6 +775,7 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
 		return false
 	}
 	completed = true
+	s.publishReleasedWatchActivity(slices.Collect(maps.Values(closed))...)
 
 	s.teardownReclaimedRuntimes(claim.entries)
 	return true
@@ -792,11 +795,6 @@ func (s *Session) releaseIdleRuntimeAfterFinalize() bool {
 // Both reclamation paths share it: capacity pressure and the idle release
 // differ only in how they pick a claim, never in how they settle one.
 func (s *Session) teardownReclaimedRuntimes(entries []delegateRuntimeReclamationEntry) {
-	for _, entry := range entries {
-		if entry.runtime.jobManager != nil {
-			entry.runtime.jobManager.publishReleasedWatches()
-		}
-	}
 	limit := s.idleTeardownConcurrency()
 	for _, wave := range reclamationTeardownWaves(entries) {
 		for start := 0; start < len(wave); start += limit {

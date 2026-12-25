@@ -54,7 +54,6 @@ type sighting struct {
 	twice time.Duration // since when it is there more than once
 	told  bool
 	woke  bool // no daemon ran when it was first seen
-	with  bool // it is a message that was steered together with others
 	still bool // it is a message that runs and is shown as waiting too
 	waits bool // it is a message that waited when it was last seen
 	died  bool // no daemon ran when it went missing
@@ -110,6 +109,9 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 	}
 	pages := map[string]map[string]*sighting{}
 	for page, rows := range v.Listed {
+		if v.Folded { // what ended moves in there
+			continue
+		}
 		n := map[string]int{}
 		for _, x := range rows {
 			n[x] = 1
@@ -159,7 +161,7 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 			if m := markerOf(x.Text); r.tookBy[m] != nil {
 				add("message " + m)
 				if s := g.shown["message "+m]; s != nil {
-					s.with, s.waits = len(markersIn(x.Text)) > 1, s.waits && s.gone > 0
+					s.waits = s.waits && s.gone > 0
 				}
 			}
 		}
@@ -264,11 +266,14 @@ func (r *Runner) causeOf(c *Client, g *gaze, what, says string) {
 }
 
 // compareLengths looks for a list that forgets what its user had loaded of it.
-// Nothing that is listed there goes away while the list stands open and nobody
-// touches the client.
+// Nothing that is listed there goes away while all of the list stands open and
+// nobody touches the client.
 func (r *Runner) compareLengths(c *Client, g *gaze, v *ViewState) {
 	lengths := map[string]*length{}
 	for page, rows := range v.Listed {
+		if v.Folded {
+			continue
+		}
 		l := g.lengths[page]
 		if l == nil || l.acts != c.acts || v.Phase != "ready" {
 			l = &length{acts: c.acts}
@@ -290,14 +295,13 @@ func (r *Runner) compareLengths(c *Client, g *gaze, v *ViewState) {
 func (r *Runner) compareSights(c *Client, g *gaze, where string, shown map[string]*sighting, n map[string]int, excused map[string]bool, asleep bool, least time.Duration) {
 	now := r.W.Now()
 	tell := func(x *sighting, what string) {
-		phone, away := c.Host.Kind == "ios", strings.Contains(what, " disappeared ")
+		away := strings.Contains(what, " disappeared ")
 		switch {
 		case x.woke && strings.HasPrefix(what, "message ") && away:
 			r.W.known("a message that wakes its session is out of sight until that runs", c.ID+", "+where+": "+what)
 		case x.waits && x.died && away:
 			r.W.known("a message that was about to run as its daemon died is out of sight until the next one runs", c.ID+", "+where+": "+what)
-		case phone && x.with && away:
-			r.W.known("an iPhone hides waiting messages that are steered together until the model has them", c.ID+", "+where+": "+what)
+		case away && r.W.hadBadDisk(x.gone, x.gone): // what could not be written comes back once it can
 		case !x.told:
 			x.told = true
 			r.W.fault("flicker", fmt.Sprintf("%s, %s: %s", c.ID, where, what))

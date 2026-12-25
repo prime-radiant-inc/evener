@@ -116,9 +116,19 @@ func (r *Runner) checkPages() {
 			if want == nil || own == nil {
 				continue
 			}
-			d := diff(want, own)
-			if more.n > 0 && missing(own, want) == "" {
-				continue // what came after the visit is folded here; the survey unfolds both
+			old := r.versions.lacked("meters")
+			d := diff(shared(want, old), shared(own, old))
+			// What came after the visit stands folded, and so does what ended
+			// since a person looked there. All of both pages has to agree.
+			if d != "" && (more.n > 0 || folds(c) != folds(fresh)) {
+				for _, x := range []*Client{c, fresh} {
+					r.act(x, map[string]any{"do": "visit", "page": page, "more": everything})
+				}
+				w.Run(5*time.Second, nil)
+				if want, own = r.standing(fresh, region), r.standing(c, region); want == nil || own == nil {
+					continue
+				}
+				d = diff(shared(want, old), shared(own, old))
 			}
 			if d != "" {
 				w.fault("disagree", fmt.Sprintf("%s has %q open, and a fresh client says otherwise: %s", c.ID, page, d))
@@ -127,18 +137,13 @@ func (r *Runner) checkPages() {
 	}
 }
 
-// missing returns a line of a page that another reading of it does not have.
-func missing(page, in []string) string {
-	left := map[string]int{}
-	for _, line := range in {
-		left[line]++
-	}
-	for _, line := range page {
-		if left[line]--; left[line] < 0 {
-			return line
-		}
-	}
-	return ""
+// everything unfolds a page as far as it goes.
+const everything = 10
+
+// folds reports whether a part of the page that a client shows stands closed.
+func folds(c *Client) bool {
+	v := c.Look()
+	return v != nil && v.Folded
 }
 
 // standing reads a page of a client as it stands, without touching it.

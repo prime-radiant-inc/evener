@@ -41,14 +41,17 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
+| [C15](#c15-session-actions-after-a-clear-elsewhere) | Medium | An action on Android can change the conversation that replaced the one on screen | S03, S05, S08 |
+| [C16](#c16-list-actions-after-a-forced-stop) | Low | After a forced stop, another client cannot rename the session from its list until it opens a session | S02, S03, S05 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
-| [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
+| [R04](#r04-idle-child-blocks-parent-restore) | High | A child whose saved metadata is damaged is closed instead of waiting for repair | S08, S12, S13 |
 | [R05](#r05-goal-blocking-after-transient-failure) | Medium | A temporary execution failure leaves an authorized goal blocked | S09, S15 |
 | [R07](#r07-restored-goals-without-a-wake) | Medium | An active restored goal can remain idle until another turn arrives | S08, S09 |
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
 | [R09](#r09-a-crashed-session-the-hub-gave-up-on) | Medium | Messages read as waiting although nothing will run them | S03, S08, S11 |
 | [R10](#r10-sessions-stopped-without-a-crash-or-a-message) | Medium | Work stops with the machine and does not go on when it is back | S08, S09 |
+| [R11](#r11-a-session-whose-own-job-file-is-damaged) | Medium | A session with a damaged job file does not open, and its messages wait for ever | S08, S12 |
 | [H01](#h01-credential-store-failure-scope) | High | A credential-file problem prevents the entire hub from starting | S01, S06, S15 |
 | [H02](#h02-live-daemons-after-api-key-repair) | High | Saving a corrected API key leaves running sessions using the old key | S08, S15 |
 | [H03](#h03-host-journal-failure-scope) | High | Incomplete host-journal quarantine prevents unrelated local work | S06, S07 |
@@ -492,6 +495,50 @@ image is ever brought back rather than removed.
 **When discussed.** Record the accepted behavior with its acceptance
 scenario here.
 
+### C15 Session actions after a Clear elsewhere
+
+**Current behavior.** On Android, a model or vision model change, a reasoning
+effort, a rename, a compaction, a goal and a shutdown name the session by its ref
+alone. A Clear keeps the ref and replaces the conversation behind it. When
+another client cleared the session and the phone has not heard of it yet, such an
+action reaches the replacement, which the person has not seen. Messages, Stop,
+Clear and queue cancellation carry the instance they were meant for, and the
+daemon refuses them.
+
+**Evidence.** The requests in
+[conversation.ts](../../mobile-native/src/conversation/services/conversation.ts)
+send `ref` without an instance, and their parameters in
+[types_turn.go](../../appwire/types_turn.go) have no field for one. The daemon
+checks them with `requireRootMutationTarget` in
+[appwire_thread_settings.go](../../server/appwire_thread_settings.go), which
+accepts the stable ref for whatever conversation it serves;
+`requireRootMutationIdentity` beside it also compares the instance.
+
+**Discuss.** Whether these requests carry an expected instance that the daemon
+compares, which is what closes the gap, and what a client shows when the action
+is refused for it.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### C16 List actions after a forced stop
+
+**Current behavior.** A client that stayed connected through a forced stop gets
+its controls back when it [reads a session](message-recovery.md#while-a-stopped-session-cannot-start).
+Until then an action it takes on the stopped session from the list, such as
+Rename, is refused, also once somebody resumed that session. Opening any session,
+or a reconnect, ends this.
+
+**Evidence.** `sessionConnectionRecoveryError` in
+[app_sources.go](../../cmd/evener-hub/app_sources.go) compares the connection
+with the stop, [Rename](../../cmd/evener-hub/app_rename.go) asks it, and only a
+session's read calls `renewSessionConnection`.
+
+**Discuss.** Whether reading the list renews the connection as well.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
 ## Runtime and continuing intent
 
 ### R02 Finished turn ownership
@@ -582,16 +629,17 @@ replaced target generations are not silently rearmed.
 
 ### R04 Idle child blocks parent restore
 
-**Current behavior.** Operational IO errors such as EACCES or EIO while preparing
-an idle retained delegate can abort restoration of its otherwise healthy parent.
-The child's resumable data is preserved, but unrelated parent work becomes
-unavailable until the child storage problem is fixed.
+**Current behavior.** A delegate whose command journal, transcript, metadata or
+working directory cannot be read is set aside, and its parent and the other
+delegates restore ([lifecycle rule](lifecycles.md#delegate)). Two cases remain
+outside that rule: a delegate whose session metadata can be read but not parsed
+is closed as not resumable, and does not return if the file is repaired later;
+and a resident agent below the root learns of an unavailable delegate of its own
+only when it is restored or when it sends to that delegate.
 
-**Evidence.** Parent [initialization](../../agent/session_init.go#L1202) calls
-[delegate restoration](../../agent/delegate_restore_idle.go), whose
-[resource error handling](../../agent/delegate_bootstrap.go) propagates the
-operational error. `delegate_resource_bootstrap_test.go` tests parent failure
-while leaving the child resumable, including EACCES/EIO scenarios.
+**Evidence.** [Setting aside and recovery](../../agent/delegate_storage.go) and
+the [restore-input classification](../../agent/delegate_bootstrap.go) that
+closes a delegate for corrupt metadata.
 
 **Decision.** Restore the parent and healthy delegates while the affected idle
 child remains temporarily unavailable. Preserve that child's identity, files,
@@ -602,14 +650,14 @@ result, the parent agent can wait, investigate or choose an alternative within
 the user's task. Temporary unavailability does not mean the child is finished,
 deleted or forgotten. Distinguish an idle child from an active process that may
 still change the workspace, and preserve required authoritative scratch.
-Implementation remains pending.
 
 **Acceptance.** Make one idle child's storage unreadable. The parent opens and
 can continue independent work, other children remain usable, and the parent
 agent receives the affected child's status and reason. Its identity, data and
 unfinished obligations remain intact. After storage heals, the child becomes
 available with its original state without requiring the user to repair the
-parent chat. An unavailable dependency is never reported as completed.
+parent chat. An unavailable dependency is never reported as completed. The same
+holds for metadata that cannot be parsed.
 
 ### R05 Goal blocking after transient failure
 
@@ -742,6 +790,34 @@ its session runs again.
 **Discuss.** Whether waiting messages, a cut-off turn or an active goal bring a
 session back after an ordinary restart of the machine, and what becomes of the
 setting then.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### R11 A session whose own job file is damaged
+
+**Current behavior.** A session whose own `jobs.jsonl` is damaged before its last
+line does not start. Messages sent to it keep waiting, and nothing in the client
+says why. No file changes: the conversation and the job file stay whole on disk.
+A cut-off last line and zero bytes at the end do not count as damage; the next
+append cuts them. A delegate's damaged job file sets only that delegate aside
+([R04](#r04-idle-child-blocks-parent-restore)).
+
+**Evidence.** The start reads the file twice and fails on either read:
+`repairStableWatchStoreForBootstrap` in
+[delegate_tree_watch.go](../../agent/delegate_tree_watch.go), and the job manager
+that [session_init.go](../../agent/session_init.go) opens.
+
+**Discuss.** How the conversation opens while the damaged file stays as it is.
+Two ways are known:
+
+- A second file takes the new commands. Background work goes on, but every
+  reader of the job file, older daemons among them, has to know the second file,
+  and it needs a rule for the day the first one is repaired.
+- The session opens without its job list. The conversation goes on and the saved
+  form stays the same, but the session can start no background command, watch or
+  delegate until the file is repaired, and every caller that expects a job
+  manager has to handle its absence.
 
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.

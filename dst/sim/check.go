@@ -225,7 +225,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if x.State == "uncertain" && web && len(x.Controls) > 0 && r.stoppedAfter(c, markerOf(x.Text)) {
 					continue // docs/product/message-recovery.md: the Stop wins, and the person decides about it
 				}
-				if x.State == "uncertain" && !r.unknowable(id, markersIn(x.Text)) {
+				if x.State == "uncertain" && r.versions.tellsServed(c) && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
 					w.fault("stuck", what)
 				}
@@ -238,7 +238,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if (x.State == "queued" || x.State == "held") && parked {
 					continue // Stop holds it until the person writes again
 				}
-				if x.State == "held" && r.stoppedAfter(c, markerOf(x.Text)) {
+				if x.State == "held" && (r.stoppedAfter(c, markerOf(x.Text)) || r.answerStopped(c, id, x.Text)) {
 					continue // it had not left the device when Stop was pressed, and waits for the person to send it
 				}
 				if x.State == "sending" || x.State == "queued" || x.State == "waiting" || x.State == "held" {
@@ -348,10 +348,10 @@ func (r *Runner) keepsSeen(list []Listed) bool {
 // It does not in an older version, nor of a session without a daemon or of
 // which no turn has ended: then every device goes by what it showed itself.
 func (r *Runner) knowsSeen(ref string) bool {
-	if hub := r.versions.hub(); slices.Contains(hub, "seen") || slices.Contains(hub, "facts") {
+	c := r.chatOf(ref)
+	if hubs := r.versions.between(c); slices.Contains(hubs, "seen") || slices.Contains(hubs, "facts") {
 		return false
 	}
-	c := r.chatOf(ref)
 	if c == nil || c.File == "" || c.Daemon == nil || c.Daemon.Exited {
 		return false
 	}
@@ -624,10 +624,20 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 // stoppedAfter reports whether somebody pressed Stop, or ended the session, after a
 // message was written.
 func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
-	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool {
-			return e.Session == c.ID && (e.Why == "stopped" || e.Why == "closed" || e.Why == "ended") && e.At >= s.At
-		})
+	return slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && r.stoppedSince(c, s.At) })
+}
+
+// answerStopped reports the same of an answer that a client holds. The question
+// may be much older than its answer.
+func (r *Runner) answerStopped(c *Chat, client, text string) bool {
+	return slices.ContainsFunc(r.picked, func(a pickedAnswer) bool {
+		return a.client == client && a.ref == r.refOf(c) && strings.HasPrefix(text, "[answers]\n1. ["+a.header+"]") && r.stoppedSince(c, a.at)
+	})
+}
+
+func (r *Runner) stoppedSince(c *Chat, from int64) bool {
+	return slices.ContainsFunc(r.Ends, func(e End) bool {
+		return e.Session == c.ID && (e.Why == "stopped" || e.Why == "closed" || e.Why == "ended") && e.At >= from
 	})
 }
 
@@ -818,8 +828,19 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			w.known("a daemon died while its disk took nothing", what)
 			continue
 		}
+		ended := time.Duration(c.Ended) * time.Microsecond
+		if w.hadBadDisk(ended, ended+time.Second) && slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool {
+			return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try
+		}) {
+			w.known("asked again as the disk took nothing", what)
+			continue
+		}
 		if r.cutInTurn(c) {
 			w.known("between syncs", what)
+			continue
+		}
+		if at := slices.IndexFunc(r.chats(), func(x *Chat) bool { return x.ID == c.Session }); at >= 0 && r.endedByDisk(records[r.chats()[at].Slot], c) {
+			w.known("a full disk ended a turn that no message had begun", what)
 			continue
 		}
 		w.fault("lost", what)
@@ -893,6 +914,20 @@ func (r *Runner) diedUnsaved(session string, from, to time.Duration) bool {
 			at := time.Duration(e.At) * time.Microsecond
 			return e.Why == "died" && e.Session == session && at >= t.from && at <= t.to
 		})
+	})
+}
+
+// endedByDisk reports whether the disk took nothing when an answer was to be
+// saved, and its turn, which a notice had begun, is saved as one that failed.
+// The daemon runs only the turn of a message again (endTurnCutByDisk).
+func (r *Runner) endedByDisk(rec *Record, c *Call) bool {
+	from, to := time.Duration(c.At)*time.Microsecond, time.Duration(c.Ended)*time.Microsecond+time.Second
+	if rec == nil || !slices.ContainsFunc(r.W.troubles, func(t *trouble) bool { return t.what == "full disk" && t.to >= from && t.from <= to }) {
+		return false
+	}
+	return slices.ContainsFunc(rec.Entries, func(end Entry) bool {
+		at := end.At.Sub(Epoch)
+		return end.Broken != "" && at >= from && at <= to && !slices.ContainsFunc(rec.Entries, func(e Entry) bool { return e.Turn == end.Turn && e.Kind == "USER_INPUT" })
 	})
 }
 

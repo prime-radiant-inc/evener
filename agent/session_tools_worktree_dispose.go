@@ -267,6 +267,7 @@ func (s *Session) disposeStableExecute(ctx context.Context, run worktree.GitRunn
 		runtime = sub.sess
 	}
 	s.delegateController.detachReleasedLaneRuntime(id, runtime)
+	s.publishReleasedWatchActivity(runtime)
 	lane := isolationLane{delegateID: id, path: lanePath, branch: branch}
 	if branch == "" {
 		// A lane record that reaches disposal without a resolved branch (a

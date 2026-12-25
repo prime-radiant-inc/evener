@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -126,18 +127,6 @@ func (jm *jobManager) noteWatchActivity(receiver string) {
 	jm.watchActivityReceivers[receiver] = struct{}{}
 	jm.watchActivityMu.Unlock()
 }
-
-// publishReleasedWatches tells the receivers of every watch that its armed
-// state moved: once the runtime is released, nothing proves that it is armed.
-func (jm *jobManager) publishReleasedWatches() {
-	jm.mu.Lock()
-	for _, cfg := range jm.watches {
-		jm.noteWatchActivity(cfg.receiverSessionID)
-	}
-	jm.mu.Unlock()
-	jm.publishWatchActivity()
-}
-
 func (jm *jobManager) publishWatchActivity() {
 	jm.publishWatchActivityContext(noBound)
 }
@@ -158,11 +147,7 @@ func (jm *jobManager) publishWatchActivityContext(ctx context.Context) {
 	if jm == nil || jm.retirementOwner == nil {
 		return
 	}
-	jm.watchActivityMu.Lock()
-	receivers := jm.watchActivityReceivers
-	jm.watchActivityReceivers = nil
-	jm.watchActivityMu.Unlock()
-	for receiver := range receivers {
+	for receiver := range jm.takeWatchActivity() {
 		if !jm.retirementOwner.emitSessionActivityChangedBounded(ctx, receiver, appwire.SessionActivityResourceWatches) {
 			// The bounded send expired with the receiver's invalidation still
 			// in it. Dropping it here is permanent: the set was cleared before
@@ -174,6 +159,40 @@ func (jm *jobManager) publishWatchActivityContext(ctx context.Context) {
 		}
 	}
 }
+
+// takeWatchActivity claims the receivers whose watch activity awaits a flush.
+func (jm *jobManager) takeWatchActivity() map[string]struct{} {
+	jm.watchActivityMu.Lock()
+	defer jm.watchActivityMu.Unlock()
+	receivers := jm.watchActivityReceivers
+	jm.watchActivityReceivers = nil
+	return receivers
+}
+
+// publishReleasedWatchActivity invalidates the receivers of the watches the
+// released runtimes held: only a live runtime proves a watch armed, so its
+// release changes what a read says. Call it once the controller no longer names
+// the runtimes, with no lock held. s publishes because a released runtime's own
+// stream may already be closed.
+func (s *Session) publishReleasedWatchActivity(released ...*Session) {
+	receivers := make(map[string]struct{})
+	for _, runtime := range released {
+		if runtime == nil || runtime.jobManager == nil {
+			continue
+		}
+		jm := runtime.jobManager
+		jm.mu.Lock()
+		for _, cfg := range jm.watches {
+			jm.noteWatchActivity(cfg.receiverSessionID)
+		}
+		jm.mu.Unlock()
+		maps.Copy(receivers, jm.takeWatchActivity())
+	}
+	for receiver := range receivers {
+		s.emitSessionActivityChanged(receiver, appwire.SessionActivityResourceWatches)
+	}
+}
+
 func (jm *jobManager) noteAcceptedWatchEvents(batch []jobstore.Event) {
 	for _, event := range batch {
 		if event.Kind == jobstore.EventWatchRegistered && event.Watch != nil {
