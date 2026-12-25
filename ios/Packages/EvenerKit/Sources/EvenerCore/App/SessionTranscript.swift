@@ -293,6 +293,7 @@ public final class SessionTranscript {
     }
 
     func rows(inLocatedHistory turns: [TurnModel], hasEarlier: Bool) -> [TranscriptRow] {
+        let turns = thread.model?.settlingCutOffCalls(turns) ?? turns
         let timeline = TranscriptTimelineCache().timeline(turns: turns, openAskCalls: [], cwd: thread.model?.cwd, verbosity: verbosity)
         return TranscriptRows.session(timeline, turns: turns, olderToLoad: hasEarlier, calendar: calendar, verbosity: verbosity)
     }

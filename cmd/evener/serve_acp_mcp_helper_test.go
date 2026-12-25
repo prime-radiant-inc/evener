@@ -621,9 +621,7 @@ func TestServeACPMCPSettingsManagedOptInKeepsGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run='^TestServeACPWirePeer$' -- 'acp-wire-peer'\n", f.exe)
-	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(bin, "codex-acp"), script)
 	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses-managed.toml"), []byte("enabled=['codex']\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -22,27 +21,24 @@ import (
 // good, and a save after a failed step keeps everything it restored instead
 // of trimming to the job's own build, so a main run that failed the budget
 // would save an ever larger entry.
-func TestGoCacheSavePrecedesTheTimingBudgetGate(t *testing.T) {
-	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
-	for _, job := range []string{"web-unit", "tests-parts"} {
-		saveIndex, budgetIndex := -1, -1
-		for i, step := range jobs[job].Steps {
-			switch {
-			case step.Uses == "./.github/actions/go-cache-save":
-				saveIndex = i
-			case strings.HasPrefix(step.Name, "Timing budget"):
-				budgetIndex = i
-			}
+func TestNoLaneSavesItsGoCacheAfterTheTimingBudget(t *testing.T) {
+	budgeted := 0
+	for name, job := range readCacheWorkflow(t, ".github/workflows/ci.yml") {
+		budget := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool {
+			return strings.Contains(step.Run, "test-timing-budget.sh --check")
+		})
+		if budget < 0 {
+			continue
 		}
-		if budgetIndex == -1 {
-			t.Fatalf("%s: no timing budget step", job)
+		budgeted++
+		if slices.ContainsFunc(job.Steps[budget:], func(step cacheWorkflowStep) bool {
+			return step.Uses == "./.github/actions/go-cache-save"
+		}) {
+			t.Errorf("%s: go-cache-save runs after the timing budget; a failed budget check would save the cache untrimmed", name)
 		}
-		if saveIndex == -1 {
-			t.Fatalf("%s: no go-cache-save step", job)
-		}
-		if saveIndex > budgetIndex {
-			t.Errorf("%s: go-cache-save (step %d) runs after the timing budget (step %d); a failed budget check would save the cache untrimmed", job, saveIndex, budgetIndex)
-		}
+	}
+	if budgeted != 1 {
+		t.Errorf("%d jobs check the timing budget, want the one that adds up every part's rows", budgeted)
 	}
 }
 
@@ -57,10 +53,13 @@ type cacheWorkflowStep struct {
 	Run  string            `yaml:"run"`
 	With map[string]string `yaml:"with"`
 	Env  map[string]string `yaml:"env"`
+
+	ContinueOnError bool `yaml:"continue-on-error"`
 }
 
 type cacheWorkflowJob struct {
 	If          string            `yaml:"if"`
+	Env         map[string]string `yaml:"env"`
 	Permissions map[string]string `yaml:"permissions"`
 	Strategy    struct {
 		Matrix map[string]any `yaml:"matrix"`
@@ -140,6 +139,8 @@ func expandMatrix(text string, cell map[string]string) string {
 var (
 	matrixCondition    = regexp.MustCompile(`matrix\.(\w+)\s*==\s*'([^']*)'`)
 	matrixNegCondition = regexp.MustCompile(`matrix\.(\w+)\s*!=\s*'([^']*)'`)
+	matrixPrefix       = regexp.MustCompile(`(!?)startsWith\(matrix\.(\w+),\s*'([^']*)'\)`)
+	matrixMember       = regexp.MustCompile(`contains\(fromJSON\('([^']*)'\),\s*matrix\.(\w+)\)`)
 )
 
 // stepRunsInCell reports whether a step's matrix conditions, if any, hold in
@@ -155,6 +156,16 @@ func stepRunsInCell(step cacheWorkflowStep, cell map[string]string) bool {
 			return false
 		}
 	}
+	for _, match := range matrixPrefix.FindAllStringSubmatch(step.If, -1) {
+		if strings.HasPrefix(cell[match[2]], match[3]) == (match[1] == "!") {
+			return false
+		}
+	}
+	for _, match := range matrixMember.FindAllStringSubmatch(step.If, -1) {
+		if !strings.Contains(match[1], strconv.Quote(cell[match[2]])) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -166,15 +177,6 @@ func restoredKind(step cacheWorkflowStep) string {
 		return step.With["kind"]
 	case "./.github/actions/setup-toolchain":
 		return step.With["go-cache-kind"]
-	}
-	return ""
-}
-
-// fallbackKind is the retired kind a setup-toolchain step also restores when
-// its own kind has no entry, or "" when it restores no fallback.
-func fallbackKind(step cacheWorkflowStep) string {
-	if step.Uses == "./.github/actions/setup-toolchain" {
-		return step.With["go-cache-fallback-kind"]
 	}
 	return ""
 }
@@ -227,142 +229,78 @@ func TestEveryRestoredGoCacheKindIsSaved(t *testing.T) {
 	}
 }
 
-// agent-1 and agent-2 build the same agent -race test binary and the same
-// evener-dev runner; they differ only in which shards run, and only agent-2
-// also compiles the module's subpackages (run-module-tests.sh sends them to
-// the last part). One kind saved by agent-2 therefore holds every entry
-// agent-1 compiles. Two kinds duplicate that build per main push: the
-// duplicate added about 0.75GB to a two-generation peak that already exceeds
-// the 10GB budget, so dropping it lowers the pressure that evicts small
-// never-restored kinds.
-func TestAgentRaceLanesShareOneCacheKind(t *testing.T) {
-	jobs := readCacheWorkflow(t, ".github/workflows/ci.yml")
-	job, ok := jobs["race-module-shards"]
-	if !ok {
-		t.Fatal("ci.yml has no race-module-shards job")
+// Every part of a split lane restores one Go cache kind, and one part saves it.
+// A kind per part would hold most of the same build again, in a cache fleet
+// that already presses on the repository's 10GB limit. go-cache-save keeps
+// only what the saving job used, so where the parts build different things the
+// saver also builds what the others build: otherwise they would compile it on
+// every run.
+func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
+	type sharedKind struct {
+		parts, savers []string
+		// fills is what the saver runs, on a main push only, to build what the
+		// other parts build.
+		fills string
 	}
-	restored := map[string]map[string]bool{}
-	saved := map[string]map[string]bool{}
-	fallback := map[string]string{}
-	for _, cell := range matrixCells(job) {
-		scope := cell["scope"]
-		restored[scope] = map[string]bool{}
-		saved[scope] = map[string]bool{}
-		kind := ""
-		for _, step := range job.Steps {
-			if !stepRunsInCell(step, cell) {
-				continue
-			}
-			if k := fallbackKind(step); k != "" {
-				fallback[scope] = expandMatrix(k, cell)
-			}
-			if k := restoredKind(step); k != "" {
-				kind = expandMatrix(k, cell)
-				restored[scope][kind] = true
-			}
-			if step.Uses == "./.github/actions/go-cache-save" {
-				if kind == "" {
-					t.Errorf("race-module-shards %s: go-cache-save runs with no go-cache-restore before it", scope)
+	kinds := map[string]*sharedKind{}
+	for name, job := range readCacheWorkflow(t, ".github/workflows/ci.yml") {
+		if len(job.Strategy.Matrix) == 0 {
+			continue
+		}
+		for _, cell := range matrixCells(job) {
+			part := name + "/" + strings.Join(slices.Collect(maps.Values(cell)), ",")
+			kind, fills := "", ""
+			for _, step := range job.Steps {
+				if !stepRunsInCell(step, cell) {
 					continue
 				}
-				saved[scope][kind] = true
+				if k := restoredKind(step); k != "" {
+					kind = expandMatrix(k, cell)
+					if kinds[kind] == nil {
+						kinds[kind] = &sharedKind{}
+					}
+					kinds[kind].parts = append(kinds[kind].parts, part)
+				}
+				if step.Run != "" && strings.Contains(step.If, "github.event_name == 'push'") {
+					fills = step.Run
+				}
+				if step.Uses == "./.github/actions/go-cache-save" {
+					kinds[kind].savers = append(kinds[kind].savers, part)
+					kinds[kind].fills = fills
+				}
 			}
 		}
 	}
-	for _, scope := range []string{"agent-1", "agent-2"} {
-		if got := restored[scope]; len(got) != 1 || !got["race-agent"] {
-			t.Errorf("race-module-shards %s restores %v, want the one shared kind race-agent", scope, got)
+	for kind, k := range kinds {
+		if len(k.savers) != 1 {
+			t.Errorf("Go cache kind %s, restored by %v, is saved by %v; want one saver", kind, k.parts, k.savers)
 		}
 	}
-	if saved["agent-1"]["race-agent"] {
-		t.Error("agent-1 saves race-agent; agent-2 holds the superset of agent-1's build, so only agent-2 should save it")
-	}
-	if !saved["agent-2"]["race-agent"] {
-		t.Error("agent-2 does not save race-agent, the only kind the agent shards restore")
-	}
-	// The old race-agent-2 entry is the only warm cache either shard can use
-	// until agent-2 saves the shared kind on main, so both agent cells restore
-	// it as a fallback; otherwise every run between the change and that save
-	// builds the whole race binary cold.
-	for _, scope := range []string{"agent-1", "agent-2"} {
-		if fallback[scope] != "race-agent-2" {
-			t.Errorf("race-module-shards %s restores fallback %q, want the retired kind race-agent-2", scope, fallback[scope])
+	// The web parts build one binary between them.
+	for kind, want := range map[string]struct {
+		parts int
+		fills []string
+	}{
+		"race-root-hub":  {4, []string{"go test -exec true ./cmd/evener", "go test -race -exec true ./server"}},
+		"race-root-rest": {5, []string{"go test -race -exec true", "CGO_ENABLED=0 go build", "go test -trimpath"}},
+		"race-agent":     {4, []string{"go test -race -exec true ./...", "go build ."}},
+		"tests-root":     {7, []string{"go test -exec true ./...", "CGO_ENABLED=0 go build", "go test -trimpath"}},
+		"tests-nonroot":  {3, []string{"cd agent && go test -exec true ./... && go build .", "CGO_ENABLED=0 go build"}},
+		"fuzz":           {2, []string{"make fuzz FUZZ_PART=others"}},
+		"static-build":   {3, []string{"make vet && GOOS=windows make vet"}},
+		"lint-golangci":  {6, []string{"make lint-golangci"}},
+		"lint-tagged":    {3, []string{"make lint-evenerfuzz lint-eval"}},
+	} {
+		k := kinds[kind]
+		if k == nil || len(k.parts) != want.parts {
+			t.Errorf("Go cache kind %s: %+v, want %d parts", kind, k, want.parts)
+			continue
 		}
-	}
-	if fallback["nonagent"] != "" {
-		t.Errorf("race-module-shards nonagent restores fallback %q, want none", fallback["nonagent"])
-	}
-	if got := restored["nonagent"]; len(got) != 1 || !got["race-nonagent"] {
-		t.Errorf("race-module-shards nonagent restores %v, want race-nonagent", got)
-	}
-	if !saved["nonagent"]["race-nonagent"] {
-		t.Error("nonagent does not save race-nonagent, the only kind it restores")
-	}
-}
-
-// The shared race-agent kind has no main entry until agent-2 saves one, so
-// go-cache-restore must also try the retired kind's prefix. The test runs the
-// action's own key-resolution script with the input the shards pass, so a
-// restore-keys expression that ignores the fallback fails it.
-func TestGoCacheRestoreTriesTheFallbackKind(t *testing.T) {
-	if _, err := exec.LookPath("bash"); err != nil {
-		t.Skipf("bash not installed: %v", err)
-	}
-	steps := readActionSteps(t, ".github/actions/go-cache-restore/action.yml")
-	var resolve, restore cacheWorkflowStep
-	for _, step := range steps {
-		switch step.Name {
-		case "Resolve Go cache keys":
-			resolve = step
-		case "Restore Go build cache":
-			restore = step
+		for _, fill := range want.fills {
+			if !strings.Contains(k.fills, fill) {
+				t.Errorf("Go cache kind %s: %v runs %q for the other parts, want %q", kind, k.savers, k.fills, fill)
+			}
 		}
-	}
-	if resolve.Run == "" || restore.Uses == "" {
-		t.Fatal("go-cache-restore has no key-resolution or restore step")
-	}
-	if got := resolve.Env["FALLBACK_KIND"]; got != "${{ inputs.fallback-kind }}" {
-		t.Errorf("key resolution reads FALLBACK_KIND %q, want the fallback-kind input", got)
-	}
-	if got := restore.With["restore-keys"]; got != "${{ steps.keys.outputs.restore-keys }}" {
-		t.Errorf("Restore Go build cache restore-keys %q, want the resolved keys", got)
-	}
-	goEnv := func(name string) string {
-		t.Helper()
-		out, err := exec.Command("go", "env", name).Output()
-		if err != nil {
-			t.Fatalf("go env %s: %v", name, err)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	suffix := "ubuntu24-" + goEnv("GOARCH") + "-" + goEnv("GOVERSION") + "-"
-	resolved := func(fallback string) string {
-		t.Helper()
-		dir := t.TempDir()
-		outputPath := filepath.Join(dir, "output")
-		cmd := exec.Command("bash", "-c", resolve.Run)
-		cmd.Env = append(os.Environ(),
-			"KIND=race-agent",
-			"FALLBACK_KIND="+fallback,
-			"ImageOS=ubuntu24",
-			"GITHUB_OUTPUT="+outputPath,
-			"GITHUB_ENV="+filepath.Join(dir, "env"),
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("key resolution with fallback %q: %v\n%s", fallback, err, out)
-		}
-		data, err := os.ReadFile(outputPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
-	}
-	shared, fallback := "go-race-agent-"+suffix, "go-race-agent-2-"+suffix
-	if got, want := resolved("race-agent-2"), "restore-keys<<EOF\n"+shared+"\n"+fallback+"\nEOF\n"; !strings.Contains(got, want) {
-		t.Errorf("keys with a fallback:\n%s\nwant a restore-keys block\n%s", got, want)
-	}
-	if got, want := resolved(""), "restore-keys="+shared+"\n"; !strings.Contains(got, want) {
-		t.Errorf("keys without a fallback:\n%s\nwant %q", got, want)
 	}
 }
 

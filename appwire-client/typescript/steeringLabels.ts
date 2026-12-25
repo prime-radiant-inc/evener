@@ -8,8 +8,8 @@
 //
 // The table is exhaustive over the generated union, less the kinds that never
 // show as a labelled steer: current-task and task-list, which the tasks
-// surfaces own (SUPPRESSED below), and notification, which renders as its
-// cards. Adding a kind in Go and regenerating fails the build here until it
+// surfaces own (SUPPRESSED below), and notification and session-message, which
+// render as their cards. Adding a kind in Go and regenerating fails the build here until it
 // is given a label, so what the clients say cannot drift from what the
 // daemon sends.
 
@@ -18,7 +18,7 @@ import type { SteeringKind } from "./types.gen";
 type SuppressedSteeringKind = "current-task" | "task-list";
 
 /** The daemon steer kinds that show as a labelled steer. */
-export type LabelledSteeringKind = Exclude<SteeringKind, SuppressedSteeringKind | "notification">;
+export type LabelledSteeringKind = Exclude<SteeringKind, SuppressedSteeringKind | "notification" | "session-message">;
 
 /** The label each shown daemon steer folds to. Plain words (spec 5): what the
  * steer did, not the engine's name for it. */
@@ -79,12 +79,22 @@ export function isParentSteer(source: string | undefined): boolean {
   return source === "parent";
 }
 
+// A message another session on the hub sent (events.SteeringSourcePeer).
+const FROM_SESSION = "From another session";
+
+/** Whether another agent wrote a steer: the session's parent, or another
+ * session. It is part of the conversation, never daemon plumbing to hide. */
+export function isAgentSteer(source: string | undefined): boolean {
+  return isParentSteer(source) || source === "peer";
+}
+
 /** The label a steer folds to in both clients: "From parent" for a steer from
- * the session's parent agent; otherwise "System steered: <what it did>", or a
+ * the session's parent agent, "From another session" for another session's; otherwise "System steered: <what it did>", or a
  * bare "System steered" for a kind with no label, since a colon promises a
  * value. */
 export function steeringLabel(kind: string | undefined, source?: string): string {
   if (isParentSteer(source)) return FROM_PARENT;
+  if (isAgentSteer(source)) return FROM_SESSION;
   const label = steeringKindLabel(kind);
   return label === undefined ? STEERED : `${STEERED}: ${label}`;
 }

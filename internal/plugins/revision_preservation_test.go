@@ -22,7 +22,7 @@ type publishedRevisionFixture struct {
 	tree    migrationTree
 }
 
-func newPublishedRevisionFixture(t *testing.T, unversioned bool) publishedRevisionFixture {
+func newPublishedRevisionFixture(t *testing.T) publishedRevisionFixture {
 	t.Helper()
 	skipWithoutGit(t)
 	root := t.TempDir()
@@ -32,17 +32,12 @@ func newPublishedRevisionFixture(t *testing.T, unversioned bool) publishedRevisi
 		"scripts/start.sh": "#!/bin/sh\nprintf 'old\\n'\n",
 		"resource.txt":     "old companion resource",
 	})
-	if !unversioned {
-		makeGitRepo(t, pluginRepo, "README.md", "first")
-	}
+	makeGitRepo(t, pluginRepo, "README.md", "first")
 	marketRepo := filepath.Join(root, "market")
 	if err := os.MkdirAll(filepath.Join(marketRepo, ".claude-plugin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	source := `{"source":"url","url":"` + pluginRepo + `"}`
-	if unversioned {
-		source = `{"source":"directory","path":"` + pluginRepo + `"}`
-	}
 	catalog := `{"name":"acme","owner":{"name":"o"},"plugins":[{"name":"widget","source":` + source + `}]}`
 	if err := os.WriteFile(filepath.Join(marketRepo, ".claude-plugin", "marketplace.json"), []byte(catalog), 0o644); err != nil {
 		t.Fatal(err)
@@ -77,7 +72,7 @@ func (f publishedRevisionFixture) assertRegistryTarget(t *testing.T, target Inst
 }
 
 func TestPublishedRevisionSurvivesRevisit(t *testing.T) {
-	f := newPublishedRevisionFixture(t, false)
+	f := newPublishedRevisionFixture(t)
 	oldSHA := f.entry.GitCommitSha
 	if oldSHA == "" || f.entry.InstallPath != f.manager.pluginCacheDir("acme", "widget", oldSHA) {
 		t.Fatalf("first revision must use its SHA: %+v", f.entry)
@@ -114,35 +109,33 @@ func TestPublishedRevisionSurvivesRevisit(t *testing.T) {
 	}
 }
 
-func TestPublishedRevisionSurvivesUnversionedInstall(t *testing.T) {
-	f := newPublishedRevisionFixture(t, true)
-	if f.entry.GitCommitSha != "" {
-		t.Fatalf("directory plugin source unexpectedly has SHA: %+v", f.entry)
+// TestEmptySHACommitPublishesDistinctRevisions pins publication of a staged
+// tree with no revision id: each commit takes a fresh revision directory,
+// never the reusable unknown destination, and an earlier one stays intact.
+func TestEmptySHACommitPublishesDistinctRevisions(t *testing.T) {
+	m := NewManager(t.TempDir())
+	publish := func(body string) string {
+		t.Helper()
+		staging := filepath.Join(t.TempDir(), "staging")
+		writeTestFile(t, filepath.Join(staging, "resource.txt"), body)
+		final, err := m.commitStaged("acme", "widget", staging, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return final
 	}
-	if f.entry.InstallPath == f.manager.pluginCacheDir("acme", "widget", "unknown") {
-		t.Fatal("unversioned install claimed the reusable unknown destination")
-	}
-	if err := os.WriteFile(filepath.Join(f.source, "resource.txt"), []byte("new companion resource"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	replacement, err := f.manager.Install(context.Background(), "widget", "acme")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if replacement.InstallPath == f.entry.InstallPath {
+	first := publish("old companion resource")
+	second := publish("new companion resource")
+	if first == second {
 		t.Fatal("publication reused a protected destination")
 	}
-	f.assertIntact(t)
-	got, err := os.ReadFile(filepath.Join(replacement.InstallPath, "resource.txt"))
-	if err != nil || string(got) != "new companion resource" {
-		t.Fatalf("replacement resource = %q, %v", got, err)
+	for _, final := range []string{first, second} {
+		if final == m.pluginCacheDir("acme", "widget", "unknown") {
+			t.Fatal("an unversioned commit claimed the reusable unknown destination")
+		}
 	}
-	reg, err := LoadRegistry(f.manager.registryPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if entries := reg.Plugins[registryKey("widget", "acme")]; len(entries) != 1 || entries[0].InstallPath != replacement.InstallPath {
-		t.Fatalf("replacement not registered: %+v", entries)
+	if got, err := os.ReadFile(filepath.Join(first, "resource.txt")); err != nil || string(got) != "old companion resource" {
+		t.Fatalf("earlier revision = %q, %v", got, err)
 	}
 }
 
@@ -183,7 +176,7 @@ func TestPublishedRevisionSurvivesPublicationFailure(t *testing.T) {
 	for _, mode := range []string{"install", "upgrade", "revisit"} {
 		for _, fault := range faults {
 			t.Run(mode+"/"+fault.name, func(t *testing.T) {
-				f := newPublishedRevisionFixture(t, false)
+				f := newPublishedRevisionFixture(t)
 				target := f.entry
 				if mode == "upgrade" || mode == "revisit" {
 					advanceGitRepo(t, f.source, "resource.txt", "new companion resource")
@@ -238,7 +231,7 @@ func TestPublishedRevisionSurvivesPublicationFailure(t *testing.T) {
 func TestPublishedRevisionNestedLegacyStagingSurvives(t *testing.T) {
 	for _, operation := range []string{"install", "upgrade", "unchanged-upgrade"} {
 		t.Run(operation, func(t *testing.T) {
-			f := newPublishedRevisionFixture(t, false)
+			f := newPublishedRevisionFixture(t)
 			f.manager.Stderr = io.Discard
 			trees := plantMigrationRevisions(t, f.manager, "acme/widget/.staging", "gadget")
 			unregistered := f.manager.pluginCacheDir("acme/widget/.staging", "unregistered", "old")

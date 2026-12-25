@@ -723,3 +723,29 @@ test("two byte-identical job-notification blocks in one steer render two distinc
     spy.mockRestore();
   }
 });
+
+test.each([
+  ["local:me", "local:sender"],
+  ["remote:me", "remote:sender"],
+])("a message to %s from another session shows its sender and text, and opens %s", async (sessionRef, sender) => {
+  workspaceStore.setState({
+    panes: [{ id: "main", type: "session", params: { ref: sessionRef }, slot: "main" }],
+    focusedPaneId: "main",
+  });
+  const text =
+    '<session-notification from="local:sender" name="Reader rows" project="evener">\nTouching it?\n</session-notification>';
+  render(
+    <SteeringItem
+      item={item({ text, source: "peer", steeringKind: "session-message" })}
+      turn={turn}
+      sessionRef={sessionRef}
+      live={false}
+    />,
+  );
+  const card = screen.getByTestId("notification-card");
+  expect(card.dataset.type).toBe("session");
+  expect(card.textContent).toContain("Reader rows");
+  expect(screen.getByTestId("notification-message").textContent).toContain("Touching it?");
+  await userEvent.setup().click(card.querySelector<HTMLElement>(":scope > span button") as HTMLElement);
+  expect(workspaceStore.getState().panes.map((pane) => pane.params)).toContainEqual({ ref: sender });
+});

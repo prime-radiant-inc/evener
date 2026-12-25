@@ -19,7 +19,7 @@ import { devicePendingDeletedHubs, sweepPendingDeletedHubs } from "./pendingDele
 import { readerPositions } from "./nativeReaderPosition";
 import { forgetDocumentSummaries } from "./reader/documentSummaries";
 import { forgetDocumentsForHub } from "./reader/nativeDocumentMemory";
-import { forgetCreationForHub, releaseCreations } from "./newSession/creations";
+import { forgetCreationForHub, releaseCreations, retryUnsavedCreations } from "./newSession/creations";
 import { forgetLaunchMemoryForHub } from "./newSession/nativeLaunchMemory";
 import { forgetStopRequestsForHub } from "./subagents/nativeStopRequests";
 import { forgetSubagentTrees } from "./subagents/subagentTree";
@@ -117,7 +117,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
 			.finally(() => {
 				if (!cancelled) setLoading(false);
 			});
-		const subscription = AppState.addEventListener("change", (next) => setForeground(next === "active"));
+		const subscription = AppState.addEventListener("change", (next) => {
+			setForeground(next === "active");
+			// The app may not run again once it has left the front.
+			drafts.retryUnsaved();
+			retryUnsavedCreations();
+		});
 		return () => {
 			cancelled = true;
 			subscription.remove();

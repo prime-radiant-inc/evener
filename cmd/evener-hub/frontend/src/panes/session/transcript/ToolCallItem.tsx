@@ -9,7 +9,15 @@ import { DisplayBody } from "./tools/displayHtml";
 // descriptors registered under tools/.
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
-import { hasErrorText, isExitOnly, parseArgs, scopedDisclosureId, str, toolExitCode } from "@evener/appwire-client";
+import {
+  hasErrorText,
+  isExitOnly,
+  parseArgs,
+  qualifySessionRef,
+  scopedDisclosureId,
+  str,
+  toolExitCode,
+} from "@evener/appwire-client";
 import { memo, useEffect, useId, useLayoutEffect, useState } from "react";
 import { useThreadsStore } from "../../../stores/threads";
 import {
@@ -213,7 +221,9 @@ const ToolCallContent = memo(function ToolCallContent({
   // into the same "open ⤢" control delegate rows use, riding the
   // row's trailing slot beside any file open-beside button. parentRef is the
   // enclosing session so the opened pane keeps its way back (kata 0pzz).
-  const openTranscriptRef = descriptor.openTranscriptRef?.(item);
+  const targetRef = descriptor.openTranscriptRef?.(item);
+  const openTranscriptRef =
+    targetRef !== undefined && sessionRef !== undefined ? qualifySessionRef(targetRef, sessionRef) : targetRef;
   const openTranscriptButton =
     openTranscriptRef !== undefined ? (
       <OpenTranscriptButton transcriptRef={openTranscriptRef} parentRef={sessionRef} />

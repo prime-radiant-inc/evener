@@ -245,9 +245,7 @@ func taskFaultAppendFailure(t *testing.T, input TaskInput, failAt int) {
 		t.Fatalf("Append fault %d = %#v, %v", failAt, added, err)
 	}
 	taskFaultRequireAbsent(t, base, s.path, "failed Append persisted final file")
-	if failAt == 3 {
-		taskFaultRequireAbsent(t, base, s.path+".tmp", "rename failure left temporary file")
-	}
+	taskFaultRequireAbsent(t, base, s.path+".*", "failed save left a temporary file")
 }
 
 func taskFaultUpdateFailure(t *testing.T, input TaskInput, failAt int) {
@@ -273,9 +271,7 @@ func taskFaultUpdateFailure(t *testing.T, input TaskInput, failAt int) {
 	if len(view) != 1 || view[0].Status != TaskOpen || view[0].CompletedAt != nil {
 		t.Fatalf("failed Update replaced durable snapshot: %#v", view)
 	}
-	if failAt == 3 {
-		taskFaultRequireAbsent(t, base, s.path+".tmp", "rename failure left temporary file")
-	}
+	taskFaultRequireAbsent(t, base, s.path+".*", "failed save left a temporary file")
 }
 
 func taskFaultLoadFailure(t *testing.T, input TaskInput, failAt int) {
@@ -311,11 +307,11 @@ func taskFaultPlan(failAt int) []byte {
 	return plan
 }
 
-func taskFaultRequireAbsent(t *testing.T, fs afero.Fs, path, message string) {
+func taskFaultRequireAbsent(t *testing.T, fs afero.Fs, pattern, message string) {
 	t.Helper()
-	exists, err := afero.Exists(fs, path)
-	if err != nil || exists {
-		t.Fatalf("%s: exists=%v err=%v", message, exists, err)
+	left, err := afero.Glob(fs, pattern)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("%s: %q, %v", message, left, err)
 	}
 }
 

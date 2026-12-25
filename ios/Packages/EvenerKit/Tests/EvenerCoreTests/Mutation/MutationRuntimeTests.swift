@@ -453,6 +453,58 @@ struct MutationRuntimeTests {
         #expect(sent.clientMutationId == record.clientMutationId)
     }
 
+    enum LeavesTheQueue: CaseIterable {
+        case beforeTheRefusal, afterTheRefusal, betweenLaunches
+    }
+
+    /// The hub refuses to steer a message whose turn ended first. The message
+    /// runs from the queue then, or was cancelled there, and must not stand
+    /// beside itself as one that was not sent.
+    @Test(arguments: LeavesTheQueue.allCases)
+    func aRefusedPromotionGoesOnceItsMessageHasLeftTheQueue(_ moment: LeavesTheQueue) async throws {
+        let runtime = try makeRuntime()
+        let ref = testTarget.ref
+        var pending = [PendingMutation(clientMutationId: "queued", queueEntryIds: ["entry-1"])]
+        connection.on(.evenerThreadHistoryRead) { _ in
+            var read = historyRead(status: ThreadStatusValue.active)
+            read.thread.evener.pendingMutations = pending
+            return read
+        }
+        connection.on(.turnPromoteQueuedAsSteer) { params -> TurnPromoteQueuedAsSteerResponse in
+            if moment == .beforeTheRefusal { pending = [] }
+            throw mutationError(params.clientMutationId, outcome: .notAccepted)
+        }
+        runtime.start()
+        #expect(await settled { connection.isFollowed })
+        let steer = try runtime.submit(
+            .promote(index: 0, entryId: "entry-1"), to: testTarget, input: [], display: text("hello"),
+            barrier: runtime.stopBarrier(for: ref))
+        #expect(await settled { runtime.store.recovery(steer.clientMutationId) != nil })
+        if moment == .beforeTheRefusal {
+            #expect(await settled { runtime.refused(for: ref).isEmpty })
+            return
+        }
+
+        // While the message waits, the refusal stands.
+        await runtime.connected(generation: 1)
+        try connection.push(
+            .threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-1", ref: ref, pendingMutations: pending))
+        try connection.push(.threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-2", ref: "local:s2"))
+        for _ in 0..<50 { await Task.yield() }
+        #expect(runtime.refused(for: ref).map(\.clientMutationId) == [steer.clientMutationId])
+
+        pending = []
+        if moment == .betweenLaunches {
+            runtime.close()
+            let relaunched = try makeRuntime()
+            await relaunched.connected(generation: 1)
+            #expect(relaunched.refused(for: ref).isEmpty)
+        } else {
+            try connection.push(.threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-1", ref: ref))
+            #expect(await settled { runtime.refused(for: ref).isEmpty })
+        }
+    }
+
     @Test func anAuthoritativeReadRetiresAnAcceptedCopyItCannotName() async throws {
         let runtime = try makeRuntime()
         answerReadsAndStarts()

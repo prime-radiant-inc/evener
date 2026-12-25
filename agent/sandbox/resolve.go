@@ -1,14 +1,13 @@
 package sandbox
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"primeradiant.com/evener/agent/mcpauth"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -542,18 +541,8 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	}
 
 	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
-	masked = withEvenerStateMask(masked, host.EvenerHubStateRoot)
-	masked = withEvenerStateMask(masked, host.EvenerStateRoot)
-	masked = withMCPOAuthStoreMask(masked, host.EvenerMCPOAuthStoreRoot)
-	for _, extra := range host.EvenerAdditionalMCPOAuthStoreRoots {
-		masked = withMCPOAuthStoreMask(masked, extra)
-	}
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
-	if backend == BackendBwrap {
-		if err := prepareMCPOAuthStoreRoots(host); err != nil {
-			return ResolvedPolicy{}, err
-		}
-	}
+	masked = withResolvedMasks(withEvenerSecretMasks(masked, host, layout.WorktreeRoot, backend == BackendBwrap))
 	worktree := layout.WorktreeRoot
 
 	rp := ResolvedPolicy{
@@ -1201,140 +1190,37 @@ func filterMasked(roots []string, rp ResolvedPolicy) []string {
 	return out
 }
 
-// withEvenerStateMask adds the credential and runtime paths under the state
-// root named by raw: the daemon's own root or the hub-selected root, each
-// masked independently. Managed worktrees live under the root's projects/
-// directory and stay subject to the session's normal grants; only these
-// credential paths are masked.
-func withEvenerStateMask(masked []string, raw string) []string {
-	root := evenerStateRoot(raw)
-	if root == "" {
-		return masked
-	}
-	out := slices.Clone(masked)
-	for _, name := range []string{"auth-token", "browser-sessions.json", "auth", "run", "mcp-oauth"} {
-		p := filepath.Join(root, name)
-		if !slices.Contains(out, p) {
-			out = append(out, p)
+// withEvenerSecretMasks adds Evener's own credential paths, each as named and
+// where its symlinks lead, unless a mask already covers it. With precreate, a
+// directory that a login could create later is created now, because bubblewrap
+// masks only what exists. That is best effort: one this process cannot create
+// holds nothing to hide, and every spawn looks again.
+func withEvenerSecretMasks(masked []string, host HostFacts, worktree string, precreate bool) []string {
+	masked = slices.Clone(masked)
+	secrets := host.EvenerSecretPaths
+	if host.EvenerRunDir != "" {
+		// The run directory is masked whole, so one that also holds the home, the
+		// worktree, a temp root or a state root is left alone.
+		anchors := slices.Concat([]string{host.Home, worktree}, sharedTempRoots)
+		for _, s := range secrets {
+			anchors = append(anchors, filepath.Dir(s.Path))
+		}
+		if !NewRootGuard(anchors...).holdsAnchor(CanonicalPath(host.EvenerRunDir)) {
+			secrets = append(slices.Clip(secrets), userdirs.CredentialPath{Path: host.EvenerRunDir, Precreate: true})
 		}
 	}
-	return out
-}
-
-func evenerStateRoot(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
-	root := filepath.Clean(raw)
-	if !filepath.IsAbs(root) {
-		return ""
-	}
-	return root
-}
-
-// withMCPOAuthStoreMask adds the absolute carried MCP OAuth credential store
-// root itself. The hub resolves it before launch-env overlays, so it can sit
-// outside any state root the session's post-overlay environment names.
-func withMCPOAuthStoreMask(masked []string, raw string) []string {
-	root := mcpauth.CleanStoreRoot(raw)
-	if root == "" || slices.Contains(masked, root) {
-		return masked
-	}
-	return append(slices.Clone(masked), root)
-}
-
-// prepareMCPOAuthStoreRoots makes sure every MCP OAuth store root the session
-// actually uses has a mount point before a Linux sandbox child can read the
-// host filesystem: maskInvisible skips paths that do not resolve to an
-// existing node, and a store root created later by login would be readable
-// inside a running sandbox. Active roots are required: an absent active root
-// is created owner-only; an existing one, including a symlink to an existing
-// directory, is left to maskInvisible's resolved-path mask, while a broken
-// symlink is still refused. Fallback stores the session does not use are
-// prepared best-effort so an inactive directory under a read-only or
-// otherwise unwritable state root cannot abort startup: an absent fallback is
-// created owner-only when possible so login cannot make it readable through
-// the running sandbox, existing fallback directories stay masked, and an
-// existing broken symlink is still refused. Credential-layout validation
-// stays in OpenStore at OAuth entry points.
-func prepareMCPOAuthStoreRoots(host HostFacts) error {
-	active := activeMCPOAuthStoreRoots(host)
-	for _, root := range maskedMCPOAuthStoreRoots(host) {
-		if slices.Contains(active, root) {
-			if err := mcpauth.EnsureStoreRootMountPoint(root); err != nil {
-				return fmt.Errorf("preparing MCP OAuth store root %q for sandbox masking: %w", root, err)
+	for _, s := range secrets {
+		landing := physicalLanding(s.Path)
+		if s.Precreate && precreate {
+			_ = os.MkdirAll(landing, 0o700)
+		}
+		for _, p := range []string{s.Path, landing} {
+			if !isUnderAnyRoot(p, masked) {
+				masked = append(masked, p)
 			}
-			continue
-		}
-		if err := prepareFallbackMCPOAuthStoreRoot(root); err != nil {
-			return fmt.Errorf("preparing inactive MCP OAuth store root %q for sandbox masking: %w", root, err)
 		}
 	}
-	return nil
-}
-
-// prepareFallbackMCPOAuthStoreRoot creates an absent inactive store root
-// owner-only, tolerating an unwritable parent, while refusing an existing
-// broken symlink or other existing node that cannot be resolved.
-func prepareFallbackMCPOAuthStoreRoot(root string) error {
-	_, err := os.Lstat(root)
-	switch {
-	case err == nil:
-		return mcpauth.EnsureStoreRootMountPoint(root)
-	case errors.Is(err, os.ErrNotExist):
-		// Best effort: a read-only or otherwise unwritable state root leaves
-		// the inactive fallback absent without aborting sandbox startup.
-		_ = mcpauth.EnsureStoreRootMountPoint(root)
-		return nil
-	default:
-		// An inactive fallback under an unreadable parent cannot be created
-		// or masked, and must not abort startup.
-		return nil
-	}
-}
-
-// activeMCPOAuthStoreRoots returns the MCP OAuth store roots the session
-// actually uses: its carried host-local roots when any are set, otherwise its
-// own state-root mcp-oauth store. The hub state root's mcp-oauth directory is
-// only a fallback mask, since provider and MCP OAuth records follow the
-// XDG-derived state root.
-func activeMCPOAuthStoreRoots(host HostFacts) []string {
-	var roots []string
-	add := func(root string) {
-		if root != "" && !slices.Contains(roots, root) {
-			roots = append(roots, root)
-		}
-	}
-	add(mcpauth.CleanStoreRoot(host.EvenerMCPOAuthStoreRoot))
-	for _, extra := range host.EvenerAdditionalMCPOAuthStoreRoots {
-		add(mcpauth.CleanStoreRoot(extra))
-	}
-	if len(roots) > 0 {
-		return roots
-	}
-	if root := evenerStateRoot(host.EvenerStateRoot); root != "" {
-		add(filepath.Join(root, "mcp-oauth"))
-	}
-	return roots
-}
-
-func maskedMCPOAuthStoreRoots(host HostFacts) []string {
-	var roots []string
-	add := func(root string) {
-		if root != "" && !slices.Contains(roots, root) {
-			roots = append(roots, root)
-		}
-	}
-	add(mcpauth.CleanStoreRoot(host.EvenerMCPOAuthStoreRoot))
-	for _, extra := range host.EvenerAdditionalMCPOAuthStoreRoots {
-		add(mcpauth.CleanStoreRoot(extra))
-	}
-	for _, raw := range []string{host.EvenerHubStateRoot, host.EvenerStateRoot} {
-		if root := evenerStateRoot(raw); root != "" {
-			add(filepath.Join(root, "mcp-oauth"))
-		}
-	}
-	return roots
+	return masked
 }
 
 // withEvenerConfigMask returns the masked set with Evener's own config root in

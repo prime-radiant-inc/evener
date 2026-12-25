@@ -46,14 +46,15 @@ packages and test files do not count.
 | `EVENER_OPENAI_RESPONSES_CONTINUATION` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig` |
 | `EVENER_PPROF_ADDR` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub`, `cmdutil` |
 | `EVENER_PROVIDER` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/llmcall` |
-| `EVENER_PROVIDERS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/internal/liveeval`, `cmd/evener`, `cmd/evener-hub` and 2 more |
-| `EVENER_CREDENTIALS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `cmdutil` |
+| `EVENER_PROVIDERS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/internal/liveeval`, `cmd/evener`, `cmd/evener-hub` and 3 more |
+| `EVENER_CREDENTIALS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `envvars/userdirs` |
 | `EVENER_REASONING_EFFORT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig`, `tools/tool-fluency/cmd/evener-fluency` |
 | `EVENER_RECORD_APPWIRE` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `appwire` |
 | `EVENER_RECORD_HTTP` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub` |
 | `EVENER_FUZZ_RECORD` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `envvars` |
 | `EVENER_FUZZ_CAPTURE_ENV` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-fuzz-harvest` |
-| `EVENER_RUN_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `cmd/evener` |
+| `EVENER_RESUMED_FOR_MUTATION` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig` |
+| `EVENER_RUN_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/sandbox`, `cmd/evener` |
 | `EVENER_APPS_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `EVENER_SCRATCH_DIR` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/execenv`, `agent/sandbox` and 3 more |
 | `EVENER_STATE_DIR` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/doctor`, `cmd/evener`, `cmd/evener-doctor` and 1 more |
@@ -149,6 +150,7 @@ Dev tooling and test rigs declare these themselves.
 |---|---|---|
 | `CLAUDE_CODE_EXECUTABLE` | none | `internal/acpprofile` |
 | `CODEX_PATH` | none | `internal/acpprofile` |
+| `EVENER_AGENT_STATIC_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_FUZZ_PERSIST` | [developing-evener/fuzzing.md](../developing-evener/fuzzing.md) | `fuzz/promoter` |
 | `EVENER_HUB_LIVE_STACK_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_HUB_LIVE_STACK_WARM` | none | `internal/devtool/shardrun` |
@@ -165,6 +167,7 @@ Dev tooling and test rigs declare these themselves.
 | `EVENER_SHARD_RUN_FILE` | [developing-evener/testing.md](../developing-evener/testing.md) | `internal/devtool/shardrun` |
 | `EVENER_WEB_VITEST_JSON` | none | `cmd/evener-dev` |
 | `GITHUB_STEP_SUMMARY` | none | `cmd/evener-go-deps` |
+| `HOST_CONFIG_PROBE_CHILD` | none | `internal/loopbackguard` |
 | `SHARDRUN_PROBE_CHILD` | none | `internal/devtool/shardrun` |
 
 ## hub.toml keys
@@ -190,6 +193,7 @@ machine-managed host records are described in [the hub guide](../evener-hub.md).
 | `plugin_auto_upgrade_interval` | `12 * time.Hour` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/main_background.go` |
 | `daemon_idle_timeout` | `time.Hour` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
 | `daemon_nice` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/spawn.go` |
+| `peer_messaging` | `true` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
 | `resume_killed_sessions_on_boot` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
 | `api_log` | unset | [../internal/bundled/skills/operating-evener/references/configuration.md](../../internal/bundled/skills/operating-evener/references/configuration.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
 | `host_probe_timeout` | `10 * time.Second` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |

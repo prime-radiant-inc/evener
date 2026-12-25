@@ -361,7 +361,10 @@ struct NotificationRow: View {
                     kind: kind, event: words.event, name: facts.name, signal: words.signal, standsAlone: true,
                     identifier: identifier(kind), go: destination?.go
                 ) {
-                    NotificationEvidence(evidence: facts.evidence, complete: destination == nil)
+                    // The sender's conversation need not show what it sent, so
+                    // a session's message is read here.
+                    NotificationEvidence(
+                        evidence: facts.evidence, complete: destination == nil || notification.source == .session)
                     ForEach(facts.concerns, id: \.self) { concern in
                         Text(verbatim: String(MarkdownLinks.inline(concern).characters))
                             .textStyle(.aside)
@@ -395,7 +398,7 @@ struct NotificationRow: View {
 
     private var ownKind: DestinationKind {
         switch notification.source {
-        case .delegate: .agent
+        case .delegate, .session: .agent
         case .job: .job
         case .watch, .watchSend, .observerCallback: .watch
         }
@@ -414,14 +417,14 @@ struct NotificationRow: View {
         case .watch, .watchSend, .observerCallback:
             guard let job = notification.jobId, job != "self" else { return nil }
             return job
-        case .delegate, .job:
+        case .delegate, .session, .job:
             return nil
         }
     }
 
     private var destination: (kind: DestinationKind, go: () -> Void)? {
         switch notification.source {
-        case .delegate:
+        case .delegate, .session:
             guard let agent = scope.inlineAgent(for: notification) else { return nil }
             return (.agent, { openDelegate(agent) })
         case .job:

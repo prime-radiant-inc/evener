@@ -29,7 +29,6 @@ import (
 )
 
 const (
-	storeDirName = "mcp-oauth"
 	// ChallengeRecordTTL is the lifetime of a stored endpoint challenge
 	// observation before login and status treat it as expired.
 	ChallengeRecordTTL = 15 * time.Minute
@@ -145,7 +144,7 @@ func (s *Store) effectiveLockWaitTimeout() time.Duration {
 // StoreRootForStateDir resolves the MCP OAuth store root under an Evener state
 // directory. An empty state directory preserves an unavailable root.
 func StoreRootForStateDir(stateDir string) string {
-	return userdirs.Subdir(stateDir, storeDirName)
+	return userdirs.Subdir(stateDir, userdirs.MCPOAuthDirName)
 }
 
 // DefaultStoreRoot resolves the host's default store root from the process
@@ -294,31 +293,6 @@ func OpenStore(root string) (*Store, error) {
 		}
 	}
 	return &Store{root: root}, nil
-}
-
-// EnsureStoreRootMountPoint ensures root exists as a path a sandbox mask can
-// mount over. An absent root is created as an owner-only (0700) directory; an
-// existing path, including a symlink to an existing directory, is left for the
-// caller's resolved-path mask. It does not create or validate the credential
-// layout: OpenStore owns that at OAuth entry points. A broken or unresolvable
-// existing path is an error so the mask cannot be skipped.
-func EnsureStoreRootMountPoint(root string) error {
-	if strings.TrimSpace(root) == "" {
-		return errors.New("mcpauth: store root is required")
-	}
-	root = filepath.Clean(root)
-	_, err := os.Lstat(root)
-	switch {
-	case err == nil:
-		if _, err := filepath.EvalSymlinks(root); err != nil {
-			return fmt.Errorf("mcpauth: resolve store root %s: %w", root, err)
-		}
-		return nil
-	case errors.Is(err, os.ErrNotExist):
-		return ensureOwnerOnlyDir(root)
-	default:
-		return fmt.Errorf("mcpauth: stat store root %s: %w", root, err)
-	}
 }
 
 // EndpointKey returns the SHA-256 hex digest of a canonical endpoint, used as

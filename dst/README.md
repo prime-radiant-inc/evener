@@ -39,6 +39,10 @@ The web and Expo clients are bundled on first use. After a change to their code,
 change to the iPhone code, run `build.sh` again: a host that was built from other
 sources refuses to start.
 
+The last line counts the runs, those with problems, and those in which the model never
+finished an answer. Such a run has tried next to nothing: many of them mean that plans
+do not get as far as they should.
+
 Useful flags: `-twice` (run each plan again at other memory addresses and report a
 difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these
 features), `-want REGEX` (with `-shrink`: the problem to keep), `-keep` (copy the disk to
@@ -99,7 +103,9 @@ name and hub. The first machine's hub reaches it through the simulated `ssh`
 there; every other step finds it by its number. The link is called `ssh` in
 `cut`, `stall` and `vanish`; `far-hub` ends the other hub in some way, `reboot`
 takes the power from the machine, and `"when":{"on":"far",...}` waits for a write
-of its hub.
+of its hub. With the feature `mixed`, a step `version` on `hub`, `far-hub` or
+`daemon` (the daemons of both machines) makes those programs older: they lack what
+`text` names. The rest of their code is the same.
 
 ## Programs and conversations of other versions
 

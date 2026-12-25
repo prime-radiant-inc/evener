@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -104,30 +105,44 @@ func TestCopyTreeRefusesFIFOWithoutBlocking(t *testing.T) {
 	mkfifoAt(t, filepath.Join(src, "pipe"))
 	dst := filepath.Join(t.TempDir(), "copied")
 
-	err := withinFIFODeadline(t, "copyTree(FIFO)", func() error { return copyTree(src, dst) })
+	err := withinFIFODeadline(t, "copyTree(FIFO)", func() error { return copyTree(src, src, dst) })
 	if err == nil {
 		t.Fatal("a plugin source FIFO was copied as content")
 	}
 }
 
-// TestCopyTreeRefusesSymlinkToFIFOWithoutBlocking pins the dereferencing source
-// copy: a companion-file link that resolves to a named pipe must be refused,
-// because opening the link would otherwise block on the pipe.
-func TestCopyTreeRefusesSymlinkToFIFOWithoutBlocking(t *testing.T) {
+// TestCopyTreeKeepsSymlinkToFIFOWithoutBlocking pins the source copy over a
+// companion-file link that resolves to a named pipe elsewhere in the
+// repository: the copy never opens the pipe, so it finishes without blocking,
+// and it keeps the entry as a link, which the content audit then drops
+// because it does not resolve inside the copied plugin.
+func TestCopyTreeKeepsSymlinkToFIFOWithoutBlocking(t *testing.T) {
 	t.Parallel()
-	src := t.TempDir()
-	mkfifoAt(t, filepath.Join(src, "pipe"))
-	if err := os.Symlink("pipe", filepath.Join(src, "companion.txt")); err != nil {
+	root := t.TempDir()
+	src := filepath.Join(root, "plugin")
+	writeTestFile(t, filepath.Join(src, "README.md"), "content")
+	mkfifoAt(t, filepath.Join(root, "pipe"))
+	if err := os.Symlink(filepath.Join("..", "pipe"), filepath.Join(src, "companion.txt")); err != nil {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "copied")
 
-	err := withinFIFODeadline(t, "copyTree(linked FIFO)", func() error { return copyTree(src, dst) })
-	if err == nil {
-		t.Fatal("a companion link resolving to a FIFO was copied as content")
+	if err := withinFIFODeadline(t, "copyTree(linked FIFO)", func() error { return copyTree(root, src, dst) }); err != nil {
+		t.Fatalf("copyTree over a link to a FIFO failed: %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(dst, "companion.txt")); !os.IsNotExist(statErr) {
-		t.Fatalf("the refused companion link was materialized: %v", statErr)
+	info, err := os.Lstat(filepath.Join(dst, "companion.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the companion link to a FIFO was materialized as %v", info.Mode())
+	}
+	dropped, err := auditPluginContent(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(dropped, []string{"companion.txt"}) {
+		t.Fatalf("audit dropped %v, want the companion link", dropped)
 	}
 }
 

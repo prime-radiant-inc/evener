@@ -1878,15 +1878,8 @@ export function applyReadModel<M extends ThreadModel>(
       olderFrontier = olderFrontierOf(model);
     } else if (oldest && (!window || comparePositions(oldest, window[0]) < 0)) {
       // Same rule as applyReadResponse: only a KNOWN held frontier outlives
-      // the read's own. A held end of history (no cursor) holds only for rows
-      // that reach the window: without the window's first item, rows may be
-      // missing between the two, and the read's cursor pages back through them.
-      const missingBetween =
-        model.olderCursor === undefined &&
-        fresh.olderCursor !== undefined &&
-        window !== undefined &&
-        !held.turns.some((turn) => turn.items.some((item) => comparePositions(item.position, window[0]) === 0));
-      if (olderFrontierOf(model) !== "unknown" && !missingBetween) {
+      // the read's own.
+      if (olderFrontierOf(model) !== "unknown") {
         olderCursor = model.olderCursor;
         olderFrontier = olderFrontierOf(model);
       }

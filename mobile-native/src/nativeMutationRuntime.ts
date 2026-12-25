@@ -148,7 +148,16 @@ function intentFor(request: NativeMutationRequest): MutationIntent {
 					...(composer.mentions === undefined ? {} : { composerMentions: composer.mentions }),
 				}),
 		...(request.draftCaptureToken === undefined ? {} : { draftCaptureToken: request.draftCaptureToken }),
-		optimisticDisplay: request.kind === "interrupt" ? { method } : { method, input },
+		optimisticDisplay:
+			request.kind === "interrupt"
+				? { method }
+				: {
+						method,
+						input,
+						...(request.kind === "promote" && request.sourceMutationId !== undefined
+							? { sourceMutationId: request.sourceMutationId }
+							: {}),
+					},
 	};
 }
 
@@ -491,6 +500,14 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	// read wide enough to still name the id.
 	async settleIdentities(clientMutationIds: readonly string[]): Promise<void> {
 		await this.#dispatcher.reconcileIdentities(clientMutationIds);
+	}
+
+	/** Drops the target's refused promotes whose queued message is among these
+	 * settled submissions. Only a drop is a storage change: this runs on every
+	 * storage change too, so a report of none would never end. */
+	async retireDeliveredPromotes(targetKey: string, settledSourceIds: ReadonlySet<string>): Promise<void> {
+		const retired = await this.storage.retireDeliveredPromoteRecoveries(targetKey, settledSourceIds);
+		if (retired.length > 0) this.#notifyStorageChange([targetKey]);
 	}
 
 	registerTarget(

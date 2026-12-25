@@ -3,7 +3,6 @@
 // conflict restore, and no auto-retry.
 
 import type { AnyNotification, MutationReceipt, Thread, ThreadItem } from "@evener/appwire-client";
-import { hydrateThread } from "@evener/appwire-client";
 import { describe, expect, it, vi } from "vitest";
 import type { MobileConversation, MobileTimelineItem } from "../../projectedRows";
 import { projectConversation } from "../../projectedRows";
@@ -11,7 +10,6 @@ import { createConversationStore } from "./conversation";
 import {
 	ALL_TRUE_CAPS,
 	FakeConversationService,
-	V6_HISTORY_BASELINE,
 	VALID_ASK_ARGS,
 	agentMessageItem,
 	askUserItem,
@@ -32,7 +30,6 @@ import {
 	resyncFrame,
 	rowById,
 	rows,
-	runningTurnThread,
 	target,
 	textInput,
 	turnsPage,
@@ -1436,149 +1433,74 @@ describe("ConversationStore", () => {
 			expect((rowById(store, "item-a") as { streaming?: boolean } | undefined)?.streaming).toBe(false);
 		});
 
-		it.each([
-			{ frame: "one new item", items: [{ ...userMessageItem("other", "new"), turnId: "t1" }] },
-			{ frame: "no items", items: undefined },
-		])("keeps a held turn's other rows when a full-view turn frame carries $frame", async ({ items }) => {
+		it("a turn completion that omits a page-loaded item keeps it", async () => {
 			const { service, store } = await openRunningTurn([], {}, true);
 			await loadFillerPage(store, service);
-			store
-				.getState()
-				.applyNotification(historyUpdated({ items: [{ ...userMessageItem("pagey", "paged content"), turnId: "t1" }] }));
 
-			store
-				.getState()
-				.applyNotification(historyUpdated({ turns: [{ id: "t1", itemsView: "full", status: "completed" }], items }));
-			const expected = ["pagey", ...(items ?? []).map((item) => item.id)];
-			expect(rows(store).map((row) => row.id)).toEqual(expected);
+			// A live frame brings the paged item into the active turn.
+			store.getState().applyNotification(
+				historyUpdated({
+					items: [{ ...userMessageItem("pagey", "paged content"), turnId: "t1" }],
+				}),
+			);
+			expect(rowById(store, "pagey")).toBeDefined();
 
-			// The next frame rebuilds the rows from the versioned history.
-			store
-				.getState()
-				.applyNotification(historyUpdated({ turns: [{ id: "t2", itemsView: "full", status: "inProgress" }] }));
-			expect(rows(store).map((row) => row.id)).toEqual(expected);
+			// history/updated carries the items whose entries changed, so the
+			// completion says nothing about the one it leaves out.
+			store.getState().applyNotification(
+				historyUpdated({
+					turns: [
+						{
+							id: "t1",
+							itemsView: "full",
+							status: "completed",
+						},
+					],
+					items: [userMessageItem("other", "kept")].map((it) => ({ ...it, turnId: it.turnId ?? "t1" })),
+				}),
+			);
+			expect(rowById(store, "pagey")).toBeDefined();
+
+			// Nor does a later frame about another turn.
+			store.getState().applyNotification(
+				historyUpdated({
+					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
+				}),
+			);
+			expect(rowById(store, "pagey")).toBeDefined();
 		});
 
-		describe("a running turn longer than the reread's window", () => {
-			const entries = Array.from({ length: 51 }, (_, entry) => entry);
-			const ids = (from: number[]) => from.map((entry) => `item-${entry}`);
-			const item = (entry: number): ThreadItem => ({
-				...userMessageItem(`item-${entry}`, `message ${entry}`),
-				turnId: entry === 0 ? "prelude" : "t1",
-				transcriptKey: `key-${entry}`,
-				position: { entry, item: 0 },
-				version: entry + 1,
-			});
-			const read = (held: number[], olderCursor?: string) => ({
-				conversation: projectConversation(
-					hydrateThread(
+		it("a turn completion with no items list keeps every item", async () => {
+			const { service, store } = await openRunningTurn([], {}, true);
+			await loadFillerPage(store, service);
+			store.getState().applyNotification(
+				historyUpdated({
+					items: [{ ...userMessageItem("pagey", "paged content"), turnId: "t1" }],
+				}),
+			);
+			expect(rowById(store, "pagey")).toBeDefined();
+
+			// The daemon ends a turn with its scalars alone when the ending
+			// changed none of its items.
+			store.getState().applyNotification(
+				historyUpdated({
+					turns: [
 						{
-							thread: makeThread({
-								turns: [
-									...(held.includes(0) ? [makeTurn({ id: "prelude", items: [item(0)] })] : []),
-									makeTurn({ id: "t1", status: "inProgress", items: held.filter((entry) => entry > 0).map(item) }),
-								],
-								evener: evenerWith({ activeTurnId: "t1" }),
-							}),
-							...V6_HISTORY_BASELINE,
-							snapshot: { incarnation: "inc-1", length: Math.max(...held) + 1 },
-							olderCursor,
+							id: "t1",
+							itemsView: "full",
+							status: "completed",
 						},
-						"ref-1",
-						0,
-					),
-				),
-				olderCursor: olderCursor ?? null,
-			});
-			async function openedAtStart() {
-				const service = new FakeConversationService();
-				service.readProjectionResult = read([0, 1]);
-				const store = createConversationStore();
-				await store.getState().openProjected(service, "ref-1");
-				return { service, store };
-			}
-
-			it("keeps every row the live updates added", async () => {
-				const { service, store } = await openedAtStart();
-				for (const entry of entries.slice(2)) {
-					store.getState().applyNotification(
-						historyUpdated({
-							snapshot: { incarnation: "inc-1", length: entry + 1 },
-							turns: [{ id: "t1", itemsView: "full", status: "inProgress", version: entry + 1 }],
-							items: [item(entry)],
-						}),
-					);
-				}
-				expect(rows(store).map((row) => row.id)).toEqual(ids(entries));
-
-				service.readProjectionResult = read(entries.slice(-40), "before-window");
-				await store.getState().rehydrate(service);
-				expect(rows(store).map((row) => row.id)).toEqual(ids(entries));
-				expect(store.getState().olderCursor).toBeNull();
-			});
-
-			it("pages back through rows recorded while no update arrived", async () => {
-				const { service, store } = await openedAtStart();
-				service.readProjectionResult = read(entries.slice(-40), "before-window");
-				await store.getState().rehydrate(service);
-				expect(store.getState().olderCursor).toBe("before-window");
-
-				service.olderItems = {
-					turnsPage: turnsPage([wireTurnFragment("t1", entries.slice(1, -40).map(item))], undefined),
-					nextCursor: undefined,
-				};
-				await store.getState().loadOlder(service);
-				expect(rows(store).map((row) => row.id)).toEqual(ids(entries));
-			});
-		});
-
-		it("shows a reply once after a reread met it streaming and its recorded item landed", async () => {
-			const recorded = (id: string, entry: number): ThreadItem => ({
-				...agentMessageItem(id, id, "completed"),
-				turnId: "t1",
-				transcriptKey: `key-${id}`,
-				position: { entry, item: 0 },
-				version: entry + 1,
-			});
-			const thread = runningTurnThread([recorded("first", 1)]);
-			const key = "stream:r1/0:text";
-			const streaming = {
-				...makeReadProjectionResult(thread, ALL_TRUE_CAPS, true),
-				conversation: projectConversation(
-					hydrateThread(
-						{
-							thread,
-							...V6_HISTORY_BASELINE,
-							overlay: [
-								{
-									key,
-									kind: "stream",
-									turnId: "t1",
-									roundId: "r1",
-									streamId: "r1/0",
-									item: { ...agentMessageItem(key, "reply", "inProgress"), turnId: "t1", roundId: "r1" },
-								},
-							],
-						},
-						"ref-1",
-						0,
-					),
-				),
-			};
-			const service = new FakeConversationService();
-			service.readProjectionResult = streaming;
-			const store = createConversationStore();
-			await store.getState().openProjected(service, "ref-1");
-			await store.getState().rehydrate(service);
-			expect(rows(store).map((row) => row.id)).toEqual(["first", key]);
+					],
+				}),
+			);
+			expect(rowById(store, "pagey")).toBeDefined();
 
 			store.getState().applyNotification(
 				historyUpdated({
-					turns: [{ id: "t1", itemsView: "full", status: "inProgress", version: 3 }],
-					items: [{ ...recorded("reply", 2), roundId: "r1" }],
+					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
 				}),
 			);
-			expect(rows(store).map((row) => row.id)).toEqual(["first", "reply"]);
+			expect(rowById(store, "pagey")).toBeDefined();
 		});
 
 		it("a missed completion's stale active flag does not keep the discarded items", async () => {

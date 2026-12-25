@@ -20,6 +20,10 @@ Controls follow that ownership, not the preview text or connection status.
   only the local copy and leaves the daemon message queued. A refused queue
   cancellation stays visible as a dismissible control-failure row carrying the
   daemon's reason.
+- A steer of a queued message that the daemon refuses, as when the turn ends
+  first, never owned that message. The refusal stays while the message waits
+  and goes away by itself once the message has left the queue, delivered or
+  canceled. Only a copy the person has edited is kept.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
@@ -180,8 +184,9 @@ journal holds and the transcript does not.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: nothing else would carry it.
-- The Swift iPhone client shows other held input, such as a message that was
-  starting a turn, in the transcript. It offers no actions on it.
+- The Swift iPhone client shows the held queue and other held input, such as a
+  message that was starting a turn, in the transcript. It offers no actions on
+  them.
 
 ## The order of a client's own messages
 
@@ -386,6 +391,15 @@ count include local queue entries, not delivery-uncertain recovery. A message
 behind a delivery-uncertain one says that it waits for the person to check or
 discard that one, not that it is sending.
 
+A **Steer now** or **Send now** that the hub refuses leaves a row that says so,
+with the message's text and Discard. As in the browser, the row goes by itself
+once the conversation shows that the message ran or was taken out of the queue,
+whether that evidence or the refusal reaches the phone first. While the message
+still waits in the queue the row stays. The evidence is the submission the queue
+names for the message, which the phone keeps with the steer. A row without one,
+because the queue named none or an older build wrote it, stays until it is
+discarded.
+
 The native screen passes the complete composition through online, offline and
 command submission: text, image bytes and names, selections, mentions and exact
 recovery source IDs. Image-only and selection-only work can be sent. Existing
@@ -406,6 +420,16 @@ so the retained source stays visible and recoverable. If a later typing save fai
 the last saved draft still owns its source IDs; those sources stay hidden from
 Discard while Retry saving preserves the captured composition. Restored image
 capacity can also complete a pending append. Recovery never sends automatically.
+
+When the phone's storage refuses to save or to read a draft, of a session or of
+the New session form, what was typed stays on screen beside a message that says
+so, and Send or Start waits. The app tries again by itself: after 1, 2, 4, 8 and
+16 seconds, then every 30, and at once when it leaves or returns to the front.
+The first try that storage accepts saves what is on screen, takes the message
+away and allows sending again. A draft that could not be read is read then; it
+takes no input before that, so nothing typed can overwrite what was saved. The
+tries end when the draft is saved, moves to another session or goes with its
+hub. **Retry saving** and **Retry loading draft** do the same without the wait.
 
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of

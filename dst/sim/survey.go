@@ -82,7 +82,11 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 // contextUse is how much of the model's window was used last. An open client
 // learns it with the status of the session (docs/product/session-activity.md),
 // but a status without meters, from an older version, leaves it as it was.
-var contextUse = regexp.MustCompile(`(Context: )\d+( of \d+K? tokens used, )\d+( percent)`)
+var contextUse = regexp.MustCompile(`(Context: )[\d.]+K?( of [\d.]+K? tokens used, )\d+( percent)|\d+%( [\d.]+K?)( / [\d.]+K)`)
+
+// ownRow begins the messages that a browser holds back or could not deliver.
+// Nobody else knows of them, and they stand below everything that was said.
+var ownRow = regexp.MustCompile(`^li\[kind=(blocked|canceled|control-failure|orphaned|recovery|refused|refused-stop)\]`)
 
 // meters are the pages that show those figures together with tokens and times.
 var meters = []string{"overview about", "overview session info"}
@@ -91,12 +95,15 @@ var meters = []string{"overview about", "overview session info"}
 var sending = []string{"session", "transcript waiting"}
 
 func readable(lines []string, old bool) []string {
-	if !old {
-		return lines
-	}
 	var out []string
 	for _, l := range lines {
-		out = append(out, contextUse.ReplaceAllString(l, "${1}#${2}#${3}"))
+		if ownRow.MatchString(l) {
+			break
+		}
+		if old {
+			l = contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}")
+		}
+		out = append(out, l)
 	}
 	return out
 }

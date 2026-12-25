@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -24,8 +25,8 @@ func TestSessionCostFor_ResolvesTheRowsCost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if cost != res.Caps.Cost {
-		t.Fatalf("CostFor = %+v, want the resolved row's own cost %+v", cost, res.Caps.Cost)
+	if !reflect.DeepEqual(cost, res.Caps.Cost) {
+		t.Fatalf("CostFor = %+v, want the resolved row's cost %+v", cost, res.Caps.Cost)
 	}
 }
 

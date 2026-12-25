@@ -177,7 +177,7 @@ const jobSize = 1 << 18
 func (s *supervisor) open(n int, o options) error {
 	s.o = o
 	if s.limit == 0 {
-		s.limit = 120e9
+		s.limit = 600e9 // a busy computer gives a run very little processor time
 	}
 	if err := os.MkdirAll(o.Root, 0o755); err != nil {
 		return err
@@ -286,15 +286,15 @@ func keep(dir string, disk fs.FS) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	return os.CopyFS(dir, noSockets{disk})
+	return os.CopyFS(dir, filesOnly{disk.(fs.ReadLinkFS)})
 }
 
-// noSockets leaves out sockets, for there is nothing in one to copy, and what
-// stood for /proc.
-type noSockets struct{ fs.FS }
+// filesOnly leaves out sockets and what stands for /proc: there is nothing in
+// them to copy.
+type filesOnly struct{ fs.ReadLinkFS }
 
-func (d noSockets) ReadDir(name string) ([]fs.DirEntry, error) {
-	entries, err := fs.ReadDir(d.FS, name)
+func (d filesOnly) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(d.ReadLinkFS, name)
 	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Type()&fs.ModeSocket != 0 || e.Name() == ".proc" }), err
 }
 

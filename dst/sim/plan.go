@@ -64,6 +64,7 @@ type When struct {
 	Op    int    `json:"op"` // the write to stop in; for a client, how many messages reach it first
 	File  string `json:"file,omitempty"`
 	Quiet int64  `json:"quiet,omitempty"` // count only after it has been idle for so many ms
+	From  string `json:"from,omitempty"`  // count only from the next: "said" last word of the model in a turn, "helper" the same of a helper, "called" the model wants tools, there or in a helper, "exit" end of a command. With op 0 the step comes For ms after that, and nothing is held
 	After bool   `json:"after,omitempty"`
 	For   int64  `json:"for,omitempty"`
 	Locks int    `json:"locks,omitempty"` // stop its goroutine only after so many more locks
@@ -162,7 +163,7 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	p.Wake = r.one(50)
 	stalls := rng(mix(seed ^ 0x57a11))
 	for i := range p.Steps {
-		if w := p.Steps[i].When; w != nil && w.For > 0 && !w.Ask && !strings.Contains(w.On, "-") && stalls.one(45) {
+		if w := p.Steps[i].When; w != nil && w.For > 0 && w.Op > 0 && !w.Ask && !strings.Contains(w.On, "-") && stalls.one(45) {
 			w.Locks, w.Any = stalls.in(1, 2<<stalls.n(8)), stalls.one(40)
 			w.For = max(w.For, int64(stalls.in(30, 900)))
 		}
@@ -279,10 +280,33 @@ func (g *generator) add(s Step) {
 			if g.r.one(50) {
 				w.File, w.Op = savedFiles[g.r.n(len(savedFiles))], g.r.in(1, 4)
 			}
+			if w.On == "daemon" && g.r.one(35) {
+				w = g.brink(g.r.pick("said", "said", "helper", "exit"))
+			}
 		}
 		s.When = w
 	}
 	g.p.Steps = append(g.p.Steps, s)
+}
+
+// brink is the time in which the daemon deals with the end of something, see
+// When.From. Much is decided then, and what comes in between may be missed.
+func (g *generator) brink(from string) *When {
+	w := &When{On: "daemon", From: from, Op: g.r.in(1, 10<<g.r.n(3)), After: g.r.one(50), For: int64(g.r.in(30, 1500)), Limit: 5000}
+	if g.r.one(25) { // before those who look at it have heard
+		w.Op, w.After, w.For = 0, false, int64(g.r.in(0, 40+g.p.Slow))
+		return w
+	}
+	file := map[string]string{"said": "mutations/", "helper": "delegates.jsonl", "exit": "jobs.jsonl", "called": g.r.pick("transcript.jsonl", "transcript.jsonl", "delegates.jsonl")}[from]
+	if g.r.one(50) {
+		// What is saved first says that it is over: until then others may
+		// have heard so already.
+		w.File, w.Op = file, g.r.pickInt(1, 1, g.r.in(1, 12))
+		if g.r.one(40) { // it is on the disk, but not in the daemon's own books
+			w.After, w.Locks = true, g.r.in(1, 1<<g.r.in(1, 5))
+		}
+	}
+	return w
 }
 
 func (g *generator) gap() {
@@ -336,7 +360,9 @@ func (g *generator) text() string {
 			fmt.Fprintf(&b, " [delegate %d %d]", g.helpers, r.in(20, 1500))
 		}
 	}
-	switch r.weighted([]int{40, 40, 20}) {
+	switch r.weighted([]int{38, 38, 19, 5}) {
+	case 3:
+		fmt.Fprintf(&b, " [fail %d]", r.in(1, 900))
 	case 0:
 		b.WriteString(" [say]")
 	case 1:
@@ -424,6 +450,9 @@ func (g *generator) user() {
 		w := &When{On: id, Ask: true, Limit: 8000}
 		if r.one(50) { // the question appears while the daemon is still busy with it
 			w = &When{On: "daemon", Op: r.in(1, 25), After: r.one(50), For: int64(r.in(20, 900)), Limit: 8000}
+			if r.one(60) {
+				w = g.brink("said")
+			}
 		}
 		g.add(Step{Do: "answer", On: id, Chat: chat, N: r.n(2), When: w})
 	case 5:
@@ -437,6 +466,7 @@ func (g *generator) user() {
 		g.open[c] = 0
 		g.add(Step{Do: "leave", On: id})
 	case 8:
+		g.open[c] = 0 // it leaves the screen
 		g.add(Step{Do: "archive", On: id, Chat: chat})
 	case 9:
 		g.add(Step{Do: "remove", On: id, Chat: chat})

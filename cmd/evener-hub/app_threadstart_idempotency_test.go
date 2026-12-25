@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
@@ -327,6 +328,9 @@ func TestThreadStartIdempotencyFastCheapMissingCredentialPreflightRetry(t *testi
 		http.NotFound(w, r)
 	}))
 	defer fakeLLM.Close()
+	// Once the credential below is stored, the spawned daemon asks its provider
+	// for a model list; here that provider has none.
+	t.Setenv(envvars.AnthropicBaseURL.Name, fakeLLM.URL+"/anthropic")
 
 	root := t.TempDir()
 	providersPath := filepath.Join(root, "providers.toml")

@@ -135,6 +135,9 @@ did before these fields existed.
 How a client renders a recap from this evidence is a separate decision, tracked
 in #6765. This guide states the contract only.
 
+A [message from another session](session-input.md#messages-from-other-sessions)
+never settles a question. It waits for the turn that carries the answer.
+
 Only the person answering settles a pending `ask_user` boundary. A
 `TurnUserInput` recorded as written by an agent — a delegate's first assignment,
 a fork's carried input, an input relayed from an agent session — is not a reply

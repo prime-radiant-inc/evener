@@ -83,12 +83,20 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 	}); err != nil {
 		return err
 	}
+	jobList := tool.DefJobListNamed(s.resultToolName())
+	if s.peerMessagingEnabled() {
+		jobList = tool.WithPeerListing(jobList)
+	}
 	if err := register(tool.RegisteredTool{
-		Definition: tool.DefJobListNamed(s.resultToolName()), ReadOnly: true,
-		Limit: schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		Definition: jobList, ReadOnly: true,
+		PreValidate: s.rejectUnavailablePeersArg,
+		Limit:       schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, hub := args["hub"]; hub {
 				return s.invokeHubRead(ctx, "job_list", args)
+			}
+			if _, peers := args["peers"]; peers {
+				return s.listPeers(ctx, args)
 			}
 			_ = env
 			return jobListTool(s, args, jobListOutputMaxChars(reg))

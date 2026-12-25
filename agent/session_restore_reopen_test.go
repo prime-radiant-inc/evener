@@ -75,9 +75,7 @@ func TestRestoreRerunAfterStopBlockRestsIdle(t *testing.T) {
 	}
 	// The crash image: the state directory as the dying process left it.
 	crashDir := filepath.Join(t.TempDir(), "crashed")
-	if err := os.CopyFS(crashDir, os.DirFS(dir)); err != nil {
-		t.Fatalf("copy the crash image: %v", err)
-	}
+	copyCrashImage(t, dir, crashDir)
 	cancel()
 	crashed.Close()
 
@@ -286,7 +284,7 @@ func TestAReopenedTurnRecordsTheResultsItsCrashCutOff(t *testing.T) {
 					dir := t.TempDir()
 					restored.SetTranscriptRecordedFunc(func(transcript.Record) {
 						images = append(images, filepath.Join(dir, fmt.Sprintf("after-%d", len(images)+1)))
-						copyCrashImage(t, restored, images[len(images)-1])
+						copyCrashImage(t, restored.stateDir, images[len(images)-1])
 					})
 				}
 				if err := runAcceptedInput(restored); err != nil {

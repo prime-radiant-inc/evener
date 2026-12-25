@@ -44,7 +44,7 @@ import {
 	WireError,
 } from "@evener/appwire-client";
 import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
-import { appliedMutationIdentities, ownPendingSend } from "@evener/appwire-client/state/mutation";
+import { appliedMutationIdentities, ownPendingSend, settledSourceIds } from "@evener/appwire-client/state/mutation";
 import { create } from "zustand";
 import type { BoundText, MobileConversation, MobileTimelineItem } from "../../projectedRows";
 import {
@@ -735,7 +735,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// produces and the rows a snapshot produces come from the one projector.
 	function applyThreadNotification(conversation: MobileConversation, n: AnyNotification): MobileConversation {
 		const next = applyNotification(conversation, n, Date.now());
-		if (n.method !== "history/updated" || next.turns === conversation.turns) return next;
+		// history/updated names only what its entries changed, so an item it
+		// leaves out is unchanged (the reducer's mergeHistory never removes one).
+		//
 		// mergeHistory matches an item only within its OWN wire turn id — never
 		// across turns the way a page/rehydrate merge's turnsMatch does. A live
 		// history/updated frame that reissues a page-owned (or otherwise
@@ -743,7 +745,9 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 		// standing side by side instead of one, until reconcileCrossTurnReissues
 		// folds them; only history/updated can introduce this (every other
 		// method is scalar-only or overlay-only, per the reducer's own
-		// dispatch), so other methods skip the scan.
+		// dispatch), so other methods skip the scan, as does a frame the reducer
+		// did not fold into `turns` at all.
+		if (n.method !== "history/updated" || next.turns === conversation.turns) return next;
 		const turns = reconcileCrossTurnReissues(conversation.turns, next.turns);
 		return turns === next.turns ? next : withSyncedHistoryTurns({ ...next, turns: [...turns] }, turns);
 	}
@@ -1102,6 +1106,19 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	}
 
 	const pendingBinding = createPendingMutationBinding(() => storeGet?.().conversation);
+	// A refused steer with a queued message is over once the conversation shows
+	// that the message ran or was taken out of the queue. Either side can come
+	// first, so this runs when the bound target's storage changes and when an
+	// accepted read or frame brings such evidence.
+	function retireDeliveredPromotes(): void {
+		const retire = pendingBinding.port?.retireDeliveredPromotes;
+		if (retire === undefined) return;
+		const settled = settledSourceIds(storeGet?.().conversation ?? undefined);
+		if (settled.size === 0) return;
+		void retire(settled).catch(() => {
+			// The next storage change, read or frame looks again.
+		});
+	}
 
 	return create<LiveConversationState>((rawSet, get) => {
 		// R1: Wrap set so any write to the mutation markers or error increments
@@ -1603,6 +1620,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						hasLaterItems: hasLaterItems ?? false,
 						latestReadState: historySupportsCanonicalRead(bounded) ? "ready" : "unknown",
 					});
+					if (get().latestReadState === "ready") retireDeliveredPromotes();
 					liveHandler = (n) => {
 						if (gen !== conversationGen) return;
 						routeLiveFrame(n, ref);
@@ -2135,6 +2153,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// null — preserve it (do not spuriously increment errorOwnerRev).
 						set(commitBase);
 					}
+					if (get().latestReadState === "ready") retireDeliveredPromotes();
 				} catch (err) {
 					// R1: failure may set error only if error/page/mutation owners all
 					// remain unchanged. Check binding epoch, generation, token, page
@@ -2588,6 +2607,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						// starts (prior rows stay for display, never as a verified empty
 						// snapshot), and canonical authority is fail-closed at once.
 						void demandFreshRead();
+						retireDeliveredPromotes();
 						// Deliberately NOT `ensureLatest()` here. On native that read
 						// takes the runtime's authoritative-read lease, which blocks the
 						// target between the outbox dispatcher's post-mark client recheck
@@ -2822,12 +2842,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						const projected = projectConversation(applied, undefined, get().displayConfig ?? undefined);
 						const { conversation: bounded, trimmed } = capAndTruncate(projected);
 						// #1919 follow-up: a row-changing frame can repopulate a
-						// compacted turn's payload with no applier pass left to bound
-						// it — the keep-window is the level-independent retention set
-						// (retentionWindowItems: the capped level rows plus the
-						// show-everything cap), so a coarse level never sheds a turn it
-						// merely hides; the active turn is exempted inside the helper
-						// (its payloads are the live working set).
+						// compacted turn's entire payload (a completion's full view)
+						// with no applier pass left to bound it — the keep-window is
+						// the level-independent retention set (retentionWindowItems:
+						// the capped level rows plus the show-everything cap), so a
+						// coarse level never sheds a turn it merely hides; the active
+						// turn is exempted inside the helper (its payloads are the
+						// live working set).
 						const conversation: MobileConversation = {
 							...bounded,
 							turns: boundRetainedTurns(
@@ -2844,6 +2865,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						set({ conversation: { ...applied, items: state.conversation.items } });
 					}
 				}
+				if (
+					n.method === "thread/conversation-provenance/changed" ||
+					(n.method === "history/updated" && applied.turns !== state.conversation.turns)
+				)
+					retireDeliveredPromotes();
 				if (state.ref === null) return;
 				// evener/thread/resync is the authoritative refresh path (the store
 				// never re-reads on its own). Any frame about the transcript that the

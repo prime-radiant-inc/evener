@@ -229,36 +229,6 @@ export function splitClusterAtAnchors(
 	return out;
 }
 
-// The history form of display turns. The overlay lays streams, previews and
-// running tools into the display and drops each once its recorded item lands;
-// a copy kept in history would outlive that, so a tool laid over a recorded
-// item gives way to that item and everything else live-only is left out.
-// Notices stay: a notice in history owns its row (pruneCoveredOverlay).
-function withoutLiveExecution(model: MobileConversation, turns: readonly TurnModel[]): TurnModel[] {
-	const live = (item: ItemModel): boolean => {
-		const kind = item.overlayKey === undefined ? undefined : model.overlay?.[item.overlayKey]?.kind;
-		return kind !== undefined && kind !== "notice";
-	};
-	if (!turns.some((turn) => turn.items.some(live))) return [...turns];
-	const recorded = new Map<string, ItemModel>();
-	const recordedTurns = new Set<string>();
-	for (const turn of model.history?.turns ?? []) {
-		recordedTurns.add(turn.id);
-		for (const item of turn.items) {
-			const identity = item.transcriptKey ?? item.id;
-			const held = recorded.get(identity);
-			if (held === undefined || (item.version ?? 0) > (held.version ?? 0)) recorded.set(identity, item);
-		}
-	}
-	return turns.flatMap((turn) => {
-		if (!turn.items.some(live)) return [turn];
-		const items = turn.items.flatMap((item) =>
-			live(item) ? (recorded.get(item.transcriptKey ?? item.id) ?? []) : [item],
-		);
-		return items.length === 0 && !recordedTurns.has(turn.id) ? [] : [{ ...turn, items }];
-	});
-}
-
 // loadOlder and rehydrate fold page/reread content into `turns` through
 // applyReadModel/mergeOlderItemPage/reconcileCrossTurnReissues, which read
 // and write model.history.turns — the versioned record every OTHER live
@@ -267,9 +237,8 @@ function withoutLiveExecution(model: MobileConversation, turns: readonly TurnMod
 // or a rehydrate's retained history lives only in `turns`, and the next
 // such frame silently drops it (withDisplay derives `turns` from
 // model.history.turns, not from the caller's prior `turns`). Both callers
-// must therefore commit the same final turns into both fields, history's
-// without the overlay's live execution state; this is the one place that
-// happens.
+// must therefore commit what their final turns array records into history
+// too (recordedTurns); this is the one place that happens.
 //
 // A model whose `.history` was never established (no read has gone
 // through applyReadModel/mergeOlderItemPage's own versioned branch yet —
@@ -286,7 +255,7 @@ function withoutLiveExecution(model: MobileConversation, turns: readonly TurnMod
 // as an overlay notice, not yet implemented, on a real v6 one — see its
 // own comment).
 export function withSyncedHistoryTurns<M extends MobileConversation>(model: M, turns: readonly TurnModel[]): M {
-	const turnsArray = withoutLiveExecution(model, turns);
+	const recorded = recordedTurns(turns, model.history?.turns ?? []);
 	if (model.history === undefined) {
 		return {
 			...model,
@@ -297,11 +266,39 @@ export function withSyncedHistoryTurns<M extends MobileConversation>(model: M, t
 				appliedGeneration: 0,
 				issuedGeneration: 0,
 				deferredPages: [],
-				turns: turnsArray,
+				turns: recorded,
 			},
 		};
 	}
-	return { ...model, history: { ...model.history, turns: turnsArray } };
+	return { ...model, history: { ...model.history, turns: recorded } };
+}
+
+// The part of display turns that history may hold. What the overlay adds to
+// them (a live reply, a preview, a tool's running output, a notice) stays in
+// model.overlay alone: the overlay ends it, and history never drops an item.
+// `held` is the history the display came from; it has the recorded state of a
+// tool the overlay is laid over.
+function recordedTurns(turns: readonly TurnModel[], held: readonly TurnModel[]): TurnModel[] {
+	const isLive = (item: ItemModel) => item.overlayKey !== undefined;
+	return turns.flatMap((turn) => {
+		if (!turn.items.some(isLive)) return [turn];
+		const items = turn.items.flatMap((item) => (isLive(item) ? recordedItem(item.transcriptKey, held) : [item]));
+		// A turn only the overlay names is not recorded yet.
+		return items.length === 0 && !held.some((candidate) => candidate.id === turn.id) ? [] : [{ ...turn, items }];
+	});
+}
+
+// The newest recorded state of an item, or none when history does not hold it.
+function recordedItem(transcriptKey: string | undefined, held: readonly TurnModel[]): ItemModel[] {
+	if (transcriptKey === undefined) return [];
+	let newest: ItemModel | undefined;
+	for (const turn of held) {
+		for (const item of turn.items) {
+			if (item.transcriptKey !== transcriptKey) continue;
+			if (newest === undefined || (item.version ?? 0) > (newest.version ?? 0)) newest = item;
+		}
+	}
+	return newest === undefined ? [] : [newest];
 }
 
 // mergeReplacedItem (reducer.ts) is deliberately omission-tolerant per field

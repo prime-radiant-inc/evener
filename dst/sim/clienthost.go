@@ -260,7 +260,7 @@ func (c *Client) do(req map[string]any) json.RawMessage {
 	req["client"] = c.ID
 	req["now"] = ms(time.Now())
 	r, err := c.Host.call(req)
-	if c.w.Keep && req["op"] != "view" {
+	if c.w.Keep && r != nil && req["op"] != "view" {
 		if f, err := os.OpenFile(c.w.path("log/"+c.ID+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 			fmt.Fprintf(f, "%s", c.Host.buf.Bytes())
 			for _, e := range r.Effects {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -54,6 +55,7 @@ func TestColdResumeRestoresAReachabilityExcludedToolOnTheChild(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CommitStart: %v", err)
 		}
+		settleRestartBeforeClose(t, root, started.lease)
 		sub, restored, restoreErr := (delegateRuntime{owner: root}).restoreIdle(started)
 		if restored && sub != nil {
 			t.Cleanup(func() { sub.sess.discardRestoredCandidate() })
@@ -117,6 +119,19 @@ func TestColdResumeRestoresAReachabilityExcludedToolOnTheChild(t *testing.T) {
 		}
 		if sub.sess.reg.Get(recovered) != nil {
 			t.Errorf("a descriptor with no reachability exclusions somehow re-admitted %q", recovered)
+		}
+	})
+}
+
+// settleRestartBeforeClose ends a committed restart that the test never runs.
+// Nothing else finishes its generation, so closing root would wait for it until
+// the stop's whole share of the close budget is spent. Call it after
+// registering root's Close: cleanups run last registered first.
+func settleRestartBeforeClose(t *testing.T, root *Session, lease delegateLease) {
+	t.Helper()
+	t.Cleanup(func() {
+		if _, err := root.delegateController.FailCommittedRestart(lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup")); err != nil {
+			t.Errorf("settle the committed restart: %v", err)
 		}
 	})
 }

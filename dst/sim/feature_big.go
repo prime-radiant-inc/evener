@@ -28,6 +28,9 @@ var bigSizes = []int{4_000, 33_000, 66_000, 66_000, 140_000, 300_000, 1_100_000}
 // filler is a text of n bytes.
 func filler(n int) string { return strings.Repeat("lorem ipsum ", n/12+1)[:max(n, 0)] }
 
+// known is the size of the pictures that people send again and again.
+const known = 4007
+
 // picture is an image file of about n bytes that belongs to one message.
 func picture(name string, n int) []byte {
 	dot := image.NewRGBA(image.Rect(0, 0, 2, 2))
@@ -57,7 +60,11 @@ func attachments(planned string) (text string, pictures [][]byte) {
 		if f[0] == "pad" {
 			pad += n
 		} else {
-			pictures = append(pictures, picture(fmt.Sprintf("%s-%d", markerOf(planned), len(pictures)), n))
+			name := fmt.Sprintf("%s-%d", markerOf(planned), len(pictures))
+			if n == known {
+				name = "known"
+			}
+			pictures = append(pictures, picture(name, n))
 		}
 		return ""
 	})
@@ -100,6 +107,9 @@ var _ = Register(&Feature{
 		case 0:
 			return fmt.Sprintf("pad %d", text)
 		case 1, 2:
+			if g.r.one(30) {
+				size = known
+			}
 			return fmt.Sprintf("image %d", size)
 		case 3:
 			return fmt.Sprintf("fill %d", size)

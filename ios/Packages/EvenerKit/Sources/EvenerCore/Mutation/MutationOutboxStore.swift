@@ -140,6 +140,11 @@ public final class MutationOutboxStore {
         Array(Set(snapshot.outbox.map(\.targetRef) + snapshot.accepted.map(\.targetRef))).sorted()
     }
 
+    /// Every target with a promotion the hub refused.
+    func refusedPromotionRefs() -> Set<String> {
+        Set(snapshot.recovery.filter { if case .promote = $0.payload { true } else { false } }.map(\.targetRef))
+    }
+
     /// The target's durable stop epoch; 0 for a target never stopped.
     public func stopEpoch(of targetRef: String) -> Int {
         snapshot.targets[targetRef]?.stopEpoch ?? 0
@@ -574,6 +579,19 @@ public final class MutationOutboxStore {
             let ids = Set(pruned.map(\.clientMutationId))
             snapshot.accepted.removeAll { ids.contains($0.clientMutationId) }
             return pruned.sorted { $0.intentSequence < $1.intentSequence }.map(\.clientMutationId)
+        }
+    }
+
+    /// Drops refused promotions of messages the session no longer lists as
+    /// pending. A promotion only points at a queued message: once a turn took
+    /// that message, or someone cancelled it, nothing is left to decide.
+    func pruneRefusedPromotions(_ targetRef: String, pending: [PendingMutation]) throws {
+        let waitingEntries = Set(pending.flatMap(\.queueEntryIds))
+        try commit { snapshot in
+            snapshot.recovery.removeAll { record in
+                guard record.targetRef == targetRef, case .promote(let params) = record.payload else { return false }
+                return !waitingEntries.contains(params.expectedEntryId)
+            }
         }
     }
 

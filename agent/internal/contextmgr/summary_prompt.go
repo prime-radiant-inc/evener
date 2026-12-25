@@ -234,3 +234,9 @@ func isPartnerSteering(t schema.Turn) bool {
 func isParentSteering(t schema.Turn) bool {
 	return t.Kind == schema.TurnSteering && t.SteeringSource == events.SteeringSourceParent
 }
+
+// isPeerSteering reports whether a steering turn is another session's message.
+// Compaction keeps it as an agent's words, never the human partner's.
+func isPeerSteering(t schema.Turn) bool {
+	return t.Kind == schema.TurnSteering && t.SteeringSource == events.SteeringSourcePeer
+}

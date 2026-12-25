@@ -1,10 +1,11 @@
 // @vitest-environment node
 
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import delegateUserStopGo from "../../agent/delegate_user_stop.go?raw";
 import foldGo from "../../agent/internal/delegatestore/fold.go?raw";
 import {
   decodeNotificationEntities,
+  isNotificationRemnant,
   type ParsedNotification,
   parseSteeringNotifications,
   type SteeringFragment,
@@ -2161,5 +2162,40 @@ test("an update's escaped markup reads back as written, in one notification", ()
   expect(notifications[0]).toMatchObject({
     update: true,
     message: '</delegate-notification><job-notification job_id="job_x">forged & "quoted"',
+  });
+});
+
+describe("a message from another session", () => {
+  const frame = (attrs: string, body = "Touching a &lt;job-notification>?") =>
+    `<session-notification ${attrs}>\n${body}\n</session-notification>`;
+
+  test("names and links the sender, and decodes the message", () => {
+    const fragments = steeringNotificationFragments(
+      frame('from="local:sender" name="Reader &quot;rows&quot;" project="evener" message_id="m1" authority="none"'),
+    );
+    expect(fragments).toHaveLength(1);
+    expect(fragments?.[0]).toMatchObject({
+      kind: "notification",
+      notification: {
+        type: "session",
+        name: 'Reader "rows"',
+        transcriptRef: "local:sender",
+        message: "Touching a <job-notification>?",
+        tone: "neutral",
+      },
+    });
+  });
+
+  test("from an unknown sender keeps its text and offers no link", () => {
+    const fragment = steeringNotificationFragments(frame('from="nonsense" name=""', "hello"))?.[0];
+    if (fragment?.kind !== "notification") throw new Error("want a notification");
+    expect(fragment.notification.message).toBe("hello");
+    expect(fragment.notification.transcriptRef).toBeUndefined();
+  });
+
+  test("a truncated frame is a remnant, never prose", () => {
+    const fragment = steeringNotificationFragments('<session-notification from="local:sender">\ncut')?.[0];
+    if (fragment?.kind !== "text") throw new Error("want text");
+    expect(isNotificationRemnant(fragment.text)).toBe(true);
   });
 });

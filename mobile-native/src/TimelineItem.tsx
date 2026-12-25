@@ -87,6 +87,7 @@ export function TimelineItem({
 	delegates,
 	subagentTree,
 	openSubagent,
+	openSession,
 	answerFor,
 	errorActionFor,
 	onErrorAction,
@@ -121,6 +122,8 @@ export function TimelineItem({
 	subagentTree?: ActivityTree | null;
 	/** Opens a subagent's own transcript. */
 	openSubagent?: (ref: string, title: string, runStartedAt?: string) => void;
+	/** Opens another session, one a message came from. */
+	openSession?: (ref: string, title: string) => void;
 	/** Your answer to the question an ask_user row asked, when you gave one. */
 	answerFor?: (itemId: string) => string | undefined;
 	/** The one action an error row offers (errorAction), and running it. */
@@ -248,6 +251,7 @@ export function TimelineItem({
 									thinkingOpenByDefault={thinkingOpenByDefault}
 									delegates={delegates}
 									openSubagent={openSubagent}
+									openSession={openSession}
 									errorActionFor={errorActionFor}
 									onErrorAction={onErrorAction}
 									fileContext={fileContext}
@@ -297,6 +301,7 @@ export function TimelineItem({
 						fragments={item.notifications}
 						delegates={delegates}
 						openSubagent={openSubagent}
+						openSession={openSession}
 						disclosureId={disclosureIds[0] ?? ""}
 					/>
 				);

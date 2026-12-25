@@ -134,6 +134,7 @@ extension AppRouter {
         switch agent.target {
         case .transcript(let ref): push(.delegate(ref: ref))
         case .delegateID(let id): await open(.agent(id), from: scope)
+        case .session(let ref): await open(.session(ref), from: scope)
         }
     }
 

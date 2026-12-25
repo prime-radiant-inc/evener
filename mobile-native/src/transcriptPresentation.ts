@@ -207,7 +207,7 @@ function isDroppedStep(item: MobileTimelineItem): boolean {
 }
 
 function isDaemonSteering(item: MobileTimelineItem): boolean {
-	return item.kind === "notice" && item.origin === "steering" && !item.fromParent;
+	return item.kind === "notice" && item.origin === "steering" && !item.fromAgent;
 }
 
 export function projectNativeTranscript(

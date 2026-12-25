@@ -33,6 +33,7 @@ import {
 	setupOf,
 	withOwnedOverrides,
 } from "./newSession/launchSetup";
+import { reconnectDelay } from "./hubConnection";
 import { nativeRandomSource } from "./mutationOutboxStorage";
 
 /** Why Start holds a draft whose start may exist. Every message that leaves
@@ -932,6 +933,26 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			}
 		});
 	}
+	// While storage refuses the draft, tries again after the Board's backoff
+	// (reconnectDelay: 1, 2, 4, 8 and 16 seconds, then every 30). Storage never
+	// says that it works again, and the person may have stopped typing. A save,
+	// a read or the hub's removal ends it.
+	let refusals = 0;
+	let nextTry: ReturnType<typeof setTimeout> | undefined;
+	store.subscribe(({ storageError, retired }) => {
+		if (storageError === null || retired) {
+			clearTimeout(nextTry);
+			nextTry = undefined;
+			refusals = 0;
+			return;
+		}
+		if (nextTry !== undefined) return;
+		refusals += 1;
+		nextTry = setTimeout(() => {
+			nextTry = undefined;
+			store.getState().retryStorage();
+		}, reconnectDelay(refusals));
+	});
 	if (storage) restoreDraft();
 	store.subscribe(() => {
 		if (saving) return;

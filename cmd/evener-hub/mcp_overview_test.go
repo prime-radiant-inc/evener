@@ -1326,8 +1326,8 @@ func TestHubMCPOAuth_LogoutRefusesMalformedLaunchConfig(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("EVENER_NO_USER_SKILLS", "")
-			const endpointRaw = "https://global.example.test/mcp"
-			endpoint := hubCanonicalEndpoint(t, endpointRaw)
+			server := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
+			endpoint := hubCanonicalEndpoint(t, server.Endpoint)
 			configPath := filepath.Join(t.TempDir(), "mcp.json")
 			writeHubMCPConfig(t, configPath, map[string]map[string]any{
 				"alpha": {"type": "http", "url": endpoint, "oauth": map[string]any{"clientId": "config-client"}},
@@ -1339,12 +1339,13 @@ func TestHubMCPOAuth_LogoutRefusesMalformedLaunchConfig(t *testing.T) {
 			}
 			writeMCPConfigLayer(t, malformed(paths), "broken = [")
 			storeRoot := startHubOAuthStoreRoot(t)
-			seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord("https://global.example.test", endpoint, "config-client", "global-access"))
+			seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord(server.URL, endpoint, "config-client", "global-access"))
 			client := startHubOAuthRPC(t, hubcore.WebConfig{
-				MCPOAuthStoreRoot: storeRoot,
-				MCPConfigPath:     configPath,
-				MCPDiscoveryDir:   projectDir,
-				LaunchConfigRoot:  launchRoot,
+				MCPOAuthStoreRoot:  storeRoot,
+				MCPOAuthHTTPClient: trustHubOAuthServers(t, server.srv),
+				MCPConfigPath:      configPath,
+				MCPDiscoveryDir:    projectDir,
+				LaunchConfigRoot:   launchRoot,
 			})
 
 			var resp appwire.MCPServerOAuthLogoutResponse

@@ -11,16 +11,17 @@ inputs:
       non-race tests, lint, vet) must use different kinds so each restores a
       cache full of the entries it actually uses.
     required: true
-  fallback-kind:
-    description: >-
-      A kind this job used before it moved to `kind`, tried only when no entry
-      of `kind` matches the restore prefix. Lets a reshaped kind restore the
-      entries it just stopped saving instead of building cold until the first
-      save of the new kind lands.
-    required: false
 runs:
   using: composite
   steps:
+    # Hosted runners differ in CPU model, and so in how long the same work
+    # takes. Every Go lane restores its caches here, so its log names the CPU.
+    - name: Name the runner's CPU
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        lscpu | sed -n 's/^Model name: */cpu model: /p'
+
     # The keys end in the commit, so every save on main is a new entry and
     # every run restores the newest entry by prefix. The Go version is in the
     # prefix because a toolchain bump makes every older entry dead weight.
@@ -32,11 +33,9 @@ runs:
       shell: bash
       env:
         KIND: ${{ inputs.kind }}
-        FALLBACK_KIND: ${{ inputs.fallback-kind }}
       run: |
         suffix="${ImageOS}-$(go env GOARCH)-$(go env GOVERSION)-"
         prefix="go-${KIND}-${suffix}"
-        fallback_prefix="go-${FALLBACK_KIND}-${suffix}"
         modules_prefix="gomod-${suffix}"
         # go-cache-save deletes every entry of one of these prefixes except the
         # key it saves. They leave the Go version out although the save and
@@ -54,16 +53,6 @@ runs:
           echo "prefix=$prefix"
           echo "modules-prefix=$modules_prefix"
         } >> "$GITHUB_OUTPUT"
-        if [ -n "$FALLBACK_KIND" ]; then
-          {
-            echo "restore-keys<<EOF"
-            echo "$prefix"
-            echo "$fallback_prefix"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-        else
-          echo "restore-keys=$prefix" >> "$GITHUB_OUTPUT"
-        fi
         {
           echo "GO_BUILD_CACHE_DIR=$(go env GOCACHE)"
           echo "GO_MOD_CACHE_DIR=$(go env GOMODCACHE)"
@@ -80,7 +69,7 @@ runs:
       with:
         path: ${{ steps.keys.outputs.build-dir }}
         key: ${{ steps.keys.outputs.prefix }}${{ github.sha }}
-        restore-keys: ${{ steps.keys.outputs.restore-keys }}
+        restore-keys: ${{ steps.keys.outputs.prefix }}
 
     - name: Restore Go module cache
       id: restore-modules

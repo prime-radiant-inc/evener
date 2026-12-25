@@ -52,7 +52,7 @@ func TestSession_ExcludesConfiguredCredentialFromResponseEndpointArtifacts(t *te
 
 	// The instance's base URL carries the credential in its path, which is
 	// exactly what must not reach a session artifact.
-	r := mustTestRegistry(map[string]registry.Provider{
+	r := mustTestRegistryOnly(map[string]registry.Provider{
 		"credential-path-provider": {
 			Base:      "openai-compatible",
 			APIKey:    credential,

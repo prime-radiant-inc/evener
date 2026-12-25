@@ -14,8 +14,8 @@ import { delegateTitle } from "./subagentLine";
 
 /** What a notification says happened: its outcome, or "reported" when it
  * names none this client knows; a quiet subagent, an update, a watch that
- * fired, or another notice. */
-export type NotificationKind = NotificationOutcome | "reported" | "quiet" | "update" | "watch" | "notice";
+ * fired, another session's message, or another notice. */
+export type NotificationKind = NotificationOutcome | "reported" | "quiet" | "update" | "watch" | "message" | "notice";
 
 export interface NotificationLine {
 	kind: NotificationKind;
@@ -26,6 +26,8 @@ export interface NotificationLine {
 	 * run's start when the roster names it, so its screen times the run as the
 	 * card's session does (#2988). */
 	subagent?: { ref: string; title: string; runStartedAt?: string };
+	/** The session whose message this is, which tapping opens. */
+	session?: { ref: string; title: string };
 	/** A job's output, shown in place when tapped. */
 	output?: string;
 }
@@ -119,6 +121,16 @@ export function notificationLine(
 			// ("Timer fired after 300s."); what follows is the watch's own note.
 			const note = (notification.prose ?? "").split("\n").slice(1).join("\n").trim();
 			return { kind: "watch", headline: notification.title, failed, ...(note ? { detail: note } : {}) };
+		}
+		case "session": {
+			const sender = notification.name || "Another session";
+			return {
+				kind: "message",
+				headline: `From ${sender}`,
+				failed,
+				...(notification.message ? { detail: notification.message } : {}),
+				...(notification.transcriptRef ? { session: { ref: notification.transcriptRef, title: sender } } : {}),
+			};
 		}
 		default: {
 			// A watch delivery's secondary, or a replayed observer callback's body.

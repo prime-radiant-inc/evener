@@ -294,6 +294,7 @@ type acpFullLaunchConfig struct {
 	disableMemory      bool
 	nonInteractive     bool
 	manager            bool
+	peerMessaging      bool
 	preloadTools       []string
 	codeMode           bool
 	toolMode           string
@@ -301,6 +302,7 @@ type acpFullLaunchConfig struct {
 	sandbox            string
 	sandboxNet         string
 	stateDirExplicit   bool
+	runDir             string // the run directory this daemon registers in
 	provisionSandbox   func(*execenv.LocalExecutionEnvironment, *agent.SessionConfig, string) error
 }
 
@@ -318,6 +320,7 @@ func (c acpFullLaunchConfig) forChild() acpFullLaunchConfig {
 		sandbox:          c.sandbox,
 		sandboxNet:       c.sandboxNet,
 		stateDirExplicit: c.stateDirExplicit,
+		runDir:           c.runDir,
 		provisionSandbox: c.provisionSandbox,
 	}
 }
@@ -398,12 +401,14 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		ExternalChildSession: opts.externalChildSession,
 		StateDir:             opts.stateDir,
 		MCPOAuthStoreRoot:    mcpOAuthStoreRoot,
+		RendezvousDir:        opts.launch.runDir,
 		MemoryStateRoot:      memoryStateRoot,
 		MemoryProjectID:      projectID,
 		DisableMemory:        opts.launch.disableMemory,
 		DisableSubagents:     true,
 		NonInteractive:       opts.isChild || opts.launch.nonInteractive,
 		Manager:              !opts.isChild && opts.launch.manager,
+		PeerMessaging:        !opts.isChild && opts.launch.peerMessaging,
 		SystemPromptFile:     opts.launch.systemPromptFile,
 		SystemPromptAppend:   slices.Clone(opts.launch.systemPromptAppend),
 		AgentsDocPath:        opts.launch.agentsDocPath,

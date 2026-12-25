@@ -2,9 +2,10 @@ package llm
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/lzw"
-	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -101,20 +102,7 @@ func imageScaleAppendPNGChunk(buf *bytes.Buffer, kind string, data []byte) {
 // deflate reduces to a small IDAT even at 10000x10000.
 func imageScaleCraftGrayPNG(t *testing.T, width, height int) []byte {
 	t.Helper()
-	var idat bytes.Buffer
-	zw, err := zlib.NewWriterLevel(&idat, zlib.BestSpeed)
-	if err != nil {
-		t.Fatalf("zlib writer: %v", err)
-	}
-	row := make([]byte, 1+width) // filter byte 0 followed by zero pixels
-	for y := range height {
-		if _, err := zw.Write(row); err != nil {
-			t.Fatalf("zlib write row %d: %v", y, err)
-		}
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatalf("zlib close: %v", err)
-	}
+	idat := imageScaleZlibZeros(t, (1+width)*height) // each row is filter byte 0 followed by zero pixels
 
 	var out bytes.Buffer
 	out.Write([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A})
@@ -126,9 +114,37 @@ func imageScaleCraftGrayPNG(t *testing.T, width, height int) []byte {
 	ihdr.Write(word[:])
 	ihdr.Write([]byte{8, 0, 0, 0, 0}) // bit depth 8, grayscale, deflate, adaptive filter, no interlace
 	imageScaleAppendPNGChunk(&out, "IHDR", ihdr.Bytes())
-	imageScaleAppendPNGChunk(&out, "IDAT", idat.Bytes())
+	imageScaleAppendPNGChunk(&out, "IDAT", idat)
 	imageScaleAppendPNGChunk(&out, "IEND", nil)
 	return out.Bytes()
+}
+
+// imageScaleZlibZeros returns the zlib stream of n zero bytes. It compresses
+// one megabyte and repeats the result: a flushed deflate block ends on a byte
+// boundary and refers to nothing before itself.
+func imageScaleZlibZeros(t *testing.T, n int) []byte {
+	t.Helper()
+	zeros := make([]byte, 1<<20)
+	var megabyte, rest bytes.Buffer
+	fw, err := flate.NewWriter(&megabyte, flate.BestSpeed)
+	if err != nil {
+		t.Fatalf("deflate writer: %v", err)
+	}
+	_, writeErr := fw.Write(zeros)
+	if err := errors.Join(writeErr, fw.Flush()); err != nil {
+		t.Fatalf("deflate a megabyte: %v", err)
+	}
+	fw.Reset(&rest)
+	_, writeErr = fw.Write(zeros[:n%len(zeros)])
+	if err := errors.Join(writeErr, fw.Close()); err != nil {
+		t.Fatalf("deflate the rest: %v", err)
+	}
+	stream := []byte{0x78, 0x01}
+	stream = append(stream, bytes.Repeat(megabyte.Bytes(), n/len(zeros))...)
+	stream = append(stream, rest.Bytes()...)
+	// The Adler-32 of n zero bytes is 1 in the low half and n mod 65521 in the
+	// high half.
+	return binary.BigEndian.AppendUint32(stream, uint32(n%65521)<<16|1)
 }
 
 // A small PNG the wire already accepts is returned byte-for-byte. Re-encoding
@@ -158,19 +174,19 @@ func TestPrepareImageForModelFastPathUnchanged(t *testing.T) {
 // the bytes that result are a decodable wire format within the byte cap.
 func TestPrepareImageForModelDownscalesOversizedDimension(t *testing.T) {
 	t.Parallel()
-	data := imageScaleEncodePNG(t, imageScalePatternedImage(3000, 1500))
+	data := imageScaleEncodePNG(t, imageScalePatternedImage(3000, 300))
 	got, err := PrepareImageForModel(data)
 	if err != nil {
 		t.Fatalf("PrepareImageForModel: %v", err)
 	}
 	if !got.Scaled {
-		t.Fatal("a 3000x1500 image reported Scaled = false")
+		t.Fatal("a 3000x300 image reported Scaled = false")
 	}
-	if got.OriginalWidth != 3000 || got.OriginalHeight != 1500 {
-		t.Fatalf("original dimensions = %dx%d, want 3000x1500", got.OriginalWidth, got.OriginalHeight)
+	if got.OriginalWidth != 3000 || got.OriginalHeight != 300 {
+		t.Fatalf("original dimensions = %dx%d, want 3000x300", got.OriginalWidth, got.OriginalHeight)
 	}
-	if got.Width != 2000 || got.Height != 1000 {
-		t.Fatalf("displayed dimensions = %dx%d, want 2000x1000 (proportional)", got.Width, got.Height)
+	if got.Width != 2000 || got.Height != 200 {
+		t.Fatalf("displayed dimensions = %dx%d, want 2000x200 (proportional)", got.Width, got.Height)
 	}
 	if len(got.Data) > MaxModelImageBytes {
 		t.Fatalf("scaled bytes = %d, want <= %d", len(got.Data), MaxModelImageBytes)
@@ -179,8 +195,8 @@ func TestPrepareImageForModelDownscalesOversizedDimension(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scaled bytes do not decode: %v", err)
 	}
-	if cfg.Width != 2000 || cfg.Height != 1000 {
-		t.Fatalf("scaled bytes decode to %dx%d, want 2000x1000", cfg.Width, cfg.Height)
+	if cfg.Width != 2000 || cfg.Height != 200 {
+		t.Fatalf("scaled bytes decode to %dx%d, want 2000x200", cfg.Width, cfg.Height)
 	}
 	if ImageBlockMediaType(got.MediaType) == "" {
 		t.Fatalf("scaled media type = %q, not accepted by an image block", got.MediaType)
@@ -550,21 +566,28 @@ func imageScaleLoopedAnimatedGIF(t *testing.T, size, frames int) []byte {
 
 // imageScaleAppendCorruptFrame appends a structurally intact but undecodable
 // frame to a valid GIF: a structural walk counts it, while no decoder can
-// decode the file.
+// decode the file. The frame is checked on a small GIF, so that a large one is
+// not decoded to build its fixture.
 func imageScaleAppendCorruptFrame(t *testing.T, data []byte) []byte {
 	t.Helper()
 	if data[len(data)-1] != 0x3B {
 		t.Fatal("GIF fixture does not end with a trailer byte")
 	}
-	// Replace the trailer with an 8x8 image descriptor whose LZW data is
-	// garbage, then a new trailer.
-	data = append(bytes.Clone(data[:len(data)-1]),
-		0x2C, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x08, 0x00, 0x00,
-		0x08, 0x04, 'j', 'u', 'n', 'k', 0x00, 0x3B)
-	if _, err := gif.DecodeAll(bytes.NewReader(data)); err == nil {
+	// The trailer becomes an 8x8 image descriptor whose LZW data is garbage,
+	// then a new trailer.
+	appendTo := func(data []byte) []byte {
+		return append(bytes.Clone(data[:len(data)-1]),
+			0x2C, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x08, 0x00, 0x00,
+			0x08, 0x04, 'j', 'u', 'n', 'k', 0x00, 0x3B)
+	}
+	small := imageScaleCraftZeroGIF(t, 8, 8, 1)
+	if _, err := gif.DecodeAll(bytes.NewReader(small)); err != nil {
+		t.Fatalf("GIF without the corrupt frame must decode: %v", err)
+	}
+	if _, err := gif.DecodeAll(bytes.NewReader(appendTo(small))); err == nil {
 		t.Fatal("fixture with a corrupt frame must not fully decode")
 	}
-	return data
+	return appendTo(data)
 }
 
 // imageScaleCorruptThirdFrameGIF is a valid two-frame 8x8 GIF followed by an

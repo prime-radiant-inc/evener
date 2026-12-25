@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtestenv"
+	"primeradiant.com/evener/internal/loopbackguard"
 )
 
 var testEnv *hubtestenv.Env
@@ -17,7 +18,8 @@ var testEnv *hubtestenv.Env
 // in the developer's shell configures nothing here.
 func TestMain(m *testing.M) {
 	testEnv = hubtestenv.Redirect("evener-hub-fspaths-test-env-")
-	code := m.Run()
+	report := loopbackguard.ForTests()
+	code := report(m.Run())
 	testEnv.Discard()
 	os.Exit(code)
 }

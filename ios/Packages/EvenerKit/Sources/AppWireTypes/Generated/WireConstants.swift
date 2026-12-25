@@ -89,6 +89,10 @@ public enum SteeringSource {
     /// running turn with delegate_send. UIs label it "From parent" rather than
     /// rendering it as the human's words or as a daemon nudge.
     public static let parent: String = "parent"
+    /// SteeringSourcePeer marks steering another session on the hub sent with
+    /// delegate_send. It carries no authority from the human: it never answers an
+    /// ask_user question and is never rendered or summarized as their words.
+    public static let peer: String = "peer"
 }
 
 /// Tool names the agent keys behavior on, as `ThreadItem.toolName` carries them

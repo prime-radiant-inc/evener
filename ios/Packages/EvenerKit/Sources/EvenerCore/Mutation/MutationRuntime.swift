@@ -167,7 +167,11 @@ public final class MutationRuntime {
                 guard let source = self?.sources[ref]?.source else { return }
                 Task { _ = try? await source.reread() }
             },
-            onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil }
+            onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil },
+            onRefusedPromotion: { [weak self] targetRef in
+                // The message may have left the queue before the refusal.
+                Task { await self?.settle([targetRef]) }
+            }
         )
     }
 
@@ -254,7 +258,13 @@ public final class MutationRuntime {
         // the scan's backoff starts over.
         openTargets.removeAll()
         settleFailures.removeAll()
-        await settle(Set(store.targetRefs()).union(sources.keys))
+        await settle(followedRefs)
+    }
+
+    /// The targets a new connection has to read again: those with work, the
+    /// open conversations, and those a refused promotion may be over for.
+    private var followedRefs: Set<String> {
+        Set(store.targetRefs()).union(sources.keys).union(store.refusedPromotionRefs())
     }
 
     private func handle(_ event: ConnectionEvent) async {
@@ -263,12 +273,14 @@ public final class MutationRuntime {
             // generations() reports the same handshake.
             return
         case .missed:
-            await settle(Set(store.targetRefs()).union(sources.keys))
+            await settle(followedRefs)
         case .notification(let notification):
             if let params = try? notification.params(as: .threadQueueChanged) {
                 settleIdentities(settledMutationIds(params))
             } else if let params = try? notification.params(as: .historyUpdated) {
                 settleIdentities(settledMutationIds(params))
+            } else if let params = try? notification.params(as: .threadPendingMutationsChanged) {
+                try? store.pruneRefusedPromotions(params.ref, pending: params.pendingMutations)
             }
         }
     }
@@ -363,6 +375,7 @@ public final class MutationRuntime {
                 // never landed, and an accepted copy it does not name has.
                 try store.restoreProvenAbsent(targetRef, authoritativeIds: ids)
                 try store.pruneUnlistedAccepted(targetRef, acceptedBefore: readStarted, authoritativeIds: ids)
+                try store.pruneRefusedPromotions(targetRef, pending: read.thread.evener.pendingMutations)
             } else {
                 // Without a complete projection, a request that went out is
                 // of unknown outcome; it waits for a read that can tell. A

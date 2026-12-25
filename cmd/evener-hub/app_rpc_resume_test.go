@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,6 +81,36 @@ func makeResumeSession(t *testing.T, root, sessionID, profileID, model string) (
 	}
 	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	return stateDir, past
+}
+
+// A resumed daemon learns which MCP config files the user names now, apart from the
+// ones the project's launch settings name.
+func TestResumeTellsTheDaemonWhichMCPFilesTheUserNames(t *testing.T) {
+	root, launchRoot := t.TempDir(), t.TempDir()
+	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
+	_, past := makeResumeSession(t, root, sessionID, "openai", "gpt-4o")
+	entry, ok := past.Find(sessionID)
+	if !ok {
+		t.Fatal("session not indexed")
+	}
+	dir := entry.Row().WorkingDir
+	mine, projects := filepath.Join(dir, "mine.json"), filepath.Join(dir, "tools.json")
+	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), fmt.Sprintf("mcp_configs = [%q]", mine))
+	writeMCPConfigLayer(t, filepath.Join(dir, ".evener", "launch.toml"), `mcp_configs = ["tools.json"]`)
+	approveLaunchFile(t, launchRoot, dir, "launch.toml")
+
+	req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past, LaunchConfigRoot: launchRoot}, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string][]string{}
+	args := buildResumeArgs(req)
+	for i, arg := range args[:len(args)-1] {
+		named[arg] = append(named[arg], args[i+1])
+	}
+	if !slices.Contains(named["--mcp-config"], mine) || !slices.Equal(named["--project-mcp-config"], []string{projects}) {
+		t.Fatalf("resume argv %q: want %s as the user's and %s as the project's", args, mine, projects)
+	}
 }
 
 func TestResumeRequestForConfigPassesThroughOpenAIProfileID(t *testing.T) {

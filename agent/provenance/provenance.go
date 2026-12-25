@@ -24,6 +24,10 @@ const maxDiagnosticChain = 16
 // deduped set — one entry per watch the lineage has ever passed through.
 const maxCausalFiresPerWatch = 16
 
+// maxSessionMessageIDs bounds the retained session messages, past the length at
+// which the hub ends an exchange.
+const maxSessionMessageIDs = 16
+
 type WatchKey struct {
 	WatchID         string `json:"watch_id"`
 	WatchGeneration string `json:"watch_generation"`
@@ -34,6 +38,10 @@ type Causal struct {
 	Chain          []Entry    `json:"chain,omitempty"`
 	FireKeys       []FireKey  `json:"fire_keys,omitempty"`
 	ChainTruncated bool       `json:"chain_truncated,omitempty"`
+	// SessionMessageIDs names the lineage's distinct messages between
+	// independent sessions, newest last. Like FireKeys it is retained apart from
+	// Chain, whose bound could keep the exchange limit from ever being reached.
+	SessionMessageIDs []string `json:"session_message_ids,omitempty"`
 }
 
 type Entry struct {
@@ -63,6 +71,7 @@ func Clone(p *Causal) *Causal {
 	out.WatchKeys = append(out.WatchKeys, p.WatchKeys...)
 	out.Chain = append(out.Chain, p.Chain...)
 	out.FireKeys = append(out.FireKeys, p.FireKeys...)
+	out.SessionMessageIDs = append(out.SessionMessageIDs, p.SessionMessageIDs...)
 	truncateChain(out)
 	boundFires(out)
 	return NilIfEmpty(out)
@@ -72,7 +81,7 @@ func NilIfEmpty(p *Causal) *Causal {
 	if p == nil {
 		return nil
 	}
-	if len(p.WatchKeys) == 0 && len(p.Chain) == 0 && len(p.FireKeys) == 0 && !p.ChainTruncated {
+	if len(p.WatchKeys) == 0 && len(p.Chain) == 0 && len(p.FireKeys) == 0 && len(p.SessionMessageIDs) == 0 && !p.ChainTruncated {
 		return nil
 	}
 	return p
@@ -124,7 +133,15 @@ func Union(parts ...*Causal) *Causal {
 			fireSeen[fire] = true
 			out.FireKeys = append(out.FireKeys, fire)
 		}
+		for _, id := range part.SessionMessageIDs {
+			if !slices.Contains(out.SessionMessageIDs, id) {
+				out.SessionMessageIDs = append(out.SessionMessageIDs, id)
+			}
+		}
 		out.ChainTruncated = out.ChainTruncated || part.ChainTruncated
+	}
+	if surplus := len(out.SessionMessageIDs) - maxSessionMessageIDs; surplus > 0 {
+		out.SessionMessageIDs = slices.Delete(out.SessionMessageIDs, 0, surplus)
 	}
 	truncateChain(&out)
 	boundFires(&out)
@@ -286,6 +303,28 @@ const EntryKindMessage = "message"
 // sessionID sent.
 func WithMessage(base *Causal, sessionID, deliveryID string) *Causal {
 	return Union(base, &Causal{Chain: []Entry{{Kind: EntryKindMessage, SessionID: sessionID, DeliveryID: deliveryID}}})
+}
+
+// EntryKindSessionMessage marks a lineage entry for a message that crossed
+// between independent sessions, as opposed to a delegate and its parent.
+const EntryKindSessionMessage = "session_message"
+
+// WithSessionMessage extends base with an entry for the message deliveryID that
+// the session at senderRef sent.
+func WithSessionMessage(base *Causal, senderRef, deliveryID string) *Causal {
+	return Union(base, &Causal{
+		Chain:             []Entry{{Kind: EntryKindSessionMessage, SessionID: senderRef, DeliveryID: deliveryID}},
+		SessionMessageIDs: []string{deliveryID},
+	})
+}
+
+// SessionMessages counts the distinct messages between independent sessions in
+// p's lineage.
+func SessionMessages(p *Causal) int {
+	if p == nil {
+		return 0
+	}
+	return len(p.SessionMessageIDs)
 }
 
 // MessagesFrom counts the distinct messages sessionID sent in p's lineage.

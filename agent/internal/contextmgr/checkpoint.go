@@ -146,9 +146,16 @@ func collectCheckpointData(history []schema.Turn, cutoff int, resultToolName str
 		case schema.TurnSteering:
 			// Steering the human partner sent during a turn is their message
 			// too, and so is a parent agent's steer into its delegate, which
-			// carries its own attribution; daemon nudges are not.
-			if text := t.Message.Text(); (isPartnerSteering(t) || isParentSteering(t)) && text != "" {
+			// carries its own attribution. Another session's message is an
+			// agent's words with no claim to be kept verbatim; daemon nudges
+			// are not conversation.
+			text := t.Message.Text()
+			switch {
+			case text == "":
+			case isPartnerSteering(t), isParentSteering(t):
 				data.conversation = append(data.conversation, checkpointConversationEntry{Role: "user", Text: text, AgentAuthored: isParentSteering(t)})
+			case isPeerSteering(t):
+				data.conversation = append(data.conversation, checkpointConversationEntry{Role: "agent", Text: text, AgentAuthored: true})
 			}
 
 		case schema.TurnUserInput:

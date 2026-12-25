@@ -282,6 +282,14 @@ describe("transcript projector", () => {
     ]);
   });
 
+  test("a message from another session shows at chat", () => {
+    const model = threadWith(
+      item("steer-peer", "steering", { text: "Touching it?", source: "peer", steeringKind: "session-message" }),
+    );
+
+    expect(entriesFor(model, preset("chat")).map((entry) => entry.id)).toEqual(["steer-peer"]);
+  });
+
   test("the terminal fallback does not resurrect a daemon steer chat hid when the error end cap renders", () => {
     const failedTurn = turn([item("daemon-steer", "steering", { text: "steer", source: "" })], {
       status: "failed",

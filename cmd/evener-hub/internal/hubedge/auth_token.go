@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
@@ -57,7 +58,7 @@ const (
 	authCookiePrefix = "evener_hub_auth"
 
 	// TokenFileName is the basename inside hub_state_root for the token.
-	TokenFileName = "auth-token"
+	TokenFileName = userdirs.HubTokenFileName
 
 	// authCookieMaxAgeSeconds is one year from the browser's last request.
 	authCookieMaxAgeSeconds = 365 * 24 * 60 * 60

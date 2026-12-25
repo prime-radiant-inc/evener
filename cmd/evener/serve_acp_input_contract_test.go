@@ -111,7 +111,7 @@ func TestACPWorkerKeepsTurnRecoverableWhenTranscriptCompletionFails(t *testing.T
 	}, acpHumanActor(), false); err != nil {
 		t.Fatal(err)
 	}
-	claim, ok, err := input.ClaimNextTurn()
+	claim, ok, err := input.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}

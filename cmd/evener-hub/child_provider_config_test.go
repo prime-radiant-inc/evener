@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/testfs"
@@ -35,7 +37,7 @@ wire_id = "wire-house"
 
 const retainedProviderDaemonScript = `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
- printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+ printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
  exit 0
 fi
 mkdir -p "$EVENER_RUN_DIR"
@@ -66,6 +68,82 @@ func retainedProviderFixture(t *testing.T, config string) *instancesFixture {
 		t.Fatal("invalid edit loaded")
 	}
 	return f
+}
+
+// assertPublishesSecrets checks that a child started with env masks each path.
+func assertPublishesSecrets(t *testing.T, env []string, paths ...string) {
+	t.Helper()
+	values := envToMap(env)
+	lookup := func(name string) (string, bool) { v, ok := values[name]; return v, ok }
+	secrets := userdirs.ProviderCredentialPaths(lookup, "")
+	for _, want := range paths {
+		if !slices.ContainsFunc(secrets, func(s userdirs.CredentialPath) bool { return s.Path == want }) {
+			t.Errorf("published secrets %v omit %q", secrets, want)
+		}
+	}
+}
+
+// The child knows only the path of its private copy, yet the credential paths
+// its sandbox masks include the operator's original, whatever its name.
+func TestRetainedProviderCopyPublishesItsOriginal(t *testing.T) {
+	original := filepath.Join(t.TempDir(), "house.toml")
+	if err := os.WriteFile(original, []byte(retainedProviderConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := hubcore.NewProviderRegistry(testRegistryLoader(t.TempDir(), original, nil, nil))
+	if err := reg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(original, []byte("[providers.invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Reload(); err == nil {
+		t.Fatal("invalid edit loaded")
+	}
+	child, err := prepareChildProviderConfig(original, false, reg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.cleanup)
+	assertPublishesSecrets(t, child.environment(launchconfig.EnvInputs{ProvidersConfigPath: child.path}), original, child.path, filepath.Join(filepath.Dir(original), "credentials.toml"))
+}
+
+// A providers.toml that has never loaded gives its children no user layer, and
+// their sandboxes must still learn where it is.
+func TestNeverLoadedProviderFilePublishesItsOriginal(t *testing.T) {
+	for name, mkdirErr := range map[string]error{"copy written": nil, "directory not writable": os.ErrPermission} {
+		t.Run(name, func(t *testing.T) {
+			original := filepath.Join(t.TempDir(), "house.toml")
+			if err := os.WriteFile(original, []byte("[providers.invalid\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reg := hubcore.NewProviderRegistry(testRegistryLoader(t.TempDir(), original, nil, nil))
+			if err := reg.Reload(); err == nil {
+				t.Fatal("invalid providers.toml loaded")
+			}
+			if mkdirErr != nil {
+				old := spawnMkdirTemp
+				t.Cleanup(func() { spawnMkdirTemp = old })
+				spawnMkdirTemp = func(string, string) (string, error) { return "", mkdirErr }
+			}
+			child, err := prepareChildProviderConfig(original, false, reg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(child.cleanup)
+			raw := child.environment(launchconfig.EnvInputs{ProvidersConfigPath: child.path, NoUserLayer: child.noUserLayer})
+			assertPublishesSecrets(t, raw, original, filepath.Join(filepath.Dir(original), "credentials.toml"))
+			var authored []string
+			for _, inst := range loadChildRegistry(t, raw).Instances() {
+				if !inst.Implicit {
+					authored = append(authored, inst.Name)
+				}
+			}
+			if len(authored) != 0 {
+				t.Errorf("child resolves authored instances %v, want only implicit ones", authored)
+			}
+		})
+	}
 }
 
 func loadChildRegistry(t *testing.T, env []string) *registry.Registry {
@@ -436,7 +514,7 @@ func TestRetainedProviderFailedDaemonLaunchCleansAfterChildExit(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "evener")
 	writeFakeEvener(t, binary, `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
- printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+ printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
  exit 0
 fi
 exit 1
@@ -470,7 +548,7 @@ func TestRetainedProviderResumeKeepsSnapshotWhenChildCleanupIsUnconfirmed(t *tes
 	f := retainedProviderFixture(t, retainedProviderConfig)
 	binary := filepath.Join(t.TempDir(), "evener")
 	writeFakeEvener(t, binary, `#!/bin/sh
-printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
 `)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -601,7 +679,7 @@ func TestRetainedProviderSnapshotSurvivesDifferentChildWorkingDirectory(t *testi
 const endpointDaemonScriptTemplate = `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
  printf '@VAR@=%s\nPROJECT_KEPT=%s\n' "$@VAR@" "$PROJECT_KEPT" > "$(dirname "$0")/launchcheck-env"
- printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+ printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
  exit 0
 fi
 mkdir -p "$EVENER_RUN_DIR"

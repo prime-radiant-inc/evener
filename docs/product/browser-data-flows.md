@@ -164,6 +164,15 @@ re-read subscribes it to the new daemon. The hub does not subscribe on a
 client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
+A hub that relays a session of a remote host is a subscriber of that host's
+hub, and its clients' re-reads reach the host as snapshots. Its
+[remote source](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
+therefore answers a resync of the host's hub itself: it repeats its own
+subscribed read, then passes the resync on. A resync that a daemon sent goes
+straight through, because the subscription it arrived on is intact. When the
+repeated read fails, the hub's relay attaches to the host anew and sends its
+clients a resync for that.
+
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 can merge the pushed row for an eligible source and generation. Otherwise an
@@ -275,7 +284,9 @@ for the background queue.
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
   keeps prompt and attachments in page memory by working directory. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
-  host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
+  host. A directory picked in the form targets the host it was browsed on. A
+  harness chosen in the form comes along, unless that directory's draft already
+  holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
   retry reuses the launch ID. Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
@@ -361,7 +372,8 @@ for the background queue.
   Android app uses too: a few times, further apart each time, while the
   connection is up, and once more from the start whenever it comes back. Its
   place stays in the message, and says the picture is unavailable once the
-  retries are used up.
+  retries are used up. The iPhone app keeps asking while the picture is on
+  screen and the hub, or the session's machine behind it, does not answer.
 - **Local choices.** [Preferences](../../cmd/evener-hub/frontend/src/stores/prefs.ts),
   layout and read progress use browser storage. Theme, focus, scrolling and
   selection can change the view without a hub write. [Transcript display](../../cmd/evener-hub/frontend/src/stores/transcriptDisplay/crossTabSync.ts)
