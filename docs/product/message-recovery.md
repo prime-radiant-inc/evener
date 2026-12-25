@@ -719,6 +719,9 @@ replaced will never describe a turn it accepted, so the copy retires once a
 Clear's receipt, an authoritative read or a saved read without a daemon names
 the replacement. The iPhone settles again on a resync while it holds accepted
 copies, because another client's Clear reaches it that way.
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, or the app dies

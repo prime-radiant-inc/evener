@@ -37,6 +37,10 @@ extension ThreadStore: MutationThreadSource {
     public func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {
         readFailureObserver = observer
     }
+
+    public func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?) {
+        readObserver = observer
+    }
 }
 
 /// What a session's live thread says is waiting for the person.
