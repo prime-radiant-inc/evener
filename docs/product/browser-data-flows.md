@@ -305,6 +305,8 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
+  A Clear with no answer from a stopped session moves to a recovery row that
+  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. Force Stop uses a separate recovery socket. Resume can change
