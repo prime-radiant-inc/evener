@@ -859,11 +859,12 @@ test-web`, `make vet` and `make lint` one at a time. Before a push, run
 `make lint-changed` instead of the full `make lint` set, which CI runs.
 
 `LOAD_AWARE_LOAD1` replaces the measured load average for every budget the helper
-sizes. The CI `tests` lanes set it to 0, because a fresh runner's own checkout
-and cache restore are still in the one-minute average when the gate starts, which
-would otherwise shrink every Go budget on a 4-core runner. Vitest file isolation
-prevents worker-count or file assignment from sharing module stores, panes, or
-mocks; per-file teardown is still required for timers, clients, and listeners.
+sizes. The CI `tests` and `race-modules` lanes set it to 0, because a fresh
+runner's own checkout and cache restore are still in the one-minute average when
+the gate starts, which would otherwise shrink every Go budget on a 4-core runner.
+Vitest file isolation prevents worker-count or file assignment from sharing
+module stores, panes, or mocks; per-file teardown is still required for timers,
+clients, and listeners.
 
 The suite runs on Vitest's `vmThreads` pool (vite.config.ts): each file gets its
 own VM context, module registry and jsdom window, but workers are reused, so
