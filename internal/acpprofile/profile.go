@@ -315,6 +315,10 @@ func (p Profile) Environment(parent []string) []string {
 			if !filepath.IsAbs(value) {
 				continue
 			}
+		case "USER", "LOGNAME":
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
 		case "LANG", "LC_ALL":
 		default:
 			if !slices.Contains(p.env, key) {

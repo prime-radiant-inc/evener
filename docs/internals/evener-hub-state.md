@@ -67,6 +67,7 @@ or paste private files into diagnostics.
 | Entry under the selected hub root | Treatment |
 | --- | --- |
 | `auth-token` | Preserve exact bytes and private access modes, do not rotate it. |
+| `browser-sessions.json` | Preserve with `auth-token`. It holds hashes of each signed-in browser's secret. Without it, browsers sign in again and apps installed from them are added again. |
 | `deletions/state.json` | Preserve durable deletion fences. |
 | `recovery/state.json` | Preserve session/exit/alias recovery authority, including paths. |
 | `creations/state.json` | Preserve durable `thread/start` idempotency state (`clientMutationId` outcomes and Turn 1 mutation keys). |
@@ -162,7 +163,7 @@ verify the new owner before retiring the old selection. Never serve both copies.
    listener, including a newly assigned port for `:0`. Discovery verifies
    token-free health. Use the retained credential privately to verify
    authenticated access, never log its value. `login-url` intentionally prints
-   a credential-bearing link, so do not redirect it to shared logs.
+   a link that signs in its first user, so do not redirect it to shared logs.
 7. Verify durable preferences, deletion fences, saved/archive visibility,
    favorites and pins. Check existing daemon/session routing and SSH attachment
    where used. Check host journal authority and allocator continuity before

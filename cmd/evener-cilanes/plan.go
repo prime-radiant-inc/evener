@@ -64,7 +64,8 @@ func allLanes(why string) plan {
 // source runs the Go source lanes and every lane that runs a package
 // depending on it. A path inside a TypeScript tree runs the TypeScript
 // lanes and every lane that runs a package whose source names that path,
-// with that package's own dependents.
+// with that package's own dependents. A path a //go:embed pattern takes in is
+// also part of the embedding package's build.
 func planLanes(ws *workspace, changed []string) plan {
 	if why, ok := runsEverything(changed); ok {
 		return allLanes(why)
@@ -91,13 +92,13 @@ func planLanes(ws *workspace, changed []string) plan {
 		}
 		if tree != "" {
 			p.markWhere(func(l lane) bool { return l.typeScript }, file)
-			build, test := ws.readersOf(file)
-			for _, reader := range build {
-				setIfAbsent(buildSeeds, reader, file)
-			}
-			for _, reader := range test {
-				setIfAbsent(testSeeds, reader, file)
-			}
+		}
+		build, test := ws.readersOf(file)
+		for _, reader := range build {
+			setIfAbsent(buildSeeds, reader, file)
+		}
+		for _, reader := range test {
+			setIfAbsent(testSeeds, reader, file)
 		}
 	}
 	for dir := range ws.wholeTreeTesters {

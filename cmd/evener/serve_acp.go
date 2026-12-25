@@ -43,7 +43,7 @@ func validateACPLaunch(fs *flag.FlagSet, fullMode bool) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "acp-harness", "acp-config-option", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last":
+		case "acp-harness", "acp-config-option", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last", "peer-messaging":
 			return
 		case "sandbox", "sandbox-net", "disable-memory",
 			"skills-dir", "plugin-dir", "enabled-plugins", "plugin-root",
@@ -572,7 +572,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// no child and never commits.
 		surfaces.markCommitted()
 	}
-	listener, err := deps.listen(ctx, "tcp", bindAddr)
+	listener, err := listenServe(ctx, deps.listen, bindAddr, runDir)
 	if err != nil {
 		return err
 	}
@@ -602,7 +602,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			mcpManager = mcpManager || (mcpFullMode && (meta.Manager || meta.Config.Manager))
 		}
 	}
-	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, MCPDelegationEnabled: mcpDelegationEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
+	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, MCPDelegationEnabled: mcpDelegationEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: serveAllowedHost(listener), StateDir: stateDir})
 	defer srv.Close()
 	if mcpToolsEnabled {
 		// The worker has no native Session, so the shared-notes and task
@@ -632,6 +632,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			w.kickInput()
 			return response, nil
 		})
+		srv.SetSessionMessageFunc(w.acceptPeerMessage)
 		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {
 			store, err := loadHeadless(clientMutationID)
 			if err != nil {

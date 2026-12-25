@@ -901,7 +901,7 @@ test("a live item/completed with sha but no stamped url resolves to the hydrated
 // chain there is the same composition item/completed uses, so it must carry the
 // same fields.
 test("a full turn settle that omits image fields keeps the item's images", () => {
-  const thread = testThread({
+  let model = testHydrateV6({
     turns: [
       {
         id: "turn_1",
@@ -930,43 +930,29 @@ test("a full turn settle that omits image fields keeps the item's images", () =>
       },
     ],
   });
-  let model = hydrateThread({ thread }, thread.evener.ref, 1000);
   expect(itemAt(turnAt(model, 0), 0).images).toHaveLength(1);
   expect(itemAt(turnAt(model, 0), 1).outputImages).toHaveLength(1);
 
-  model = applyNotification(
+  model = applyHistory(
     model,
     {
-      method: "history/updated",
-      params: {
-        threadId: thread.id,
-        ref: thread.evener.ref,
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [
-          {
-            id: "turn_1",
-            status: "completed",
-            itemsView: "full",
-          },
-        ],
-        items: [
-          { id: "user-item", turnId: "turn_1", type: "userMessage", text: "look", status: "completed" },
-          {
-            id: "tool-item",
-            turnId: "turn_1",
-            type: "commandExecution",
-            toolName: "shell",
-            callId: "call-1",
-            text: "",
-            status: "completed",
-          },
-        ].map((it) => ({ ...it, turnId: it.turnId ?? "turn_1" })),
-      },
-    } as AnyNotification,
+      turns: [{ id: "turn_1", status: "completed", itemsView: "full" }],
+      items: [
+        { id: "user-item", turnId: "turn_1", type: "userMessage", text: "look", status: "completed" },
+        {
+          id: "tool-item",
+          turnId: "turn_1",
+          type: "commandExecution",
+          toolName: "shell",
+          callId: "call-1",
+          text: "",
+          status: "completed",
+        },
+      ],
+    },
     2000,
   );
+  expect(turnAt(model, 0).items.map((item) => item.status)).toEqual(["completed", "completed"]);
   expect(itemAt(turnAt(model, 0), 0).images).toHaveLength(1);
   expect(itemAt(turnAt(model, 0), 1).outputImages).toHaveLength(1);
 });
@@ -1374,21 +1360,23 @@ test("item lifecycle never clobbers the wire's thread-level askPending", () => {
   // waiting across an ask_user call's whole open->settle lifecycle: the tool
   // call completing is NOT a wire signal that the thread-level ask was
   // answered (that arrives only via the next snapshot / HasPendingAsk).
-  let waiting = testHydrate({
+  let waiting = testHydrateV6({
     evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, askPending: true },
   });
   waiting = applyNotification(waiting, turnStarted, 1001);
   waiting = applyNotification(waiting, askUser("item/started", "inProgress"), 1002);
   expect(waiting.askPending).toBe(true);
   waiting = applyNotification(waiting, askUser("item/completed", "completed"), 1003);
+  expect(itemAt(turnAt(waiting, 0), 0).status).toBe("completed");
   expect(waiting.askPending).toBe(true);
 
   // Symmetrically, a thread the wire says is NOT waiting stays not-waiting when
   // an ask_user item merely opens: the reducer no longer fabricates a
   // thread-level true from item lifecycle either.
-  let idle = testHydrate();
+  let idle = testHydrateV6();
   idle = applyNotification(idle, turnStarted, 1001);
   idle = applyNotification(idle, askUser("item/started", "inProgress"), 1002);
+  expect(itemAt(turnAt(idle, 0), 0).status).toBe("inProgress");
   expect(idle.askPending).toBe(false);
 });
 
@@ -1838,27 +1826,6 @@ test("warning with no active turn only updates lastFrameAt (no turn fabricated c
 
   expect(result).toEqual({ ...model, lastFrameAt: 2000 });
   expect(result.turns).toBe(model.turns); // same reference: no turn was touched, none fabricated
-});
-
-test("a warning item survives a bare turn/completed settle stamp (composition with Part A)", () => {
-  let model = warningTurnModel();
-  model = applyNotification(
-    model,
-    { method: "warning", params: { threadId: "thr_t", ref: "ref_t", message: "mid-turn warning" } },
-    1002,
-  );
-
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "completed", itemsView: "" }],
-    },
-    1003,
-  );
-
-  const items = turnAt(model, 0).items;
-  expect(items).toHaveLength(1);
-  expect(items[0]).toMatchObject({ type: "warning", text: "mid-turn warning", status: "completed" });
 });
 
 test("a cancel-shaped warning (cause present) still lands, ignoring cause", () => {
@@ -2798,45 +2765,17 @@ test("thread/status/changed staying active preserves the live work-clock anchor"
   expect(model.activeTurnStartedAt).toBe(anchor);
 });
 
-test("pendingEscalations survives a turn/started notification — thread-level state, untouched by turn machinery", () => {
+test("pendingEscalations survives a turn starting and settling — thread-level state, untouched by turn machinery", () => {
   const escalation = testEscalation();
-  let model = testHydrate({
+  let model = testHydrateV6({
     evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: [escalation] },
   });
 
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-
-  expect(model.pendingEscalations).toEqual([escalation]);
-});
-
-test("pendingEscalations survives a turn/completed bare-stamp settle — thread-level state, untouched by turn machinery", () => {
-  const escalation = testEscalation();
-  let model = testHydrate({
-    evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, pendingEscalations: [escalation] },
-  });
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
-    },
-    1001,
-  );
-
-  model = applyHistory(
-    model,
-    {
-      turns: [{ id: "turn_1", status: "completed", itemsView: "" }],
-    },
-    1002,
-  );
-
-  expect(model.pendingEscalations).toEqual([escalation]);
+  for (const status of ["inProgress", "completed"] as const) {
+    model = applyHistory(model, { turns: [{ id: "turn_1", status, itemsView: "" }] }, 1001);
+    expect(turnAt(model, 0).status).toBe(status);
+    expect(model.pendingEscalations).toEqual([escalation]);
+  }
 });
 
 test('"evener/sandbox/escalation/requested" appends a new card with full field mapping and stamps lastFrameAt', () => {
@@ -3056,7 +2995,7 @@ test("thread/status/changed can push a measured zero", () => {
 // stamps the item that moves it), and the model must not blank its figure on
 // every one of them.
 test("item/completed without a failure count leaves the model's figure alone", () => {
-  let model = testHydrate({
+  let model = testHydrateV6({
     status: { type: "active" },
     evener: { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 }, failedToolCalls: 3 },
   });
@@ -3081,6 +3020,7 @@ test("item/completed without a failure count leaves the model's figure alone", (
     1002,
   );
 
+  expect(turnAt(model, 0).items.map((item) => item.id)).toEqual(["item_user"]);
   expect(model.failedToolCalls).toBe(3);
 });
 
@@ -3139,7 +3079,7 @@ test("collectAuthoritativeMutationIds uses pending, queue, and transcript identi
 // restamping would reset the quiet/stall clock and make a four-hour rate limit
 // render calmer than it does today, which is the opposite of the point.
 test("evener/thread/modelRetry records retry state and leaves lastFrameAt alone", () => {
-  let model = testHydrate();
+  let model = testHydrateV6();
   model = applyHistory(
     model,
     {
@@ -3147,6 +3087,7 @@ test("evener/thread/modelRetry records retry state and leaves lastFrameAt alone"
     },
     1001,
   );
+  expect(turnAt(model, 0).status).toBe("inProgress");
   const frameAtBeforeRetry = model.lastFrameAt;
 
   model = applyNotification(
@@ -3210,7 +3151,7 @@ function retryNotification(turnId: string): AnyNotification {
 }
 
 function withActiveRetry(): ThreadModel {
-  let model = testHydrate({ turns: [{ id: "turn_1", status: "inProgress", itemsView: "", items: [] }] });
+  let model = testHydrateV6({ turns: [{ id: "turn_1", status: "inProgress", itemsView: "", items: [] }] });
   model = applyNotification(model, retryNotification("turn_1"), 1002);
   expect(model.modelRetry).toBeDefined();
   return model;
@@ -3230,6 +3171,7 @@ test("modelRetry survives an assistant message delta", () => {
     },
     1003,
   );
+  expect(turnAt(model, 0).items.map((item) => item.id)).toEqual(["item_sys_1"]);
   expect(model.modelRetry).toBeDefined();
 });
 
@@ -3247,6 +3189,7 @@ test("modelRetry survives a userMessage item completion", () => {
     },
     1003,
   );
+  expect(turnAt(model, 0).items.map((item) => item.id)).toEqual(["item_user_1"]);
   expect(model.modelRetry).toBeDefined();
 });
 
@@ -3930,32 +3873,13 @@ test("a changed boot generation voids the previous boot's wait stamps at the sam
 // turn alone.
 
 test("a completed active turn leaves the status to the frame that follows it (inline boundary)", () => {
-  const initial = hydrateThread(
-    {
-      thread: testThread({
-        status: { type: "active" },
-        evener: { activeTurnId: "turn_1" },
-        turns: [{ id: "turn_1", status: "inProgress", itemsView: "full", items: [] }],
-      }),
-    },
-    "ref_t",
-    1000,
-  );
-  const completed = applyNotification(
-    initial,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_1", status: "completed", itemsView: "" }],
-      },
-    },
-    2000,
-  );
+  const initial = testHydrateV6({
+    status: { type: "active" },
+    evener: { activeTurnId: "turn_1" },
+    turns: [{ id: "turn_1", status: "inProgress", itemsView: "full", items: [] }],
+  });
+  const completed = applyHistory(initial, { turns: [{ id: "turn_1", status: "completed", itemsView: "" }] }, 2000);
+  expect(turnAt(completed, 0).status).toBe("completed");
   expect(completed.status.type).toBe("active");
 });
 
@@ -3965,23 +3889,14 @@ test("a completed active turn leaves the status to the frame that follows it (in
 // still the session's own failure, but its status frame follows (kata hen0)
 // and owns the settle.
 test("a failed turn/completed with no active turn id leaves the settle to its status frame", () => {
-  const initial = hydrateThread({ thread: testThread({ status: { type: "active" } }) }, "ref_t", 1000);
+  const initial = testHydrateV6({ status: { type: "active" } });
   expect(initial.activeTurnId).toBeUndefined();
-  const failed = applyNotification(
+  const failed = applyHistory(
     initial,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_x", status: "failed", itemsView: "", error: { message: "boom" } }],
-      },
-    },
+    { turns: [{ id: "turn_x", status: "failed", itemsView: "", error: { message: "boom" } }] },
     2000,
   );
+  expect(turnAt(failed, 0).status).toBe("failed");
   expect(failed.status.type).toBe("active");
 
   const settled = applyNotification(
@@ -4001,28 +3916,15 @@ test("a failed turn/completed with no active turn id leaves the settle to its st
 // the model holds one. The failed stamp leaves both alone; the status frame
 // that follows ends them together.
 test("a failed turn/completed with no active turn id leaves the work-clock anchor to its status frame", () => {
-  const initial = hydrateThread(
-    { thread: testThread({ status: { type: "active" }, evener: { activeTurnStartedAt: 900 } }) },
-    "ref_t",
-    1000,
-  );
+  const initial = testHydrateV6({ status: { type: "active" }, evener: { activeTurnStartedAt: 900 } });
   expect(initial.activeTurnId).toBeUndefined();
   expect(initial.activeTurnStartedAt).toBeDefined();
-  const failed = applyNotification(
+  const failed = applyHistory(
     initial,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_x", status: "failed", itemsView: "", error: { message: "boom" } }],
-      },
-    },
+    { turns: [{ id: "turn_x", status: "failed", itemsView: "", error: { message: "boom" } }] },
     2000,
   );
+  expect(turnAt(failed, 0).status).toBe("failed");
   expect(failed.status.type).toBe("active");
   expect(failed.activeTurnStartedAt).toBeDefined();
 
@@ -4041,35 +3943,20 @@ test("a failed turn/completed with no active turn id leaves the work-clock ancho
 // A failed completion for a turn that another turn has since superseded is
 // stale bookkeeping about the past, not the session's state.
 test("a failed turn/completed for a superseded turn leaves the active session alone", () => {
-  const initial = hydrateThread(
-    {
-      thread: testThread({
-        status: { type: "active" },
-        evener: { activeTurnId: "turn_2" },
-        turns: [
-          { id: "turn_1", status: "completed", itemsView: "full", items: [] },
-          { id: "turn_2", status: "inProgress", itemsView: "full", items: [] },
-        ],
-      }),
-    },
-    "ref_t",
-    1000,
-  );
-  const folded = applyNotification(
+  const initial = testHydrateV6({
+    status: { type: "active" },
+    evener: { activeTurnId: "turn_2" },
+    turns: [
+      { id: "turn_1", status: "completed", itemsView: "full", items: [] },
+      { id: "turn_2", status: "inProgress", itemsView: "full", items: [] },
+    ],
+  });
+  const folded = applyHistory(
     initial,
-    {
-      method: "history/updated",
-      params: {
-        threadId: "thr_t",
-        ref: "ref_t",
-        bootGeneration: "",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_1", status: "failed", itemsView: "", error: { message: "late" } }],
-      },
-    },
+    { turns: [{ id: "turn_1", status: "failed", itemsView: "", error: { message: "late" } }] },
     2000,
   );
+  expect(turnAt(folded, 0).status).toBe("failed");
   expect(folded.status.type).toBe("active");
   expect(folded.activeTurnId).toBe("turn_2");
 });
@@ -4272,14 +4159,8 @@ test("item/completed carrying an explicit empty outputImages list clears the ima
     { src: "out/plot.png", name: "plot.png", path: "out/plot.png", source: "written-file" },
   ]);
 
-  // Deleted here: "a settle that says nothing keeps them" (mergeItemImages'
-  // omission-preserves-existing rule) — mergeItemImages is gone with
-  // item/completed; history/updated's mergeHistory replaces the item
-  // wholesale, so an incoming record that omits outputImages now genuinely
-  // clears it too, same open question as chunkview.test.ts's/
-  // liveImages.test.ts's flagged images-preservation gap.
-
-  // An explicit empty list removes them.
+  // An explicit empty list removes them; an omitted one keeps them (see "a full
+  // turn settle that omits image fields keeps the item's images").
   model = settle([], 1004, model);
   expect(itemAt(turnAt(model, 0), 0).outputImages).toEqual([]);
 });
@@ -4463,7 +4344,7 @@ function asUnion(model: WrappedA): WrappedA | WrappedB {
 
 test("applyNotification distributes a union model's extra fields member by member", () => {
   const folded = applyNotification(
-    asUnion({ ...testHydrate(), extraA: 1 }),
+    asUnion({ ...testHydrateV6(), extraA: 1 }),
     {
       method: "history/updated",
       params: {
@@ -4477,6 +4358,7 @@ test("applyNotification distributes a union model's extra fields member by membe
     },
     1001,
   );
+  expect(folded.turns.map((turn) => turn.id)).toEqual(["turn_1"]);
   // The compile-time half: the return is
   // (ThreadModel & { extraA }) | (ThreadModel & { extraB }), so it is assignable
   // to that distributive union. A non-distributive Omit types it as bare

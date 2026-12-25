@@ -125,7 +125,10 @@ so mobile URL synchronization cannot restore retired params or discard Forward h
 Project settings remain reachable through the Project settings action in each sidebar project menu.
 They combine repository-file review and explicit trust with local overrides for the
 selected host and working directory. `.evener/launch.toml`, `.evener/launch.local.toml`
-and `.evener/mcp.json` each apply only after approval of the reviewed hash. Saving local
+and `.evener/mcp.json` each apply only after approval of the reviewed hash, and an
+unapproved file contributes nothing. An MCP config file in the project that an approved
+launch file names is reviewed the same way, in a card of its own that shows its path.
+Saving local
 overrides approves the saved file; the hub refuses to save over one that was never
 reviewed. Launch files are read from that directory, not its ancestors; `mcp.json` is
 read from the Git root. Repository

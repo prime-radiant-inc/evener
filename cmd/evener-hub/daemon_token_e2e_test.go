@@ -2,11 +2,13 @@ package hub
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"testing"
 
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/e2ecap"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // TestHubSpawnedDaemonAcceptsOnlyItsOwnToken launches two real daemons through
@@ -49,21 +51,33 @@ func TestHubSpawnedDaemonAcceptsOnlyItsOwnToken(t *testing.T) {
 		{name: "sibling daemon token reversed", target: second, token: first.entry.HubToken},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := daemonRPCStatus(t, tc.target.entry.Address, tc.token); got != http.StatusUnauthorized {
+			if got := daemonRPCStatus(t, tc.target.entry, tc.token); got != http.StatusUnauthorized {
 				t.Fatalf("daemon answered status %d, want %d", got, http.StatusUnauthorized)
 			}
 		})
 	}
 }
 
-func daemonRPCStatus(t *testing.T, address, token string) int {
+// daemonRPCStatus sends one plain HTTP request bearing token to the daemon's
+// AppWire route and returns the status it answers.
+func daemonRPCStatus(t *testing.T, entry rendezvous.Entry, token string) int {
 	t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+address+"/rpc", nil)
+	url := "http://" + entry.Address + "/rpc"
+	client := http.DefaultClient
+	if path, ok := rendezvous.UnixEndpointPath(entry.Endpoint); ok {
+		url = "http://localhost/rpc"
+		transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		}}
+		t.Cleanup(transport.CloseIdleConnections)
+		client = &http.Client{Transport: transport}
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,6 +49,7 @@ func cloneCausal(p *provenance.Causal) *provenance.Causal {
 	out.WatchKeys = slices.Clone(p.WatchKeys)
 	out.Chain = slices.Clone(p.Chain)
 	out.FireKeys = slices.Clone(p.FireKeys)
+	out.SessionMessageIDs = slices.Clone(p.SessionMessageIDs)
 	return &out
 }
 

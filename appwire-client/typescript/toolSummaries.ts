@@ -22,6 +22,7 @@ import {
   memoryWriteWords,
 } from "./memorySteps";
 import type { ItemModel } from "./model";
+import { isValidTranscriptRef } from "./steeringNotifications";
 import {
   BINARY_PAYLOAD_HEADER,
   composeStepWords,
@@ -512,6 +513,7 @@ function progressFor(
       return memoryProgress(name, step) ?? `Using ${toolInWords(name)}`;
     case "message": {
       const target = delegateSendTarget(step);
+      if (isValidTranscriptRef(target)) return `Sending a message to session ${target}`;
       return target ? `Sending a message to delegate ${target}` : "Sending a message to a delegate";
     }
     case "mcp":

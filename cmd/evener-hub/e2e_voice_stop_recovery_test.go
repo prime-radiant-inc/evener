@@ -5,8 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -540,9 +540,8 @@ func voiceStopRecoveryServer(t *testing.T, f *voiceCorrectionStack, beforeRead f
 		t.Fatalf("live manager rendezvous not found: count=%d err=%v", len(entries), err)
 	}
 	gap := &voiceStopTransportGap{redial: make(chan struct{}, 1)}
-	transport := &http.Transport{DialContext: gap.dial}
-	t.Cleanup(transport.CloseIdleConnections)
-	source := appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry { return entries }, &http.Client{Transport: transport})
+	entries[0].Endpoint = gap.relay(t, entries[0].Endpoint)
+	source := appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry { return entries }, nil)
 	config := filepath.Join(f.stack.home, "config", "evener")
 	auth := newTestAuthController(t, t.TempDir(), t.TempDir(), filepath.Join(config, "providers.toml"))
 	srv := httptest.NewUnstartedServer(nil)
@@ -601,6 +600,9 @@ func voiceStopSavedHistory(t *testing.T, f *voiceCorrectionStack) *hubcore.PastI
 	return past
 }
 
+// voiceStopTransportGap relays the hub's connections to the real daemon
+// socket, so a test can drop every live daemon connection and hold the hub's
+// redial until it resumes.
 type voiceStopTransportGap struct {
 	mu          sync.Mutex
 	connections []net.Conn
@@ -608,7 +610,37 @@ type voiceStopTransportGap struct {
 	redial      chan struct{}
 }
 
-func (g *voiceStopTransportGap) dial(ctx context.Context, network, address string) (net.Conn, error) {
+// relay serves a socket that forwards each connection to the daemon at
+// endpoint, and returns the endpoint the hub dials instead.
+func (g *voiceStopTransportGap) relay(t *testing.T, endpoint string) string {
+	t.Helper()
+	upstream, ok := rendezvous.UnixEndpointPath(endpoint)
+	if !ok {
+		t.Fatalf("daemon endpoint %q is not a Unix socket", endpoint)
+	}
+	dir, err := os.MkdirTemp("/tmp", "evr-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	listener, err := net.Listen("unix", filepath.Join(dir, "relay.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go g.forward(conn, upstream)
+		}
+	}()
+	return rendezvous.UnixEndpoint(listener.Addr().String())
+}
+
+func (g *voiceStopTransportGap) forward(conn net.Conn, upstream string) {
 	g.mu.Lock()
 	gate := g.gate
 	g.mu.Unlock()
@@ -617,19 +649,19 @@ func (g *voiceStopTransportGap) dial(ctx context.Context, network, address strin
 		case g.redial <- struct{}{}:
 		default:
 		}
-		select {
-		case <-gate:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+		<-gate
 	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-	if err == nil {
-		g.mu.Lock()
-		g.connections = append(g.connections, conn)
-		g.mu.Unlock()
+	daemon, err := net.Dial("unix", upstream)
+	if err != nil {
+		_ = conn.Close()
+		return
 	}
-	return conn, err
+	g.mu.Lock()
+	g.connections = append(g.connections, conn, daemon)
+	g.mu.Unlock()
+	go func() { _, _ = io.Copy(daemon, conn); _ = daemon.Close() }()
+	_, _ = io.Copy(conn, daemon)
+	_ = conn.Close()
 }
 
 func (g *voiceStopTransportGap) drop(t *testing.T) {

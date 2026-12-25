@@ -74,15 +74,22 @@ func displayNames(id string, job map[string]any) (map[string]string, error) {
 		axes = maps.Clone(axes)
 		// An excluded cell has no run, and so proves nothing.
 		delete(axes, "exclude")
-		names = map[string]string{}
-		for axis, values := range axes {
-			cells, _ := values.([]any)
-			for _, value := range cells {
-				cell := fmt.Sprint(value)
-				names[cell] = strings.ReplaceAll(cmp.Or(name, id+" ("+cell+")"), "${{ matrix."+axis+" }}", cell)
-			}
+		if _, ok := axes["include"]; ok || len(axes) == 0 || name == "" && len(axes) > 1 {
+			return nil, fmt.Errorf("%s: cannot work out the cells of %s", workflowFile, id)
 		}
-		if _, ok := axes["include"]; ok || len(axes) != 1 || len(names) == 0 {
+		names = map[string]string{"": cmp.Or(name, id+" (${{ matrix."+slices.Min(slices.Collect(maps.Keys(axes)))+" }})")}
+		for _, axis := range slices.Sorted(maps.Keys(axes)) {
+			values, _ := axes[axis].([]any)
+			split := map[string]string{}
+			for cell, name := range names {
+				for _, value := range values {
+					value := fmt.Sprint(value)
+					split[strings.TrimPrefix(cell+"-"+value, "-")] = strings.ReplaceAll(name, "${{ matrix."+axis+" }}", value)
+				}
+			}
+			names = split
+		}
+		if len(names) == 0 {
 			return nil, fmt.Errorf("%s: cannot work out the cells of %s", workflowFile, id)
 		}
 	}

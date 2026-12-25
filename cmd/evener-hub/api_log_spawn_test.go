@@ -84,7 +84,7 @@ func TestHubSpawnerSpawnAPILog(t *testing.T) {
 			bin := filepath.Join(dir, "fake-evener")
 			script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -153,7 +153,7 @@ func TestHubSpawnerResumeAPILog(t *testing.T) {
 			bin := filepath.Join(dir, "fake-evener")
 			script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -197,19 +197,28 @@ exit 2
 	}
 }
 
-// TestHubSpawnerSpawnRejectsChildWithoutAPILogFlag pins the capability half
-// of the version-skew fix: the hub passes --api-log on every launch, so a
-// binary whose launch-check does not advertise the flag (an evener predating
-// it) must be rejected at validation with a clear upgrade error — not
-// die on the unknown flag after accepting the protocol and surface as a
+// TestHubSpawnerRejectsChildWithoutARequiredFlag pins that a binary whose
+// launch-check does not advertise a flag the hub is about to pass (an evener
+// predating it) is rejected at validation with a clear upgrade error, and does
+// not die on the unknown flag after accepting the protocol and surface as a
 // misleading spawn timeout.
-func TestHubSpawnerSpawnRejectsChildWithoutAPILogFlag(t *testing.T) {
+func TestHubSpawnerRejectsChildWithoutARequiredFlag(t *testing.T) {
+	for missing, advertised := range map[string]string{
+		"api-log":        `["peer-messaging"]`,
+		"peer-messaging": `["api-log"]`,
+	} {
+		t.Run(missing, func(t *testing.T) { testHubSpawnerRejectsLaunchFlags(t, advertised) })
+	}
+}
+
+func testHubSpawnerRejectsLaunchFlags(t *testing.T, advertised string) {
+	t.Helper()
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7"}\n'
+	  printf '{"protocol":"evener-appwire-v7","launch_flags":` + advertised + `}\n'
   exit 0
 fi
 exit 2
@@ -225,11 +234,17 @@ exit 2
 		WorkingDir: dir,
 		Provider:   "ollama",
 	})
-	if err == nil {
-		t.Fatal("expected rejection for a child without the api-log flag, got nil")
-	}
 	if !errors.Is(err, errLaunchFlagUnadvertised) {
-		t.Fatalf("error = %v, want the capability rejection naming --api-log", err)
+		t.Fatalf("spawn error = %v, want the capability rejection", err)
+	}
+	_, err = spawner.Resume(context.Background(), hubcore.ResumeRequest{
+		SessionID:  "01JRESUME",
+		Resolved:   launchconfig.Resolved{Effective: launchconfig.Layer{Model: "ollama/test"}},
+		WorkingDir: dir,
+		Provider:   "ollama",
+	})
+	if !errors.Is(err, errLaunchFlagUnadvertised) {
+		t.Fatalf("resume error = %v, want the capability rejection", err)
 	}
 }
 

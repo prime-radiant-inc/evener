@@ -190,6 +190,33 @@ func TestACommitThatCannotBeFetchedIsNotGone(t *testing.T) {
 	}
 }
 
+// A merge group skips the time budget. That says nothing of the budget, and
+// takes nothing from what the run's other jobs say.
+func TestAMergeGroupWithoutItsTimeBudgetProvesTheRest(t *testing.T) {
+	g := newLedger(t)
+	group := g.prove("HEAD", 1, startedBy("merge_group"), func(o *observed) { o.job("timing-budget").Conclusion = "skipped" })
+	if said := g.analyze("HEAD").results(group)["timing-budget"]; len(said) != 0 {
+		t.Errorf("the skipped job says %+v", said)
+	}
+	v := g.requireDecisions("HEAD", map[decision][]string{reused: reusable()})
+	if i := slices.IndexFunc(v.Checks, func(c checkVerdict) bool { return c.Check == "timing-budget" }); v.Checks[i].Cites != nil {
+		t.Errorf("the time budget cites %+v", v.Checks[i].Cites)
+	}
+}
+
+// A check that the workflow leaves out of merge groups keeps none waiting.
+func TestTheVerdictHasNoCheckThatTheRunSkips(t *testing.T) {
+	s := newGithubStub(t)
+	s.commit(map[string]*string{workflowFile: new(strings.Replace(fixtureWorkflow(), "  timing-budget:\n", "  timing-budget:\n    if: "+outsideMergeGroups+"\n", 1))})
+	s.ci(s.prove("HEAD", 1))
+	for event, want := range map[string]bool{"push": true, "merge_group": false} {
+		v := s.session(s.prove("HEAD", 1, startedBy(event))).judge()
+		if got := slices.Contains(v.decided(mustRun), "timing-budget"); v.Refused != "" || got != want {
+			t.Errorf("in a run started by %s the time budget must run: %t; refused %q", event, got, v.Refused)
+		}
+	}
+}
+
 func TestAPassOnFilesNobodyCanTellIsNoPass(t *testing.T) {
 	g := newLedger(t)
 	runs := []observed{*g.prove("HEAD", 1), *g.prove("HEAD", 1, begun("native"))}

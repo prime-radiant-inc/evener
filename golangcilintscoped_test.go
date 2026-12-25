@@ -29,6 +29,7 @@ func newScopedLintRepo(t *testing.T) string {
 	// Not canonicalized: a root reached through a symlink must work too.
 	repo := t.TempDir()
 	copyRepositoryFile(t, self, repo, "scripts/gate/golangci-lint-scoped.sh", 0o755)
+	copyRepositoryFile(t, self, repo, "scripts/lib/changed-files.sh", 0o755)
 	copyRepositoryFile(t, self, repo, "scripts/lib/golangci-lint-serial.sh", 0o755)
 	writeTestFile(t, filepath.Join(repo, "bin", "golangci-lint"),
 		[]byte("#!/bin/sh\necho \"RUN $*\"\necho \"ENV $TMPDIR $GOTMPDIR\"\n"), 0o755)
@@ -113,6 +114,57 @@ func TestTaggedLintSelectsPackagesWithTaggedStructTags(t *testing.T) {
 	}
 }
 
+// The parts together lint exactly the workspace's packages, each once, with the
+// configs the whole sweep gives them, and a package tree the parts no longer
+// fit fails the lint instead of leaving packages out.
+func TestLintPartsHoldEveryPackageOnce(t *testing.T) {
+	t.Parallel()
+	repo := newScopedLintRepo(t)
+	for name, body := range map[string]string{
+		"agent/agent.go":                     "package agent\n",
+		"agent/events/events.go":             "package events\n",
+		"cmd/evener-hub/main.go":             "package main\n\nfunc main() {}\n",
+		"cmd/evener-hub/internal/core/c.go":  "package core\n",
+		"cmd/evener-hubless/main.go":         "package main\n\nfunc main() {}\n",
+		"cmd/evener-hub/onlytests/x_test.go": "package onlytests\n",
+	} {
+		writeTestFile(t, filepath.Join(repo, name), []byte(body), 0o644)
+	}
+	const whole, appwire = "./... ./sub/...", "./wire ./agent ./cmd/evener-hub"
+	const wireConfig = "--config .golangci-appwire.yml "
+	for part, want := range map[string][]string{
+		"agent": {"./agent", wireConfig + "./agent"},
+		"hub":   {"./cmd/evener-hub ./cmd/evener-hub/internal/core ./cmd/evener-hub/onlytests", wireConfig + "./cmd/evener-hub"},
+		"rest":  {"./. ./agent/events ./cmd/evener-hubless ./gone ./plain ./wire ./sub/deep", wireConfig + "./wire"},
+	} {
+		runs, out, err := runScopedLint(t, repo, "part", part, whole, appwire)
+		if err != nil || !slices.Equal(runs, want) {
+			t.Errorf("%s: runs = %q, err = %v; want %q\n%s", part, runs, err, want, out)
+		}
+		runs, out, err = runScopedLint(t, repo, "part", part, whole, "")
+		if err != nil || !slices.Equal(runs, want[:1]) {
+			t.Errorf("%s without AppWire packages: runs = %q, err = %v; want %q\n%s", part, runs, err, want[:1], out)
+		}
+	}
+
+	for name, args := range map[string][]string{
+		"a part's packages outside the sweep":     {"part", "rest", "./wire/... ./sub/...", ""},
+		"AppWire packages outside the sweep":      {"part", "rest", "./...", "./sub/deep"},
+		"a part that does not exist":              {"part", "other", whole, appwire},
+		"a package pattern that matches no files": {"part", "agent", "./missing/...", ""},
+	} {
+		if runs, out, err := runScopedLint(t, repo, args...); err == nil {
+			t.Errorf("%s: runs = %q, want a failure\n%s", name, runs, out)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(repo, "cmd", "evener-hub")); err != nil {
+		t.Fatal(err)
+	}
+	if runs, out, err := runScopedLint(t, repo, "part", "rest", whole, appwire); err == nil {
+		t.Errorf("the hub part has no packages: runs = %q, want a failure\n%s", runs, out)
+	}
+}
+
 func TestChangedLintSelectsChangedPackages(t *testing.T) {
 	t.Parallel()
 	repo := newScopedLintRepo(t)
@@ -151,6 +203,88 @@ func TestChangedLintSelectsChangedPackages(t *testing.T) {
 	gittest.Run(t, repo, "update-ref", "-d", "refs/remotes/origin/main")
 	if runs, out, err := runScopedLint(t, repo, args...); err == nil {
 		t.Fatalf("runs = %q; an unknown merge base must fail the lint\n%s", runs, out)
+	}
+}
+
+// TestGoimportsCheckCoversItsFiles puts a stand-in for goimports behind the go
+// command, because building the real one can need the network. Like goimports
+// it exits 0 when it lists a file, so what is under test is which files real
+// git selects and that a finding or any failed command fails the check.
+func TestGoimportsCheckCoversItsFiles(t *testing.T) {
+	t.Parallel()
+	repo := newScopedLintRepo(t)
+	self, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyRepositoryFile(t, self, repo, "scripts/gate/goimports-check.sh", 0o755)
+	tools := t.TempDir()
+	writeTestFile(t, filepath.Join(tools, "go"), []byte(`#!/bin/sh
+[ "$1 $2 $3" = "run golang.org/x/tools/cmd/goimports -l" ] || exit 9
+shift 3
+grep -q BROKEN "$@" && exit 1
+grep -l MIXED "$@" || :
+`), 0o755)
+	run := func(mode string) (string, error) {
+		cmd := lintScript(repo, "scripts/gate/goimports-check.sh", mode)
+		cmd.Env = append(cmd.Env, "PATH="+tools+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	// check wants each mode to fail exactly when it names a file.
+	check := func(want map[string][]string) {
+		t.Helper()
+		for _, mode := range []string{"all", "changed"} {
+			out, err := run(mode)
+			if got := strings.Fields(out); (err != nil) != (len(want[mode]) > 0) || !slices.Equal(got, want[mode]) {
+				t.Errorf("%s: named %q, err = %v; want %q", mode, got, err, want[mode])
+			}
+		}
+	}
+	write := func(name, body string) {
+		t.Helper()
+		writeTestFile(t, filepath.Join(repo, name), []byte(body), 0o644)
+	}
+	const mixed = " // MIXED\n"
+
+	check(nil)
+
+	gittest.Run(t, repo, "rm", "-q", "gone/gone.go")
+	if err := os.Remove(filepath.Join(repo, "plain", "plain.go")); err != nil {
+		t.Fatal(err)
+	}
+	check(nil)
+
+	write("wire/wire.go", "//go:build eval\n\npackage wire"+mixed)
+	gittest.Run(t, repo, "add", "wire")
+	gittest.Run(t, repo, "commit", "-qm", "on main")
+	gittest.Run(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	write("fresh file.go", "package root"+mixed)
+	if out, err := run("changed"); err == nil || strings.TrimSpace(out) != "fresh file.go" {
+		t.Errorf("changed: named %q, err = %v; want the untracked file", out, err)
+	}
+	if err := os.Remove(filepath.Join(repo, "fresh file.go")); err != nil {
+		t.Fatal(err)
+	}
+	write("sub/deep/deep.go", "package deep"+mixed)
+	check(map[string][]string{"all": {"sub/deep/deep.go", "wire/wire.go"}, "changed": {"sub/deep/deep.go"}})
+
+	write("sub/deep/deep.go", "package deep // BROKEN\n")
+	for _, mode := range []string{"all", "changed"} {
+		if out, err := run(mode); err == nil {
+			t.Errorf("%s: a failed goimports must fail the check\n%s", mode, out)
+		}
+	}
+
+	gittest.Run(t, repo, "update-ref", "-d", "refs/remotes/origin/main")
+	if out, err := run("changed"); err == nil {
+		t.Errorf("an unknown merge base must fail the check\n%s", out)
+	}
+	if err := os.RemoveAll(filepath.Join(repo, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("all"); err == nil {
+		t.Errorf("a failed file listing must fail the check\n%s", out)
 	}
 }
 

@@ -3,6 +3,7 @@ package evener_test
 import (
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,14 +23,11 @@ const (
 	iosWorkflowPath = ".github/workflows/ios-testflight.yml"
 
 	// A tag push archives; a manual dispatch archives only from main with no
-	// recovery id. The tag clause must be gated on the push event: a
-	// workflow_dispatch can name a `v...` tag as its ref, and without that guard
-	// the archive lane would upload to Apple while validate-dispatch failed the
-	// same run.
+	// recovery id. The tag clause is gated on the push event so a
+	// workflow_dispatch that names a `v...` tag as its ref does not archive.
 	iosArchiveGuard = "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.recovery_run_id == '' && github.ref == 'refs/heads/main')"
 
-	iosValidateDispatchGuard = "github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'"
-	iosVerifyUploadGuard     = "github.event_name == 'workflow_dispatch' && inputs.recovery_run_id != '' && github.ref == 'refs/heads/main'"
+	iosVerifyUploadGuard = "github.event_name == 'workflow_dispatch' && inputs.recovery_run_id != '' && github.ref == 'refs/heads/main'"
 )
 
 func TestIOSWorkflowTriggersOnlyOnVersionTags(t *testing.T) {
@@ -55,7 +53,6 @@ func TestIOSWorkflowJobGuards(t *testing.T) {
 		cond string
 	}{
 		{"archive-and-upload", iosArchiveGuard},
-		{"validate-dispatch", iosValidateDispatchGuard},
 		{"verify-upload", iosVerifyUploadGuard},
 	} {
 		job, ok := workflow.Jobs[want.job]
@@ -65,24 +62,6 @@ func TestIOSWorkflowJobGuards(t *testing.T) {
 		if job.If != want.cond {
 			t.Errorf("%s condition = %q, want %q", want.job, job.If, want.cond)
 		}
-	}
-}
-
-func TestIOSWorkflowArchiveVerifiesTagOnMain(t *testing.T) {
-	workflow := readWorkflow(t, iosWorkflowPath)
-
-	job, ok := workflow.Jobs["archive-and-upload"]
-	if !ok {
-		t.Fatal("ios-testflight workflow is missing the archive-and-upload job")
-	}
-	if !workflowRuns(job.Steps, "git fetch --no-tags origin main") {
-		t.Error("archive-and-upload does not fetch main to check the tag's ancestry")
-	}
-	if !workflowRuns(job.Steps, "git merge-base --is-ancestor") {
-		t.Error("archive-and-upload does not check that the release tag is on main")
-	}
-	if !workflowRuns(job.Steps, "git fetch --no-tags --unshallow origin main") {
-		t.Error("archive-and-upload does not deepen a shallow checkout before rejecting a tag")
 	}
 }
 
@@ -99,12 +78,6 @@ func TestIOSWorkflowRecoveryHandlesTagPushRuns(t *testing.T) {
 	if !workflowRuns(job.Steps, "head_branch.match?") {
 		t.Error("verify-upload accepts any push run, including the pre-change main-branch lane")
 	}
-	if !workflowRuns(job.Steps, "git fetch --no-tags --unshallow origin main") {
-		t.Error("verify-upload rejects a valid tag whose commit is beyond the shallow checkout boundary")
-	}
-	if !workflowRuns(job.Steps, "git merge-base --is-ancestor") {
-		t.Error("verify-upload does not confirm a tag-push run's commit is on main")
-	}
 }
 
 // A scheduled workflow never runs on the PR that changes it. Read all event
@@ -115,8 +88,7 @@ func TestIOSBoardRunsOnlyNightly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var nightly struct {
-		On   map[string][]map[string]string `yaml:"on"`
-		Jobs map[string]githubActionsJob    `yaml:"jobs"`
+		On map[string][]map[string]string `yaml:"on"`
 	}
 	if err := yaml.Unmarshal(data, &nightly); err != nil {
 		t.Fatal(err)
@@ -125,25 +97,26 @@ func TestIOSBoardRunsOnlyNightly(t *testing.T) {
 	if !reflect.DeepEqual(nightly.On, want) {
 		t.Errorf("Board triggers = %v, want %v", nightly.On, want)
 	}
-	checkSelectors := func(jobs map[string]githubActionsJob, want ...string) {
+	// Reads the file rather than its steps: a selector can sit in a matrix.
+	checkSelectors := func(path string, want ...string) {
 		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var got []string
-		for _, job := range jobs {
-			for _, step := range job.Steps {
-				for arg := range strings.FieldsSeq(step.Run) {
-					if strings.HasPrefix(arg, "-only-testing") || strings.HasPrefix(arg, "-skip-testing") {
-						got = append(got, arg)
-					}
-				}
+		for arg := range strings.FieldsSeq(string(data)) {
+			if strings.HasPrefix(arg, "-only-testing") || strings.HasPrefix(arg, "-skip-testing") {
+				got = append(got, arg)
 			}
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("simulator selectors = %v, want %v", got, want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: simulator selectors = %v, want %v", path, got, want)
 		}
 	}
-	checkSelectors(nightly.Jobs, "-only-testing:EvenerUITests/BoardTests")
-	swift := readWorkflow(t, ".github/workflows/ios-swift.yml")
-	checkSelectors(swift.Jobs, "-only-testing:EvenerShareTests",
-		"-only-testing:EvenerViewTests",
-		"-only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine")
+	checkSelectors(".github/workflows/ios-board-nightly.yml", "-only-testing:EvenerUITests/BoardTests")
+	checkSelectors(iosSwiftWorkflowPath, "-only-testing:EvenerShareTests",
+		"-only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine",
+		"-only-testing:EvenerViewTests")
 }

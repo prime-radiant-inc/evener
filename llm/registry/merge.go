@@ -76,7 +76,7 @@ func mergeTransport(dst *Transport, src Transport) {
 		if dst.Body == nil {
 			dst.Body = map[string]any{}
 		}
-		maps.Copy(dst.Body, src.Body)
+		maps.Copy(dst.Body, cloneAnyMap(src.Body))
 	}
 }
 

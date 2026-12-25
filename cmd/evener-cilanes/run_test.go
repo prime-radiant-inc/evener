@@ -47,13 +47,14 @@ func TestRunReportsBothSidesOfAMove(t *testing.T) {
 		t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
 	}
 	got := parseOutputs(t, stdout.String())
-	// The agent side runs both race-module-shards agent parts and the root side runs
-	// race-root-parts/rest, so neither appears among the exclusions.
+	// The agent side runs every race-module-shards agent part and the root side
+	// the rest parts, so neither appears among the exclusions.
 	want := map[string]string{
 		"skip":                       `["web-unit","web-browser","native","api-package","hub-integration"]`,
-		"exclude_tests_parts":        `[]`,
-		"exclude_race_root_parts":    `[{"part":"hub"}]`,
+		"exclude_tests_parts":        `[{"scope":"root-hub-1"},{"scope":"root-hub-2"},{"scope":"root-cli"},{"scope":"root-repo"},{"scope":"root-index"},{"scope":"root-internal"}]`,
+		"exclude_race_root_parts":    `[{"part":"hub-1"},{"part":"hub-2"},{"part":"hub-3"},{"part":"hub-4"},{"part":"cli"},{"part":"repo"},{"part":"index"},{"part":"internal"}]`,
 		"exclude_race_module_shards": `[{"scope":"nonagent"}]`,
+		"exclude_fuzz_parts":         `[]`,
 	}
 	for name, value := range want {
 		if got[name] != value {

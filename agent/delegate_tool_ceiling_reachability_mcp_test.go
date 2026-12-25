@@ -406,6 +406,7 @@ func TestColdRestoreRecoversAReachabilityExcludedCLITool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CommitStart: %v", err)
 	}
+	settleRestartBeforeClose(t, restored, started.lease)
 	sub, fresh, err := (delegateRuntime{owner: restored}).restoreIdle(started)
 	if err != nil {
 		t.Fatalf("cold restore rejected a name the child registers and the committed descriptor recorded as reachability-excluded: %v", err)

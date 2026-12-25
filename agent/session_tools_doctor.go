@@ -33,8 +33,8 @@ func doctorTools(deps *toolDeps) []tool.RegisteredTool {
 		{
 			Definition: tool.DefDoctorEvener(),
 			ReadOnly:   true,
-			Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				return execDoctorEvener(ctx, deps, args)
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				return execDoctorEvener(ctx, deps, env, args)
 			},
 			Limit: schema.ToolOutputLimit{MaxChars: transcriptToolMaxChars, Strategy: schema.TruncTail},
 		},
@@ -58,19 +58,43 @@ var doctorNoStateRootCommands = map[string]bool{
 }
 
 // doctorStateBase resolves the state root for one invocation: an explicit
-// state_dir argument wins; otherwise the session's own state root (the
+// state_dir argument wins, when the session's file tools may read it and all a
+// command would open beneath it; otherwise the session's own state root (the
 // daemon's), falling back to the doctor's default resolution only when the
 // session has no state dir (state persistence off). This is the inheritance
 // that removes the PATH/cwd/env failure class: a doctor delegate sees the
 // daemon's state root by construction.
-func doctorStateBase(deps *toolDeps, override string) (string, error) {
-	if v := strings.TrimSpace(override); v != "" {
+func doctorStateBase(deps *toolDeps, env execenv.ExecutionEnvironment, override string) (string, error) {
+	if v := strings.TrimSpace(override); v != "" && (deps == nil || v != deps.stateDir) {
+		if local, ok := env.(*execenv.LocalExecutionEnvironment); ok {
+			return readableDoctorStateBase(local, v)
+		}
 		return v, nil
 	}
 	if deps != nil && deps.stateDir != "" {
 		return deps.stateDir, nil
 	}
 	return doctor.ResolveStateBase("")
+}
+
+// readableDoctorStateBase resolves an explicit state root for a session whose
+// file tools may be confined, refusing it when any file under it leads
+// somewhere they may not read.
+func readableDoctorStateBase(env *execenv.LocalExecutionEnvironment, stateDir string) (string, error) {
+	base, err := env.ReadablePath("doctor_evener", stateDir)
+	if err != nil || env.Sandbox == nil || !env.Sandbox.FileToolConfined() {
+		return base, err
+	}
+	paths, err := doctor.ReadPaths(base)
+	if err != nil {
+		return "", err
+	}
+	for _, path := range paths {
+		if _, err := env.ReadablePath("doctor_evener", path); err != nil {
+			return "", err
+		}
+	}
+	return base, nil
 }
 
 // doctorBundledSkills is a package var (like the CLI's bundledSkills) so
@@ -85,7 +109,7 @@ var doctorBundledSkills = bundled.Skills
 // so the tool and `evener doctor --json` cannot disagree on shape.
 // Command-option precedence mirrors the CLI exactly (count, then health,
 // then render; validate over health on apilog).
-func execDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]any) (any, error) {
+func execDoctorEvener(ctx context.Context, deps *toolDeps, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	command, _ := args["command"].(string)
 	if command == "" {
 		return nil, fmt.Errorf("doctor_evener requires a command (one of: %s)", strings.Join(doctorEvenerCommandNames, ", "))
@@ -100,7 +124,7 @@ func execDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]any) 
 	stateBase := ""
 	if !doctorNoStateRootCommands[command] {
 		var err error
-		if stateBase, err = doctorStateBase(deps, stringArg(args, "state_dir")); err != nil {
+		if stateBase, err = doctorStateBase(deps, env, stringArg(args, "state_dir")); err != nil {
 			return nil, err
 		}
 	}

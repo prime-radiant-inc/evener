@@ -33,6 +33,8 @@ public enum SteeringFragment: Hashable, Sendable {
 public struct SteeringNotification: Hashable, Sendable {
     public enum Source: Hashable, Sendable {
         case delegate, job, watch, watchSend, observerCallback
+        /// Another session's message.
+        case session
     }
 
     /// What the card's head says, as facts.
@@ -61,6 +63,7 @@ public struct SteeringNotification: Hashable, Sendable {
         /// A job frame's terminal status; nil when the frame named none.
         case jobEnded(JobOutcome?)
         case observerCallback
+        case sessionMessage
     }
 
     /// What a watch delivery fired on, read from its reason and prose.
@@ -171,11 +174,12 @@ private func pattern(_ text: String) -> NSRegularExpression {
 }
 
 private let quotedAttribute = pattern(#"([A-Za-z0-9_:-]+)="([^"]*)""#)
-private let notificationBlock = pattern(#"<(job|delegate)-notification\s+[^>]*>[\s\S]*?</\1-notification>"#)
+private let notificationBlock = pattern(#"<(job|delegate|session)-notification\s+[^>]*>[\s\S]*?</\1-notification>"#)
 private let delegateFrame = pattern(#"^<delegate-notification\s+([^>]*)>([\s\S]*)</delegate-notification>$"#)
 private let jobFrame = pattern(#"^<job-notification\s+([^>]*)>([\s\S]*)</job-notification>$"#)
+private let sessionFrame = pattern(#"^<session-notification\s+([^>]*)>([\s\S]*)</session-notification>$"#)
 private let quietSentence = pattern(#"^quiet for (\S+); last activity: (\S+)$"#)
-private let notificationMarkup = pattern(#"</?(?:job|delegate)-notification\b"#)
+private let notificationMarkup = pattern(#"</?(?:job|delegate|session)-notification\b"#)
 private let timerProse = pattern(#"^Timer fired (?:after|\(every) (\d+)s"#)
 private let signedInteger = pattern(#"^-?\d+$"#)
 private let bodyEntities = pattern("&lt;|&amp;")
@@ -808,6 +812,19 @@ private func removeFrameField(in lines: inout [Substring], prefix: String, conti
     lines.removeSubrange(start..<end)
 }
 
+// MARK: - Session frames
+
+/// Another session's message (agent/session_peer_message.go).
+private func parseSessionNotification(_ block: String) -> SteeringNotification? {
+    guard let match = sessionFrame.firstMatch(in: block) else { return nil }
+    let attrs = attributes(match.group(1, in: block) ?? "")
+    var notification = SteeringNotification(source: .session, headline: .sessionMessage, tone: .neutral, rawText: block)
+    notification.name = decodeAttributeEntities(attrs["name"] ?? "").trimmed.nonEmpty
+    notification.transcriptRef = validTranscriptRef(attrs["from"])
+    notification.message = decodeNotificationEntities((match.group(2, in: block) ?? "").trimmed).nonEmpty
+    return withSearchableText(notification, report: notification.message)
+}
+
 // MARK: - Observer callbacks
 
 /// The historic "Observer callback:\n" header. Nothing emits it any more, but
@@ -859,7 +876,13 @@ public func parseSteeringNotifications(_ text: String) -> [SteeringFragment] {
         appendText(NSRange(location: cursor, length: match.range.location - cursor))
         let block = ns.substring(with: match.range)
         let parsed =
-            block.hasPrefix("<delegate-notification") ? parseDelegateNotification(block) : parseJobNotification(block)
+            if block.hasPrefix("<delegate-notification") {
+                parseDelegateNotification(block)
+            } else if block.hasPrefix("<session-notification") {
+                parseSessionNotification(block)
+            } else {
+                parseJobNotification(block)
+            }
         if let parsed {
             fragments.append(.notification(parsed))
             sawNotification = true

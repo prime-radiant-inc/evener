@@ -19,6 +19,7 @@ var matrixKeys = map[string]string{
 	"race-root-parts":    "part",
 	"race-module-shards": "scope",
 	"tests-parts":        "scope",
+	"fuzz-parts":         "part",
 }
 
 type workflowJob struct {
@@ -106,13 +107,18 @@ var harmless = []string{"Record pull request candidate identity", "actions/cache
 func TestEveryLaneSaysWhoProvesIt(t *testing.T) {
 	_, jobs := readRealWorkflow(t)
 	for _, l := range catalog {
-		if !slices.Contains([]provers{anyRun, strictRuns, noRun}, l.provedBy) {
+		if !slices.Contains([]provers{anyRun, noRun}, l.provedBy) {
 			t.Errorf("%s does not say who proves it", l.id())
 		}
 		var outside []string
 		steps, _ := jobs[l.job]["steps"].([]any)
 		for _, value := range steps {
 			step, _ := value.(map[string]any)
+			// Main's push runs reuse nothing, so what only they do is owed to
+			// nobody.
+			if when := fmt.Sprint(step["if"]); strings.Contains(when, "github.event_name == 'push' && ") && !strings.Contains(when, "||") {
+				continue
+			}
 			if slices.Contains(harmless, fmt.Sprint(cmp.Or(step["name"], step["uses"]))) {
 				continue
 			}
@@ -122,12 +128,12 @@ func TestEveryLaneSaysWhoProvesIt(t *testing.T) {
 				}
 			}
 		}
+		if condition := fmt.Sprint(jobs[l.job]["if"]); strings.Contains(condition, "event_name") && condition != outsideMergeGroups {
+			t.Errorf("%s runs if %s, which the verdict does not know", l.id(), condition)
+		}
 		if len(steps) == 0 || (len(outside) == 0) != (l.provedBy == anyRun) {
 			t.Errorf("%s is proved by %q, and its %d steps look at %q", l.id(), l.provedBy, len(steps), outside)
 		}
-	}
-	if (lane{}).provedIn("push") {
-		t.Error("a lane that does not say who proves it is proved")
 	}
 }
 

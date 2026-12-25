@@ -138,7 +138,10 @@ func (job shadowJob) judge(v *verdict) error {
 		return err
 	}
 	v.Cost.Gone = gone
-	v.Checks = a.judge(runs, holds, job.now)
+	v.Checks = slices.DeleteFunc(a.judge(runs, holds, job.now), func(c checkVerdict) bool {
+		name, _, _ := strings.Cut(c.Check, "/")
+		return own.Event == "merge_group" && a.jobs[name]["if"] == outsideMergeGroups
+	})
 	return nil
 }
 
@@ -188,7 +191,8 @@ type shadowCheck struct {
 	Cites    *citation `json:"cites,omitempty"`
 	// Outcome is how the check ended here, or empty when it did not run.
 	Outcome outcome `json:"outcome,omitempty"`
-	Seconds int64   `json:"seconds,omitempty"`
+	// Seconds is how long its jobs took together.
+	Seconds int64 `json:"seconds,omitempty"`
 	// Missed is set when the check failed and the gate would have let it
 	// through. Unresolved is set when it failed and the job it would have
 	// waited for has not ended, or GitHub does not say how.
@@ -290,7 +294,12 @@ func (job shadowJob) compare(s *shadow, own apiRun) (a *analysis, v verdict, err
 		c := shadowCheck{Check: l.id(), Decision: check.Decision, Reason: check.Reason, Cites: check.Cites}
 		for _, r := range results[c.Check] {
 			if r.outcome != running && c.Outcome != failed {
-				c.Outcome, c.Seconds = r.outcome, int64(r.job.CompletedAt.Sub(r.job.StartedAt).Seconds())
+				c.Outcome = r.outcome
+			}
+		}
+		for _, j := range jobs {
+			if a.lanes[j.Name] == c.Check && c.Outcome != "" && j.Status == "completed" {
+				c.Seconds += int64(j.CompletedAt.Sub(j.StartedAt).Seconds())
 			}
 		}
 		letThrough := c.Decision == reused

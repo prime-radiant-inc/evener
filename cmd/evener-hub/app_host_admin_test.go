@@ -477,6 +477,9 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/devicePairing/read":    false,
 		"evener/devicePairing/approve": false,
 		"evener/devicePairing/cancel":  false,
+		"evener/signIn/list":           false, // sign-ins admit clients to this Hub alone
+		"evener/signIn/revoke":         false,
+		"evener/signIn/createLink":     false,
 		"evener/dirs/create":           true, // discovery: create the host directory the spawn form asked for
 		"evener/favorite/set":          false,
 		"evener/files/search":          true, // discovery: fuzzy-search files under a remote host directory

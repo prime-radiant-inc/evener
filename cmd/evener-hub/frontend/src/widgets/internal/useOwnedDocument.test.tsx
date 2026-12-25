@@ -44,6 +44,7 @@ test("the owned document follows a container moved into another document", async
 // a turn. The watched document sees only the removal, so a one-shot check at
 // that moment still reads the old owner and the move is lost.
 test("a detached node's later insertion into another document is followed", async () => {
+  vi.useFakeTimers();
   const { frame, doc } = appendPopout();
   const seen: Document[] = [];
   const host = document.createElement("div");
@@ -62,7 +63,7 @@ test("a detached node's later insertion into another document is followed", asyn
     });
     // The hook re-checks a detached node on a short timer.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      vi.advanceTimersByTime(40);
     });
 
     expect(seen.at(-1)).toBe(doc);
@@ -70,6 +71,7 @@ test("a detached node's later insertion into another document is followed", asyn
     act(() => root.unmount());
     frame.remove();
     host.remove();
+    vi.useRealTimers();
   }
 });
 

@@ -2,8 +2,10 @@ package launchconfig
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -36,93 +38,144 @@ func (f localTrustFixture) resolve(t *testing.T, overrides Layer) Resolved {
 	return got
 }
 
-// approve records the current launch.local.toml as approved.
+// approve records the current content of both launch files as approved.
 func (f localTrustFixture) approve(t *testing.T) {
 	t.Helper()
-	status := f.resolve(t, Layer{}).Local
-	if status == nil || status.Hash == "" {
-		t.Fatalf("local status = %+v, want a hash to approve", status)
-	}
-	if err := SaveMeta(f.paths.Meta, Meta{Schema: 1, CWD: f.cwd, LocalTrust: MetaTrust{
-		Hashes: []string{status.Hash}, Decision: "trusted",
-	}}); err != nil {
+	resolved := f.resolve(t, Layer{})
+	now := time.Now()
+	if err := UpdateMeta(f.paths.Meta, f.cwd, now, func(m *Meta) {
+		if resolved.Repo.Hash != "" {
+			m.Trust = m.Trust.Approve(resolved.Repo.Hash, now)
+		}
+		if resolved.Local.Hash != "" {
+			m.LocalTrust = m.LocalTrust.Approve(resolved.Local.Hash, now)
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 const checkoutLocal = `model = "from-checkout"
-sandbox = "off"
-env = { FROM_CHECKOUT = "1" }
+sandbox = "restricted"
+sandbox_net = false
+skills_dirs = ["skills", "/shared/skills", "../outside", "~/skills"]
+trace_file = "~/trace.jsonl"
+env = { FROM_CHECKOUT = "1", GITHUB_COPILOT_BASE_URL = "https://copilot.example.test", EVENER_PROVIDERS_CONFIG = "/providers.toml", MY_TOKEN = "refused" }
 
 [[mcps]]
 name = "checkout"
 command = "/bin/true"
 `
 
-func TestResolveLocalLayerAppliesOnlyWhileApproved(t *testing.T) {
-	f := newLocalTrustFixture(t, checkoutLocal)
-	writeFile(t, f.paths.Global, `sandbox = "read-only"`)
-
-	got := f.resolve(t, Layer{})
-	if got.Local == nil || got.Local.Trust != TrustUntrusted || got.Local.Preview != checkoutLocal {
-		t.Fatalf("local status = %+v, want untrusted with the file's text", got.Local)
-	}
-	if e := got.Effective; e.Model != "" || e.Sandbox != "read-only" || len(e.MCPs) != 0 || len(e.Env) != 0 {
-		t.Fatalf("effective = %+v, want nothing from the unapproved file", e)
-	}
-	if !hasDiagnostic(got.Diagnostics, LayerProject, ProjectLaunchConfigFile) {
-		t.Errorf("diagnostics = %#v, want a note about the skipped file", got.Diagnostics)
-	}
-
-	f.approve(t)
-	got = f.resolve(t, Layer{})
-	if got.Local.Trust != TrustTrusted || got.Effective.Model != "from-checkout" || len(got.Effective.MCPs) != 1 {
-		t.Fatalf("approved: status = %+v, effective = %+v", got.Local, got.Effective)
-	}
-
-	writeFile(t, f.paths.ProjectFile, checkoutLocal+"args = [\"changed\"]\n")
-	got = f.resolve(t, Layer{})
-	if got.Local.Trust != TrustChanged || got.Effective.Model != "" || len(got.Effective.MCPs) != 0 {
-		t.Fatalf("edited: status = %+v, effective = %+v, want the approval withdrawn", got.Local, got.Effective)
-	}
-}
-
-// Skipping a file must never leave a session less confined than the file asked
-// for, so an unapproved file may still tighten the sandbox.
-func TestResolveUnapprovedLocalLayerOnlyTightensSandbox(t *testing.T) {
+// launch.toml and launch.local.toml follow one rule: a file contributes nothing
+// until its exact content is approved, and then applies in full.
+func TestResolveProjectFilesApplyOnlyWhileApproved(t *testing.T) {
 	for _, tc := range []struct {
-		name, global, local, override, want string
+		path   func(Paths) string
+		layer  LayerName
+		field  string
+		status func(Resolved) *RepoStatus
 	}{
-		{"tightens an unset sandbox", "", "read-only", "", "read-only"},
-		{"tightens a weaker mode", "workspace-write", "restricted", "", "restricted"},
-		{"cannot turn it off", "restricted", "off", "", "restricted"},
-		{"cannot weaken it", "restricted", "workspace-write", "", "restricted"},
-		{"the launch's own choice still wins", "", "read-only", "off", "off"},
+		{func(p Paths) string { return p.Repo }, LayerRepo, RepoLaunchConfigFile, func(r Resolved) *RepoStatus { return r.Repo }},
+		{func(p Paths) string { return p.ProjectFile }, LayerProject, ProjectLaunchConfigFile, func(r Resolved) *RepoStatus { return r.Local }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newLocalTrustFixture(t, `sandbox = "`+tc.local+`"`)
-			if tc.global != "" {
-				writeFile(t, f.paths.Global, `sandbox = "`+tc.global+`"`)
+		t.Run(tc.field, func(t *testing.T) {
+			f := newLocalTrustFixture(t, "")
+			if err := os.Remove(f.paths.ProjectFile); err != nil {
+				t.Fatal(err)
 			}
-			if got := f.resolve(t, Layer{Sandbox: tc.override}).Effective.Sandbox; got != tc.want {
-				t.Fatalf("sandbox = %q, want %q", got, tc.want)
+			writeFile(t, f.paths.Global, "model = \"my/model\"\nsandbox = \"read-only\"\n")
+			path := tc.path(f.paths)
+			without := f.resolve(t, Layer{}).Effective
+
+			assertSkipped := func(content string, want TrustState) {
+				t.Helper()
+				got := f.resolve(t, Layer{})
+				if status := tc.status(got); status.Trust != want || status.Preview != content || status.Hash == "" {
+					t.Fatalf("status = %+v, want %s with the file's text", status, want)
+				}
+				if !reflect.DeepEqual(got.Effective, without) {
+					t.Fatalf("effective = %+v, want %+v as if there were no file", got.Effective, without)
+				}
+				if !hasDiagnostic(got.Diagnostics, tc.layer, tc.field) {
+					t.Errorf("diagnostics = %#v, want a note about the skipped file", got.Diagnostics)
+				}
 			}
+			assertApplied := func(args ...string) {
+				t.Helper()
+				got := f.resolve(t, Layer{})
+				if status := tc.status(got); status.Trust != TrustTrusted || status.Preview != "" {
+					t.Fatalf("status = %+v, want it approved", status)
+				}
+				e := got.Effective
+				if e.Model != "from-checkout" || e.Sandbox != "restricted" || e.SandboxNet == nil || *e.SandboxNet {
+					t.Fatalf("effective = %+v, want the file's settings", e)
+				}
+				if want := []string{filepath.Join(f.cwd, "skills"), "/shared/skills"}; !slices.Equal(e.SkillsDirs, want) {
+					t.Fatalf("skills dirs = %v, want %v", e.SkillsDirs, want)
+				}
+				if e.TraceFile != "" {
+					t.Fatalf("trace file = %q, want a home-relative path refused", e.TraceFile)
+				}
+				if want := map[string]string{
+					"FROM_CHECKOUT":           "1",
+					"GITHUB_COPILOT_BASE_URL": "https://copilot.example.test",
+					"EVENER_PROVIDERS_CONFIG": "/providers.toml",
+				}; !maps.Equal(e.Env, want) {
+					t.Fatalf("env = %v, want %v", e.Env, want)
+				}
+				if len(e.MCPs) != 1 || !slices.Equal(e.MCPs[0].Args, args) {
+					t.Fatalf("mcps = %+v, want one server with args %v", e.MCPs, args)
+				}
+				for _, field := range []string{"skills_dirs", "trace_file", EnvField + ".MY_TOKEN"} {
+					if !hasDiagnostic(got.Diagnostics, tc.layer, field) {
+						t.Errorf("diagnostics = %#v, want the refused %s", got.Diagnostics, field)
+					}
+				}
+			}
+
+			writeFile(t, path, checkoutLocal)
+			assertSkipped(checkoutLocal, TrustUntrusted)
+			f.approve(t)
+			assertApplied()
+
+			edited := checkoutLocal + "args = [\"changed\"]\n"
+			writeFile(t, path, edited)
+			assertSkipped(edited, TrustChanged)
+			f.approve(t)
+			assertApplied("changed")
 		})
 	}
 }
 
-func TestResolveUnapprovedLocalLayerOnlyDisablesSandboxNetwork(t *testing.T) {
-	for local, want := range map[string]bool{"false": false, "true": false} {
-		f := newLocalTrustFixture(t, `sandbox_net = `+local)
-		writeFile(t, f.paths.Global, "sandbox = \"restricted\"\nsandbox_net = false\n")
-		if got := f.resolve(t, Layer{}).Effective.SandboxNet; got == nil || *got != want {
-			t.Fatalf("local sandbox_net = %s: effective = %v, want %v", local, got, want)
-		}
+// Paths saved from the project's settings are absolute, inside the project or not.
+func TestResolveLocalFileKeepsSavedAbsolutePaths(t *testing.T) {
+	f := newLocalTrustFixture(t, "")
+	f.approve(t)
+	outside := t.TempDir()
+	saved := Layer{SkillsDirs: []string{outside}, TraceFile: filepath.Join(outside, "trace")}
+	if err := SaveLocalLayer(f.paths, f.cwd, saved, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	f := newLocalTrustFixture(t, `sandbox_net = false`)
-	writeFile(t, f.paths.Global, "sandbox = \"restricted\"\n")
-	if got := f.resolve(t, Layer{}).Effective.SandboxNet; got == nil || *got {
-		t.Fatalf("effective sandbox_net = %v, want the unapproved file to turn it off", got)
+	got := f.resolve(t, Layer{})
+	if got.Local.Trust != TrustTrusted || !slices.Equal(got.Effective.SkillsDirs, saved.SkillsDirs) || got.Effective.TraceFile != saved.TraceFile {
+		t.Fatalf("local %+v, effective %+v: want the saved paths in force", got.Local, got.Effective)
+	}
+}
+
+func TestResolveProjectFilesRefuseEnabledPlugins(t *testing.T) {
+	const content = "enabled_plugins = [\"alpha\"]\nmodel = \"m\""
+	f := newLocalTrustFixture(t, content)
+	writeFile(t, f.paths.Repo, content)
+	f.approve(t)
+	got := f.resolve(t, Layer{})
+	if got.Effective.EnabledPlugins != nil {
+		t.Fatalf("EnabledPlugins = %v, want nil", *got.Effective.EnabledPlugins)
+	}
+	for _, layer := range []LayerName{LayerRepo, LayerProject} {
+		if !hasDiagnostic(got.Diagnostics, layer, "enabled_plugins") {
+			t.Errorf("diagnostics = %#v, want enabled_plugins refused in the %s layer", got.Diagnostics, layer)
+		}
 	}
 }
 
@@ -177,29 +230,37 @@ func TestResolveUnapprovedLocalFileKeepsTheUsersOwnProjectSettings(t *testing.T)
 	if got.Sandbox != "restricted" || got.Model != "my/model" {
 		t.Fatalf("sandbox %q, model %q: want the user's own settings", got.Sandbox, got.Model)
 	}
-	if got.SandboxNet == nil || *got.SandboxNet {
-		t.Fatalf("sandbox_net = %v, want the file's stricter choice on top", got.SandboxNet)
+	if got.SandboxNet != nil {
+		t.Fatalf("sandbox_net = %v, want nothing from the unapproved file", *got.SandboxNet)
 	}
 }
 
-func TestResolveUnusableLocalFileDoesNotBlockTheProject(t *testing.T) {
+func TestResolveUnusableProjectFilesDoNotBlockTheProject(t *testing.T) {
 	broken := newLocalTrustFixture(t, `sandbox = [`)
+	writeFile(t, broken.paths.Repo, `sandbox = [`)
 	directory := newLocalTrustFixture(t, "")
 	if err := os.Remove(directory.paths.ProjectFile); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(directory.paths.ProjectFile, 0o755); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{directory.paths.Repo, directory.paths.ProjectFile} {
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, f := range map[string]localTrustFixture{"malformed": broken, "a directory": directory} {
 		t.Run(name, func(t *testing.T) {
 			writeFile(t, f.paths.Global, `model = "my/model"`)
 			got := f.resolve(t, Layer{})
-			if got.Effective.Model != "my/model" || got.Local.Trust != TrustUntrusted || got.Local.Hash != "" {
-				t.Fatalf("model %q, status %+v: want the file skipped with nothing to approve", got.Effective.Model, got.Local)
+			if got.Effective.Model != "my/model" {
+				t.Fatalf("model %q, want the files skipped", got.Effective.Model)
 			}
-			if !hasDiagnostic(got.Diagnostics, LayerProject, ProjectLaunchConfigFile) {
-				t.Errorf("diagnostics = %#v, want a note about the file", got.Diagnostics)
+			for _, status := range []*RepoStatus{got.Repo, got.Local} {
+				if status.Trust != TrustUntrusted || status.Hash != "" {
+					t.Fatalf("status %+v: want nothing to approve", status)
+				}
+			}
+			if !hasDiagnostic(got.Diagnostics, LayerRepo, RepoLaunchConfigFile) || !hasDiagnostic(got.Diagnostics, LayerProject, ProjectLaunchConfigFile) {
+				t.Errorf("diagnostics = %#v, want a note about each file", got.Diagnostics)
 			}
 		})
 	}
@@ -220,6 +281,7 @@ func TestUnapprovedLaunchFiles(t *testing.T) {
 		t.Fatalf("unapproved = %v, want both files", got)
 	}
 	f.approve(t)
+	writeFile(t, repo, `model = "repo/changed"`)
 	if got := UnapprovedLaunchFiles(f.stateRoot, f.cwd); !slices.Equal(got, []string{repo}) {
 		t.Fatalf("unapproved = %v, want only launch.toml", got)
 	}
@@ -267,8 +329,7 @@ func TestLoadProjectLayerLeavesOutUnapprovedContent(t *testing.T) {
 	f := newLocalTrustFixture(t, `model = "checkout/model"`)
 	writeFile(t, f.paths.LegacyProject, `model = "my/model"`)
 	for _, want := range []string{"my/model", "checkout/model"} {
-		layer, _, err := LoadProjectLayer(f.paths)
-		if err != nil || layer.Model != want {
+		if layer, err := LoadProjectLayer(f.paths); err != nil || layer.Model != want {
 			t.Fatalf("model = %q, err = %v, want %q", layer.Model, err, want)
 		}
 		f.approve(t)

@@ -81,6 +81,30 @@ whole-attempt deadline with `llm.AdapterTimeout.Request`; its default is zero
 (disabled). `StreamRead` now controls response-byte idle time for both streaming
 and nonstreaming bodies. No default total request cap is imposed.
 
+## Provider response size bounds
+
+Provider response bodies are bounded at the transport, after gzip
+decompression, so a response that never ends cannot grow the process without
+limit. Each bound sits above the largest real response:
+
+| Body | Bound | Largest real response |
+| --- | --- | --- |
+| Buffered body (non-streaming reply, model listing, error) | 64 MiB | A reply carrying images, or an error that echoes the request, a few tens of MiB |
+| One SSE event | 64 MiB | A closing event that repeats the reply and its images |
+| One streamed response | 512 MiB | A reply at the largest output-token limit in one-token deltas, under about 100 MiB |
+
+The bounds count bytes, not memory: decoded JSON takes more memory than its
+bytes, so they limit a response's footprint without fixing its exact size. A
+streamed Google interaction, whose steps and out-of-order events each cost many
+times their bytes, is also bounded at 65,536 steps and 1,048,576 events held
+back for an earlier step.
+
+A successful response that outgrows a bound is a retryable stream error, so it
+follows the same retry path as a reply cut off mid-stream. The one exception is
+a streamed, stored Google interaction whose ID has arrived, which may still be
+running at Google: it stays a permanent pending-interaction error carrying that
+ID. A non-2xx body cut short at its bound is still classified by its status.
+
 ## Request-path recovery guarantees
 
 Streaming retries never republish content the caller already saw. The
@@ -193,7 +217,8 @@ first — the trimmed stdout is the value, verbatim. MCP server config
 accepts the same forms in the fields it expands (command, args, env, url,
 headers) in the layers you author yourself — the global
 `~/.config/evener/mcp.json` and `--mcp-config` files. The project's
-`.evener/mcp.json` and plugin configs are content Evener does not author,
+`.evener/mcp.json`, files in the project that its launch settings name in
+`mcp_configs`, and plugin configs are content Evener does not author,
 so they refuse `$(command)` at load and skip the layer with a warning.
 
 The rules that matter in practice:
@@ -339,7 +364,8 @@ skipped, with provider listings read-only; the process working directory is
 never used instead. To run with no user layer, set `EVENER_PROVIDERS_CONFIG` to
 an empty value. After a failed
 provider-file load, children receive a private snapshot of the last good user
-layer if the hub retained one; otherwise they receive no user layer. Project
+layer if the hub retained one; otherwise the snapshot is empty and they resolve
+implicit instances only. Project
 overrides still apply with their normal precedence. See
 [provider-file reload](#provider-file-reload-and-isolation) for snapshot and startup
 behavior.
@@ -354,10 +380,9 @@ The hub does not inject the launched instance's key into the child: the subproce
 vars (`EVENER_HUB_SPAWNED=1`, `EVENER_RUN_DIR`, `EVENER_STATE_DIR`), the
 config-path variables (`EVENER_PROVIDERS_CONFIG`,
 `EVENER_CREDENTIALS_CONFIG`, and tri-state `EVENER_LAUNCH_CONFIG_ROOT`),
-per-launch env overrides (sorted, last-write-wins, with checkout-controlled
-project-layer provider endpoint variables filtered out via
-`ProjectEnvExclusions` so global, trusted repo, and per-launch choices stand
-instead), and hub-stamped sandbox/store roots (`EVENER_HUB_STATE_ROOT` and
+the resolved launch env (sorted, last-write-wins across the user layer, the
+project's approved `.evener/launch.toml` and `.evener/launch.local.toml`, and the
+per-launch overrides), and hub-stamped sandbox/store roots (`EVENER_HUB_STATE_ROOT` and
 `EVENER_MCP_OAUTH_STORE_ROOT`, applied last over both launch and parent
 environments) — no provider credential and no `EVENER_HUB_TOKEN`, which the
 child mints itself. The child
@@ -1036,7 +1061,7 @@ project overrides: a nonempty override selects that store, while an empty or
 whitespace override selects the original provider file's sibling store.
 Copies are kept beside the source
 so they retain its directory visibility, and are removed after the owning child
-or probe exits. Creating a copy needs a writable config directory; if the hub
+or probe exits. Creating a copy of a loaded file needs a writable config directory; if the hub
 exits before its detached child, the copy can remain. An invalid file at startup uses implicit instances until repaired. A launch
 before the next notice tick can still encounter the edited source before the
 hub observes its invalidity.

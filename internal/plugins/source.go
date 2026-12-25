@@ -15,7 +15,6 @@ import (
 )
 
 var (
-	sourceStat        = os.Stat
 	sourceRemoveAll   = os.RemoveAll
 	sourceGitClone    = gitClone
 	sourceGitHeadSHA  = gitHeadSHA
@@ -109,24 +108,20 @@ func gitRemoteURL(src Source) string {
 // fetchPluginSource materializes a plugin's source into destDir. It returns the
 // resolved commit sha: for a relative source, the id of the tree the
 // marketplace clone holds at the plugin's folder (gitPathTree), so an Upgrade
-// after a refresh copies the folder again exactly when its contents changed;
-// empty for a directory source.
-func fetchPluginSource(ctx context.Context, src Source, marketplaceRoot, destDir string) (string, error) {
-	if err := validateSourceSelection(ctx, src); err != nil {
-		return "", err
-	}
+// after a refresh copies the folder again exactly when its contents changed.
+// repository is the root of that clone, and a relative path is resolved there.
+// The caller has already checked the source with resolveCatalogSource.
+func fetchPluginSource(ctx context.Context, src Source, repository, destDir string) (string, error) {
 	switch {
 	case src.Rel:
-		sha, err := sourcePathTree(ctx, marketplaceRoot, src.Path)
+		sha, err := sourcePathTree(ctx, repository, src.Path)
 		if err != nil {
 			return "", err
 		}
-		if err := copyTree(filepath.Join(marketplaceRoot, src.Path), destDir); err != nil {
+		if err := copyTree(repository, filepath.Join(repository, src.Path), destDir); err != nil {
 			return "", err
 		}
 		return sha, nil
-	case src.Kind == SourceDirectory:
-		return "", copyTree(src.Path, destDir)
 	case src.Kind == SourceGitHub || src.Kind == SourceURL:
 		if err := sourceGitClone(ctx, gitRemoteURL(src), destDir, src.Ref, src.Sha); err != nil {
 			return "", err
@@ -147,7 +142,7 @@ func fetchPluginSource(ctx context.Context, src Source, marketplaceRoot, destDir
 		if err := sourceSparseClone(ctx, gitRemoteURL(src), clone, src.Path, src.Ref, src.Sha); err != nil {
 			return "", err
 		}
-		if err := copyTree(filepath.Join(clone, src.Path), destDir); err != nil {
+		if err := copyTree(clone, filepath.Join(clone, src.Path), destDir); err != nil {
 			return "", err
 		}
 		return sourceGitHeadSHA(ctx, clone)
@@ -156,71 +151,30 @@ func fetchPluginSource(ctx context.Context, src Source, marketplaceRoot, destDir
 	}
 }
 
-// validateSourceSelection refuses a copied source that names Git
-// administration rather than plugin content. For a copied directory it looks
-// for a real administrative directory; for a repository-relative selection any
-// .git component is metadata because Git never tracks one. A legitimate
-// marketplace/plugin namespace named .git, or plugin content beneath one, stays
-// selectable. In-place directory-marketplace sources return from stagePlugin
-// before this function and remain user-owned.
-func validateSourceSelection(ctx context.Context, src Source) error {
+// resolveCatalogSource checks a catalog plugin source against the marketplace
+// that declared it and returns the directory to serve in place, or "" when the
+// source must be fetched. A directory marketplace is a catalog the user keeps
+// on this machine, so its relative and absolute directory entries are served
+// in place wherever they point. Every other relative path, and every
+// git-subdir path, is copied out of a clone and must stay inside it and out of
+// its Git metadata; a fetched catalog cannot select local directories. The path
+// is relative to the clone's root and is checked as it is joined to it, so "" is
+// that root and a leading slash starts there.
+func resolveCatalogSource(ref MarketplaceRef, src Source) (string, error) {
+	local := ref.Source.Kind == SourceDirectory
+	insideClone := src.Kind == SourceGitSubdir || (src.Rel && !local)
+	if insideClone && (!filepath.IsLocal(filepath.Join(".", src.Path)) || hasGitComponent(src.Path)) {
+		return "", fmt.Errorf("plugin source path %q leaves its repository", src.Path)
+	}
 	switch {
-	case src.Rel:
-		return rejectGitPathComponent(src.Path, "relative plugin source")
-	case src.Kind == SourceGitSubdir:
-		return rejectGitPathComponent(src.Path, "git-subdir plugin source")
-	case src.Kind == SourceDirectory:
-		administration, err := selectedDirectoryIsGitAdministration(ctx, src.Path)
-		if err != nil {
-			return err
-		}
-		if administration {
-			return fmt.Errorf("plugin source %q selects Git administration", src.Path)
-		}
-	}
-	return nil
-}
-
-func rejectGitPathComponent(selected, kind string) error {
-	if hasGitComponent(selected) {
-		return fmt.Errorf("%s %q names Git metadata", kind, selected)
-	}
-	return nil
-}
-
-func selectedDirectoryIsGitAdministration(ctx context.Context, selected string) (bool, error) {
-	path := resolvedOrSelf(filepath.Clean(selected))
-	if gitAvailable() {
-		// Git's own structural verdict avoids treating an ordinary plugin tree
-		// that happens to contain HEAD/config/objects as administration. A
-		// definite true or false on stdout settles it; an error or any other
-		// output falls through to the structural check below.
-		if out, err := gitStdout(ctx, path, "rev-parse", "--is-inside-git-dir"); err == nil {
-			switch strings.TrimSpace(out) {
-			case "true":
-				return true, nil
-			case "false":
-				return false, nil
-			}
-		}
-	}
-	// Without Git, recognize only an administrative-looking directory whose own
-	// name or nearest .git ancestor marks it as such. A bare or separate git
-	// directory with an unrelated name is refused with an explicit cannot-verify
-	// error rather than guessed at or silently published.
-	for {
-		if info, err := os.Stat(path); err == nil && info.IsDir() && looksLikeGitAdministration(path) &&
-			strings.HasSuffix(strings.ToLower(filepath.Base(path)), ".git") {
-			return true, nil
-		}
-		if info, err := os.Stat(path); err == nil && info.IsDir() && looksLikeGitAdministration(path) {
-			return false, fmt.Errorf("cannot verify plugin source %q", selected)
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return false, nil
-		}
-		path = parent
+	case src.Rel && local:
+		return filepath.Join(ref.InstallLocation, src.Path), nil
+	case src.Rel || src.Kind != SourceDirectory:
+		return "", nil
+	case local:
+		return src.Path, nil
+	default:
+		return "", fmt.Errorf("plugin source directory %q is honored only from a directory marketplace", src.Path)
 	}
 }
 
@@ -314,20 +268,22 @@ func isHexPair(name string) bool {
 	return true
 }
 
-// copyTree recursively copies src to dst, creating directories as needed and
-// overwriting existing files. A symlink to a file is copied as that file's
-// bytes; a symlink to a directory is recreated as the same link
-// (copyDirectoryLink). An entry that lands on a directory or link already in
-// dst is a name collision and fails the copy. Every entry named .git is
-// skipped, and a symlink reaching Git metadata is refused: those bytes must
-// never enter a published plugin tree (#4768). The opened descriptor is what
-// gets copied, so a retarget cannot substitute Git metadata. A named pipe or
-// other non-regular entry fails the copy rather than blocking on its open
-// (#4847).
-func copyTree(src, dst string) error {
-	info, err := sourceStat(src)
+// copyTree recursively copies src, a real directory inside the repository root,
+// to dst, creating directories as needed and overwriting existing files. A
+// symlink that resolves to a regular file inside root, outside its Git
+// metadata, is copied as that file's bytes; every other symlink is recreated
+// with its own target, and auditPluginContent then drops any that does not
+// resolve inside the copy. An entry that lands on a directory or link already
+// in dst is a name collision and fails the copy. Every entry named .git is
+// skipped. A named pipe or other non-regular entry fails the copy rather than
+// blocking on its open.
+func copyTree(root, src, dst string) error {
+	info, err := os.Lstat(src)
 	if err != nil {
 		return err
+	}
+	if _, contained := resolveInside(root, src); !contained {
+		return fmt.Errorf("plugin source %q leaves its repository", src)
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("source %q is not a directory", src)
@@ -366,17 +322,18 @@ func copyTree(src, dst string) error {
 		if existing, lstatErr := os.Lstat(target); lstatErr == nil && existing.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("plugin source entry %q collides with a copied link", rel)
 		}
-		var in *os.File
+		opened := path
 		if fi.Mode()&os.ModeSymlink != 0 {
-			// The walk root is the selected source itself, never a link to
-			// publish: only a link below it is kept as a link.
-			if linked, statErr := os.Stat(path); statErr == nil && linked.IsDir() && path != src {
-				return copyDirectoryLink(src, path, target)
+			resolved, contained := resolveInside(root, path)
+			if !contained {
+				return copyLink(path, target)
 			}
-			in, err = openPluginSourceLink(src, path)
-		} else {
-			in, err = openRegularNoBlock(path)
+			if linked, statErr := os.Stat(resolved); statErr != nil || !linked.Mode().IsRegular() {
+				return copyLink(path, target)
+			}
+			opened = resolved
 		}
+		in, err := openRegularNoBlock(opened)
 		if err != nil {
 			return err
 		}
@@ -385,38 +342,16 @@ func copyTree(src, dst string) error {
 	})
 }
 
-// copyDirectoryLink recreates the source link at path, which names a
-// directory, as a link with the same target at dst. A cloned source publishes
-// such a link as it is, and so does a copy: the directory behind it is neither
-// walked nor duplicated, and a relative target resolves from the link's place
-// in the published tree. A target reaching Git metadata, by its text or by
-// where it resolves, is refused before anything is created, as for a
-// companion-file link. The text checked is the text written, so a retarget
-// after the check cannot publish a link nothing checked.
-func copyDirectoryLink(root, path, dst string) error {
+// copyLink recreates the source link at path as a link with the same target
+// at dst. The directory behind a directory link is neither walked nor
+// duplicated, and a relative target resolves from the link's place in the
+// copy.
+func copyLink(path, dst string) error {
 	text, err := os.Readlink(path)
 	if err != nil {
 		return err
 	}
-	named := text
-	if !filepath.IsAbs(named) {
-		named = filepath.Join(filepath.Dir(path), named)
-	}
-	if targetTouchesGit(root, named) {
-		return gitSymlinkError(root, path)
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil && targetTouchesGit(resolvedOrSelf(root), resolved) {
-		return gitSymlinkError(root, path)
-	}
 	return os.Symlink(text, dst)
-}
-
-func gitSymlinkError(src, path string) error {
-	rel, err := filepath.Rel(src, path)
-	if err != nil {
-		rel = path
-	}
-	return fmt.Errorf("plugin source link %q reaches Git metadata", rel)
 }
 
 // hasGitComponent reports whether any path component names .git, in any case.

@@ -6,12 +6,13 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/internal/daemonprocess"
 )
 
 type appwireDialFunc func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error)
 
 func defaultAppwireDial(ctx context.Context, endpoint string, client *http.Client, header http.Header) (appwire.Transport, error) {
-	return appwire.DialWebSocketWithHeaders(ctx, endpoint, client, header)
+	return daemonprocess.DialAppWire(ctx, endpoint, client, header)
 }
 
 // hubLog captures stderr once because runClientKeepalive outlives the test

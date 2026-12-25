@@ -87,12 +87,12 @@ A line saying `bwrap unconfirmed` means the host check timed out. Nothing that n
 - Evener's config directory, and the hub token, sign-in records and secrets in its state directory. Installed plugins and your skills directory stay readable.
 - `/proc`, `/sys`, parts of `/dev`, `/run/user`, and the Docker, Podman, containerd and D-Bus sockets.
 
-If you moved things with `hub_state_root`, `run_dir` or `--state-dir`, some Evener credentials can fall outside the mask. The [sandbox reference](../internal/bundled/skills/operating-evener/references/sandboxing.md#evener-credentials) says which.
+These stay hidden when you move them with `hub_state_root`, `run_dir`, `EVENER_PROVIDERS_CONFIG` or `EVENER_CREDENTIALS_CONFIG`. Give `run_dir` a directory of its own. A session hides the provider files its own launch settings name. A session you start yourself, outside the hub, goes by its own environment, not `hub.toml`.
 
 ## What changes inside a sandbox
 
 - Commands can't change git config or git hooks, so `git config --local` fails. Commits work.
-- SSH agent, GPG, Docker and cloud credential variables (`AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `VAULT_*`) are removed, as are variables that look like keys or tokens.
+- SSH agent, GPG, Docker and cloud credential variables (`AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `VAULT_*`) are removed, as are variables whose names contain `API_KEY`, `SECRET`, `TOKEN`, `PASSWORD` or `CREDENTIAL`. Other names, such as `DB_PASS` or `GATEWAY_KEY`, stay visible to commands.
 - On Linux, commands get a private `/tmp`.
 - Some build caches start empty, so the first build can be slow.
 - `restricted` hides global git ignore and attributes files outside the project.

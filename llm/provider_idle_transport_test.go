@@ -105,14 +105,15 @@ func TestProviderIdleTracksCompressedWireBytes(t *testing.T) {
 			}
 			req.Body.Close()
 			fmt.Fprintf(serverConn, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n", compressed.Len())
-			for i, b := range compressed.Bytes() {
-				if i < 40 {
-					time.Sleep(500 * time.Millisecond)
-				}
-				if _, err := serverConn.Write([]byte{b}); err != nil {
+			// The first bytes, which decompress to nothing yet, trickle in.
+			wire := compressed.Bytes()
+			for i := range 40 {
+				time.Sleep(500 * time.Millisecond)
+				if _, err := serverConn.Write(wire[i : i+1]); err != nil {
 					return
 				}
 			}
+			_, _ = serverConn.Write(wire[40:])
 		}()
 		client := ClientWithAdapterTimeout(&http.Client{Transport: tr}, &AdapterTimeout{StreamRead: time.Second})
 		resp, err := client.Get("http://provider.invalid/")

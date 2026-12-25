@@ -25,6 +25,8 @@ func TestOwnerEnvironmentKeepsHarnessBinariesOutOfTheWorker(t *testing.T) {
 	hostEnv := []string{
 		"PATH=/host/bin:/usr/bin",
 		"HOME=/home/user",
+		"USER=operator",
+		"LOGNAME=operator",
 		"CODEX_HOME=/home/user/.codex",
 		"OPENCODE_TOKEN=child-secret",
 		"EVENER_INTERNAL=hidden",
@@ -41,6 +43,12 @@ func TestOwnerEnvironmentKeepsHarnessBinariesOutOfTheWorker(t *testing.T) {
 	}
 	if got, want := owner["HOME"], "/home/user"; got != want {
 		t.Fatalf("owner HOME=%q, want %q", got, want)
+	}
+	if got, want := owner["USER"], "operator"; got != want {
+		t.Fatalf("owner USER=%q, want %q", got, want)
+	}
+	if got, want := owner["LOGNAME"], "operator"; got != want {
+		t.Fatalf("owner LOGNAME=%q, want %q", got, want)
 	}
 	if got, want := owner["CODEX_HOME"], "/home/user/.codex"; got != want {
 		t.Fatalf("owner CODEX_HOME=%q, want parent-declared %q", got, want)
@@ -59,6 +67,12 @@ func TestOwnerEnvironmentKeepsHarnessBinariesOutOfTheWorker(t *testing.T) {
 	if got, want := parentEnv["PATH"], "/host/bin:/usr/bin"; got != want {
 		t.Fatalf("parent PATH=%q, want the operator PATH %q", got, want)
 	}
+	if got, want := parentEnv["USER"], "operator"; got != want {
+		t.Fatalf("parent USER=%q, want %q", got, want)
+	}
+	if got, want := parentEnv["LOGNAME"], "operator"; got != want {
+		t.Fatalf("parent LOGNAME=%q, want %q", got, want)
+	}
 	if got, want := parentEnv["CODEX_PATH"], "/host/bin/codex"; got != want {
 		t.Fatalf("parent CODEX_PATH=%q, want the operator codex %q", got, want)
 	}
@@ -66,6 +80,12 @@ func TestOwnerEnvironmentKeepsHarnessBinariesOutOfTheWorker(t *testing.T) {
 	childEnv := ownerEnvMap(child.Environment(ownerEnv))
 	if got, want := childEnv["PATH"], "/host/bin:/usr/bin"; got != want {
 		t.Fatalf("child PATH=%q, want the operator PATH %q", got, want)
+	}
+	if got, want := childEnv["USER"], "operator"; got != want {
+		t.Fatalf("child USER=%q, want %q", got, want)
+	}
+	if got, want := childEnv["LOGNAME"], "operator"; got != want {
+		t.Fatalf("child LOGNAME=%q, want %q", got, want)
 	}
 	if _, ok := childEnv["CODEX_PATH"]; ok {
 		t.Fatalf("child environment inherited Codex's runtime: %v", childEnv)

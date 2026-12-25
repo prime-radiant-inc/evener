@@ -76,7 +76,7 @@ args = []
 env = ["ANTHROPIC_API_KEY"]
 ```
 
-A custom ID needs an explicit command. The same override works for a built-in ID (for OpenCode, include `args = ["acp"]`). The profile passes eligible path, home, XDG, temp, and locale settings; extra variables need an explicit name. `EVENER_*` variables stay out of the child environment. Protect the registry as executable configuration. Set up a dedicated OS account or isolation outside Evener if the harness should not see your normal workspace, home, network, or credentials. The bridge provides no default sandbox for the vendor process tree.
+A custom ID needs an explicit command. The same override works for a built-in ID (for OpenCode, include `args = ["acp"]`). The profile passes eligible path, home, user (`USER`, `LOGNAME`), XDG, temp, and locale settings; extra variables need an explicit name. `EVENER_*` variables stay out of the child environment. Protect the registry as executable configuration. Set up a dedicated OS account or isolation outside Evener if the harness should not see your normal workspace, home, network, or credentials. The bridge provides no default sandbox for the vendor process tree.
 
 When the host or project requires Evener’s sandbox, the hub will neither start a new harness nor restart a stopped one. You can still read saved history and reattach to a running owner. A project file cannot waive the host’s isolation setting. A saved network preference has no effect when the sandbox is off.
 

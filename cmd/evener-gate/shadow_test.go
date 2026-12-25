@@ -292,6 +292,21 @@ func onBranch(branch string) func(*observed) {
 	return func(o *observed) { o.Run.HeadBranch = branch }
 }
 
+// A check that several jobs share took as long as all of them.
+func TestTheRecordCountsTheSecondsOfEveryPart(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	split := strings.Replace(fixtureWorkflow(), "  native:\n",
+		"  native:\n    name: native / ${{ matrix.part }}\n    strategy: {matrix: {part: [checks, tests-1, tests-2]}}\n", 1)
+	s.commit(map[string]*string{workflowFile: &split})
+	result := s.ci(s.prove("HEAD", 1))
+	for _, c := range result.Checks {
+		if want := map[bool]int64{true: 180, false: 60}[c.Check == lane]; c.Seconds != want {
+			t.Errorf("%s took %d s, want %d", c.Check, c.Seconds, want)
+		}
+	}
+}
+
 // The first run on main leaves an index, a run on the same tree finds every
 // check passed there, and one that then fails is what the gate would have
 // missed.

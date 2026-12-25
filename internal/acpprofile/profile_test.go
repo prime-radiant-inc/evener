@@ -50,9 +50,12 @@ func TestRegistryCustomAuthority(t *testing.T) {
 	if p.Label != "Fixture" || p.Command != "/bin/sh" || !slices.Equal(p.Args, []string{"one arg"}) {
 		t.Fatal(p)
 	}
-	got := p.Environment([]string{"HOME=/host", "PATH=.:/host/bin:relative", "EVENER_HUB_TOKEN=bearer", "EVENER_CREDENTIALS_CONFIG=secret", "EVENER_ACP_DIAGNOSTIC_FILE=/run/launch.diagnostic.json", "VENDOR_TOKEN=selected", "OTHER_API_KEY=private"})
-	if !slices.Equal(got, []string{"HOME=/host", "PATH=/host/bin", "VENDOR_TOKEN=selected"}) {
+	got := p.Environment([]string{"HOME=/host", "USER=jesse", "LOGNAME=jesse", "PATH=.:/host/bin:relative", "EVENER_HUB_TOKEN=bearer", "EVENER_CREDENTIALS_CONFIG=secret", "EVENER_ACP_DIAGNOSTIC_FILE=/run/launch.diagnostic.json", "VENDOR_TOKEN=selected", "OTHER_API_KEY=private"})
+	if !slices.Equal(got, []string{"HOME=/host", "USER=jesse", "LOGNAME=jesse", "PATH=/host/bin", "VENDOR_TOKEN=selected"}) {
 		t.Fatalf("unexpected filtered environment: %v", got)
+	}
+	if emptyUser := p.Environment([]string{"HOME=/host", "USER=", "LOGNAME=   ", "PATH=/host/bin"}); !slices.Equal(emptyUser, []string{"HOME=/host", "PATH=/host/bin"}) {
+		t.Fatalf("empty USER/LOGNAME should be omitted: %v", emptyUser)
 	}
 	for _, body := range []string{"id='fixture'\ncommand='./agent'", "id='local'\ncommand='/bin/sh'", "id='evener'\ncommand='/bin/sh'", "id='--flag'\ncommand='/bin/sh'", "id='unknown'", "id='dup'\ncommand='/bin/sh'\n[[harness]]\nid='dup'\ncommand='/bin/sh'"} {
 		writeRegistry(t, root, "[[harness]]\n"+body+"\n")

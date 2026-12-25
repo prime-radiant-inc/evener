@@ -187,6 +187,13 @@ needs no ask paging or fence. `needsResponse` can describe a legacy or remote
 `awaiting` frame without either pending fact; it does not make the row
 actionable.
 
+An ordinary session has a narrower read: `job_list` with `peers` lists the
+other top-level sessions running on its hub. It leaves out exited and crashed
+sessions and the caller itself, searches the text its rows show, and pages by
+process start time, newest first. A page holds at most 25 rows and drops whole
+rows to stay inside the tool result limit. Like Manager discovery it opens no
+activity rows and marks nothing seen.
+
 Roster question notices carry the bounded excerpt, exact composite identities,
 the boot/revision pair, instance identity, composite total and call-less count.
 Appending an ask or restarting the same pending set can deliver another

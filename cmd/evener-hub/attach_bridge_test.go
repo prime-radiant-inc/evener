@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,12 @@ import (
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
+
+// bearerGuard is the hub's own guard for a fixture that only bearer clients
+// reach, so it has no signed-in browsers.
+func bearerGuard(token string) func(http.Handler) http.Handler {
+	return hubedge.AuthGuard(hubedge.LoadBrowserSessions("", token, slog.New(slog.DiscardHandler)))
+}
 
 func TestAttachRejectsReusedPort(t *testing.T) {
 	var disclosures atomic.Int32
@@ -94,7 +101,7 @@ func TestAttachBridgeRoundTripsInitializeAndThreadList(t *testing.T) {
 		server.ServeWebSocket(w, r)
 	})
 	var record hubendpoint.Record
-	httpSrv := httptest.NewServer(attachTestHealth(&record, hubedge.AuthGuard("test-token")(mux)))
+	httpSrv := httptest.NewServer(attachTestHealth(&record, bearerGuard("test-token")(mux)))
 	record = attachTestRecord(t, httpSrv.URL)
 	defer httpSrv.Close()
 	addr := httpSrv.URL
@@ -160,7 +167,7 @@ func TestAttachBridgeWrongTokenIsRefused(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rpc", server.ServeWebSocket)
 	var record hubendpoint.Record
-	httpSrv := httptest.NewServer(attachTestHealth(&record, hubedge.AuthGuard("right-token")(mux)))
+	httpSrv := httptest.NewServer(attachTestHealth(&record, bearerGuard("right-token")(mux)))
 	record = attachTestRecord(t, httpSrv.URL)
 	defer httpSrv.Close()
 	addr := httpSrv.URL

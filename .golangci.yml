@@ -261,6 +261,6 @@ linters:
           - tagliatelle
 
 formatters:
+  # goimports runs in `make lint-goimports`: here it starts a process per file.
   enable:
     - gofmt
-    - goimports

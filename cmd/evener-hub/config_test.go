@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -701,7 +702,7 @@ func TestHubSpawnResumePassDaemonIdleTimeout(t *testing.T) {
 	bin := filepath.Join(dir, "fake-evener")
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -761,6 +762,37 @@ exit 2
 		if got := argValue(args, "--daemon-idle-timeout"); got != (7 * time.Minute).String() {
 			t.Errorf("launch %d --daemon-idle-timeout = %q, want %q (argv %v)", i, got, (7 * time.Minute).String(), args)
 		}
+		if !slices.Contains(args, "--peer-messaging") {
+			t.Errorf("launch %d omits --peer-messaging with the hub switch on (argv %v)", i, args)
+		}
+	}
+}
+
+// TestPeerMessagingConfig pins the hub-wide switch: absent means on, and an
+// explicit false survives loading.
+func TestPeerMessagingConfig(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{name: "absent", body: "", want: true},
+		{name: "on", body: "peer_messaging = true\n", want: true},
+		{name: "off", body: "peer_messaging = false\n", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hub.toml")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.PeerMessaging != tc.want {
+				t.Fatalf("PeerMessaging = %v, want %v", cfg.PeerMessaging, tc.want)
+			}
+		})
 	}
 }
 
@@ -980,5 +1012,42 @@ func TestDaemonNiceSurvivesHubTOMLRewrite(t *testing.T) {
 	}
 	if cfg.DaemonNice != 12 {
 		t.Fatalf("DaemonNice after rewrite = %d, want 12", cfg.DaemonNice)
+	}
+}
+
+// TestHarnessLaunchCarriesPeerMessaging pins the arguments a harness session's
+// process receives. Harness launches skip the ordinary launch layers but still
+// follow the hub switch.
+func TestHarnessLaunchCarriesPeerMessaging(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		for _, launch := range []string{"spawn", "resume"} {
+			t.Run(fmt.Sprintf("%s switch=%t", launch, on), func(t *testing.T) {
+				r, _ := envCaptureRuntime(t, singleFixtureHarness(t))
+				r.spawner.Cfg.PeerMessaging = on
+				argsOut := filepath.Join(t.TempDir(), "args.out")
+				writeFakeEvener(t, r.spawner.EvenerBinary, fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$@" > %q
+mkdir -p "$EVENER_RUN_DIR"
+echo '{"pid":'$$',"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}' > "$EVENER_RUN_DIR/$$.json"
+sleep 1
+`, argsOut))
+				var err error
+				if launch == "spawn" {
+					_, err = r.spawner.Spawn(t.Context(), hubcore.SpawnRequest{ACPHarness: "fixture", WorkingDir: t.TempDir(), StateDir: t.TempDir()})
+				} else {
+					_, err = r.spawner.Resume(t.Context(), hubcore.ResumeRequest{SessionID: "s", ACPHarness: "fixture", WorkingDir: t.TempDir(), StateDir: t.TempDir()})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				args, err := os.ReadFile(argsOut)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := slices.Contains(strings.Split(string(args), "\n"), "--peer-messaging"); got != on {
+					t.Fatalf("--peer-messaging = %v, want %v (argv %q)", got, on, args)
+				}
+			})
+		}
 	}
 }

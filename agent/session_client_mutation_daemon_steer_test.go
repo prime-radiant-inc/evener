@@ -19,7 +19,7 @@ func TestHeadlessDaemonSteeringCarrierAndKind(t *testing.T) {
 	if err := store.AcceptDaemonSteer("current task reminder", events.SteeringKindCurrentTask); err != nil {
 		t.Fatalf("AcceptDaemonSteer: %v", err)
 	}
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v", claim, ok, err)
 	}
@@ -43,7 +43,7 @@ func TestHeadlessDaemonSteeringCarrierAndKind(t *testing.T) {
 	if err := store.CompleteTurn(claim, "terminal"); err != nil {
 		t.Fatalf("CompleteTurn: %v", err)
 	}
-	if next, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if next, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("next claim = %+v ok=%t err=%v, want idle", next, ok, err)
 	}
 }
@@ -51,7 +51,7 @@ func TestHeadlessDaemonSteeringCarrierAndKind(t *testing.T) {
 func TestHeadlessDaemonSteeringRidesQueueTurnAndPreservesOrder(t *testing.T) {
 	store := newDaemonSteeringStore(t)
 	start := acceptHeadlessStart(t, store, "start", "first", false)
-	first, ok, err := store.ClaimNextTurn()
+	first, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || first.ClientMutationID != "start" {
 		t.Fatalf("start claim = %+v ok=%t err=%v", first, ok, err)
 	}
@@ -73,7 +73,7 @@ func TestHeadlessDaemonSteeringRidesQueueTurnAndPreservesOrder(t *testing.T) {
 	if err := store.CompleteTurn(first, "terminal"); err != nil {
 		t.Fatalf("CompleteTurn first: %v", err)
 	}
-	next, ok, err := store.ClaimNextTurn()
+	next, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || next.Kind != HeadlessInputQueue || next.Text != "queued" {
 		t.Fatalf("queue claim = %+v ok=%t err=%v", next, ok, err)
 	}
@@ -89,7 +89,7 @@ func TestHeadlessDaemonSteeringRidesQueueTurnAndPreservesOrder(t *testing.T) {
 	if err := store.CompleteTurn(next, "terminal"); err != nil {
 		t.Fatalf("CompleteTurn queue: %v", err)
 	}
-	if remaining, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if remaining, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("daemon steering remained after incorporation: %+v ok=%t err=%v", remaining, ok, err)
 	}
 	if got := start.Receipt.ClientMutationID; got != "start" {
@@ -102,7 +102,7 @@ func TestHeadlessDaemonSteeringRecoveryDropsRecordedCarrier(t *testing.T) {
 	if err := store.AcceptDaemonSteer("reminder", events.SteeringKindCurrentTask); err != nil {
 		t.Fatalf("AcceptDaemonSteer: %v", err)
 	}
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v", claim, ok, err)
 	}
@@ -118,7 +118,7 @@ func TestHeadlessDaemonSteeringRecoveryDropsRecordedCarrier(t *testing.T) {
 	if len(recovery.Outcomes) != 1 || recovery.Outcomes[0].TurnID != claim.TurnID {
 		t.Fatalf("recovery outcomes = %+v", recovery.Outcomes)
 	}
-	if next, ok, err := store.ClaimNextTurn(); err != nil || ok {
+	if next, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("recorded daemon steering was replayed: %+v ok=%t err=%v", next, ok, err)
 	}
 }
@@ -128,7 +128,7 @@ func TestHeadlessHumanNoteSteeringKeepsKindAndStripping(t *testing.T) {
 	if _, err := store.SetHumanNote("note-1", "saved note"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
-	claim, ok, err := store.ClaimNextTurn()
+	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || claim.Kind != HeadlessInputSteering || len(claim.Steering) != 1 {
 		t.Fatalf("note steering claim = %+v ok=%t err=%v", claim, ok, err)
 	}

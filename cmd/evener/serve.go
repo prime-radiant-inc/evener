@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -105,6 +106,7 @@ type serveServer interface {
 	SetCompactFunc(func(context.Context) error)
 	SetGoalFunc(func(string) (bool, error))
 	SetNotesHumanSetFunc(func(outerID, note string) (appwire.NotesHumanSetResponse, error))
+	SetSessionMessageFunc(func(agent.PeerMessage) (appwire.SessionMessageDelivery, error))
 	SetUrlsRemoveFunc(func(outerID, id string) (bool, error))
 	// SetThreadEnvelopeSource replaces sixteen read-time session callbacks with
 	// one seam the daemon samples at change time. See server/thread_envelope.go.
@@ -424,15 +426,18 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	acpHarness := fs.String("acp-harness", "", "start an installed ACP harness by host profile ID")
 	var acpConfigOptions cmdutil.StringSliceFlag
 	fs.Var(&acpConfigOptions, "acp-config-option", "initial ACP harness config option, as <option id>=<value> (repeatable)")
-	addr := fs.String("addr", "127.0.0.1:9131", "listen address")
+	addr := fs.String("addr", "127.0.0.1:9131", `listen address, or "`+rendezvous.UnixListenAddr+`" for an owner-only socket in the run directory`)
 	runDirFlag := fs.String("run-dir", "", "override rendezvous run directory")
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
 	nonInteractive := fs.Bool("non-interactive", false, "mark this daemon session as headless/non-interactive")
 	managerMode := fs.Bool("manager", false, "start this session as a Manager of the sessions its hub can reach (a start-time property; persisted with the session)")
+	peerMessaging := fs.Bool("peer-messaging", false, "offer the tools for listing and messaging this hub's other sessions (the Hub passes its peer_messaging setting)")
 	pluginRoot := fs.String("plugin-root", "", "internal plugin registry root override")
 	agentsDoc := fs.String("agents-doc", "", "personal AGENTS.md loaded ahead of project docs (default: <user config root>/AGENTS.md)")
 	var modelFallbacks cmdutil.StringSliceFlag
 	fs.Var(&modelFallbacks, "model-fallback", "fallback model (provider/model) tried on permanent provider errors (repeatable)")
+	var projectMCPConfigs stringSliceFlag
+	fs.Var(&projectMCPConfigs, "project-mcp-config", "an --mcp-config `file` that the project's launch settings named; its servers start only once it is approved (repeatable)")
 	daemonIdleTimeout := fs.Duration("daemon-idle-timeout", 0, "retire this daemon after continuous proven inactivity (default: 0 = automatic retirement disabled; the Hub passes its configured value)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(logOut, "Usage: evener serve [flags]\n\n")
@@ -596,6 +601,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				disableMemory:      *lf.disableMemory,
 				nonInteractive:     *nonInteractive,
 				manager:            *managerMode,
+				peerMessaging:      *peerMessaging,
 				preloadTools:       []string(lf.preloadTools),
 				codeMode:           *lf.codeMode,
 				toolMode:           *lf.toolMode,
@@ -603,6 +609,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				sandbox:            *lf.sandbox,
 				sandboxNet:         *lf.sandboxNet,
 				stateDirExplicit:   *lf.stateDir != "",
+				runDir:             runDir,
 				provisionSandbox:   deps.provisionSandbox,
 			}
 		}
@@ -775,6 +782,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		AgentName:                   *lf.agentName,
 		SkillsDirs:                  []string(lf.skillsDirs),
 		MCPConfigFiles:              []string(lf.mcpConfigs),
+		ProjectMCPConfigFiles:       []string(projectMCPConfigs),
 		MCPInline:                   []string(lf.mcpServers),
 		ApproveProjectMCP:           projectMCPApproval(*lf.trustProjectMCP),
 		PluginDirs:                  resolvedPlugins.SelectedDirs,
@@ -786,6 +794,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		PreloadTools:                []string(lf.preloadTools),
 		NonInteractive:              *nonInteractive,
 		Manager:                     *managerMode,
+		PeerMessaging:               *peerMessaging,
 		SystemPromptAsUser:          *lf.systemPromptAsUser,
 		ModelFallbacks:              []string(modelFallbacks),
 		OpenAIResponsesContinuation: settings.openAIResponsesContinuation,
@@ -835,6 +844,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 
 	var sess *agent.Session
 	if resuming {
+		userMCPConfigs := slices.DeleteFunc(slices.Clone(sessionCfg.MCPConfigFiles), func(path string) bool {
+			return slices.Contains(sessionCfg.ProjectMCPConfigFiles, path)
+		})
 		endRestorePacing := paceGCForRestore(debug.SetGCPercent, debug.FreeOSMemory)
 		sess, err = deps.restoreSession(client, profile, env, resumedMeta, agent.RestoreSessionConfig{
 			MemoryStateRoot:             sessionCfg.MemoryStateRoot,
@@ -843,6 +855,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			StateDir:                    sd,
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			ApproveProjectMCP:           sessionCfg.ApproveProjectMCP,
+			UserMCPConfigFiles:          userMCPConfigs,
 			RendezvousDir:               runDir,
 			Project:                     project,
 			NonInteractiveLaunch:        *nonInteractive,
@@ -857,6 +870,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			CompactAtPercent:            *lf.compactAtPercent,
 			CommitProvenance:            *lf.commitProvenance,
 			PreloadTools:                sessionCfg.PreloadTools,
+			PeerMessaging:               *peerMessaging,
 			CodeMode:                    explicitBoolFlag(fs, "code-mode", *lf.codeMode),
 			ToolMode:                    sessionCfg.ToolMode,
 			CodeLLMModel:                sessionCfg.CodeLLMModel,
@@ -916,7 +930,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// thread/clear replacement serves above it (see the clear func).
 	var servedBootGeneration atomic.Uint64
 	servedBootGeneration.Store(startGeneration)
-	listener, err := deps.listen(ctx, "tcp", bindAddr)
+	listener, err := listenServe(ctx, deps.listen, bindAddr, runDir)
 	if err != nil {
 		sess.Close()
 		return fmt.Errorf("listen %s: %w", *addr, err)
@@ -937,7 +951,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	srv := deps.newServer(server.ServerConfig{
 		AppReplaySize: *appReplaySize,
 		HubToken:      hubToken,
-		AllowedHost:   listener.Addr().String(),
+		AllowedHost:   serveAllowedHost(listener),
 		StateDir:      sd,
 	})
 	// The daemon's thread histories stop with it, after every deferred

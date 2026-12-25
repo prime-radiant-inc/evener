@@ -30,6 +30,7 @@ The sandbox doesn't stop model requests. `EVENER_OFFLINE=1` stops catalog refres
 ## If something leaks
 
 - **An API key or sign-in:** revoke or rotate it with whoever issued it first, then replace it in Evener. Deleting your copy doesn't revoke it. Don't delete the whole state directory to fix a sign-in.
+- **A lost browser:** [sign it out](evener-hub.md#cut-off-a-lost-browser) from another one. If it was signed in with an older version of Evener or kept a phone pairing link, rotate the hub token instead.
 - **A hub token, or a lost paired phone:** [rotate the hub token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). You have to stop the hub and sign every trusted client in again. Canceling an invitation or editing the token file alone isn't enough.
 
 <a id="storage-and-backups"></a>
@@ -45,6 +46,7 @@ By default, settings live in `${XDG_CONFIG_HOME:-$HOME/.config}/evener` and data
 | Sign-in records | `auth/` and `mcp-oauth/` in the state directory | treat as secrets; you may need to sign in again after a restore |
 | External harness lists | `acp-harnesses.toml`, `acp-harnesses-managed.toml` in the state directory | |
 | Hub token | `auth-token` in the state directory | a copy grants access |
+| Signed-in browsers | `browser-sessions.json` in the state directory | holds no secrets; without it, browsers sign in again and apps installed from them must be added again |
 | Sessions and project state | `projects/` in the state directory | copy whole project folders |
 | Memory | the state directory | needed if restored sessions should remember |
 | Search index | `index.db` in the state directory | it doesn't replace transcripts |

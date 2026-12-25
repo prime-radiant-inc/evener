@@ -74,6 +74,7 @@ api_log = false
 | `spawn_timeout` | `"30s"` | Time allowed for a session process to start. |
 | `daemon_idle_timeout` | `"1h"` | Idle retirement of session processes. `"0s"` disables it. Applies to processes started afterward. |
 | `daemon_nice` | `0` | Niceness `0` to `19` for session processes and the commands they run. |
+| `peer_messaging` | `true` | Whether sessions on this hub can message each other and see each other's name, project, status, tasks and whiteboard. Applies to every session when the hub restarts. |
 | `resume_killed_sessions_on_boot` | `false` | At boot, resume sessions whose processes died with the previous hub. An unattended resume can repeat a tool call that already had an effect, so this is the user's choice. |
 | `api_log` | `false` | Record full provider requests and responses for new sessions. Grows fast and contains private content. A launch setting that sets `api_log` wins. |
 | `plugin_auto_upgrade` | `true` | Background upgrades for plugins that opted in. |

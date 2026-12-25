@@ -7,15 +7,11 @@ import (
 
 func TestIsSecretEnvName(t *testing.T) {
 	secret := []string{
-		"OPENAI_API_KEY", "openai_api_key", "ANTHROPIC_API_KEY", "WATSONX_AI_APIKEY", "Watsonx_Ai_ApiKey",
-		"AZURE_STORAGE_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "SSH_PRIVATE_KEY",
-		"GITHUB_PAT", "AZURE_DEVOPS_EXT_PAT", "GITHUB_TOKEN", "HF_TOKEN", "GITLAB_PRIVATE_TOKEN",
-		"MY_SECRET", "CLIENT_SECRET", "DB_PASSWORD", "PGPASSWORD", "DB_PASSWD", "SMTP_PASS",
-		"AWS_CREDENTIAL_FILE", "GOOGLE_APPLICATION_CREDENTIALS", "signing.key",
-		// A marker run together with another word, numbered, or plural.
-		"NGROK_AUTHTOKEN", "npm_config__authToken", "npm_config_//registry.npmjs.org/:_authToken",
-		"MAPBOX_ACCESSTOKEN", "GITHUBTOKEN", "SLACK_BOTTOKEN", "GH_TOKEN2", "TOKENIZER_TOKEN",
-		"OPENAI_API_KEYS", "API_KEY2", "DEPLOY_KEY_2", "SIGNING_KEYS", "GITHUB_PATS", "OPENAIAPIKEY",
+		"OPENAI_API_KEY", "openai_api_key", "ANTHROPIC_API_KEY", "OPENAI_API_KEYS", "API_KEY2",
+		"AWS_SECRET_ACCESS_KEY", "MY_SECRET", "CLIENT_SECRET", "DB_PASSWORD", "PGPASSWORD",
+		"AWS_CREDENTIAL_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
+		"GITHUB_TOKEN", "GH_TOKEN2", "NGROK_AUTHTOKEN", "npm_config_//registry.npmjs.org/:_authToken",
+		"TOKENIZER_TOKEN",
 	}
 	for _, name := range secret {
 		if !IsSecretEnvName(name) {
@@ -31,12 +27,11 @@ func TestIsSecretEnvName(t *testing.T) {
 }
 
 // TestScrubSecretEnvKeepsWhatRealToolsNeed: a developer's ordinary shell
-// environment survives the scrub whole. A short credential marker matches only
-// a whole name segment, so a name that merely contains one (PATH holds PAT,
-// KEYCHAIN and MONKEY hold KEY, ASKPASS holds PASS) is kept, as are
-// TOKENIZERS_PARALLELISM, git's GIT_CONFIG_COUNT/KEY_n/VALUE_n config triple
-// (git refuses to run when a key is missing), and the ssh-agent handle and
-// askpass helpers that git needs outside the sandbox.
+// environment survives the scrub whole, including variables a project's own
+// commands read (DB_PASS, AZURE_STORAGE_KEY), TOKENIZERS_PARALLELISM, git's
+// GIT_CONFIG_COUNT/KEY_n/VALUE_n config triple (git refuses to run when a key is
+// missing), and the ssh-agent handle and askpass helpers that git needs outside
+// the sandbox.
 func TestScrubSecretEnvKeepsWhatRealToolsNeed(t *testing.T) {
 	env := []string{
 		"PATH=/opt/homebrew/bin:/usr/bin:/bin", "MANPATH=/usr/share/man", "INFOPATH=/usr/share/info",
@@ -51,6 +46,8 @@ func TestScrubSecretEnvKeepsWhatRealToolsNeed(t *testing.T) {
 		"GPG_TTY=/dev/ttys001", "GIT_ASKPASS=/usr/libexec/git-askpass", "SSH_ASKPASS=/usr/bin/ssh-askpass",
 		"TOKENIZERS_PARALLELISM=false", "KEYCHAIN_PATH=/Users/dev/Library/Keychains", "KEYTIMEOUT=1",
 		"MONKEY=banana", "XKB_DEFAULT_KEYMAP=us",
+		"DB_PASS=dev", "DB_PASSWD=dev", "AZURE_STORAGE_KEY=dev", "SSH_PRIVATE_KEY=dev", "GITHUB_PAT=dev",
+		"AWS_ACCESS_KEY_ID=dev", "SIGNING_KEYS=dev", "WATSONX_AI_APIKEY=dev",
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*",
 		"GIT_CONFIG_KEY_1=core.quotepath", "GIT_CONFIG_VALUE_1=false", "SECURITYSESSIONID=186a6", "__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0",
 	}

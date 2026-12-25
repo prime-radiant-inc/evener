@@ -41,6 +41,8 @@ struct AgentLinkRow: View {
             Text("Started an agent", comment: "A transcript row that opens an agent the agent started, when the agent has no name.")
         case (.message, named: true):
             Text("Message to", comment: "A transcript row that opens the agent a message went to, before the agent's name.")
+        case (.message, named: false) where link.agent.isSession:
+            Text("Message to another session", comment: "A transcript row that opens the session a message went to, when the session has no name.")
         case (.message, named: false):
             Text("Message to an agent", comment: "A transcript row that opens the agent a message went to, when the agent has no name.")
         }

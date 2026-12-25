@@ -66,6 +66,9 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 	srv.SetNotesHumanSetFunc(func(outerID, note string) (appwire.NotesHumanSetResponse, error) {
 		return live.session().SetHumanNote(outerID, note)
 	})
+	srv.SetSessionMessageFunc(func(m agent.PeerMessage) (appwire.SessionMessageDelivery, error) {
+		return live.session().AcceptPeerMessage(m)
+	})
 	srv.SetUrlsRemoveFunc(func(outerID, id string) (bool, error) {
 		return live.session().RemoveSessionURL(outerID, id)
 	})
@@ -225,6 +228,9 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			return err
 		}
 		defer releaseAdmission()
+		if err := oldSess.RefuseClearWithUnreadPeerMessage(); err != nil {
+			return err
+		}
 		oldEnv := live.environment()
 		oldMeta := oldSess.Meta()
 		// A session that started in, or entered, a worktree lane keeps that

@@ -325,6 +325,11 @@ extension WireMethod where Params == DaemonIdleTimeoutSetParams, Result == Daemo
     public static var evenerDaemonIdleTimeoutSet: WireMethod<DaemonIdleTimeoutSetParams, DaemonIdleTimeoutSetResponse> { WireMethod<DaemonIdleTimeoutSetParams, DaemonIdleTimeoutSetResponse>("evener/daemon/idle-timeout/set") }
 }
 
+extension WireMethod where Params == SessionMessageDeliverParams, Result == SessionMessageResponse {
+    /// Delivers a message from another session on the hub. The hub proves the sender over its live runtime binding, and the daemon journals the message once before answering.
+    public static var evenerSessionMessage: WireMethod<SessionMessageDeliverParams, SessionMessageResponse> { WireMethod<SessionMessageDeliverParams, SessionMessageResponse>("evener/session/message") }
+}
+
 extension WireMethod where Params == ThreadTranscriptListParams, Result == ThreadTranscriptListResponse {
     /// Lists transcript targets (subagents/related threads) for a ref.
     public static var evenerThreadTranscriptsList: WireMethod<ThreadTranscriptListParams, ThreadTranscriptListResponse> { WireMethod<ThreadTranscriptListParams, ThreadTranscriptListResponse>("evener/thread/transcripts/list") }
@@ -413,6 +418,21 @@ extension WireMethod where Params == DevicePairingApproveParams, Result == Devic
 extension WireMethod where Params == DevicePairingParams, Result == DevicePairingStatus {
     /// Revokes a device pairing invitation.
     public static var evenerDevicePairingCancel: WireMethod<DevicePairingParams, DevicePairingStatus> { WireMethod<DevicePairingParams, DevicePairingStatus>("evener/devicePairing/cancel") }
+}
+
+extension WireMethod where Params == NoParams, Result == SignInListResponse {
+    /// Lists the clients that hold their own hub sign-in, the requesting one first.
+    public static var evenerSignInList: WireMethod<NoParams, SignInListResponse> { WireMethod<NoParams, SignInListResponse>("evener/signIn/list") }
+}
+
+extension WireMethod where Params == SignInRevokeParams, Result == EmptyResponse {
+    /// Signs out one client and closes its open connections, the requesting one included.
+    public static var evenerSignInRevoke: WireMethod<SignInRevokeParams, EmptyResponse> { WireMethod<SignInRevokeParams, EmptyResponse>("evener/signIn/revoke") }
+}
+
+extension WireMethod where Params == NoParams, Result == SignInCreateLinkResponse {
+    /// Creates a short-lived link that signs in one browser.
+    public static var evenerSignInCreateLink: WireMethod<NoParams, SignInCreateLinkResponse> { WireMethod<NoParams, SignInCreateLinkResponse>("evener/signIn/createLink") }
 }
 
 extension WireMethod where Params == NavigationReadParams, Result == NavigationReadResponse {

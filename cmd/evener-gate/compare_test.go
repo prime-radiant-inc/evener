@@ -162,10 +162,8 @@ func TestEitherTreesRulesSayWhetherAResultHolds(t *testing.T) {
 // What a tree lacks or has more of than the one that passed counts like what it
 // changed, whichever of the two it is.
 func TestAPathOnlyOneTreeHasCountsAgainstAResult(t *testing.T) {
-	leafLanes := []string{
-		"static-build", "lint-golangci", "lint-tagged", "lint-repository", "fuzz-checks", "go-dependency-review",
-		"race-module-shards/agent-1", "race-module-shards/agent-2", "tests-parts/nonroot", "fuzz",
-	}
+	wholeTree := []string{"lint-repository", "go-dependency-review", "timing-budget"}
+	leafLanes := slices.Concat(wholeTree, goSourceLanes, fuzzLanes, agentTestLanes, agentRaceLanes)
 	leaf := fixtureFiles()["agent/leaf/leaf.go"]
 	base := map[string]*string{
 		"agent/leaf/listing_test.go": new("package leaf\n\nimport \"os\"\n\nvar _, _ = os.ReadDir(\"../../docs/plans\")\n"),
@@ -177,19 +175,18 @@ func TestAPathOnlyOneTreeHasCountsAgainstAResult(t *testing.T) {
 		edits map[string]*string
 		reads []string
 	}{
-		"a leaf package's source":       {map[string]*string{"agent/leaf/leaf.go": new(leaf + "\n// more\n")}, leafLanes},
-		"a source file one tree lacks":  {map[string]*string{"agent/leaf/leaf.go": nil}, leafLanes},
-		"a source file of another name": {map[string]*string{"agent/leaf/leaf.go": nil, "agent/leaf/renamed.go": new(leaf)}, leafLanes},
-		"a test one tree lacks":         {map[string]*string{"agent/session/session_test.go": nil}, leafLanes},
-		"a package one tree lacks":      {map[string]*string{"agent/fresh/fresh.go": new("package fresh\n")}, leafLanes},
-		"a file in a directory a test lists": {map[string]*string{"docs/plans/two.md": new("two\n")}, []string{
-			"lint-repository", "go-dependency-review", "race-module-shards/agent-1", "race-module-shards/agent-2", "tests-parts/nonroot", "fuzz",
-		}},
+		"a leaf package's source":            {map[string]*string{"agent/leaf/leaf.go": new(leaf + "\n// more\n")}, leafLanes},
+		"a source file one tree lacks":       {map[string]*string{"agent/leaf/leaf.go": nil}, leafLanes},
+		"a source file of another name":      {map[string]*string{"agent/leaf/leaf.go": nil, "agent/leaf/renamed.go": new(leaf)}, leafLanes},
+		"a test one tree lacks":              {map[string]*string{"agent/session/session_test.go": nil}, leafLanes},
+		"a package one tree lacks":           {map[string]*string{"agent/fresh/fresh.go": new("package fresh\n")}, leafLanes},
+		"a file in a directory a test lists": {map[string]*string{"docs/plans/two.md": new("two\n")}, slices.Concat(wholeTree, fuzzLanes, agentTestLanes, agentRaceLanes)},
 		// The package that imports it is in another module, and still does.
-		"an imported package one tree lacks": {map[string]*string{"agent/extra/extra.go": nil}, append([]string{"tests-parts/root", "race-root-parts/rest"}, leafLanes...)},
-		// The llm module alone does not read it.
+		"an imported package one tree lacks": {map[string]*string{"agent/extra/extra.go": nil}, slices.Concat(leafLanes, restPartLanes)},
+		// The hub embeds it, cmd/evener imports the hub, and agent/leaf's tests
+		// build cmd/evener. Every other package does without it.
 		"an embedded file one tree lacks": {map[string]*string{"cmd/evener-hub/frontend/dist/PLACEHOLDER": nil}, slices.DeleteFunc(allLaneIDs(), func(id string) bool {
-			return id == "race-module-shards/nonagent"
+			return id == "race-module-shards/nonagent" || slices.Contains(slices.Concat(repoPartLanes, restPartLanes, []string{"tests-parts/root-index", "race-root-parts/index"}), id)
 		})},
 		"a file nothing can place": {map[string]*string{"install.sh": new("new\n")}, allLaneIDs()},
 		"the workflow":             {map[string]*string{workflowFile: new(fixtureWorkflow() + "# more\n")}, allLaneIDs()},

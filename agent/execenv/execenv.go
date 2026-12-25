@@ -199,6 +199,10 @@ type CommandWorkingDirectoryBoundary interface {
 	EnsureCommandWorkingDirectory(abs string) error
 }
 
+// ErrUnresolvedPath reports a path that exists, at least in part, but cannot
+// be resolved, so where it leads is unknown.
+var ErrUnresolvedPath = errors.New("cannot be resolved")
+
 // RootBoundary checks that an already-resolved absolute path stays under the
 // working root regardless of sandbox mode. It serves callers with a narrower
 // path contract, such as session URL attachments.
@@ -207,7 +211,8 @@ type RootBoundary interface {
 	// already be absolute and filepath.Clean'ed by the caller.
 	EnsureUnderRoot(abs string) error
 	// ResolveUnderRoot returns abs with its symlinks resolved after confirming
-	// it stays under the root.
+	// it stays under the root. abs may not exist yet; if what exists of it
+	// does not resolve, the error is ErrUnresolvedPath.
 	ResolveUnderRoot(abs string) (string, error)
 }
 

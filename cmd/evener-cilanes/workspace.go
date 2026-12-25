@@ -1,6 +1,7 @@
 package cilanes
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -92,6 +93,8 @@ type dependencies struct {
 	// typeScriptNames are the paths that lie inside a TypeScript tree, the
 	// only ones the tree rule reads.
 	typeScriptNames []string
+	// embeds are the //go:embed patterns, as repository paths.
+	embeds []string
 }
 
 func (d *dependencies) add(p string) {
@@ -110,6 +113,7 @@ type parsedFile struct {
 	test    bool
 	imports []string
 	names   []string
+	embeds  []string
 	// walks reports a call that walks a directory tree.
 	walks bool
 }
@@ -187,6 +191,9 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		if file.test {
 			deps = &ws.packages[file.dir].test
 		}
+		for _, pattern := range file.embeds {
+			deps.embeds = append(deps.embeds, path.Join(file.dir, pattern))
+		}
 		for _, imp := range file.imports {
 			if dir, ok := importDirs[imp]; ok {
 				deps.add(dir)
@@ -252,7 +259,7 @@ func (ms Modules) PackageSource(file string) (string, bool) {
 // parseGoFile collects a file's imports and the paths it names: each
 // string literal, the literal arguments of a Join call joined into one path
 // (filepath.Join(root, "cmd", "evener-hub", "frontend") names the frontend,
-// while its "frontend" alone names nothing), and each //go:embed pattern.
+// while its "frontend" alone names nothing), and its //go:embed patterns.
 func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 	parsed := parsedFile{dir: path.Dir(file), test: strings.HasSuffix(file, "_test.go")}
 	f, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(file)), nil, parser.ParseComments|parser.SkipObjectResolution)
@@ -289,10 +296,16 @@ func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 	})
 	for _, group := range f.Comments {
 		for _, comment := range group.List {
-			if patterns, ok := strings.CutPrefix(comment.Text, "//go:embed "); ok {
-				for pattern := range strings.FieldsSeq(patterns) {
-					parsed.names = append(parsed.names, embedDir(pattern))
-				}
+			directive, ok := ast.ParseDirective(comment.Slash, comment.Text)
+			if !ok || directive.Tool != "go" || directive.Name != "embed" {
+				continue
+			}
+			patterns, err := directive.ParseArgs()
+			if err != nil {
+				return parsed, fmt.Errorf("%s: %w", file, err)
+			}
+			for _, pattern := range patterns {
+				parsed.embeds = append(parsed.embeds, strings.TrimPrefix(pattern.Arg, "all:"))
 			}
 		}
 	}
@@ -326,19 +339,6 @@ func JoinedLiteralRuns(args []ast.Expr, joined map[*ast.BasicLit]bool) []string 
 	}
 	flush()
 	return runs
-}
-
-// embedDir is the directory part of an embed pattern before its first glob
-// character, or the pattern itself when it has none.
-func embedDir(pattern string) string {
-	pattern = strings.TrimPrefix(pattern, "all:")
-	if pattern, err := strconv.Unquote(pattern); err == nil {
-		return pattern
-	}
-	if i := strings.IndexAny(pattern, "*?["); i >= 0 {
-		return path.Dir(pattern[:i])
-	}
-	return pattern
 }
 
 // readsWholeTree reports whether a test file may read the whole repository:
@@ -464,13 +464,28 @@ func (d dependencies) coversTree(dir string) bool {
 	return slices.ContainsFunc(d.trees, func(tree string) bool { return AtOrUnder(dir, tree) })
 }
 
-// readersOf are the packages whose build, and those whose tests alone, name
-// a TypeScript tree's file or a directory inside the tree holding it. A name
+// embed reports whether a //go:embed pattern matches file or a directory
+// holding it, which is how the go command picks what it embeds, Go source
+// included.
+func (d dependencies) embed(file string) bool {
+	for p := file; p != "."; p = path.Dir(p) {
+		if slices.ContainsFunc(d.embeds, func(pattern string) bool {
+			matched, err := path.Match(pattern, p)
+			return matched && err == nil
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// readersOf are the packages whose build, and those whose tests alone, embed
+// file, or name it or a directory holding it inside a TypeScript tree. A name
 // above the tree (the repository root, "cmd") is not counted: those are
 // walks whose reach a name cannot show.
 func (ws *workspace) readersOf(file string) (build, test []string) {
 	reads := func(d dependencies) bool {
-		return slices.ContainsFunc(d.typeScriptNames, func(name string) bool { return AtOrUnder(file, name) })
+		return d.embed(file) || slices.ContainsFunc(d.typeScriptNames, func(name string) bool { return AtOrUnder(file, name) })
 	}
 	for _, pkg := range ws.packages {
 		switch {

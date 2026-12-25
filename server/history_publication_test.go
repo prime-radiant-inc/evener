@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -135,15 +136,25 @@ func TestHistoryPublicationCaptureAndNotificationIdentity(t *testing.T) {
 	if got := s.appThread().Evener.ConversationProvenance; got == nil || got.Revision != 7 {
 		t.Fatalf("subscription capture missed shared publication: %+v", got)
 	}
-	_, fresh := s.transcriptPublicationHooks("thread")
-	fresh.complete(0, &appwire.ConversationProvenanceState{InstanceID: "thread", Revision: 1})
-	s.ensureHistory("thread", "local:thread", path, 0, 0, "1")
-	cursor := s.appNotifier.CurrentSequence()
-	if err := h.publish(appwire.HistoryUpdatedParams{ThreadID: "thread"}); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		t.Fatal(err)
 	}
+	announced := watchHistoryPublications(t)
+	p.complete(info.Size(), nil)
+	announced.await(t, h, info.Size())
+	cursor := s.appNotifier.CurrentSequence()
+	_, fresh := s.transcriptPublicationHooks("thread")
+	fresh.complete(info.Size(), &appwire.ConversationProvenanceState{InstanceID: "thread", Revision: 1})
+	replacement := s.ensureHistory("thread", "local:thread", path, 0, 0, "1")
+	if replacement == h {
+		t.Fatal("a new producer's completed publication kept the old history")
+	}
+	awaitClosed(t, h.done, "the replaced history to close")
+	fresh.complete(info.Size(), nil)
+	closeHistories([]*threadHistory{s.appHistories.detach("thread")})
 	if got := s.appNotifier.ReplayAfter(cursor, ""); len(got) != 0 {
-		t.Fatalf("replaced history emitted notification: %+v", got)
+		t.Fatalf("a replacement announced again what the replaced history had: %+v", got)
 	}
 }
 

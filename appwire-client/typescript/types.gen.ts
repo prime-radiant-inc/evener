@@ -478,6 +478,12 @@ export interface Causal {
   chain?: Entry[];
   fire_keys?: FireKey[];
   chain_truncated?: boolean;
+  /**
+   * SessionMessageIDs names the lineage's distinct messages between
+   * independent sessions, newest last. Like FireKeys it is retained apart from
+   * Chain, whose bound could keep the exchange limit from ever being reached.
+   */
+  session_message_ids?: string[];
 }
 
 export interface ClientInfo {
@@ -2978,6 +2984,7 @@ export interface LaunchConfigResolved {
   repo?: RepoLaunchConfigStatus;
   local?: RepoLaunchConfigStatus;
   mcp?: RepoLaunchConfigStatus;
+  namedMcp?: RepoLaunchConfigStatus[];
   diagnostics?: LaunchConfigDiagnostic[];
 }
 
@@ -5136,6 +5143,29 @@ export interface SessionJobsResponse {
   jobs: JobActivityJob[];
 }
 
+export interface SessionMessageDeliverParams {
+  ref: string;
+  expectedInstanceId: string;
+  clientMutationId: string;
+  proof: SessionActorProof | null;
+  fromName: string;
+  fromProject?: string;
+  text: string;
+  provenance?: Causal;
+}
+
+export interface SessionMessageRequest {
+  ref: string;
+  clientMutationId: string;
+  text: string;
+  provenance?: Causal;
+}
+
+export interface SessionMessageResponse {
+  delivery: string;
+  messageId: string;
+}
+
 export interface SessionObservationMetadata {
   ref: string;
   instanceId?: string;
@@ -5199,6 +5229,8 @@ export interface SessionOperationRequest {
   control?: SessionControlRequest;
   stop?: SessionStopRequest;
   schedule?: ScheduleRequest;
+  peers?: SessionPeersRequest;
+  message?: SessionMessageRequest;
 }
 
 export interface SessionOperationResponse {
@@ -5219,6 +5251,8 @@ export interface SessionOperationResponse {
   control?: SessionControlResponse;
   stop?: SessionStopResponse;
   schedule?: ScheduleResponse;
+  peers?: SessionPeersResponse;
+  message?: SessionMessageResponse;
   followUps?: SessionStatusFollowUp[];
 }
 
@@ -5226,6 +5260,33 @@ export interface SessionOwnedDelegateStopParams {
   ref: string;
   delegateId: string;
   maxWaitMs?: number;
+}
+
+export interface SessionPeer {
+  ref: string;
+  name: string;
+  project?: string;
+  cwd?: string;
+  branch?: string;
+  status: string;
+  tasks?: SessionPeerTasks;
+  whiteboard?: string;
+}
+
+export interface SessionPeerTasks {
+  done: number;
+  total: number;
+  current?: string;
+}
+
+export interface SessionPeersRequest {
+  search?: string;
+  cursor?: string;
+}
+
+export interface SessionPeersResponse {
+  peers: SessionPeer[];
+  nextCursor?: string;
 }
 
 export interface SessionPinAssignParams {
@@ -5643,6 +5704,48 @@ export interface SettingsStorageOverview {
    * Source: web_settings.go settingsData.StateDir (cfg.StateDir).
    */
   stateDir?: string;
+}
+
+export interface SignInCreateLinkResponse {
+  /**
+   * Path is relative to the hub's origin. It signs in one browser, once.
+   */
+  path: string;
+  /**
+   * ExpiresAt is Unix milliseconds.
+   */
+  expiresAt: number;
+}
+
+export interface SignInEntry {
+  /**
+   * ID names the sign-in for evener/signIn/revoke. It grants no access.
+   */
+  id: string;
+  /**
+   * UserAgent is what the client called itself when it signed in.
+   */
+  userAgent: string;
+  /**
+   * CreatedAt is Unix milliseconds.
+   */
+  createdAt: number;
+  /**
+   * LastUsedAt is Unix milliseconds, recorded at most once a day.
+   */
+  lastUsedAt: number;
+  /**
+   * Current marks the sign-in this connection was opened with.
+   */
+  current?: boolean;
+}
+
+export interface SignInListResponse {
+  signIns: SignInEntry[];
+}
+
+export interface SignInRevokeParams {
+  id: string;
 }
 
 export interface SkillDirsResponse {
@@ -7319,6 +7422,7 @@ export const METHOD_NAMES = [
   "evener/daemon/retire",
   "evener/daemon/status",
   "evener/daemon/idle-timeout/set",
+  "evener/session/message",
   "evener/thread/transcripts/list",
   "evener/thread/metadata/read",
   "evener/thread/activity/read",
@@ -7337,6 +7441,9 @@ export const METHOD_NAMES = [
   "evener/devicePairing/read",
   "evener/devicePairing/approve",
   "evener/devicePairing/cancel",
+  "evener/signIn/list",
+  "evener/signIn/revoke",
+  "evener/signIn/createLink",
   "evener/navigation/read",
   "evener/favorite/set",
   "evener/archive/set",
@@ -7910,6 +8017,7 @@ export const STEERING_KINDS = [
   "provider-failure",
   "human-note",
   "delegate-nudge",
+  "session-message",
 ] as const;
 
 export type SteeringKind = (typeof STEERING_KINDS)[number];
@@ -8047,6 +8155,7 @@ export interface MethodTypes {
   "evener/daemon/retire": { params: DaemonRetireParams; result: DaemonRetireResponse };
   "evener/daemon/status": { params: DaemonStatusParams; result: DaemonStatusResponse };
   "evener/daemon/idle-timeout/set": { params: DaemonIdleTimeoutSetParams; result: DaemonIdleTimeoutSetResponse };
+  "evener/session/message": { params: SessionMessageDeliverParams; result: SessionMessageResponse };
   "evener/thread/transcripts/list": { params: ThreadTranscriptListParams; result: ThreadTranscriptListResponse };
   "evener/thread/metadata/read": { params: ThreadMetadataReadParams; result: ThreadReadResponse };
   "evener/thread/activity/read": { params: SessionActivityReadParams; result: SessionActivitySummary };
@@ -8065,6 +8174,9 @@ export interface MethodTypes {
   "evener/devicePairing/read": { params: DevicePairingParams; result: DevicePairingStatus };
   "evener/devicePairing/approve": { params: DevicePairingApproveParams; result: DevicePairingStatus };
   "evener/devicePairing/cancel": { params: DevicePairingParams; result: DevicePairingStatus };
+  "evener/signIn/list": { params: EmptyParams; result: SignInListResponse };
+  "evener/signIn/revoke": { params: SignInRevokeParams; result: EmptyResponse };
+  "evener/signIn/createLink": { params: EmptyParams; result: SignInCreateLinkResponse };
   "evener/navigation/read": { params: NavigationReadParams; result: NavigationReadResponse };
   "evener/favorite/set": { params: FavoriteSetParams; result: FavoriteSetResponse };
   "evener/archive/set": { params: ArchiveParams; result: ArchiveResponse };

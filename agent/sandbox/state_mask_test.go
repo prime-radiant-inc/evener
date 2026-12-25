@@ -5,11 +5,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
 )
 
 // The credential-bearing paths under Evener's state root (the hub auth token,
-// provider OAuth records and run/ tokens) must be masked wherever
+// its signed-in browsers, provider OAuth records and run/ tokens) must be masked wherever
 // XDG_STATE_HOME puts the root, in every sandboxed mode, through both the file
 // tool and the spawned-process mask.
 func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
@@ -32,15 +33,20 @@ func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
 			if err := os.WriteFile(token, []byte("synthetic"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			browsers := filepath.Join(stateRoot, "browser-sessions.json")
+			if err := os.WriteFile(browsers, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			host := bwrapHost()
 			host.Home = home
-			host.EvenerStateRoot = stateRoot
+			host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 			repo := mainRepo(t)
 			for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
 				t.Run(mode.String(), func(t *testing.T) {
 					rp := mustResolve(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, repo)
 					for _, path := range []string{
 						token,
+						browsers,
 						filepath.Join(stateRoot, "auth", "openai.json"),
 						filepath.Join(stateRoot, "run", "token"),
 					} {
@@ -55,8 +61,10 @@ func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
 						}
 					}
 					args := buildBwrapArgv(rp, t.TempDir(), repo)
-					if !hasSeq(args, "--ro-bind", "/dev/null", token) {
-						t.Errorf("bwrap must mask the auth token file: %v", args)
+					for _, file := range []string{token, browsers} {
+						if !hasSeq(args, "--ro-bind", "/dev/null", file) {
+							t.Errorf("bwrap must mask the file %s: %v", file, args)
+						}
 					}
 					for _, dir := range []string{"auth", "run"} {
 						if !hasSeq(args, "--tmpfs", filepath.Join(stateRoot, dir)) {
@@ -86,7 +94,7 @@ func TestStateRootCredentialMaskLeavesManagedWorktreesUsable(t *testing.T) {
 	}
 	host := bwrapHost()
 	host.Home = home
-	host.EvenerStateRoot = stateRoot
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 
 	check := func(t *testing.T, rp ResolvedPolicy, root, cwd string) {
 		t.Helper()
@@ -145,7 +153,7 @@ func TestStateRootMaskIsIndependentOfTheConfigDenylist(t *testing.T) {
 	root := mainRepo(t)
 	host := bwrapHost()
 	stateRoot := filepath.Join(canonicalTempDir(t), "xdg-state", "evener")
-	host.EvenerStateRoot = stateRoot
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistRemove: []string{".config/evener"}}, host, root)
 	if rp.FileToolCanRead(filepath.Join(stateRoot, "auth-token")) {
 		t.Errorf("removing ~/.config/evener from the denylist must not unmask the state root: %v", rp.MaskedPaths)
@@ -167,9 +175,7 @@ func TestProbeFindsEvenerStateRoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := probeHost(stubProbeSystem{env: tc.env}).EvenerStateRoot; got != tc.want {
-				t.Errorf("EvenerStateRoot = %q, want %q", got, tc.want)
-			}
+			assertProbedSecret(t, tc.env, filepath.Join(tc.want, "auth-token"))
 		})
 	}
 }
@@ -187,7 +193,7 @@ func TestStateMaskCoversASymlinkedRootsRealLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := bwrapHost()
-	host.EvenerStateRoot = filepath.Join(link, "evener")
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(filepath.Join(link, "evener"))
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeReadOnly, Network: new(true)}, host, root)
 	if rp.FileToolCanRead(filepath.Join(realState, "evener", "auth-token")) {
 		t.Errorf("the relocated state root must be masked at its real location: %v", rp.MaskedPaths)

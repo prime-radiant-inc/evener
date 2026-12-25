@@ -24,9 +24,26 @@ flowchart LR
 
 - **Address and authorization.** The page origin selects the controller hub.
   Its [HTTP handler](../../cmd/evener-hub/web.go) serves the app at deep links
-  as well as `/`. With authentication enabled, [the `/auth/<token>` link](../../cmd/evener-hub/internal/hubedge/auth_token.go)
-  sets an HttpOnly cookie and redirects. The browser supplies it on protected
-  HTTP requests and the WebSocket upgrade. Host pickers route work through that same controller.
+  as well as `/`. With authentication enabled, [a sign-in link](../../cmd/evener-hub/internal/hubedge/sign_in_code.go)
+  sets an HttpOnly cookie and redirects. The links from the terminal and from
+  Settings are `/auth/code/<code>`: fetching one shows a page with a button, and
+  pressing it uses the code, which works once within ten minutes and not after a
+  hub restart or once the browser that made it is signed out. [`/auth/<token>`](../../cmd/evener-hub/internal/hubedge/auth_token.go)
+  links, which phone pairing still shows, sign in directly every time. The cookie holds a random secret of
+  that browser's own, never the hub token, and lasts a year from its last
+  request. The hub keeps [each signed-in browser](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
+  secret as a hash in `browser-sessions.json` beside `auth-token`, so sign-in
+  survives hub restarts and upgrades. Replacing the hub token signs every
+  browser out. A cookie that still holds the hub token is swapped for a
+  secret of the browser's own on its next request. A browser that opens a
+  sign-in link while signed in keeps its session.
+  `/manifest.webmanifest` gives an installed app a `start_url` link holding the
+  installing browser's own secret, so the app shares that browser's session
+  even with a cookie jar of its own. The manifest's fixed `id` keeps it the
+  same installed app when that link changes. Installed apps whose saved link holds the
+  hub token still sign in with it and get their own session. The
+  browser supplies the cookie on protected HTTP requests and the WebSocket
+  upgrade. Host pickers route work through that same controller.
 - **Placement.** [AppShell](../../cmd/evener-hub/frontend/src/shell/AppShell.tsx)
   initializes display preferences and notifications. Routes, browser history
   and pane actions update the [workspace](../../cmd/evener-hub/frontend/src/shell/workspace.ts):
@@ -44,7 +61,7 @@ flowchart LR
   with the ready connection. A failed heartbeat or transport loss triggers
   reconnect with backoff. Stores revalidate their reads and subscriptions. A client
   replacement retires the old bindings. [ConnectionBanner](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx)
-  probes `/` for authorization and missing web assets on close and can start a new client.
+  probes `/` for authorization when a redial stalls, and for authorization and missing web assets on close. It can start a new client.
 - **Routing.** [Hub RPC](../../cmd/evener-hub/app_rpc.go) routes by source to a
   local owner or [connected host](remote-sessions.md). Keep the requested,
   source-qualified `ref` as the view and subscription key. Use the returned
@@ -372,5 +389,12 @@ for the background queue.
   harness's output reads `evener/harness/diagnostic` from the selected host on
   demand. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
   poll pending exchanges. Device invitations travel by QR code or sound. The
-  Clients section reads `/manifest.webmanifest`. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
+  Clients section requests the hub-token link with `evener/mobile/pairing`.
+  When that is unavailable it makes a single-use link with
+  `evener/signIn/createLink`. Its [signed-in browsers](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
+  come from `evener/signIn/list` on open and after each change.
+  `evener/signIn/revoke` ends that browser's sign-in, requests and sockets. Its
+  open pages then show the sign-in prompt in the connection banner, which asks
+  again every ten seconds while they reconnect. A browser
+  that signs itself out reloads. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.

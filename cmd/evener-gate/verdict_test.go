@@ -223,7 +223,7 @@ func TestAChangeRunsTheChecksItReaches(t *testing.T) {
 // A check that failed and then passed on the same files is not proved by the
 // pass: it runs, and it is reported apart from the checks that merely lack one.
 func TestAFailureIsNotHiddenByALaterPass(t *testing.T) {
-	const flaky, name = "race-root-parts/hub", "race-root-parts / hub"
+	const flaky, name = "race-root-parts/hub-1", "race-root-parts / hub-1"
 	want := map[decision][]string{disputed: {flaky}, reused: reusable(flaky)}
 
 	t.Run("in a later attempt", func(t *testing.T) {
@@ -311,20 +311,6 @@ func TestAResultDecidedOutsideTheTreeIsNeverReused(t *testing.T) {
 			}
 		}
 	}
-}
-
-// A merge group only warns about a time budget that every other run enforces,
-// so its pass of a lane that has one is no pass. Its failure is a failure.
-func TestAMergeGroupsPassCountsWhereItChecksAsMuch(t *testing.T) {
-	budgeted := []string{"web-unit", "tests-parts/root", "tests-parts/nonroot"}
-	g := newLedger(t)
-	g.prove("HEAD", 1, startedBy("merge_group"))
-	g.requireDecisions("HEAD", map[decision][]string{mustRun: budgeted, reused: reusable(budgeted...)})
-
-	g.prove("HEAD", 1)
-	g.requireDecisions("HEAD", map[decision][]string{reused: reusable()})
-	g.prove("HEAD", 1, startedBy("merge_group"), failedJob("web-unit"))
-	g.requireDecisions("HEAD", map[decision][]string{disputed: {"web-unit"}, reused: reusable("web-unit")})
 }
 
 // Two candidates whose check reads the same files need it run once: the second
@@ -452,7 +438,7 @@ func TestALaneSplitIntoPartsNeedsEveryPart(t *testing.T) {
 // lane that did not earn it.
 func TestAWorkflowWhereTwoJobsShareALanesNameIsNotJudged(t *testing.T) {
 	g := newLedger(t)
-	impostor := fixtureWorkflow() + "  impostor:\n    name: race-root-parts / hub\n"
+	impostor := fixtureWorkflow() + "  impostor:\n    name: race-root-parts / hub-1\n"
 	g.commit(map[string]*string{workflowFile: &impostor})
 	if _, err := analyze(g.repo, "HEAD"); err == nil {
 		t.Error("the tree was analyzed")

@@ -1,0 +1,537 @@
+package evener_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/gittest"
+)
+
+const iosSwiftWorkflowPath = ".github/workflows/ios-swift.yml"
+
+type iosLaneLists struct {
+	EveryLane  []string            `json:"every_lane"`
+	NoLane     []string            `json:"no_lane"`
+	AppSources []string            `json:"app_sources"`
+	Lanes      map[string][]string `json:"lanes"`
+}
+
+func readIOSLaneLists(t *testing.T) iosLaneLists {
+	t.Helper()
+	data, err := os.ReadFile("ios/ci-lanes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lists iosLaneLists
+	if err := json.Unmarshal(data, &lists); err != nil {
+		t.Fatal(err)
+	}
+	if len(lists.Lanes) == 0 {
+		t.Fatal("ios/ci-lanes.json lists no lanes")
+	}
+	return lists
+}
+
+// The path filter decides whether the workflow starts at all, so a path a lane
+// reads and the filter leaves out is a change nothing checks. An entry whose
+// path is gone covers nothing: what replaced it needs the entry.
+func TestIOSLaneInputsStartTheWorkflow(t *testing.T) {
+	workflow := readWorkflow(t, iosSwiftWorkflowPath)
+	filter := workflow.On.PullRequest.Paths
+	if !slices.Equal(filter, workflow.On.Push.Paths) {
+		t.Errorf("push paths %v differ from pull_request paths %v", workflow.On.Push.Paths, filter)
+	}
+	lists := readIOSLaneLists(t)
+	entries := slices.Concat(lists.EveryLane, lists.NoLane, lists.AppSources)
+	for _, reads := range lists.Lanes {
+		entries = append(entries, reads...)
+	}
+	for _, entry := range entries {
+		if entry == "app_sources" {
+			continue
+		}
+		info, err := os.Stat(entry)
+		if err != nil || info.IsDir() != strings.HasSuffix(entry, "/") {
+			t.Errorf("ios/ci-lanes.json names %s, which is not there as written", entry)
+		}
+		started := slices.ContainsFunc(filter, func(pattern string) bool {
+			dir, tree := strings.CutSuffix(pattern, "**")
+			return pattern == entry || tree && strings.HasPrefix(entry, dir)
+		})
+		if !started {
+			t.Errorf("a lane reads %s, and no path filter starts the workflow for it", entry)
+		}
+	}
+}
+
+// skippedIOSLanes runs the shipped script over a change.
+func skippedIOSLanes(t *testing.T, skip string, changed ...string) []string {
+	t.Helper()
+	cmd := exec.Command("ios/scripts/ci-lanes.py", "--skip", skip)
+	var stdin strings.Builder
+	for _, path := range changed {
+		stdin.WriteString(path + "\x00")
+	}
+	cmd.Stdin = strings.NewReader(stdin.String())
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ci-lanes.py: %v", err)
+	}
+	return parseSkippedIOSLanes(t, string(out))
+}
+
+// parseSkippedIOSLanes reads the skip line of what ci-lanes.py prints.
+func parseSkippedIOSLanes(t *testing.T, out string) []string {
+	t.Helper()
+	line, _, _ := strings.Cut(out, "\n")
+	var skipped []string
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "skip=")), &skipped); err != nil {
+		t.Fatalf("ci-lanes.py printed %q: %v", line, err)
+	}
+	slices.Sort(skipped)
+	return skipped
+}
+
+func TestIOSLanesRunForWhatTheyRead(t *testing.T) {
+	all := slices.Sorted(maps.Keys(readIOSLaneLists(t).Lanes))
+	for _, c := range []struct {
+		name    string
+		changed []string
+		run     []string
+	}{
+		{"kit source", []string{"ios/Packages/EvenerKit/Sources/EvenerCore/Board/Board.swift"}, []string{"archive", "kit", "pairing", "simulator"}},
+		{"kit test", []string{"ios/Packages/EvenerKit/Tests/AppWireTests/New.swift"}, []string{"kit", "pairing"}},
+		{"view", []string{"ios/Packages/EvenerUI/Sources/EvenerUI/New.swift"}, []string{"archive", "simulator"}},
+		{"view test", []string{"ios/Packages/EvenerUI/Tests/EvenerViewTests/New.swift"}, []string{"simulator"}},
+		{"recorded frames the kit tests read", []string{"appwire-client/typescript/fixtures/basic-turn.jsonl"}, []string{"kit"}},
+		{"how a saved build is restored", []string{"ios/scripts/saved-build.sh"}, []string{"archive", "simulator"}},
+		{"project", []string{"ios/project.yml"}, []string{"archive", "distribution", "simulator"}},
+		{"release notes", []string{"ios/TestFlight.txt", "ios/README.md"}, nil},
+		{"hub source", []string{"cmd/evener-hub/main.go"}, nil},
+		{"hub source beside a view", []string{"cmd/evener-hub/main.go", "ios/App/EvenerApp.swift"}, []string{"archive", "pairing", "simulator"}},
+		{"hub source beside release notes", []string{"cmd/evener-hub/main.go", "ios/README.md"}, []string{"pairing"}},
+		{"hub source the kit tests read", []string{"internal/apptranscript/apptranscript.go"}, []string{"kit", "pairing"}},
+		{"one path among many", []string{"ios/TestFlight.txt", "ios/fastlane/Fastfile", "ios/README.md"}, []string{"distribution"}},
+		{"nothing", nil, all},
+		{"the workflow", []string{iosSwiftWorkflowPath}, all},
+		{"a file no list holds", []string{"ios/NewDirectory/New.swift"}, all},
+		{"a file no list holds beside one that some do", []string{"ios/README.md", "ios/New.swift"}, all},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var want []string
+			for _, lane := range all {
+				if !slices.Contains(c.run, lane) {
+					want = append(want, lane)
+				}
+			}
+			if got := skippedIOSLanes(t, "each", c.changed...); !slices.Equal(got, want) {
+				t.Errorf("skipped %v, want %v", got, want)
+			}
+			if len(c.run) > 0 {
+				want = nil
+			}
+			if got := skippedIOSLanes(t, "all", c.changed...); !slices.Equal(got, want) {
+				t.Errorf("all or none: skipped %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Runs the shipped step in the checkouts it gets: a pull request's merge
+// commit, and a merge group whose base is further back than the checkout goes.
+// The change it computes has to hold every path, or a lane goes unrun.
+func TestIOSChangesJobReadsTheWholeChange(t *testing.T) {
+	var step githubActionStep
+	for _, candidate := range readWorkflow(t, iosSwiftWorkflowPath).Jobs["changes"].Steps {
+		if candidate.ID == "lanes" {
+			step = candidate
+		}
+	}
+	if want := "${{ github.event.merge_group.base_sha }}"; step.Env["QUEUE_BASE"] != want || len(step.Env) != 1 {
+		t.Fatalf("the lanes step's env = %v, want QUEUE_BASE = %q alone", step.Env, want)
+	}
+
+	origin := t.TempDir()
+	gittest.Run(t, origin, "init", "-q", "-b", "main")
+	commit := func(paths ...string) string {
+		t.Helper()
+		for _, path := range paths {
+			full := filepath.Join(origin, path)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, full, []byte(path), 0o644)
+		}
+		gittest.Run(t, origin, "add", "-A")
+		gittest.Run(t, origin, "commit", "-q", "-m", "change")
+		return gittest.Run(t, origin, "rev-parse", "HEAD")
+	}
+	for _, path := range []string{"ios/ci-lanes.json", "ios/scripts/ci-lanes.py"} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full := filepath.Join(origin, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, full, data, 0o755)
+	}
+	base := commit("base.txt")
+	view, fixture := "ios/App/A view.swift", "agent/testdata/toolwire/new.json"
+
+	gittest.Run(t, origin, "checkout", "-q", "-b", "pr")
+	commit("README.md", view)
+	commit(fixture)
+	gittest.Run(t, origin, "checkout", "-q", "main")
+	// What main gained since is not part of the pull request.
+	commit("ios/fastlane/Fastfile")
+	gittest.Run(t, origin, "checkout", "-q", "-b", "merge")
+	gittest.Run(t, origin, "merge", "-q", "--no-ff", "-m", "merge the pull request", "pr")
+
+	gittest.Run(t, origin, "checkout", "-q", "-b", "queue", base)
+	commit("README.md", view)
+	commit(fixture)
+	commit("docs/guide.md")
+	gittest.Run(t, origin, "checkout", "-q", "-b", "queue-docs", base)
+	commit("README.md")
+	commit("docs/guide.md")
+
+	all := slices.Sorted(maps.Keys(readIOSLaneLists(t).Lanes))
+	for _, c := range []struct {
+		name, branch, queueBase string
+		want                    []string
+	}{
+		{"pull request", "merge", "", []string{"distribution"}},
+		{"merge group that affects some lanes", "queue", base, nil},
+		{"merge group that affects none", "queue-docs", base, all},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			repo, output := filepath.Join(dir, "repo"), filepath.Join(dir, "output")
+			gittest.Run(t, dir, "clone", "-q", "--depth=2", "--branch", c.branch, "file://"+origin, repo)
+			cmd := exec.Command("bash", "-e", "-c", step.Run)
+			cmd.Dir = repo
+			cmd.Env = append(gittest.Env(), "QUEUE_BASE="+c.queueBase, "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("the lanes step: %v\n%s", err, out)
+			}
+			data, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := parseSkippedIOSLanes(t, string(data)); !slices.Equal(got, c.want) {
+				t.Errorf("skipped %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A lane that runs none of its checks succeeds. The kit's sparse checkout is
+// what makes a test that reads an unlisted path fail.
+func TestIOSLanesRunTheirChecks(t *testing.T) {
+	jobs := readWorkflow(t, iosSwiftWorkflowPath).Jobs
+	for lane, scripts := range map[string][]string{
+		"distribution": {"scripts/test-ios-distribution.rb", "ios/scripts/build-design-boards.py --check"},
+		"kit":          {"ios/scripts/test-kit.sh"},
+		"pairing":      {"ios/scripts/test-live.sh"},
+		"archive":      {"ios/scripts/archive-release.sh"},
+		"simulator":    {"ios/scripts/test-ci-simulator.sh"},
+	} {
+		for _, script := range scripts {
+			if !slices.ContainsFunc(jobs[lane].Steps, func(step githubActionStep) bool {
+				return step.If == "" && strings.Contains(step.Run, script)
+			}) {
+				t.Errorf("no step of the %s lane always runs %s", lane, script)
+			}
+		}
+	}
+	if got, want := jobs["kit"].Steps[0].With["sparse-checkout"], "${{ needs.changes.outputs.kit-reads }}"; got != want {
+		t.Errorf("the kit lane checks out %v, want %s", got, want)
+	}
+}
+
+// A lane outside the lists is never skipped and never reported, one the lists
+// name and the workflow lacks is reported and never run, and one that
+// qualification does not need can fail without failing the check.
+func TestIOSQualificationCoversEveryLane(t *testing.T) {
+	workflow := readWorkflow(t, iosSwiftWorkflowPath)
+	lanes := slices.Sorted(maps.Keys(readIOSLaneLists(t).Lanes))
+	jobs := slices.Sorted(maps.Keys(workflow.Jobs))
+	if want := slices.Sorted(slices.Values(append([]string{"changes", "qualification"}, lanes...))); !slices.Equal(jobs, want) {
+		t.Errorf("jobs = %v, want %v", jobs, want)
+	}
+	for _, lane := range lanes {
+		if want := "${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), '" + lane + "') }}"; workflow.Jobs[lane].If != want {
+			t.Errorf("%s if = %q, want %q", lane, workflow.Jobs[lane].If, want)
+		}
+	}
+	qualification := workflow.Jobs["qualification"]
+	if qualification.If != "${{ always() }}" {
+		t.Errorf("qualification if = %q, so a failed lane can leave it skipped, which passes", qualification.If)
+	}
+	var needs []string
+	list, _ := qualification.Needs.([]any)
+	for _, need := range list {
+		name, _ := need.(string)
+		needs = append(needs, name)
+	}
+	slices.Sort(needs)
+	if want := slices.Sorted(slices.Values(append([]string{"changes"}, lanes...))); !slices.Equal(needs, want) {
+		t.Errorf("qualification needs %v, want %v", needs, want)
+	}
+	if ci := readWorkflow(t, ".github/workflows/ci.yml"); workflow.Env["REQUIRE_LANES"] != ci.Env["REQUIRE_LANES"] {
+		t.Error("REQUIRE_LANES differs from ci.yml's")
+	}
+
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skipf("jq not installed: %v", err)
+	}
+	if len(qualification.Steps) != 1 || qualification.Steps[0].Env["RESULTS"] != "${{ toJSON(needs) }}" {
+		t.Fatalf("qualification's steps = %+v, want one that reads every lane's result", qualification.Steps)
+	}
+	passes := func(changes, skip string, results map[string]string) bool {
+		needs := map[string]any{"changes": map[string]any{"result": changes, "outputs": map[string]string{"skip": skip}}}
+		for lane, result := range results {
+			needs[lane] = map[string]any{"result": result}
+		}
+		data, err := json.Marshal(needs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "-e", "-c", qualification.Steps[0].Run)
+		cmd.Env = append(os.Environ(), "RESULTS="+string(data), "REQUIRE_LANES="+workflow.Env["REQUIRE_LANES"])
+		return cmd.Run() == nil
+	}
+	for _, c := range []struct {
+		name, changes, skip, kit, archive string
+		want                              bool
+	}{
+		{"both pass", "success", "[]", "success", "success", true},
+		{"the change skips one", "success", `["archive"]`, "success", "skipped", true},
+		{"one fails", "success", `["archive"]`, "failure", "skipped", false},
+		{"one is skipped unnamed", "success", `["kit"]`, "skipped", "skipped", false},
+		{"one is cancelled", "success", "[]", "cancelled", "success", false},
+		{"changes names none", "success", "", "success", "skipped", false},
+		{"changes fails", "failure", `["archive"]`, "success", "skipped", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := passes(c.changes, c.skip, map[string]string{"kit": c.kit, "archive": c.archive}); got != c.want {
+				t.Errorf("qualification passes = %t, want %t", got, c.want)
+			}
+		})
+	}
+}
+
+// A lane may start from a saved build only if losing it costs time alone. Only
+// a push to main may save one. A push and a dispatch start from none, so either
+// shows what a saved build may have hidden.
+func TestIOSSavedBuildsCannotFailALane(t *testing.T) {
+	for lane, job := range readCacheWorkflow(t, iosSwiftWorkflowPath) {
+		for _, step := range job.Steps {
+			var condition string
+			switch {
+			case strings.Contains(step.Run, "saved-build.sh restore"):
+				condition = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+				if job.Permissions["actions"] != "read" || job.Permissions["contents"] != "read" {
+					t.Errorf("%s: cannot ask GitHub for saved builds with permissions %v", lane, job.Permissions)
+				}
+			case strings.Contains(step.Run, "saved-build.sh pack"):
+				condition = "env.SAVES == 'true'"
+				if !strings.HasPrefix(job.Env["SAVES"], "${{ github.event_name == 'push' ") {
+					t.Errorf("%s: saves when %s", lane, job.Env["SAVES"])
+				}
+			case strings.Contains(step.With["name"], "steps.pack."):
+				condition = "steps.pack.outputs.name"
+			default:
+				continue
+			}
+			if step.If != condition || !step.ContinueOnError {
+				t.Errorf("%s: %q runs if %q, continue-on-error %v, want it to run if %q and never fail the lane", lane, step.Name, step.If, step.ContinueOnError, condition)
+			}
+		}
+	}
+}
+
+// savedBuildStubs answer for GitHub and Xcode. gh lists runs newest first by
+// the branch and event asked for, and holds main's commits apart from the one a
+// tag named main points to. xcodebuild notes what it found in the compile cache
+// it was told to use and leaves $BUILD there.
+var savedBuildStubs = map[string]string{
+	"gh": `#!/usr/bin/env bash
+set -euo pipefail
+case "$2" in
+  */workflows/ios-swift.yml/runs\?*) answer='{"workflow_runs":[
+    {"id":9,"event":"pull_request","head_branch":"main","head_sha":"c9"},
+    {"id":8,"event":"push","head_branch":"other","head_sha":"c8"},
+    {"id":4,"event":"push","head_branch":"main","head_sha":"tagged"},
+    {"id":3,"event":"push","head_branch":"main","head_sha":"c3"},
+    {"id":2,"event":"push","head_branch":"main","head_sha":"c2"},
+    {"id":1,"event":"push","head_branch":"main","head_sha":"c1"}]}' ;;
+  */compare/refs/heads/main...tagged\?*) answer='{"status":"diverged"}' ;;
+  */compare/refs/heads/main...c?\?*) answer='{"status":"behind"}' ;;
+  */runs/*/artifacts\?name=*)
+    run="${2#*/runs/}"; id="${run%%/*}-${2#*=}"; answer='{"artifacts":[{"id":"gone","expired":true}]}'
+    [ ! -e "$ARTIFACTS/$id.zip" ] || answer='{"artifacts":[{"id":"'"$id"'","expired":false}]}' ;;
+  */artifacts/*/zip) id="${2%/zip}"; exec cat "$ARTIFACTS/${id##*/}.zip" ;;
+  *) echo "unexpected call: $*" >&2; exit 1 ;;
+esac
+[ "$3" = --jq ]
+jq -r "$4" <<<"$answer"
+`,
+	"xcodebuild": `#!/usr/bin/env bash
+for arg; do
+  case "$arg" in
+    -version) printf 'Xcode 1\nBuild version 1A1\n' ;;
+    COMPILATION_CACHE_ENABLE_CACHING=YES) caching=yes ;;
+    COMPILATION_CACHE_CAS_PATH=*) cache="${arg#*=}" ;;
+    build-for-testing) mkdir -p ios/build/DerivedData/Build/Products; touch ios/build/DerivedData/Build/Products/a.xctestrun ;;
+    test-without-building) echo '✔ Test smoke() passed after 0.1 seconds.' ;;
+  esac
+done
+[ -n "${caching:-}" ] && [ -n "${cache:-}" ] || exit 0
+cat "$cache/compiled" >"$FOUND" 2>/dev/null
+mkdir -p "$cache" && printf %s "$BUILD" >"$cache/compiled"
+`,
+	"xcrun": "#!/bin/sh\necho device\n",
+}
+
+// runSavedBuildLane runs a lane's shipped steps in a checkout and on a runner
+// of their own: those of a push when saveAs names the run to save as, and
+// otherwise those of a pull request. It returns what the build found in its
+// compile cache, and whether the restore failed.
+func runSavedBuildLane(t *testing.T, lane, artifacts, saveAs, build string) (found string, restored error) {
+	t.Helper()
+	root, bin, runner := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, name := range []string{"saved-build.sh", "archive-release.sh", "test-ci-simulator.sh"} {
+		copyRepositoryFile(t, ".", root, "ios/scripts/"+name, 0o755)
+	}
+	writeTestFile(t, filepath.Join(root, "ios", "scripts", "check-distribution-bundles.sh"), []byte("#!/bin/sh\n"), 0o755)
+	for name, stub := range savedBuildStubs {
+		writeTestFile(t, filepath.Join(bin, name), []byte(stub), 0o755)
+	}
+	output := filepath.Join(runner, "output")
+	job := readCacheWorkflow(t, iosSwiftWorkflowPath)[lane]
+	expand := func(value string) string {
+		packed, _ := os.ReadFile(output)
+		name, _ := strings.CutPrefix(strings.TrimSpace(string(packed)), "name=")
+		return strings.NewReplacer("${{ steps.pack.outputs.name }}", name,
+			"${{ matrix.part }}", "session", "${{ matrix.tests }}", "-only-testing:Smoke").Replace(value)
+	}
+	execute := func(step cacheWorkflowStep) error {
+		cmd := exec.Command("bash", "-e", "-c", expand(step.Run))
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"SAVED_BUILD="+job.Env["SAVED_BUILD"], "ImageVersion=image", "GITHUB_REPOSITORY=owner/repo", "GITHUB_RUN_ID=1",
+			"GITHUB_OUTPUT="+output, "ARTIFACTS="+artifacts, "BUILD="+build, "FOUND="+filepath.Join(runner, "found"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Logf("%s: %v\n%s", step.Run, err, out)
+		}
+		return err
+	}
+	for _, step := range job.Steps {
+		switch {
+		case strings.Contains(step.Run, "saved-build.sh restore"):
+			if saveAs == "" {
+				restored = execute(step)
+			}
+		case strings.Contains(step.Run, "saved-build.sh pack"):
+			if saveAs != "" {
+				if err := execute(step); err != nil {
+					t.Fatal(err)
+				}
+			}
+		case strings.Contains(step.With["name"], "steps.pack."):
+			if saveAs != "" {
+				zipArtifact(t, filepath.Join(root, step.With["path"]), filepath.Join(artifacts, saveAs+"-"+expand(step.With["name"])+".zip"))
+			}
+		case strings.Contains(step.Run, "ios/scripts/"):
+			if err := execute(step); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	content, _ := os.ReadFile(filepath.Join(runner, "found"))
+	return string(content), restored
+}
+
+// zipArtifact stores a file as upload-artifact does, which takes a name once in
+// a run.
+func zipArtifact(t *testing.T, path, zipPath string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(zipPath); err == nil {
+		t.Fatalf("%s is saved twice", filepath.Base(zipPath))
+	}
+	var buffer bytes.Buffer
+	archive := zip.NewWriter(&buffer)
+	entry, err := archive.Create(filepath.Base(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, zipPath, buffer.Bytes(), 0o644)
+}
+
+// The lane's own build on a pull request finds what its build on main compiled,
+// and nothing that anyone else saved.
+func TestIOSSavedBuildReachesTheNextBuild(t *testing.T) {
+	for _, tool := range []string{"jq", "unzip"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed: %v", tool, err)
+		}
+	}
+	lanes := []string{"archive", "simulator"}
+	artifacts := t.TempDir()
+	for _, lane := range lanes {
+		// Run 3 saved nothing.
+		for run, build := range map[string]string{"9": "pull request", "8": "branch", "4": "tag", "2": "newest", "1": "older"} {
+			if found, _ := runSavedBuildLane(t, lane, artifacts, run, lane+" "+build); found != "" {
+				t.Errorf("a push started %s from %q, want a build from scratch", lane, found)
+			}
+		}
+	}
+	for _, lane := range lanes {
+		if found, err := runSavedBuildLane(t, lane, artifacts, "", "next"); err != nil || found != lane+" newest" {
+			t.Errorf("%s started from %q, %v, want the newest that a push to main saved", lane, found, err)
+		}
+		if found, err := runSavedBuildLane(t, lane, t.TempDir(), "", "next"); err != nil || found != "" {
+			t.Errorf("with nothing saved %s started from %q, %v", lane, found, err)
+		}
+	}
+
+	// The newest are cut short: nothing of them may be left to build on.
+	saved, err := filepath.Glob(filepath.Join(artifacts, "2-*.zip"))
+	if err != nil || len(saved) != len(lanes) {
+		t.Fatalf("run 2 saved %v, %v, want one artifact for each lane", saved, err)
+	}
+	for _, path := range saved {
+		whole, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, whole[:len(whole)/2], 0o644)
+	}
+	for _, lane := range lanes {
+		if found, err := runSavedBuildLane(t, lane, artifacts, "", "next"); err == nil || found != "" {
+			t.Errorf("with half an artifact %s started from %q, %v", lane, found, err)
+		}
+	}
+}

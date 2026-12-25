@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path"
@@ -25,6 +26,8 @@ import (
 	agentplugin "primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/loopbackguard"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -1082,24 +1085,24 @@ func installedServeStatus(t *testing.T, repoRoot string, baseEnv []string, evene
 
 	runDir := t.TempDir()
 	workDir := t.TempDir()
+	// The session asks its provider for a model list as it starts; this one
+	// has none, so the catalog's answer stands.
+	provider := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(provider.Close)
 	providersPath := filepath.Join(t.TempDir(), "providers.toml")
-	if err := os.WriteFile(providersPath, []byte(`
+	if err := os.WriteFile(providersPath, fmt.Appendf(nil, `
 default = "work"
 
 [providers.work]
-base    = "openai"
-api_key = "sk-install-test"
-`), 0o600); err != nil {
+base     = "openai"
+base_url = %q
+api_key  = "sk-install-test"
+`, provider.URL), 0o600); err != nil {
 		t.Fatalf("write providers.toml: %v", err)
 	}
 
 	env := overlayEnv(baseEnv, map[string]string{
 		"EVENER_PROVIDERS_CONFIG": providersPath,
-		"EVENER_HUB_TOKEN":        "",
-		// The ambient session's EVENER_STATE_DIR names a foreign bucket and
-		// would defeat the serve's default per-project discovery under the
-		// test's XDG_STATE_HOME.
-		"EVENER_STATE_DIR": "",
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1599,6 +1602,9 @@ func writeExecutable(t *testing.T, path, content string) {
 	}
 }
 
+// installTestEnv is the environment install and the binary it installs run in:
+// this process's, with its own home, none of the host's Evener or provider
+// configuration, and no catalog refresh.
 func installTestEnv(t *testing.T, home string, extra map[string]string) []string {
 	t.Helper()
 
@@ -1612,9 +1618,17 @@ func installTestEnv(t *testing.T, home string, extra map[string]string) []string
 		// a temporary tracked-working-tree fixture, so this explicit home
 		// path keeps its staging output isolated from other test processes.
 		"INSTALL_BUILD_DIR": filepath.Join(home, "install-build"),
+
+		envvars.EVENEROffline.Name: "1",
 	}
 	maps.Copy(overrides, extra)
-	return overlayEnv(os.Environ(), overrides)
+	// Removed rather than blanked: Evener refuses some of these when empty.
+	hostConfig := loopbackguard.HostConfigEnvVars()
+	base := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return slices.ContainsFunc(hostConfig, func(v envvars.Var) bool { return v.Name == key })
+	})
+	return overlayEnv(base, overrides)
 }
 
 func goEnv(t *testing.T, key string) string {

@@ -192,6 +192,8 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
 - Default tests need no network and no hub. A test that needs a hub is
   skipped unless `EVENER_LIVE_TESTS=1`; `ios/scripts/test-live.sh` gives
   it a disposable one.
+- A test that reads a file outside its package names it in
+  `ios/ci-lanes.json`, which decides what Swift CI runs for a change.
 - Test the app model and the stores through the demo hub, never through
   mocks of our own stores.
 - UI is verified by running the app and looking at it. Take screenshots.

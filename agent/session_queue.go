@@ -907,15 +907,28 @@ func (s *Session) drainSteering() []steeringMessage {
 // and that finalization the steer is in flight (steeringInFlight), which is
 // what keeps reflectDurableClientSteering from putting it back in the queue.
 func (s *Session) popSteeringHead() (steeringMessage, bool) {
+	return s.popSteering(false)
+}
+
+// popSteering is popSteeringHead for a drain that may hold other sessions'
+// messages: holdPeers skips them, leaving them queued in their order.
+func (s *Session) popSteering(holdPeers bool) (steeringMessage, bool) {
 	s.queueEventsMu.Lock()
 	defer s.queueEventsMu.Unlock()
 	s.mu.Lock()
-	if len(s.steeringQueue) == 0 {
+	head := slices.IndexFunc(s.steeringQueue, func(msg steeringMessage) bool {
+		return !holdPeers || msg.Source != events.SteeringSourcePeer
+	})
+	if head < 0 {
 		s.mu.Unlock()
 		return steeringMessage{}, false
 	}
-	entry := s.steeringQueue[0]
-	s.steeringQueue = s.steeringQueue[1:]
+	entry := s.steeringQueue[head]
+	if head == 0 {
+		s.steeringQueue = s.steeringQueue[1:]
+	} else {
+		s.steeringQueue = slices.Delete(s.steeringQueue, head, head+1)
+	}
 	if entry.ClientMutationID != "" {
 		if s.steeringInFlight == nil {
 			s.steeringInFlight = map[string]string{}
@@ -1059,8 +1072,9 @@ func (s *Session) recordedSteeringAwaitingMark() (ids []string, recorded func(st
 // is now in the transcript that no model request has read. A pass that only
 // retired failed selections, or drained nothing, delivered nothing.
 func (s *Session) injectDrainedSteering() (delivered bool) {
-	for range s.peekSteeringForTurn() {
-		msg, ok := s.popSteeringHead()
+	batch, holdPeers := s.peekSteeringForTurn()
+	for range batch {
+		msg, ok := s.popSteering(holdPeers)
 		if !ok {
 			break
 		}
@@ -1150,7 +1164,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	t.ClientMutationID = msg.ClientMutationID
 	t.Files = cloneAttachedFiles(msg.Files)
 	attachVoicePresentation(&t, msg.VoicePresentation, msg.ClientMutationID)
-	if msg.ClientMutationID != "" || msg.Source == events.SteeringSourceUser {
+	if msg.Source == events.SteeringSourceUser || (msg.ClientMutationID != "" && msg.Source != events.SteeringSourcePeer) {
 		t.ConversationInputIDs = s.conversationInputIDs(msg.ClientMutationID)
 	}
 	t.Actor = msg.Actor
@@ -1170,7 +1184,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		} else {
 			t.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
 			if s.clientMutations != nil && msg.ClientMutationID != "" {
-				record := s.clientMutations.snapshot().Journal[msg.ClientMutationID]
+				record := s.clientMutations.committed().Journal[msg.ClientMutationID]
 				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, record.AnswerToTurnIDs...)
 			}
 			if activeExecution != "" {
@@ -1418,7 +1432,7 @@ func (s *Session) activeTurnOwner() string {
 	if execution.running {
 		return execution.turnID
 	}
-	return s.clientMutations.snapshot().ActiveTurnID
+	return s.clientMutations.committed().ActiveTurnID
 }
 
 // appendSteeringTurnDurably records a daemon steering turn through the synced
@@ -1457,10 +1471,14 @@ func (s *Session) appendSteeringTurnDurablyForOwner(text, kind, owningTurnID str
 	return err
 }
 
+// hasPendingSteering reports whether the next drain would deliver anything.
 func (s *Session) hasPendingSteering() bool {
+	holdPeers := s.holdsPeerMessages()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.steeringQueue) > 0
+	return slices.ContainsFunc(s.steeringQueue, func(msg steeringMessage) bool {
+		return !holdPeers || msg.Source != events.SteeringSourcePeer
+	})
 }
 
 // hasRunnableUserSteering reports whether user steering is pending that the
@@ -1473,6 +1491,12 @@ func (s *Session) hasRunnableUserSteering() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.runnableUserSteeringLocked(held)
+}
+
+// holdsPeerMessages reports whether other sessions' messages must wait for the
+// user, who stopped this session or has a question to answer.
+func (s *Session) holdsPeerMessages() bool {
+	return s.clientMutations != nil && s.clientMutations.stoppedByUser() || s.HasPendingAsk()
 }
 
 // userSteeringHeld reads the Stop-parked steering flag. It lives in the client
@@ -1500,10 +1524,14 @@ func (s *Session) hasPendingUserSteering() bool {
 }
 
 // hasPendingUserSteeringLocked is hasPendingUserSteering for a caller holding
-// s.mu.
+// s.mu. Another session's message starts a turn too, except while a question to
+// the user is pending: it then waits for the turn that carries their answer.
 func (s *Session) hasPendingUserSteeringLocked() bool {
 	for _, msg := range s.steeringQueue {
 		if msg.Source == events.SteeringSourceUser {
+			return true
+		}
+		if msg.Source == events.SteeringSourcePeer && len(s.askPending) == 0 {
 			return true
 		}
 	}

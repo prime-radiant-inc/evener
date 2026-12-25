@@ -85,6 +85,7 @@ func TestDelegateRestoreIdleCarriesMCPOAuthStoreRoot(t *testing.T) {
 	defer root.Close()
 	liveRoot := filepath.Join(t.TempDir(), "live", "mcp-oauth")
 	root.cfg.MCPOAuthStoreRoot = liveRoot
+	root.cfg.RendezvousDir = filepath.Join(t.TempDir(), "rendezvous")
 
 	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
 	if err != nil {
@@ -105,34 +106,8 @@ func TestDelegateRestoreIdleCarriesMCPOAuthStoreRoot(t *testing.T) {
 	if got := sub.sess.cfg.MCPOAuthStoreRoot; got != liveRoot {
 		t.Fatalf("restored delegate MCPOAuthStoreRoot = %q, want the live parent's %q", got, liveRoot)
 	}
-}
-
-func TestSandboxHostFactsCarriesMCPOAuthStoreRoot(t *testing.T) {
-	t.Parallel()
-	root := filepath.Join(t.TempDir(), "session", "mcp-oauth")
-	sess := &Session{cfg: SessionConfig{
-		MCPOAuthStoreRoot: root,
-		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: sandbox.HostFacts{OS: "linux", Home: t.TempDir()}}},
-	}}
-	if got := sess.sandboxHostFacts().EvenerMCPOAuthStoreRoot; got != root {
-		t.Fatalf("sandboxHostFacts EvenerMCPOAuthStoreRoot = %q, want session root %q", got, root)
-	}
-
-	probed := "/probed/mcp-oauth"
-	sess = &Session{cfg: SessionConfig{
-		MCPOAuthStoreRoot: root,
-		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: sandbox.HostFacts{OS: "linux", Home: t.TempDir(), EvenerMCPOAuthStoreRoot: probed}}},
-	}}
-	if got := sess.sandboxHostFacts().EvenerMCPOAuthStoreRoot; got != probed {
-		t.Fatalf("sandboxHostFacts overwrote probed EvenerMCPOAuthStoreRoot %q with %q", probed, got)
-	}
-
-	sess = &Session{cfg: SessionConfig{
-		MCPOAuthStoreRoot: root,
-		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: sandbox.HostFacts{OS: "linux", Home: t.TempDir(), EvenerMCPOAuthStoreRoot: "relative/mcp-oauth"}}},
-	}}
-	if got := sess.sandboxHostFacts().EvenerMCPOAuthStoreRoot; got != root {
-		t.Fatalf("sandboxHostFacts did not replace relative probed EvenerMCPOAuthStoreRoot: got %q, want %q", got, root)
+	if got, want := sub.sess.cfg.RendezvousDir, root.cfg.RendezvousDir; got != want {
+		t.Fatalf("restored delegate RendezvousDir = %q, want the live parent's %q", got, want)
 	}
 }
 
@@ -146,7 +121,6 @@ func TestProvisionRestoredSandboxMasksSessionMCPOAuthStoreRoot(t *testing.T) {
 	net := true
 	root := filepath.Join(t.TempDir(), "session", "mcp-oauth")
 	facts := sbxUnconfirmedBwrapFacts(t.TempDir())
-	facts.EvenerMCPOAuthStoreRoot = "relative/mcp-oauth"
 	cfg := SessionConfig{
 		Sandbox:           sandbox.ModeWorkspaceWrite.String(),
 		SandboxNet:        &net,
@@ -166,14 +140,16 @@ func TestProvisionRestoredSandboxMasksSessionMCPOAuthStoreRoot(t *testing.T) {
 	}
 }
 
-func TestSandboxHostFactsMasksSessionMCPOAuthStoreRootAlongsideEnvPath(t *testing.T) {
+func TestSandboxHostFactsMasksSessionCredentialDirsAlongsideEnvPath(t *testing.T) {
 	t.Parallel()
 	envRoot := filepath.Join(t.TempDir(), "env", "mcp-oauth")
 	sessionRoot := filepath.Join(t.TempDir(), "session", "mcp-oauth")
+	runDir := filepath.Join(t.TempDir(), "rendezvous")
 	facts := sbxUnconfirmedBwrapFacts(t.TempDir())
-	facts.EvenerMCPOAuthStoreRoot = envRoot
+	facts.AddSessionCredentialDirs(envRoot, "")
 	sess := &Session{cfg: SessionConfig{
 		MCPOAuthStoreRoot: sessionRoot,
+		RendezvousDir:     runDir,
 		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: facts}},
 	}}
 	net := true
@@ -181,7 +157,7 @@ func TestSandboxHostFactsMasksSessionMCPOAuthStoreRootAlongsideEnvPath(t *testin
 	if err != nil {
 		t.Fatalf("ResolveNamed: %v", err)
 	}
-	for _, dir := range []string{envRoot, sessionRoot} {
+	for _, dir := range []string{envRoot, sessionRoot, runDir} {
 		record := filepath.Join(dir, "tokens", "credential.json")
 		if rp.FileToolCanRead(record) || !rp.Masks(record) || !rp.MasksWrite(record) {
 			t.Fatalf("sandboxHostFacts failed to mask %q alongside env/session root: read=%v masks=%v writeMasked=%v masked=%v",
@@ -201,7 +177,7 @@ func TestProvisionRestoredSandboxMasksSessionMCPOAuthStoreRootAlongsideEnvPath(t
 	envRoot := filepath.Join(t.TempDir(), "env", "mcp-oauth")
 	sessionRoot := filepath.Join(t.TempDir(), "session", "mcp-oauth")
 	facts := sbxUnconfirmedBwrapFacts(t.TempDir())
-	facts.EvenerMCPOAuthStoreRoot = envRoot
+	facts.AddSessionCredentialDirs(envRoot, "")
 	cfg := SessionConfig{
 		Sandbox:           sandbox.ModeWorkspaceWrite.String(),
 		SandboxNet:        &net,

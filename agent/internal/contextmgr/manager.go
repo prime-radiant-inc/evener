@@ -108,6 +108,7 @@ type Manager struct {
 	// Token measurement from the last API response. When available, used instead
 	// of char/4 for the bulk of history. Reset to 0 after compaction.
 	lastInputTokens     int // exact input token count from last API response
+	cycleInputTokens    int // first measured input since startup or the last published fold
 	historyLenAtMeasure int // number of turns when lastInputTokens was recorded
 	// measuredAnchor fingerprints the turn at historyLenAtMeasure-1, and
 	// measuredTarget names the target that reported the count (issue #7154).

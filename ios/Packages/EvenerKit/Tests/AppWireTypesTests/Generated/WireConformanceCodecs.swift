@@ -969,6 +969,14 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionJobStopResponse.self, from: json)
     case "SessionJobsResponse":
         return try reencode(SessionJobsResponse.self, from: json)
+    case "SessionMessageDeliverParams":
+        return try reencode(SessionMessageDeliverParams.self, from: json)
+    case "SessionMessageDelivery":
+        return try reencode(SessionMessageDelivery.self, from: json)
+    case "SessionMessageRequest":
+        return try reencode(SessionMessageRequest.self, from: json)
+    case "SessionMessageResponse":
+        return try reencode(SessionMessageResponse.self, from: json)
     case "SessionObservationMetadata":
         return try reencode(SessionObservationMetadata.self, from: json)
     case "SessionOperationRequest":
@@ -977,6 +985,14 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionOperationResponse.self, from: json)
     case "SessionOwnedDelegateStopParams":
         return try reencode(SessionOwnedDelegateStopParams.self, from: json)
+    case "SessionPeer":
+        return try reencode(SessionPeer.self, from: json)
+    case "SessionPeerTasks":
+        return try reencode(SessionPeerTasks.self, from: json)
+    case "SessionPeersRequest":
+        return try reencode(SessionPeersRequest.self, from: json)
+    case "SessionPeersResponse":
+        return try reencode(SessionPeersResponse.self, from: json)
     case "SessionPinAssignParams":
         return try reencode(SessionPinAssignParams.self, from: json)
     case "SessionPinAssignResponse":
@@ -1057,6 +1073,14 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SettingsPastIndexOverview.self, from: json)
     case "SettingsStorageOverview":
         return try reencode(SettingsStorageOverview.self, from: json)
+    case "SignInCreateLinkResponse":
+        return try reencode(SignInCreateLinkResponse.self, from: json)
+    case "SignInEntry":
+        return try reencode(SignInEntry.self, from: json)
+    case "SignInListResponse":
+        return try reencode(SignInListResponse.self, from: json)
+    case "SignInRevokeParams":
+        return try reencode(SignInRevokeParams.self, from: json)
     case "SkillDirsResponse":
         return try reencode(SkillDirsResponse.self, from: json)
     case "SnapshotIdentity":
@@ -1479,6 +1503,8 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<DaemonStatusParams, DaemonStatusResponse>.evenerDaemonStatus, named: method, from: json)
     case "evener/daemon/idle-timeout/set":
         return try decodeParams(WireMethod<DaemonIdleTimeoutSetParams, DaemonIdleTimeoutSetResponse>.evenerDaemonIdleTimeoutSet, named: method, from: json)
+    case "evener/session/message":
+        return try decodeParams(WireMethod<SessionMessageDeliverParams, SessionMessageResponse>.evenerSessionMessage, named: method, from: json)
     case "evener/thread/transcripts/list":
         return try decodeParams(WireMethod<ThreadTranscriptListParams, ThreadTranscriptListResponse>.evenerThreadTranscriptsList, named: method, from: json)
     case "evener/thread/metadata/read":
@@ -1515,6 +1541,12 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<DevicePairingApproveParams, DevicePairingStatus>.evenerDevicePairingApprove, named: method, from: json)
     case "evener/devicePairing/cancel":
         return try decodeParams(WireMethod<DevicePairingParams, DevicePairingStatus>.evenerDevicePairingCancel, named: method, from: json)
+    case "evener/signIn/list":
+        return try decodeParams(WireMethod<NoParams, SignInListResponse>.evenerSignInList, named: method, from: json)
+    case "evener/signIn/revoke":
+        return try decodeParams(WireMethod<SignInRevokeParams, EmptyResponse>.evenerSignInRevoke, named: method, from: json)
+    case "evener/signIn/createLink":
+        return try decodeParams(WireMethod<NoParams, SignInCreateLinkResponse>.evenerSignInCreateLink, named: method, from: json)
     case "evener/navigation/read":
         return try decodeParams(WireMethod<NavigationReadParams, NavigationReadResponse>.evenerNavigationRead, named: method, from: json)
     case "evener/favorite/set":
@@ -1852,6 +1884,8 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<DaemonStatusParams, DaemonStatusResponse>.evenerDaemonStatus, named: method, from: json)
     case "evener/daemon/idle-timeout/set":
         return try decodeResult(WireMethod<DaemonIdleTimeoutSetParams, DaemonIdleTimeoutSetResponse>.evenerDaemonIdleTimeoutSet, named: method, from: json)
+    case "evener/session/message":
+        return try decodeResult(WireMethod<SessionMessageDeliverParams, SessionMessageResponse>.evenerSessionMessage, named: method, from: json)
     case "evener/thread/transcripts/list":
         return try decodeResult(WireMethod<ThreadTranscriptListParams, ThreadTranscriptListResponse>.evenerThreadTranscriptsList, named: method, from: json)
     case "evener/thread/metadata/read":
@@ -1888,6 +1922,12 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<DevicePairingApproveParams, DevicePairingStatus>.evenerDevicePairingApprove, named: method, from: json)
     case "evener/devicePairing/cancel":
         return try decodeResult(WireMethod<DevicePairingParams, DevicePairingStatus>.evenerDevicePairingCancel, named: method, from: json)
+    case "evener/signIn/list":
+        return try decodeResult(WireMethod<NoParams, SignInListResponse>.evenerSignInList, named: method, from: json)
+    case "evener/signIn/revoke":
+        return try decodeResult(WireMethod<SignInRevokeParams, EmptyResponse>.evenerSignInRevoke, named: method, from: json)
+    case "evener/signIn/createLink":
+        return try decodeResult(WireMethod<NoParams, SignInCreateLinkResponse>.evenerSignInCreateLink, named: method, from: json)
     case "evener/navigation/read":
         return try decodeResult(WireMethod<NavigationReadParams, NavigationReadResponse>.evenerNavigationRead, named: method, from: json)
     case "evener/favorite/set":
@@ -2715,10 +2755,18 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionJobStopParams? = nil
     let _: SessionJobStopResponse? = nil
     let _: SessionJobsResponse? = nil
+    let _: SessionMessageDeliverParams? = nil
+    let _: SessionMessageDelivery? = nil
+    let _: SessionMessageRequest? = nil
+    let _: SessionMessageResponse? = nil
     let _: SessionObservationMetadata? = nil
     let _: SessionOperationRequest? = nil
     let _: SessionOperationResponse? = nil
     let _: SessionOwnedDelegateStopParams? = nil
+    let _: SessionPeer? = nil
+    let _: SessionPeerTasks? = nil
+    let _: SessionPeersRequest? = nil
+    let _: SessionPeersResponse? = nil
     let _: SessionPinAssignParams? = nil
     let _: SessionPinAssignResponse? = nil
     let _: SessionPinAssignment? = nil
@@ -2759,6 +2807,10 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SettingsOverviewResponse? = nil
     let _: SettingsPastIndexOverview? = nil
     let _: SettingsStorageOverview? = nil
+    let _: SignInCreateLinkResponse? = nil
+    let _: SignInEntry? = nil
+    let _: SignInListResponse? = nil
+    let _: SignInRevokeParams? = nil
     let _: SkillDirsResponse? = nil
     let _: SnapshotIdentity? = nil
     let _: Source? = nil

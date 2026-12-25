@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -136,7 +137,7 @@ func (p *StatusProber) dialDaemon(entry rendezvous.Entry, deadline time.Time) (*
 	defer cancel()
 	header := http.Header{}
 	SetDaemonAuthorization(header, entry.HubToken)
-	transport, err := appwire.DialWebSocketWithHeaders(ctx, entry.Endpoint, client, header)
+	transport, err := daemonprocess.DialAppWire(ctx, entry.Endpoint, client, header)
 	if err != nil {
 		return nil, nil, nil, ProbeResult{}
 	}
@@ -398,12 +399,14 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 		CompletedJobs:     completedJobs,
 		Watches:           diagnosticsWatches(root.Evener.Diagnostics),
 		Tasks:             root.Evener.Tasks,
+		AgentNote:         root.Evener.AgentNote,
 		Activity:          root.Evener.Activity,
 		Subagents:         subagents,
 		LastTurnEndedAt:   UnixMilliTime(root.Evener.LastTurnEndedAt),
 		Profile:           root.Evener.Profile,
 		LastMessage:       root.Evener.LastMessage,
 		CurrentModel:      root.ModelProvider,
+		CurrentWorkingDir: root.CWD,
 	}
 }
 
@@ -429,12 +432,14 @@ func LiveEntryThreadFacts(in LiveEntry, r ProbeResult) LiveEntry {
 	in.CompletedJobs = r.CompletedJobs
 	in.Watches = r.Watches
 	in.Tasks = r.Tasks
+	in.AgentNote = r.AgentNote
 	in.Activity = r.Activity
 	in.Subagents = r.Subagents
 	in.LastTurnEndedAt = r.LastTurnEndedAt
 	in.Profile = r.Profile
 	in.LastMessage = r.LastMessage
 	in.CurrentModel = r.CurrentModel
+	in.CurrentWorkingDir = r.CurrentWorkingDir
 	return CloneLiveEntry(in)
 }
 

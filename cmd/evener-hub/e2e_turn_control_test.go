@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/devtool/shardrun"
+	"primeradiant.com/evener/internal/loopbackguard"
 	"primeradiant.com/evener/test/e2e/fakellm"
 )
 
@@ -682,6 +685,39 @@ func startE2EHubStack(t *testing.T) (hubStack, *fakellm.Server) {
 	return startHubStack(t, provider), provider
 }
 
+// outsideProxy stands where a hub's requests leave this machine: it refuses
+// them and records the hosts they asked for. Loopback requests never go through
+// a proxy, so what a stack test runs itself is unaffected.
+type outsideProxy struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	hosts  []string
+}
+
+func startOutsideProxy(t *testing.T) *outsideProxy {
+	t.Helper()
+	p := &outsideProxy{}
+	p.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.hosts = append(p.hosts, r.Host)
+		p.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(p.server.Close)
+	return p
+}
+
+// env points a hub, and the daemons that inherit its environment, at the proxy.
+func (p *outsideProxy) env() []string {
+	return []string{"HTTP_PROXY=" + p.server.URL, "HTTPS_PROXY=" + p.server.URL, "NO_PROXY=127.0.0.1"}
+}
+
+func (p *outsideProxy) asked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.hosts)
+}
+
 // startHubStackOnProvider is startHubStack with the provider left to the
 // caller, so a live-model test can point the same stack at a real instance
 // whose credential comes from the environment.
@@ -709,7 +745,12 @@ func startHubStackOnProviderWithEvener(t *testing.T, providersTOML, model, evene
 	return startHubStackWithOptions(t, providersTOML, model, evenerBin, hubStackOptions{}, extraHubArgs...)
 }
 
-type hubStackOptions struct{ ChildEnv []string }
+type hubStackOptions struct {
+	ChildEnv []string
+	// Outside receives the stack's outside requests, for a test that expects
+	// some. Without it the stack fails the test that makes one.
+	Outside *outsideProxy
+}
 
 func startHubStackWithOptions(t *testing.T, providersTOML, model, evenerBin string, opts hubStackOptions, extraHubArgs ...string) hubStack {
 	t.Helper()
@@ -775,6 +816,20 @@ func startHubStackWithOptions(t *testing.T, providersTOML, model, evenerBin stri
 		"XDG_STATE_HOME="+stateDir,
 		"XDG_CACHE_HOME="+filepath.Join(home, "cache"),
 	)
+	// A stack test may reach only what it runs itself, unless the run opts in to
+	// real services.
+	outside := opts.Outside
+	if outside == nil && !loopbackguard.OptedIn(os.Environ()) {
+		outside = startOutsideProxy(t)
+		t.Cleanup(func() {
+			if hosts := outside.asked(); len(hosts) > 0 {
+				t.Errorf("the hub or a daemon under test asked for outside hosts: %v", hosts)
+			}
+		})
+	}
+	if outside != nil {
+		hub.Env = append(hub.Env, outside.env()...)
+	}
 	hubLog, err := os.Create(filepath.Join(home, "hub.log"))
 	if err != nil {
 		t.Fatalf("create hub log: %v", err)

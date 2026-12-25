@@ -133,6 +133,32 @@ func (e *LocalExecutionEnvironment) EnsureCommandWorkingDirectory(abs string) er
 	return e.ensureUnderRoot(abs)
 }
 
+// ReadablePath returns the location path names once its symlinks are resolved,
+// for a tool that reads there without going through the file tools. A policy
+// that would not let the file tools read that location refuses it with their
+// own denial. An environment whose file tools are unconfined returns path as
+// given.
+func (e *LocalExecutionEnvironment) ReadablePath(tool, path string) (string, error) {
+	fs := e.sandbox()
+	if fs == nil {
+		return path, nil
+	}
+	defer fs.release()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved := resolveSymlinksBestEffort(abs)
+	switch {
+	case fs.policy.FileToolCanRead(resolved):
+		return resolved, nil
+	case fs.policy.Masks(resolved):
+		return "", fs.deny(tool, abs, denyReasonMasked)
+	default:
+		return "", fs.deny(tool, abs, denyReasonOutsideRead)
+	}
+}
+
 // EnsureUnderRoot validates an already-resolved absolute path against the working
 // root, independently of sandbox mode. Attachment callers use this narrower
 // scope even when file tools and command cwd are unrestricted.
@@ -142,12 +168,41 @@ func (e *LocalExecutionEnvironment) EnsureUnderRoot(abs string) error {
 
 // ResolveUnderRoot returns abs with its symlinks resolved after confirming it
 // stays under the working root. It is EnsureUnderRoot's canonical target for
-// callers that need to rebase an alias spelling onto the root's spelling.
+// callers that need to rebase an alias spelling onto the root's spelling. abs
+// may name something that does not exist yet; a path that exists but does not
+// resolve is ErrUnresolvedPath.
 func (e *LocalExecutionEnvironment) ResolveUnderRoot(abs string) (string, error) {
-	if err := e.EnsureUnderRoot(abs); err != nil {
+	resolved, err := resolveExistingSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrUnresolvedPath, err)
+	}
+	if err := e.EnsureUnderRoot(resolved); err != nil {
 		return "", err
 	}
-	return resolveSymlinksBestEffort(abs), nil
+	return resolved, nil
+}
+
+// resolveExistingSymlinks resolves path through its nearest existing ancestor
+// and re-joins the components that do not exist yet. It reports an error when
+// that ancestor does not resolve, as with a broken link.
+func resolveExistingSymlinks(path string) (string, error) {
+	existing, missing := filepath.Clean(path), ""
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if !errors.Is(err, os.ErrNotExist) || parent == existing {
+			return "", err
+		}
+		existing, missing = parent, filepath.Join(filepath.Base(existing), missing)
+	}
+	resolved, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, missing), nil
 }
 
 // resolveSymlinksBestEffort resolves symlinks in path. For write targets the

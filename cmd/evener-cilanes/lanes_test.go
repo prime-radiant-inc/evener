@@ -2,6 +2,7 @@ package cilanes
 
 import (
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -72,6 +73,56 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 					t.Errorf("%s: matrix cell %v is not in the catalog", name, cell)
 				}
 			}
+		}
+	}
+}
+
+// The agent sandbox's tests of a real bwrap run in a step of a tests cell that
+// tests other packages, so the plan of a change to them alone has to keep that
+// cell for what it reads besides.
+func TestSandboxTestChangeRunsTheRealBwrapStep(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				If  string            `yaml:"if"`
+				Env map[string]string `yaml:"env"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	cell := ""
+	for _, step := range workflow.Jobs["tests-parts"].Steps {
+		if step.Env["EVENER_TEST_BWRAP_PROBE_REQUIRED"] != "" {
+			if match := regexp.MustCompile(`^matrix\.scope == '([\w-]+)'$`).FindStringSubmatch(step.If); match != nil {
+				cell = match[1]
+			}
+		}
+	}
+	if cell == "" {
+		t.Fatal("no step of one tests cell requires a real bwrap")
+	}
+	// The packages that decide the answer: the changed one, and the root
+	// package, whose tests the cell runs. Parsing them all takes seconds.
+	tracked, err := GitPaths("../..", "ls-files", "-z", "--", ":(glob)*", ":(glob)**/go.mod", "agent/sandbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := loadWorkspace("../..", tracked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"agent/sandbox/bwrap_integration_test.go", "agent/sandbox/probe_adoption_linux_test.go"} {
+		if !slices.Contains(tracked, file) {
+			t.Fatalf("%s is not a tracked file", file)
+		}
+		if p := planLanes(ws, []string{file}); !p.runs("tests-parts/" + cell) {
+			t.Errorf("a change to %s skips %s, which runs its tests", file, cell)
 		}
 	}
 }

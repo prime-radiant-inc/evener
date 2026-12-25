@@ -3,6 +3,7 @@ package dev
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -383,5 +384,86 @@ func TestWebCheckSpecWithoutTheJSONEnvIsUnchanged(t *testing.T) {
 	t.Setenv("EVENER_WEB_VITEST_JSON", "")
 	if got := webCheckSpec("test", t.TempDir()).argv; !slices.Equal(got, []string{"npm", "run", "test"}) {
 		t.Fatalf("test spec argv = %v, want the plain npm run", got)
+	}
+}
+
+// The gate's parts, each on its own runner, together run what the whole gate
+// runs: the test check's three scripts, one of them cut into vitest shards,
+// and the other checks once.
+func TestWebChecksPartsRunTheWholeGateOnce(t *testing.T) {
+	t.Setenv("EVENER_WEB_VITEST_JSON", "/tmp/vitest-report.json")
+	run := map[string][][]string{}
+	for _, part := range []string{"checks", "1/2", "2/2"} {
+		gate, err := newWebPartGate(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gate.slots != len(gate.checks) {
+			t.Errorf("part %s has %d slots for %d checks that do not depend on one another", part, gate.slots, len(gate.checks))
+		}
+		for _, check := range gate.checks {
+			argv := gate.spec(check, t.TempDir()).argv
+			run[strings.Join(argv[:3], " ")] = append(run[strings.Join(argv[:3], " ")], argv[3:])
+		}
+	}
+	report := []string{"--reporter=default", "--reporter=json", "--outputFile.json=/tmp/vitest-report.json"}
+	want := map[string][][]string{
+		"npm run typecheck":           {{}},
+		"npm run check-package-tests": {{}},
+		"npm run test:scripts":        {{}},
+		"npm run lint":                {{}},
+		"npm run test:unit": {
+			append([]string{"--", "--shard=1/2"}, report...),
+			append([]string{"--", "--shard=2/2"}, report...),
+		},
+	}
+	if !reflect.DeepEqual(run, want) {
+		t.Fatalf("the parts run %q, want %q", run, want)
+	}
+}
+
+// Vite refuses to serve files from a path with a colon in it, and the preview
+// tests serve a copy they make under TMPDIR, so no root a part hands its
+// checks may hold one. Each must be the directory the gate made.
+func TestWebChecksPartsGiveEachCheckServableRoots(t *testing.T) {
+	for _, part := range []string{"checks", "1/2"} {
+		gate, err := newWebPartGate(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		launcher := newFakeLauncher()
+		tg := startGate(t, gate, launcher, make(chan os.Signal, 4))
+		for range gate.checks {
+			started := launcher.awaitStart(t)
+			launcher.mu.Lock()
+			spec := launcher.specs[started.name]
+			launcher.mu.Unlock()
+			for _, entry := range spec.env {
+				name, dir, _ := strings.Cut(entry, "=")
+				if !filepath.IsAbs(dir) {
+					continue
+				}
+				if strings.Contains(strings.TrimPrefix(dir, tg.gate.scratch), ":") {
+					t.Errorf("part %s: %s gets %s=%s", part, spec.name, name, dir)
+				}
+				if name == "TMPDIR" {
+					if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+						t.Errorf("part %s: %s gets a TMPDIR the gate did not make: %s", part, spec.name, dir)
+					}
+				}
+			}
+			started.exit <- 0
+		}
+		if r := tg.await(t); r.status != 0 {
+			t.Fatalf("part %s: result = %+v, want 0", part, r)
+		}
+	}
+}
+
+func TestWebChecksRefuseAnUnknownPart(t *testing.T) {
+	for _, part := range []string{"", "check", "tests"} {
+		if _, err := newWebPartGate(part); err == nil {
+			t.Errorf("part %q was accepted", part)
+		}
 	}
 }

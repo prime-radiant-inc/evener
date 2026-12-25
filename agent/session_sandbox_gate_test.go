@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -23,7 +24,9 @@ func restoreWithSandbox(t *testing.T, mode string, prober sandbox.Prober) (*exec
 	c.Register(&fakeAdapter{name: "openai"})
 
 	meta := schema.SessionMeta{
-		ID:        "restored-sandbox-session",
+		// Unpersisted sessions of one process share a state root, and each
+		// removes its own work dir when it closes.
+		ID:        identifier.MustNewSessionID(),
 		ProfileID: "openai",
 		Model:     "gpt-5.2",
 		Config:    (SessionConfig{Sandbox: mode}).toSnapshot(),

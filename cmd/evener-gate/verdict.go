@@ -196,7 +196,7 @@ func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time
 				if r.outcome != failed && r.at().After(now.Add(clockTolerance)) {
 					r.outcome = unread
 				}
-				if r.outcome == failed || r.outcome == unread || known && l.provedIn(o.Run.Event) {
+				if r.outcome == failed || r.outcome == unread || known && l.provedBy == anyRun {
 					byCheck[l.id()] = append(byCheck[l.id()], r)
 				}
 			}
@@ -223,7 +223,7 @@ func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time
 		started := first(func(r result) bool { return r.outcome == running })
 		unknown := first(func(r result) bool { return r.outcome == unread })
 		switch {
-		case l.provedBy == noRun || l.provedBy == "":
+		case l.provedBy != anyRun:
 			check.Reason = "never-reused"
 		case failure != nil && pass != nil:
 			check.Decision, check.Reason, check.Cites = disputed, "disputed", failure

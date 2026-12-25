@@ -73,6 +73,20 @@ var loadEmbeddedOverlay = sync.OnceValues(func() (*Layer, error) {
 	return ParseOverlay(EmbeddedOverlay())
 })
 
+// loadEmbeddedCurated is mergeCurated over the embedded catalog and overlay.
+// Every load in the process shares its records, so nothing may write to one.
+var loadEmbeddedCurated = sync.OnceValues(func() (*Registry, error) {
+	catalog, err := loadEmbeddedCatalog()
+	if err != nil {
+		return nil, err
+	}
+	ov, err := loadEmbeddedOverlay()
+	if err != nil {
+		return nil, err
+	}
+	return mergeCurated(catalog.providers, LayerSnapshot, ov)
+})
+
 // WithConfigPath reads providers.toml from path instead of
 // EVENER_PROVIDERS_CONFIG / the default config root.
 func WithConfigPath(path string) Option {
@@ -313,40 +327,32 @@ func Load(opts ...Option) (*Registry, error) {
 			}
 		}
 	}
-	switch {
-	case upstream != nil:
-	case o.snapshot != nil:
-		var err error
-		upstream, err = FromModelsDev(o.snapshot)
+	merge := loadEmbeddedCurated
+	if upstream != nil || o.snapshot != nil || o.overlay != nil {
+		switch {
+		case upstream != nil:
+		case o.snapshot != nil:
+			var err error
+			upstream, err = FromModelsDev(o.snapshot)
+			if err != nil {
+				return nil, err
+			}
+		default:
+			catalog, err := loadEmbeddedCatalog()
+			if err != nil {
+				return nil, err
+			}
+			upstream = catalog.providers
+		}
+		ov, err := loadEmbeddedOverlay()
+		if o.overlay != nil {
+			ov, err = ParseOverlay(o.overlay)
+		}
 		if err != nil {
 			return nil, err
 		}
-	default:
-		catalog, err := loadEmbeddedCatalog()
-		if err != nil {
-			return nil, err
-		}
-		upstream = catalog.providers
+		merge = func() (*Registry, error) { return mergeCurated(upstream, r.catalogTag, ov) }
 	}
-	upstreamByID := make(map[string]Provider, len(upstream))
-	for _, p := range upstream {
-		upstreamByID[p.ID] = p
-	}
-	var ov *Layer
-	if o.overlay == nil {
-		var err error
-		ov, err = loadEmbeddedOverlay()
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		var err error
-		ov, err = ParseOverlay(o.overlay)
-		if err != nil {
-			return nil, err
-		}
-	}
-	r.presets, r.defaultOrder, r.topGlobs[LayerOverlay] = ov.Transports, ov.DefaultOrder, ov.TopGlobs
 
 	user, note, err := r.loadUserLayer(o)
 	if err != nil {
@@ -367,25 +373,17 @@ func Load(opts ...Option) (*Registry, error) {
 		r.topGlobs[LayerConfig] = user.TopGlobs
 	}
 
-	ids := make([]string, 0, len(upstreamByID)+len(ov.Providers))
-	for id := range upstreamByID {
-		ids = append(ids, id)
+	merged, err := merge()
+	if err != nil {
+		return nil, err
 	}
-	for id := range ov.Providers {
-		if _, ok := upstreamByID[id]; !ok {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		if _, err := r.curatedRecord(id, upstreamByID, ov, map[string]bool{}); err != nil {
-			return nil, err
-		}
-	}
-	for _, id := range sortedKeys(r.curated) {
-		if err := r.validateRecord(r.curated[id]); err != nil {
-			return nil, err
-		}
+	r.presets, r.defaultOrder, r.topGlobs[LayerOverlay] = merged.presets, merged.defaultOrder, merged.topGlobs[LayerOverlay]
+	r.warnings = append(r.warnings, merged.warnings...)
+	for id, rec := range merged.curated {
+		// The head's Hidden follows this load's environment; the rest of the
+		// record stays shared.
+		own := *rec
+		r.curated[id] = &own
 	}
 	if user != nil {
 		names := make([]string, 0, len(user.Providers))
@@ -419,6 +417,42 @@ func Load(opts ...Option) (*Registry, error) {
 		return nil, err
 	}
 	r.maybeStartRefresh(o)
+	return r, nil
+}
+
+// mergeCurated merges and validates layers 1–3: the registry ids of an upstream
+// catalog and an overlay. The result holds no environment, credential or user
+// layer, so equal inputs give equal records.
+func mergeCurated(upstream []Provider, tag string, ov *Layer) (*Registry, error) {
+	r := &Registry{
+		presets: ov.Transports, defaultOrder: ov.DefaultOrder,
+		topGlobs: map[string]map[string]Model{LayerOverlay: ov.TopGlobs},
+		curated:  map[string]*record{}, catalogTag: tag,
+	}
+	upstreamByID := make(map[string]Provider, len(upstream))
+	for _, p := range upstream {
+		upstreamByID[p.ID] = p
+	}
+	ids := make([]string, 0, len(upstreamByID)+len(ov.Providers))
+	for id := range upstreamByID {
+		ids = append(ids, id)
+	}
+	for id := range ov.Providers {
+		if _, ok := upstreamByID[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if _, err := r.curatedRecord(id, upstreamByID, ov, map[string]bool{}); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range sortedKeys(r.curated) {
+		if err := r.validateRecord(r.curated[id]); err != nil {
+			return nil, err
+		}
+	}
 	return r, nil
 }
 
@@ -620,16 +654,14 @@ func cloneTransport(t Transport) Transport {
 	out := t
 	out.Vars = mergeStringMap(nil, t.Vars)
 	out.VarsEnv = mergeStringMap(nil, t.VarsEnv)
-	if t.Body != nil {
-		out.Body = make(map[string]any, len(t.Body))
-		maps.Copy(out.Body, t.Body)
-	}
+	out.Body = cloneAnyMap(t.Body)
 	return out
 }
 
 func cloneRow(row mergedRow) mergedRow {
 	out := row
 	out.Headers = mergeStringMap(nil, row.Headers)
+	out.Disabled = clonePointer(row.Disabled)
 	if row.Transport != nil {
 		t := cloneTransport(*row.Transport)
 		out.Transport = &t
@@ -643,7 +675,7 @@ func cloneProviderView(p Provider) Provider {
 	out.InheritModelsMatching = slices.Clone(p.InheritModelsMatching)
 	out.Implicit = clonePointer(p.Implicit)
 	out.Disabled = clonePointer(p.Disabled)
-	out.Transport = cloneTransportView(p.Transport)
+	out.Transport = cloneTransport(p.Transport)
 	out.APIKeyEnv = slices.Clone(p.APIKeyEnv)
 	out.Headers = maps.Clone(p.Headers)
 	out.CredentialHeaders = maps.Clone(p.CredentialHeaders)
@@ -662,7 +694,7 @@ func cloneModelView(m Model) Model {
 	out.Caps = cloneCaps(m.Caps)
 	out.Disabled = clonePointer(m.Disabled)
 	if m.Transport != nil {
-		transport := cloneTransportView(*m.Transport)
+		transport := cloneTransport(*m.Transport)
 		out.Transport = &transport
 	}
 	return out
@@ -681,7 +713,7 @@ func cloneLayerView(l *Layer) *Layer {
 		Providers:    make(map[string]Provider, len(l.Providers)),
 	}
 	for k, t := range l.Transports {
-		out.Transports[k] = cloneTransportView(t)
+		out.Transports[k] = cloneTransport(t)
 	}
 	for k, m := range l.TopGlobs {
 		out.TopGlobs[k] = cloneModelView(m)
@@ -724,14 +756,6 @@ func (r *Registry) AuthoredModel(name, model string) (Model, bool) {
 		return Model{}, false
 	}
 	return cloneModelView(m), true
-}
-
-func cloneTransportView(t Transport) Transport {
-	out := t
-	out.Vars = mergeStringMap(nil, t.Vars)
-	out.VarsEnv = mergeStringMap(nil, t.VarsEnv)
-	out.Body = cloneAnyMap(t.Body)
-	return out
 }
 
 func cloneCaps(c Caps) Caps {
@@ -1359,90 +1383,6 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 		if referenced[name] {
 			out[name] = env
 		}
-	}
-	return out
-}
-
-// EndpointEnvNames lists the environment variables the loaded configuration
-// reads to choose a provider endpoint: every vars_env mapping of a template
-// variable some transport's URL references, plus every $VARIABLE a user vars
-// entry carries for one of those variables. A checkout-controlled launch file
-// must not set any of them.
-func (r *Registry) EndpointEnvNames() []string {
-	if r == nil {
-		return nil
-	}
-	seen := map[string]struct{}{}
-	for _, rec := range r.recordsForEndpointScan() {
-		referenced := map[string]bool{}
-		var transports []Transport
-		note := func(t Transport) {
-			for _, tpl := range []string{t.BaseURL, t.Endpoint, t.StreamEndpoint, t.ModelsEndpoint, t.CountTokensEndpoint} {
-				for _, m := range placeholderRe.FindAllStringSubmatch(tpl, -1) {
-					referenced[m[1]] = true
-				}
-			}
-			for _, name := range hostRuleAuthorityVars(t.HostRule) {
-				referenced[name] = true
-			}
-			transports = append(transports, t)
-		}
-		for _, rows := range r.topGlobs {
-			for _, row := range rows {
-				if row.Transport != nil {
-					note(*row.Transport)
-				}
-			}
-		}
-		for _, row := range rec.rows {
-			if row.Transport != nil {
-				note(*row.Transport)
-			}
-		}
-		note(rec.head.Transport)
-		for _, t := range transports {
-			for name, env := range t.VarsEnv {
-				if referenced[name] && env != "" {
-					seen[env] = struct{}{}
-				}
-			}
-		}
-		for name := range referenced {
-			value, ok := rec.userVars[name]
-			if !ok || value == "" {
-				continue
-			}
-			refs, _, err := ScanConfigValue(value)
-			if err != nil {
-				continue
-			}
-			for _, ref := range refs {
-				seen[ref] = struct{}{}
-			}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for name := range seen {
-		out = append(out, name)
-	}
-	slices.Sort(out)
-	return out
-}
-
-// recordsForEndpointScan returns every loaded provider record. A name may be
-// present in both maps when the user layer shadows a curated id; scanning
-// both keeps the scan a pure function of what can resolve.
-func (r *Registry) recordsForEndpointScan() []*record {
-	out := make([]*record, 0, len(r.curated)+len(r.explicit))
-	out = append(out, sortedRecordValues(r.curated)...)
-	out = append(out, sortedRecordValues(r.explicit)...)
-	return out
-}
-
-func sortedRecordValues(records map[string]*record) []*record {
-	out := make([]*record, 0, len(records))
-	for _, name := range sortedKeys(records) {
-		out = append(out, records[name])
 	}
 	return out
 }

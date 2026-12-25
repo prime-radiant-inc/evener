@@ -73,6 +73,13 @@ import "fixture.test/repo/agent/tool"
 
 func main() { tool.Use() }
 `,
+		"cmd/evener-dev/gatebin/main.go": `package main
+
+import "fixture.test/repo/internal/gatekit"
+
+func main() { gatekit.Run() }
+`,
+		"internal/gatekit/gatekit.go":         "package gatekit\n\nfunc Run() {}\n",
 		"cmd/evener-doctor/doctor.go":         "package doctor\n",
 		"cmd/evener-hub/testdata/fixture.go":  "package fixture\n",
 		"cmd/evener-hub/testdata/fixture.txt": "data\n",
@@ -247,87 +254,99 @@ func TestNoChangedFilesRunsEveryLane(t *testing.T) {
 // runs them.
 var goSourceLanes = []string{"static-build", "lint-golangci", "lint-tagged", "fuzz-checks"}
 
+// The lanes that split one package set, or one module, across runners.
+var (
+	agentTestLanes = []string{"tests-parts/agent-1", "tests-parts/agent-2", "tests-parts/nonroot-rest"}
+	agentRaceLanes = []string{
+		"race-module-shards/agent-1", "race-module-shards/agent-2", "race-module-shards/agent-3",
+		"race-module-shards/agent-subpackages",
+	}
+	hubPartLanes = []string{
+		"tests-parts/root-hub-1", "tests-parts/root-hub-2",
+		"race-root-parts/hub-1", "race-root-parts/hub-2", "race-root-parts/hub-3", "race-root-parts/hub-4",
+	}
+	cliPartLanes      = []string{"tests-parts/root-cli", "race-root-parts/cli"}
+	repoPartLanes     = []string{"tests-parts/root-repo", "race-root-parts/repo"}
+	internalPartLanes = []string{"tests-parts/root-internal", "race-root-parts/internal"}
+	restPartLanes     = []string{"tests-parts/root-rest", "race-root-parts/rest"}
+)
+
 func TestLeafAgentPackageRunsOnlyTheAgentModuleLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "agent/leaf/leaf.go"), append([]string{
-		"fuzz",
-		"tests-parts/nonroot",
-		"race-module-shards/agent-1", "race-module-shards/agent-2",
-	}, goSourceLanes...)...)
+	requireRuns(t, planFixture(t, "agent/leaf/leaf.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
+	}, agentTestLanes, agentRaceLanes, goSourceLanes)...)
 }
 
 // The hub imports agent/session and cmd/evener imports the hub, so a change
 // there reaches every lane that runs either, through the import graph; and
-// agent/leaf's tests build cmd/evener through internal/prebuilt.
+// agent/leaf's tests build cmd/evener through internal/prebuilt, a package of
+// the root module's internal part.
 func TestImportedAgentPackageRunsTheLanesOfItsImporters(t *testing.T) {
-	requireRuns(t, planFixture(t, "agent/session/session.go"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"tests-parts/nonroot",
-		"race-root-parts/hub",
-		"race-root-parts/rest",
-		"race-module-shards/agent-1", "race-module-shards/agent-2",
+	requireRuns(t, planFixture(t, "agent/session/session.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
 		"hub-integration",
 		"web-browser",
-	}, goSourceLanes...)...)
+	}, agentTestLanes, agentRaceLanes, hubPartLanes, cliPartLanes, internalPartLanes, goSourceLanes)...)
 }
 
 // A package's tests are not part of what its importers build, so a change
 // to them runs only the lanes that run the package itself.
 func TestTestOnlyChangeRunsOnlyItsOwnPackagesLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "agent/session/session_test.go"), append([]string{
-		"fuzz",
-		"tests-parts/nonroot",
-		"race-module-shards/agent-1", "race-module-shards/agent-2",
-	}, goSourceLanes...)...)
+	requireRuns(t, planFixture(t, "agent/session/session_test.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
+	}, agentTestLanes, agentRaceLanes, goSourceLanes)...)
 }
 
-// The dev binary runs the tests of the lanes that split them, whichever
-// package those are of, and the web lanes' checks.
-func TestDevBinaryDependencyRunsTheLanesItRuns(t *testing.T) {
-	requireRuns(t, planFixture(t, "agent/tool/tool.go"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"tests-parts/nonroot",
-		"race-root-parts/hub",
-		"race-root-parts/rest",
-		"race-module-shards/agent-1", "race-module-shards/agent-2", "race-module-shards/nonagent",
-		"web-unit",
+// The browser gate starts its server from the dev binary, so the packages that
+// binary imports reach web-browser. The web unit gate runs on the gate binary
+// and is not reached.
+func TestDevBinaryDependencyRunsWebBrowser(t *testing.T) {
+	requireRuns(t, planFixture(t, "agent/tool/tool.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
 		"web-browser",
-	}, goSourceLanes...)...)
+	}, agentTestLanes, agentRaceLanes, restPartLanes, goSourceLanes)...)
+}
+
+// The web unit gate runs on the gate binary, so the packages it imports reach
+// the web-unit lane.
+func TestGateBinaryDependencyRunsWebUnit(t *testing.T) {
+	requireRuns(t, planFixture(t, "internal/gatekit/gatekit.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
+		"web-unit",
+	}, internalPartLanes, restPartLanes, goSourceLanes)...)
 }
 
 // The hub's tests build ./cmd/evener, and agent/leaf's tests import
 // internal/prebuilt, which names it; so a package the command imports
 // reaches both packages' lanes although neither imports it.
 func TestPackageBuiltByATestRunsThatTestsLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "cmd/evener/internal/cli/cli.go"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"tests-parts/nonroot",
-		"race-root-parts/hub",
-		"race-root-parts/rest",
-		"race-module-shards/agent-1", "race-module-shards/agent-2",
+	requireRuns(t, planFixture(t, "cmd/evener/internal/cli/cli.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
 		"hub-integration",
 		"web-browser",
-	}, goSourceLanes...)...)
+	}, agentTestLanes, agentRaceLanes, hubPartLanes, cliPartLanes, internalPartLanes, restPartLanes, goSourceLanes)...)
 }
 
 func TestRootModuleLeafRunsOnlyTheRootRestLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "cmd/evener-doctor/doctor.go"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"race-root-parts/rest",
-	}, goSourceLanes...)...)
+	requireRuns(t, planFixture(t, "cmd/evener-doctor/doctor.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
+	}, restPartLanes, goSourceLanes)...)
 }
 
 // A deleted package's files no longer exist, and the change still reaches
 // every lane its module's tests belong to.
 func TestDeletedPackageStillRunsItsModuleLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "cmd/evener-gone/gone.go"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"race-root-parts/rest",
-	}, goSourceLanes...)...)
+	requireRuns(t, planFixture(t, "cmd/evener-gone/gone.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
+	}, restPartLanes, goSourceLanes)...)
 }
 
 // The TypeScript lanes, plus the build that embeds the frontend.
@@ -337,12 +356,11 @@ var typeScriptLanes = []string{"web-unit", "web-browser", "native", "api-package
 // hub's lanes. Only its tests read it, so the hub's importers (cmd/evener,
 // and through it agent/leaf's tests) stay skipped.
 func TestFrontendChangeRunsTheGoPackagesThatReadIt(t *testing.T) {
-	requireRuns(t, planFixture(t, "cmd/evener-hub/frontend/src/turn.ts"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"race-root-parts/hub",
+	requireRuns(t, planFixture(t, "cmd/evener-hub/frontend/src/turn.ts"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
 		"hub-integration",
-	}, typeScriptLanes...)...)
+	}, hubPartLanes, typeScriptLanes)...)
 }
 
 // The hub names frontend/src/turn.ts and the frontend/dist directory, and
@@ -363,45 +381,99 @@ func TestFrontendFileNoGoPackageNamesRunsOnlyTheTypeScriptLanes(t *testing.T) {
 // //go:embed names a path the package compiles in, so what embeds it is
 // changed for every importer too: cmd/evener, and agent/leaf's tests.
 func TestEmbeddedFileRunsTheEmbeddingPackagesLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "cmd/evener-hub/frontend/dist/PLACEHOLDER"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"tests-parts/nonroot",
-		"race-root-parts/hub",
-		"race-root-parts/rest",
-		"race-module-shards/agent-1", "race-module-shards/agent-2",
+	requireRuns(t, planFixture(t, "cmd/evener-hub/frontend/dist/PLACEHOLDER"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
 		"hub-integration",
-	}, typeScriptLanes...)...)
+	}, agentTestLanes, agentRaceLanes, hubPartLanes, cliPartLanes, internalPartLanes, typeScriptLanes)...)
+}
+
+// An embedded directory takes in its Go files too, tests and all: they are a
+// package of their own that nothing imports, and part of the build of the
+// package that embeds them. A pattern that does not match them does not.
+func TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes(t *testing.T) {
+	bundle := map[string]string{
+		"internal/bundled/bundled.go":               "package bundled\n\nimport \"embed\"\n\n//go:embed agents/*.md all:skills\nvar Files embed.FS\n",
+		"internal/bundled/agents/helper/run.go":     "package helper\n",
+		"internal/bundled/skills/jobs/poll.go":      "package main\n",
+		"internal/bundled/skills/jobs/poll_test.go": "package main\n",
+		"agent/tool/tool.go":                        "package tool\n\nimport _ \"fixture.test/repo/internal/bundled\"\n\nfunc Use() {}\n",
+	}
+	embedder := planFixtureWith(t, bundle, "internal/bundled/bundled.go")
+	if !embedder.runs("race-module-shards/agent-1") {
+		t.Fatalf("the embedding package runs %v", embedder.why)
+	}
+	for _, file := range []string{"internal/bundled/skills/jobs/poll.go", "internal/bundled/skills/jobs/poll_test.go"} {
+		got := planFixtureWith(t, bundle, file)
+		for _, id := range allLaneIDs() {
+			if embedder.runs(id) && !got.runs(id) {
+				t.Errorf("%s skips %s, which runs for the package that embeds it", file, id)
+			}
+		}
+	}
+	if got := planFixtureWith(t, bundle, "internal/bundled/agents/helper/run.go"); got.runs("race-module-shards/agent-1") {
+		t.Errorf("a Go file no pattern matches runs the lanes of the package beside it: %v", got.why)
+	}
+}
+
+// Go accepts an embed pattern bare, in double quotes or in back quotes, with
+// all: inside the quotes, and a quoted pattern may hold spaces.
+func TestQuotedEmbedPatternRunsTheEmbeddingPackagesLanes(t *testing.T) {
+	const file = "cmd/evener-hub/frontend/icon set/logo.svg"
+	for _, pattern := range []string{
+		`"frontend/icon set"`,
+		"`frontend/icon set`",
+		`"all:frontend/icon set"`,
+		"`all:frontend/icon set/*.svg`",
+		`embed.go "frontend/icon set/logo.svg"`,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			got := planFixtureWith(t, map[string]string{
+				"cmd/evener-hub/embed.go": "package hub\n\nimport \"embed\"\n\n//go:embed " + pattern + "\nvar icons embed.FS\n",
+				file:                      "<svg/>\n",
+			}, file)
+			for _, id := range hubPartLanes {
+				if !got.runs(id) {
+					t.Errorf("an embedded file skips %s, which tests the package embedding it: %v", id, got.why)
+				}
+			}
+		})
+	}
+	unembedded := planFixtureWith(t, map[string]string{file: "<svg/>\n"}, file)
+	for _, id := range hubPartLanes {
+		if unembedded.runs(id) {
+			t.Errorf("%s runs without an embed: %v", id, unembedded.why)
+		}
+	}
 }
 
 // llm's test reads ../mobile-native/app.json, resolved from its own directory.
 func TestPackageRelativeReadRunsTheReadersLanes(t *testing.T) {
 	requireRuns(t, planFixture(t, "mobile-native/app.json"), append([]string{
-		"fuzz",
-		"tests-parts/nonroot",
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
 		"race-module-shards/nonagent",
+		"tests-parts/nonroot-rest",
 	}, typeScriptLanes...)...)
 }
 
 // Go source inside a TypeScript tree is both: a root module package's source
 // and a change to the tree.
 func TestGoSourceInsideATypeScriptTreeIsAPackageAndATreeChange(t *testing.T) {
-	requireRuns(t, planFixture(t, "cmd/evener-hub/frontend/src/dev/fixtures/tsv.go"), append(append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"race-root-parts/rest",
-	}, goSourceLanes...), typeScriptLanes...)...)
+	requireRuns(t, planFixture(t, "cmd/evener-hub/frontend/src/dev/fixtures/tsv.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
+	}, restPartLanes, goSourceLanes, typeScriptLanes)...)
 }
 
 // "." and ".." are everywhere in Go source (string splits, relative walks
 // from a package directory) and name no package: the root package's own
 // change reaches only the root module.
 func TestRootPackageChangeRunsOnlyTheRootModuleLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "evener_test.go"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"race-root-parts/rest",
-	}, goSourceLanes...)...)
+	requireRuns(t, planFixture(t, "evener_test.go"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
+	}, repoPartLanes, goSourceLanes)...)
 }
 
 // A test that walks or lists the repository from its root reads every file,
@@ -455,16 +527,16 @@ var list = exec.Command("git", "ls-files", "-z")
 	} {
 		t.Run(name, func(t *testing.T) {
 			extra := map[string]string{"llm/audit/audit_test.go": audit}
-			requireRuns(t, planFixtureWith(t, extra, "agent/leaf/leaf.go"), append([]string{
-				"fuzz",
-				"tests-parts/nonroot",
-				"race-module-shards/agent-1", "race-module-shards/agent-2",
+			requireRuns(t, planFixtureWith(t, extra, "agent/leaf/leaf.go"), slices.Concat([]string{
+				"fuzz-parts/agent",
+				"fuzz-parts/others",
 				"race-module-shards/nonagent",
-			}, goSourceLanes...)...)
+			}, agentTestLanes, agentRaceLanes, goSourceLanes)...)
 			requireRuns(t, planFixtureWith(t, extra, "cmd/evener-hub/frontend/src/other.ts"), append([]string{
-				"fuzz",
-				"tests-parts/nonroot",
+				"fuzz-parts/agent",
+				"fuzz-parts/others",
 				"race-module-shards/nonagent",
+				"tests-parts/nonroot-rest",
 			}, typeScriptLanes...)...)
 		})
 	}
@@ -479,11 +551,10 @@ import "os/exec"
 
 var list = exec.Command("git", "ls-files", "-z")
 `}
-	requireRuns(t, planFixtureWith(t, extra, "cmd/evener-hub/frontend/src/other.ts"), append([]string{
-		"fuzz",
-		"tests-parts/root",
-		"race-root-parts/rest",
-	}, typeScriptLanes...)...)
+	requireRuns(t, planFixtureWith(t, extra, "cmd/evener-hub/frontend/src/other.ts"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
+	}, repoPartLanes, typeScriptLanes)...)
 }
 
 // A climb to the root only says where the paths a test names start: a test
@@ -548,7 +619,7 @@ var list = exec.Command("git", "ls-files", "-z")
 // tree, where vitest runs. A change to that Go file runs the TypeScript
 // lanes; Go nothing in a tree names still skips them.
 func TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes(t *testing.T) {
-	leafLanes := append([]string{"fuzz", "tests-parts/nonroot", "race-module-shards/agent-1", "race-module-shards/agent-2"}, goSourceLanes...)
+	leafLanes := slices.Concat([]string{"fuzz-parts/agent", "fuzz-parts/others"}, agentTestLanes, agentRaceLanes, goSourceLanes)
 	for name, reader := range map[string]map[string]string{
 		"raw import from the file": {"appwire-client/typescript/src/leaf.test.ts": "import leafGo from \"../../../agent/leaf/leaf.go?raw\";\n"},
 		"path from the tree":       {"mobile-native/src/leaf.test.ts": "const s = readFileSync(path.resolve(process.cwd(), '../agent/leaf/leaf.go'), 'utf8');\n"},
@@ -561,15 +632,14 @@ func TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes(t *testing.T) {
 }
 
 func TestMixedChangeRunsTheUnionOfItsFilesLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "agent/leaf/leaf.go", "mobile-native/src/app.tsx"), append([]string{
-		"fuzz",
-		"tests-parts/nonroot",
-		"race-module-shards/agent-1", "race-module-shards/agent-2",
+	requireRuns(t, planFixture(t, "agent/leaf/leaf.go", "mobile-native/src/app.tsx"), slices.Concat([]string{
+		"fuzz-parts/agent",
+		"fuzz-parts/others",
 		"web-unit",
 		"web-browser",
 		"native",
 		"api-package",
-	}, goSourceLanes...)...)
+	}, agentTestLanes, agentRaceLanes, goSourceLanes)...)
 }
 
 func TestOutputsNameSkippedJobsAndExcludedCells(t *testing.T) {
@@ -580,9 +650,10 @@ func TestOutputsNameSkippedJobsAndExcludedCells(t *testing.T) {
 	got := parseOutputs(t, out.String())
 	want := map[string]string{
 		"skip":                       `["web-unit","web-browser","native","api-package","race-root-parts","hub-integration"]`,
-		"exclude_tests_parts":        `[{"scope":"root"}]`,
+		"exclude_tests_parts":        `[{"scope":"root-hub-1"},{"scope":"root-hub-2"},{"scope":"root-cli"},{"scope":"root-repo"},{"scope":"root-index"},{"scope":"root-internal"},{"scope":"root-rest"}]`,
 		"exclude_race_root_parts":    `[]`,
 		"exclude_race_module_shards": `[{"scope":"nonagent"}]`,
+		"exclude_fuzz_parts":         `[]`,
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("outputs = %q\nwant %q", got, want)
@@ -600,6 +671,7 @@ func TestOutputsForAFullRunSkipNothing(t *testing.T) {
 		"exclude_tests_parts":        `[]`,
 		"exclude_race_root_parts":    `[]`,
 		"exclude_race_module_shards": `[]`,
+		"exclude_fuzz_parts":         `[]`,
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("outputs = %q\nwant %q", got, want)
