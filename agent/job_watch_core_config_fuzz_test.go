@@ -36,7 +36,7 @@ func FuzzWatchCoreConfigEdges(f *testing.F) {
 		if len(data) != 0 {
 			storedID += string(rune('a' + data[0]%26))
 		}
-		wcvpAppendStoreJob(t, jm, storedID, jm.sessionID, jobstore.StatusRunning)
+		seedStoreJob(t, jm, storedID, jm.sessionID, jobstore.StatusRunning)
 		if _, err := jm.configureWatch(watchArgs{Target: storedID, Events: []string{"job.notification"}}); err == nil || !strings.HasPrefix(err.Error(), "target_not_found:") {
 			t.Fatalf("stored-only configure error = %v", err)
 		}
@@ -149,7 +149,7 @@ func jwccExerciseConfigureFailures(t *testing.T) {
 	registered.appendEvents = nil
 
 	status := jwccManager(t)
-	wcvpAppendStoreJob(t, status, "job_nonterminal", status.sessionID, jobstore.StatusRunning)
+	seedStoreJob(t, status, "job_nonterminal", status.sessionID, jobstore.StatusRunning)
 	if got, _, terminal, err := status.terminalWatchTargetStatus("job_nonterminal"); err != nil || terminal || got != "" {
 		t.Fatalf("nonterminal status = (%q, %v, %v)", got, terminal, err)
 	}
@@ -221,7 +221,7 @@ func jwccExerciseInterleavingSeams(t *testing.T) {
 	// the locked attachment recheck. Closing the store at that exact unlocked
 	// boundary gives the second validation a deterministic observable failure.
 	revalidate := jwccManager(t)
-	wcvpAppendStoreJob(t, revalidate, "job_revalidate", revalidate.sessionID, jobstore.StatusRunning)
+	seedStoreJob(t, revalidate, "job_revalidate", revalidate.sessionID, jobstore.StatusRunning)
 	_, err := revalidate.configureWatchWithHooks(
 		watchArgs{Target: "job_revalidate", Events: []string{"job.notification"}},
 		watchConfigureHooks{beforeTargetRevalidate: func(string) {
@@ -270,5 +270,36 @@ func jwccExerciseInterleavingSeams(t *testing.T) {
 	}
 	if len(restore.terminalFlush) != 0 {
 		t.Fatalf("nil pending restore created %d configs", len(restore.terminalFlush))
+	}
+}
+
+// seedStoreJob appends a started shell job, and a finish event when status is
+// terminal, directly to the job store.
+func seedStoreJob(t *testing.T, jm *jobManager, jobID, owner string, status jobstore.Status) {
+	t.Helper()
+	now := jm.now()
+	if err := jm.appendEvent(jobstore.Event{
+		Kind:             jobstore.EventJobStarted,
+		TS:               now,
+		JobID:            jobID,
+		Type:             jobstore.JobShell,
+		OwnerSessionID:   owner,
+		VisibleToSession: jm.sessionID,
+		StartedAt:        &now,
+	}); err != nil {
+		t.Fatalf("seed job %q: %v", jobID, err)
+	}
+	if !status.IsTerminal() {
+		return
+	}
+	if err := jm.appendEvent(jobstore.Event{
+		Kind:    jobstore.EventJobFinished,
+		TS:      now,
+		JobID:   jobID,
+		Status:  status,
+		Reason:  "seeded terminal",
+		EndedAt: &now,
+	}); err != nil {
+		t.Fatalf("finish seed job %q: %v", jobID, err)
 	}
 }

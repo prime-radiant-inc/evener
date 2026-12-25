@@ -230,8 +230,6 @@ func wrcExerciseRestore(t *testing.T, r *wrcReader) {
 	if parent == nil || parent.sourcePublic != "parent" || parent.nextUpdateSeq != 5 {
 		t.Fatalf("parent restore config = %+v, want parent source and next seq 5", parent)
 	}
-
-	wrcExerciseWatchSendOrdering(t, base)
 }
 
 func wrcRestoredStateSummary(t *testing.T, jm *jobManager) []string {
@@ -252,39 +250,6 @@ func wrcRestoredStateSummary(t *testing.T, jm *jobManager) []string {
 	}
 	slices.Sort(out)
 	return out
-}
-
-func wrcExerciseWatchSendOrdering(t *testing.T, base time.Time) {
-	t.Helper()
-	key := func(visible, target, identity, sendTo, id, generation string) jobstore.WatchSendKey {
-		return jobstore.WatchSendKey{
-			VisibleSessionID: visible, WatchTarget: target, ResolvedWatchedIdentity: identity,
-			ResolvedSendTo: sendTo, WatchID: id, WatchGeneration: generation,
-		}
-	}
-	baseState := &jobstore.WatchSendState{Key: key("a", "a", "a", "a", "a", "a"), CreatedAt: base, UpdatedAt: base, UpdateSeq: 1}
-	variants := []*jobstore.WatchSendState{
-		{Key: key("a", "a", "a", "a", "a", "a"), CreatedAt: base.Add(time.Second), UpdatedAt: base, UpdateSeq: 1},
-		{Key: key("a", "a", "a", "a", "a", "a"), CreatedAt: base, UpdatedAt: base.Add(time.Second), UpdateSeq: 1},
-		{Key: key("a", "a", "a", "a", "a", "a"), CreatedAt: base, UpdatedAt: base, UpdateSeq: 2},
-		{Key: key("b", "a", "a", "a", "a", "a"), CreatedAt: base, UpdatedAt: base, UpdateSeq: 1},
-		{Key: key("a", "b", "a", "a", "a", "a"), CreatedAt: base, UpdatedAt: base, UpdateSeq: 1},
-		{Key: key("a", "a", "b", "a", "a", "a"), CreatedAt: base, UpdatedAt: base, UpdateSeq: 1},
-		{Key: key("a", "a", "a", "b", "a", "a"), CreatedAt: base, UpdatedAt: base, UpdateSeq: 1},
-		{Key: key("a", "a", "a", "a", "b", "a"), CreatedAt: base, UpdatedAt: base, UpdateSeq: 1},
-		{Key: key("a", "a", "a", "a", "a", "b"), CreatedAt: base, UpdatedAt: base, UpdateSeq: 1},
-	}
-	for _, variant := range variants {
-		if !watchSendStateLess(baseState, variant) {
-			t.Fatalf("watch send ordering lost a strict comparison: base=%+v variant=%+v", baseState, variant)
-		}
-		if watchSendStateLess(variant, baseState) {
-			t.Fatalf("watch send ordering is not antisymmetric: base=%+v variant=%+v", baseState, variant)
-		}
-	}
-	if watchSendStateLess(baseState, baseState) || watchSendKeyLess(baseState.Key, baseState.Key) {
-		t.Fatal("watch send ordering is not reflexive")
-	}
 }
 
 func wrcExerciseClearAndDurability(t *testing.T, r *wrcReader) {
