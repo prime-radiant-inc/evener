@@ -359,6 +359,7 @@ test("text typed over a save another tab settled stays an unsaved draft", async 
   push("waiting note");
   await discover();
   expect(result.current).toMatchObject({ text: "typed here", dirty: true, saved: false });
+  expect(result.current?.submitted).toBeUndefined();
 });
 
 test("this tab's own submitted text ends only when the session holds it, whichever tab settled the save", async () => {
