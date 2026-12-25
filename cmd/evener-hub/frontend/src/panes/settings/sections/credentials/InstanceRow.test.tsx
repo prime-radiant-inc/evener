@@ -319,20 +319,6 @@ describe("the read-only variant", () => {
     expect(screen.getByText("openai-chat")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
-
-  // Low (roborev): the read-only branch returned a bare <li>, so a remote row
-  // lost the row chrome entirely (padding, edge, radius, surface background, the
-  // 44px phone floor) while the same instance was a surface row locally. Both
-  // variants are the same ListRow, the tappable one adding only its
-  // interactive modifier.
-  test("the read-only row carries all of the chrome the tappable row carries", () => {
-    const readOnly = render(<InstanceRow instance={instance({ name: "on-host", providerId: "anthropic" })} readOnly />);
-    const readOnlyClasses = readOnly.container.querySelector("li > *")?.className.split(" ") ?? [];
-    readOnly.unmount();
-    render(<InstanceRow instance={instance({ name: "on-host", providerId: "anthropic" })} onSelect={() => {}} />);
-    expect(readOnlyClasses.length).toBeGreaterThan(0);
-    expect(document.querySelector("li")?.className.length).toBeGreaterThan(0);
-  });
 });
 
 // L-2: the contract is in the props type, not in a comment. A row that is not

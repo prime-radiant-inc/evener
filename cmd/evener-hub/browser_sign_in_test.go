@@ -111,6 +111,23 @@ func dialBrowserRPC(t *testing.T, hubURL string, cookie *http.Cookie) *appwire.C
 	return client
 }
 
+// requireRevoked signs out id as operator and waits for that sign-in's socket to
+// close.
+func requireRevoked(t *testing.T, operator, revoked *appwire.Client, id string) {
+	t.Helper()
+	if err := operator.Request(t.Context(), appwire.MethodEvenerSignInRevoke, appwire.SignInRevokeParams{ID: id}, &appwire.EmptyResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	budget := time.After(testwait.Budget(t))
+	for open := true; open; {
+		select {
+		case _, open = <-revoked.Notifications():
+		case <-budget:
+			t.Fatal("the revoked sign-in's socket stayed open")
+		}
+	}
+}
+
 func listSignIns(t *testing.T, client *appwire.Client) []appwire.SignInEntry {
 	t.Helper()
 	var resp appwire.SignInListResponse
@@ -144,18 +161,7 @@ func TestRevokingABrowserClosesItsOpenConnection(t *testing.T) {
 	if len(entries) != 2 || !entries[0].Current || entries[1].Current {
 		t.Fatalf("sign-ins = %+v, want the operator's browser marked and one other", entries)
 	}
-	if err := operator.Request(t.Context(), appwire.MethodEvenerSignInRevoke, appwire.SignInRevokeParams{ID: entries[1].ID}, &appwire.EmptyResponse{}); err != nil {
-		t.Fatal(err)
-	}
-
-	budget := time.After(testwait.Budget(t))
-	for open := true; open; {
-		select {
-		case _, open = <-lost.Notifications():
-		case <-budget:
-			t.Fatal("the revoked browser's socket stayed open")
-		}
-	}
+	requireRevoked(t, operator, lost, entries[1].ID)
 	if status, _ := browserGet(t, client, hubURL+"/api/debug/subscriptions", lostCookie); status != http.StatusUnauthorized {
 		t.Fatalf("revoked browser: status %d, want 401", status)
 	}
@@ -190,7 +196,6 @@ func TestBrowserSignInSurvivesHubRestart(t *testing.T) {
 	stop()
 
 	report, stop = startPublicationHub(t, path, state, io.Discard)
-	defer stop()
 	if status, _ := browserGet(t, client, report.Running.LocalURL+"/api/debug/subscriptions", nil); status != http.StatusOK {
 		t.Fatalf("signed-in browser after a hub restart: status %d, want 200", status)
 	}

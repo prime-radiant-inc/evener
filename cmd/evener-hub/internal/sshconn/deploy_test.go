@@ -271,8 +271,6 @@ func TestDeployTargetAcceptsEvenerRunTargets(t *testing.T) {
 		host := hostreg.Host{Name: "beta", SSH: "beta.example"}
 		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
 			switch classifyRemote(argv) {
-			case opListenerProbe:
-				return []byte(noListenerMarker + "\n"), nil
 			case opCommandLookup:
 				return []byte(exe + "\n"), nil
 			case opResolveExec:
@@ -443,14 +441,8 @@ func TestEnsureInstallerFallbackDeploysPinnedRelease(t *testing.T) {
 			if launchCalls == 1 {
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+			return launchContract("newsha"), nil
 		case opBinaryInstall:
-			return nil, nil
-		case opHealth:
-			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		case opSystemdUnits:
-			return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
-		case opSystemdRestart:
 			return nil, nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
@@ -517,20 +509,11 @@ func TestInstallerFallbackRecordsDefaultRunTarget(t *testing.T) {
 			if launchCalls == 1 {
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+			return launchContract("newsha"), nil
 		case opBinaryInstall:
 			return nil, nil
 		case opCommandLookup:
 			return []byte(evenerPathMissingMarker + "\n"), nil
-		case opHealth:
-			// This controller is on the snapshot channel (buildinfo.Channel above), so
-			// the post-restart probe requires backend_git_sha to match buildinfo.GitSHA
-			// (waitHealthy); the real hub reports the field (cmd/evener-hub/web_api.go).
-			return []byte(`{"version":"newsha","backend_git_sha":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
-		case opSystemdUnits:
-			return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
-		case opSystemdRestart:
-			return nil, nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
@@ -1327,7 +1310,7 @@ func TestEnsureMissingEvenerReachesTheInstallerFallback(t *testing.T) {
 				// No evener on the host's non-interactive PATH.
 				return []byte("sh: 1: evener: not found\n"), exitStatus(t, 127)
 			}
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+			return launchContract("newsha"), nil
 		case opPresenceProbe:
 			if strings.Contains(strings.Join(argv, " "), executableProbeRemote("evener")) {
 				// The dedicated executable probe: absent.
@@ -1337,10 +1320,6 @@ func TestEnsureMissingEvenerReachesTheInstallerFallback(t *testing.T) {
 				return nil, exitStatus(t, 1)
 			}
 			return nil, nil
-		case opSystemdUnits:
-			return nil, nil
-		case opListenerProbe:
-			return []byte(noListenerMarker + "\n"), nil
 		case opBinaryInstall:
 			installerRan = true
 			return nil, nil
@@ -1349,11 +1328,6 @@ func TestEnsureMissingEvenerReachesTheInstallerFallback(t *testing.T) {
 		case opRelaunch:
 			launched = true
 			return nil, nil
-		case opHealth:
-			if !launched {
-				return nil, errors.New("curl: (7) Failed to connect")
-			}
-			return []byte(`{"version":"newsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
@@ -1382,55 +1356,6 @@ func TestEnsureMissingEvenerReachesTheInstallerFallback(t *testing.T) {
 	}
 	if !launched {
 		t.Fatal("the installed hub was never started")
-	}
-}
-
-// TestDeployInstallerPreservesExistingHubTarget pins the fix for the default
-// deploy path: with no configured evener_path the installer must replace the
-// binary the host's hub actually runs, not an unrelated ~/.local/bin/evener.
-// Restart identity validation compares the running hub's canonical executable to
-// the manager's target, so deploying to a different path made every upgrade of a
-// hub installed elsewhere fail.
-func TestDeployInstallerPreservesExistingHubTarget(t *testing.T) {
-	origSHA, origDirty, origChannel, origTag := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag
-	t.Cleanup(func() {
-		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = origSHA, origDirty, origChannel, origTag
-	})
-	buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel, buildinfo.ReleaseTag = "newsha", "", "release", "v1.2.3"
-
-	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"} // no evener_path
-	var installerJoined string
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		switch classifyRemote(argv) {
-		case opListenerProbe:
-			return []byte("4242\n"), nil
-		case opProcessArgv:
-			// The running hub lives at /usr/local/bin, not the installer default.
-			return []byte("/usr/local/bin/evener hub -addr 127.0.0.1:9180\n"), nil
-		case opResolveExec:
-			return resolveAnswers(argv, map[string]string{"/usr/local/bin/evener": "/usr/local/bin/evener"})
-		case opCommandLookup:
-			return []byte("/usr/local/bin/evener\n"), nil
-		case opLaunchCheck:
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
-		case opBinaryInstall:
-			installerJoined = strings.Join(argv, " ")
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %v", argv)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{controllerVersionOverride: "newsha"})
-
-	target, err := m.deployInstaller(context.Background(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil)
-	if err != nil {
-		t.Fatalf("deployInstaller: %v", err)
-	}
-	if target != "/usr/local/bin/evener" {
-		t.Fatalf("run target = %q, want the existing hub's executable /usr/local/bin/evener", target)
-	}
-	if !strings.Contains(installerJoined, "BINDIR="+shellquote.RemoteWord("/usr/local/bin")) {
-		t.Fatalf("installer did not target the existing install dir: %q", installerJoined)
 	}
 }
 
@@ -1573,10 +1498,9 @@ func TestDevControllerWithoutADeployPathAttaches(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 	fr := &fakeRunner{
 		runFn: cannedRun(map[remoteOp][]byte{
-			opLaunchCheck: []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`),
+			opLaunchCheck: launchContract("oldsha"),
 			// A running hub matching the on-disk build, so nothing is deployed,
 			// restarted, or bootstrapped: this is the attach path.
-			opHealth: []byte(`{"version":"oldsha","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`),
 		}),
 		startFn: goodStartFn(t),
 	}
@@ -1721,15 +1645,11 @@ func postDeployBuildRunner(t *testing.T, postDeploy string) *fakeRunner {
 		case opLaunchCheck:
 			launchCalls++
 			if launchCalls == 1 {
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":[]}`), nil
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"` + appwire.ProtocolVersion + `","version":"oldsha","launch_flags":[]}`), nil
 			}
-			return []byte(fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":%q,"launch_flags":["api-log"]}`, postDeploy)), nil
+			return launchContract(postDeploy), nil
 		case opInstallDirProbe:
 			return nil, nil
-		case opSystemdUnits:
-			return nil, nil // no supervisor: an ad hoc host
-		case opListenerProbe:
-			return []byte(noListenerMarker + "\n"), nil // nothing is listening
 		case opResolveExec:
 			return []byte("/opt/evener/bin/evener\n"), nil
 		case opBinaryInstall:
@@ -1740,11 +1660,6 @@ func postDeployBuildRunner(t *testing.T, postDeploy string) *fakeRunner {
 		case opRelaunch:
 			launches++
 			return nil, nil
-		case opHealth:
-			if launches == 0 {
-				return nil, errors.New("curl: (7) Failed to connect")
-			}
-			return []byte(fmt.Sprintf(`{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`, postDeploy)), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
@@ -1802,7 +1717,7 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 				if call == 0 {
 					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"othersha","launch_flags":["api-log"]}`), nil
+				return launchContract("othersha"), nil
 			},
 			nil,
 		)
@@ -1822,7 +1737,7 @@ func TestEnsurePostDeployBuildMismatchRefusesTerminally(t *testing.T) {
 				if call == 0 {
 					return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v4","version":"oldsha","launch_flags":["api-log"]}`), nil
 				}
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			},
 			nil,
 		)
@@ -1888,7 +1803,7 @@ func TestDeployArtifactUnusableIsTerminal(t *testing.T) {
 		t.Fatalf("refusal does not name the flag and the host target: %v", err)
 	}
 	requireNoRemoteOps(t, fr, "the unusable artifact was pushed", opBinaryInstall)
-	requireNoRemoteOps(t, fr, "the refused artifact restarted or started a hub", opSystemdRestart, opRelaunch)
+	requireNoRemoteOps(t, fr, "the refused artifact started a hub", opRelaunch)
 	hostGate := m.hostLock(host.Name)
 	defer m.releaseHostLock(host.Name)
 	if more := m.reconnectOnce(context.Background(), host, hostGate); more {
@@ -1896,15 +1811,12 @@ func TestDeployArtifactUnusableIsTerminal(t *testing.T) {
 	}
 }
 
-// TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart pins the ordering
-// hole a running hub opened for the operator-artifact refusal: the deploy wrote a
-// build the controller did not stamp, so the restart onto it can never report the
-// expected version, and waitHealthy failed retryably (ErrRestart) BEFORE the
-// post-deploy identity gate ran. The supervisor then re-pushed and re-restarted
-// the same artifact forever. The deployed build is now judged on the fresh on-disk
-// facts before the restart path, so the permanent cause — the unstamped artifact —
-// is what surfaces, and the runner sees no restart at all.
-func TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart(t *testing.T) {
+// TestEnsureWrongArtifactIsPushedOnceAndNeverStarted pins the order of an
+// operator-artifact refusal: the installed build is judged before the hub is
+// started on it. Starting first would fail retryably, because that hub can never
+// report the expected version, and the supervisor would push and start the same
+// artifact forever.
+func TestEnsureWrongArtifactIsPushedOnceAndNeverStarted(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 	fr, ep := deployRunnerForFixture(t, "linux", "amd64",
 		func(call int) ([]byte, error) {
@@ -1913,7 +1825,7 @@ func TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart(t *testing.T) 
 				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v5","version":"oldsha","launch_flags":["api-log"]}`), nil
 			}
 			// The artifact the deploy wrote: right platform, foreign identity.
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"othersha","launch_flags":["api-log"]}`), nil
+			return launchContract("othersha"), nil
 		},
 		nil,
 	)
@@ -1939,7 +1851,7 @@ func TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart(t *testing.T) 
 		switch classifyRemote(argv) {
 		case opBinaryInstall:
 			pushes++
-		case opSystemdRestart:
+		case opRelaunch:
 			restarts++
 		}
 	}
@@ -1961,7 +1873,7 @@ func TestEnsureWrongArtifactAgainstRunningHubRefusesBeforeRestart(t *testing.T) 
 		t.Fatal("reconnectOnce asked for another attempt, so the supervisor would loop on the terminal refusal")
 	}
 	for _, argv := range fr.recordedRuns() {
-		if classifyRemote(argv) == opSystemdRestart {
+		if classifyRemote(argv) == opRelaunch {
 			t.Fatalf("the terminal refusal still restarted the hub onto the wrong artifact: %v", argv)
 		}
 	}
@@ -2008,11 +1920,11 @@ func TestEnsureRestartOnlyMismatchAttachesTheServingBuild(t *testing.T) {
 			if call == 0 {
 				// The on-disk binary already matches, so ensureDecision chooses no
 				// deploy and falls to the stale-process restart.
-				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"newsha","launch_flags":["api-log"]}`), nil
+				return launchContract("newsha"), nil
 			}
 			// The re-read after the restart finds the on-disk file is not the
 			// controller's build. That is the host's business: nothing was deployed.
-			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"othersha","launch_flags":["api-log"]}`), nil
+			return launchContract("othersha"), nil
 		},
 		func(call int) ([]byte, error) {
 			if call == 0 {

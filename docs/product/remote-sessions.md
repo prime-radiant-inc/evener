@@ -37,6 +37,31 @@ The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/status/changed` notification, so a status frame cannot re-enable an
 action the read path masked.
 
+## Messages between hosts
+
+Sessions on a controller and on a host connected to it can list and
+[message](session-input.md#messages-from-other-sessions) each other, in both
+directions. A session asks its own hub, which asks the hub at the other end of
+the bridge.
+
+The controller opens the bridge and identifies itself, then either hub can send
+requests over it. The controller answers a host's hub for two operations only:
+listing sessions and messaging one. Each hub answers for its own sessions, so
+two hosts of the same controller cannot reach each other through it. A slow
+listing or a message that resumes a session does not hold other requests on the
+bridge.
+
+| Reader | Session it reads about | Ref |
+| --- | --- | --- |
+| Session on the controller | On the host | `<host name>:<id>` |
+| Session on the host | On the controller | `<controller hub ID>:<id>` |
+
+The receiving hub takes the first part of a sender's ref from the connection, so
+a hub cannot send as another hub's session. `peer_messaging` must be on at both
+ends. A listing names the hosts it could not reach and still returns the rest. A
+message to a host that is not connected is refused. When the bridge drops before
+the answer arrives, the sender is told the message may have been delivered.
+
 ## Changing models
 
 The web and native iOS model choosers and their `/model` commands list the models on the

@@ -82,7 +82,8 @@ review drafts and persisted mutation identity. Its native Tailscale transport
 owns DERP, WireGuard, TCP, native enrollment, authenticated control maps and
 device identity recovery. The Hub owns generic short-lived device invitations and browser approvals;
 [device pairing](../device-pairing.md) defines the shared QR/acoustic wire format
-and encrypted credential delivery. The Hub also owns automatic destination
+and encrypted credential delivery. Each paired device holds its own revocable
+secret, never the Hub's token. The Hub also owns automatic destination
 discovery from the browser origin, listener and network interfaces;
 the browser presents that default and lets the operator edit it before creating
 an invitation. Ordinary LAN/tailnet setup requires no configuration-file edit.
@@ -541,9 +542,11 @@ wait primitive. See [job control](../internals/job-control.md).
 
 S06 requires local `hub_state_root` storage with best-effort OS classification,
 not an exhaustive filesystem allowlist. Hub startup, session construction, session
-restore and ACP harness serving keep the state root owner-only, and sessions with memory on do the same for the default state root that native memory lives under: a missing root is created
-`0700`, a looser root the user owns is tightened to `0700` without touching its
-contents, and a root another account owns is refused with one error (a memory root that cannot be made owner-only leaves memory unavailable instead). Unpersisted
+restore and ACP harness serving create a missing state root `0700` and tighten
+Evener's own default state root, which native memory also lives under, to `0700`
+without touching its contents. An existing state root the user chose elsewhere
+keeps its mode. A state root's owner or mode never stops the hub, a session or
+memory: a default root that cannot be tightened is used as it is. Unpersisted
 sessions keep their work dirs in a per-process private temp directory that each
 session clears when it closes. Endpoint observation is non-owning,
 Linux owners retain flock plus an OFD marker, and hub/inspector upgrades must be
@@ -611,8 +614,8 @@ screenshot or report a tool named by path opens the same way on every client.
 
 ## Capabilities and configuration
 
-Every top-level session that is not a Manager can list its hub's other running
-sessions with `job_list`'s `peers` argument: ref, name, project, directory,
+Every top-level session that is not a Manager can list the other running
+sessions on its hub and on [connected hubs](remote-sessions.md#messages-between-hosts) with `job_list`'s `peers` argument: ref, name, project, directory,
 branch, status, task progress and whiteboard. S05 authenticates the caller by
 its daemon binding, and S06 answers from its roster without opening a
 transcript. Rows are the other sessions' own descriptions of their work and

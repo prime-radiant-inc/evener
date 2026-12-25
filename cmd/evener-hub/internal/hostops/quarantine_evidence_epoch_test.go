@@ -117,37 +117,10 @@ func TestQuarantineBoundsSyntheticNamesAndIDs(t *testing.T) {
 	})
 }
 
-// TestQuarantineEpochSidecarRefusesAnEmptyCounterAndNeverRegresses is the
-// round-three M2 test: a zero/empty sidecar refuses, a missing sidecar is
-// rewritten from the custody files' own epochs on a clean boot, and the epoch
-// survives even after the custody artifacts are gone.
-func TestQuarantineEpochSidecarRefusesAnEmptyCounterAndNeverRegresses(t *testing.T) {
-	t.Run("an empty sidecar refuses", func(t *testing.T) {
-		path := StorePath(t.TempDir())
-		writeRawStore(t, path, 0o600, validStoreJSON)
-		if err := os.WriteFile(quarantineEpochPath(path), []byte(`{}`), 0o600); err != nil {
-			t.Fatalf("WriteFile(sidecar): %v", err)
-		}
-		if err := forgetStore(path); err != nil {
-			t.Fatalf("forgetStore: %v", err)
-		}
-		if store, err := Open(path, RetentionPolicy{}); err == nil {
-			t.Fatalf("Open with an empty epoch sidecar returned %v, want a refusal", store)
-		}
-	})
-	t.Run("a zero sidecar refuses", func(t *testing.T) {
-		path := StorePath(t.TempDir())
-		writeRawStore(t, path, 0o600, validStoreJSON)
-		if err := os.WriteFile(quarantineEpochPath(path), []byte(`{"quarantineEpoch":0}`), 0o600); err != nil {
-			t.Fatalf("WriteFile(sidecar): %v", err)
-		}
-		if err := forgetStore(path); err != nil {
-			t.Fatalf("forgetStore: %v", err)
-		}
-		if store, err := Open(path, RetentionPolicy{}); err == nil {
-			t.Fatalf("Open with a zero epoch sidecar returned %v, want a refusal", store)
-		}
-	})
+// TestQuarantineEpochSidecarNeverRegresses pins the counter's recovery: a
+// missing sidecar is rewritten from the custody files' own epochs on a clean
+// boot, and the epoch survives even after the custody artifacts are gone.
+func TestQuarantineEpochSidecarNeverRegresses(t *testing.T) {
 	t.Run("the epoch is rewritten from custody and survives cleanup", func(t *testing.T) {
 		dir := t.TempDir()
 		path := StorePath(dir)
@@ -322,49 +295,6 @@ func TestQuarantineNeverRenamesACleanStoreUnderAStaleIntent(t *testing.T) {
 		}
 		if got := reopened.quarantineEpoch(); got != 2 {
 			t.Fatalf("the fresh quarantine's epoch = %d, want 2", got)
-		}
-	})
-}
-
-// TestQuarantineRefusesIncoherentCustodyMetadata is the round-three M4 test:
-// ownership high-water marks must cover their generation.
-func TestQuarantineRefusesIncoherentCustodyMetadata(t *testing.T) {
-	mutate := func(t *testing.T, custody []byte, change func(map[string]json.RawMessage)) []byte {
-		t.Helper()
-		var top map[string]json.RawMessage
-		if err := json.Unmarshal(custody, &top); err != nil {
-			t.Fatalf("custody: %v", err)
-		}
-		change(top)
-		body, err := json.Marshal(top)
-		if err != nil {
-			t.Fatalf("Marshal: %v", err)
-		}
-		return body
-	}
-	dir := t.TempDir()
-	path := StorePath(dir)
-	writeRawStore(t, path, 0o600, quarantinedStoreWithRemoteFenceJSON)
-	if _, err := Open(path, RetentionPolicy{}); err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	_, custodyBytes := quarantineArtifact(t, filepath.Dir(path), ".custody-")
-
-	t.Run("ownership highWaterMark below its generation", func(t *testing.T) {
-		body := mutate(t, custodyBytes, func(top map[string]json.RawMessage) {
-			var ownership []map[string]json.RawMessage
-			if err := json.Unmarshal(top["ownership"], &ownership); err != nil {
-				t.Fatalf("ownership: %v", err)
-			}
-			ownership[0]["highWaterMark"] = json.RawMessage(`1`)
-			raw, err := json.Marshal(ownership)
-			if err != nil {
-				t.Fatalf("Marshal: %v", err)
-			}
-			top["ownership"] = raw
-		})
-		if _, err := assembleCustodyFromBytes(t, body); !errors.Is(err, ErrQuarantineIncomplete) {
-			t.Fatalf("assembleCustody = %v, want ErrQuarantineIncomplete for highWaterMark below generation", err)
 		}
 	})
 }

@@ -25,6 +25,11 @@ import (
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
+// pairingUnused stands in where no approval may release a credential.
+func pairingUnused(string) (string, error) {
+	return "", errors.New("this test approves no device")
+}
+
 func TestDevicePairingRejectsMalformedNumericHosts(t *testing.T) {
 	for _, host := range []string{
 		"192.168.1.256", "192.168.1.999999999999999999999", "1.2.3.4.5", "1..2.3",
@@ -33,13 +38,13 @@ func TestDevicePairingRejectsMalformedNumericHosts(t *testing.T) {
 	} {
 		for _, viaConfig := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/config=%t", host, viaConfig), func(t *testing.T) {
-				cfg := hubcore.WebConfig{AuthToken: "synthetic-credential"}
+				cfg := hubcore.WebConfig{}
 				params := appwire.DevicePairingCreateParams{Origin: "http://" + host + ":9180", Tailnet: true}
 				if viaConfig {
 					cfg.PublicURL = "https://" + host + ":9180"
 					params.Origin = ""
 				}
-				p := newDevicePairings(cfg)
+				p := newDevicePairings(cfg, pairingUnused)
 				invite, err := p.create(params)
 				var wireErr appwire.WireError
 				if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams || invite.Invitation != "" || len(p.entries) != 0 {
@@ -63,7 +68,7 @@ func TestDevicePairingUsesSelectedOrigin(t *testing.T) {
 		{"edited destination", "http://magic-kingdom:9180", "https://old.example.test", "", "http://magic-kingdom:9180"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := newDevicePairings(hubcore.WebConfig{AuthToken: "synthetic-credential", HubAddr: tc.bound, PublicURL: tc.configured})
+			p := newDevicePairings(hubcore.WebConfig{HubAddr: tc.bound, PublicURL: tc.configured}, pairingUnused)
 			invite, err := p.create(appwire.DevicePairingCreateParams{Origin: tc.proposed})
 			if err != nil {
 				t.Fatal(err)
@@ -76,7 +81,7 @@ func TestDevicePairingUsesSelectedOrigin(t *testing.T) {
 }
 
 func TestInvitationOverrideCanonicalOrigin(t *testing.T) {
-	p := newDevicePairings(hubcore.WebConfig{AuthToken: "synthetic-credential", PublicURL: "https://default.example.test"})
+	p := newDevicePairings(hubcore.WebConfig{PublicURL: "https://default.example.test"}, pairingUnused)
 	invitation, err := p.create(appwire.DevicePairingCreateParams{Origin: "HTTPS://BÜCHER.EXAMPLE:443/"})
 	if err != nil || invitation.Origin != "https://xn--bcher-kva.example" {
 		t.Fatalf("explicit normalized invitation: %+v, %v", invitation, err)
@@ -84,26 +89,6 @@ func TestInvitationOverrideCanonicalOrigin(t *testing.T) {
 	mapped, err := p.create(appwire.DevicePairingCreateParams{Origin: "http://[::ffff:192.0.2.1]"})
 	if err != nil || mapped.Origin != "http://[::ffff:c000:201]" {
 		t.Fatalf("shared IPv6 canonical form: %+v, %v", mapped, err)
-	}
-}
-
-func TestDevicePairingRejectsUnsupportedCredentials(t *testing.T) {
-	for _, tc := range []struct{ name, token string }{
-		{"empty", ""}, {"too long", strings.Repeat("a", 512)},
-		{"embedded space", "synthetic credential"}, {"tab", "synthetic\tcredential"},
-		{"control", "synthetic\x7fcredential"}, {"unicode", "synthetic-é"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := newDevicePairings(hubcore.WebConfig{AuthToken: tc.token})
-			invite, err := p.create(appwire.DevicePairingCreateParams{Origin: "http://magic-kingdom:9180", Tailnet: true})
-			if err == nil || invite.Invitation != "" || len(p.entries) != 0 {
-				t.Fatal("created an invitation for a credential the receiver cannot save")
-			}
-		})
-	}
-	p := newDevicePairings(hubcore.WebConfig{AuthToken: "!" + strings.Repeat("~", 510)})
-	if _, err := p.create(appwire.DevicePairingCreateParams{Origin: "http://magic-kingdom:9180", Tailnet: true}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -176,7 +161,7 @@ func pairingClaimHTTP(t *testing.T, web *WebServer, invitation, publicKey string
 }
 func TestDevicePairingStrongFingerprint(t *testing.T) {
 	t.Parallel()
-	p := newDevicePairings(hubcore.WebConfig{AuthToken: "synthetic-credential"})
+	p := newDevicePairings(hubcore.WebConfig{}, pairingUnused)
 	invite := appwire.DevicePairingInvitation{Invitation: strings.Repeat("01", 24), Origin: "http://magic-kingdom:9180", Tailnet: true, ExpiresAt: p.now().Add(time.Minute).UnixMilli()}
 	p.entries[invite.Invitation] = &devicePairingEntry{invitation: invite}
 	// Both public keys reduce to the same six-digit value, 877735.
@@ -193,7 +178,7 @@ func TestDevicePairingStrongFingerprint(t *testing.T) {
 
 func TestDevicePairingAmbiguousFingerprintCannotReleaseCredential(t *testing.T) {
 	t.Parallel()
-	p := newDevicePairings(hubcore.WebConfig{AuthToken: "synthetic-credential"})
+	p := newDevicePairings(hubcore.WebConfig{}, pairingUnused)
 	invite, err := p.create(appwire.DevicePairingCreateParams{Origin: "http://magic-kingdom:9180", Tailnet: true})
 	if err != nil {
 		t.Fatal(err)
@@ -262,19 +247,11 @@ func TestDevicePairingApprovalBindsOneKeyAndRetries(t *testing.T) {
 	if denied.State != "rejected" || denied.Envelope != "" {
 		t.Fatal("rival received credentials")
 	}
-	envelope, err := hex.DecodeString(approved.Envelope)
-	if err != nil {
-		t.Fatal(err)
+	if openEnvelope(t, approved.Envelope, secret) == "private-hub-credential" {
+		t.Fatal("the envelope carries the hub token")
 	}
-	var sender [32]byte
-	copy(sender[:], envelope[12:44])
-	var nonce [24]byte
-	copy(nonce[:], envelope[44:68])
-	plain, ok := box.Open(nil, envelope[68:], &nonce, &sender, secret)
-	if !ok || !bytes.HasSuffix(plain, []byte("private-hub-credential")) {
-		t.Fatal("credential not encrypted to approved key")
-	}
-	if _, ok := box.Open(nil, envelope[68:], &nonce, &sender, rivalSecret); ok {
+	envelope, _ := hex.DecodeString(approved.Envelope)
+	if _, ok := box.Open(nil, envelope[68:], (*[24]byte)(envelope[44:68]), (*[32]byte)(envelope[12:44]), rivalSecret); ok {
 		t.Fatal("rival decrypted credential")
 	}
 	_, err = pairingRPC[appwire.DevicePairingStatus](t, web, "evener/devicePairing/approve", appwire.DevicePairingApproveParams{Invitation: invite.Invitation, PublicKey: rivalKey})
@@ -340,7 +317,7 @@ func TestDevicePairingExpiryCancelAndBounds(t *testing.T) {
 
 func TestDevicePairingSupportsGenericClientsAndIPv6(t *testing.T) {
 	t.Parallel()
-	p := newDevicePairings(hubcore.WebConfig{AuthToken: "credential"})
+	p := newDevicePairings(hubcore.WebConfig{}, pairingUnused)
 	invite, err := p.create(appwire.DevicePairingCreateParams{Origin: "https://[fd7a:115c:a1e0::1]:9180", Tailnet: true})
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +337,7 @@ func TestDevicePairingCanonicalDestinationMatchesEnvelope(t *testing.T) {
 		{"https://[fd7a:115c:a1e0:0:0:0:0:1]:9180", "https://[fd7a:115c:a1e0::1]:9180"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
-			p := newDevicePairings(hubcore.WebConfig{AuthToken: "credential"})
+			p := newDevicePairings(hubcore.WebConfig{}, pairingUnused)
 			invite, err := p.create(appwire.DevicePairingCreateParams{Origin: tc.input, Tailnet: true})
 			if err != nil || invite.Origin != tc.origin {
 				t.Fatalf("canonical invitation: %+v, %v", invite, err)
@@ -413,7 +390,7 @@ func TestDevicePairingHostLengthCountsTrailingDot(t *testing.T) {
 		t.Fatalf("test host length = %d", len(host))
 	}
 	origin := "http://" + host + ":9180"
-	p := newDevicePairings(hubcore.WebConfig{AuthToken: "credential"})
+	p := newDevicePairings(hubcore.WebConfig{}, pairingUnused)
 	invite, err := p.create(appwire.DevicePairingCreateParams{Origin: origin, Tailnet: true})
 	if err != nil || invite.Origin != origin {
 		t.Fatalf("255-byte canonical host: invitation=%+v error=%v", invite, err)
@@ -444,7 +421,7 @@ func TestDevicePairingHostLengthCountsTrailingDot(t *testing.T) {
 	// The root dot is part of the stored hostname and the wire host, so it must
 	// count against the 255-byte limit.
 	dotted := origin[:len("http://")] + host + "." + origin[len("http://")+len(host):]
-	refused := newDevicePairings(hubcore.WebConfig{AuthToken: "credential"})
+	refused := newDevicePairings(hubcore.WebConfig{}, pairingUnused)
 	invite, err = refused.create(appwire.DevicePairingCreateParams{Origin: dotted, Tailnet: true})
 	var wireErr appwire.WireError
 	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams || invite.Invitation != "" || len(refused.entries) != 0 {

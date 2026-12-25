@@ -94,6 +94,8 @@ describe("ConversationStore", () => {
 
 			// Open A (completes).
 			await store.getState().openProjected(serviceA, "ref-A");
+			// Counted before the switch, so a read that ran during it shows too.
+			const readsA = serviceA.readProjectionCalls.length;
 			// Queue a rehydrate for A via resync — the scheduler captures the
 			// binding (serviceA+refA+epoch) but defers to a microtask.
 			store.getState().applyNotification(resyncFrame("thread-A", "ref-A"));
@@ -104,7 +106,6 @@ describe("ConversationStore", () => {
 				olderCursor: null,
 			};
 			await store.getState().openProjected(serviceB, "ref-B");
-			const readsA = serviceA.readProjectionCalls.length;
 			// M1: yield so the suppressed A effect's microtask fires and bails.
 			await yieldMicrotask();
 			// I1: zero serviceA reads after the switch.
@@ -153,13 +154,14 @@ describe("ConversationStore", () => {
 			};
 			const store = createConversationStore();
 			await store.getState().openProjected(serviceA, "ref-A");
+			// Counted before the switch, so a read that ran during it shows too.
+			const readsA = serviceA.readProjectionCalls.length;
 			// Queue a rehydrate via resync.
 			store.getState().applyNotification(resyncFrame("thread-A", "ref-A"));
 			// Plain open clears projected bindings.
 			const serviceB = new FakeConversationService();
 			serviceB.openConv = makeConversation({ threadId: "thread-B" });
 			await store.getState().open(serviceB, "ref-B");
-			const readsA = serviceA.readProjectionCalls.length;
 			await yieldMicrotask();
 			// I1: plain open cleared bindings — no projected rehydrate for A.
 			expect(serviceA.readProjectionCalls.length).toBe(readsA);
@@ -174,6 +176,8 @@ describe("ConversationStore", () => {
 			};
 			const store = createConversationStore();
 			await store.getState().openProjected(serviceA, "ref-1");
+			// Counted before the switch, so a read that ran during it shows too.
+			const readsA = serviceA.readProjectionCalls.length;
 			// Queue a rehydrate for ref-1.
 			store.getState().applyNotification(resyncFrame());
 			// Before the scheduler fires, openProjected with a different service+ref.
@@ -183,7 +187,6 @@ describe("ConversationStore", () => {
 				olderCursor: null,
 			};
 			await store.getState().openProjected(serviceB, "ref-2");
-			const readsA = serviceA.readProjectionCalls.length;
 			await yieldMicrotask();
 			// I1: the queued rehydrate (captured with serviceA+ref-1) must NOT
 			// have called serviceA.readProjection after the switch.
@@ -442,6 +445,8 @@ describe("ConversationStore", () => {
 			};
 			const store = createConversationStore();
 			await store.getState().openProjected(serviceA, "ref-1");
+			// Counted before the switch, so a read that ran during it shows too.
+			const readsA = serviceA.readProjectionCalls.length;
 
 			// Queue a rehydrate for A via resync — scheduler captures binding
 			// (serviceA+epoch).
@@ -457,7 +462,6 @@ describe("ConversationStore", () => {
 			};
 			await store.getState().rehydrate(serviceB);
 
-			const readsA = serviceA.readProjectionCalls.length;
 			// Drain microtasks — the queued A effect must be suppressed.
 			await yieldMicrotask();
 			// I1: zero serviceA reads after the rebind.
