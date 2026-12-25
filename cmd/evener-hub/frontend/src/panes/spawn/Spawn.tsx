@@ -145,6 +145,7 @@ import {
   setGlobalLastWorkingDir,
   sweepStaleModels,
 } from "./spawnDefaults";
+import { completeLaunch, holdsUnkeptSettings } from "./spawnDraftStorage";
 import {
   applySpawnURL,
   carryPendingShare,
@@ -688,6 +689,7 @@ function SpawnForm({
   const [mentions] = useDraftField(draft, "mentions");
   const [stagedImageRanges] = useDraftField(draft, "stagedImageRanges");
   const [missingAttachments] = useDraftField(draft, "missingAttachments");
+  const [omittedForm, setOmittedForm] = useDraftField(draft, "omittedForm");
   const [selectionRestoreRevision] = useDraftField(draft, "selectionRestoreRevision");
   const [restoreEpoch, setRestoreEpoch] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: project and URL changes authoritatively replace the editor document
@@ -2919,7 +2921,9 @@ function SpawnForm({
     // the hub defaults fill in may not have loaded again, or may have changed.
     const { composition, launch } = splitSpawnRequest(resolvedReq);
     const spawnReq: SpawnRequest =
-      existing?.fingerprint === null && existing.form === form ? { ...existing.launch, ...composition } : resolvedReq;
+      existing?.fingerprint === null && existing.form === form
+        ? { ...completeLaunch(existing.launch, latestFields.advancedOverrides), ...composition }
+        : resolvedReq;
     const fingerprint = spawnRequestFingerprint(spawnReq);
     const repeatsExisting =
       existing !== null &&
@@ -2972,6 +2976,7 @@ function SpawnForm({
     }
     draft.fields.setState({
       pendingStart: null,
+      omittedForm: null,
       pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
@@ -3222,6 +3227,7 @@ function SpawnForm({
     );
   });
   const hasUnbackedReference = unbackedReferences.length > 0;
+  const settingsNotKept = omittedForm !== null && !holdsUnkeptSettings({ advancedOverrides, advancedValues });
   function removeUnbackedReferences(): void {
     for (const range of [...unbackedReferences].reverse()) {
       const { text, cursor } = textEditor.read();
@@ -3588,6 +3594,24 @@ function SpawnForm({
             acceptsAttachments={acceptsAttachments}
             onRemove={removeUnbackedReferences}
           />
+        )}
+        {settingsNotKept && (
+          <InlineNotice
+            live="off"
+            data-testid="spawn-settings-not-kept"
+            action={
+              <IconButton
+                label="Dismiss notice"
+                icon={<CloseIcon />}
+                variant="quiet"
+                size="sm"
+                data-testid="spawn-settings-not-kept-dismiss"
+                onClick={() => setOmittedForm(null)}
+              />
+            }
+          >
+            Environment values and inline MCP servers are not kept in the browser and must be entered again.
+          </InlineNotice>
         )}
         {startDiagnostic && (
           <HarnessDiagnosticNotice

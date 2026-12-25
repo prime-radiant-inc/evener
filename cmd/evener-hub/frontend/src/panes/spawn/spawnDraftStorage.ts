@@ -1,7 +1,9 @@
 // What the New session form keeps in the browser. One localStorage record holds
 // one form: its text, choices, attachment descriptions and the identity of a
 // Start that has no answer yet. Attachment bytes cannot live there, so they sit
-// in IndexedDB under the staging id the record names. Every access is guarded:
+// in IndexedDB under the staging id the record names. Environment values and
+// inline MCP server definitions can hold credentials and are never written; the
+// record says that they were left out. Every access is guarded:
 // storage that refuses costs only persistence, never the form.
 import type {
   AdvancedValues,
@@ -31,7 +33,8 @@ export interface SavedPendingStart {
   form: string;
   /** What the press sent beside the composition. The hub refuses a key that
    * comes back with another request, and part of the request comes from hub
-   * defaults that may not have loaded again yet. */
+   * defaults that may not have loaded again yet. A record's copy lacks the
+   * settings storage never holds; completeLaunch puts the form's back. */
   launch: SpawnLaunch;
 }
 
@@ -80,6 +83,66 @@ export interface SavedSpawnDraft extends SavedSpawnBody {
   editedAt: number;
   /** The /new address whose prefill this form already took. */
   url: string | null;
+  /** Present when the form held settings this record leaves out, or still waits
+   * for them after a reload: the digest of the form as it stood (startFormKey),
+   * which the fields here no longer give. */
+  omittedForm?: string;
+}
+
+/** The launch settings storage never holds, by wire field: environment values
+ * and inline MCP server definitions. */
+const UNKEPT_SETTINGS = ["env", "mcps"] as const;
+
+function withoutUnkept<T extends object>(settings: T): T {
+  return Object.fromEntries(
+    Object.entries(settings).filter(([field]) => !UNKEPT_SETTINGS.some((unkept) => unkept === field)),
+  ) as T;
+}
+
+/** Whether the form holds a setting its record has to leave out. */
+export function holdsUnkeptSettings(fields: Pick<SavedSpawnFields, "advancedOverrides" | "advancedValues">): boolean {
+  return UNKEPT_SETTINGS.some((field) =>
+    [fields.advancedOverrides[field], fields.advancedValues[field]?.value].some(
+      (value) => Object.keys(value ?? {}).length > 0,
+    ),
+  );
+}
+
+/** A saved launch with the settings its record left out, taken from the form
+ * whose digest matches it. A launch without overrides sent none of them. */
+export function completeLaunch(launch: SpawnLaunch, overrides: LaunchConfigLayer): SpawnLaunch {
+  if (launch.launchOverrides === undefined) return launch;
+  const launchOverrides = { ...launch.launchOverrides };
+  if (overrides.env !== undefined) launchOverrides.env = overrides.env;
+  if (overrides.mcps !== undefined) launchOverrides.mcps = overrides.mcps;
+  return { ...launch, launchOverrides };
+}
+
+/** The record as storage may hold it. */
+function storable(draft: SavedSpawnDraft): SavedSpawnDraft {
+  const { fields, pendingStart } = draft;
+  return {
+    ...draft,
+    fields: {
+      ...fields,
+      advancedOverrides: withoutUnkept(fields.advancedOverrides),
+      advancedValues: withoutUnkept(fields.advancedValues),
+    },
+    pendingStart: pendingStart && {
+      ...pendingStart,
+      launch: {
+        ...pendingStart.launch,
+        // An emptied layer stays: it says that the launch carried overrides.
+        launchOverrides: pendingStart.launch.launchOverrides && withoutUnkept(pendingStart.launch.launchOverrides),
+      },
+    },
+  };
+}
+
+/** Whether a record in storage still holds a setting storage never should: an
+ * earlier version of this page wrote them. */
+export function needsWithholding(draft: SavedSpawnDraft): boolean {
+  return JSON.stringify(storable(draft)) !== JSON.stringify(draft);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -92,6 +155,7 @@ function isSavedSpawnDraft(value: unknown): value is SavedSpawnDraft {
   return (
     [value.id, value.revision, value.cwd].every((text) => typeof text === "string") &&
     typeof value.editedAt === "number" &&
+    (value.omittedForm === undefined || typeof value.omittedForm === "string") &&
     Array.isArray(value.attachments) &&
     value.attachments.every(
       (item) => isObject(item) && typeof item.stagedId === "string" && Number.isSafeInteger(item.marker),
@@ -140,9 +204,10 @@ export function savedDrafts(): SavedSpawnDraft[] {
   return listSavedDrafts().drafts.sort((left, right) => right.editedAt - left.editedAt);
 }
 
-/** Whether the record is now in storage. */
+/** Writes the record without the settings storage never holds. Whether it is
+ * now in storage. */
 export function writeSavedDraft(draft: SavedSpawnDraft): boolean {
-  return writeStorageJSON(`${SPAWN_DRAFT_PREFIX}${draft.id}`, draft) !== null;
+  return writeStorageJSON(`${SPAWN_DRAFT_PREFIX}${draft.id}`, storable(draft)) !== null;
 }
 
 export function removeSavedDraft(draft: SavedSpawnDraft): void {

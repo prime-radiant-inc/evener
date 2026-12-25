@@ -9,7 +9,9 @@ import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import * as pageReload from "../../shell/pageReload";
+import { computeTextDigest } from "../../stores/attachmentHydration";
 import { connectionStore } from "../../stores/connection";
+import { requestResult } from "../../stores/idbConnection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { replaceEditorText } from "../session/testing/editor";
 import { SignInsCard } from "../settings/sections/signIns";
@@ -530,4 +532,318 @@ test("a record this page cannot read is left alone and opens no form", () => {
   localStorage.setItem("evener.spawn.draft.v1.unreadable", JSON.stringify({ version: 2, id: "unreadable" }));
   expect(selectSpawnDirectory(CWD).fields.getState().prompt).toBe("");
   expect(localStorage.getItem("evener.spawn.draft.v1.unreadable")).not.toBeNull();
+});
+
+const ENV_SECRET = "E2E_ENV_VALUE_7f3a";
+const SERVER_SECRET = "E2E_SERVER_ARG_91bc";
+const LAUNCH_OPTIONS = [
+  { field: "max_rounds", wireField: "maxRounds", label: "Max rounds", kind: "integer", group: "g", perLaunch: true },
+  { field: "mcps", wireField: "mcps", label: "MCP servers", kind: "mcpServerList", group: "g", perLaunch: true },
+  { field: "env", wireField: "env", label: "Environment", kind: "envMap", group: "g", perLaunch: true },
+];
+
+function advancedClient(configure?: (fake: FakeClient) => void): FakeClient {
+  return capableClient((fake) => {
+    fake.on("evener/launch/schema", () => ({ options: LAUNCH_OPTIONS }));
+    configure?.(fake);
+  });
+}
+
+/** Adds one entry to an advanced launch setting that holds a list. */
+async function enterLaunchSetting(wireField: "env" | "mcps", entry: string): Promise<void> {
+  if (!document.querySelector("[data-launch-field]")) fireEvent.click(screen.getByTestId("spawn-advanced-summary"));
+  const row = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>(`[data-launch-field="${wireField}"]`);
+    if (!found) throw new Error(`${wireField} is not offered yet`);
+    return found;
+  });
+  const input = within(row).getByRole("textbox", { hidden: true });
+  fireEvent.change(input, { target: { value: entry } });
+  const form = input.closest("form");
+  if (!form) throw new Error("the add field has no form");
+  await act(async () => fireEvent.submit(form));
+}
+
+async function enterBoth(env = `TOKEN=${ENV_SECRET}`, server = `docs=run --key ${SERVER_SECRET}`): Promise<void> {
+  await enterLaunchSetting("env", env);
+  await enterLaunchSetting("mcps", server);
+}
+
+/** Everything the browser keeps, whichever store holds it. */
+async function rawStorage(): Promise<string> {
+  const kept: unknown[] = [];
+  for (const storage of [localStorage, sessionStorage])
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index) ?? "";
+      kept.push(key, storage.getItem(key));
+    }
+  for (const { name, version } of await indexedDB.databases()) {
+    const database = await requestResult(indexedDB.open(name ?? "", version));
+    for (const store of database.objectStoreNames) {
+      const rows = database.transaction(store, "readonly").objectStore(store);
+      const [keys, values] = await Promise.all([requestResult(rows.getAllKeys()), requestResult(rows.getAll())]);
+      kept.push(store, keys, await Promise.all(values.map((value) => (value instanceof Blob ? value.text() : value))));
+    }
+    database.close();
+  }
+  return JSON.stringify(kept);
+}
+
+async function expectNothingSecretKept(): Promise<void> {
+  const raw = await rawStorage();
+  // The scan sees the saved form at all.
+  expect(raw).toContain("evener.spawn.draft.v1.");
+  expect(raw).not.toContain(ENV_SECRET);
+  expect(raw).not.toContain(SERVER_SECRET);
+}
+
+const notKeptNotice = () => screen.queryByTestId("spawn-settings-not-kept");
+
+/** A form with both settings whose Start got no answer before the page ended. */
+async function startUnanswered(prompt: string): Promise<ThreadStartParams> {
+  const dying = advancedClient((fake) => fake.on("thread/start", never));
+  await openForm(dying);
+  if (prompt !== "") type(prompt);
+  await enterBoth();
+  await pressStart();
+  await waitFor(() => expect(starts(dying)).toHaveLength(1));
+  const [params] = starts(dying);
+  if (!params) throw new Error("no start left the page");
+  expect(params.launchOverrides).toMatchObject({
+    env: { TOKEN: ENV_SECRET },
+    mcps: [{ name: "docs", command: "run", args: ["--key", SERVER_SECRET] }],
+  });
+  return params;
+}
+
+test("environment values and inline servers never reach browser storage", async () => {
+  const written = vi.spyOn(Object.getPrototypeOf(localStorage), "setItem");
+  const answer = deferred<ThreadStartResponse>();
+  const client = advancedClient((fake) => fake.on("thread/start", () => answer.promise));
+  await openForm(client);
+  type("needs a token");
+  await enterBoth();
+  expect(notKeptNotice()).toBeNull();
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  await expectNothingSecretKept();
+
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+  await expectNothingSecretKept();
+
+  const next = advancedClient();
+  await reload(next);
+  await expectNothingSecretKept();
+  await enterBoth();
+  await expectNothingSecretKept();
+  await pressStart();
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+  const raw = await rawStorage();
+  expect(raw + JSON.stringify(written.mock.calls)).not.toContain(ENV_SECRET);
+  expect(raw + JSON.stringify(written.mock.calls)).not.toContain(SERVER_SECRET);
+  written.mockRestore();
+});
+
+test.each(["with these words", ""])(
+  "the same settings entered again go out under the old id (text: %j)",
+  async (prompt) => {
+    const first = await startUnanswered(prompt);
+    const next = advancedClient();
+    await reload(next);
+    expect(starts(next)).toHaveLength(0);
+    expect(notKeptNotice()).not.toBeNull();
+    await enterBoth();
+    await pressStart();
+    await waitFor(() => expect(starts(next)).toHaveLength(1));
+    // The hub refuses a key that comes back with another request.
+    expect(starts(next)[0]).toEqual(first);
+    await waitFor(() => expect(savedDrafts()).toEqual([]));
+  },
+);
+
+test("the order environment variables are entered in does not make another form", async () => {
+  const dying = advancedClient((fake) => fake.on("thread/start", never));
+  await openForm(dying);
+  type("two variables");
+  await enterLaunchSetting("env", "ZED=1");
+  await enterLaunchSetting("env", "ABLE=2");
+  await pressStart();
+  await waitFor(() => expect(starts(dying)).toHaveLength(1));
+  const next = advancedClient();
+  await reload(next);
+  await enterLaunchSetting("env", "ABLE=2");
+  await enterLaunchSetting("env", "ZED=1");
+  await pressStart();
+  await waitFor(() => expect(starts(next)).toHaveLength(1));
+  expect(starts(next)[0]).toEqual(starts(dying)[0]);
+});
+
+test.each([
+  ["another environment value", async () => enterBoth("TOKEN=other")],
+  ["another server", async () => enterBoth(undefined, "docs=run --key other")],
+  ["only the environment", async () => enterLaunchSetting("env", `TOKEN=${ENV_SECRET}`)],
+  ["nothing", async () => {}],
+])("a reopened form with %s starts under a new id", async (_name, enter) => {
+  const first = await startUnanswered("changed settings");
+  const next = advancedClient();
+  await reload(next);
+  await enter();
+  await pressStart();
+  await waitFor(() => expect(starts(next)).toHaveLength(1));
+  expect(starts(next)[0]?.clientMutationId).toBeTruthy();
+  expect(starts(next)[0]?.clientMutationId).not.toBe(first.clientMutationId);
+});
+
+test("the notice about settings that were not kept goes when one is entered", async () => {
+  const client = advancedClient();
+  await openForm(client);
+  type("come back to this");
+  await enterLaunchSetting("env", `TOKEN=${ENV_SECRET}`);
+  await reload(client);
+  expect(notKeptNotice()).not.toBeNull();
+  // Any other edit leaves it, also across another reload.
+  type("come back to this, edited");
+  expect(notKeptNotice()).not.toBeNull();
+  await reload(client);
+  expect(notKeptNotice()).not.toBeNull();
+  await enterLaunchSetting("env", "TOKEN=again");
+  expect(notKeptNotice()).toBeNull();
+});
+
+test("a dismissed notice about settings that were not kept stays away", async () => {
+  const client = advancedClient();
+  await openForm(client);
+  type("no longer needs them");
+  await enterBoth();
+  await reload(client);
+  await act(async () => fireEvent.click(screen.getByTestId("spawn-settings-not-kept-dismiss")));
+  expect(notKeptNotice()).toBeNull();
+  await reload(client);
+  expect(notKeptNotice()).toBeNull();
+  expect(draft().fields.getState().prompt).toBe("no longer needs them");
+});
+
+test("a form without such settings reopens without the notice", async () => {
+  const client = advancedClient();
+  await openForm(client);
+  type("ordinary");
+  await reload(client);
+  expect(notKeptNotice()).toBeNull();
+});
+
+test("an unanswered empty form keeps its id while its settings are still missing", async () => {
+  const first = await startUnanswered("");
+  const next = advancedClient();
+  await reload(next);
+  act(() => draft().fields.setState({ reasoningEffort: "high" }));
+  act(() => draft().fields.setState({ reasoningEffort: "" }));
+  await reload(next);
+  await enterBoth();
+  await pressStart();
+  await waitFor(() => expect(starts(next)).toHaveLength(1));
+  expect(starts(next)[0]).toEqual(first);
+});
+
+test("a start also removes another record of the same form with settings left out", async () => {
+  await startUnanswered("two records");
+  const [record] = savedDrafts();
+  localStorage.setItem("evener.spawn.draft.v1.twin", JSON.stringify({ ...record, id: "twin", editedAt: 1 }));
+  const next = advancedClient();
+  await reload(next);
+  await enterBoth();
+  await pressStart();
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+});
+
+test("a reopened tab takes the id another tab started the same form under", async () => {
+  await openForm(advancedClient());
+  type("in two tabs");
+  await enterBoth();
+  const [untouched] = savedDrafts();
+  const starting = advancedClient((fake) => fake.on("thread/start", never));
+  await reload(starting);
+  await enterBoth();
+  await pressStart();
+  await waitFor(() => expect(starts(starting)).toHaveLength(1));
+  const key = `evener.spawn.draft.v1.${untouched?.id}`;
+  const started = localStorage.getItem(key);
+  // This page is the tab that reopened the form before the other one started it.
+  localStorage.setItem(key, JSON.stringify(untouched));
+  const client = advancedClient();
+  await reload(client);
+  localStorage.setItem(key, started ?? "");
+  act(() => {
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: started }));
+  });
+  await enterBoth();
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+  expect(starts(client)[0]).toEqual(starts(starting)[0]);
+});
+
+test("a record that still holds the settings opens with them and is written back without them", async () => {
+  const dying = advancedClient((fake) => fake.on("thread/start", never));
+  await openForm(dying);
+  type("saved by the version before");
+  await enterLaunchSetting("env", `ZED=${ENV_SECRET}`);
+  await enterLaunchSetting("env", "ABLE=2");
+  await enterLaunchSetting("mcps", `docs=run --key ${SERVER_SECRET}`);
+  await pressStart();
+  await waitFor(() => expect(starts(dying)).toHaveLength(1));
+  const { advancedOverrides, advancedValues, pendingStart } = draft().fields.getState();
+  const [record] = savedDrafts();
+  if (!record || !pendingStart) throw new Error("the form was not saved");
+  const fields = { ...record.fields, advancedOverrides, advancedValues };
+  // That version's digest took the variables in the order they were entered.
+  const form = computeTextDigest(
+    JSON.stringify([
+      record.cwd,
+      fields.source,
+      fields.prompt,
+      fields.skillNames,
+      fields.commandNames,
+      [],
+      [],
+      fields.harness,
+      fields.harnessOptionChoices,
+      fields.model,
+      fields.sessionInstances,
+      fields.reasoningEffort,
+      fields.accessMode,
+      fields.manager,
+      fields.advancedOverrides,
+      fields.pluginSelection,
+    ]),
+  );
+  const { omittedForm: _omitted, ...before } = record;
+  const old = { ...before, fields, pendingStart: { ...record.pendingStart, form, launch: pendingStart.launch } };
+  cleanup();
+  localStorage.setItem(`evener.spawn.draft.v1.${record.id}`, JSON.stringify(old));
+  const elsewhere = { ...old, id: "elsewhere", cwd: "/tmp/elsewhere", editedAt: 1 };
+  localStorage.setItem("evener.spawn.draft.v1.elsewhere", JSON.stringify(elsewhere));
+  expect(await rawStorage()).toContain(ENV_SECRET);
+
+  const upgraded = advancedClient((fake) => fake.on("thread/start", never));
+  await reload(upgraded);
+  await expectNothingSecretKept();
+  expect(savedDrafts()).toHaveLength(2);
+  expect(draft().fields.getState().advancedOverrides).toEqual(advancedOverrides);
+  expect(notKeptNotice()).toBeNull();
+
+  await pressStart();
+  await waitFor(() => expect(starts(upgraded)).toHaveLength(1));
+  expect(starts(upgraded)[0]).toEqual(starts(dying)[0]);
+  await expectNothingSecretKept();
+
+  // The page after that has to be given them again, in any order.
+  const next = advancedClient();
+  await reload(next);
+  expect(notKeptNotice()).not.toBeNull();
+  await enterLaunchSetting("env", "ABLE=2");
+  await enterLaunchSetting("env", `ZED=${ENV_SECRET}`);
+  await enterLaunchSetting("mcps", `docs=run --key ${SERVER_SECRET}`);
+  await pressStart();
+  await waitFor(() => expect(starts(next)).toHaveLength(1));
+  expect(starts(next)[0]).toEqual(starts(dying)[0]);
 });

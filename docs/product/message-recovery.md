@@ -179,16 +179,27 @@ draft. Send stays disabled while recovery ownership is being consolidated.
 The browser saves the New session form while the person fills it in. The text, its
 skill and command selections, the attachments, the host, the folder, the model and
 the other launch choices survive a reload, a crash, a closed tab and leaving the
-form. Nothing starts by itself: the form opens again and the person presses Start.
+form. Environment values and inline MCP server definitions do not, because they can
+hold credentials. Nothing starts by itself: the form opens again and the person presses Start.
 
 - Each form is one [record](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDraftStorage.ts)
   in local storage, written with each change like a composer draft. Attachment
   bytes are in IndexedDB, under the outbox's size limits. A form without text and
   attachments has no record.
+- Environment values and inline MCP server definitions are written neither with the
+  form nor with the launch an unanswered Start keeps. The record says that they were
+  left out, and the reopened form shows a notice that they must be entered again. It
+  goes when one is entered or the person dismisses it. A record from a version that
+  wrote them is read with them and written back without them when the form opens.
 - Start saves its `clientMutationId`, the launch it asked for and a digest of the
   form before the request leaves. Start on the unchanged form repeats that request
   under that id, also in a later page, so the hub returns the session the first
-  press made. A page that ended without an answer leaves the outcome unknown, and
+  press made. The digest is a SHA-512 hash over the whole form, with the settings the
+  record leaves out. Entering the same ones again after a reload therefore makes the
+  form match, and the request goes out complete under its id. With other settings, or
+  without them, it is a changed form and Start gives it a new id. The order of the
+  environment variables does not matter; the order of the servers does, as it is part
+  of the request. A page that ended without an answer leaves the outcome unknown, and
   a [refusal that speaks only for its own press](friction.md#c02-uncertain-session-creation)
   keeps the id. An id is not given up because the hub or the list of hosts has not
   yet said whether it is supported.
