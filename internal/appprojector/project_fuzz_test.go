@@ -121,6 +121,17 @@ var projectorCases = []struct {
 		_ = json.Unmarshal(b, &d)
 		return d
 	}},
+	{events.EventModelRetry, func(b []byte) events.EventData { var d events.ModelRetryData; _ = json.Unmarshal(b, &d); return d }},
+	{events.EventSessionNameChanged, func(b []byte) events.EventData {
+		var d events.SessionNameChangedData
+		_ = json.Unmarshal(b, &d)
+		return d
+	}},
+	{events.EventToolCallRepaired, func(b []byte) events.EventData {
+		var d events.ToolCallRepairedData
+		_ = json.Unmarshal(b, &d)
+		return d
+	}},
 }
 
 // FuzzProject drives the real AppEventProjector.Project state machine over a
