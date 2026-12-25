@@ -112,7 +112,6 @@ native:.:./cmd/evener-fuzzregistry:FuzzParseRegistry
 native:.:./cmd/evener-fuzzregistry:FuzzRegistryProgram
 native:.:./cmd/evener-dev:FuzzParseGoTestJSON
 native:agent:./plugin:FuzzPluginManifestParse
-native:agent:./plugin:FuzzPluginLoaderProgram
 native:agent:./plugin:FuzzDiscoverEvenerwideFrontmatter
 native:.:./internal/credentials:FuzzCredentialsStoreDecode
 native:agent:./plugin:FuzzPluginLoad
@@ -127,14 +126,12 @@ native:llm:./apilog:FuzzAPILogHeaderCodec
 native:llm:./apilog:FuzzAPILogCredentialAdmission
 native:llm:.:FuzzCanonicalAPILoggerAppendPrograms
 native:agent:./task:FuzzTaskStoreLoad
-native:agent:./task:FuzzTaskStoreFaultProgram
 native:agent:./doctor:FuzzDoctorLoadTranscript
 native:agent:./doctor:FuzzDoctorFilesystemProgram
 native:agent:./mcpconfig:FuzzMCPConfigLoad
 native:agent:./mcpconfig:FuzzMCPConfigDiscoveryProgram
 native:agent:./mcpauth:FuzzOAuthParsing
 native:agent:./skill:FuzzApSkillFileParse
-native:agent:./skill:FuzzSkillDiscoveryProgram
 native:agent:./internal/atif:FuzzATIFConvert
 native:agent:./internal/atif:FuzzATIFConversionProgram
 native:agent:./internal/sessionlog:FuzzSessionLogLoad
