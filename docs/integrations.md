@@ -34,7 +34,7 @@ Use the hub's address, not a daemon's. You should see the protocol version, the 
 
 ## Authenticate
 
-The hub accepts its auth cookie or `Authorization: Bearer …`, checked before `initialize`. Browser WebSocket APIs can't set the header, so authorize the browser at `/auth/<token>` and use the cookie. Don't put the token in a WebSocket query parameter.
+The hub accepts its auth cookie or `Authorization: Bearer …`, checked before `initialize`. Browser WebSocket APIs can't set the header, so sign the browser in with a link from `evener hub login-url` and use the cookie. Don't put the token in a WebSocket query parameter.
 
 Use `wss:` or an encrypted private network for remote connections. The token grants full hub access. After [rotating it](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device), replace your secret and reconnect. A paired device receives this same shared token; see [device pairing](device-pairing.md) and the [SDK README](../appwire-client/typescript/README.md).
 

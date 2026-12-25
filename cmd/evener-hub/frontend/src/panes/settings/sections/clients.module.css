@@ -33,6 +33,12 @@
   line-height: var(--line-height-body);
 }
 
+.signIns {
+  composes: stack2 from "../../../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
+  composes: listReset from "../../../styles/surface.module.css";
+}
+
 .steps {
   margin: var(--space-2) 0 0;
   padding-left: var(--space-5);

@@ -57,10 +57,10 @@ evener hub
 It prints a private sign-in link:
 
 ```text
-http://127.0.0.1:9180/auth/<token>
+http://127.0.0.1:9180/auth/code/<code>
 ```
 
-Open it. The link signs this browser in to your hub, so treat it like a password. After that, `http://127.0.0.1:9180` works. If you lose the link, run `evener hub login-url`.
+Open it and press **Sign in**. The link signs in one browser and lasts ten minutes, so keep it private until you use it. After that, `http://127.0.0.1:9180` works. If the link has expired, or to sign in another browser, run `evener hub login-url`.
 
 Only this computer can reach the hub. Closing the browser tab doesn't stop an agent. If the page won't open, see [troubleshooting](troubleshooting.md).
 

@@ -415,6 +415,21 @@ extension WireMethod where Params == DevicePairingParams, Result == DevicePairin
     public static var evenerDevicePairingCancel: WireMethod<DevicePairingParams, DevicePairingStatus> { WireMethod<DevicePairingParams, DevicePairingStatus>("evener/devicePairing/cancel") }
 }
 
+extension WireMethod where Params == NoParams, Result == SignInListResponse {
+    /// Lists the clients that hold their own hub sign-in, the requesting one first.
+    public static var evenerSignInList: WireMethod<NoParams, SignInListResponse> { WireMethod<NoParams, SignInListResponse>("evener/signIn/list") }
+}
+
+extension WireMethod where Params == SignInRevokeParams, Result == EmptyResponse {
+    /// Signs out one client and closes its open connections, the requesting one included.
+    public static var evenerSignInRevoke: WireMethod<SignInRevokeParams, EmptyResponse> { WireMethod<SignInRevokeParams, EmptyResponse>("evener/signIn/revoke") }
+}
+
+extension WireMethod where Params == NoParams, Result == SignInCreateLinkResponse {
+    /// Creates a short-lived link that signs in one browser.
+    public static var evenerSignInCreateLink: WireMethod<NoParams, SignInCreateLinkResponse> { WireMethod<NoParams, SignInCreateLinkResponse>("evener/signIn/createLink") }
+}
+
 extension WireMethod where Params == NavigationReadParams, Result == NavigationReadResponse {
     /// Reads one bounded, revisioned hub navigation resource as a normalized v3 snapshot or delta, optionally conditional on its exact base.
     public static var evenerNavigationRead: WireMethod<NavigationReadParams, NavigationReadResponse> { WireMethod<NavigationReadParams, NavigationReadResponse>("evener/navigation/read") }

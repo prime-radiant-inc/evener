@@ -373,7 +373,7 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 			log.Info(fmt.Sprintf("retire endpoint: %v", removeErr))
 		}
 	}()
-	announceHub(stderr, record, r.runDir, r.hubStateRoot, r.authToken, func() (string, error) {
+	announceHub(ctx, stderr, record, r.runDir, r.hubStateRoot, web.browserSessions.CreateSignInCode, func() (string, error) {
 		return localHostName, localHostNameErr
 	}, distFS())
 	// Warn once per unit and mode when the supervisor's restart would kill
@@ -507,7 +507,7 @@ func parseHubOptions(args []string, stderr io.Writer) (hubOptions, error) {
 		_, _ = fmt.Fprintf(stderr, "\nSubcommands:\n")
 		_, _ = fmt.Fprintf(stderr, "  attach --stdio\tproxy AppWire between the hub's loopback /rpc and stdin/stdout\n")
 		_, _ = fmt.Fprintf(stderr, "  endpoint --json [--config PATH]\tinspect the selected hub without credentials\n")
-		_, _ = fmt.Fprintf(stderr, "  login-url [--config PATH]\tprint a password-like browser login link for the running hub\n")
+		_, _ = fmt.Fprintf(stderr, "  login-url [--config PATH]\tprint a link that signs one browser in to the running hub\n")
 		_, _ = fmt.Fprintf(stderr, "\nEnvironment variables:\n")
 		printHubEnvVars(stderr)
 	}
