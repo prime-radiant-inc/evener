@@ -211,17 +211,17 @@ func TestAgentsDocStoreSerializesSaveThroughItsCommit(t *testing.T) {
 	if got := <-order; got != "first" {
 		t.Fatalf("first commit content = %q, want first", got)
 	}
+	// The first commit callback is still running, so the lock every save takes
+	// must still be held. No other save has started, so only the first can hold it.
+	if store.mu.TryLock() {
+		store.mu.Unlock()
+		t.Fatal("the store released its lock while the first commit was still running")
+	}
 	secondDone := make(chan saveResult, 1)
 	go func() {
 		resp, err := store.Set("second")
 		secondDone <- saveResult{resp: resp, err: err}
 	}()
-	// The first commit callback is still running, so the lock every save takes
-	// must still be held.
-	if store.mu.TryLock() {
-		store.mu.Unlock()
-		t.Fatal("the store released its lock while the first commit was still running")
-	}
 	release()
 	first := <-firstDone
 	second := <-secondDone
