@@ -159,6 +159,9 @@ func (c *Client) asked(s *socket, data string) {
 		}
 		if m.Params.Mutation != "" {
 			c.w.first[m.Params.Mutation] = first
+			if !again && len(m.Params.Input) > 0 {
+				c.spoke = append(c.spoke, c.w.Now())
+			}
 		}
 		a := ask{c.ID, m.Method, m.Params.Ref, string(m.Raw), len(m.Params.Input) > 0 && strings.HasPrefix(m.Params.Input[0].Text, "[answers]"), now, first, c.w.decision(m.Method, c.ID, m.Raw)}
 		s.asks[m.ID.String()] = a

@@ -100,7 +100,7 @@ func (r *Runner) tookBack(m *kernel.Machine) {
 		if died == 0 {
 			continue
 		}
-		r.Ends = append(r.Ends, End{c.ID, died.Microseconds(), "unsynced", c})
+		r.Ends = append(r.Ends, End{c.ID, died.Microseconds(), "unsynced", c, ""})
 		maps.DeleteFunc(l.w.Recorded, func(_ string, s Shown) bool { return s.In == c.ID && (died-s.At).Abs() < unsynced })
 	}
 	for path, b := range l.books {

@@ -977,7 +977,8 @@ type End struct {
 	Session string
 	At      int64
 	Why     string
-	chat    *Chat // of a session whose id is not known yet
+	chat    *Chat  // of a session whose id is not known yet
+	by      string // the client whose person pressed Stop
 }
 
 func (r *Runner) checkCommands(records map[int]*Record) {
@@ -1116,7 +1117,7 @@ func (r *Runner) watchProcesses() {
 		}
 		for _, c := range r.Chats {
 			if c.Daemon == p || slices.Contains(c.daemons, p) {
-				r.Ends = append(r.Ends, End{c.ID, p.Fell.Sub(r.W.Start).Microseconds(), "died", c})
+				r.Ends = append(r.Ends, End{c.ID, p.Fell.Sub(r.W.Start).Microseconds(), "died", c, ""})
 			}
 		}
 	}

@@ -186,6 +186,7 @@ type Client struct {
 	acts     int             // how often its user did something that may change what a list of it shows
 	frames   int             // messages that reached it
 	wrote    []time.Duration // when its user wrote or answered something
+	spoke    []time.Duration // when a message of its user first went out to the hub
 	missed   map[string]any  // the last change of its storage while it was closed
 }
 

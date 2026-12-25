@@ -24,7 +24,13 @@ func (r *Runner) checkStops() {
 			if c == nil { // no program has talked to the hub
 				continue
 			}
-			for _, at := range c.wrote {
+			said := c.wrote
+			if c != r.peer && c.ID != e.by {
+				// What somebody else wrote before the Stop and sent after it is
+				// new to the daemon: it cannot tell that it is the older of the two.
+				said = append(slices.Clone(said), c.spoke...)
+			}
+			for _, at := range said {
 				if at >= stop {
 					next = min(next, at)
 				}

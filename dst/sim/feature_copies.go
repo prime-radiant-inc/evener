@@ -257,7 +257,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		r.files.dropped(left)
 	case "thread/shutdown":
 		if source != nil {
-			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source})
+			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source, ""})
 		}
 	case "thread/fork":
 		s := r.copyFor(from)
@@ -294,8 +294,8 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 			old.Ref = cmp.Or(old.Host, "local") + ":" + old.ID
 		}
 		r.Chats[old.Slot] = &old
-		for _, c := range r.chats() { // copies were made of what it was
-			if c.From == source {
+		for _, c := range r.chats() { // copies were made of what it was, but for one made while the answer was on its way
+			if c.From == source && (c.File == "" || parentOf(c, c.ID) != m.Thread.ID) {
 				c.From = &old
 			}
 		}
