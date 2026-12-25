@@ -477,3 +477,38 @@ func TestClientsLearnOfAClearItsDaemonDiedIn(t *testing.T) {
 	}
 	assertReplacementAnswers(t, read.Thread)
 }
+
+// A client is told under the address it read with. The conversation keeps its
+// ref over a clear while the session that answers has an ID of its own, so each
+// way to name the two hears of a rename, without a daemon to announce it.
+func TestEveryReaderOfAnEndedClearedConversationHearsOfItsNewName(t *testing.T) {
+	conversation := localAppRef(coldPreClearThreadID)
+	for name, address := range map[string]appwire.ThreadReadParams{
+		"the conversation":                  {Ref: conversation},
+		"the conversation and its first ID": {Ref: conversation, ThreadID: coldPreClearThreadID},
+		"the conversation and its session":  {Ref: conversation, ThreadID: coldReplacementThreadID},
+		"the session's own ref":             {Ref: localAppRef(coldReplacementThreadID)},
+		"the session's ID without a ref":    {ThreadID: coldReplacementThreadID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cfg, sources, _ := clearedConversationFixture(t)
+			hub := httptest.NewServer(http.HandlerFunc(newHubAppServer(testWebConfig(t, cfg), sources).ServeWebSocket))
+			t.Cleanup(hub.Close)
+			reader, renamer := dialHubRPCInitialized(t, hub), dialHubRPCInitialized(t, hub)
+			address.Subscribe = true
+			if _, err := reader.ThreadRead(ctx, address); err != nil {
+				t.Fatal(err)
+			}
+			if err := renamer.Request(ctx, appwire.MethodEvenerThreadNameSet, appwire.ThreadNameSetParams{Ref: conversation, Name: "renamed"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			got := awaitThreadNameChanged(ctx, t, name, reader)
+			want := appwire.ThreadNameChangedParams{ThreadID: coldReplacementThreadID, Ref: conversation, Name: "renamed", Source: "user"}
+			if got != want {
+				t.Errorf("name change = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
