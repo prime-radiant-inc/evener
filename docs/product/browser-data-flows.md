@@ -347,6 +347,8 @@ for the background queue.
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
   A Clear with no answer from a stopped session moves to a recovery row that
   [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
+  Messages written after a Clear take the new conversation's instance in
+  IndexedDB before they go out.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. A fork without an answer keeps its `clientMutationId` in page
