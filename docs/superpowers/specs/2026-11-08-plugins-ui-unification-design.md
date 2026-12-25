@@ -1,7 +1,7 @@
 # Plugins UI unification — design
 
-Status: decided with Jesse, 2026-11-08. Visual mockups: `/dev/plugins-mockups`
-(dev route, branch `plugins-ui-mockups`, commit `99cb522` and successors).
+Status: decided with Jesse, 2026-11-08. The visual mockups were a dev
+route, `/dev/plugins-mockups`, removed after the redesign shipped; git history has them.
 This doc records what the mockups show, the decisions behind them, and what
 the implementation must build.
 

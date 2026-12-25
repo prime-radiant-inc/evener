@@ -346,6 +346,10 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	}
 	if restored {
 		candidate := sub
+		// Bind before admission: once admitted, a wake can start the child's
+		// next generation, whose lease a later bind would replace. A resident
+		// child keeps the binding of its last start for the same reason.
+		bindDelegateActivityToOwner(candidate.sess, s.delegateController, started.lease, owner)
 		tracked, inserted, trackErr := owner.subagents.admitReconstructed(candidate, attach)
 		if trackErr != nil {
 			candidate.sess.discardRestoredCandidate()
@@ -364,7 +368,6 @@ func (s *Session) reconstructDelegateAttentionRuntime(owner *Session, started de
 	if restored && owner.delegateRestoreBeforeSideEffects != nil {
 		owner.delegateRestoreBeforeSideEffects(sub.sess)
 	}
-	bindDelegateActivityToOwner(sub.sess, s.delegateController, started.lease, owner)
 	if restored && len(gates) != 0 {
 		if err := gates[0].add(owner, sub, started); err != nil {
 			finishRestore(nil, err)

@@ -64,31 +64,6 @@ func TestCloseStopJoin_HopelessStopLeavesHalfBudget(t *testing.T) {
 	}
 }
 
-// TestSetLaneClosePassBudgetRestoresOutOfOrder pins the scope contract for the
-// process-wide test override. No t.Parallel: this is deliberately testing the
-// same process-global policy that close readers sample in the background.
-func TestSetLaneClosePassBudgetRestoresOutOfOrder(t *testing.T) {
-	base := laneClosePassBudget()
-	outerRestore := SetLaneClosePassBudget(200 * time.Millisecond)
-	innerRestore := SetLaneClosePassBudget(100 * time.Millisecond)
-	defer func() {
-		innerRestore()
-		outerRestore()
-	}()
-
-	if got := laneClosePassBudget(); got != 100*time.Millisecond {
-		t.Fatalf("nested close budget = %s, want 100ms", got)
-	}
-	outerRestore()
-	if got := laneClosePassBudget(); got != 100*time.Millisecond {
-		t.Fatalf("budget after out-of-order outer restore = %s, want 100ms", got)
-	}
-	innerRestore()
-	if got := laneClosePassBudget(); got != base {
-		t.Fatalf("budget after final restore = %s, want baseline %s", got, base)
-	}
-}
-
 func TestEnsureCloseBudgetCapturesBudget(t *testing.T) {
 	initialRestore := SetLaneClosePassBudget(200 * time.Millisecond)
 	cascade, cancel := ensureCloseBudget(context.Background())

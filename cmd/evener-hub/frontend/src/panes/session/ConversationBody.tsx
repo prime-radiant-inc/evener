@@ -4,6 +4,7 @@ import {
   formatQuoteBlock,
   type HarnessDiagnosticReport,
   harnessDiagnosticOf,
+  harnessFailedTitle,
   needsHarnessReconnect,
   resolveEffectiveConfig,
   sessionActionError,
@@ -457,9 +458,12 @@ function LiveConversationBody({
   // status: they are settled facts about the user's undelivered work, and
   // the retired footer strip showed them through ended/closed/notLoaded
   // and restartRequired sessions - hiding their Retry/Edit on those states
-  // would leave the work reachable from nowhere.
+  // would leave the work reachable from nowhere. Input a shut-down session
+  // accepted and never ran is settled in the same way: this row is the only
+  // thing that says it is still waiting.
   const pendingRowsVisible =
     (heldSurfaceLive && pendingEntries.length > 0) ||
+    pendingEntries.some((entry) => entry.state === "held") ||
     blockedRows.length > 0 ||
     canceledRows.length > 0 ||
     recoveryRows.length > 0 ||
@@ -969,6 +973,7 @@ function ConversationStatus({ sessionRef }: { sessionRef: string }) {
   const reconciliationFailed = useThreadsStore((state) => state.mutationReconciliationFailures.has(sessionRef));
   if (!model) return null;
   const reconnectHarness = needsHarnessReconnect(model);
+  const harnessFailure = harnessFailedTitle(model);
   return (
     <>
       <LivenessLine
@@ -988,10 +993,11 @@ function ConversationStatus({ sessionRef }: { sessionRef: string }) {
           and names the reason in the envelope's failure title: the restore
           failure or vendor exit no transcript row explains. Nothing in this
           conversation can restart that generation, so the notice carries the
-          title's own way out ("start a new thread") rather than an action. */}
-      {model.status.type === "systemError" && model.failureTitle && (
+          title's own way out ("start a new thread") rather than an action. A
+          native session's failed turn ends in its own end cap instead. */}
+      {harnessFailure && (
         <InlineNotice live="alert" data-testid="harness-failure-notice">
-          {model.failureTitle}
+          {harnessFailure}
         </InlineNotice>
       )}
       {!reconnectHarness && model.harnessFailure && (

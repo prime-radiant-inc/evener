@@ -436,6 +436,65 @@ func TestRemoteHubMutationStatusForwardsCallerThreadID(t *testing.T) {
 	}
 }
 
+// A turn action names the session by the caller's own ref and threadId. The
+// scripted hub serves a session whose live ID differs from its ref's suffix, as
+// it does after a Clear, and resolves a threadId in preference to the ref.
+func TestRemoteHubActionsReachReplacedSession(t *testing.T) {
+	const live = "replacement"
+	actions := []struct {
+		name, method string
+		invoke       func(ctx context.Context, s *RemoteHubSource, ref, threadID string) error
+	}{
+		{"StartTurn", appwire.MethodTurnStart, func(ctx context.Context, s *RemoteHubSource, ref, threadID string) error {
+			_, err := s.StartTurn(ctx, appwire.TurnStartParams{Ref: ref, ThreadID: threadID, ClientMutationID: "m1", ExpectedInstanceID: live})
+			return err
+		}},
+		{"SteerTurn", appwire.MethodTurnSteer, func(ctx context.Context, s *RemoteHubSource, ref, threadID string) error {
+			_, err := s.SteerTurn(ctx, appwire.TurnSteerParams{Ref: ref, ThreadID: threadID, ClientMutationID: "m1", ExpectedInstanceID: live})
+			return err
+		}},
+		{"InterruptTurn", appwire.MethodTurnInterrupt, func(ctx context.Context, s *RemoteHubSource, ref, threadID string) error {
+			_, err := s.InterruptTurn(ctx, appwire.TurnInterruptParams{Ref: ref, ThreadID: threadID, ClientMutationID: "m1", ExpectedInstanceID: live})
+			return err
+		}},
+		{"ResolveSandboxEscalation", appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, s *RemoteHubSource, ref, threadID string) error {
+			return s.ResolveSandboxEscalation(ctx, appwire.SandboxEscalationResolveParams{Ref: ref, ThreadID: threadID, EscalationID: "esc_1"})
+		}},
+		{"StopDelegate", appwire.MethodEvenerDelegateStop, func(ctx context.Context, s *RemoteHubSource, ref, threadID string) error {
+			_, err := s.StopDelegate(ctx, appwire.DelegateStopParams{Ref: ref, ThreadID: threadID, DelegateID: "dlg_1"})
+			return err
+		}},
+	}
+	addresses := []struct{ name, ref, threadID, wantRef string }{
+		{"ref alone", testControllerRef, "", testRemoteRef},
+		{"ref with the live threadId", testControllerRef, live, testRemoteRef},
+		{"threadId alone", "", live, "local:" + live},
+	}
+	for _, action := range actions {
+		for _, address := range addresses {
+			t.Run(action.name+" by "+address.name, func(t *testing.T) {
+				source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply {
+					return scriptedReply{result: map[string]any{}}
+				})
+				if err := action.invoke(t.Context(), source, address.ref, address.threadID); err != nil {
+					t.Fatal(err)
+				}
+				env := decodeWireEnvelope(t, lastMethodCall(t, calls(), action.method))
+				if env.Ref != address.wantRef {
+					t.Errorf("forwarded ref = %q, want %q", env.Ref, address.wantRef)
+				}
+				target := env.ThreadID
+				if target == "" && env.Ref == testRemoteRef {
+					target = live
+				}
+				if target != live {
+					t.Errorf("forwarded threadId %q names session %q, want the live one %q", env.ThreadID, target, live)
+				}
+			})
+		}
+	}
+}
+
 // TestRemoteHubMutationOutcomeUnknownOnResponseLoss asserts a lost mutation
 // response becomes ErrorMutationOutcomeUnknown while the same loss on a
 // read-only call stays SessionUnavailable.

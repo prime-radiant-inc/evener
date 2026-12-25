@@ -700,8 +700,9 @@ func TestOpenWriterFS_NoCompleteLines(t *testing.T) {
 func TestOpenWriterFS_TruncateFails(t *testing.T) {
 	_, data := makeValidTranscript(t)
 	partial := append(append([]byte{}, data...), []byte("partial-junk-no-nl")...)
-	// OpenFile (0) + 2 reads (1..2) succeed; Truncate lands at index 3.
-	fs := fault.FS(memWithFile(t, partial), fault.FromBytes(faultPlan(3)))
+	// OpenFile (0), 3 reads from the end (1..3) and a read (4) succeed;
+	// Truncate lands at index 5.
+	fs := fault.FS(memWithFile(t, partial), fault.FromBytes(faultPlan(5)))
 	w, err := openWriterFS(fs, faultTranscriptPath)
 	if err == nil {
 		t.Fatal("expected error from faulted partial-line Truncate")
@@ -719,7 +720,8 @@ func TestOpenWriterFS_TruncateFails(t *testing.T) {
 
 func TestOpenWriterFS_SeekToEndFails(t *testing.T) {
 	_, data := makeValidTranscript(t)
-	// Valid file: no truncate, so Seek(end) lands at index 3.
+	// Valid file: one read from the end, one read and no truncate, so Seek(end)
+	// lands at index 3.
 	fs := fault.FS(memWithFile(t, data), fault.FromBytes(faultPlan(3)))
 	w, err := openWriterFS(fs, faultTranscriptPath)
 	if err == nil {

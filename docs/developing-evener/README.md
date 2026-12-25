@@ -143,11 +143,9 @@ changing existing behavior. Reserve a bump for breaking wire changes or required
 behavior that mixed peers cannot provide safely; do not treat a catalog addition
 alone as a reason to raise the version.
 
-Import rules for the TypeScript trees: the web and native apps import the AppWire
-package by name (`@evener/appwire-client`), never by path, and native never
-imports `cmd/evener-hub/frontend/src`. Code both apps need goes in the package,
-as a framework-free store or function with a thin React binding in each app.
-`make lint-package-imports` enforces both.
+Import rule for the TypeScript trees: the web app imports the AppWire package by
+name (`@evener/appwire-client`), never by path. `make lint-package-imports`
+enforces it.
 
 A Go string enum that clients must share joins the generated TypeScript and
 Swift by adding a row to `StringEnums` in `internal/appwiregen/enums.go`: the
@@ -165,12 +163,12 @@ config, so every worktree runs its own checkout's hooks. The one hook today is
 `scripts/hooks/pre-commit`: it formats the staged TypeScript and re-stages it,
 so formatting never reaches review as a finding.
 
-- `mobile-native/src` goes through mobile-native's Biome
-  (`format --write`); `cmd/evener-hub/frontend/src` and
-  `appwire-client/typescript` go through the frontend's (`check --write` with
-  the linter off, which also organizes imports). Each runs from its own tree
-  with its own config and pinned version, never from the repo root.
-- Only staged files are touched, and a tree with nothing staged costs nothing.
+- `cmd/evener-hub/frontend/src` and `appwire-client/typescript` go through the
+  frontend's Biome (`check --write` with the linter off, which also organizes
+  imports). It runs from the frontend directory with that tree's config and
+  pinned version, never from the repo root.
+- Only staged files are touched, and a commit with nothing staged there costs
+  nothing.
   A file with unstaged edits on top of its staged version is refused, because
   re-staging would sweep the edits into the commit.
 - A tree whose `node_modules` has no Biome fails the commit and prints the

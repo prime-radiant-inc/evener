@@ -32,7 +32,7 @@
 // carried has no surface now.
 
 import type { NavigationSessionLocation } from "@evener/appwire-client";
-import { SHUT_DOWN_STATUSES, sessionActionError } from "@evener/appwire-client";
+import { SHUT_DOWN_STATUSES, sessionActionError, sessionTitle } from "@evener/appwire-client";
 import { isNavigationUnavailable } from "@evener/appwire-client/state/navigation";
 import { useState } from "react";
 import { useActivitySidebarOpenFor } from "../../../shell/activitybar/activitySidebarStore";
@@ -179,6 +179,7 @@ export function SessionChrome({
         }
       : undefined;
   if (!model) return null;
+  const title = sessionTitle(model.name, fallbackSession?.title) ?? "";
 
   // Force-stop eligibility mirrors the reach of the retired inline footer
   // button (Session.tsx): any local session that isn't closed, including
@@ -254,10 +255,10 @@ export function SessionChrome({
       closePanesForDeletedSessions(result.deleted);
       if (result.skipped.length > 0) {
         const reason = result.skipped[0]?.reason ?? "still in use";
-        toasts.push("warning", `Couldn't delete "${model.name}": ${reason}`);
+        toasts.push("warning", `Couldn't delete "${title}": ${reason}`);
       }
     } catch (err) {
-      toasts.push("error", sessionActionError(`Couldn't delete "${model.name}"`, err));
+      toasts.push("error", sessionActionError(`Couldn't delete "${title}"`, err));
       throw err;
     }
   };
@@ -312,7 +313,7 @@ export function SessionChrome({
           <SessionMenu
             sessionRef={sessionRef}
             paneId={paneId}
-            title={model.name}
+            title={title}
             triggerLabel="Session actions"
             canRename={model.capabilities.rename}
             canShutdown={model.capabilities.shutdown}
