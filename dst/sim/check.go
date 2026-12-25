@@ -593,7 +593,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		}
 		if s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && kept[s.Marker] == "" && accepted[s.Marker] {
 			w.fault("hidden", fmt.Sprintf("message %s of %s waits in the journal of chat %d, but no client shows it", s.Marker, s.Client, s.Chat))
-		} else if b := r.askedBack(s.Marker); s.Taken && s.Withdrawn == "" && (b == nil || b.stays) && saved[s.Marker] == 0 && kept[s.Marker] == "" {
+		} else if b := r.askedBack(s.Marker); s.Taken && s.Withdrawn == "" && (b == nil || b.stays) && saved[s.Marker] == 0 && kept[s.Marker] == "" && !r.clearedAway(s) {
 			w.fault("lost", fmt.Sprintf("message %s, taken by %s for chat %d, is neither saved nor shown", s.Marker, s.Client, s.Chat))
 		}
 		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) && !r.clearedSince(c, s.At) {
@@ -663,6 +663,14 @@ func (r *Runner) endedSince(c *Chat, from int64) bool {
 func (r *Runner) clearedSince(c *Chat, from int64) bool {
 	return slices.ContainsFunc(r.chats(), func(old *Chat) bool {
 		return old.Gone == "cleared" && old.Of == c.Slot && old.Born.Microseconds() >= from
+	})
+}
+
+// clearedAway reports whether a Clear took a message with it that had not left
+// its device when a Stop held it back. The person saw it wait for a Retry.
+func (r *Runner) clearedAway(s *Submission) bool {
+	return slices.ContainsFunc(r.chats(), func(old *Chat) bool {
+		return old.Gone == "cleared" && old.Of == s.Chat && old.Born.Microseconds() >= s.At && r.stoppedAfter(old, s.Marker)
 	})
 }
 
