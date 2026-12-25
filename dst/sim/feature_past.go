@@ -57,6 +57,8 @@ const (
 	leftJobs  = "jobs"  // a background job that was still running, and a helper of a kind that is retired
 	leftSteer = "steer" // a reminder of the daemon that no turn had taken yet
 	leftPin   = "pin"   // the person had pinned the conversation, when the index knew one machine only
+	leftStar  = "star"  // and had made it a favourite
+	leftShelf = "shelf" // and had archived it
 )
 
 func init() {
@@ -80,10 +82,14 @@ func init() {
 				}
 			}
 			var more []string
-			for _, x := range []string{leftFold, leftJobs, leftSteer, leftPin} {
+			for _, x := range []string{leftFold, leftJobs, leftSteer, leftPin, leftStar, leftShelf} {
 				if r.one(30) {
 					more = append(more, x)
 				}
+			}
+			asks := found.N > shapeText && found.For == endDone && !strings.HasPrefix(said[len(said)-1], waits) && !strings.HasPrefix(said[len(said)-1], claimed) && r.one(40)
+			if asks {
+				said[len(said)-1] = fmt.Sprintf("%s [ask] [say]", markerOf(said[len(said)-1]))
 			}
 			found.Text, found.Mode = strings.Join(said, " | "), strings.Join(more, " ")
 			at := g.at
@@ -92,6 +98,10 @@ func init() {
 			g.at = at
 			g.add(Step{Do: "open", On: s.On, Chat: s.Chat})
 			g.gap()
+			if asks && r.one(70) {
+				g.add(Step{Do: "answer", On: s.On, Chat: s.Chat, N: r.n(2)})
+				g.gap()
+			}
 			s.Do = "send"
 			return 0
 		},
@@ -209,6 +219,15 @@ func (b *oldBook) said(text string, end int) {
 				return
 			}
 			b.speak(marker, round, answer)
+			break
+		}
+		if d.verb == "ask" { // the turn ends here, and the rest follows the answer
+			_, id := mark(0)
+			b.entry("ASSISTANT", "assistant", []any{callPart(id, "ask_user", map[string]any{"questions": []any{map[string]any{
+				"header": "Q " + marker, "question": "which way for " + answer + "?",
+				"options": []any{map[string]any{"label": "left", "description": "go left"}, map[string]any{"label": "right", "description": "go right"}},
+			}}})}, nil)
+			b.results(resultPart(id, "ask_user", "questions posted; answers arrive in the user's reply after your turn ends"))
 			break
 		}
 		content, results := []any{textPart(answer + " running. ")}, []any{}
@@ -403,7 +422,11 @@ func (r *Runner) leftOver(s Step, b *oldBook, j *oldJournal, dir string) error {
 		case leftSteer:
 			err = put("queues/"+b.id+".json", map[string]any{"steering": []any{map[string]any{"text": "<system-reminder>\nThe task list is empty.\n</system-reminder>"}}})
 		case leftPin:
-			err = r.pin(b.id)
+			err = r.old("INSERT OR IGNORE INTO pin_section VALUES ('"+oldPin+"', 'Mine', 'mine', 1, 1)", "INSERT INTO session_pin VALUES ('"+b.id+"', '"+oldPin+"', 1)")
+		case leftStar:
+			err = r.old("INSERT INTO favorite VALUES ('session', '" + b.id + "', 1, 1)")
+		case leftShelf:
+			err = r.old("INSERT INTO archive VALUES ('session', '" + b.id + "', 1, 1)")
 		}
 		if err != nil {
 			return err
@@ -418,22 +441,19 @@ func (r *Runner) index() (*sql.DB, error) {
 	return sql.Open("sqlite", r.W.path("home/.local/state/evener/index.db"))
 }
 
-// pin writes the pin of a conversation into tables that have no column for
-// the machine it is on.
-func (r *Runner) pin(id string) error {
+// old writes into tables that have no column for the machine of a conversation.
+func (r *Runner) old(rows ...string) error {
 	db, err := r.index()
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	for _, x := range []string{
+	for _, x := range append([]string{
 		"CREATE TABLE IF NOT EXISTS archive (kind TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, decided_at INTEGER NOT NULL, PRIMARY KEY (kind, id))",
 		"CREATE TABLE IF NOT EXISTS favorite (kind TEXT NOT NULL, id TEXT NOT NULL, favorited INTEGER NOT NULL, decided_at INTEGER NOT NULL, PRIMARY KEY (kind, id))",
 		"CREATE TABLE IF NOT EXISTS pin_section (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS session_pin (session_id TEXT NOT NULL PRIMARY KEY, section_id TEXT NOT NULL REFERENCES pin_section(id) ON DELETE CASCADE, assigned_at INTEGER NOT NULL)",
-		"INSERT OR IGNORE INTO pin_section VALUES ('" + oldPin + "', 'Mine', 'mine', 1, 1)",
-		"INSERT INTO session_pin VALUES ('" + id + "', '" + oldPin + "', 1)",
-	} {
+	}, rows...) {
 		if _, err := db.Exec(x); err != nil {
 			return fmt.Errorf("write the old index: %w", err)
 		}
@@ -441,29 +461,38 @@ func (r *Runner) pin(id string) error {
 	return nil
 }
 
-// checkPins looks for the pins of the old version. No step takes one away.
+// checkPins looks for what the person had decided under the old version. No
+// step takes it back, though an archived conversation may return by itself.
 func (r *Runner) checkPins(*Evidence) {
+	db, err := r.index()
+	if err != nil {
+		r.W.fault("harness", err.Error())
+		return
+	}
+	defer db.Close()
 	for _, s := range r.Plan.Steps {
-		if s.Do != "found" || !slices.Contains(strings.Fields(s.Mode), leftPin) {
+		if s.Do != "found" {
 			continue
 		}
-		db, err := r.index()
-		if err != nil {
-			r.W.fault("harness", err.Error())
-			return
-		}
 		first := r.Chats[s.Chat].ID
-		for _, c := range r.chats() { // the pin keeps the name from before the conversation was cleared
+		for _, c := range r.chats() { // the decision keeps the name from before the conversation was cleared
 			if c.Of == s.Chat && c.past {
 				first = c.ID
 				break
 			}
 		}
-		var section string
-		err = db.QueryRow("SELECT section_id FROM session_pin WHERE source = '' AND session_id = ?", first).Scan(&section)
-		db.Close()
-		if err != nil || section != oldPin {
-			r.W.fault("lost", fmt.Sprintf("chat %d was pinned by an older version and is not any more: %q %v", s.Chat, section, err))
+		for _, x := range [][3]string{
+			{leftPin, "SELECT section_id FROM session_pin WHERE source = '' AND session_id = ?", oldPin},
+			{leftStar, "SELECT favorited FROM favorite WHERE source = '' AND kind = 'session' AND id = ?", "1"},
+			{leftShelf, "SELECT 'kept' FROM archive WHERE source = '' AND kind = 'session' AND id = ?", "kept"},
+		} {
+			if !slices.Contains(strings.Fields(s.Mode), x[0]) {
+				continue
+			}
+			var now string
+			if err := db.QueryRow(x[1], first).Scan(&now); err != nil || now != x[2] {
+				r.W.fault("lost", fmt.Sprintf("an older version noted %q for chat %d, and that is gone: %q %v", x[0], s.Chat, now, err))
+			}
 		}
 	}
 }
