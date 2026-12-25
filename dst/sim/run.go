@@ -877,6 +877,7 @@ type ViewState struct {
 	Toasts   []string            `json:"toasts"`
 	Pages    []string            `json:"pages"`
 	Listed   map[string][]string `json:"listed"`
+	Folded   bool                `json:"folded"` // a part of that page stands closed
 	Alerts   []string            `json:"alerts"`
 	Projects []struct {
 		Key      string `json:"key"`

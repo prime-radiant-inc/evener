@@ -110,6 +110,9 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 	}
 	pages := map[string]map[string]*sighting{}
 	for page, rows := range v.Listed {
+		if v.Folded { // what ended moves in there
+			continue
+		}
 		n := map[string]int{}
 		for _, x := range rows {
 			n[x] = 1
@@ -264,11 +267,14 @@ func (r *Runner) causeOf(c *Client, g *gaze, what, says string) {
 }
 
 // compareLengths looks for a list that forgets what its user had loaded of it.
-// Nothing that is listed there goes away while the list stands open and nobody
-// touches the client.
+// Nothing that is listed there goes away while all of the list stands open and
+// nobody touches the client.
 func (r *Runner) compareLengths(c *Client, g *gaze, v *ViewState) {
 	lengths := map[string]*length{}
 	for page, rows := range v.Listed {
+		if v.Folded {
+			continue
+		}
 		l := g.lengths[page]
 		if l == nil || l.acts != c.acts || v.Phase != "ready" {
 			l = &length{acts: c.acts}
@@ -298,6 +304,7 @@ func (r *Runner) compareSights(c *Client, g *gaze, where string, shown map[strin
 			r.W.known("a message that was about to run as its daemon died is out of sight until the next one runs", c.ID+", "+where+": "+what)
 		case phone && x.with && away:
 			r.W.known("an iPhone hides waiting messages that are steered together until the model has them", c.ID+", "+where+": "+what)
+		case away && r.W.hadBadDisk(x.gone, x.gone): // what could not be written comes back once it can
 		case !x.told:
 			x.told = true
 			r.W.fault("flicker", fmt.Sprintf("%s, %s: %s", c.ID, where, what))
