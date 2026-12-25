@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -554,8 +556,7 @@ func TestMainExitStatus(t *testing.T) {
 			cmd.Env = append(os.Environ(), "FLUENCY_TEST_MAIN_ARGS="+tc.args)
 			err := cmd.Run()
 			got := 0
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
+			if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 				got = exitErr.ExitCode()
 			} else if err != nil {
 				t.Fatal(err)
@@ -564,5 +565,72 @@ func TestMainExitStatus(t *testing.T) {
 				t.Fatalf("exit status = %d, want %d", got, tc.wantExit)
 			}
 		})
+	}
+}
+
+func TestDefaultModelPrefersTheFluencyModelThenTheEvenerModel(t *testing.T) {
+	t.Setenv(envvars.EVENERFluencyModel.Name, "x/fluency")
+	t.Setenv(envvars.EVENERModel.Name, "a/evener")
+	if got := defaultModel(); got != "x/fluency" {
+		t.Fatalf("defaultModel = %q, want the fluency model", got)
+	}
+	t.Setenv(envvars.EVENERFluencyModel.Name, "")
+	if got := defaultModel(); got != "a/evener" {
+		t.Fatalf("defaultModel = %q, want the evener model", got)
+	}
+	t.Setenv(envvars.EVENERModel.Name, "")
+	if got := defaultModel(); !strings.Contains(got, "/") {
+		t.Fatalf("defaultModel = %q, want a provider/model fallback", got)
+	}
+}
+
+func TestRunRejectsBadFlagsAndUnusableOutputDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, file, "x")
+	for name, args := range map[string][]string{
+		"catalog flag":           {"catalog", "--bad-flag"},
+		"run flag":               {"run", "--bad-flag"},
+		"out directory is file":  {"run", "--out", filepath.Join(file, "child"), "--evener-bin", file},
+		"no repetitions":         {"run", "--repetitions", "0"},
+		"unknown catalog model":  {"catalog", "--model", "bad"},
+		"unreadable probes path": {"run", "--probes-dir", filepath.Join(t.TempDir(), "missing"), "--out", t.TempDir(), "--evener-bin", file},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := run(args); err == nil {
+				t.Fatalf("run(%v) returned nil", args)
+			}
+		})
+	}
+}
+
+func TestBuildEvenerFailsWhenItCannotBuild(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, file, "x")
+	if _, err := buildEvener(filepath.Join(file, "child")); err == nil {
+		t.Fatal("buildEvener returned nil with a file where its output directory belongs")
+	}
+	t.Setenv("PATH", "")
+	if _, err := buildEvener(t.TempDir()); err == nil {
+		t.Fatal("buildEvener returned nil with no go toolchain on PATH")
+	}
+}
+
+func TestCLIProbeCommandBlanksTheOpenAIKeyOnlyWhenAsked(t *testing.T) {
+	res := probeResult{WorkDir: t.TempDir(), StateDir: t.TempDir()}
+	blank := envvars.OpenAIAPIKey.Assignment("")
+	for _, blanked := range []bool{false, true} {
+		cmd, err := cliProbeCommand(context.Background(), runConfig{evenerBin: "evener", model: "openai/m", reasoningEffort: "low", clearOpenAIAPIKey: blanked}, probeFile{Prompt: "p"}, res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(cmd.Env, blank); got != blanked {
+			t.Fatalf("clearOpenAIAPIKey=%v: child env blanks the key = %v", blanked, got)
+		}
+	}
+}
+
+func TestClassifyToolCallIgnoresUnknownTools(t *testing.T) {
+	if inv, test, edit := classifyToolCall("not_a_tool", `{"command":"go test ./..."}`); inv || test || edit {
+		t.Fatalf("classifyToolCall(unknown) = %v %v %v, want none", inv, test, edit)
 	}
 }
