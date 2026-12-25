@@ -13,6 +13,8 @@ import { testThread } from "../threadTestUtils";
 import { resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import {
+  clearOutlineCache,
+  deleteOutlineCacheRefs,
   flushLiveWrite,
   outlineSessionForTests,
   setTranscriptCachePortForTests,
@@ -45,9 +47,11 @@ const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, 
 class ScriptedHub {
   length: number;
   bootGeneration = "1";
+  pageBefore = true;
   reads = 0;
   readonly pages: unknown[] = [];
   client!: FakeClient;
+  private gate = Promise.resolve();
 
   constructor(
     length: number,
@@ -66,6 +70,15 @@ class ScriptedHub {
     return { bootGeneration: this.bootGeneration, epoch: 1, snapshot: { incarnation: "inc", length: this.length } };
   }
 
+  /** Holds reads and pages until the returned function runs. */
+  holdAnswers(): () => void {
+    let release = () => {};
+    this.gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    return release;
+  }
+
   connect(): FakeClient {
     this.client = connectReadyFakeClient((fake) => {
       fake.scriptHandshake({
@@ -74,12 +87,13 @@ class ScriptedHub {
         sourceId: "outline-test",
         features: { threadTurnsList: true, historyOutlineV1: true },
       } as never);
-      fake.on("thread/read", (params) => {
+      fake.on("thread/read", async (params) => {
         this.reads += 1;
+        await this.gate;
         const held = params.heldSnapshot?.length;
         const start = held ?? Math.max(0, this.length - this.windowSize);
         const thread = testThread(REF, held === undefined ? { turns: this.turns(start, this.length) } : {});
-        thread.evener.capabilities = { ...thread.evener.capabilities, pageBefore: true };
+        thread.evener.capabilities = { ...thread.evener.capabilities, pageBefore: this.pageBefore };
         return {
           thread,
           ...this.facts(),
@@ -92,8 +106,9 @@ class ScriptedHub {
               }),
         } as ThreadReadResponse;
       });
-      fake.on("thread/turns/list", ({ before, cursor }) => {
+      fake.on("thread/turns/list", async ({ before, cursor }) => {
         this.pages.push({ before: before?.entry, cursor });
+        await this.gate;
         const end = before?.entry ?? Number(cursor?.split("_")[1]);
         const start = Math.max(0, end - this.pageSize);
         return {
@@ -179,14 +194,37 @@ async function open(hub: ScriptedHub): Promise<void> {
 }
 
 function mount() {
-  const { result } = renderHook(() => useTranscript(REF, "reader"));
+  const { result, rerender } = renderHook(() => useTranscript(REF, "reader"));
   return {
     result,
+    rerender,
     shown: () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id)),
   };
 }
 
 const storedLength = async () => (await disk.getSessionByRef(HUB, REF)).session?.meta.snapshotLength;
+
+/** Quota cleanup sheds this copy for a write of the session the reader is in now. */
+async function evictStoredCopy(): Promise<void> {
+  await disk.readOutlineWindow(HUB, "local:elsewhere", 1, undefined, true);
+  const stored = (await disk.getSessionByRef(HUB, REF)).session;
+  if (!stored) throw new Error("missing stored outline");
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+    throw Object.assign(new Error("full"), { name: "QuotaExceededError" });
+  });
+  const refs = ["local:elsewhere"];
+  await disk.putOutline({
+    hubScope: HUB,
+    cacheKey: "elsewhere",
+    mode: "replace",
+    fence: await disk.readFence(HUB, refs),
+    sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: "other", snapshotLength: 1 },
+    meta: { ...stored.meta, cacheKey: "elsewhere", sessionId: "local:elsewhere", requestedRefs: refs },
+    items: stored.items.slice(0, 1),
+    turns: [],
+  });
+  expect(await storedLength()).toBeUndefined();
+}
 
 /** Fires one timer at a time, so a write settles before its own deadline can. */
 async function runTimersUntilStored(length: number): Promise<void> {
@@ -219,8 +257,11 @@ it.each(["1", "2"])("loads rows from the hub after a reload that cannot save (bo
   refusing = true;
   hub.length = 87;
   hub.bootGeneration = boot;
+  // The saved copy, not the machine's load, decides the read's base.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await open(hub);
   await settleHub();
+  vi.useRealTimers();
   const { result, shown } = mount();
   expect(shown()?.at(-1)).toBe("row_86");
   expect(shown()?.[0]).not.toBe("row_0");
@@ -276,25 +317,7 @@ it("replaces a disk copy that quota cleanup removed under a background session",
   const lease = acquireBackgroundThread(REF);
   await lease.ready;
   await settleOutlineWritesForTests();
-  // The reader is in another session when its refused write sheds this copy.
-  await disk.readOutlineWindow(HUB, "local:elsewhere", 1, undefined, true);
-  const stored = (await disk.getSessionByRef(HUB, REF)).session;
-  if (!stored) throw new Error("missing stored outline");
-  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
-    throw Object.assign(new Error("full"), { name: "QuotaExceededError" });
-  });
-  const refs = ["local:elsewhere"];
-  await disk.putOutline({
-    hubScope: HUB,
-    cacheKey: "elsewhere",
-    mode: "replace",
-    fence: await disk.readFence(HUB, refs),
-    sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: "other", snapshotLength: 1 },
-    meta: { ...stored.meta, cacheKey: "elsewhere", sessionId: "local:elsewhere", requestedRefs: refs },
-    items: stored.items.slice(0, 1),
-    turns: [],
-  });
-  expect(await storedLength()).toBeUndefined();
+  await evictStoredCopy();
 
   await threadsStore.getState().ensureThread(REF);
   const { result, shown } = mount();
@@ -386,4 +409,90 @@ it("extends a reader's own page with the hub's rows and keeps it when saving res
   });
   expect(await storedLength()).toBe(146);
   expect(shown()?.[0]).toBe("row_0");
+});
+
+it("keeps a reader's own page when its disk copy is gone, until the hub's rows replace it", async () => {
+  const hub = new ScriptedHub(145);
+  await open(hub);
+  session().readerPageSize = 60;
+  const { result, shown } = mount();
+  await act(() => result.current.loadOlder());
+  expect(shown()).toEqual(ids(45, 145));
+  await evictStoredCopy();
+  const release = hub.holdAnswers();
+  let older: Promise<void> | undefined;
+  await act(async () => {
+    older = result.current.loadOlder();
+    await settleHub();
+  });
+  expect(shown()).toEqual(ids(45, 145));
+  await act(async () => {
+    release();
+    await older;
+    await settleHub();
+  });
+  await waitFor(async () => expect(await storedLength()).toBe(145));
+  // The hub's window fills the pane up to its bound of two chunks.
+  expect(shown()).toEqual(ids(25, 145));
+  await act(() => result.current.loadOlder());
+  expect(shown()?.[0]).toBe("row_0");
+});
+
+it.each([
+  { name: "the cache is cleared", retire: () => clearOutlineCache() },
+  { name: "the conversation is cleared or deleted", retire: () => deleteOutlineCacheRefs([REF]) },
+])("drops a page that outlived its disk copy when $name", async ({ retire }) => {
+  const hub = new ScriptedHub(145);
+  await open(hub);
+  session().readerPageSize = 60;
+  const { result, rerender, shown } = mount();
+  await act(() => result.current.loadOlder());
+  await evictStoredCopy();
+  hub.holdAnswers();
+  await act(async () => {
+    void result.current.loadOlder();
+    await settleHub();
+  });
+  expect(shown()).toEqual(ids(45, 145));
+  await act(async () => {
+    await retire();
+  });
+  rerender();
+  expect(shown()).toEqual(ids(105, 145));
+});
+
+it("loads rows of a session the hub cannot page by position", async () => {
+  const hub = new ScriptedHub(85);
+  hub.pageBefore = false;
+  await open(hub);
+  const { result, shown } = mount();
+  expect(shown()).toEqual(ids(45, 85));
+  refusing = true;
+  await act(() => appendAndWrite(hub));
+  if (result.current.hasOlder) await act(() => result.current.loadOlder());
+  expect(shown()).toEqual(ids(0, 86));
+  expect(result.current.hasOlder).toBe(false);
+});
+
+it("pages on from the oldest row memory held when a full window fills the disk copy", async () => {
+  const hub = new ScriptedHub(300, 100, 70);
+  refusing = true;
+  await open(hub);
+  await threadsStore.getState().loadOlderTurns(REF);
+  expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.id).toBe("row_130");
+  await appendAndWrite(hub);
+  refusing = false;
+  await threadsStore.getState().refreshThread(REF);
+  await settleHub();
+  expect(await storedLength()).toBe(301);
+  const pages = hub.pages.length;
+  const { result, shown } = mount();
+  for (let page = 0; page < 8 && result.current.hasOlder; page += 1) {
+    await act(async () => {
+      await result.current.loadOlder();
+      await settleHub();
+    });
+  }
+  expect(shown()).toEqual(ids(0, 301));
+  expect(hub.pages.length).toBeGreaterThan(pages);
 });

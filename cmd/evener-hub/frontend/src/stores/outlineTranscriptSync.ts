@@ -1210,8 +1210,9 @@ function pauseOutlineSession(
     session.fence = NO_CACHE_FENCE;
     return;
   }
-  // No predecessor is left for a delta. The repair reads and writes a full window.
-  if (outcome === "session-missing") session.cacheWritten = false;
+  // No held cut reaches a copy that is gone, so the repair reads and writes a
+  // full window. Displayed pages stay usable: only Clear and deletion retire them.
+  if (outcome === "session-missing") session.cacheSnapshotLength = Number.POSITIVE_INFINITY;
   if (session.repairTimer === undefined) requestOutlineRepair(session, client, OUTLINE_REPAIR_RETRY_MS);
 }
 
@@ -1463,8 +1464,10 @@ async function commitOutlineReadNow(
   // keeps its own completeness and older cursor; any other read states its own.
   const keepsPaging = mergesWindow && input.response.olderCursor !== undefined;
   if (!deltaOnly && !keepsPaging) {
-    session.outlineComplete = input.response.olderCursor === undefined;
-    session.olderCursor = input.response.olderCursor;
+    // The write takes the model's rows, which can reach further back than the
+    // response's window. Only the model's cursor borders them.
+    session.outlineComplete = input.model.olderCursor === undefined;
+    session.olderCursor = input.model.olderCursor;
   }
   // The durable header records the row's frontier, not the window's.
   if (!deltaOnly) session.header = headerForSession(session, input.model, Date.now());
