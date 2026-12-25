@@ -389,6 +389,8 @@ has goes when a read replaces the held history. Live rows are never part of the
 held history, also when a read or an older page is merged while they show: only
 the overlay ends them, so a row merged into the history would stand beside the
 recorded one for good.
+A row that a client holds without a transcript key, from an older daemon, is the
+row that an update names by its key if both carry the same id.
 
 Recording an entry also drops the live fragments the daemon has yet to publish
 for it. A reply recorded before its first fragment is published has no live
