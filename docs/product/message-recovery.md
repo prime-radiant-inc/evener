@@ -560,6 +560,13 @@ and their warning goes with the first try that storage accepts. When the place t
 reopen after a restart cannot be saved, each try saves the screen and the hub in
 front at that moment, never the ones the first try refused.
 
+The unsaved shortcut changes of the hub settings are read again the same way, with
+or without a connection, and the unsaved detail-level changes while there is one.
+On a connection, the hub's values follow the first read that works, without **Check current shortcuts**. Changes
+stay closed until then, so no read replaces a newer edit, and what was typed in
+the shortcut editor stays there. A saved change that was read but makes no sense
+still waits for **Discard unreadable draft**.
+
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of
 re-appending it, so reconciliation leaves the goal composition alone and `/goal`
