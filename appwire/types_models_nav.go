@@ -606,11 +606,11 @@ type ThreadResyncParams struct {
 }
 
 // WarningParams is the params shape for the warning notification: a
-// non-fatal diagnostic, also used for cancelled turns and relay-attach
-// failures. Message/Source/Title/Hint are the human-facing diagnostic;
-// Warning carries the raw producer-side event payload and Cause the
-// structured error cause (present only on the cancelled-turn path), neither
-// of which has a UI consumer today.
+// non-fatal diagnostic, also used for cancelled turns.
+// Message/Source/Title/Hint are the human-facing diagnostic; Warning carries
+// the raw producer-side event payload and Cause the structured error cause
+// (present only on the cancelled-turn path), neither of which has a UI
+// consumer today.
 //
 // A genuine turn failure sends no warning at all — only a failed
 // turn/completed carrying the same diagnostic on its TurnError — so clients
