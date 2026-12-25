@@ -78,7 +78,7 @@ function organized(doc) {
   }
   for (const row of findAll(doc, "[data-project-key]")) {
     const project = propsAbove(row, (p) => p.node?.project !== undefined)?.node.project;
-    if (project !== undefined) projects.push({ key: project.key, name: project.name, ...(project.favorite ? { favorite: true } : {}) });
+    if (project !== undefined) projects.push({ key: project.key, name: project.name, ...(project.favorite ? { favorite: true } : {}), ...(row.closest("[role=treeitem]")?.getAttribute("aria-expanded") === "false" ? { folded: true } : {}) });
   }
   return { ...(pins.size === 0 ? {} : { pins: [...pins.values()] }), ...(projects.length === 0 ? {} : { projects }) };
 }

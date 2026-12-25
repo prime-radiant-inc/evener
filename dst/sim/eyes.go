@@ -106,7 +106,16 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		for _, s := range v.Sessions {
 			n[s.Ref]++
 		}
-		r.compareSights(c, g, "a session in the list", g.list, n, nil, false, noticed)
+		// A project folds itself once nothing in it works, and hides there what has no daemon.
+		hidden := map[string]bool{}
+		for _, p := range v.Projects {
+			for ref := range g.list {
+				if ch := r.chatOf(ref); p.Folded && n[ref] == 0 && (ch == nil || ch.Daemon == nil || ch.Daemon.Exited) {
+					hidden[ref] = true
+				}
+			}
+		}
+		r.compareSights(c, g, "a session in the list", g.list, n, hidden, false, noticed)
 	}
 	pages := map[string]map[string]*sighting{}
 	for page, rows := range v.Listed {
