@@ -620,11 +620,11 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	})
 }
 
-var question = regexp.MustCompile(`^\[answers\]\n1\. \[Q (\S+)\]`)
+var answerTo = regexp.MustCompile(`^\[answers\]\n1\. \[Q (\S+)\]`)
 
 // answers is the message whose question a text answers, or nothing.
 func answers(text string) string {
-	if m := question.FindStringSubmatch(text); m != nil {
+	if m := answerTo.FindStringSubmatch(text); m != nil {
 		return m[1]
 	}
 	return ""
