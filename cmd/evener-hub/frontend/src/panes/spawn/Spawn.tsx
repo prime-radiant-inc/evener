@@ -36,6 +36,7 @@ import {
   schemaPathKind,
   selectedPluginNames,
   slashCommandInvocation,
+  stripMarkerAt,
   type TextSplice,
   withPluginSelection,
 } from "@evener/appwire-client";
@@ -105,6 +106,7 @@ import { FileCompletionMenu } from "../session/composer/FileCompletionMenu";
 import { SkillEditor, type SkillEditorHandle, type SkillEditorValue } from "../session/composer/SkillEditor";
 import { SlashCompletionMenu } from "../session/composer/SlashCompletionMenu";
 import { maskSkillAtoms } from "../session/composer/skillDocument";
+import { UnbackedAttachmentNotice } from "../session/composer/UnbackedAttachmentNotice";
 import { resolveCompletionTokens, useFileCompletion } from "../session/composer/useFileCompletion";
 import { useSlashCompletion } from "../session/composer/useSlashCompletion";
 import {
@@ -143,19 +145,26 @@ import {
   setGlobalLastWorkingDir,
   sweepStaleModels,
 } from "./spawnDefaults";
+import { completeLaunch, holdsUnkeptSettings } from "./spawnDraftStorage";
 import {
   applySpawnURL,
   carryPendingShare,
   controllerDefaultDirectory,
+  holdDraftSaving,
   markModelChoice,
+  namesUnansweredStart,
   prepareShareAppend,
   reseedSpawnDirectory,
+  resumeDraftSaving,
   retargetSpawnDraft,
   type SpawnDraft,
+  savedFormHoldsShare,
   selectSpawnDirectory,
   setDraftField,
+  settleStartedForm,
   shareIsPlaced,
   spawnDraftsStore,
+  startFormKey,
   updateSpawnPrompt,
   useDraftField,
   withoutPlacedShares,
@@ -174,6 +183,7 @@ import {
   type SpawnRequest,
   type StartFailureContext,
   spawnRequestFingerprint,
+  splitSpawnRequest,
   startThread,
 } from "./startThread";
 import { usePluginPreview } from "./usePluginPreview";
@@ -444,7 +454,12 @@ function SpawnForm({
   // This is the same `sources.length > 0` gate component 06b's `submittedSource`
   // reads, so both branches agree on the wire value in every case.
   const chosenSource = sources.find((candidate) => candidate.id === source);
-  const hostChoice = chosenSource?.online ? chosenSource.id : "local";
+  // A form whose start has no answer yet does not fall back: the machine may have
+  // made that session, and only the same request finds it again. Start waits for
+  // the machine, or the person chooses another one.
+  const keepsStart = useStore(draft.fields, (fields) => namesUnansweredStart(fields, draft.cwd));
+  const startHostAway = sources.length > 0 && keepsStart && !isLocalHost(source) && !chosenSource?.online;
+  const hostChoice = chosenSource?.online || startHostAway ? source : "local";
   // `sources` is empty both while the manifest loads (and if it never arrives)
   // and when it genuinely lists no remote host, so its emptiness is not
   // evidence the draft's host is gone. Until the manifest lists the sources,
@@ -458,8 +473,11 @@ function SpawnForm({
     // Guarded on a loaded manifest: while the sources are still in flight
     // hostChoice is a provisional "local", and rewriting the draft then would
     // discard a persisted remote host that is merely still loading.
-    if (sources.length > 0 && source !== hostChoice) setSource(hostChoice);
-  }, [sources.length, source, hostChoice, setSource]);
+    if (sources.length > 0 && source !== hostChoice) {
+      holdDraftSaving(draft);
+      setSource(hostChoice);
+    }
+  }, [draft, sources.length, source, hostChoice, setSource]);
 
   // The explicit attach trigger (component 06's Connect action). A configured
   // host with no live channel is listed offline and its spawn option is
@@ -676,6 +694,8 @@ function SpawnForm({
   const [commandNames] = useDraftField(draft, "commandNames");
   const [mentions] = useDraftField(draft, "mentions");
   const [stagedImageRanges] = useDraftField(draft, "stagedImageRanges");
+  const [missingAttachments] = useDraftField(draft, "missingAttachments");
+  const [omittedForm, setOmittedForm] = useDraftField(draft, "omittedForm");
   const [selectionRestoreRevision] = useDraftField(draft, "selectionRestoreRevision");
   const [restoreEpoch, setRestoreEpoch] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: project and URL changes authoritatively replace the editor document
@@ -701,7 +721,9 @@ function SpawnForm({
   // The one host list is shared by the quiet-row disclosure and the phone
   // Sheet. The manifest labels every source, including the hub itself
   // ("<hostname> (hub)"), so the picker renders those rows directly.
-  const showHostPicker = displaySources.some((candidate) => candidate.id !== "local");
+  // A form that waits for a machine the manifest no longer lists still needs the
+  // picker, to choose another one.
+  const showHostPicker = startHostAway || displaySources.some((candidate) => candidate.id !== "local");
   const displayHostLabel =
     displaySources.find((candidate) => candidate.id === displayHostChoice)?.label ?? displayHostChoice;
   const cwd = draft.cwd;
@@ -831,10 +853,10 @@ function SpawnForm({
   // confirm can race this effect.
   const createDialogHostRef = useRef(submittedSource);
   useEffect(() => {
-    if (createDialogHostRef.current === submittedSource) return;
+    if (createDialogHostRef.current === submittedSource && !startHostAway) return;
     createDialogHostRef.current = submittedSource;
     closeCreateDialog();
-  }, [submittedSource, closeCreateDialog]);
+  }, [submittedSource, startHostAway, closeCreateDialog]);
   // The working directory a new session is seeded with belongs to the machine
   // the session starts on - the cwd half of the same owner model the create
   // dialog above, the branch readout, and the plugin/model gates follow. A
@@ -950,6 +972,7 @@ function SpawnForm({
     for (const retained of spawnDraftsStore.getState().drafts.values()) {
       if (retained.fields.getState().pendingShares.some((share) => share.id === id)) return;
     }
+    if (savedFormHoldsShare(id)) return;
     const current = draft.fields.getState();
     if (files.length === 0) {
       const { prompt, start } = prepareShareAppend(draft, text);
@@ -1106,6 +1129,7 @@ function SpawnForm({
   function selectHost(id: string): void {
     if (busyRef.current) return;
     setSource(id);
+    resumeDraftSaving(draft);
   }
   function openHostsSettings(): void {
     navigate("/settings/hosts");
@@ -1826,6 +1850,17 @@ function SpawnForm({
     .join(" ");
   const [catalogRetryRevision, setCatalogRetryRevision] = useState(0);
   const retryHostCatalogs = useCallback(() => setCatalogRetryRevision((revision) => revision + 1), []);
+  // What the form asked a machine that was away has failed, and its return is no
+  // change of host that would ask again.
+  const awayHostRef = useRef<string | null>(null);
+  const retryProviderSetup = providerSetup.retry;
+  useEffect(() => {
+    const returned = !startHostAway && awayHostRef.current === submittedSource;
+    awayHostRef.current = startHostAway ? submittedSource : null;
+    if (!returned) return;
+    retryHostCatalogs();
+    void retryProviderSetup();
+  }, [startHostAway, submittedSource, retryHostCatalogs, retryProviderSetup]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: catalogRetryRevision is a trigger-only dep - Retry bumps it to read both catalogs again
   useEffect(() => {
     let active = true;
@@ -2863,7 +2898,7 @@ function SpawnForm({
       finishBusy();
       return;
     }
-    const spawnReq: SpawnRequest = {
+    const resolvedReq: SpawnRequest = {
       cwd,
       harness: harness || undefined,
       source: submittedSource,
@@ -2886,22 +2921,43 @@ function SpawnForm({
         manager,
       }),
     };
+    const hubFeatures = client.initializeResult?.features;
     const supportsStartIdempotency =
-      client.initializeResult?.features?.threadStartIdempotency === true &&
+      hubFeatures?.threadStartIdempotency === true &&
       (isLocalHost(submittedSource) || chosenSource?.threadStartIdempotency === true);
+    // Nobody has said yet whether the hub or the host takes a key. That is no
+    // reason to let go of one an unanswered start went out under.
+    const startIdempotencyUnknown =
+      hubFeatures === undefined ||
+      (hubFeatures.threadStartIdempotency === true && !isLocalHost(submittedSource) && sources.length === 0);
+    const form = startFormKey(
+      cwd,
+      { ...latestFields, source: submittedSource, prompt, skillNames, commandNames, mentions },
+      submission.attachments,
+    );
+    const existing = draft.fields.getState().pendingStart;
+    // A key from a saved form or an unanswered start goes back with the request it
+    // went out with: what the hub defaults fill in may not have loaded again, or
+    // may have changed.
+    const { composition, launch } = splitSpawnRequest(resolvedReq);
+    const repeatsForm =
+      existing !== null && (existing.fingerprint === null || existing.uncertain) && existing.form === form;
+    const spawnReq: SpawnRequest = repeatsForm
+      ? { ...completeLaunch(existing.launch, latestFields.advancedOverrides), ...composition }
+      : resolvedReq;
+    const fingerprint = spawnRequestFingerprint(spawnReq);
+    const repeatsExisting = existing !== null && (repeatsForm || existing.fingerprint === fingerprint);
     let clientMutationId: string | undefined;
     let retriesUncertainStart = false;
-    if (supportsStartIdempotency) {
-      const fingerprint = spawnRequestFingerprint(spawnReq);
-      const existing = draft.fields.getState().pendingStart;
-      if (existing?.fingerprint === fingerprint) {
-        clientMutationId = existing.clientMutationId;
-        retriesUncertainStart = existing.uncertain;
-      } else {
-        clientMutationId = createSecureUUID();
-        draft.fields.setState({ pendingStart: { clientMutationId, fingerprint, uncertain: false } });
-      }
-    } else if (draft.fields.getState().pendingStart !== null) {
+    if (repeatsExisting && (supportsStartIdempotency || startIdempotencyUnknown)) {
+      clientMutationId = existing.clientMutationId;
+      retriesUncertainStart = existing.uncertain;
+    } else if (supportsStartIdempotency) {
+      clientMutationId = createSecureUUID();
+      // Saved with the form before the request leaves, so a page that ends here
+      // still knows the key.
+      draft.fields.setState({ pendingStart: { clientMutationId, fingerprint, uncertain: false, form, launch } });
+    } else if (existing !== null) {
       draft.fields.setState({ pendingStart: null });
     }
     let ref: string;
@@ -2926,20 +2982,35 @@ function SpawnForm({
       });
       return;
     }
-    // A launch draft lives only in this document. Its App Group file protects
-    // the prompt until the person starts the session and the hub accepts it.
+    // The App Group file keeps a share until the person starts the session and
+    // the hub accepts it.
     // Every share the launch placed is acknowledged on its own: each owns a
     // separate App Group copy, so one share's receipt never stands for another's.
     const placedShareIds = builtinMatch ? [] : submission.shareIds;
     for (const id of placedShareIds) tellIPhoneHost({ type: "sharePlaced", path: "/new", id });
-    // Availability is one-shot. A newer change made while start was pending
-    // belongs to the next launch and must survive this one's cleanup.
-    if (draft.fields.getState().sessionInstances === latestSessionInstances) {
-      draft.fields.setState({ sessionInstances: null });
-    }
-    draft.fields.setState({
-      pendingStart: null,
-      pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
+    // Reset transient form state on success, before navigating away (floor
+    // §1.14 L186: the pending-attachment bag is cleared and the paste
+    // marker-counter reset). The spawn pane is a dockview singleton that can
+    // still be mounted behind the session pane this navigates to, so without
+    // this an already-sent prompt/image stays staged and re-sendable if the
+    // user returns to it. Sticky defaults (harness/model/cwd/access
+    // mode, floor §1.9-§1.10) are deliberately left untouched - only the
+    // one-shot prompt/attachments reset.
+    settleStartedForm(draft, clientMutationId, () => {
+      // Availability is one-shot. A newer change made while start was pending
+      // belongs to the next launch and must survive this one's cleanup.
+      if (draft.fields.getState().sessionInstances === latestSessionInstances) {
+        draft.fields.setState({ sessionInstances: null });
+      }
+      draft.fields.setState({
+        pendingStart: null,
+        omittedForm: null,
+        pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
+      });
+      if (draft.fields.getState().promptRevision === submission.revision) {
+        updatePrompt("");
+      }
+      attachments.clearSubmitted(submission.submittedMarkers);
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set
@@ -2964,18 +3035,6 @@ function SpawnForm({
       // later local spawn reads.
       remoteLaunch,
     });
-    // Reset transient form state on success, before navigating away (floor
-    // §1.14 L186: the pending-attachment bag is cleared and the paste
-    // marker-counter reset). The spawn pane is a dockview singleton that can
-    // still be mounted behind the session pane this navigates to, so without
-    // this an already-sent prompt/image stays staged and re-sendable if the
-    // user returns to it. Sticky defaults (harness/model/cwd/access
-    // mode, floor §1.9-§1.10) are deliberately left untouched - only the
-    // one-shot prompt/attachments reset.
-    if (draft.fields.getState().promptRevision === submission.revision) {
-      updatePrompt("");
-    }
-    attachments.clearSubmitted(submission.submittedMarkers);
     if (draft.fields.getState().pluginSelection === pluginSelection) {
       handlePluginSelectionChange({ mode: "default" });
     }
@@ -3011,7 +3070,7 @@ function SpawnForm({
 
   async function handleSpawn(): Promise<void> {
     // kata 61v2: busyRef, not `busy` state - see its declaration for why.
-    if (busyRef.current) return;
+    if (busyRef.current || startHostAway) return;
     // kata xgk8: the Start button is already disabled in this state, but the
     // ⌘/Ctrl+Enter chord (handlePromptKeyDown) reaches this function directly
     // - a submit that CANNOT succeed must never fire regardless of path in.
@@ -3033,7 +3092,7 @@ function SpawnForm({
     // A staged file this target cannot take must never ride the launch. The
     // notice beside the draft says why; the chord reaches this function with
     // no disabled control to stop it.
-    if (fileStartBlocked) return;
+    if (fileStartBlocked || hasUnbackedReference) return;
     if (attachments.hasPending) {
       toasts.push("error", "Attachment is still processing.");
       return;
@@ -3103,7 +3162,15 @@ function SpawnForm({
     // held briefly, never dead-ended, and the same reasoning as handleSpawn's
     // applies (the state is already explained, and a repeating chord must not
     // stack toasts).
-    if (hostCatalogPending || modelHostPending || harnessUnavailable || fileStartBlocked) return;
+    if (
+      startHostAway ||
+      hostCatalogPending ||
+      modelHostPending ||
+      harnessUnavailable ||
+      fileStartBlocked ||
+      hasUnbackedReference
+    )
+      return;
     startBusy();
     const submission = captureLaunchPrompt();
     const ownsLaunchView = captureLaunchView();
@@ -3178,15 +3245,34 @@ function SpawnForm({
       client?.initializeResult?.features?.fileInput) === true;
   const canStartWithFiles =
     controllerFileInput && harnessesHostSettled === submittedSource && selectedHarness?.fileInput === true;
+  // References the saved form staged whose bytes did not come back with it.
+  const unbackedReferences = (stagedImageRanges ?? []).filter((range) => {
+    const key = attachmentMarkerKey(range.kind, range.marker);
+    return (
+      missingAttachments.includes(key) &&
+      !attachments.items.some((item) => attachmentMarkerKey(item.kind, item.marker) === key)
+    );
+  });
+  const hasUnbackedReference = unbackedReferences.length > 0;
+  const settingsNotKept = omittedForm !== null && !holdsUnkeptSettings({ advancedOverrides, advancedValues });
+  function removeUnbackedReferences(): void {
+    for (const range of [...unbackedReferences].reverse()) {
+      const { text, cursor } = textEditor.read();
+      const stripped = stripMarkerAt(text, cursor, range);
+      textEditor.write(stripped.value, stripped.cursor ?? cursor, undefined, stripped.splice);
+    }
+  }
   const fileStartBlocked = nativeSettings ? carriesFiles && !canStartWithFiles : attachments.items.length > 0;
   const startBlocked =
     busy ||
+    startHostAway ||
     modelRequired ||
     sessionModelExcluded ||
     providerRequired ||
     providerInstancesPending ||
     pluginSelectionBlocked ||
     fileStartBlocked ||
+    hasUnbackedReference ||
     harnessUnavailable ||
     hostCatalogPending ||
     modelHostPending ||
@@ -3194,25 +3280,27 @@ function SpawnForm({
   const startBlockedReason =
     !startBlocked || busy
       ? undefined
-      : harnessUnavailable
-        ? `This host hasn't offered ${harness}. Choose an available harness to start.`
-        : providerRequired
-          ? "Connect a provider to start."
-          : modelRequired || sessionModelExcluded
-            ? "Choose a model to start."
-            : explicitSelectionLoading
-              ? "Waiting for the host to answer; Start is available when it does."
-              : pluginSelectionBlocked
-                ? "Resolve the plugin selection to start."
-                : fileStartBlocked
-                  ? "This session can't take file attachments. Remove them to start."
-                  : memoryOffHeld
-                    ? memoryOffUnoffered
-                      ? "The chosen host can't turn memory off for this session. Clear the Memory choice to start."
-                      : "Waiting for the host to answer; Start is available when it does."
-                    : hostCatalogPending || modelHostPending
-                      ? "Waiting for the host to answer; Start is available when it does."
-                      : undefined;
+      : startHostAway
+        ? "Waiting for the host to answer; Start is available when it does."
+        : harnessUnavailable
+          ? `This host hasn't offered ${harness}. Choose an available harness to start.`
+          : providerRequired
+            ? "Connect a provider to start."
+            : modelRequired || sessionModelExcluded
+              ? "Choose a model to start."
+              : explicitSelectionLoading
+                ? "Waiting for the host to answer; Start is available when it does."
+                : pluginSelectionBlocked
+                  ? "Resolve the plugin selection to start."
+                  : fileStartBlocked
+                    ? "This session can't take file attachments. Remove them to start."
+                    : memoryOffHeld
+                      ? memoryOffUnoffered
+                        ? "The chosen host can't turn memory off for this session. Clear the Memory choice to start."
+                        : "Waiting for the host to answer; Start is available when it does."
+                      : hostCatalogPending || modelHostPending
+                        ? "Waiting for the host to answer; Start is available when it does."
+                        : undefined;
   const cwdSplit = cwd ? splitDirectoryPath(cwd) : null;
   const customHarnessLabel =
     harness !== "" && harness !== "evener"
@@ -3527,6 +3615,32 @@ function SpawnForm({
         {fileStartBlocked && (
           <InlineNotice tone="danger" live="off" data-testid="spawn-file-unsupported">
             This harness can't take the staged attachments. Remove them to start, or choose a harness that accepts them.
+          </InlineNotice>
+        )}
+        {hasUnbackedReference && (
+          <UnbackedAttachmentNotice
+            data-testid="spawn-unbacked-attachment"
+            references={unbackedReferences}
+            acceptsAttachments={acceptsAttachments}
+            onRemove={removeUnbackedReferences}
+          />
+        )}
+        {settingsNotKept && (
+          <InlineNotice
+            live="off"
+            data-testid="spawn-settings-not-kept"
+            action={
+              <IconButton
+                label="Dismiss notice"
+                icon={<CloseIcon />}
+                variant="quiet"
+                size="sm"
+                data-testid="spawn-settings-not-kept-dismiss"
+                onClick={() => setOmittedForm(null)}
+              />
+            }
+          >
+            Environment values and inline MCP servers are not kept in the browser and must be entered again.
           </InlineNotice>
         )}
         {startDiagnostic && (

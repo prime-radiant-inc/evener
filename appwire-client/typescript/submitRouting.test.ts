@@ -252,9 +252,9 @@ test("drainQueue needs a queue to drain on top of the drain rule", () => {
   expect(sessionControls("active", { ...caps, steer: false }, 1).reason.drainQueue).toBe(STEER_UNAVAILABLE);
 });
 
-test("isQueueParked: a resting session with messages still queued, which only a Stop leaves", () => {
+test("isQueueParked: a resting session with messages still queued", () => {
   expect(isQueueParked("idle", 2)).toBe(true);
-  // A Stop's parked queue survives a failed turn.
+  // A parked queue survives a failed turn.
   expect(isQueueParked("systemError", 1)).toBe(true);
   expect(isQueueParked("idle", 0)).toBe(false);
   // Queued behind a running turn or a pending question is waiting, not parked.

@@ -129,6 +129,20 @@ when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
+A session's own daemon and the hub beside it send a read's answer after every
+update the answer contains and before every later one. A hub that forwards the
+read to [another machine's hub](remote-sessions.md) gets answers and updates by
+separate paths, so later updates can reach a client before the older answer.
+The web client therefore keeps what arrives during a read.
+A `history/updated` of the answer's boot generation, epoch and incarnation with
+a greater `snapshot.length` is not in the answer. Once there is one, it folds
+everything that arrived during the read onto the answer in order, except the
+updates the answer contains and text appended to a live row that began before
+the read. Rows merge by version, so a repeated row changes nothing. Without such
+an update the answer alone stands. An answer from saved history gives no order
+against live updates and drops them. The shared rule is `notificationsPastRead`
+in the [reducer](../../appwire-client/typescript/reducer.ts).
+
 An outline read trims `thread.evener.diagnostics` to the fields outline clients
 read: live daemons return `commands`, `tools`, `plugins`, `skills`, `turnSlots`,
 and non-terminal `delegates`, omitting terminal `delegates`, `jobs`, `watches`,
@@ -284,7 +298,10 @@ continue from them.
 
 `evener/thread/history/read` and `evener/thread/history/turns/list` take the
 existing read and page parameters and add serving facts to their results.
-The shared browser/native client upgrades history requests to these methods.
+The shared browser/native client and the iPhone upgrade history requests to these
+methods. A hub that does not know them is asked with the plain ones for as long as
+that connection lasts; the next connection may lead to an updated hub, which is
+asked anew.
 Manager history reads use them too. Content selection and subscription rules
 above are unchanged.
 
@@ -439,6 +456,10 @@ daemon publishes that entry in `history/updated` before sending the round's
 ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
+
+A provider can give a tool call the id of a call in an earlier round. The later
+call has its own live state from its start until its own result is recorded, also
+when the earlier round's end reaches the overlay after the later call's entry.
 
 A subagent that is used again, after its idle runtime was unloaded or its
 session closed, continues the history its readers hold. The daemon's updates go
@@ -648,7 +669,14 @@ Reading a body never writes it back. Conversation has no time-based expiry.
 A quota denial can trigger early reclamation of whole cold sessions and a
 pause in optional writes.
 If an outline write hits quota, its repair waits for that cleanup pass. The
-live transcript remains usable while storage recovers.
+live transcript remains usable while storage recovers. Rows already released
+to the refused copy load from the hub, as after Clear. A pane reading its own
+older page adopts them once they reach past that page. If the hub cannot be
+reached, the pane still offers the older rows and loads them on reconnect.
+Repair repeats at growing intervals until a write lands, also for a session in
+the background. It replays the changes since the last committed cut, or
+replaces the outline if cleanup removed it. Local paging then resumes, and the
+shared tail continues from the oldest row on disk.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
 On reconnect, an intact in-memory history supplies the snapshot immediately.
@@ -747,7 +775,9 @@ the transcript, Find and the command palette share. Its budget is 200 items
 and 16 MiB per session. It reads a body from the cache first and then from
 `thread/items/fetch`, coalesces requests, and keeps a resident body only while
 its version is current. It never writes into the thread model: callers layer
-resident bodies over outline items. Pins keep a body resident for a viewport,
+resident bodies over outline items. A body no newer than its row adds content
+and keeps the row's status, because the display can settle a row past its
+[recorded status](lifecycles.md#turn). Pins keep a body resident for a viewport,
 an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
 leaves the outline row readable. An open disclosure
@@ -853,10 +883,13 @@ Deferred communicate messages take authorship from the original call, not the
 later tool result or the page on which it appears. This includes inherited
 format-1 ASSISTANT calls. Delegate context forks copy the call/result exchange
 but exclude transcript-only COMMUNICATE records. The shared projector reconstructs
-those messages at their results, or at the existing unpaired flush when no result
-was recorded. Ordinary forks retain the complete prefix, including COMMUNICATE
-records; each dedicated record clears pending reconstruction for its call, even
-when echo suppression hides the record, so the same message appears only once.
+those messages at their results. A message no result answers stands last in the
+turn shown last; when another turn opens (other than a delivery, which can land
+before the result), it stays there, ahead of everything that follows, and a
+result recorded later adds nothing. Ordinary forks retain the complete prefix,
+including COMMUNICATE records; each dedicated record clears pending
+reconstruction for its call, even when echo suppression hides the record, so the
+same message appears only once.
 Fresh format-1 calls still render only through their dedicated COMMUNICATE record.
 Both paths preserve result/error behavior, call identity and echo suppression.
 
@@ -984,9 +1017,22 @@ every message it would have kept is still there. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
 history. A served session fails closed — one diagnostic,
-every later input refused — only when the transcript can no longer record what
-it announces (a COMMUNICATE message or a turn completion was not recorded);
-ordinary append failures keep the session running with a warning. The retained
+every later input refused — only when the transcript cannot record what it
+announces (a COMMUNICATE message or a turn completion was not recorded);
+ordinary append failures keep the session running with a warning. The stopped
+session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
+its recovery: it retries with backoff while it stays open, reopening a poisoned
+writer, and admits input again once the
+[mutation journal](../../agent/session_client_mutation.go) holds that the
+stopped turn is over, so nothing runs that turn again, and the transcript takes
+entries and holds the completion it owes, with the status it ended with. Every
+later entry therefore follows that completion, and history never misses what a
+client was shown. Messages accepted during the stop wait in the mutation journal
+and run when it ends; an active goal continues after a turn that had completed.
+The session runs nothing meanwhile, so it reports a resting state, never
+`active`. Closing it makes one last attempt to record an owed completion. A
+poisoned writer refuses that one, and the next restore ends the turn. A transcript
+that could not be created has nothing to retry and needs a restart. The retained
 tail after compaction is preserved verbatim — a byte-identical suffix of the
 pre-compaction history, not trimmed to a fit guarantee — so an occasional first
 request after compaction can fail with a context-window error the user retries;

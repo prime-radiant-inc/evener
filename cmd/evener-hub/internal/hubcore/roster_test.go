@@ -2736,3 +2736,40 @@ func TestOwnershipSnapshotCarriesEveryConfirmedProcess(t *testing.T) {
 		t.Fatalf("navigation listing carries %d rows for one session, want 1", got)
 	}
 }
+
+// A daemon of another protocol fences its session for as long as it may still
+// be there. The end is announced once, whether the daemon was listed or its
+// claim was parked unresolved when it went.
+func TestRosterAnnouncesTheEndOfAFenceOnce(t *testing.T) {
+	for name, parked := range map[string]bool{"listed": false, "parked unresolved": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			entry := rendezvous.Entry{PID: 1001, SessionID: "01OLD", ThreadID: "01OLD", Protocol: "evener-appwire-v1", Endpoint: "ws://daemon/rpc"}
+			writeRendezvous(t, dir, entry)
+			roster := NewRoster(dir, mismatchProber{sessionID: "01OLD"}).SetProcessAlive(func(int) bool { return true })
+			var ended []string
+			roster.SetOnFenceEnded(func(was LiveEntry) { ended = append(ended, was.SessionID) })
+			roster.Refresh()
+			if parked {
+				entry.Endpoint = "ws://moved/rpc"
+				writeRendezvous(t, dir, entry)
+				roster.prober = &flakyProber{sessionID: "01OLD", fail: true}
+			}
+			roster.Refresh()
+			if got := len(roster.UnconfirmedEntries()) != 0; got != parked {
+				t.Fatalf("unresolved claim = %t, want %t", got, parked)
+			}
+			if len(ended) != 0 {
+				t.Fatalf("announced %q while the daemon may still be there", ended)
+			}
+			if err := os.Remove(filepath.Join(dir, "1001.json")); err != nil {
+				t.Fatal(err)
+			}
+			roster.Refresh()
+			roster.Refresh()
+			if !slices.Equal(ended, []string{"01OLD"}) {
+				t.Errorf("announced %q, want the session once", ended)
+			}
+		})
+	}
+}

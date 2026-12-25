@@ -56,7 +56,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 			return appwire.SessionStopResponse{Job: &result}, nil
 		})
 	}
-	srv.SetCompactFunc(func(ctx context.Context) error { return live.session().RequestCompaction(ctx) })
+	srv.SetCompactFunc(func(context.Context) error { return live.session().RequestCompaction() })
 	srv.SetGoalFunc(func(objective string) (bool, error) {
 		if strings.TrimSpace(objective) == "" {
 			return false, live.session().ClearGoal()

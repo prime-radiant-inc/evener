@@ -219,7 +219,7 @@ public final class MutationOutboxStore {
                         row.payload = MutationPayload(verb, to: target, input: placeholder.input)
                         row.payload.clientMutationId = row.clientMutationId
                     }
-                    row.resumeForSend = verb == .resumeAndSend ? true : nil
+                    row.resumeForSend = verb.resumes ? true : nil
                     row.bind(to: target)
                     snapshot.outbox[index] = row
                 case .refuse(let refusal):
@@ -683,6 +683,24 @@ public final class MutationOutboxStore {
                     && ($0.state == .blockedUnknown || $0.state == .canceled)
             }
             return snapshot.outbox.count != before
+        }
+    }
+
+    /// The person's own message still waiting to be sent, settled or shown.
+    public func waitingInput(_ clientMutationId: String, targetRef: String) -> MutationRecord? {
+        (snapshot.outbox + snapshot.accepted).first {
+            $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
+                && $0.state != .canceled && $0.displayInput != nil
+        }
+    }
+
+    /// Drops what `waitingInput` finds, whatever its delivery.
+    func withdraw(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        guard waitingInput(clientMutationId, targetRef: targetRef) != nil else { return false }
+        return try commit { snapshot in
+            snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
+            snapshot.accepted.removeAll { $0.clientMutationId == clientMutationId }
+            return true
         }
     }
 

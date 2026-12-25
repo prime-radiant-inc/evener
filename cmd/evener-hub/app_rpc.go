@@ -1363,7 +1363,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 					return appserver.SubscriptionAdmissionResolution{Intent: appserver.SubscriptionAdmissionInvalid}
 				}
 				if threadRead && params.Subscribe {
-					if past, ok := pastEntryForRead(cfg, params); ok && past.Row().ID != "" {
+					if admitsSavedRead(cfg, params) {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 				}
@@ -1378,7 +1378,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			if daemon, ok := source.(*appsource.LocalDaemonSource); ok {
 				ref, err := daemon.ResolveSubscriptionAdmission(params)
 				if err != nil && threadRead && params.Subscribe {
-					if past, pastOK := pastEntryForRead(cfg, params); pastOK && past.Row().ID != "" {
+					if admitsSavedRead(cfg, params) {
 						return appserver.SubscriptionAdmissionResolution{Key: normalizedAdmissionRef(params), Intent: appserver.SubscriptionAdmissionResolved}
 					}
 					if cfg.Roster != nil {
@@ -1499,6 +1499,10 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	relay := newHubRelay(server, cfg, sources)
 	if sources != nil {
 		sources.SetOnSessionResumed(relay.resyncResumedThread)
+	}
+	if cfg.Roster != nil {
+		cfg.Roster.SetOnFenceEnded(relay.resyncUnfencedSession)
+		cfg.Roster.SetOnSubagentsServed(relay.resyncDelegates)
 	}
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
@@ -1818,7 +1822,7 @@ func registerThreadHandlers(
 			// session's normal serving path, not a fallback: stamping it would
 			// make clients treat an authoritative outline page as additive.
 			archivedOutline := params.ItemsView == appwire.ItemsViewOutline &&
-				rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+				threadReadAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
 			if srcErr == nil && saved.ServingFacts != nil && !archivedOutline {
 				facts := *saved.ServingFacts
 				facts.FallbackReason = "live-read-empty"

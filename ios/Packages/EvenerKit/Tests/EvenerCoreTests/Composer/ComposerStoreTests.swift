@@ -74,6 +74,27 @@ struct ComposerStoreTests {
         #expect(try composer.send().payload.methodName == "turn/start")
     }
 
+    /// The next message runs ahead of what a Stop parked, a start behind it
+    /// included, and queues behind a start that is on its way.
+    @Test func sendStaysSendWhileThisPhonesStartWaitsBehindAParkedMessage() throws {
+        let (composer, runtime) = try makeComposer()
+        try composer.setText("first")
+        let start = try composer.send()
+        try runtime.store.settleReceipt(start.clientMutationId, projectionState: .pending)
+        try composer.setText("second")
+        func action(_ status: String, queueDepth: Int) -> SendQueueAction {
+            source.thread = threadModel(status: status, queueDepth: queueDepth)
+            source.thread?.pendingMutations = [
+                PendingMutation(
+                    clientMutationId: start.clientMutationId, method: "turn/start", executionState: "accepted")
+            ]
+            return composer.actions.sendDecision.action
+        }
+        #expect(action(ThreadStatusValue.idle, queueDepth: 1) == .send)
+        #expect(action(ThreadStatusValue.idle, queueDepth: 0) == .queue)
+        #expect(action(ThreadStatusValue.active, queueDepth: 1) == .queue)
+    }
+
     @Test func offlineAMessageWaitsAsAQueuedMessage() throws {
         connection.isConnected = false
         let (composer, _) = try makeComposer()
@@ -288,6 +309,39 @@ struct ComposerStoreTests {
         #expect(composer.actions.sendDecision.action == .queue)
         let second = try composer.send()
         #expect(second.payload.methodName == "turn/queue")
+    }
+
+    @Test(arguments: [ComposerVerb.queue, .steer, .drain(expectedQueueRevision: 1), .promote(index: 0, entryId: "q1")])
+    func aMessageQueuesBehindWhateverStillWaitsInThisPhonesOutbox(_ waiting: ComposerVerb) throws {
+        let (composer, runtime) = try makeComposer()
+        try runtime.submit(
+            waiting, to: testTarget, input: [InputItem(type: InputItemTypeValue.text, text: "one")],
+            barrier: runtime.stopBarrier(for: testTarget.ref))
+        try composer.setText("two")
+        #expect(try composer.send().payload.methodName == "turn/queue")
+    }
+
+    @Test func aStopsInterruptAndWhatItHeldNeverMakeAMessageQueue() throws {
+        source.thread = threadModel(status: ThreadStatusValue.active)
+        let (composer, _) = try makeComposer()
+        try composer.setText("held")
+        try composer.send()
+        try composer.stop()
+        source.thread = threadModel(status: ThreadStatusValue.idle)
+        try composer.setText("next")
+        #expect(try composer.send().payload.methodName == "turn/start")
+    }
+
+    @Test func aSendBehindAWaitingMessageStillResumesASessionThatNeedsIt() throws {
+        source.thread = threadModel(status: ThreadStatusValue.idle, resumeRequired: true)
+        let (composer, runtime) = try makeComposer()
+        try runtime.submit(
+            .queue, to: testTarget, input: [InputItem(type: InputItemTypeValue.text, text: "one")],
+            barrier: runtime.stopBarrier(for: testTarget.ref))
+        try composer.setText("two")
+        let record = try composer.send()
+        #expect(record.payload.methodName == "turn/queue")
+        #expect(record.resumeForSend == true)
     }
 
     @Test func workingWithAnEmptyDraftStopsAndStopIsOneDurableStep() throws {
