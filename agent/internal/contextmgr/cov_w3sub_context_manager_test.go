@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -23,64 +24,66 @@ func w3subCommunicateTurn(endTurn bool, message string) schema.Turn {
 	}})
 }
 
-// summarizeFold's history digest walks every turn shape. This drives
-// its assistant communicate-extraction arms (end_turn message vs status vs
-// skipped empty message), the oversized tool-result truncation, and the
-// steering arm, then confirms a framed SUMMARY turn replaced the walked prefix.
-func TestW3Sub_SummarizeSteered_DigestArms(t *testing.T) {
-	longResult := strings.Repeat("z", 300) // > 200 chars -> truncation arm
-	history := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("kick off the task")),
-		w3subCommunicateTurn(true, "final answer to the user"),
-		w3subCommunicateTurn(false, "still working on it"),
-		w3subCommunicateTurn(true, ""), // empty message -> skipped
-		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("t1", "shell", longResult, false)),
-		schema.NewTurn(schema.TurnSteering, llm.User("stay focused")),
-		schema.NewTurn(schema.TurnUserInput, llm.User("most recent message")),
-	}
-
-	profile := testOpenAIProfileWithContextWindow(minSummarizingWindow)
-	client := ctxmgr_scriptedClient(profile.ID(), "handoff summary body", nil)
-	cm := NewManager(profile, client, newAuxCaller(client))
-
-	result, err := cm.summarizeFold(context.Background(), history, 1, "keep the plan", nil)
+// digestRequest folds all but history's last turn and returns the resulting
+// history with the digest the summarizer was sent.
+func digestRequest(t *testing.T, history []schema.Turn) (result []schema.Turn, prompt string) {
+	t.Helper()
+	profile := testOpenAIProfileWithContextWindow(1_000_000)
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{
+		Provider: profile.ID(),
+		Responder: func(req llm.Request) llm.Response {
+			prompt = req.Messages[0].Text()
+			return llm.Response{Model: req.Model, Message: llm.Assistant("## Progress\nhandoff summary body")}
+		},
+	})
+	result, err := NewManager(profile, client, newAuxCaller(client)).summarizeFold(context.Background(), history, 1, "", nil)
 	if err != nil {
 		t.Fatalf("summarize: %v", err)
 	}
 	if len(result) == 0 || result[0].Kind != schema.TurnSummary {
 		t.Fatalf("expected a leading SUMMARY turn, got %+v", result)
 	}
-	head := result[0].Message.Text()
-	if !strings.HasPrefix(head, "[CONTEXT SUMMARY]\n") || !strings.HasSuffix(head, "[END SUMMARY]") {
-		t.Fatalf("summary not framed: %q", head)
+	return result, prompt
+}
+
+// The summarizer reads what the agent told the user, both final replies and
+// status updates, and a shortened copy of a long tool result. The turn after the
+// fold is kept as it was.
+func TestW3Sub_SummarizeSteered_DigestArms(t *testing.T) {
+	result, prompt := digestRequest(t, []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("kick off the task")),
+		w3subCommunicateTurn(true, "REPLY_SENTINEL"),
+		w3subCommunicateTurn(false, "STATUS_SENTINEL"),
+		w3subCommunicateTurn(true, ""),
+		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("t1", "shell", "RESULT_HEAD "+strings.Repeat("\u017c", 3000)+" RESULT_TAIL", false)),
+		schema.NewTurn(schema.TurnUserInput, llm.User("most recent message")),
+	})
+	for _, want := range []string{"REPLY_SENTINEL", "STATUS_SENTINEL", "RESULT_HEAD"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("digest lacks %s:\n%s", want, prompt)
+		}
 	}
-	// The last turn is preserved verbatim.
-	if result[len(result)-1].Message.Text() != "most recent message" {
-		t.Fatalf("recent turn not preserved: %q", result[len(result)-1].Message.Text())
+	if n := strings.Count(prompt, "\u017c"); n == 0 || n >= 3000 {
+		t.Errorf("digest carries %d of the tool result's 3000 filler runes, want a shortened copy", n)
+	}
+	if got := result[len(result)-1].Message.Text(); got != "most recent message" {
+		t.Fatalf("recent turn not preserved: %q", got)
 	}
 }
 
-// The digest caps at maxHistoryChars (80k) and appends a truncation marker
-// before breaking out of the walk. A history whose walked prefix overflows that
-// cap drives that break arm.
+// The digest stops at 80,000 characters however long the folded history is.
 func TestW3Sub_SummarizeSteered_HistoryCharCap(t *testing.T) {
-	big := strings.Repeat("y", 500) // assistant text is capped at 500 chars each
+	const perTurn = 500
 	history := make([]schema.Turn, 0, 320)
 	for range 300 {
-		history = append(history, schema.NewTurn(schema.TurnAssistant, llm.Assistant(big)))
+		history = append(history, schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("\u017c", perTurn/2))))
 	}
 	history = append(history, schema.NewTurn(schema.TurnUserInput, llm.User("tail")))
 
-	profile := testOpenAIProfileWithContextWindow(1_000_000)
-	client := ctxmgr_scriptedClient(profile.ID(), "## Progress\nsummary", nil)
-	cm := NewManager(profile, client, newAuxCaller(client))
-
-	result, err := cm.summarizeFold(context.Background(), history, 1, "", nil)
-	if err != nil {
-		t.Fatalf("summarize: %v", err)
-	}
-	if len(result) == 0 || result[0].Kind != schema.TurnSummary {
-		t.Fatalf("expected a SUMMARY turn")
+	_, prompt := digestRequest(t, history)
+	if n := 2 * strings.Count(prompt, "\u017c"); n > 80_000 || n < 40_000 {
+		t.Fatalf("digest carries %d of the history's %d bytes, want it filled up to the 80,000-character cap", n, 300*perTurn)
 	}
 }
 
