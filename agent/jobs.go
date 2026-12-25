@@ -93,9 +93,14 @@ type jobManager struct {
 	// either held here or visible as a queued notification, never neither.
 	// Written under jm.mu; read without it, because the delegate controller
 	// reads it under its own mutex and jm.mu can be held across a journal write.
-	timerHolds    atomic.Int32
-	watches       map[watchKey]*watchConfig
-	terminalFlush map[*watchConfig]bool
+	timerHolds atomic.Int32
+	// owedTimerEnds holds timers a Stop ended whose end records the journal has
+	// not accepted. They are out of watches and can never fire. Guarded by
+	// jm.mu, like the retry that records them.
+	owedTimerEnds     []watchConfigTerminalSnapshot
+	owedTimerEndRetry backoffTimer
+	watches           map[watchKey]*watchConfig
+	terminalFlush     map[*watchConfig]bool
 	// hubRosterReplacement serializes roster setup through failure cleanup.
 	// Initialized under jm.mu, acquired without holding jm.mu or Session.mu.
 	hubRosterReplacement chan struct{}
@@ -1015,7 +1020,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 		jm.detachWatchConfigSnapshots(targets)
 		jm.removeWatchSendTerminalSnapshots(dropped)
 	}
-	watchCleanupErr := err
+	watchCleanupErr := errors.Join(err, jm.recordOwedTimerEnds())
 	jm.mu.Lock()
 	for _, handle := range running {
 		if run := jm.running[handle.jobID]; run != nil && run.stopStatus == "" {
