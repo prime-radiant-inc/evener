@@ -179,8 +179,8 @@ export async function submitComposerCommand(
 			match.argsText.trim() ? `/${id}: unknown value "${match.argsText.trim()}"` : `/${id} needs a value`,
 		);
 	if (id === "clear") {
-		const session = context.turn();
-		if (!session || !composerCommandAvailable(match.command, session))
+		// A session that has not said yet what it can do is the hub's to judge.
+		if (context.turn()?.capabilities.clear === false)
 			throw new CommandArgumentError("/clear is not available right now");
 		operation = async () => {
 			const response = await service.clear().catch((error: unknown) => {

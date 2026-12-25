@@ -10,7 +10,7 @@ import { DraftDocument } from "./draftDocument";
 
 type Submit = Parameters<typeof submitComposerCommand>;
 
-function clearing(answer: () => Promise<never>, clear = true) {
+function clearing(answer: () => Promise<never>, clear: boolean | "session not read yet" = true) {
 	const records = new Map<string, unknown>();
 	const repository = {
 		read: () => (records.get("draft") ?? { draft: "/clear", unconfirmed: null }) as never,
@@ -35,7 +35,8 @@ function clearing(answer: () => Promise<never>, clear = true) {
 	} as unknown as Submit[1];
 	const context = {
 		isCurrent: () => true,
-		turn: () => ({ capabilities: { clear } }) as unknown as ComposerCommandSession,
+		turn: () =>
+			typeof clear === "boolean" ? ({ capabilities: { clear } } as unknown as ComposerCommandSession) : null,
 	} as unknown as Submit[2];
 	return { document, requests: () => requests, run: () => submitComposerCommand(document, service, context) };
 }
@@ -61,6 +62,13 @@ describe("a refused /clear", () => {
 		const { document, requests, run } = clearing(refusal("unknown", "blocked"), false);
 		await expect(run()).rejects.toBeInstanceOf(CommandArgumentError);
 		expect(requests()).toBe(0);
+		expect(document.getSnapshot().record).toMatchObject({ draft: "/clear", unconfirmed: null });
+	});
+
+	it("is left to the hub while the session has not been read", async () => {
+		const { document, requests, run } = clearing(refusal("notAccepted", "none"), "session not read yet");
+		await expect(run()).rejects.toBeInstanceOf(CommandNotSentError);
+		expect(requests()).toBe(1);
 		expect(document.getSnapshot().record).toMatchObject({ draft: "/clear", unconfirmed: null });
 	});
 });
