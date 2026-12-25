@@ -142,7 +142,7 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		case x.Call != "":
 			call := "tool call " + x.Call
 			add(call)
-			if x.Text == "ask_user" && !slices.Contains(g.asks, call) {
+			if (x.Text == "ask_user" || x.Tool == "ask_user") && !slices.Contains(g.asks, call) {
 				g.asks = append(g.asks, call)
 			}
 		case x.Kind == "assistant":
