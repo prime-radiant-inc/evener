@@ -173,8 +173,8 @@ journal holds and the transcript does not.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: nothing else would carry it.
-- The Swift iPhone client lists the held queue. It does not list a held message
-  that was starting a turn.
+- The Swift iPhone client shows other held input, such as a message that was
+  starting a turn, in the transcript. It offers no actions on it.
 
 ## The order of a client's own messages
 
@@ -209,6 +209,25 @@ The Android client also reads a session that no screen holds again while a
 message for it waits, after 1 second and then doubling to every 30 seconds. The
 message therefore goes out when the machine returns, not when someone opens the
 session.
+
+## While a stopped session cannot start
+
+A message for a stopped session resumes it. The resume can fail for a reason
+that passes, for example when one of the session's files cannot be read for some
+seconds and the new daemon exits before it is ready. No daemon took the message,
+so nothing about it is unknown. The hub refuses it by name, as it does for a
+machine that is away: not accepted, to be retried automatically. The message
+stays an ordinary unsent one, and the client offers it again, in order with the
+messages behind it, until the session starts.
+
+- The hub paces the attempts, because every client offers its own messages every
+  few seconds and each attempt starts a process. After a failure it answers the
+  session's messages with that failure for 1 second, doubling to 30 seconds. The
+  next message then tries again.
+- A resume that works ends the pause. A Resume that a person presses does not
+  wait for it, and neither does a scheduled start.
+- A session that waits for a person, because it was force-stopped or its daemon
+  must be restarted, keeps its fence. The hub reports its messages as blocked.
 
 ## Transactions and races
 

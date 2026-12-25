@@ -1,0 +1,66 @@
+package hubcore
+
+import (
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// TestResumePauseGrowsWithEveryFailureAndEndsWithASuccess pins how long a
+// session's resumes wait after one failed: a pause that doubles up to its
+// limit, that belongs to the one session, and that a resume which worked, or a
+// long quiet time, starts over.
+func TestResumePauseGrowsWithEveryFailureAndEndsWithASuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewResumeLocks()
+		failure := errors.New("no daemon")
+		pauseOf := func() time.Duration {
+			t.Helper()
+			r.PauseResume("s1", failure)
+			if err := r.PausedResume("s2"); err != nil {
+				t.Fatalf("another session's resume waits too: %v", err)
+			}
+			started := time.Now()
+			for r.PausedResume("s1") != nil {
+				if err := r.PausedResume("s1"); !errors.Is(err, failure) {
+					t.Fatalf("PausedResume = %v, want the failure it waits for", err)
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			return time.Since(started)
+		}
+
+		if err := r.PausedResume("s1"); err != nil {
+			t.Fatalf("a session with no failed resume waits: %v", err)
+		}
+		previous := pauseOf()
+		if previous != resumePauseMin {
+			t.Fatalf("first pause = %v, want %v", previous, resumePauseMin)
+		}
+		for previous < resumePauseMax {
+			next := pauseOf()
+			if want := min(2*previous, resumePauseMax); next != want {
+				t.Fatalf("pause after one of %v = %v, want %v", previous, next, want)
+			}
+			previous = next
+		}
+		if next := pauseOf(); next != resumePauseMax {
+			t.Fatalf("pause at the limit = %v, want %v", next, resumePauseMax)
+		}
+
+		time.Sleep(resumePauseMax)
+		if next := pauseOf(); next != resumePauseMin {
+			t.Fatalf("pause after a quiet time = %v, want %v", next, resumePauseMin)
+		}
+
+		r.PauseResume("s1", failure)
+		r.EndResumePause("s1")
+		if err := r.PausedResume("s1"); err != nil {
+			t.Fatalf("a resume waits after one worked: %v", err)
+		}
+		if next := pauseOf(); next != resumePauseMin {
+			t.Fatalf("pause after a resume worked = %v, want %v", next, resumePauseMin)
+		}
+	})
+}

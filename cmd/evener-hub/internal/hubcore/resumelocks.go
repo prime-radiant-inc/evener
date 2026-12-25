@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/spf13/afero"
 
@@ -48,8 +49,25 @@ type ResumeLocks struct {
 	// claimed instead of letting the next caller spawn a duplicate. Guarded by
 	// mu; see pendinglaunch.go.
 	pendingLaunches map[string]*PendingLaunch
-	closed          bool
+	// resumePauses holds back the resumes waiting messages ask for after one of
+	// them failed, keyed by session id. Guarded by mu.
+	resumePauses map[string]resumePause
+	closed       bool
 }
+
+// resumePause is the wait after a failed resume and the failure itself.
+type resumePause struct {
+	err   error
+	delay time.Duration
+	until time.Time
+}
+
+// The pause after the first failed resume, and the longest one: it doubles with
+// every failure that follows.
+const (
+	resumePauseMin = time.Second
+	resumePauseMax = 30 * time.Second
+)
 
 // replacementFailure is one recorded failed replacement attempt.
 type replacementFailure struct {
@@ -106,6 +124,52 @@ func (r *ResumeLocks) ClearReplacementFailure(sessionID string) {
 	}
 	r.mu.Lock()
 	delete(r.replacementFailures, sessionID)
+	r.mu.Unlock()
+}
+
+// PauseResume records that the resume of sessionID failed with err, which
+// PausedResume reports until the pause is over. A failure long after the last
+// pause starts over with the shortest one.
+func (r *ResumeLocks) PauseResume(sessionID string, err error) {
+	if r == nil || sessionID == "" || err == nil {
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last := r.resumePauses[sessionID]
+	delay := resumePauseMin
+	if now.Sub(last.until) < resumePauseMax {
+		delay = min(2*last.delay, resumePauseMax)
+	}
+	if r.resumePauses == nil {
+		r.resumePauses = map[string]resumePause{}
+	}
+	r.resumePauses[sessionID] = resumePause{err: err, delay: delay, until: now.Add(delay)}
+}
+
+// PausedResume is the failure sessionID's resumes are paused for, or nil when
+// one may run.
+func (r *ResumeLocks) PausedResume(sessionID string) error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pause := r.resumePauses[sessionID]
+	if !time.Now().Before(pause.until) {
+		return nil
+	}
+	return pause.err
+}
+
+// EndResumePause forgets the failures of sessionID's resumes, after one worked.
+func (r *ResumeLocks) EndResumePause(sessionID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	delete(r.resumePauses, sessionID)
 	r.mu.Unlock()
 }
 

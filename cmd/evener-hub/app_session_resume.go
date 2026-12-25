@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -48,7 +49,17 @@ func withSessionResume[R any](
 	if ref != "" && !hubKnowsRef(cfg, ref) {
 		return resp, err
 	}
-	resumed, resumeErr := hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: ref})
+	var resumed appwire.ThreadResumeResponse
+	resume := func() (err error) {
+		resumed, err = hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: ref})
+		return err
+	}
+	var resumeErr error
+	if clientMutationID == "" {
+		resumeErr = resume()
+	} else {
+		resumeErr = resumeForWaitingMessage(cfg, ref, "", resume)
+	}
 	if resumeErr != nil {
 		var zero R
 		if clientMutationID != "" {
@@ -86,6 +97,23 @@ func withSessionResume[R any](
 		return zero, wrapped
 	}
 	return resp, retryErr
+}
+
+// resumeForWaitingMessage runs the resume a message needs. Clients offer a
+// refused message again every few seconds, each on its own, and a resume that
+// cannot succeed yet would start another process for every offer. After a
+// failure the offers get that failure until the session's pause is over. An
+// action a person asks for directly never waits for it.
+func resumeForWaitingMessage(cfg hubcore.WebConfig, ref, threadID string, resume func() error) error {
+	sessionID := deletionThreadID(ref, threadID)
+	if err := cfg.ResumeLocks.PausedResume(sessionID); err != nil {
+		return err
+	}
+	err := resume()
+	if err != nil && resumeMayRecover(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		cfg.ResumeLocks.PauseResume(sessionID, err)
+	}
+	return err
 }
 
 // shutdownThreadTolerateExited runs thread/shutdown and treats an

@@ -88,6 +88,18 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		return resp, err
 	}
 	resumeParams := appwire.ThreadResumeParams{Ref: params.Ref, Session: params.ThreadID, Automatic: params.RequireIdle}
+	// A scheduled start is no waiting message: its schedule decides when to ask
+	// again.
+	resumeSession := func() error {
+		resume := func() error {
+			_, err := resumeTurnStartThread(ctx, cfg, sources, resumeParams)
+			return err
+		}
+		if params.RequireIdle {
+			return resume()
+		}
+		return resumeForWaitingMessage(cfg, params.Ref, params.ThreadID, resume)
+	}
 	handleResumeErr := func(resumeErr error) (appwire.TurnStartResponse, error) {
 		if params.RequireIdle && (isSessionRecoveryAdmissionError(resumeErr) || isResumeRequiredWireError(resumeErr) || isDaemonRestartRequiredError(resumeErr)) {
 			return appwire.TurnStartResponse{}, resumeErr
@@ -112,7 +124,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 				return appwire.TurnStartResponse{}, missingErr
 			}
 		}
-		if _, resumeErr := resumeTurnStartThread(ctx, cfg, sources, resumeParams); resumeErr != nil {
+		if resumeErr := resumeSession(); resumeErr != nil {
 			return handleResumeErr(resumeErr)
 		}
 		return retryAfterResume()
@@ -127,10 +139,8 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 			// retirement/lifecycle "retiring" refusal, an ownership or roster
 			// error, an admission fence -- and its ownership-group fence can
 			// name a sibling alias, so hand it the same treatment as every
-			// other resume failure (see mutationResumeFailureError): the
-			// deletion outcome only when it is this caller's own target's, and
-			// otherwise the blocked-unknown envelope carrying the caller's id,
-			// rather than an unnamed error the client can never correlate.
+			// other resume failure (see mutationResumeFailureError), rather than
+			// an unnamed error the client can never correlate.
 			return handleResumeErr(resumeErr)
 		}
 		return retryAfterResume()
@@ -151,7 +161,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 	if !isSessionUnavailableError(err) {
 		return appwire.TurnStartResponse{}, err
 	}
-	if _, resumeErr := resumeTurnStartThread(ctx, cfg, sources, resumeParams); resumeErr != nil {
+	if resumeErr := resumeSession(); resumeErr != nil {
 		return handleResumeErr(resumeErr)
 	}
 	return retryAfterResume()
