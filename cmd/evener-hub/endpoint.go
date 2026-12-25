@@ -137,21 +137,26 @@ func resolveHubEndpoint(ctx context.Context, opts endpointOptions, deps mainDeps
 }
 
 // waitHubEndpoint is resolveHubEndpoint for a command that needs a running hub:
-// while the selected hub is starting, it waits until ctx ends.
+// while the selected hub is starting, it waits until ctx ends, then reports the
+// hub as still starting.
 func waitHubEndpoint(ctx context.Context, opts endpointOptions, deps mainDeps) (hubendpoint.Report, error) {
 	ticker := time.NewTicker(hubEndpointPollInterval)
 	defer ticker.Stop()
-	for {
-		report, err := resolveHubEndpoint(ctx, opts, deps)
-		if err != nil || report.State != "starting" {
-			return report, err
-		}
+	report, err := resolveHubEndpoint(ctx, opts, deps)
+	for err == nil && report.State == "starting" {
 		select {
 		case <-ctx.Done():
 			return report, nil
 		case <-ticker.C:
 		}
+		next, nextErr := resolveHubEndpoint(ctx, opts, deps)
+		if nextErr != nil && ctx.Err() != nil {
+			// The wait ended during this read, which says nothing about the hub.
+			return report, nil
+		}
+		report, err = next, nextErr
 	}
+	return report, err
 }
 
 // endpointConfigPath is shared by publication and inspection. An existing file
