@@ -120,6 +120,9 @@ export function limitOutlineTurns(
 }
 /** Live frames coalesce into one cache write per window. */
 export const OUTLINE_LIVE_WRITE_DEBOUNCE_MS = 250;
+/** A paused session asks for repair at this pace, doubling while storage refuses. */
+const OUTLINE_REPAIR_RETRY_MS = 5_000;
+const OUTLINE_REPAIR_RETRY_MAX_MS = 300_000;
 /** The lookup a first paint may spend before the network read owns the open. */
 export const OUTLINE_OPEN_LOOKUP_MS = TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS;
 
@@ -415,6 +418,8 @@ export interface OutlineSession {
   storedAuthority: CacheSourceAuthority;
   outlineComplete: boolean;
   oldest: ThreadItemPosition | undefined;
+  /** The hub named the end of the range that hubOutlineGap describes. */
+  gapFilled?: boolean;
   /**
    * The cursor the next older outline chunk pages from. A prefetched page
    * moves this past the rows it stored, so the next midpoint crossing asks
@@ -435,6 +440,7 @@ export interface OutlineSession {
   readonly readers: Set<(changes?: { items: ItemModel[]; turns: TurnModel[] }) => void>;
   pending: PendingLive;
   paused: boolean;
+  repairTimer?: ReturnType<typeof setTimeout>;
 }
 
 const sessions = new Map<string, OutlineSession>();
@@ -717,21 +723,24 @@ export function localOutlineSession(ref: string): OutlineSession | undefined {
   return session?.paused ? undefined : session;
 }
 
-// Clear retires the local page, but its lower bound still proves which rows
-// the display trimmed. The server cursor (or end) borders that wider range.
-export function clearedOutlineGap(ref: string, model: ThreadModel) {
-  if (!model.capabilities?.pageBefore || !suppressionReader(ref, "display")) return;
+// Clear or a refused write retires the local page, but its lower bound still
+// proves which rows the display trimmed. The server cursor (or end) borders
+// that wider range. A delta from a restarted daemon keeps the held rows, so
+// the boot generation may differ from the stored one.
+export function hubOutlineGap(ref: string, model: ThreadModel) {
+  if (!model.capabilities?.pageBefore) return;
   const session = sessions.get(ref);
+  if (!session?.paused && !suppressionReader(ref, "display")) return;
   const history = model.history;
   if (
     !session?.oldest ||
+    session.gapFilled ||
     !history ||
     history.incarnation !== session.storedAuthority.incarnation ||
-    history.bootGeneration !== session.storedAuthority.bootGeneration ||
     history.epoch !== session.storedAuthority.epoch
   )
     return;
-  // A saved prefix precedes the cleared range and cannot prove its middle is loaded.
+  // A saved prefix precedes the trimmed range and cannot prove its middle is loaded.
   const before = outlineBounds(history.turns, session.oldest).first;
   if (before && comparePositions(session.oldest, before) < 0) return { session, before };
 }
@@ -794,6 +803,12 @@ async function readFencedOutlinePage(
   const { ref, hubScope, storedAuthority } = session;
   const result = await port.readOutlineWindow(hubScope, ref, limit, edge);
   const cached = result.window;
+  // Storage can evict a copy without a write to report it.
+  if (!cached && localOutlineSession(ref) === session && session.storedAuthority === storedAuthority) {
+    const outcome = fencesEqual(result.fence, session.fence) ? "session-missing" : "stale-fence";
+    pauseOutlineSession(session, session.client, outcome);
+    return;
+  }
   if (
     !cached?.meta.cachedHeader ||
     cached.meta.cacheKey !== session.cacheKey ||
@@ -1119,6 +1134,7 @@ export function closeOutlineSession(ref: string): void {
   sessions.delete(ref);
   olderPrefetchFor.delete(ref);
   session.prefetchedOlder.clear();
+  stopOutlineRepair(session);
   void flushLiveWrite(session).catch(() => {
     // The durable row keeps the last committed outline either way.
   });
@@ -1186,7 +1202,6 @@ function pauseOutlineSession(
   client: AppwireClientLike | undefined,
   outcome: CacheWriteOutcome,
 ): void {
-  const newlyPaused = !session.paused;
   session.paused = true;
   if (outcome === "stale-fence") {
     // Clear or deletion retired both the fence and its predecessor. Only a
@@ -1195,10 +1210,31 @@ function pauseOutlineSession(
     session.fence = NO_CACHE_FENCE;
     return;
   }
-  if (!newlyPaused || client === undefined || sessions.get(session.ref) !== session || suppressionReader(session.ref)) {
+  // No predecessor is left for a delta. The repair reads and writes a full window.
+  if (outcome === "session-missing") session.cacheWritten = false;
+  if (session.repairTimer === undefined) requestOutlineRepair(session, client, OUTLINE_REPAIR_RETRY_MS);
+}
+
+/** Asks for a repair now and again after each delay until a write lands. */
+function requestOutlineRepair(session: OutlineSession, client: AppwireClientLike | undefined, delay: number): void {
+  stopOutlineRepair(session);
+  if (
+    !session.paused ||
+    client === undefined ||
+    sessions.get(session.ref) !== session ||
+    suppressionReader(session.ref)
+  )
     return;
-  }
+  session.repairTimer = setTimeout(
+    () => requestOutlineRepair(session, client, Math.min(2 * delay, OUTLINE_REPAIR_RETRY_MAX_MS)),
+    delay,
+  );
   repairRequester?.(client, session.ref);
+}
+
+function stopOutlineRepair(session: OutlineSession): void {
+  clearTimeout(session.repairTimer);
+  session.repairTimer = undefined;
 }
 
 /**
@@ -1470,8 +1506,8 @@ async function commitOutlineReadNow(
   };
   // Without a captured fence there is no durable row this read may replace;
   // the in-memory session still serves the hydrator and the display.
-  const outcome =
-    fence === undefined || (merge && !session.cacheWritten) ? "session-missing" : await putOutlineSafely(write);
+  if (fence === undefined || (merge && !session.cacheWritten)) return { session, outcome: "session-missing" };
+  const outcome = await putOutlineSafely(write);
   if (outcome === "applied") {
     session.cacheWritten = true;
     session.cacheSnapshotLength = authority.snapshotLength;
@@ -1481,9 +1517,11 @@ async function commitOutlineReadNow(
       session.prefetchedOlder.clear();
     }
     session.paused = false;
+    session.gapFilled = false;
+    stopOutlineRepair(session);
     session.untrimmedReadLength = authority.snapshotLength;
     publishCommitted(session, write, keepsPaging ? input.response.olderCursor : undefined);
-  } else if (outcome !== "session-missing" && outcome !== "source-authority" && outcome !== "ignored") {
+  } else if (outcome !== "source-authority" && outcome !== "ignored") {
     pauseOutlineSession(session, input.client, outcome);
   }
   return { session, outcome };
@@ -1921,6 +1959,7 @@ export async function syncOutlineCacheArchivedValue(ref: string, archived: boole
 export function resetOutlineTranscriptSyncForTests(): void {
   for (const session of sessions.values()) {
     clearPendingLive(session);
+    stopOutlineRepair(session);
     session.hydrator.close();
   }
   sessions.clear();
