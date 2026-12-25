@@ -12,7 +12,9 @@ async function compose(phone, text, images) {
   if (modals(phone.container).length > 0) return "a menu covers the composer";
   if (field(screen) === null) return "no composer";
   if (images !== undefined && images.length > 0) {
-    if (!(await phone.press(button(screen, "Add")))) return "no attachment control";
+    // What stood there is replaced: a picture puts its marker beside it.
+    if (text !== undefined && !(await phone.type(field(session(phone)), ""))) return "the composer is read-only";
+    if (!(await phone.press(button(session(phone), "Add")))) return "no attachment control";
     phone.device.photos = images;
     if (!(await phone.choose("Photo library"))) return "the photo library is not offered";
     await phone.settled();
