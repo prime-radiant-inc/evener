@@ -2736,3 +2736,18 @@ func TestSnapshotSkipsThePerPIDProjection(t *testing.T) {
 		t.Fatalf("navigation snapshot allocated %.0f, ownership snapshot %.0f: navigation is still paying for the per-PID projection", navAllocs, ownAllocs)
 	}
 }
+
+// TestOwnershipSnapshotCarriesEveryConfirmedProcess pins the per-PID projection
+// the ownership question needs: every published process appears in Confirmed,
+// which the navigation Snapshot does not carry.
+func TestOwnershipSnapshotCarriesEveryConfirmedProcess(t *testing.T) {
+	entry := LiveEntry{
+		Entry:     rendezvous.Entry{PID: 4242, ThreadID: "thread", SessionID: "thread"},
+		SessionID: "thread",
+		Status:    "active",
+	}
+	roster := NewRosterWithEntries(entry)
+	if got := len(roster.OwnershipSnapshot().Confirmed); got != 1 {
+		t.Fatalf("ownership snapshot carries %d confirmed processes, want 1", got)
+	}
+}
