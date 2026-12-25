@@ -455,7 +455,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		} else if s.Taken && s.Withdrawn == "" && !s.leaving && saved[s.Marker] == 0 && kept[s.Marker] == "" {
 			w.fault("lost", fmt.Sprintf("message %s, taken by %s for chat %d, is neither saved nor shown", s.Marker, s.Client, s.Chat))
 		}
-		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) {
+		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) && !r.clearedSince(c, s.At) {
 			w.fault("stuck", fmt.Sprintf("message %s of %s waits in chat %d for ever, though nothing runs there and nobody pressed Stop", s.Marker, s.Client, s.Chat))
 		}
 		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again {
@@ -505,6 +505,14 @@ func (r *Runner) parked(c *Chat) bool {
 		}
 	}
 	return false
+}
+
+// clearedSince reports whether a conversation was cleared after some moment.
+// What waited in it then went with it.
+func (r *Runner) clearedSince(c *Chat, from int64) bool {
+	return slices.ContainsFunc(r.chats(), func(old *Chat) bool {
+		return old.Gone == "cleared" && old.Of == c.Slot && old.Born.Microseconds() >= from
+	})
 }
 
 // accepted returns the messages that daemons have taken over but not finished,
