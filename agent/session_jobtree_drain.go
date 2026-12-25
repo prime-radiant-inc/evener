@@ -1279,6 +1279,9 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	wake, notify := newDrainWake()
 	s.SetNotifyFunc(notify)
 	defer s.SetNotifyFunc(nil)
+	// The notify rail carries work queued for this session. A delegate's
+	// release queues none, but it can be the last thing this drain waits for.
+	defer s.delegateController.addDrainWake(s, notify)()
 
 	// The pre-drain turn ended with the run's final answer: watch notifications
 	// queued before it are stale and are cut here, while a completion queued
