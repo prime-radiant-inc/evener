@@ -15,8 +15,7 @@ import (
 )
 
 // nonGoConsumerRoots are the trees a knob's non-Go consumer can live in: the
-// gate and release scripts, the host installer, the hub frontend, the native
-// frontend and its tooling, the docs site, the TypeScript client, and the dev
+// gate and release scripts, the host installer, the hub frontend, the docs site, the TypeScript client, and the dev
 // tools.
 var nonGoConsumerRoots = []string{
 	"scripts",
@@ -25,7 +24,6 @@ var nonGoConsumerRoots = []string{
 	"install.sh",
 	"internal/remoteinstall/install.sh",
 	"cmd/evener-hub/frontend",
-	"mobile-native",
 	"docs-site",
 	"appwire-client/typescript",
 	"tools",

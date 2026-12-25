@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -148,8 +149,8 @@ type serveServer interface {
 	// SetProcessingTurn publishes a running execution's TurnID; serve
 	// installs it as each session's execution-started func.
 	SetProcessingTurn(string)
+	SetCompacting(threadID string, running bool)
 	SetState(string)
-	SetCancelFunc(context.CancelFunc)
 	SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions)
 	RecordDescendantAppEvent(string, events.SessionEvent)
 	// WireTranscriptHistory installs a session's recorded-entry hooks into
@@ -391,21 +392,6 @@ func (e *startupInterruptedError) Error() string {
 }
 
 func (e *startupInterruptedError) Unwrap() error { return e.err }
-
-// armInterruptRunner arms the mutation runner and the server's cancel func in
-// the one order an accepted interrupt needs: the runner first.
-//
-// The interrupt path does not consult the server cancel func; it calls
-// serveBridge.cancelAndWaitMutationRunner, which reads the runner fields under
-// mutationRunnerMu and then waits for runnerDone before it finalizes the fence.
-// Armed cancel-first, a Stop accepted between the two statements finds the runner
-// fields still nil, returns without waiting, finalizes the fence and clears it --
-// and the claimed turn then runs the very turn the user stopped. One definition,
-// so the three arming sites cannot drift into three different orders.
-func armInterruptRunner(setRunner, setCancel func()) {
-	setRunner()
-	setCancel()
-}
 
 func runServeWithDeps(args []string, deps serveDeps) error {
 	logOut := deps.diagnosticOut()
@@ -949,7 +935,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// history/updated extends. Preparation is the only fallible half; a
 	// transcript that belongs to another session is one this daemon must not
 	// serve.
-	workspaceRef := appwire.Ref{SourceID: "local", ThreadID: sess.ID()}.String()
+	workspaceRef := cmp.Or(sess.Meta().WorkspaceRef, appwire.LocalRef(sess.ID()).String())
 	prepared, err := deps.prepareAppIdentity("local", sess.ID(), workspaceRef, sess.TranscriptPath())
 	if err != nil {
 		sess.Close()
@@ -1022,12 +1008,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 
 	// Input processing loop. Each turn runs under a per-turn cancellable
-	// context that is wired into the server's interrupt handler so POST
-	// /interrupt actually cancels the in-flight turn. Clearing it after the
-	// turn finishes answers "is a cancel armed right now" and nothing more:
-	// capabilities.interrupt reports the harness's support (the retry-safe
-	// turn/interrupt handler installed at startup, #1375), so a cleared cancel
-	// does not withdraw Stop.
+	// context held by the bridge's mutation runner, which is what
+	// turn/interrupt cancels. capabilities.interrupt reports the harness's
+	// support (the turn/interrupt handler installed at startup), so clearing
+	// the runner after a turn does not withdraw Stop.
 	inputLoopDone := make(chan struct{})
 	go func() {
 		defer close(inputLoopDone)
@@ -1046,11 +1030,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				drainCtx, cancelDrain := context.WithCancel(root)
 				drainCtx = agent.WithQueuedInputDrainOnInterruptHandler(drainCtx, root, nextTurnCtx)
 				currentCancel = cancelDrain
-				// Arm the cancel BEFORE publishing processing, matching the two
-				// other arming sites below. Published first, this turn is
-				// announced as running while nothing can stop it, and a
-				// capability set sampled in between says exactly that (5gdv).
-				srv.SetCancelFunc(cancelDrain)
+				// Arm the runner before publishing processing, as the arming
+				// sites below do. Published first, this turn is announced as
+				// running while a Stop would find nothing to cancel.
 				bridge.setMutationRunner(cancelDrain, runnerDone)
 				srv.SetProcessing(true)
 				return drainCtx, cancelDrain
@@ -1059,17 +1041,12 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			currentCancel = cancelTurn
 			turnCtx = agent.WithQueuedInputDrainOnInterruptHandler(turnCtx, ctx, nextTurnCtx)
 			if !msg.ClientMutationStart && !msg.QueuedInput {
-				// The runner first, then the server cancel: the interrupt path
-				// does not read srv.SetCancelFunc, it calls
-				// cancelAndWaitMutationRunner, which reads these runner fields
-				// and waits on runnerDone before finalizing the fence. Armed the
-				// other way round, a Stop accepted between the two statements
-				// finds the fields still nil, returns without waiting, finalizes
-				// the fence and clears it -- and the turn then runs anyway.
-				armInterruptRunner(
-					func() { bridge.setMutationRunner(cancelTurn, runnerDone) },
-					func() { srv.SetCancelFunc(cancelTurn) },
-				)
+				// Armed before anything announces the turn: the interrupt path
+				// calls cancelAndWaitMutationRunner, which reads these runner
+				// fields and waits on runnerDone before finalizing the fence. A
+				// Stop that found them nil would return without waiting, clear
+				// the fence, and the turn would then run anyway.
+				bridge.setMutationRunner(cancelTurn, runnerDone)
 				if !holdServeStateForAwaitingWake(msg.Kind, sess.HasPendingAsk()) {
 					srv.SetProcessing(true)
 				}
@@ -1086,12 +1063,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 					//
 					// The runner is armed first for the reason the interrupt path
 					// waits on it: cancelAndWaitMutationRunner reads these fields
-					// and then waits for runnerDone before finalizing the fence,
-					// and it never consults srv.SetCancelFunc.
-					armInterruptRunner(
-						func() { bridge.setMutationRunner(cancelTurn, runnerDone) },
-						func() { srv.SetCancelFunc(cancelTurn) },
-					)
+					// and then waits for runnerDone before finalizing the fence.
+					bridge.setMutationRunner(cancelTurn, runnerDone)
 					// The execution the claim admits publishes its own TurnID
 					// through SetProcessingTurn (WireTranscriptHistory) before
 					// its first entry is recorded.
@@ -1104,7 +1077,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 					// armed for it rather than leave a Stop pointed at a turn
 					// that will never start.
 					bridge.clearMutationRunner(runnerDone)
-					srv.SetCancelFunc(nil)
 				}
 			} else if msg.QueuedInput {
 				// Arm before the claim, the way the start path does: a queued
@@ -1113,10 +1085,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				// must find a runner to cancel. Armed after the claim, the Stop
 				// finalizes the unincorporated claim with nothing to cancel and
 				// the input is lost.
-				armInterruptRunner(
-					func() { bridge.setMutationRunner(cancelTurn, runnerDone) },
-					func() { srv.SetCancelFunc(cancelTurn) },
-				)
+				bridge.setMutationRunner(cancelTurn, runnerDone)
 				result, processed, processErr = sess.ProcessPendingUserInput(turnCtx, func(string) {
 					srv.SetProcessing(true)
 				})
@@ -1125,7 +1094,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 					// armed for it rather than leave a Stop pointed at a turn
 					// that will never start.
 					bridge.clearMutationRunner(runnerDone)
-					srv.SetCancelFunc(nil)
 				}
 			} else {
 				result, processErr = sess.ProcessInputKind(turnCtx, msg.Text, nil, msg.Kind)
@@ -1134,7 +1102,6 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			// (SESSION_START, SESSION_END): ending processing publishes what
 			// they stated.
 			srv.SetProcessing(false)
-			srv.SetCancelFunc(nil)
 			currentCancel()
 			close(runnerDone)
 			bridge.clearMutationRunner(runnerDone)
@@ -1165,6 +1132,12 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// only after a successful rendezvous registration) returns. Nil means no
 	// loop was started, so the shutdown path has nothing to join.
 	var retirementLoopDone chan struct{}
+	takeBackConversation := func() {
+		sess := live.session()
+		if err := schema.TakeBackConversation(sd, workspaceRef, sess.Meta()); err != nil {
+			serveLogf(diagOut, sess.ID(), "another session keeps its claim on %s: %v", workspaceRef, err)
+		}
+	}
 	drain := func() error {
 		<-inputLoopDone
 		// The idle-retirement loop is not part of the HTTP server or the input
@@ -1175,7 +1148,16 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			<-retirementLoopDone
 		}
 		live.closeForShutdown()
+		if live.claimLeft.Load() {
+			takeBackConversation()
+		}
 		return nil
+	}
+	// A daemon that died inside a thread/clear, or could not undo one, left the
+	// replacement's claim standing. This daemon serves the conversation, so what
+	// is written to it from here on must stay in view once the daemon is gone.
+	if resuming {
+		takeBackConversation()
 	}
 	if err := deps.register(rvRegistration, runDir, rvEntry); err != nil {
 		serveLogf(diagOut, live.session().ID(), "rendezvous write failed: %v", err)

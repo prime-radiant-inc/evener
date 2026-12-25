@@ -68,7 +68,7 @@ A response and the completion of the work it starts are separate events. `turn/s
 
 `thread/read` with `subscribe: true` reads and subscribes. `replaceSubscription: true` removes other subscriptions on the connection, so use it only if you own them all. With several views, take `acquireThreadSubscription(client, ref)` leases, read through each lease and release it when the view closes. Releasing the last one unsubscribes when it can; failures are ignored, so the server can keep the membership until the connection closes.
 
-The SDK reconnects a dropped connection with backoff, but it doesn't replay your mutations or rebuild your view. Notifications can be lost: restore subscriptions, read again and discard results from the old connection. Handle a failed first connection yourself.
+The SDK reconnects a dropped connection with backoff, but it doesn't replay your mutations or rebuild your view. Notifications can be lost: restore subscriptions, read again and discard results from the old connection. An attempt that gets no answer is given up after the request timeout, for opening the socket and again for the handshake. A failed first connection closes the client, so handle it yourself, or pass `retryFirstConnection: true` to give it the same backoff; `connect()` then waits for the first successful handshake.
 
 History reads are paged. Pass cursors back unchanged with the same selection, and start from a fresh latest read when the selection changes. `thread/list` returns `data` and `nextCursor`; no cursor means the end. Other collections have their own completeness fields, so an empty page alone proves nothing.
 
@@ -81,6 +81,7 @@ A request timeout only stops waiting. The server may still do the work. The Type
 | Outcome | What to do |
 | --- | --- |
 | `connectionBackpressure` with `mutationOutcome: "notAccepted"` and `retryDisposition: "automatic"` | Nothing started. Retry the same intent, paced. |
+| `sessionUnavailable` with `mutationOutcome: "notAccepted"` and `retryDisposition: "automatic"` | The hub has no channel to the session's host, and nothing was sent. Retry the same intent, paced. |
 | `transcriptIndexRebuilding` or `transcriptIndexLocked` marked retryable | Retry with backoff. |
 | Connection lost after sending a mutation | Acceptance is unknown. Check the receipt and state before acting; don't repeat with a new mutation ID. |
 | Changed instance, deleted target, bad parameters, unsupported method or protocol mismatch | Fix the input or ask your user. Retrying won't help. |

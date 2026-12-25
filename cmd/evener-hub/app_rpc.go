@@ -96,6 +96,9 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		// one cut short by a hub exit is finished by the next start's sweep.
 		stillLive := sessionStillLive(roster)
 		roster.SetOnSessionGone(func(gone hubcore.LiveEntry) {
+			if cfg.Past != nil {
+				indexDepartedConversation(cfg.Past, roster, gone)
+			}
 			local.AnnounceDaemonGone(gone.Entry, gone.SessionID)
 			if cfg.ScratchReconcile != nil {
 				cfg.ScratchReconcile()
@@ -122,6 +125,23 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		}
 	}
 	return registry
+}
+
+// indexDepartedConversation makes the index current for the conversation gone
+// served. From here on the saved record alone says which session answers for it,
+// so the index holds that record before anyone re-reads. A daemon that died
+// inside a thread/clear announced no replacement; the marker it left names it.
+func indexDepartedConversation(past *hubcore.PastIndex, roster *hubcore.Roster, gone hubcore.LiveEntry) {
+	past.FindForRead(gone.SessionID)
+	ref := hubcore.LiveRowRef(gone)
+	for _, left := range roster.Listing() {
+		if left.Crashed && hubcore.LiveRowRef(left) == ref {
+			past.FindForRead(left.SessionID)
+		}
+	}
+	if conversation, err := appwire.ParseRef(ref); err == nil {
+		past.RefreshStatus(past.RootIndex().ConversationSessions(conversation.ThreadID)...)
+	}
 }
 
 // localRosterEntriesView is the local source's shared display view of the
@@ -777,7 +797,7 @@ func adoptCallerMutationReceipt(receipt appwire.MutationReceipt, clientMutationI
 // direct mutation path returned: first nameTargetDeletedFailure's stamp for an
 // ID-LESS target deletion, then adoptCallerMutationID's canonical rewrite.
 //
-// A target deletion is the one failure the hub can always attribute to the
+// A target deletion is one failure the hub can always attribute to the
 // caller whose mutation hit it, even when the error says nothing about which
 // mutation that was: a preflight thread/read deletion relayed from a remote hub
 // reaches the hub with no clientMutationId at all (app_relay.go's startTurn
@@ -788,11 +808,16 @@ func adoptCallerMutationReceipt(receipt appwire.MutationReceipt, clientMutationI
 // is reused exactly as the retry path uses it -- it already refuses to touch a
 // deletion that names a different mutation.
 //
+// A mutation this hub never forwarded to the session's remote hub is the other:
+// the refusal is about this request, and nothing was sent. It is named as not
+// accepted and safe to retry, or the client would keep the attempt as one that
+// may have arrived.
+//
 // Nothing else acquires an id here. An error that already names a DIFFERENT
 // mutation is not this caller's to own (adoptCallerMutationID leaves it, and
-// nameTargetDeletedFailure declines it), and an ID-LESS error that is not a
-// deletion could belong to any caller, so it is left exactly as it is rather
-// than claimed for this one.
+// nameTargetDeletedFailure declines it), and any other ID-LESS error could
+// belong to any caller, so it is left exactly as it is rather than claimed for
+// this one.
 func adoptFailureClientMutationID(err error, clientMutationID string) error {
 	if err == nil || clientMutationID == "" {
 		return err
@@ -801,6 +826,10 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 		if enriched := nameTargetDeletedFailure(clientMutationID, err); enriched != nil {
 			return enriched
 		}
+	}
+	if refusal, ok := appsource.MutationNeverForwarded(err); ok {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+		return refusal
 	}
 	return adoptCallerMutationID(err, clientMutationID)
 }
@@ -1407,6 +1436,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			TranscriptDisplaySettings:  true,
 			KeybindingsSettings:        true,
 			ThreadStartIdempotency:     cfg.CreationIdempotencyAvailable(),
+			ThreadForkIdempotency:      cfg.CreationIdempotencyAvailable(),
 			FileInput:                  true,
 			MutationStatusV1:           true,
 			HistoryOutlineV1:           true,
@@ -1467,6 +1497,9 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	})
 	pluginsController := &hubPluginsController{mgr: mgr, launchConfigRoot: hubLaunchConfigRoot(cfg), log: hubLog}
 	relay := newHubRelay(server, cfg, sources)
+	if sources != nil {
+		sources.SetOnSessionResumed(relay.resyncResumedThread)
+	}
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
