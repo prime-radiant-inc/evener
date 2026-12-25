@@ -49,6 +49,8 @@ export function lines(root, skip = () => false) {
     // Notices go away by themselves.
     if (el.tag === "TEXT" || el.isHidden || isToast(el) || skip(el)) return;
     if (idOf(el).startsWith("ghost:") && isOwn(propsAbove(el, (p) => p.ghost !== undefined).ghost)) return;
+    // Only this phone knows that the helper ended because it was asked to.
+    if (idOf(el) === "subagent-why:stop-settled") return;
     const { props } = el;
     const label = props.accessibilityLabel;
     if (props.testID === "composer-card") place = "composer";
