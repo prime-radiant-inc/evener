@@ -197,11 +197,11 @@ test("gives the phone that scans the code a different sign-in from the copied li
 });
 
 test("replaces the link on screen before it stops working", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.useFakeTimers();
   try {
     countedLinks();
     renderClientsSection();
-    await screen.findByRole("button", { name: "Copy link" });
+    await act(() => vi.advanceTimersByTimeAsync(0));
     const first = shownLink();
     await act(() => vi.advanceTimersByTimeAsync(8 * 60_000));
     expect(shownLink()).toBe(first);

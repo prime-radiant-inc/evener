@@ -288,7 +288,7 @@ func TestNoRouteOrMethodReturnsTheHubToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	pairingClaimHTTP(t, web, invite.Invitation, key)
-	real := map[string]any{
+	meaningful := map[string]any{
 		appwire.MethodEvenerDevicePairingApprove: appwire.DevicePairingApproveParams{Invitation: invite.Invitation, PublicKey: key},
 		appwire.MethodEvenerDevicePairingRead:    appwire.DevicePairingParams{Invitation: invite.Invitation},
 	}
@@ -297,7 +297,7 @@ func TestNoRouteOrMethodReturnsTheHubToken(t *testing.T) {
 			continue
 		}
 		params := method.Params
-		if p, ok := real[method.Name]; ok {
+		if p, ok := meaningful[method.Name]; ok {
 			params = p
 		}
 		raw, err := json.Marshal(params)
