@@ -1,7 +1,7 @@
 {
  "guards": "^stuck: web-[13]: row .*inProgress for ever",
  "undo": "held-back-rows-are-lost.patch",
- "seed": 4050029,
+ "seed": 4050039,
  "lag": 800,
  "slow": 151,
  "think": 20000,
