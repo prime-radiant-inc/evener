@@ -660,7 +660,6 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 					lease.targetKey,
 					response.thread.evener.instanceId ?? response.thread.id,
 				);
-			const records = await this.storage.listOutbox(lease.targetKey);
 			if (!this.#isCurrentRead(lease)) return "stale";
 			if (servedWithoutDaemon(response) && !resumeRequired) {
 				// No later read can tell what became of a request here: only a
