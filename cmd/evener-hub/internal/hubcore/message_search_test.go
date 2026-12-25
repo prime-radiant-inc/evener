@@ -317,6 +317,46 @@ func TestMessageSearchMatchesEveryWordAsAPrefix(t *testing.T) {
 	}
 }
 
+func TestMessageSearchMatchesAQuotedPhrase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sessions", "s1.transcript.jsonl")
+	writeTestTranscript(t, path, "s1",
+		schema.NewTurn(schema.TurnUserInput, llm.User("the search party met at noon")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("the party was found by search")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("research partygoers arrived")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("the search partygoers left")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("the search, party was late")),
+	)
+	index := openTestMessageSearch(t)
+	if _, err := index.Refresh(ctx, []MessageSearchSession{{ID: "s1", TranscriptPath: path}}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		query string
+		want  int
+	}{
+		{`"search party"`, 2},     // together and in order: the first and the last message
+		{`"SEARCH Party"`, 2},     // letter case aside
+		{`"party search"`, 0},     // order matters
+		{"search party", 4},       // unquoted: both words somewhere in one message
+		{`"search party" met`, 1}, // a phrase mixes with plain words
+		{`"""`, 0},                // quotes alone search nothing
+	}
+	for _, c := range cases {
+		matches, err := index.Match(ctx, c.query, 10)
+		if err != nil {
+			t.Fatalf("Match(%q): %v", c.query, err)
+		}
+		got := 0
+		if match, ok := matches["s1"]; ok {
+			got = len(match.Hits)
+		}
+		if got != c.want {
+			t.Errorf("Match(%q) matched %d messages, want %d", c.query, got, c.want)
+		}
+	}
+}
+
 // A session keeps its newest hits and counts the rest.
 func TestMessageSearchKeepsTheNewestHitsPerSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions", "s1.transcript.jsonl")

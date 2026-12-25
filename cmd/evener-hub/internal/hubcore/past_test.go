@@ -2625,3 +2625,21 @@ func fuzzScenarioPastIndex_SupersededRebuildDoesNotReportSkips(t *testing.T) {
 		t.Fatal("a discarded Rebuild scan reported its skip; skip diagnostics must come only from a swapped scan")
 	}
 }
+
+func TestFTSQueryTreatsQuotedTextAsAPhrase(t *testing.T) {
+	cases := []struct{ query, want string }{
+		{"search party", "search* AND party*"},
+		{`"search party"`, `"search party"`},
+		{`before "search party" after`, `before* AND "search party" AND after*`},
+		{`"search, party"`, `"search party"`},
+		{`"SETTLE drain"`, `"settle drain"`},
+		{`"search party" ""`, `"search party"`},
+		{`"settle dra`, `"settle dra"`},
+		{`"""`, ""},
+	}
+	for _, c := range cases {
+		if got := ftsQuery(c.query); got != c.want {
+			t.Errorf("ftsQuery(%q) = %q, want %q", c.query, got, c.want)
+		}
+	}
+}

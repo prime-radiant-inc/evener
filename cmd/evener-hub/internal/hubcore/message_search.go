@@ -614,8 +614,9 @@ func (x *MessageSearch) forgetGeneration(sessionID string) int64 {
 	return x.forgetGen[sessionID]
 }
 
-// Match finds the messages that hold every word of query, each word matching
-// as a prefix, letter case aside. It answers for every matching session: how
+// Match finds the messages that hold every word of query, letter case aside: a
+// word outside quotes matches as a prefix, and words inside quotes match as
+// one phrase, whole and in order. It answers for every matching session: how
 // many of its messages match, and its newest hitsPerSession hits. A query with
 // no word of at least two letters or digits searches nothing.
 func (x *MessageSearch) Match(ctx context.Context, query string, hitsPerSession int) (map[string]MessageMatch, error) {

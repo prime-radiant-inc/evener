@@ -1816,15 +1816,25 @@ func pastSearchKeepsLiteral(term string, tokens []string) bool {
 }
 
 // ftsQuery is q as an FTS5 match for a unicode61-tokenized index (the messages
-// mirror): every word of it as a prefix, all required.
+// mirror): every word of it, all required. A word outside quotes matches as a
+// prefix. Words inside quotes match as one phrase: whole words, together, in
+// order. A quote left open runs to the end of q.
 func ftsQuery(q string) string {
-	tokens := SearchTokens(q)
-	if len(tokens) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		parts = append(parts, token+"*")
+	var parts []string
+	// Split hands the quoted spans odd indexes: text between the first and
+	// second quote, the third and fourth, and so on.
+	for i, span := range strings.Split(q, `"`) {
+		tokens := SearchTokens(span)
+		if len(tokens) == 0 {
+			continue
+		}
+		if i%2 == 1 {
+			parts = append(parts, `"`+strings.Join(tokens, " ")+`"`)
+			continue
+		}
+		for _, token := range tokens {
+			parts = append(parts, token+"*")
+		}
 	}
 	return strings.Join(parts, " AND ")
 }
