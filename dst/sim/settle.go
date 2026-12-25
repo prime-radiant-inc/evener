@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
@@ -349,8 +350,16 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 // first messages that wait and counts the others, which open from there.
 func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	if c.Host.Kind == "web" {
-		if taken, why := r.act(c, map[string]any{"do": "latest"}); !taken {
-			r.W.fault("stuck", fmt.Sprintf("%s cannot go to the end of chat %d: %s", c.ID, chat.Slot, why))
+		// The way there can take more than one press, and each answers after a moment.
+		var taken, ended bool
+		var why string
+		note := func(ok bool, reason string) { taken, why, ended = ok, reason, true }
+		if ok, reason := r.actThen(c, map[string]any{"do": "latest"}, note); reason != "pending" {
+			note(ok, reason)
+		}
+		r.W.Run(10*time.Second, func() bool { return ended })
+		if !taken {
+			r.W.fault("stuck", fmt.Sprintf("%s cannot go to the end of chat %d: %s", c.ID, chat.Slot, cmp.Or(why, "no answer")))
 		}
 	}
 	v := c.Look()
