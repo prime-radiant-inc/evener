@@ -20,8 +20,7 @@
  * strength. Loader's rail row composes the gutter pull alone (its slot is a
  * grid of cells, not a glyph box). Live/compact thoughts' .icon is a
  * single-line variant whose container (.label / .compactSummary) owns the
- * desktop pull. railseat.contract.test.ts pins the seat and every consumer's
- * wiring.
+ * desktop pull.
  *
  * align-self: flex-start + height: 1lh pin the seat to line 1 no matter how
  * the row wraps below it. font-size matches the rows' first text line because

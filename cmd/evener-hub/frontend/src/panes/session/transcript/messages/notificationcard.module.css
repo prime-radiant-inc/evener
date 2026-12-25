@@ -74,8 +74,7 @@
  * avatar-column slot geometry (its margin-right net of the row's --space-2
  * gap seats the title at the content edge), .gutterPull the breakpoint-gated
  * reach into .runContent's reserved padding. Composed, not restated, so the
- * rail's glyphs cannot drift apart; railseat.contract.test.ts pins the
- * wiring. */
+ * rail's glyphs cannot drift apart. */
 .statusIcon {
   composes: seat from "../../../../styles/railseat.module.css";
   /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
