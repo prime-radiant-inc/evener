@@ -95,6 +95,25 @@ func TestSkillDiscoveryPrecedence(t *testing.T) {
 	}
 }
 
+func TestSkillDiscoveryListsEveryOrdinarySkillInARoot(t *testing.T) {
+	root := fixtureRoot(t)
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	greet := portableWriteSkill(t, filepath.Join(root, "skills"), "greet", "---\nname: greet\ndescription: fixture\n---\nGREET_1\n")
+	deploy := portableWriteSkill(t, filepath.Join(root, "skills"), "deploy", "---\nname: deploy\ndescription: fixture\n---\nDEPLOY_1\n")
+	catalog := Discover(execenv.NewLocalExecutionEnvironment(root), DiscoverOptions{HomeDir: t.TempDir()})
+	got := map[string]string{}
+	for name, d := range catalog.Entries {
+		if !d.Bundled && !d.Unavailable {
+			got[name] = d.Meta.SkillFile
+		}
+	}
+	if want := map[string]string{"greet": greet, "deploy": deploy}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordinary skills = %v, want %v", got, want)
+	}
+}
+
 func TestBundledSkillsUseVirtualIdentity(t *testing.T) {
 	catalog := Discover(nil, DiscoverOptions{HomeDir: t.TempDir()})
 	bundledCount := 0

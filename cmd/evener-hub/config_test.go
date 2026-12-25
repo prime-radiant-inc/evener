@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
+
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -1049,5 +1051,46 @@ sleep 1
 				}
 			})
 		}
+	}
+}
+
+func TestLoadConfig_MalformedTOMLIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.toml")
+	if err := os.WriteFile(path, []byte("["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadConfig(path)
+	if _, ok := errors.AsType[toml.ParseError](err); !ok {
+		t.Fatalf("LoadConfig(malformed TOML) error = %v, want a TOML parse error", err)
+	}
+}
+
+func TestLoadConfig_EmptyFileGetsTheDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.toml")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig(empty file): %v", err)
+	}
+	if cfg.Addr != DefaultConfig().Addr || cfg.PluginAutoUpgradeInterval != DefaultConfig().PluginAutoUpgradeInterval {
+		t.Fatalf("empty file config = %+v, want the defaults", cfg)
+	}
+}
+
+func TestApplyConfigDefaultsFillsUnsetFieldsAndKeepsSetOnes(t *testing.T) {
+	var cfg Config
+	applyConfigDefaults(&cfg)
+	if cfg.PastIndexRebuild != 60*time.Second || cfg.SpawnTimeout != 30*time.Second || cfg.PastResultsPerPage != 50 ||
+		cfg.NavigationCacheBytes != defaultNavigationCacheBytes || cfg.HostProbeTimeout != DefaultHostProbeTimeout {
+		t.Fatalf("defaults for an empty config = %+v", cfg)
+	}
+
+	set := Config{PastIndexRebuild: time.Hour, SpawnTimeout: time.Hour, PastResultsPerPage: 7, NavigationCacheBytes: 1, HostProbeTimeout: time.Hour}
+	applyConfigDefaults(&set)
+	if set.PastIndexRebuild != time.Hour || set.SpawnTimeout != time.Hour || set.PastResultsPerPage != 7 ||
+		set.NavigationCacheBytes != 1 || set.HostProbeTimeout != time.Hour {
+		t.Fatalf("configured values were replaced: %+v", set)
 	}
 }

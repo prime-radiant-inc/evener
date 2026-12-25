@@ -310,78 +310,6 @@ func TestReconnect_Discrimination_CtxCancelled_NoRedial(t *testing.T) {
 	}
 }
 
-// TestReconnect_DisplacedSessionClosedExactlyOnce is the J7 case: after a
-// successful reconnect, the displaced (dial #1) session must be closed, not
-// leaked.
-//
-// Caveat (flagged for review): this SDK auto-closes a connection's own
-// transport once it detects the connection is shutting down (e.g. once the
-// server side hangs up, causing a client-side read error) — regardless of
-// whether ClientSession.Close() is ever called explicitly. Since the only
-// way to genuinely produce mcpsdk.ErrConnectionClosed in a hermetic test IS
-// to actually drop the connection (as this test does, via ss1.Close()), the
-// transport-level spy here cannot cleanly PROVE our code's own old.Close()
-// call is what did the closing, as opposed to the SDK's own auto-cleanup
-// racing to do it first. What this test DOES reliably establish: closes
-// ends up exactly 1 (never left at 0 — i.e. genuinely torn down — and never
-// more than 1, e.g. from some double-swap bug), and — together with
-// TestReconnect_ClosureReachesNewSession_ZeroInitBackoff's assertion that
-// the retry-once actually succeeds against dial #2 — that reconnect did not
-// mistakenly close the NEW session instead of the old one (that bug would
-// make the retry-once fail, since it would run against an already-closed
-// session).
-func TestReconnect_DisplacedSessionClosedExactlyOnce(t *testing.T) {
-	ctx := context.Background()
-
-	ss1, ct1 := newReconnectTestServer(t, "s", "probe", "dial1-reply")
-	_, ct2 := newReconnectTestServer(t, "s", "probe", "dial2-reply")
-
-	var dial1Closes int32
-	spiedCt1 := spyCloseTransport{inner: ct1, closes: &dial1Closes}
-
-	var dialCalls atomic.Int32
-	dial := func(context.Context) (mcpsdk.Transport, error) {
-		n := dialCalls.Add(1)
-		if n == 1 {
-			return spiedCt1, nil
-		}
-		return ct2, nil
-	}
-
-	mgr, outcomes := NewManager(ctx, []mcpconfig.ServerConfig{{Name: "s", Type: "stdio"}},
-		[]func(context.Context) (mcpsdk.Transport, error){dial})
-	if len(outcomes) != 0 {
-		t.Fatalf("NewManager: %+v", outcomes)
-	}
-	defer mgr.Close()
-
-	reg := tool.NewRegistry()
-	if outs := mgr.RegisterTools(reg); len(outs) != 0 {
-		t.Fatalf("RegisterTools: %+v", outs)
-	}
-
-	// Prime the connection against dial #1.
-	if _, isErr := execProbe(ctx, reg, t); isErr {
-		t.Fatal("priming call against dial #1 unexpectedly failed")
-	}
-
-	if err := ss1.Close(); err != nil {
-		t.Fatalf("server-side close: %v", err)
-	}
-
-	out, isErr := execProbe(ctx, reg, t)
-	if isErr {
-		t.Fatalf("expected retry-once success after reconnect, got error output: %s", out)
-	}
-	if out != "dial2-reply" {
-		t.Fatalf("Output = %q, want dial #2's distinct reply (proves the NEW session, not the displaced one, served this call)", out)
-	}
-
-	if got := atomic.LoadInt32(&dial1Closes); got != 1 {
-		t.Errorf("displaced dial #1 connection Close() called %d times, want exactly 1", got)
-	}
-}
-
 // TestReconnect_BackoffWindow_SkipsRedialUntilElapsed locks in the behavior
 // of the backoffUntil "else" branch, which the plan's prose left to
 // engineering judgment: after a successful reconnect sets backoffUntil to
@@ -641,25 +569,11 @@ func TestReconnect_ConcurrentSameConn_NoClobberedSession(t *testing.T) {
 	}
 }
 
-// TestReconnect_DisplacedSessionClosedByReconnectItself isolates J7's
-// "displaced session is closed" property from the SDK's own
-// auto-close-on-drop behavior — the caveat
-// TestReconnect_DisplacedSessionClosedExactlyOnce's own doc comment flags:
-// since the only way to genuinely produce mcpsdk.ErrConnectionClosed in a
-// hermetic test is to actually drop a connection, and this SDK independently
-// tears down a dropped connection's own transport once it detects the drop,
-// a test that only ever exercises reconnect via a real drop can never tell
-// whether the spy's Close() was flipped by our own old.Close() call or by the
-// SDK noticing the drop first. A mutation-testing pass confirmed this:
-// deleting the production old.Close() call entirely left
-// TestReconnect_DisplacedSessionClosedExactlyOnce passing 10/10 runs.
-//
-// This test sidesteps the confound entirely: c's session is connected over a
-// transport that is fully alive and never dropped, and reconnect is called
-// directly — bypassing CallTool/ErrConnectionClosed detection altogether, so
-// nothing ever triggers the SDK's drop-cleanup path. With neither transport
-// ever dropped, the ONLY thing that can flip the old session's spy-Close is
-// reconnect's own explicit old.Close() call.
+// TestReconnect_DisplacedSessionClosedByReconnectItself pins that reconnect
+// closes the session it displaces, once. The SDK closes a dropped connection's
+// transport by itself, so a test that drops the connection cannot tell whose
+// Close it saw. Here neither transport is ever dropped and reconnect is called
+// directly, so only its own close of the old session can reach the spy.
 func TestReconnect_DisplacedSessionClosedByReconnectItself(t *testing.T) {
 	ctx := context.Background()
 
