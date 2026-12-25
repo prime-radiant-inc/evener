@@ -111,14 +111,15 @@ func (r *Runner) Settle() {
 	r.listen(2 * time.Minute)
 }
 
-// retryFirst presses Retry in clients whose first connection failed; that they
-// do not retry by themselves is case C01.
+// retryFirst presses Retry in clients whose first connection failed, or ended
+// before the hub had answered on it; that they do not retry by themselves is
+// case C01.
 func (r *Runner) retryFirst() {
 	for _, c := range r.W.Clients {
-		if v := c.Look(); v != nil && !v.Connected && !c.joined {
+		if v := c.Look(); v != nil && v.Phase == "closed" {
 			r.W.known("C01", c.ID+" was started while the hub was away and waits for Retry")
 			for range 10 { // the button comes up a moment after the connection is given up
-				if taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry"}); taken || c.joined {
+				if taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry"}); taken {
 					break
 				}
 				r.W.Run(time.Second, nil)
