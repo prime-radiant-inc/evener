@@ -44,13 +44,18 @@ func run(out, work, tags, patch string, mark bool, pkgs []string) error {
 	if err != nil {
 		return err
 	}
+	undone := "" // where the client sources without the change are, for dst/sim
 	if patch != "" {
 		var m *marks
 		if mark {
 			m = &marks{}
 		}
-		if err := undo(overlay, work, patch, m); err != nil {
+		id, err := undo(overlay, work, patch, m)
+		if err != nil {
 			return err
+		}
+		if id != "" {
+			undone = " -X 'primeradiant.com/evener/dst/sim.undone=" + work + "|" + id + "'"
 		}
 		if mark {
 			if err := m.write(work); err != nil {
@@ -90,7 +95,7 @@ func run(out, work, tags, patch string, mark bool, pkgs []string) error {
 	}
 	// Without the paths of this checkout in it, a package that is the same in
 	// another one comes from the build cache.
-	args := []string{"build", "-trimpath", "-overlay", file, "-ldflags=-checklinkname=0", "-tags", all}
+	args := []string{"build", "-trimpath", "-overlay", file, "-ldflags=-checklinkname=0" + undone, "-tags", all}
 	if patch != "" {
 		// Hundreds of changed programs are built for a few minutes of use each,
 		// and optimizing the two largest packages takes most of the time.

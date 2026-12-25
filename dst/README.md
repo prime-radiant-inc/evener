@@ -106,7 +106,8 @@ go run ./dst/cmd/dsttally -seeds 1-10000000 -o all.json campaign-*.json
 ```
 
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
-again. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
+again. When the fix is in client code, the program needs the changed sources under `-work`:
+it bundles its clients from them, and does not start once another build has replaced them. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
 many the simulator notices. `dst/recall` holds forty of them, each as the patch that
 takes the fix out of the present code. The patch is all a case has: what the fix was
 for, and how to provoke it, stays out, because the simulator must find it by itself. A
