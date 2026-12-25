@@ -2387,7 +2387,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 // mutation claim this input arrived on -- a direct input's reservation, a
 // client start's, or a queued entry's, which goes back to the queue. One shape
 // for every refusal in this function, so a new refusal cannot return a
-// different subset of the same claim than the ones beside it.
+// different subset of the same claim than the ones beside it. The transcript
+// refused the message's entries, so the next claim may have to wait for the
+// disk; that is noted before the message is claimable again.
 func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIdentity) error {
 	s.mu.Lock()
 	s.turns--
@@ -2398,6 +2400,7 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 		}
 		return nil
 	}
+	s.transcriptRefusedInput()
 	pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
 	if pending.Method == clientMutationMethodStart {
 		if err := s.returnClaimedClientMutationStart(queuedIdentity.ClientMutationID); err != nil {
@@ -2702,7 +2705,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		// The claimed user turn is now durable. Resolve the pending ask only
 		// after this admission point; failures before it must preserve the ask.
 		s.clearAskPendingResolution(turn.AskResolution)
-		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); err != nil {
+		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); errors.Is(err, errClientMutationUnsaved) {
+			s.emit(events.WarningData{Message: fmt.Sprintf("incorporate claimed user input: %v", err)})
+		} else if err != nil {
 			return fmt.Errorf("incorporate claimed user input: %w", err)
 		}
 	}

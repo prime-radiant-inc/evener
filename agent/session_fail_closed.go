@@ -24,8 +24,8 @@ import (
 // notice, as it always was, and only COMMUNICATE is announced as history
 // before it is recorded.
 //
-// The session itself ends the stop (resumeStoppedSession): it retries its files
-// with backoff for as long as it is open, and admits input again once the
+// The session itself ends the stop (retryDisk): it retries its files with
+// backoff for as long as it is open, and admits input again once the
 // client-mutation store holds that the stopped turn is over, so no restart runs
 // it again, and the transcript takes entries and holds the completion that turn
 // owes, so every later entry still follows it. Accepted input waits in the
@@ -71,11 +71,10 @@ type failClosedStop struct {
 }
 
 // failClosed stops a served session for cause: the running execution is
-// cancelled and every later input is refused until resumeStoppedSession ends
-// the stop. The diagnostic is emitted by announceFailClosed at the next point
-// that holds no session lock. The first cause of a stop wins; an unserved
-// session is left running. It returns the refusal in force, nil for an
-// unserved session.
+// cancelled and every later input is refused until retryDisk ends the stop. The
+// diagnostic is emitted by announceFailClosed at the next point that holds no
+// session lock. The first cause of a stop wins; an unserved session is left
+// running. It returns the refusal in force, nil for an unserved session.
 func (s *Session) failClosed(cause error) error {
 	if refusal := s.failedClosedRefusal(); refusal != nil {
 		return refusal
@@ -88,63 +87,9 @@ func (s *Session) failClosed(cause error) error {
 		if cancel := s.failedClosed.cancelExecution.Load(); cancel != nil {
 			(*cancel)()
 		}
-		s.scheduleStoppedSessionResume(0)
+		s.waitForDisk()
 	}
 	return stop.refusal
-}
-
-// scheduleStoppedSessionResume arms the stop's attempt'th retry of the
-// transcript. One stop has one chain of retries: each arms the next.
-func (s *Session) scheduleStoppedSessionResume(attempt int) {
-	delay := backoffDelay(attempt, jobNotificationRetryInitialDelay, jobNotificationRetryMaxDelay)
-	s.sclock().AfterFunc(delay, func() {
-		if s.resumeStoppedSession() {
-			s.scheduleStoppedSessionResume(attempt + 1)
-		}
-	})
-}
-
-// resumeStoppedSession tries to end the stop in force and wakes the work that
-// waited for it. It reports whether another attempt is owed: not once the
-// session admits input again, and not while it closes, since Close records
-// what the stop still owes.
-func (s *Session) resumeStoppedSession() (retry bool) {
-	s.mu.Lock()
-	if s.closingOrClosedLocked() || s.transcript == nil {
-		s.mu.Unlock()
-		return false
-	}
-	s.sendersWG.Add(1)
-	s.mu.Unlock()
-	defer s.sendersWG.Done()
-	// The stopped turn is still unwinding, so the completion it will owe is
-	// not known yet.
-	if s.inputsInFlight.Load() > 0 {
-		return true
-	}
-	if s.clientMutations != nil && s.clientMutations.saveUnsaved() != nil {
-		return true
-	}
-	completed, err := s.repairStoppedTranscript()
-	if err != nil {
-		return true
-	}
-	s.wakeWaitingInput()
-	if s.nonMutationWorkPending() {
-		s.notify()
-	}
-	if completed {
-		s.settleGoalAfterStop()
-	}
-	return false
-}
-
-// wakeWaitingInput wakes every kind of accepted input once the disk takes
-// writes again: every wake sent before was spent on a refusal.
-func (s *Session) wakeWaitingInput() {
-	s.wakeRunnableClientMutationStartAfterFence()
-	s.wakeForPendingQueuedInput()
-	s.wakeForPendingSteering()
 }
 
 // repairStoppedTranscript makes the transcript take entries again, records the
