@@ -289,12 +289,13 @@ func keep(dir string, disk fs.FS) error {
 	return os.CopyFS(dir, noSockets{disk})
 }
 
-// noSockets leaves sockets out: there is nothing in one to copy.
+// noSockets leaves out sockets, in which there is nothing to copy, and the
+// made-up /proc, whose links do not all lead to a file.
 type noSockets struct{ fs.FS }
 
 func (d noSockets) ReadDir(name string) ([]fs.DirEntry, error) {
 	entries, err := fs.ReadDir(d.FS, name)
-	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Type()&fs.ModeSocket != 0 }), err
+	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Type()&fs.ModeSocket != 0 || e.Name() == ".proc" }), err
 }
 
 // ownDisk gives this run a RAM disk of its own. Every run sees it at the same
