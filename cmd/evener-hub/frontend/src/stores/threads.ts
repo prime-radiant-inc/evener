@@ -3799,6 +3799,7 @@ export async function retryBlockedMutation(
         fresh ? { clientMutationId: fresh.clientMutationId, undelivered: fresh.state !== "canceled" } : undefined,
     );
     if (!minted) return false;
+    if (minted.method === "turn/interrupt") runtime.dispatcher.noteStoppedTurn(minted, pressModel?.runningTurnId);
     // The mint removed the predecessor row, so its in-memory delivery
     // registration resolves here, synchronously - the same shape the resend
     // path gives the recovery row it consumes. The fresh row keeps the
@@ -3807,6 +3808,8 @@ export async function retryBlockedMutation(
     noteHandledMutation(clientMutationId);
     noteUnsentMessage(record, minted.clientMutationId);
     notifyMutationPersistence([record.targetRef]);
+  } else if (record.method === "turn/interrupt") {
+    runtime.dispatcher.noteStopPressedAgain(record, pressModel?.runningTurnId);
   }
   // Shared storage can become blocked after this tab's authoritative snapshot.
   // Only fresh reconciliation may settle it or restore it for dispatch.
@@ -3840,8 +3843,10 @@ export async function retryBlockedMutation(
   // makes it born-canceled rather than absorbed. A refused mint (the row's
   // durable destination or instance no longer matches the press) falls
   // through to the decision read below - the row it left parked reports
-  // itself. Background retry modes never take this branch.
-  if (record.state === "blockedUnknown" && mode === "user") {
+  // itself. Background retry modes never take this branch. A Stop stays parked
+  // when the read found no daemon that could take it: it must not start one.
+  const stopHasNoDaemon = record.method === "turn/interrupt" && retryBlockedForTarget(record.targetRef);
+  if (record.state === "blockedUnknown" && mode === "user" && !stopHasNoDaemon) {
     const stillParked = await runtime.storage.getOutbox(clientMutationId);
     if (stillParked?.state === "blockedUnknown") {
       const minted = await trackOutboxWrite(
@@ -5962,6 +5967,7 @@ async function enqueueMutation(
   optimisticDisplay: unknown,
   attachments?: readonly MutationAttachment[],
   durableWrite: "enqueue" | "interruptAndCancel" = "enqueue",
+  onCommitted?: (record: MutationOutboxRecord) => void,
 ): Promise<void> {
   await enqueueCommittedMutation(
     {
@@ -5973,7 +5979,7 @@ async function enqueueMutation(
       attachments: [...(attachments ?? [])],
       optimisticDisplay,
     },
-    undefined,
+    onCommitted,
     durableWrite,
   );
   notifyMutationPersistence([ref]);
@@ -6902,6 +6908,9 @@ async function publishAndReconcileThreadHydration(
           performance.now() >= (daemonlessResends.get(ref)?.dueAt ?? 0);
         if (live) {
           daemonlessResends.delete(ref);
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, true, () =>
+            runtime.storage.listOutbox(ref),
+          );
           // The daemon of a conversation that replaced another cannot answer for
           // that one's queue. Nothing waits there any more, but whether a message
           // that an open cancel asked for ran is not known.
@@ -6912,7 +6921,9 @@ async function publishAndReconcileThreadHydration(
           for (const ended of new Set(asked))
             if (ended !== undefined && ended !== instance) discardSupersededInstanceCanceled(ref, ended);
         } else {
-          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, false, () =>
+            runtime.storage.listOutbox(ref),
+          );
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
             if (record.state !== "submitting") continue;
@@ -9566,6 +9577,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
   },
 
   async interrupt(ref) {
+    const runningTurnId = trackedThreadModel(ref)?.runningTurnId;
     cancelPendingUserIntents(ref);
     // Same mid-swap reach as forceStop's cancel above: a Stop pressed on the
     // old ref while a resume is moving its rows to the resumed ref must cancel
@@ -9576,7 +9588,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // the session started for itself, a boundary between two turns of one
     // drain, a cold client -- and stale in the race where a turn rolls over
     // between the click and the request. Neither refusal is what the button
-    // means. "Stop" means stop what you are doing.
+    // means. "Stop" means stop what you are doing. The page keeps the turn for
+    // itself: a Stop that got no answer must not go again to a later one.
     await enqueueMutation(
       ref,
       "turn/interrupt",
@@ -9587,6 +9600,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // ref's non-attempted rows turn "canceled" in the same transaction that
       // enqueues the interrupt, so both are durable or neither is.
       "interruptAndCancel",
+      (record) => mutationRuntime?.dispatcher.noteStoppedTurn(record, runningTurnId),
     );
   },
 

@@ -40,6 +40,21 @@ extension ThreadHistoryReadResponse {
     var servedWithoutDaemon: Bool {
         thread.status.type == ThreadStatusValue.notLoaded && servedFrom == savedIndex && fallbackReason.isEmpty
     }
+
+    /// Whether this answer of a live daemon shows that `turnId` is over. A
+    /// daemon that has just started runs nothing yet, but its answer names the
+    /// turn it is about to run again: unfinished in the history, or by its
+    /// pending input.
+    func showsEnd(ofTurn turnId: String) -> Bool {
+        let running = thread.evener.activeTurnId
+        guard running.isEmpty else { return running != turnId }
+        if thread.evener.pendingMutations.contains(where: { $0.turnId == turnId }) { return false }
+        // An answer that carries changes alone leaves out a turn that has none.
+        guard let recorded = (thread.turns + (changes?.turns ?? [])).first(where: { $0.id == turnId }) else {
+            return !deltaOnly
+        }
+        return !isInProgressStatus(recorded.status)
+    }
 }
 
 extension HistoryServingFacts {

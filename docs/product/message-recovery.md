@@ -23,8 +23,9 @@ Controls follow that ownership, not the preview text or connection status.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
-- A Stop that got no answer settles by itself once an unsent message waits
-  behind it and the hub establishes that no daemon runs its session; see
+- A Stop that got no answer settles by itself once its turn is over, or once a
+  message waits behind it and the hub establishes that no daemon runs its
+  session; see [A Stop with no answer](#a-stop-with-no-answer) and
   [A Stop whose session has no daemon](#a-stop-whose-session-has-no-daemon).
 - A repeated Clear gets the receipt of the first, also after its daemon
   restarted, and never clears twice. The receipts are in
@@ -348,6 +349,16 @@ is missing. The Send press captures its Stop barrier before asynchronous draft
 persistence, so a newer Stop leaves the fresh row canceled rather than dispatching
 it. Storage failure retains recoverable content and reports the failure.
 
+One rule settles a receipt in the outboxes of the browser and the iPhone
+(`retainsAcceptedCopy` and `settlementRetiresRecovery` in the AppWire package).
+A `pending` receipt keeps an accepted copy of an input-bearing turn and of a note
+save until authoritative state describes it, a receipt-only control keeps none,
+and a recovery row a composer has edited outlives settlement. A session that a
+Clear replaced will never describe a turn it accepted, so the copy retires once a
+Clear's receipt, an authoritative read or a saved read without a daemon names
+the replacement. The iPhone settles again on a resync while it holds accepted
+copies, because another client's Clear reaches it that way.
+
 A Stop that is refused because no turn runs (`turnNotRunning`) or because no
 daemon serves the session (`sessionUnavailable`, not to be retried) has nothing
 left to do, so every client settles it and shows nothing. A Stop refused for any
@@ -432,6 +443,33 @@ stopped by then, the message resumes it like any other.
 A message is delivery-uncertain only once its request was on the way to that
 machine and no answer came back.
 
+## A Stop with no answer
+
+Stop ends whatever its session runs; its request names no turn. A Stop that goes
+out again therefore must not reach a turn that began after the press. The
+browser and the iPhone app keep in memory which turn ran when the
+person pressed Stop, and compare it with the next live read:
+
+- The same turn runs: the Stop goes out again under its own id.
+- No turn runs, but the read shows the stopped turn unfinished in the history or
+  as pending input: the daemon has just started and is about to run it again, so
+  the Stop goes out and ends it.
+- Another turn runs, or the stopped turn is over: the Stop settles and nothing
+  goes out.
+- The client does not know the turn: the Stop settles, unless the person pressed
+  its **Retry** in the browser. That is a new press, so the Stop goes out at the
+  next live read whatever runs then, and is meant for the turn the page showed at
+  the Retry from there on. Otherwise the person sees whether a turn still runs
+  and can press Stop again.
+
+The turn is not saved, so a Stop with no answer does not outlive the app: after a
+restart of the app or a reload of the page its turn is unknown. It is also
+unknown when the client had not seen a turn at the press, and to another page of
+the same browser: when that page reads the session first, it settles the Stop. A
+Stop that never went out, such as one pressed offline, goes out at the next live
+read whatever runs then. While the connection stays up, a Stop whose request
+timed out goes out again under its own id without a read before it.
+
 ## A Stop whose session has no daemon
 
 A Stop that went out and got no answer keeps its place in front of the
@@ -444,14 +482,15 @@ has died, no daemon can answer, and only one of those messages would start one.
   [serving facts](history-content.md#serving-facts-and-status-comparison) name
   the saved index without a fallback reason. The messages behind the Stop go out
   as they would after its answer.
-- A Stop with nothing behind it stays, and is not sent to the stopped session:
-  there is no turn to end, and a Stop must not start a daemon. By itself it also
-  causes no further reads. The session's unfinished turn runs again when the
-  session next runs, and the client sends the Stop once on its next live read,
-  which ends that turn. A client makes that read when the hub asks for one, when
-  it opens the conversation and when it reconnects. A message written in the
-  meantime makes the client read the session again and settles the Stop as
-  above.
+- A Stop with nothing behind it stays while the client knows its turn, and is
+  not sent to the stopped session: there is no turn to end, and a Stop must not
+  start a daemon. By itself it also causes no further reads. The session's
+  unfinished turn runs again when the session next runs, and the client sends
+  the Stop once on its next live read, which ends that turn. A client makes that
+  read when the hub asks for one, when it opens the conversation and when it
+  reconnects. A message written in the meantime makes the client read the
+  session again and settles the Stop as above.
+- A Stop whose turn the client [does not know](#a-stop-with-no-answer) settles.
 - What the Stop held stays held, and the Stop epoch stays where the press put it.
   A held message that the person sends counts as a message behind the Stop.
 - Any other read leaves the Stop in its place, because the daemon may still run:
