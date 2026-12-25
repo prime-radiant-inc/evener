@@ -4068,7 +4068,7 @@ func (s *Session) recordTurn(live, persisted schema.Turn) transcript.Record {
 // latches a refusal, and announcing it on the ordinary path would hold a full
 // authoritative buffer until the whole close cascade expired.
 func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) transcript.Record {
-	rec, _ := s.recordTurnVia(transcript.DoorBuffered, false, bound, warn, live, persisted)
+	rec, _ := s.recordTurnVia(bound, transcript.DoorBuffered, false, warn, live, persisted)
 	return rec
 }
 
@@ -4076,13 +4076,13 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 // turn goes on with them, so an entry the disk refused is owed until it takes
 // one. It returns the write's error.
 func (s *Session) recordToolResults(door transcript.Door, live, persisted schema.Turn) error {
-	_, err := s.recordTurnVia(door, true, noBound, func(w events.WarningData) { s.emit(w) }, live, persisted)
+	_, err := s.recordTurnVia(noBound, door, true, func(w events.WarningData) { s.emit(w) }, live, persisted)
 	return err
 }
 
 // recordTurnVia is recordTurnOn through door, reporting the write's error too.
 // owed makes persisted a debt when the disk refuses it.
-func (s *Session) recordTurnVia(door transcript.Door, owed bool, bound context.Context, warn func(events.WarningData), live, persisted schema.Turn) (transcript.Record, error) {
+func (s *Session) recordTurnVia(bound context.Context, door transcript.Door, owed bool, warn func(events.WarningData), live, persisted schema.Turn) (transcript.Record, error) {
 	live.SkillState = live.SkillState.Clone()
 	persisted.SkillState = persisted.SkillState.Clone()
 	s.attentionMu.Lock()
