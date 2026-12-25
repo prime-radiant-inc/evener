@@ -180,7 +180,7 @@ func (s *Store) Save(state State) error {
 		return fmt.Errorf("marshal schedule state: %w", err)
 	}
 	encoded = append(encoded, '\n')
-	if err := os.MkdirAll(filepath.Dir(s.path), stateDirMode); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(s.path), stateDirMode); err != nil {
 		return fmt.Errorf("create schedule state dir: %w", err)
 	}
 	if err := fsatomic.Write(s.path, encoded, stateFileMode); err != nil && !errors.Is(err, fsatomic.ErrPublished) {

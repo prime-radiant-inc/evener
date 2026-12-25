@@ -416,6 +416,14 @@ links identify source-owned recovery rules and focused preservation tests; they
 do not imply every combination is covered or that every test is an end-to-end
 check.
 
+Whichever store first needs a directory in the state tree creates it with
+[`fsatomic.MkdirAll`](../../execsupport/fsatomic/fsatomic.go), which puts the
+names of the new directories on the disk with it. The transcript and the
+journals do the same with the name of a new file. So a power cut cannot take
+the first session of a new project, or a message accepted in it, along with a
+directory that was new. A directory that is there costs no sync, so saves do
+not pay for this.
+
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
 | Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts the calls its last round was awaiting, and then the results they miss. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go) |
