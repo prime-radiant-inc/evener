@@ -127,12 +127,13 @@ func awaitRetiredOwner(ctx context.Context, cfg hubcore.WebConfig, entry rendezv
 // authority is unchanged.
 func resumeAfterConfirmedRetirement(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.TurnStartParams) (resumeErr error) {
 	sessionID := deletionThreadID(params.Ref, params.ThreadID)
+	var target string
 	var resumed appwire.ThreadResumeResponse
 	// Runs after the defers below have released ownership. It has nothing to
 	// tell when another resume brought the replacement.
 	defer func() {
 		if resumed.Thread.ID != "" {
-			sources.AnnounceSessionResumed(resumed.Thread)
+			sessionResumed(cfg, sources, target, resumed.Thread, false)
 		}
 	}()
 
