@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -150,5 +151,37 @@ func TestHubRPCMutationReceiptEcho(t *testing.T) {
 			mustInitializeHubClient(t, client)
 			tc.check(t, client)
 		})
+	}
+}
+
+// TestBlockedUnknownMutationError covers the error construction function.
+func TestBlockedUnknownMutationError(t *testing.T) {
+	inner := errors.New("persistence unavailable")
+	err := blockedUnknownMutationError("mutation-1", inner)
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		t.Fatalf("expected WireError, got %T: %v", err, err)
+	}
+	if wire.Code != appwire.CodeInternalError {
+		t.Fatalf("expected CodeInternalError, got %d", wire.Code)
+	}
+	data, ok := wire.Data.(appwire.ErrorData)
+	if !ok {
+		t.Fatal("expected ErrorData")
+	}
+	if data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown {
+		t.Fatalf("expected ErrorMutationOutcomeUnknown, got %q", data.EvenerErrorInfo)
+	}
+	if data.ClientMutationID != "mutation-1" {
+		t.Fatalf("expected ClientMutationID 'mutation-1', got %q", data.ClientMutationID)
+	}
+	if data.MutationOutcome != appwire.MutationOutcomeUnknown {
+		t.Fatalf("expected MutationOutcomeUnknown, got %v", data.MutationOutcome)
+	}
+	if data.RetryDisposition != appwire.RetryDispositionBlocked {
+		t.Fatalf("expected RetryDispositionBlocked, got %v", data.RetryDisposition)
+	}
+	if data.Cause != "persistenceUnavailable" {
+		t.Fatalf("expected Cause 'persistenceUnavailable', got %q", data.Cause)
 	}
 }

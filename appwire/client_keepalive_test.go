@@ -120,3 +120,21 @@ func TestClientWithoutPingerHasNoKeepalive(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+// A keepalive loop must end with its context, or every canceled client would
+// leave a ticker goroutine behind.
+func TestRunClientKeepaliveReturnsWhenContextIsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		runClientKeepalive(ctx, newPingingTransport(), func() error { return nil }, time.Hour, time.Hour, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("keepalive loop kept running after its context was canceled")
+	}
+}

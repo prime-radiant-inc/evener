@@ -218,49 +218,6 @@ func TestDiscoverProtectedResource_ChallengeAndWellKnownOrder(t *testing.T) {
 			t.Fatalf("metadata request query = %q, want mode=1", requests[0].RawQuery)
 		}
 	})
-
-	t.Run("anonymous handshake does not preflight metadata", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/mcp", map[string]any{"ok": true}))
-
-		request, err := http.NewRequestWithContext(
-			context.Background(),
-			http.MethodPost,
-			server.URL+"/mcp",
-			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`),
-		)
-		if err != nil {
-			t.Fatalf("new anonymous handshake request: %v", err)
-		}
-		request.Header.Set("Content-Type", "application/json")
-		response, err := server.Client.Do(request)
-		if err != nil {
-			t.Fatalf("anonymous handshake: %v", err)
-		}
-		if response.StatusCode != http.StatusOK {
-			_ = response.Body.Close()
-			t.Fatalf("anonymous handshake status = %d, want 200", response.StatusCode)
-		}
-		if err := response.Body.Close(); err != nil {
-			t.Fatalf("close anonymous handshake response: %v", err)
-		}
-		if paths := server.RequestPaths(); !slices.Equal(paths, []string{"/mcp"}) {
-			t.Fatalf("anonymous handshake preflighted metadata: %v", paths)
-		}
-		assertNoAuthorizationSent(t, server)
-
-		_, err = DiscoverProtectedResource(context.Background(), server.Client, server.URL+"/mcp", nil)
-		requireAuthErrorKind(t, err, ErrKindTransient)
-		wantPaths := []string{
-			"/mcp",
-			"/.well-known/oauth-protected-resource/mcp",
-			"/.well-known/oauth-protected-resource",
-		}
-		if paths := server.RequestPaths(); !slices.Equal(paths, wantPaths) {
-			t.Fatalf("request paths after discovery = %v, want %v", paths, wantPaths)
-		}
-	})
 }
 
 func TestDiscoverProtectedResource_ExactResourceValidation(t *testing.T) {

@@ -29,12 +29,15 @@ flowchart LR
   Settings are `/auth/code/<code>`: fetching one shows a page with a button, and
   pressing it uses the code, which works once within ten minutes and not after a
   hub restart or once the browser that made it is signed out. [`/auth/<token>`](../../cmd/evener-hub/internal/hubedge/auth_token.go)
-  links, which phone pairing still shows, sign in directly every time. The cookie holds a random secret of
-  that browser's own, never the hub token, and lasts a year from its last
-  request. The hub keeps [each signed-in browser](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
+  links from older hubs sign in directly every time. A link shown for phone
+  pairing holds [a secret made for one device](../../cmd/evener-hub/internal/hubedge/device_secret.go)
+  instead. Its first use starts that device's sign-in, which every later use of
+  the link shares. Unused, it works for 30 days, unless the browser that made it
+  is signed out first. The cookie holds a random secret of that browser's own,
+  never the hub token, and lasts a year from its last request. The hub keeps [each signed-in browser and paired device](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
   secret as a hash in `browser-sessions.json` beside `auth-token`, so sign-in
   survives hub restarts and upgrades. Replacing the hub token signs every
-  browser out. A cookie that still holds the hub token is swapped for a
+  browser and device out. A cookie that still holds the hub token is swapped for a
   secret of the browser's own on its next request. A browser that opens a
   sign-in link while signed in keeps its session.
   `/manifest.webmanifest` gives an installed app a `start_url` link holding the
@@ -58,10 +61,22 @@ flowchart LR
   binds navigation and starts background transcripts. [AppwireClient](../../appwire-client/typescript/client.ts)
   dials `/rpc` on this origin, correlates replies and fans out notifications.
   Each `initialize`/`initialized` handshake publishes server identity and features
-  with the ready connection. A failed heartbeat or transport loss triggers
-  reconnect with backoff. Stores revalidate their reads and subscriptions. A client
-  replacement retires the old bindings. [ConnectionBanner](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx)
-  probes `/` for authorization when a redial stalls, and for authorization and missing web assets on close. It can start a new client.
+  with the ready connection. A failed heartbeat, a transport loss and a first
+  connection that fails all go to the client's one reconnect backoff, so a page
+  opened while its hub is away connects by itself when the hub is back. The
+  backoff has no limit of attempts or time. Opening the socket and the handshake
+  each have the 30-second request deadline; a dial that passes one closes its
+  socket and returns to the backoff. A protocol refusal closes the client.
+  [browserClient](../../cmd/evener-hub/frontend/src/shell/browserClient.ts) builds
+  the client and tells it how the page is used. Pauses grow to five seconds while
+  the page or a window with one of its panes is visible, and to one minute while
+  all are hidden. When the network returns, the page gets the focus or one of
+  its windows becomes visible, the waiting client dials at once; it never has
+  two attempts in flight.
+  Stores revalidate their reads and subscriptions. A client replacement retires the old bindings. [ConnectionBanner](../../cmd/evener-hub/frontend/src/shell/ConnectionBanner.tsx)
+  explains a connection that stays away. It probes `/` for authorization and
+  missing web assets on close, and every ten seconds while a redial stalls and
+  the page is visible. It can start a new client for a closed one.
 - **Routing.** [Hub RPC](../../cmd/evener-hub/app_rpc.go) routes by source to a
   local owner or [connected host](remote-sessions.md). Keep the requested,
   source-qualified `ref` as the view and subscription key. Use the returned
@@ -78,6 +93,11 @@ of the roster, saved metadata and organization decisions. A valid base allows
 conditional replies. A known root opens while [location lookup](../internals/evener-hub-web-routing.md#navigation-identity-and-mutations)
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
+A change inside an archived session leaves its project's archived count as it
+was, so an invalidation that names a project marks its loaded archived lists
+stale. The rail rereads a stale list it holds, one request at a time with the
+revision it has: the loaded rows stay until the answer arrives, at the depth the
+reader had paged to. A list marked while it is being read is read once more.
 
 The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
 groups loaded project pages once per projection. Each catalog keeps the first
@@ -93,6 +113,11 @@ owner releases it. A later visit checks for moves
 and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
+The hub's list of pin sections decides which sections exist. Once every page of
+that list has been read, the store drops the rows it holds for a section the
+list leaves out and no longer asks for them. A list that failed, was not read or
+has more pages says nothing about the sections it does not name, so their rows
+are kept.
 [Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
 pins, archives and deletions with hub replies and invalidations. A successful
 session archive reply confirms the write. An empty target list does not mean
@@ -104,6 +129,11 @@ deadline covers confirmation, even if new broadcasts restart individual
 reads. A deferred, failed or timed-out refresh releases the temporary hide
 and leaves the cache alone. The sidebar can catch up on a later invalidation
 or reconnect without repeating the write.
+
+The rail shows a confirmed change, such as a new pin, before its refresh lands.
+If the refresh fails, the change stays shown until the hub's lists it affects
+have been read again. Then the rail shows what the hub answers, even when the
+hub no longer has the change.
 
 Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
@@ -146,7 +176,9 @@ not by visible tab. Several paths can request the same conversation:
 **Membership and data reads.** [ThreadSubscriptionLease](../../appwire-client/typescript/threadSubscription.ts)
 shares membership per client and ref. The first acquisition reads with
 `subscribe: true, replaceSubscription: false`. Concurrent owners wait for
-that transition. Subsequent `read` calls request their own data with
+that transition. If the source refuses only the outline view or held snapshot
+the acquiring read asked for, they subscribe on their own account, so activity
+still loads. Subsequent `read` calls request their own data with
 `subscribe: false`; `ensure` can reuse membership alone. On resync, session
 and subtree activity share one pending `refreshMetadata` read. A new resync
 requires a fresh read, and each scope still owns its activity pages and retries.
@@ -155,6 +187,32 @@ Last release sends
 shares an [upstream connection](../internals/evener-hub-web-routing.md#session-snapshot-and-live-delivery)
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
+Requests that need a relay another request is starting wait for it. When that
+request is withdrawn, its client leaves, or a deletion refuses it before it
+subscribes, they start the relay themselves; only a refusal by the source reaches
+all of them.
+
+A client that opens a stopped session subscribes to saved history, which no
+daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
+whether for somebody's message, setting or goal, for a schedule or after a hub
+start, it sends every subscriber `evener/thread/resync`, and the client's
+re-read subscribes it to the new daemon. It does not matter whether the client
+that asked for the daemon lost its connection before the daemon was ready, or
+whether the hub replaced a daemon that was retiring. The hub does not subscribe
+on a client's behalf, because a daemon takes a subscription for somebody who can
+answer an approval.
+
+That holds for a session of the hub's own machine. For a session of a remote
+host the resync brings the client a fresh read, which reaches the host as a
+snapshot. The hub's own [subscription at the host](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
+stays on the saved history, so the new daemon's frames arrive only after the
+hub's relay attaches to the host again.
+
+A session of a remote host is read first and subscribed when the answer is in.
+What the host sent meanwhile is in neither the answer nor a later frame, so a
+client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
+after missing any of it gets `evener/thread/resync` as its first frame. The
+other subscribers missed nothing and get none.
 
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
@@ -184,6 +242,9 @@ for the background queue.
    starts a latest-page request without a snapshot. A late hit can fill a
    still-empty pane while the request is pending. It cannot change the
    request, authorize a send or overwrite the answer.
+   The read that follows a refused older cursor names no snapshot either, so its
+   window brings a new cursor; it merges into the rows held in memory and in the
+   cache. See [older pages](history-content.md#older-pages-after-a-re-read).
    The [IndexedDB adapter](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts)
    uses read-only transactions for both foreground and background lookups.
    They can overlap other readers but still wait for earlier writers. A blocked
@@ -206,6 +267,10 @@ for the background queue.
    [snapshot of the occupied slots](../internals/evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
+   An answer of whole rows, as a daemon without outline history sends it, names
+   only its latest page. Updates that arrived during the read still refresh the
+   older rows the page holds. A read that fails or is replaced leaves them to the
+   next one. Row versions decide, so no row returns to an older state.
    The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
    stops at the first matching item for a single update. A second lookup in
    the same turn builds an identity index for the rest of the merge. Display
@@ -251,11 +316,18 @@ for the background queue.
    space left in the live window. When a short pane shows both ends, an upward
    gesture pages back through hidden rows. Returning to the bottom pages
    forward through hidden rows. Reads use a cursor or a supported position.
-   A stale cursor refreshes the latest window.
+   A stale cursor refreshes the latest window, and the same request goes on
+   [from the read's cursor](history-content.md#older-pages-after-a-re-read).
    [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
-   protect detail; failed reads leave summaries available for another attempt.
+   protect detail. A failed read keeps the summary on screen. While its row stays
+   open, the body is asked for again after pauses that grow from 1 to 30 seconds,
+   and at once when the connection comes back. Closing the row or the
+   conversation ends that. A position the hub reports missing is not asked for
+   again unless the row gets a newer version. An open tool, thought, scaffold or
+   memory row then says that the step is no longer in the transcript, until a
+   body arrives. Each session sends at most two reads of 64 bodies at a time.
    If a local page fails to load in either direction, the reader keeps its
    place. Retry requests the same range without another scroll. Search Older
    can also retry a failed older page.
@@ -267,9 +339,13 @@ for the background queue.
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
   keeps prompt and attachments in page memory by working directory. Defaults,
   provider, model and plugin discovery and directory checks follow the selected
-  host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
+  host. A directory picked in the form targets the host it was browsed on. A
+  harness chosen in the form comes along, unless that directory's draft already
+  holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
-  retry reuses the launch ID. Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
+  retry reuses the launch ID, also after the hub refuses a retry because it
+  cannot reach the host while an earlier attempt's outcome is unknown.
+  Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
   A failed Start or Resume attaches the harness's full report to the request's
   error. For Start the [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
@@ -293,10 +369,19 @@ for the background queue.
 - **Deliver.** The [dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
   orders work per target, restores [attachment bytes](session-input.md), and
   checks receipts against the wire mutation ID. The daemon journal deduplicates
-  retries. Acceptance transfers queue ownership to the daemon. Queue updates
-  and recorded items replace local previews. A cancellation can leave no
+  retries. Acceptance transfers queue ownership to the daemon, A read marked
+  `waitingInputUnknown` replaces neither the queue nor the pending input the store
+  holds. and
+  `thread/pending-mutations/changed` tells every other open tab and device
+  of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
+  An accepted message that an authoritative page of rows does not name, such as
+  one filled by a long turn's tool calls, is settled by the daemon journal's
+  answer. The store asks once until the outbox or the named messages change.
+  A row that left the queue stays drawn until the transcript names it or a later
+  authoritative page of rows lists it as neither queued nor pending.
   A late read cannot discard a newer local commit. Reconnect reconciles
   pending refs before dispatch.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
@@ -321,11 +406,19 @@ for the background queue.
   no daemon runs the session.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
-  consumers. Force Stop uses a separate recovery socket. Resume can change
-  the ref; the store moves affected work and checks the resumed session.
+  consumers. A fork without an answer keeps its `clientMutationId` in page
+  memory; the same fork asked again sends that id, so the hub returns the session
+  it already made. An aside copies the session as it stands, so one asked after
+  another message reached the session is a new fork. Force Stop uses a separate
+  recovery socket. Resume can change the ref; the store moves affected work and
+  checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
-  hydrated tool results. It keeps choices by ref and sends ordinary text.
+  hydrated tool results. It keeps choices by ref and sends ordinary text. It
+  remembers in page memory which outbox row carried which answers, and offers
+  them again when the thread store reports that this page
+  [took that row back](session-questions.md#an-answer-that-is-taken-back)
+  before it left the browser, or that the hub refused it for good.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
   decisions resolve the named request directly. The session owns pending state.
 
@@ -339,7 +432,7 @@ for the background queue.
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
 | Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |
-| Other session views | Links, goals, notes and session details follow thread fields and updates. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
+| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
 
 ## Documents, browser storage and other clients
 
@@ -403,12 +496,14 @@ for the background queue.
   harness's output reads `evener/harness/diagnostic` from the selected host on
   demand. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
   poll pending exchanges. Device invitations travel by QR code or sound. The
-  Clients section requests the hub-token link with `evener/mobile/pairing`.
-  When that is unavailable it makes a single-use link with
-  `evener/signIn/createLink`. Its [signed-in browsers](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
+  Clients section makes two links with `evener/mobile/pairing`, one to copy and
+  one for the QR code, so each device has its own sign-in. It makes them once
+  each time it opens, and again for **New link**.
+  When they are unavailable it makes a single-use link with
+  `evener/signIn/createLink`. Its [signed-in browsers and devices](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
   come from `evener/signIn/list` on open and after each change.
-  `evener/signIn/revoke` ends that browser's sign-in, requests and sockets. Its
-  open pages then show the sign-in prompt in the connection banner, which asks
+  `evener/signIn/revoke` ends that sign-in, its requests and its sockets. A
+  browser's open pages then show the sign-in prompt in the connection banner, which asks
   again every ten seconds while they reconnect. A browser
   that signs itself out reloads. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.

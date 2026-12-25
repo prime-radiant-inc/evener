@@ -723,6 +723,31 @@ private final class RefresherRig {
         #expect(saved.turns.map(\.id) == ["u1"])
     }
 
+    /// A Clear keeps a session's ref, and the Board can still hold the row
+    /// from before it.
+    @Test(arguments: [true, false])
+    func aCopyTakesItsTitleOnlyFromARowOfItsOwnSession(held: Bool) async throws {
+        let rig = try Rig()
+        rig.session("cleared")
+        rig.session("same")
+        let shown = Kit.thread([]).sessionId
+        let rows = [("cleared", "sess_before"), ("same", shown)].map { ref, session in
+            BoardClassifier().row(NavFixture.session(ref, state: held ? "active" : "idle") { row in
+                row.sessionId = session
+                row.updatedAt = DemoTime.rfc3339(1)
+                row.live = true
+            })
+        }
+        if held { rig.bands.working = rows } else { rig.bands.idle = rows }
+
+        _ = await rig.refresher.refresh(until: nil, holding: true)
+        try await rig.advance(until: "both sessions are saved") {
+            await rig.cache.marks(rig.access).keys.sorted() == ["cleared", "same"]
+        }
+        #expect(await rig.saved("cleared")?.title.isEmpty == true)
+        #expect(await rig.saved("same")?.title == "same")
+    }
+
     @Test func aHubWithoutOutlinesStillRefreshes() async throws {
         let rig = try Rig(outline: false)
         rig.session("i1")

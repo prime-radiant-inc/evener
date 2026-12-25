@@ -79,10 +79,3 @@ func (a *sessionScriptAdapter) Complete(ctx context.Context, req llm.Request) (l
 func answerStep(resp llm.Response) sessionStep {
 	return func(context.Context, llm.Request) (llm.Response, error) { return resp, nil }
 }
-
-// awaitCancelStep holds the call until its context ends, the way a model
-// call in flight ends when its run is stopped.
-func awaitCancelStep(ctx context.Context, _ llm.Request) (llm.Response, error) {
-	<-ctx.Done()
-	return llm.Response{}, ctx.Err()
-}

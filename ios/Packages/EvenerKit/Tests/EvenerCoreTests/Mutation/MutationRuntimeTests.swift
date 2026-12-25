@@ -107,6 +107,23 @@ struct MutationRuntimeTests {
         #expect(runtime.pendingInputs(for: testTarget.ref).map(\.id) == [record.clientMutationId])
     }
 
+    /// Until a turn takes them: a start runs by itself, a steer needs a turn
+    /// to join and may have none.
+    @Test func anAcceptedSteerIsNoLongerOnItsWayToTheSession() async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        connection.on(.turnSteer) { TurnSteerResponse(receipt: receipt($0.clientMutationId)) }
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let start = try runtime.submit(.send, to: testTarget, input: text("one"), barrier: barrier)
+        let steer = try runtime.submit(.steer, to: testTarget, input: text("two"), barrier: barrier)
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.sending, .sending])
+        #expect(await settled {
+            [start, steer].allSatisfy { runtime.store.accepted($0.clientMutationId) != nil }
+        })
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.sending, .accepted])
+    }
+
     @Test func aRecordIsWrittenBeforeAnyCallAndSurvivesARelaunch() async throws {
         connection.isConnected = false
         let record: MutationRecord
@@ -992,6 +1009,47 @@ struct MutationRuntimeTests {
         #expect(connection.calls(to: .turnStart).isEmpty)
     }
 
+    /// The first message goes out and gets no answer. The hub is away while
+    /// the second is written, and when it is back no read serves the session.
+    @Test(arguments: TerminalRead.allCases)
+    func messagesWrittenForASessionNoReadServesAnyMoreWaitWithTheRefusedOnes(_ failure: TerminalRead) async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
+        let sent = try runtime.submit(
+            .send, to: testTarget, input: text("sent"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(sent.clientMutationId)?.attempted == true })
+
+        connection.isConnected = false
+        let unsent = try runtime.submit(
+            .queue, to: testTarget, input: text("unsent"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        connection.handlers["evener/thread/history/read"] = { _ in throw try self.terminalReadError(failure) }
+        connection.isConnected = true
+        connection.generation = 2
+        await runtime.connected(generation: 2)
+
+        #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+        let refused = runtime.refused(for: testTarget.ref)
+        #expect(refused.map(\.clientMutationId) == [sent, unsent].map(\.clientMutationId))
+        #expect(refused.map(\.deliveryUncertain) == [true, false])
+        #expect(refused.allSatisfy { $0.recoveryKind == (failure == .deleted ? .orphaned : .rejected) && $0.canRestoreDraft })
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+    }
+
+    @Test(arguments: TerminalRead.allCases)
+    func aMessageAStopHeldStaysHeldWhenNoReadServesItsSession(_ failure: TerminalRead) async throws {
+        let runtime = try makeRuntime()
+        connection.isConnected = false
+        let held = try runtime.submit(
+            .send, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        try runtime.stop(testTarget)
+        connection.handlers["evener/thread/history/read"] = { _ in throw try self.terminalReadError(failure) }
+        connection.isConnected = true
+        await runtime.connected(generation: connection.generation)
+        #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [held.clientMutationId])
+        #expect(!runtime.refused(for: testTarget.ref).map(\.clientMutationId).contains(held.clientMutationId))
+    }
+
     @Test(arguments: TerminalRead.allCases)
     func anAcceptedMessageWhoseConfirmationReadCannotServeEndsActionable(_ failure: TerminalRead) async throws {
         let runtime = try makeRuntime()
@@ -1060,6 +1118,152 @@ struct MutationRuntimeTests {
         #expect(refused.composerText == "hello")
         #expect(refused.displayInput == text("hello"))
         #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+    }
+
+    /// An open conversation whose thread store reads for the runtime, with
+    /// one message the session accepted. Nothing but the store's own reads
+    /// tells the phone what became of it.
+    @MainActor
+    private struct AcceptedInOpenConversation {
+        static let read = WireMethod<ThreadReadParams, ThreadHistoryReadResponse>.evenerThreadHistoryRead
+        let wire = FakeThreadWire()
+        let stores: ThreadStores
+        let handle: ThreadStoreHandle
+        let runtime: MutationRuntime
+        let id: String
+
+        init(_ tests: MutationRuntimeTests) async throws {
+            stores = ThreadStores(wire: wire, clock: tests.clock)
+            stores.receive(.connected(generation: 1))
+            wire.respond(to: WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe) { _ in EmptyResponse() }
+            Self.answer(wire) { _ in historyRead() }
+            let handle = stores.open(testTarget.ref)
+            self.handle = handle
+            await eventually { handle.store.model != nil && !handle.store.isReading }
+            let runtime = try tests.makeRuntime()
+            self.runtime = runtime
+            runtime.attach(handle.store, to: testTarget.ref)
+            tests.connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+            tests.connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId)) }
+            let record = try runtime.submit(
+                .send, to: testTarget, input: tests.text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+            id = record.clientMutationId
+            #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+            await eventually { !handle.store.isReading }
+            tests.clock.advance(by: .seconds(1))
+        }
+
+        /// Answers each read, echoing its generation as the hub does.
+        static func answer(
+            _ wire: FakeThreadWire, _ response: @escaping @MainActor (ThreadReadParams) -> ThreadHistoryReadResponse
+        ) {
+            wire.respond(to: read) { call in
+                guard let params = try? call.decoded(ThreadReadParams.self) else { return nil }
+                var answer = response(params)
+                answer.requestGeneration = params.requestGeneration
+                return answer
+            }
+        }
+
+        func requestRead() {
+            stores.receive(.notification(.resync(ThreadResyncParams(
+                threadId: testTarget.threadId, ref: testTarget.ref))))
+        }
+
+        func readAgain() async {
+            let before = wire.calls(to: Self.read.name).count
+            requestRead()
+            await eventually { wire.calls(to: Self.read.name).count > before && !handle.store.isReading }
+        }
+
+        func close() {
+            runtime.detach(testTarget.ref)
+            runtime.close()
+            handle.release()
+        }
+    }
+
+    @Test func anOpenConversationsOwnReadRetiresAnAcceptedCopyItDoesNotName() async throws {
+        let open = try await AcceptedInOpenConversation(self)
+        defer { open.close() }
+        await open.readAgain()
+        #expect(open.runtime.store.accepted(open.id) == nil)
+        #expect(open.runtime.pendingInputs(for: testTarget.ref).isEmpty)
+    }
+
+    enum ProvesNothing: CaseIterable {
+        case namesIt, notAuthoritative, needsResume, needsRestart, notLoaded
+
+        @MainActor
+        func read(_ id: String) -> ThreadHistoryReadResponse {
+            switch self {
+            case .namesIt: historyRead(pending: [id])
+            case .notAuthoritative: historyRead(authoritative: false)
+            case .needsResume: historyRead(resumeRequired: true)
+            case .needsRestart: historyRead(status: ThreadStatusValue.restartRequired)
+            case .notLoaded: historyRead(status: ThreadStatusValue.notLoaded)
+            }
+        }
+    }
+
+    @Test(arguments: ProvesNothing.allCases)
+    func anOpenConversationsReadThatProvesNothingKeepsAnAcceptedCopy(_ read: ProvesNothing) async throws {
+        let open = try await AcceptedInOpenConversation(self)
+        defer { open.close() }
+        AcceptedInOpenConversation.answer(open.wire) { _ in read.read(open.id) }
+        await open.readAgain()
+        #expect(open.runtime.store.accepted(open.id) != nil)
+    }
+
+    @Test func aReadKeepsACopyAcceptedAfterItStarted() async throws {
+        let open = try await AcceptedInOpenConversation(self)
+        defer { open.close() }
+        open.wire.respond(to: AcceptedInOpenConversation.read) { _ in nil }
+        open.requestRead()
+        await eventually { !open.wire.heldCalls.isEmpty }
+        let held = try #require(open.wire.heldCalls.first)
+
+        clock.advance(by: .seconds(1))
+        let later = try open.runtime.submit(
+            .queue, to: testTarget, input: text("later"), barrier: open.runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { open.runtime.store.accepted(later.clientMutationId) != nil })
+
+        var answer = historyRead()
+        answer.requestGeneration = try open.wire.calls[held].decoded(ThreadReadParams.self).requestGeneration
+        try open.wire.resolve(held, with: answer)
+        await eventually { !open.handle.store.isReading }
+        #expect(open.runtime.store.accepted(open.id) == nil)
+        #expect(open.runtime.store.accepted(later.clientMutationId) != nil)
+    }
+
+    @Test func aReadOfOnlyTheChangedRowsCountsTheRowsThePhoneHoldsAsNamed() async throws {
+        let open = try await AcceptedInOpenConversation(self)
+        defer { open.close() }
+        var full = historyRead(recorded: [open.id])
+        full.thread.turns[0].version = 1
+        full.thread.turns[0].items[0].turnId = full.thread.turns[0].id
+        full.thread.turns[0].items[0].transcriptKey = full.thread.turns[0].items[0].id
+        full.thread.turns[0].items[0].position = ThreadItemPosition(entry: 1, item: 0)
+        full.thread.turns[0].items[0].version = 1
+        full.snapshot = SnapshotIdentity(incarnation: "inc_a", length: 1)
+        full.bootGeneration = "1"
+        AcceptedInOpenConversation.answer(open.wire) { [full] _ in full }
+        await open.readAgain()
+
+        var deltas = 0
+        AcceptedInOpenConversation.answer(open.wire) { [full] params in
+            var answer = full
+            guard params.heldSnapshot != nil else { return answer }
+            deltas += 1
+            answer.thread.turns = []
+            answer.deltaOnly = true
+            answer.changes = HistoryChanges()
+            return answer
+        }
+        await open.readAgain()
+        #expect(deltas == 1)
+        #expect(open.handle.store.model?.history?.turns.flatMap(\.items).compactMap(\.clientMutationId) == [open.id])
+        #expect(open.runtime.store.accepted(open.id) != nil)
     }
 
     @Test func aTransientResyncReadFailureLeavesAnAcceptedMessageRetryable() async throws {

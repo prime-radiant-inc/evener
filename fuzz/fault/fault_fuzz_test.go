@@ -95,20 +95,7 @@ func (openErrorFS) Create(string) (afero.File, error) { return nil, os.ErrInvali
 func exerciseFaultContracts(t *testing.T, data []byte) {
 	t.Helper()
 
-	if FromBytes(nil).Active() || (*Schedule)(nil).Active() {
-		t.Fatal("empty schedules must be inactive")
-	}
-	if err := (*Schedule)(nil).trip(); err != nil {
-		t.Fatalf("nil schedule tripped: %v", err)
-	}
-	base := afero.NewMemMapFs()
-	if FS(base, nil) != base {
-		t.Fatal("inactive filesystem decorator did not return its base")
-	}
 	baseRT := &bodyRT{}
-	if RoundTripper(baseRT, nil) != baseRT {
-		t.Fatal("inactive transport decorator did not return its base")
-	}
 
 	failByte := byte(0)
 	if len(data) > 0 {

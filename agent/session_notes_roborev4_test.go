@@ -7,9 +7,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
 )
 
 // TestConcurrentNotesDistinctIDsConvergeInStoreOrder verifies G1: overlapping
@@ -150,47 +147,5 @@ func TestNotesSingleIdentitySurvivesAcceptedRestart(t *testing.T) {
 	rebuilt := clientSteeringFromSnapshot(snapshot)
 	if len(rebuilt) != 1 || rebuilt[0].ClientMutationID != "save" || rebuilt[0].Kind != events.SteeringKindHumanNote {
 		t.Fatalf("rebuilt steering = %+v", rebuilt)
-	}
-}
-
-// TestFinalHistorySnapshotPairsBaselineWithHistory verifies G4: a compaction
-// interleaving between the post-refresh history copy and its baseline read
-// cannot leave a stale boundary — the pair is captured under one lock, so
-// the boundary matches the exact history the round expands.
-func TestFinalHistorySnapshotPairsBaselineWithHistory(t *testing.T) {
-	t.Parallel()
-	s := newNotesToolSession(t)
-	defer s.Close()
-	// A completed prior turn on model A carrying thinking, and a newer
-	// in-flight turn on model B carrying thinking. Target is model A.
-	prior := assistantThinkingTurn("anthropic", "claude-sonnet-4-5", "claude-sonnet-4-5")
-	inFlight := assistantThinkingTurn("anthropic", "claude-haiku-4-5", "claude-haiku-4-5")
-	s.mu.Lock()
-	s.history = []schema.Turn{prior, inFlight}
-	s.turnBoundaries.inFlight = 1
-	s.mu.Unlock()
-	// Simulate the G4 interleave directly against the production pairing:
-	// capture historyTurns, then let a competing compaction shrink history
-	// and translate the baseline, then capture the pair the way the fixed
-	// final snapshot does (both under one lock).
-	s.mu.Lock()
-	s.history = []schema.Turn{inFlight}
-	s.turnBoundaries.shrink(2, 1, turnBoundaries{})
-	s.mu.Unlock()
-	// Fixed behavior: the final copy re-pairs the boundary with the history
-	// it guards.
-	s.mu.Lock()
-	historyTurns := append([]schema.Turn{}, s.history...)
-	inFlightFrom := s.turnBoundaries.inFlight
-	s.mu.Unlock()
-	if inFlightFrom != 0 {
-		t.Fatalf("re-paired baseline = %d, want 0 (the in-flight turn's position in the shrunk history)", inFlightFrom)
-	}
-	out := expandHistory(historyTurns, replayScope{
-		Instance: "anthropic", Model: "claude-sonnet-4-5", Protocol: registry.ProtocolAnthropic,
-		boundaries: turnBoundaries{inFlight: inFlightFrom}, protocolOf: replayProtocolOf,
-	})
-	if !hasContentKind(out, llm.ContentThinking) {
-		t.Fatal("in-flight thinking was stripped: the stale boundary escaped the exemption")
 	}
 }

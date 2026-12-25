@@ -237,6 +237,44 @@ describe("versioned history: below-floor held snapshot", () => {
     expect(last.heldSnapshot).toBeUndefined();
   });
 
+  // The recovered window replaces the held history, but the waiting input is no
+  // part of it: an answer that could not tell what waits may not empty it.
+  test("a stale-cursor retry that cannot tell what waits keeps the waiting input", async () => {
+    const waiting = {
+      queue: { revision: 4, depth: 1, texts: ["later"], ids: ["queue_1"], clientMutationIds: ["m-later"] },
+      pendingMutations: [
+        {
+          clientMutationId: "m-later",
+          method: "turn/queue",
+          executionState: "accepted",
+          projectionState: "pending",
+          queueEntryIds: ["queue_1"],
+          input: [{ type: "text", text: "later" }],
+        },
+      ],
+    };
+    const withWaiting = (response: ThreadReadResponse, evener: Partial<ThreadReadResponse["thread"]["evener"]>) => ({
+      ...response,
+      thread: { ...response.thread, evener: { ...response.thread.evener, ...evener } },
+    });
+    const fake = connectReadyFakeClient();
+    fake.on("thread/read", () => withWaiting(read("initial"), waiting));
+    await threadsStore.getState().ensureThread(REF);
+
+    fake.on("thread/read", (params) => {
+      if (params.heldSnapshot !== undefined) {
+        throw new WireError("stale", -32000, { evenerErrorInfo: "transcriptItemCursorStale" });
+      }
+      return withWaiting(read("recovered", { length: 300, requestGeneration: params.requestGeneration }), {
+        waitingInputUnknown: true,
+      });
+    });
+    await threadsStore.getState().refreshThread(REF);
+
+    expect(modelName()).toBe("recovered");
+    expect(threadsStore.getState().threads.get(REF)).toMatchObject(waiting);
+  });
+
   // roborev finding on this PR: the retry must fully replace held history,
   // not merge into it through applyReadResponse (same incarnation/epoch,
   // length >= held's, so readDisposition would call it a "merge" and never
