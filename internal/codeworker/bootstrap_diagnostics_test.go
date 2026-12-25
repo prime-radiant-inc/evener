@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1465,4 +1466,81 @@ try {
 			t.Fatalf("frozen/throwing decorator result = %s", string(done3.Result))
 		}
 	})
+}
+
+func TestWorker_BootstrapTextTimerAndProgressHelpers(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "test-helpers", 1)
+	h.send(codemodewire.FrameInit, 0, "init-helpers", codemodewire.InitPayload{
+		ProtocolVersion: codemodewire.ProtocolVersion,
+		BuildID:         "test-helpers",
+		BootstrapJS:     readEmbeddedBootstrapForWorkerTest(t),
+	})
+	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
+		t.Fatalf("expected ready, got %q", rf.Type)
+	}
+
+	for i, tc := range []struct {
+		name  string
+		code  string
+		want  string
+		calls []string
+	}{
+		{
+			name: "lines drops the final newline and keeps blank lines",
+			code: `return [lines("a\r\nb\n\nc\n"), lines("\n"), lines(""), lines(null)];`,
+			want: `[["a","b","","c"],[""],[],[]]`,
+		},
+		{
+			// A global pattern carries lastIndex from line to line unless it is reset.
+			name: "grepLines returns each matching line with its number",
+			code: `const text = "alpha\nalbum\nbeta\n"; return [grepLines(text, /al/g), grepLines(text, "^b"), grepLines(text, "z")];`,
+			want: `[[{"line":1,"text":"alpha"},{"line":2,"text":"album"}],[{"line":3,"text":"beta"}],[]]`,
+		},
+		{
+			name: "setTimeout runs its callback after the delay and clearTimeout stops it",
+			code: `
+const ran = [];
+setTimeout((a, b) => ran.push(a + b), 7.9, "x", "y");
+clearTimeout(setTimeout(() => ran.push("cleared"), 8));
+const before = ran.length;
+await sleep(9);
+return [before, ran];
+`,
+			want:  `[0,["xy"]]`,
+			calls: []string{`sleep {"ms":7}`, `sleep {"ms":8}`, `sleep {"ms":9}`},
+		},
+		{
+			name: "log carries the active phase",
+			code: `await log("early"); await phase("parse"); await log({ rows: 3 }); return null;`,
+			want: `null`,
+			calls: []string{
+				`log {"message":"early","phase":""}`,
+				`phase {"phase":"parse"}`,
+				`log {"message":"{\"rows\":3}","phase":"parse"}`,
+			},
+		},
+		{
+			name: "communicate is refused inside a cell",
+			code: `try { communicate("hi"); } catch (err) { return [err instanceof ToolError, err.tool, err.code]; }`,
+			want: `[true,"communicate","outer_tool_only"]`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done, calls := evalWithRealBootstrap(t, h, uint64(i+1), tc.code)
+			if !done.OK {
+				t.Fatalf("cell failed: %+v", done)
+			}
+			if got := string(done.Result); got != tc.want {
+				t.Errorf("result = %s, want %s", got, tc.want)
+			}
+			var got []string
+			for _, call := range calls {
+				got = append(got, call.Method+" "+string(call.Args))
+			}
+			if !slices.Equal(got, tc.calls) {
+				t.Errorf("host calls = %v, want %v", got, tc.calls)
+			}
+		})
+	}
 }
