@@ -351,18 +351,32 @@ struct MutationRuntimeTests {
         return read
     }
 
+    /// Records a queued message as a press does, but starts no work for it.
+    private func recordQueued(_ value: String, on runtime: MutationRuntime) throws -> MutationRecord {
+        let input = text(value)
+        return try runtime.store.enqueue(MutationIntent(
+            targetRef: testTarget.ref, threadId: testTarget.threadId, instanceId: testTarget.expectedInstanceId,
+            payload: MutationPayload(.queue, to: testTarget, input: input), displayInput: input
+        ), barrier: runtime.stopBarrier(for: testTarget.ref))
+    }
+
     /// A message a Stop held, then that Stop, whose answer is lost with the
-    /// connection.
+    /// connection. Returns on the next connection, before any read of it. The
+    /// Stop went out once, and nothing the press started still runs: its one
+    /// piece of work ends as the connection drops.
     private func loseStop(
         _ runtime: MutationRuntime, knowsTurn: Bool = true
     ) async throws -> (held: MutationRecord, stop: MutationRecord) {
-        connection.isConnected = false
-        let held = try runtime.submit(.queue, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        answerReadsAndStarts { StoppedTurn.runs.read }
+        connection.handlers["turn/interrupt"] = { [unowned connection] _ in
+            connection.isConnected = false
+            throw HubConnectionError.connectionLost
+        }
+        let held = try recordQueued("held", on: runtime)
         let stop = try runtime.stop(testTarget, runningTurnId: knowsTurn ? StoppedTurn.id : nil)
-        connection.isConnected = true
-        answerReadsAndStarts { historyRead(status: ThreadStatusValue.active) }
-        await runtime.connected(generation: 1)
+        #expect(await settled { !connection.isConnected })
         #expect(runtime.store.outbox(stop.clientMutationId)?.attempted == true)
+        connection.isConnected = true
         connection.generation = 2
         return (held, stop)
     }
@@ -371,7 +385,6 @@ struct MutationRuntimeTests {
     func aStopWhoseSessionLostItsDaemonLetsTheNextMessageGo(writtenBeforeTheRead: Bool) async throws {
         let runtime = try makeRuntime()
         let (held, stop) = try await loseStop(runtime)
-        // The connection that lost the answer may have sent the Stop again.
         let sent = connection.calls(to: .turnInterrupt).count
         let epoch = runtime.store.stopEpoch(of: testTarget.ref)
         let writeNext = {
@@ -456,8 +469,6 @@ struct MutationRuntimeTests {
     func aLostStopIsOverWhenThePhoneDoesNotKnowItsTurn(daemonRuns: Bool) async throws {
         let runtime = try makeRuntime()
         let (_, stop) = try await loseStop(runtime, knowsTurn: false)
-        // A fixed pump: what the press itself started ends here.
-        _ = await settled { false }
         let sent = connection.calls(to: .turnInterrupt).count
         answerReadsAndStarts { daemonRuns ? StoppedTurn.runs.read : savedRead() }
         await runtime.connected(generation: 2)
