@@ -184,8 +184,10 @@ func historyTurnFailure(history []schema.Turn) (schema.Turn, bool) {
 // sessionWorkPending reports whether work owned by this session can resume it
 // without user input. Child activity is excluded because it is projected on
 // the child session, while its eventual notification is included once queued.
+// A start that waits behind leftover steering counts, though the steering's
+// turn has to run before it can.
 func (s *Session) sessionWorkPending() bool {
-	return s.nonMutationWorkPending() || s.hasRunnableClientMutationStart()
+	return s.nonMutationWorkPending() || s.hasRunnableClientMutationStart() || s.hasWakeableClientMutationStart()
 }
 
 func (s *Session) nonMutationWorkPending() bool {

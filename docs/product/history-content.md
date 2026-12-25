@@ -159,10 +159,14 @@ present. Full delegate, job, and watch history stays on the
 A stored outline belongs to the projection that produced it, so a projection
 bump that changes a stored outline rebuilds the index from the journal
 and transcript instead of serving the older row. The whole index is derived:
-a read that meets damaged records, through any view, has it thrown away and
-rebuilt. A live session's read waits for the rebuild and answers; a hub's read
-of a saved session answers `transcriptIndexRebuilding` while its background
-repair runs. The transcript itself is only read.
+a read that meets damage, through any view, has it thrown away and rebuilt.
+Damage is a record or a string it names that is blank or lies past what the
+index counts, and a call id other than the one in the transcript entry it was
+taken from, without which a finished command would go on running. What an
+interrupted extension left past those counts is none: the next one takes the
+index up where they end. A live session's read waits for the rebuild and
+answers; a hub's read of a saved session answers `transcriptIndexRebuilding`
+while its background repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. After a resync that window names no
 changes to the older pages the iPhone holds. They stay on screen while the phone
@@ -241,8 +245,10 @@ process is left to that process.
 A daemon can also die after the swap and before it announces the replacement.
 Its marker then names the replacement, so the hub reads that session's record
 before it tells subscribers to read again. Subscriptions belong to the ref or
-thread a client named, not to the session that answers, and a resync reaches
-both.
+thread a client named, not to the session that answers. Whatever the hub itself
+tells the readers of a conversation, such as a resync or a new name, reaches both.
+A new name for a replacement that was cleared in turn is news to the readers of
+that session alone.
 
 A daemon from before `workspace_ref` drops the record when it resumes a
 replacement and saves it. The conversation then returns to the newest session
@@ -452,6 +458,14 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+A subagent that is used again, after its idle runtime was unloaded or its
+session closed, continues the history its readers hold. The daemon's updates go
+on from the last row it sent for that subagent, so they include the message the
+subagent was given, although that is recorded before the new runtime's first
+event. Readers keep what they hold and are not asked to read again. The
+[history registry](../../server/thread_histories.go) carries that position from
+one runtime to the next.
+
 Recording an entry also drops the live fragments the daemon has yet to publish
 for it. A reply recorded before its first fragment is published has no live
 preview, and readers see it once, from `history/updated`.
@@ -580,7 +594,9 @@ optional companion document
 path for a skill call, or the scoped path for a memory read. Each label field
 holds up to 120 UTF-8 bytes and works offline. A completed compaction with an
 omitted result still offers a disclosure. Opening it shows the cached detail
-if available, or fetches it when connected.
+if available, or fetches it when connected. An agent-note update works the same
+way. A cleared note keeps its stored empty value in the row, so its summary
+still says the note was cleared and it offers no empty disclosure.
 For a task update, the row keeps up to 160 bytes of its folded label. Readers
 can see a status change or a new note offline; successful read-only calls and
 calls that only repeat the current status stay hidden.
@@ -970,7 +986,10 @@ fsync settles, and only a partial line poisons the writer — because a whole
 line is a record every reader finds. There is no per-outcome rule set and no
 poisoned-transcript dead end: the writer settles every rollback outcome
 itself, and reopening the transcript rebuilds the writer from the complete
-records the file still holds, truncating a torn tail a crash may have left. A
+records the file still holds, truncating a torn tail a crash may have left.
+Until then the transcript reads as it stands: wherever a crash ended it, inside
+a line or between a call and its result, readers serve its complete lines, and
+at most one index repair makes every later read work. A
 record whose sync waits for the writer's interval is synced when the interval
 ends, although nothing follows it: a tool that runs for minutes does not leave
 the answer before it exposed to a power loss. A disk that refuses that sync is

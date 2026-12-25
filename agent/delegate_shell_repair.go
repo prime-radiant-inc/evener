@@ -341,6 +341,16 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 
 	runningIDs := append([]string(nil), plan.runningJobIDs...)
 	slices.Sort(runningIDs)
+	copies := make(map[string]*jobstore.JobRecord)
+	for _, jobID := range runningIDs {
+		if record := records[jobID]; record != nil && record.ParentDelegateID != plan.delegateID {
+			copies[jobID] = record
+		}
+	}
+	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	if err != nil {
+		return err
+	}
 	events := make([]jobstore.Event, 0, len(runningIDs)*3+len(plan.pendingNotification))
 	clearedJobs := make(map[string]struct{})
 	seenRunning := make(map[string]struct{})
@@ -371,12 +381,17 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 		// Commit recovered output before recording its count, for the same reason
 		// the live reconciliation path does: a count this log cannot back is
 		// rejected forever once a later power loss drops the unflushed bytes.
-		if total, commitErr := jobstore.CommitOutput(outputPath); commitErr == nil {
+		if end, recorded := ownerEnds[jobID]; recorded {
+			finish = end
+		} else if total, commitErr := jobstore.CommitOutput(outputPath); commitErr == nil {
 			finish.OutputBytes = total
 		} else if !errors.Is(commitErr, os.ErrNotExist) {
 			return commitErr
 		}
 		events = append(events, finish)
+		if plan.ownerRests {
+			continue
+		}
 		notificationKind := jobstore.EventJobNotificationPending
 		if plan.suppressOwnerNotify {
 			notificationKind = jobstore.EventJobNotificationConsumed

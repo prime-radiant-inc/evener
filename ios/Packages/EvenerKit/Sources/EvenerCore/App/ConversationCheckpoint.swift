@@ -23,6 +23,14 @@ public struct ConversationCheckpoint: Codable, Equatable, Sendable {
     /// was sent. Nil when the record came from a live view, whose row may be
     /// ahead of the frames it folded.
     var boardMark: ConversationMark? = nil
+
+    /// The session behind the ref when the copy was saved.
+    var sessionID: String { imageSessionID ?? threadID }
+
+    /// Goes by the Board's title while the session's own is only a stand-in.
+    mutating func takeTitle(from row: BoardRow?) {
+        title = SessionTitle.best(title, row?.title(of: sessionID))
+    }
 }
 
 /// What a Board row says about how far its session has moved: the hub

@@ -90,6 +90,7 @@ import {
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
+import { holdCachedOpenDeadline } from "./testing/cachedOpenDeadline";
 import { CACHE_STATE_STORE, holdNextTransaction, holdNextTranscriptWrite } from "./testing/stalledIndexedDB";
 import {
   acquireBackgroundThread,
@@ -636,6 +637,7 @@ describe("cached outline open", () => {
   it.each(["cold", "cached", "cached delta", "cached with live append"])(
     "keeps the mounted window when the %s opening write trims the shared tail",
     async (open) => {
+      holdCachedOpenDeadline();
       resetThreadsStoreForTests();
       const rows = Array.from({ length: 65 }, (_, entry) => outlineRow(entry));
       if (open !== "cold") {
@@ -744,6 +746,7 @@ describe("cached outline open", () => {
   });
 
   it.each(["delta", "replace", "repair"])("reconciles a scrolled offline reader on reconnect: %s", async (mode) => {
+    holdCachedOpenDeadline();
     resetThreadsStoreForTests();
     const keys = await seedLocalPages(125);
     await previewCachedThread(REF);
@@ -780,6 +783,8 @@ describe("cached outline open", () => {
         await threadsStore.getState().ensureThread(REF);
         await settleOutlineWritesForTests();
       });
+      // The page is open, and the cache repair below waits on a timer.
+      vi.useRealTimers();
       if (mode === "replace") {
         expect(shown(1)).toEqual(["replacement"]);
         expect(shown(0)).toEqual(["replacement"]);

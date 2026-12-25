@@ -13,8 +13,8 @@ import (
 // A session injects daemon-authored steering during startup -- the current-task
 // reminder, hook context, a transcript pointer -- and that steering is meant to
 // ride whatever turn happens next, not to manufacture one. A turn started for
-// it takes the durable ActiveTurnID, and the first turn/start the user sends is
-// then refused with "turn is already active" while the session visibly runs.
+// it takes the durable ActiveTurnID, and the first message the user sends waits
+// behind a turn nobody asked for.
 //
 // Only the user's own steering justifies provoking a turn: that is input they
 // gave that nothing else will deliver.
@@ -98,9 +98,8 @@ func TestUserSteeringStillProvokesATurn(t *testing.T) {
 //
 // The symptom when something does wake: the turn it starts can hold the
 // session's turn identity when the hub issues turn/start for the opening prompt
-// (app_threadlifecycle.go calls StartTurn right after the spawn), so
-// thread/start returns "turn is already active", the web UI stays on the spawn
-// screen, and the session runs with only the daemon's own turn in it.
+// (app_threadlifecycle.go calls StartTurn right after the spawn), so the prompt
+// waits behind the daemon's own turn.
 func TestNoTurnRunsBeforeTheUsersFirstPrompt(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)

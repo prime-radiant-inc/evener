@@ -145,9 +145,9 @@ while the host is detached, so continuing that page keeps working; a page outsid
 the retained window needs the connection back. Older outline pages always do. The
 window holds each item, and each turn's status and usage, as last observed: a
 page that reaches only part of a turn updates that turn for all of its retained
-items. In a page served while the host is detached, work that ended there
-meanwhile still shows as running. When a resync makes the iPhone read again, it
-corrects the older pages it holds [in place](history-content.md).
+items. Work that ended on the host meanwhile still shows as running there. When a
+resync makes the iPhone read again, it corrects the older pages it holds
+[in place](history-content.md).
 
 ## Related
 
