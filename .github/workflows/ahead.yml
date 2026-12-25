@@ -1,0 +1,99 @@
+name: Test ahead
+
+# Runs CI on approved pull requests before they are queued, each merged onto the
+# merge queue's end on its own branch ahead/<number>. A merge group made of
+# exactly those files is then already proven (ci.yml's tested-ahead job). Nothing
+# here checks out or runs a pull request's code.
+on:
+  pull_request_review:
+    types: [submitted]
+  # A pull request joined the queue, or the groups behind a removed one were
+  # rebuilt.
+  merge_group:
+    types: [checks_requested]
+  # Removed from the queue, for a conflict too, which stops `pull_request`.
+  pull_request_target:
+    types: [dequeued, closed]
+
+permissions: {}
+
+jobs:
+  clean-up:
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      # Most pull requests never had such a branch.
+      - run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/ahead/$NUMBER" || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+
+  dispatch:
+    if: >-
+      github.event.action != 'closed' && (github.event_name != 'pull_request_review' ||
+      (github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # One at a time. None is cancelled, because its check would then stand as
+    # not passed on a pull request or, once a merge group merges, on main.
+    concurrency:
+      group: test-ahead
+      queue: max
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Test approved pull requests on the queue's end
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APPROVED: ${{ github.event_name == 'pull_request_review' && github.event.pull_request.number || '' }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+
+          # A merge group's branch is pr-<number>-<commit it builds on>, so the
+          # groups in the queue are a chain from main's tip to the queue's end.
+          # Branches left over from old groups hang on no commit of it.
+          groups="$(gh api --paginate "$api/git/matching-refs/heads/gh-readonly-queue/main" --jq '.[] | "\(.ref) \(.object.sha)"')"
+          end="$(gh api "$api/git/ref/heads/main" --jq .object.sha)"
+          queued=" "
+          while group="$(grep -m1 -e "-$end " <<<"$groups")"; do
+            number="${group##*/pr-}"
+            queued+="${number%%-*} "
+            end="${group##* }"
+          done
+
+          # An approval adds its own pull request. A change of the queue takes the
+          # newest two by last update: search cannot sort by approval.
+          numbers="${APPROVED:-$(gh api -X GET search/issues -f sort=updated -f per_page=2 --jq '.items[].number' \
+            -f q="repo:$GITHUB_REPOSITORY is:pr is:open base:main draft:false review:approved -is:queued")}"
+          for number in $numbers; do
+            [[ "$queued" != *" $number "* ]] || continue
+            # Anyone may submit a review; reviewDecision counts those that count for merging.
+            head="$(gh pr view "$number" --json state,isDraft,baseRefName,isCrossRepository,reviewDecision,headRefOid \
+              --jq 'select(.state == "OPEN" and .baseRefName == "main" and .reviewDecision == "APPROVED"
+                and (.isDraft or .isCrossRepository | not)).headRefOid')"
+            [ -n "$head" ] || continue
+            branch="ahead/$number"
+            gh api -X PATCH "$api/git/refs/heads/$branch" -f sha="$end" -F force=true >/dev/null 2>&1 ||
+              gh api "$api/git/refs" -f ref="refs/heads/$branch" -f sha="$end" >/dev/null
+            tree="$(gh api "$api/merges" -f base="$branch" -f head="$head" --jq .commit.tree.sha)" ||
+              { echo "#$number does not merge onto $end."; continue; }
+            # The queue's end holds it already.
+            [ -n "$tree" ] || continue
+
+            runs="$(gh api "$api/actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=$branch&per_page=100")"
+            jq -e --arg tree "$tree" 'any(.workflow_runs[]; .head_commit.tree_id == $tree and .conclusion != "cancelled")' \
+              <<<"$runs" >/dev/null && continue
+            for run in $(jq '.workflow_runs[] | select(.status != "completed").id' <<<"$runs"); do
+              gh api -X POST "$api/actions/runs/$run/cancel" >/dev/null || echo "Run $run had just ended."
+            done
+            gh api "$api/actions/workflows/ci.yml/dispatches" -f ref="$branch" -f "inputs[base]=$end"
+            echo "#$number is being tested on $end."
+          done

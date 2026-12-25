@@ -3,6 +3,8 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -591,28 +593,67 @@ func (jm *jobManager) recoverForwardedTerminalEvents() error {
 		}); err != nil {
 			return err
 		}
-		finishedAt := jm.recoveredEventTime(rec)
-		if err := forward(jobstore.Event{
-			Kind:                   jobstore.EventJobFinished,
-			TS:                     finishedAt,
-			JobID:                  rec.JobID,
-			Status:                 rec.Status,
-			Reason:                 rec.Reason,
-			ExhaustionBudget:       rec.ExhaustionBudget,
-			ExhaustionLimit:        rec.ExhaustionLimit,
-			ExitCode:               rec.ExitCode,
-			EndedAt:                rec.EndedAt,
-			OutputBytes:            rec.OutputBytes,
-			StructuredResult:       rec.StructuredResult,
-			StructuredResultValid:  rec.StructuredResultValid,
-			StructuredResultReason: rec.StructuredResultReason,
-			TerminalGen:            rec.TerminalGen,
-			Provenance:             provenance.Clone(rec.Provenance),
-		}); err != nil {
+		if err := forward(recordedEnd(rec, jm.now())); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// recordedEnd is the job_finished event that gives a copy of rec the end rec
+// has. now dates an end that carries no time of its own.
+func recordedEnd(rec *jobstore.JobRecord, now time.Time) jobstore.Event {
+	if rec.EndedAt != nil {
+		now = *rec.EndedAt
+	}
+	return jobstore.Event{
+		Kind:                   jobstore.EventJobFinished,
+		TS:                     now,
+		JobID:                  rec.JobID,
+		Status:                 rec.Status,
+		Reason:                 rec.Reason,
+		ExhaustionBudget:       rec.ExhaustionBudget,
+		ExhaustionLimit:        rec.ExhaustionLimit,
+		ExitCode:               rec.ExitCode,
+		EndedAt:                rec.EndedAt,
+		OutputBytes:            rec.OutputBytes,
+		StructuredResult:       rec.StructuredResult,
+		StructuredResultValid:  rec.StructuredResultValid,
+		StructuredResultReason: rec.StructuredResultReason,
+		TerminalGen:            rec.TerminalGen,
+		Provenance:             provenance.Clone(rec.Provenance),
+	}
+}
+
+// endsRecordedByOwners returns the end of each copied job whose owner's journal
+// records one. The owners' session directories lie beside dir, the one the
+// copies are in. It only reads the journals: an owner at work has its own open.
+// One that cannot be read does not keep back the ends the others record: they
+// are returned along with the error.
+func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now time.Time) (map[string]jobstore.Event, error) {
+	owned := make(map[string]map[string]bool)
+	for jobID, rec := range copies {
+		if owned[rec.OwnerSessionID] == nil {
+			owned[rec.OwnerSessionID] = make(map[string]bool)
+		}
+		owned[rec.OwnerSessionID][jobID] = true
+	}
+	ends := make(map[string]jobstore.Event)
+	var unread []error
+	for _, ownerID := range slices.Sorted(maps.Keys(owned)) {
+		jobIDs := owned[ownerID]
+		recorded, _, err := jobstore.ReadEventsWhere(filepath.Join(filepath.Dir(dir), ownerID, "jobs.jsonl"), func(event *jobstore.Event) bool { return jobIDs[event.JobID] })
+		if err != nil {
+			unread = append(unread, err)
+			continue
+		}
+		for jobID, rec := range jobstore.Fold(recorded) {
+			if rec.Status.IsTerminal() && rec.TerminalGen != "" {
+				ends[jobID] = recordedEnd(rec, now)
+			}
+		}
+	}
+	return ends, errors.Join(unread...)
 }
 
 func (jm *jobManager) recoverForwardedPendingNotifications() error {

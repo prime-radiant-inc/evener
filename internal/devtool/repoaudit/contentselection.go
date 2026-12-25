@@ -23,7 +23,6 @@ func customContentSelectionHasOneRule(a *audit) {
 	}
 	for _, path := range []string{
 		"cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptDetailEditor.tsx",
-		"mobile-native/src/hub/DetailLevelPage.tsx",
 	} {
 		body, err := os.ReadFile(path)
 		if err != nil {

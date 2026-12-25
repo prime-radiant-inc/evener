@@ -277,6 +277,10 @@ type Server struct {
 	appDescendantHistorySource atomic.Pointer[descendantHistorySource]
 	// appActiveTurnID is the running execution SetProcessingTurn published.
 	appActiveTurnID string
+	// appCompactingThreadID is the root whose session compacts at a client's
+	// request, empty when none does. It names the thread so that a session a
+	// clear replaced cannot speak for its replacement.
+	appCompactingThreadID string
 	// appPendingStableTurnID is the execution SetProcessingTurn published
 	// until its EXECUTION_STARTED is projected, while the ordered event
 	// consumer may still drain the input before it. It is not an admission
@@ -318,7 +322,11 @@ type Server struct {
 	// appPushedFailedToolCalls is the failure count the root's last
 	// thread/status/changed carried, nil when none carried one: a running
 	// execution pushes the count when the envelope's moves past it.
-	appPushedFailedToolCalls  *int
+	appPushedFailedToolCalls *int
+	// appPushedMeters is the figures the root's last thread/status/changed
+	// carried, empty when none carried any: with no turn running, the envelope's
+	// are pushed when they move past these.
+	appPushedMeters           appwire.ThreadMeters
 	beforeAppProjectionCommit func()
 	// appDescendantTranscriptPathFunc resolves a descendant thread ID to its
 	// backing transcript file path, when the caller has one: the descendant's
@@ -875,6 +883,9 @@ func (s *Server) SetProcessing(processing bool) {
 // as the session's Session.SetExecutionStartedFunc, which runs before the
 // execution's first entry is recorded, so before any history/updated for it.
 func (s *Server) SetProcessingTurn(turnID string) {
+	// The active status carries when this turn began and what the one before it
+	// spent, whose own events may still be on their way.
+	s.refreshFacets(facetMeters)
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		s.processing = true
@@ -894,6 +905,37 @@ func (s *Server) SetProcessingTurn(turnID string) {
 			ref:      ref,
 			method:   appwire.NotifyThreadStatusChanged,
 			params:   appwire.ThreadStatusChangedParams{ThreadID: threadID, Ref: ref, Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}},
+		}})
+	})
+}
+
+// SetCompacting publishes that threadID's session compacts at a client's
+// request, or no longer does. The thread is active meanwhile, so that every
+// client sees the work and can stop it, also one that did not ask for it. serve
+// installs it as the session's Session.SetCompactionRunningFunc.
+func (s *Server) SetCompacting(threadID string, running bool) {
+	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
+		s.mu.Lock()
+		rootID, ref := s.appRootIdentityLocked()
+		if threadID != rootID {
+			s.mu.Unlock()
+			return nil
+		}
+		s.appCompactingThreadID = ""
+		if running {
+			s.appCompactingThreadID = threadID
+		}
+		status := appStatus(s.status.State, s.processing)
+		unmoved := s.processing || status == appwire.ThreadStatusClosed
+		s.mu.Unlock()
+		if unmoved {
+			return nil
+		}
+		return s.recordAppNotifications(threadID, []pendingAppNotification{{
+			threadID: threadID,
+			ref:      ref,
+			method:   appwire.NotifyThreadStatusChanged,
+			params:   appwire.ThreadStatusChangedParams{ThreadID: threadID, Ref: ref, Status: appwire.ThreadStatus{Type: status}},
 		}})
 	})
 }

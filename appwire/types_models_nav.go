@@ -524,6 +524,29 @@ type ThreadStatusChangedParams struct {
 	// A LIVE (post-cut) Stop keeps ordinary delivery order whatever its
 	// vintage — the absent id never outlives the turn it would have named.
 	EndedTurnID string `json:"endedTurnId,omitempty"`
+	// Meters carries the thread's context, token, cost and work figures as a
+	// read returns them now, so a client that is already open shows the same
+	// ones. A turn's figures settle at its end, which is a status change; when
+	// they move with no turn running, the daemon repeats the resting status to
+	// carry them.
+	//
+	// ABSENT MEANS "NO UPDATE": an older daemon and a descendant's frame omit
+	// it. Present, it is complete, and a figure it omits is one a read omits.
+	Meters *ThreadMeters `json:"meters,omitempty"`
+}
+
+// ThreadMeters is the figures of a thread that its turns move. Each field is
+// the EvenerThread field of the same name.
+type ThreadMeters struct {
+	ContextPressure     float64      `json:"contextPressure,omitempty"`
+	ContextUsed         int          `json:"contextUsed,omitempty"`
+	ContextWindow       int          `json:"contextWindow,omitempty"`
+	ContextAssumed      bool         `json:"contextAssumed,omitempty"`
+	CompactionThreshold int          `json:"compactionThreshold,omitempty"`
+	Usage               *EvenerUsage `json:"usage,omitempty"`
+	Cost                string       `json:"cost,omitempty"`
+	WorkMillis          int64        `json:"workMillis,omitempty"`
+	ActiveTurnStartedAt int64        `json:"activeTurnStartedAt,omitempty"`
 }
 
 // ThreadModelRetryParams is the params shape for the evener/thread/modelRetry
