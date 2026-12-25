@@ -298,7 +298,8 @@ func (read *sessionActivityRead) admissionOf(delegateID string) uint64 {
 
 // newSources names the unestablished descendants whose whole journal is newer
 // than an established source above them, with the admission that source was
-// opened at. A branch below an unestablished older descendant is not new: its
+// opened at. A source opened after its own branch was admitted proves nothing
+// about that branch, so the climb goes on to the sources above it. A branch below an unestablished older descendant is not new: its
 // ancestor's journal still has no complete authority. The caller holds the
 // controller's lock when there is one.
 func (read *sessionActivityRead) newSources() map[string]uint64 {
@@ -330,10 +331,8 @@ func (read *sessionActivityRead) newSources() map[string]uint64 {
 			if !ok {
 				break
 			}
-			if source := established(member.parent); source != nil {
-				if member.admission > source.Admission {
-					found[owner] = source.Admission
-				}
+			if source := established(member.parent); source != nil && member.admission > source.Admission {
+				found[owner] = source.Admission
 				break
 			}
 			current = member.parent
