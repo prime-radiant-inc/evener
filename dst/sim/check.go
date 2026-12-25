@@ -745,6 +745,7 @@ func (r *Runner) identify() {
 func (r *Runner) checkAnswers(records map[int]*Record) {
 	w := r.W
 	count := map[string]int{}
+	failed := map[string]bool{} // messages whose turn is saved as failed
 	for _, c := range r.chats() {
 		rec := records[c.Slot]
 		if rec == nil {
@@ -769,6 +770,18 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		results := map[string]int{}
 		calls := map[string]bool{}
 		broken := map[string]bool{} // turns that ended before all tools had
+		for _, e := range rec.Entries {
+			if e.Broken != "failed" || e.Old {
+				continue
+			}
+			for _, x := range rec.Entries {
+				if x.Turn == e.Turn && (x.Kind == "USER_INPUT" || x.Kind == "STEERING") {
+					for _, m := range markersIn(x.Text) {
+						failed[m] = true
+					}
+				}
+			}
+		}
 		for _, e := range rec.Entries {
 			if e.Kind == "ASSISTANT" && !e.Old {
 				for _, m := range e.marks() {
@@ -826,11 +839,17 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			continue
 		}
 		ended := time.Duration(c.Ended) * time.Microsecond
-		if w.hadBadDisk(ended, ended+time.Second) && slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool {
-			return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try
-		}) {
-			w.known("asked again as the disk took nothing", what)
-			continue
+		if w.hadBadDisk(ended, ended+time.Second) {
+			if slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool {
+				return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try
+			}) {
+				w.known("asked again as the disk took nothing", what)
+				continue
+			}
+			if failed[c.Marker] {
+				w.known("a turn failed as the disk took nothing", what)
+				continue
+			}
 		}
 		if r.cutInTurn(c) {
 			w.known("between syncs", what)
