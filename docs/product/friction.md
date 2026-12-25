@@ -117,7 +117,10 @@ while the draft stays unchanged, clear or refresh it on edits or host switches,
 clear it on `notAccepted` and `blocked`, and leave older hubs and older or offline
 remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
-unsupported or offline remote hosts as `notAccepted`).
+unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
+refusal speaks only for the press it answers: after an earlier press under the
+same key whose outcome is unknown, the browser, native and iPhone clients keep
+the key and the start stays unconfirmed, so the next Start reuses the key.
 
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),
 [CreationStore](../../cmd/evener-hub/internal/hubcore/creation_store.go),
