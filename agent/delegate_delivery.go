@@ -1253,7 +1253,7 @@ func (s *Session) deliverDelegatedPlan(plan delegateDeliveryPlan) (delegateMutat
 			// plans it again.
 			plan.controller.dropDeliveryClaim(plan)
 			s.scheduleDelegateStorageRetry()
-			s.tellUnavailableDelegates()
+			s.tellDelegateStorage()
 			return delegateMutationPlans{}, nil
 		}
 		return next, err

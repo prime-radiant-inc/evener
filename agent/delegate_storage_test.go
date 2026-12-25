@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -848,6 +849,126 @@ func TestDelegateStorage_TheSameDamageIsToldOnce(t *testing.T) {
 	}
 	if got := len(delegateStorageNotices(again, fixture.delegateID)); got != 0 {
 		t.Fatalf("the agent was told the same thing %d more times", got)
+	}
+}
+
+// lastStorageNoticeIsReturn reports whether the latest message the agent has or
+// will read about the delegate's files says what is so once it is back.
+func lastStorageNoticeIsReturn(t *testing.T, s *Session, delegateID string) bool {
+	t.Helper()
+	s.delegateController.mu.Lock()
+	name := s.delegateController.durable[delegateID].Descriptor.Name
+	s.delegateController.mu.Unlock()
+	back := delegateAvailableNotice(delegateID, name)
+	return back.lastIn(s.heardDelegateStorage()) == back.text
+}
+
+// An agent that was told to go on without a delegate hears that it is back,
+// also when the files were repaired while no process ran.
+func TestDelegateStorage_AReturnBetweenTwoStartsIsToldOnce(t *testing.T) {
+	cold := newColdDelegateFixture(t, "")
+	cold.adapter.setSteps(slices.Repeat([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "noted") },
+	}, 4))
+	fixture := returnableDelegateFixture(t, cold)
+	heal := replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+	turnAndClose := func(root *Session) {
+		t.Helper()
+		if _, err := root.ProcessInput(tripwireCtx(t), "go on", nil); err != nil {
+			t.Fatal(err)
+		}
+		fixture.meta = root.Meta()
+		if err := schema.SaveSessionMeta(fixture.stateDir, fixture.meta); err != nil {
+			t.Fatal(err)
+		}
+		root.Close()
+	}
+	away := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
+	assertDelegateSetAside(t, away, fixture)
+	turnAndClose(away)
+	heal()
+
+	back := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
+	if got := len(delegateStorageNotices(back, fixture.delegateID)); got != 1 || !lastStorageNoticeIsReturn(t, back, fixture.delegateID) {
+		t.Fatalf("notices of the return = %d, want 1 that says so", got)
+	}
+	turnAndClose(back)
+
+	again := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
+	defer again.Close()
+	if got := len(delegateStorageNotices(again, fixture.delegateID)); got != 0 {
+		t.Fatalf("the return was told %d more times", got)
+	}
+}
+
+// A delegate that waits for one below it hears of the return when it is opened
+// again, because nothing can be told to it while it is closed.
+func TestDelegateStorage_AClosedListenerHearsOfTheReturnWhenOpened(t *testing.T) {
+	cold := newColdDelegateFixture(t, "")
+	fixture := returnableDelegateFixture(t, cold)
+	appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+	below := addDelegateBelow(t, &fixture, "dlg_below", fixture.delegateID)
+	var told atomic.Bool
+	cold.adapter.setSteps(slices.Repeat([]func(llm.Request) llm.Response{func(req llm.Request) llm.Response {
+		if requestContainsText(req, below.delegateID) {
+			told.Store(true)
+		}
+		return agenttest.CommunicateResponse(true, "noted")
+	}}, 4))
+	heal := replaceFileForTest(t, below.transcriptPath, zeroMiddle)
+	root := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
+	if out := (delegateRuntime{owner: root}).send(tripwireCtx(t), fixture.delegateID, "go on", 0); out.result.Err != nil {
+		t.Fatal(out.result.Err)
+	}
+	c := root.delegateController
+	testwait.Until(t, "the delegate above to end its run", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return !c.durable[fixture.delegateID].CurrentRunOpen
+	})
+	if !told.Load() {
+		t.Fatal("the delegate above did not read that the one below is away")
+	}
+	root.Close()
+	heal()
+
+	root = restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
+	defer root.Close()
+	_, listener, err := root.restoreColdDelegateAttentionRuntime(fixture.delegateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lastStorageNoticeIsReturn(t, listener.sess, below.delegateID) {
+		t.Fatal("the delegate above still believes the returned one is away")
+	}
+}
+
+// Files that turn out to be damaged when their owner's parent returns are told
+// like damage that a start finds.
+func TestDelegateStorage_DamageFoundAtTheParentsReturnIsTold(t *testing.T) {
+	fixture := newReturnableDelegateFixture(t)
+	appendDelegateShellEventsAt(t, delegateCommandJournal(fixture))
+	below := addDelegateBelow(t, &fixture, "dlg_below", fixture.delegateID)
+	heal := replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+	clk := agenttest.NewFakeClock()
+	root := restoreWithDelegateStorage(t, fixture, clk)
+	defer root.Close()
+	replaceFileForTest(t, below.transcriptPath, zeroMiddle)
+	heal()
+	retryDelegateStorage(clk)
+	if root.delegateController.storageUnavailable(fixture.delegateID) || !root.delegateController.storageUnavailable(below.delegateID) {
+		t.Fatal("the test needs the parent back and the delegate below it away")
+	}
+	if got := len(delegateStorageNotices(root, below.delegateID)); got != 1 {
+		t.Fatalf("notices of the damage below = %d, want 1", got)
+	}
+}
+
+// A row without a time may have come after the stop, so no stop settles it.
+func TestDelegateStopHistory_ARowWithoutATimeIsKept(t *testing.T) {
+	h := delegateStopHistory{completedAt: map[string]time.Time{"dlg": time.Unix(100, 0)}}
+	if h.covers("dlg", time.Time{}) || !h.covers("dlg", time.Unix(99, 0)) {
+		t.Fatal("a stop settles the rows that came before it and no others")
 	}
 }
 

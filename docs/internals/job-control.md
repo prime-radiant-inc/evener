@@ -1979,8 +1979,8 @@ restart. Reconciliation is provider-free:
 3. Finalize shell records still marked running as `stopped/runtime_lost` once, in
    the journal of the session that ran them, deepest delegate first. A forwarded
    copy takes the end its owner's journal records. An owner's journal that cannot
-   be read is one warning: the session's copies from it stay as they are for the
-   next restore, a finalized delegate's own copies end as lost, and everything
+   be read is one warning: the session's copies from it stay as they are until the
+   journal can be read, in this process or a later one, a finalized delegate's own copies end as lost, and everything
    else goes on. The established terminal
    notification contract holds, except that a delegate whose generation step 2
    finalized is not woken: its notices are written when its runtime is next
