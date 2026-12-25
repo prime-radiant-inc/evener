@@ -34,7 +34,7 @@ type gaze struct {
 	moved     time.Duration // when the client first did something after the last look, zero before that
 	ref       string
 	hub       *kernel.Proc             // the hub of the last look
-	afar      map[string]bool          // the sessions of another machine that this hub has yet to hear of
+	afar      map[string]bool          // the sessions of another machine that this hub has yet to hear of again
 	shown     map[string]*sighting     // by what identifies it to a person: a message's marker, a tool call, a session in the list
 	doubled   map[string]time.Duration // since when an answer has a piece of its text twice; 0 when that was told
 	order     []string                 // the messages and calls of the last look, from the top
@@ -119,8 +119,8 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 				}
 			}
 		}
-		// A hub that has just started knows the sessions of another machine once that is attached again.
-		if g.hub != r.W.Hub {
+		// The hub lists the sessions of another machine as at rest, and a new hub not at all, until it is attached again.
+		if g.hub != r.W.Hub || r.W.Far != nil && !r.W.Far.attached() {
 			g.hub, g.afar = r.W.Hub, map[string]bool{}
 			for ref := range g.list {
 				g.afar[ref] = strings.HasPrefix(ref, farHost+":")

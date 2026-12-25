@@ -146,6 +146,9 @@ func (r *Runner) note(c *Client, ref, text string, kind int) {
 // client, which knew of both, saved it over the newer one.
 func (r *Runner) checkNotes() {
 	for i, wrote := range r.notes {
+		if chat := r.Chats[wrote.chat]; chat != nil && chat.Gone == "deleted" { // its notes went with it
+			continue
+		}
 		if wrote.kind != typed || wrote.boot != wrote.client.Boot || slices.ContainsFunc(r.notes[i+1:], func(n *note) bool {
 			return n.chat == wrote.chat && n.client == wrote.client && (n.kind == typed || n.text == wrote.text)
 		}) {
