@@ -182,7 +182,8 @@ func (r *crashRestarter) inputToRun(ctx context.Context, sessionID string) ([]st
 	// message woke a session untouched for weeks.
 	now := time.Now()
 	projectID, _ := stateDirProjectID(entry.StateDir)
-	if hubcore.SessionArchived(decisions, sessionID, projectID, "", now, now) {
+	decisionID := hubcore.SessionDecisionID(decisions, sessionID, entry.Row().Ref().String())
+	if hubcore.SessionArchived(decisions, decisionID, projectID, "", now, now) {
 		return nil, nil
 	}
 	input, runs, err := agent.ReadPersistedUnfinishedInput(ctx, entry.StateDir, sessionID)
