@@ -1170,6 +1170,18 @@ struct MutationRuntimeTests {
         #expect(!runtime.refused(for: testTarget.ref).map(\.clientMutationId).contains(held.clientMutationId))
     }
 
+    @Test func aStopForASessionDeletedMeanwhileSettles() async throws {
+        let runtime = try makeRuntime()
+        connection.isConnected = false
+        try runtime.stop(testTarget, runningTurnId: "turn-1")
+        connection.handlers["evener/thread/history/read"] = { _ in throw try self.readError(.deleted) }
+        connection.isConnected = true
+        await runtime.connected(generation: connection.generation)
+        #expect(runtime.store.outbox(for: testTarget.ref).isEmpty)
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+        #expect(connection.calls(to: .turnInterrupt).isEmpty)
+    }
+
     @Test func anAcceptedMessageWhoseConfirmationReadCannotServeEndsActionable() async throws {
         let runtime = try makeRuntime()
         answerReadsAndStarts()

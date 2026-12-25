@@ -747,7 +747,8 @@ discard. A Stop holds provisional rows exactly as it holds other unsent ones.
 When the settle read finds that the session was deleted, no later read can send
 or settle what the phone still has for it. Every such message then waits with
 the refused ones, whether it was unsent, sent without an answer, or accepted and
-not yet recorded. One that had gone out keeps its uncertain delivery.
+not yet recorded. One that had gone out keeps its uncertain delivery. A Stop
+for a deleted session settles instead, for nothing runs there that it could end.
 
 When the hub cannot read the session's history, the app reads again by itself
 and the messages keep waiting. The first read that lands sends what was unsent
