@@ -113,7 +113,9 @@ final class Host {
             ]
         case "reset":
             forget()
-            let seed = request["seed"].map { $0.string ?? $0.number.map { String(Int64($0)) } ?? "" } ?? ""
+            guard let seed = request["seed"]?.string else {
+                throw BadRequest("the seed is a string, because a JSON number holds only 53 bits of it")
+            }
             let order = request["options"]?["order"]?.string ?? "seeded"
             sim_scheduler_reset(UInt64(seed) ?? fingerprint(seed), order != "fifo")
             return nil

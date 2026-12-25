@@ -47,7 +47,8 @@ finished an answer. Such a run has tried next to nothing: many of them mean that
 do not get as far as they should.
 
 Useful flags: `-twice` (run each plan again at other memory addresses and report a
-difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these
+difference), `-plan DIR` (every plan in a directory; with `-clients web`, those that need no
+other client, and it says how many it left out), `-features a,b` (exactly these
 features), `-want REGEX` (with `-shrink`: the problem to keep), `-keep` (copy the disk to
 `ROOT/kept`; client wire logs are in `kept/log/<client>.jsonl`, what each client showed at the
 end in `kept/log/<client>.screen<chat>.json`, daemon logs in
@@ -90,8 +91,8 @@ elsewhere. A file that counts a seed for the second time, or whose counts do not
 its seeds, is named and left out whole, and the exit status is 1. Totals can be added up
 again.
 
-Runs of another commit, of other clients or with other flags that change a run are
-kept apart. Build from a clean checkout, or the commit is marked `with changes`. The
+Runs of another commit, of other clients, with another `-memory` or with other flags
+that change a run are kept apart, and `-shift` and the profiles are refused. Build from a clean checkout, or the commit is marked `with changes`. The
 exit status of the simulator is 1 if any run had a problem and 2 if it could not go on.
 Few long shards cost less than many short ones, because a client host takes about 5
 seconds of processor time to get up to speed. `-results` still writes every run, about

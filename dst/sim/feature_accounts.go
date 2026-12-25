@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // spareAccount is a second account with the model provider.
@@ -48,10 +50,7 @@ func (r *Runner) editProviders(edit func(string) string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(name+".new", []byte(edit(string(b))), 0o600); err != nil {
-			return err
-		}
-		if err := os.Rename(name+".new", name); err != nil {
+		if err := fsatomic.WriteWithoutSync(name, []byte(edit(string(b))), 0o600); err != nil {
 			return err
 		}
 	}

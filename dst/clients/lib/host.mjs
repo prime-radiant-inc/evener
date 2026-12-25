@@ -22,7 +22,7 @@ export class World {
   }
   clear(seed) {
     for (const realm of this.realms?.values() ?? []) realm.drop();
-    this.seed = String(seed ?? 0);
+    this.seed = seed;
     this.realms = new Map();
     this.boots = new Map();
     this.profiles = new Map();
@@ -182,6 +182,7 @@ const OPS = {
     return { result: { kind: this.kind.name, version: 1, capabilities: this.kind.capabilities, pages: this.kind.pages } };
   },
   reset(request) {
+    if (typeof request.seed !== "string") throw new Error("the seed is a string, because a JSON number holds only 53 bits of it");
     this.clear(request.seed);
   },
   // How often the places ran that dstbuild -marks has marked in the clients.

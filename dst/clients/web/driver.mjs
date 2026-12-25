@@ -124,7 +124,7 @@ export class Sim {
     this.links.clear();
     this.crashed.clear();
     if (this.hub !== null) this.hub.now = this.now;
-    await this.raw({ op: "reset", seed: this.seed });
+    await this.raw({ op: "reset", seed: String(this.seed) });
   }
   async boot(client = "a", profile = "p", at = "/") {
     this.crashed.delete(client);

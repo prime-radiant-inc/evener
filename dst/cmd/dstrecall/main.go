@@ -46,11 +46,20 @@ type finding struct {
 	} `json:"problems"`
 	Died string      `json:"died"`
 	Hits map[int]int `json:"hits"`
+	seed uint64      // of the plan, whose numbers stay as they are written
 }
 
-func (f finding) seed() uint64 {
-	n, _ := f.Plan["seed"].(json.Number).Int64()
-	return uint64(n)
+func readFinding(line []byte) (f finding, err error) {
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.UseNumber()
+	if err := d.Decode(&f); err != nil {
+		return f, err
+	}
+	n, _ := f.Plan["seed"].(json.Number)
+	if f.seed, err = strconv.ParseUint(n.String(), 10, 64); err != nil {
+		return f, fmt.Errorf("the seed of a plan: %w", err)
+	}
+	return f, nil
 }
 
 func (f finding) broken() bool { return len(f.Problems) > 0 || f.Died != "" }
@@ -125,6 +134,9 @@ func (o *options) run() error {
 			continue
 		}
 		names = append(names, e.Name())
+	}
+	if len(names) == 0 {
+		return errors.New("there is no such case")
 	}
 	built := make(chan program) // one case is built while another is searched
 	go func() {
@@ -255,20 +267,20 @@ func (o *options) search(p program) verdict {
 	}
 	var spent time.Duration
 	const batch = 16
-	for from := o.seed; from < o.seed+uint64(o.n) && spent < o.limit; from += batch {
-		n := min(batch, int(o.seed)+o.n-int(from))
-		got, cost, err := o.simulate(p.bin, p.env, p.dir, "-seed", strconv.FormatUint(from, 10), "-n", strconv.Itoa(n), "-features", o.features)
+	for done := 0; done < o.n && spent < o.limit; done += batch {
+		n := min(batch, o.n-done)
+		got, cost, err := o.simulate(p.bin, p.env, p.dir, "-seed", strconv.FormatUint(o.seed+uint64(done), 10), "-n", strconv.Itoa(n), "-features", o.features)
 		if err != nil {
 			return fail(err)
 		}
 		spent += cost
 		v.Seeds += len(got)
-		slices.SortFunc(got, func(a, b finding) int { return cmp.Compare(a.seed(), b.seed()) })
+		slices.SortFunc(got, func(a, b finding) int { return cmp.Compare(a.seed, b.seed) })
 		for _, f := range got {
 			for i, n := range f.Hits {
 				m := &v.Marks[i]
 				if m.Runs == 0 {
-					m.Seed = f.seed()
+					m.Seed = f.seed
 				}
 				m.Runs++
 				m.Times += n
@@ -286,7 +298,7 @@ func (o *options) search(p program) verdict {
 			if v.Found {
 				continue
 			}
-			v.Found, v.Seed = true, f.seed()
+			v.Found, v.Seed = true, f.seed
 			for _, p := range f.Problems {
 				if !slices.Contains(v.Kinds, p.Kind) {
 					v.Kinds = append(v.Kinds, p.Kind)
@@ -321,7 +333,7 @@ func (o *options) cleanWithout(f finding) (bool, error) {
 	}
 	for i := range uint64(interleavings) {
 		plan := maps.Clone(f.Plan)
-		plan["seed"] = f.seed() + i<<32
+		plan["seed"] = f.seed + i<<32
 		b, err := json.Marshal(plan)
 		if err != nil {
 			return false, err
@@ -357,10 +369,8 @@ func (o *options) simulate(bin string, env []string, dir string, what ...string)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(nil, 1<<26)
 	for sc.Scan() {
-		var x finding
-		d := json.NewDecoder(bytes.NewReader(sc.Bytes()))
-		d.UseNumber()
-		if err := d.Decode(&x); err != nil {
+		x, err := readFinding(sc.Bytes())
+		if err != nil {
 			return nil, 0, err
 		}
 		list = append(list, x)

@@ -66,7 +66,7 @@ func Main(evener func()) {
 	seed := flag.Uint64("seed", 1, "first seed")
 	runs := flag.Int("n", 1, "how many seeds to run")
 	jobs := flag.Int("j", 1, "runs at the same time")
-	lag := flag.Int("lag", -1, "how often a goroutine gets no processor for a while, in 1/1000000, instead of what the seed says")
+	lag := flag.Int("lag", -1, "how often a goroutine gets no processor for a while, in 1/1000000, instead of what the seed or the plan says")
 	quiet := flag.Bool("q", false, "print only runs with problems")
 	shrink := flag.Bool("shrink", false, "cut each failing plan down to the steps that matter")
 	want := flag.String("want", "", "with -shrink: keep a problem that matches this regular expression, not the first one")
@@ -105,8 +105,30 @@ func Main(evener func()) {
 	if err := useUndone(); err != nil {
 		fatal(err)
 	}
+	for _, x := range [][]string{ // each of them would do nothing beside the first
+		{"plan", "seed", "seeds", "shard", "features", "with", "draw", "sum"},
+		{"seeds", "seed", "n"},
+		{"sweep", "twice", "sum"},
+		// What is written down for one run, or changes it, must not count for the others.
+		{"sum", "shift", "cpuprofile", "heapprofile"},
+	} {
+		for _, other := range x[1:] {
+			if given(x[0]) && given(other) {
+				fatal(fmt.Errorf("-%s and -%s do not go together", x[0], other))
+			}
+		}
+	}
+	if *want != "" && !*shrink {
+		fatal(errors.New("-want says what -shrink keeps, and there is no -shrink"))
+	}
+	if *runs < 1 || *jobs < 1 {
+		fatal(errors.New("-n and -j are at least 1"))
+	}
+	if *seed+uint64(*runs-1) < *seed {
+		fatal(fmt.Errorf("there are no %d seeds from %d on", *runs, *seed))
+	}
 	if !given("seeds") {
-		seeds = tally.Span(*seed, uint64(max(*runs, 0)))
+		seeds = tally.Span(*seed, uint64(*runs))
 	}
 	if *shard != "" {
 		i, n, err := parseShard(*shard)
@@ -122,6 +144,9 @@ func Main(evener func()) {
 	if *also != "" {
 		with = strings.Split(*also, ",")
 	}
+	if err := knownFeatures(slices.Concat(only, with)); err != nil {
+		fatal(err)
+	}
 
 	kinds := Kinds(strings.Split(*clients, ","))
 	if err := kinds.known(); err != nil {
@@ -133,7 +158,11 @@ func Main(evener func()) {
 		if plans, err = readPlans(*planFile); err != nil {
 			fatal(err)
 		}
-		if !given("clients") {
+		if given("clients") {
+			if plans, err = kinds.playable(*planFile, plans); err != nil {
+				fatal(err)
+			}
+		} else {
 			kinds = nil
 			for _, p := range plans {
 				for _, c := range p.Clients {
@@ -144,38 +173,42 @@ func Main(evener func()) {
 			}
 		}
 	}
+	generate := func(seed uint64) Plan {
+		p := Generate(seed, kinds)
+		if *lag >= 0 {
+			p.Lag = *lag
+		}
+		return p
+	}
 	if *draw {
 		for i := range seeds.Len() {
-			b, _ := json.Marshal(Generate(seeds.At(i), kinds))
+			b, _ := json.Marshal(generate(seeds.At(i)))
 			fmt.Println(string(b))
 		}
 		return
 	}
 	var sum *summary
 	if *sumFile != "" {
-		if plans != nil {
-			fatal(errors.New("-sum counts seeds, not plans"))
-		}
 		var err error
-		if sum, err = openSummary(*sumFile, tally.Kind{Commit: commit(), Clients: *clients, Features: *use, With: *also, Lag: *lag, Twice: *twice}); err != nil {
+		if sum, err = openSummary(*sumFile, tally.Kind{Commit: commit(), Clients: *clients, Features: *use, With: *also, Lag: *lag, Twice: *twice, Memory: o.Memory}); err != nil {
 			fatal(err)
 		}
 	}
 	if sum != nil {
 		seeds = seeds.Without(sum.part.Done)
 	}
-	left := int(seeds.Len())
+	left := seeds.Len()
 	if plans != nil {
-		left = *runs * len(plans)
+		left = uint64(*runs * len(plans))
+	}
+	if left == 0 && sum == nil && *shard == "" {
+		fatal(errors.New("there is nothing to run"))
 	}
 	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
 	if *sweep {
-		if *twice || sum != nil {
-			fatal(errors.New("-sweep goes together with neither -twice nor -sum"))
-		}
 		*jobs = 1 // each run decides whether there is another one of its plan
 	}
-	if err := s.open(min(*jobs, max(left, 1)), o); err != nil {
+	if err := s.open(int(min(uint64(*jobs), max(left, 1))), o); err != nil {
 		fatal(err)
 	}
 	defer s.close()
@@ -187,7 +220,8 @@ func Main(evener func()) {
 		}
 		defer log.Close()
 	}
-	ran, total, bad, mute := 0, 0, 0, 0
+	ran := uint64(0)
+	total, bad, mute := 0, 0, 0
 	began := simrt.RealNow()
 	var failed []*Result
 	var late []string          // plans that -missed lets pass
@@ -214,12 +248,11 @@ func Main(evener func()) {
 		}
 		p := Plan{}
 		if plans != nil {
-			p = plans[ran%len(plans)]
-		} else {
-			p = Generate(seeds.At(uint64(ran)), kinds)
-			if *lag >= 0 {
+			if p = plans[ran%uint64(len(plans))]; *lag >= 0 {
 				p.Lag = *lag
 			}
+		} else {
+			p = generate(seeds.At(ran))
 		}
 		ran++
 		if *twice {
@@ -324,6 +357,9 @@ func readPlans(name string) ([]Plan, error) {
 		if files, err = filepath.Glob(filepath.Join(name, "*.json")); err != nil {
 			return nil, err
 		}
+		if len(files) == 0 {
+			return nil, fmt.Errorf("%s holds no plans", name)
+		}
 	}
 	plans := []Plan{}
 	for _, f := range files {
@@ -336,6 +372,9 @@ func readPlans(name string) ([]Plan, error) {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
 		p.Name = strings.TrimSuffix(filepath.Base(f), ".json")
+		if err := knownFeatures(p.Uses); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
 		for _, c := range p.Clients {
 			if err := (Kinds{c.Kind}).known(); err != nil {
 				return nil, fmt.Errorf("%s: %s: %w", f, c.ID, err)
@@ -344,6 +383,38 @@ func readPlans(name string) ([]Plan, error) {
 		plans = append(plans, p)
 	}
 	return plans, nil
+}
+
+// playable returns the plans whose clients are all of these kinds, and says how
+// many it leaves out of a directory. What is asked for by name must not be.
+func (k Kinds) playable(name string, plans []Plan) ([]Plan, error) {
+	var can []Plan
+	lack := map[string]int{}
+	for _, p := range plans {
+		missing := map[string]bool{}
+		for _, c := range p.Clients {
+			missing[c.Kind] = !slices.Contains(k, c.Kind)
+		}
+		maps.DeleteFunc(missing, func(_ string, is bool) bool { return !is })
+		if len(missing) == 0 {
+			can = append(can, p)
+		}
+		for kind := range missing {
+			lack[kind]++
+		}
+	}
+	why := []string{}
+	for _, kind := range slices.Sorted(maps.Keys(lack)) {
+		why = append(why, fmt.Sprintf("%d have a client of the kind %s", lack[kind], kind))
+	}
+	reason := fmt.Sprintf("-clients is %s, and %s", strings.Join(k, ","), strings.Join(why, ", "))
+	if len(can) == 0 {
+		return nil, fmt.Errorf("%s: no plan can run: %s", name, reason)
+	}
+	if out := len(plans) - len(can); out > 0 {
+		fmt.Printf("%d of %d plans left out: %s\n", out, len(plans), reason)
+	}
+	return can, nil
 }
 
 // Result is what a run leaves behind.
@@ -533,8 +604,11 @@ func Execute(p Plan, c Config, hosts map[string]*Host) (*Runner, error) {
 		return nil, err
 	}
 	for _, h := range hosts {
-		if _, err := h.call(map[string]any{"op": "reset", "seed": p.Seed}); err != nil {
+		// As a string: a JSON number holds only 53 bits of it.
+		if answer, err := h.call(map[string]any{"op": "reset", "seed": strconv.FormatUint(p.Seed, 10)}); err != nil {
 			return nil, err
+		} else if !answer.OK {
+			return nil, fmt.Errorf("reset the %s client host: %s", h.Kind, answer.Error)
 		}
 	}
 	w.Provider.Think = p.Think

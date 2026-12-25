@@ -837,7 +837,7 @@ def test_stop_helper(host, hub):
 
 def test_plain_order(host, hub):
     """The job order can also be first come, first served."""
-    host.call(op="reset", seed=1, options={"order": "fifo"})
+    host.call(op="reset", seed="1", options={"order": "fifo"})
     test_lost_reply(host, hub)
 
 
@@ -845,7 +845,7 @@ def test_many_runs(host, hub):
     """Resetting gives back what a run used, on one thread."""
 
     def one():
-        host.call(op="reset", seed=5)
+        host.call(op="reset", seed="5")
         test_lost_reply(host, FakeHub())
 
     def memory():

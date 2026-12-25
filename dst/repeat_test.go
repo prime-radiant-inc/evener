@@ -20,10 +20,11 @@ func TestRunsRepeat(t *testing.T) {
 		t.Skip("DST_BIN names no simulator")
 	}
 	type result struct {
-		Trace string `json:"trace"`
-		Sched string `json:"sched"`
-		Died  string `json:"died"`
-		Plan  struct {
+		Events uint64 `json:"events"`
+		Trace  string `json:"trace"`
+		Sched  string `json:"sched"`
+		Died   string `json:"died"`
+		Plan   struct {
 			Seed uint64 `json:"seed"`
 		} `json:"plan"`
 	}
@@ -41,6 +42,10 @@ func TestRunsRepeat(t *testing.T) {
 			var r result
 			if err := json.Unmarshal([]byte(line), &r); err != nil {
 				t.Fatal(err)
+			}
+			// A run that never began, or whose end nobody saw, repeats as well.
+			if r.Died != "" || r.Events == 0 || r.Trace == "" || r.Sched == "" {
+				t.Fatalf("seed %d did not come to its end: %+v\n%s", r.Plan.Seed, r, said)
 			}
 			all[r.Plan.Seed] = r
 		}

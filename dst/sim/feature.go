@@ -75,6 +75,17 @@ func Register(f *Feature) *Feature {
 	return f
 }
 
+// knownFeatures says which of the names is not one of a feature: whatever uses
+// it would quietly do without.
+func knownFeatures(names []string) error {
+	for _, name := range names {
+		if !slices.ContainsFunc(features, func(f *Feature) bool { return f.Name == name }) {
+			return fmt.Errorf("there is no feature %q", name)
+		}
+	}
+	return nil
+}
+
 // Round is the model's side of one round of a turn.
 type Round struct {
 	*Call

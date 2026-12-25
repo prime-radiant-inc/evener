@@ -4,18 +4,38 @@ on:
   pull_request:
     branches: [main]
     paths:
+      # What the simulated evener is built from (its modules and packages, as
+      # go list -deps ./cmd/evener names them), what the clients are built from,
+      # and the simulator with its toolchains.
+      - .github/actions/setup-toolchain/**
       - .github/workflows/crash-sim.yml
+      - .tool-versions
       - make/fuzzing.mk
+      - go.mod
+      - go.sum
       - go.work
+      - go.work.sum
       - dst/**
       - agent/**
       - appwire/**
       - appwire-client/**
+      - auth/**
+      - buildinfo/**
       - cmd/evener/**
+      - cmd/evener-doctor/**
       - cmd/evener-hub/**
+      - cmd/evener-migrate/**
+      - cmdutil/**
+      - envvars/**
+      - execsupport/**
+      - hubapi/**
+      - identifier/**
       - internal/**
+      - invariant/**
       - ios/Packages/EvenerKit/**
       - ios/Packages/EvenerUI/Sources/EvenerUI/Transcript/**
+      - llm/**
+      - rendezvous/**
       - server/**
   schedule:
     - cron: "41 3 * * *"

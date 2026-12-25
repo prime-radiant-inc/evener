@@ -30,13 +30,16 @@ func (o *options) guard() error {
 	if err != nil {
 		return err
 	}
-	byPatch, without := map[string][]string{}, 0
+	byPatch, without, absent := map[string][]string{}, 0, 0
 	for _, file := range files {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			return err
 		}
-		var p struct{ Undo string }
+		var p struct {
+			Undo    string
+			Clients []struct{ Kind string }
+		}
 		if err := json.Unmarshal(b, &p); err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
@@ -45,6 +48,12 @@ func (o *options) guard() error {
 		}
 		if p.Undo == "" {
 			without++
+			continue
+		}
+		if slices.ContainsFunc(p.Clients, func(c struct{ Kind string }) bool {
+			return !slices.Contains(strings.Split(o.clients, ","), c.Kind)
+		}) {
+			absent++
 			continue
 		}
 		byPatch[p.Undo] = append(byPatch[p.Undo], file)
@@ -81,7 +90,10 @@ func (o *options) guard() error {
 			fmt.Printf("%s: %s\n", name, what)
 		}
 	}
-	fmt.Printf("%d of %d plans report it when their repair is undone; %d plans name no patch\n", all-silent, all, without)
+	fmt.Printf("%d of %d plans report it when their repair is undone; %d plans name no patch, %d have a client that -clients leaves out\n", all-silent, all, without, absent)
+	if all == 0 {
+		return errors.New("no plan was tried")
+	}
 	if silent > 0 {
 		return fmt.Errorf("%d plans no longer guard their repair", silent)
 	}

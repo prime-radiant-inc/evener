@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // Tally is what a file holds.
@@ -31,6 +33,7 @@ type Kind struct {
 	With     string `json:"with,omitempty"`     // these besides those that the seed chose
 	Lag      int    `json:"lag"`                // -1 is what the seed says
 	Twice    bool   `json:"twice,omitempty"`
+	Memory   int    `json:"memory_mb"` // that a run could take
 }
 
 // Part adds up runs of one kind.
@@ -273,10 +276,7 @@ func (t *Tally) Write(file string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(file+".new", append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(file+".new", file)
+	return fsatomic.WriteWithoutSync(file, append(b, '\n'), 0o644)
 }
 
 // Print writes the tally for people.
