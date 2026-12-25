@@ -70,13 +70,11 @@ func TestClientMutationSnapshotAnswersDuringAnotherMutationsDurableWrite(t *test
 }
 
 func TestAcceptedClientMutationsOutliveAPowerCut(t *testing.T) {
-	// The project is new: only the state root was there before.
-	const dir = "/state/projects/one"
 	disk, err := fault.NewPowerLossFs("/state")
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := newClientMutationStoreFS(disk, dir, "session-1", clientMutationFaults{})
+	store, err := newClientMutationStoreFS(disk, "/state", "session-1", clientMutationFaults{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +86,7 @@ func TestAcceptedClientMutationsOutliveAPowerCut(t *testing.T) {
 			t.Fatal(err)
 		}
 		for cut, after := range disk.AfterPowerLoss() {
-			restored, err := newClientMutationStoreFS(after, dir, "session-1", clientMutationFaults{})
+			restored, err := newClientMutationStoreFS(after, "/state", "session-1", clientMutationFaults{})
 			if err != nil {
 				t.Fatalf("%s, after save %d: %v", cut, revision+1, err)
 			}

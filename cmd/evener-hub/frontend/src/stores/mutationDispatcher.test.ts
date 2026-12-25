@@ -312,11 +312,7 @@ describe("MutationDispatcher", () => {
         clientMutationId: record.clientMutationId,
       },
     });
-    expect(onClearResponse).toHaveBeenCalledWith(
-      "ref-a",
-      expect.objectContaining({ ref: "ref-a" }),
-      expect.objectContaining({ clientMutationId: record.clientMutationId }),
-    );
+    expect(onClearResponse).toHaveBeenCalledWith("ref-a", expect.objectContaining({ ref: "ref-a" }));
     expect(await outbox.getOutbox(record.clientMutationId)).toBeUndefined();
   });
 

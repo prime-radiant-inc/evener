@@ -18,7 +18,6 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/runetrim"
-	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // maxRecordBytes is the largest single JSONL record Append will write, and the
@@ -152,7 +151,7 @@ func AppendEntry(path string, entry SessionLogEntry) error {
 // O_APPEND, inspects the final byte on that handle to separate any torn tail,
 // and writes one length-bounded record.
 func writeRecord(fs afero.Fs, path string, data []byte) error {
-	if err := fsatomic.MkdirAllFS(fs, filepath.Dir(path), 0o755); err != nil {
+	if err := fs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create log directory: %w", err)
 	}
 	f, err := fs.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)

@@ -248,11 +248,6 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 	version := ordinal + 1
 	turnID, newTurn := b.grouper.Place(entry, entryIndex)
 	if newTurn {
-		if apptranscript.EndsWaitForResults(entry) {
-			if err := b.settleUnpaired(contributor{Offset: offset, Ordinal: ordinal, Length: length}); err != nil {
-				return err
-			}
-		}
 		slot, err := b.openTurn(turnID, turnKindLegacy, ordinal, offset)
 		if err != nil {
 			return err
@@ -485,67 +480,6 @@ func deferredCommCall(entry *schema.Turn, part llm.ContentPart) bool {
 		(entry.Format != schema.TurnFormatIdentity || entry.Authorship != nil)
 }
 
-// settleUnpaired records the messages of the communicate calls still waiting
-// for a result as items: c, the first entry of a turn that ends the wait, is
-// about to open it. Each takes the place, turn and key pendingFlush showed it
-// under, so it stays where readers saw it once the history goes on. The turn's
-// version stays, since it names the turn's own latest entry. A transcript with
-// no item yet has no turn to hold them, and they go on waiting.
-func (b *builder) settleUnpaired(c contributor) error {
-	if len(b.commCalls) == 0 || b.x.items.n == 0 {
-		return nil
-	}
-	if !b.lastAssistantKnown {
-		return errRebuild
-	}
-	messages, err := b.x.pendingFlush(newReader(b.x))
-	if err != nil {
-		return err
-	}
-	buf, err := b.x.items.read(b.x.items.n-1, 1)
-	if err != nil {
-		return err
-	}
-	last := decodeItem(buf)
-	for i, message := range messages {
-		record := itemRecord{
-			Entry: message.Position.Entry, Part: message.Position.Item, Turn: last.Turn, Version: c.Ordinal + 1,
-			Opener: c, ItemIndex: last.ItemIndex + 1 + uint32(i), Flags: itemUnpaired,
-		}
-		if record.Call, err = b.x.strings.putString(message.Item.CallID); err != nil {
-			return err
-		}
-		if record.Context, err = b.communicateContext(message.Item.CallID); err != nil {
-			return err
-		}
-		if apptranscript.OutlineStorageNeeded(message.Item) {
-			if err := b.storeOutline(message.Item, &record); err != nil {
-				return err
-			}
-		}
-		if _, err := b.x.items.append(encodeItemInto(b.itemBuf[:], record)); err != nil {
-			return err
-		}
-	}
-	clear(b.commCalls)
-	if len(messages) == 0 {
-		return nil
-	}
-	summary, err := b.load(uint64(last.Turn))
-	if err != nil {
-		return err
-	}
-	if err := b.logUpdate(updatedTurn, uint64(last.Turn), c.Offset); err != nil {
-		return err
-	}
-	summary.ItemCount = last.ItemIndex + 1 + uint32(len(messages))
-	if err := b.x.turns.write(uint64(last.Turn), encodeTurnInto(b.turnBuf[:], summary)); err != nil {
-		return err
-	}
-	b.summary = summary
-	return nil
-}
-
 // agentMessageText answers an entry's trailing agent-message text from its
 // projected items: the projected messages rather than the raw entry, because
 // legacy text parts and identity text runs segment differently, and empty
@@ -571,8 +505,7 @@ func (b *builder) applyIdentity(ordinal uint64, offset int64, length uint32, ent
 	}
 	// A legacy continuation after a new-format entry opens its own group.
 	b.grouper = apptranscript.TurnGrouper{}
-	c := contributor{Offset: offset, Ordinal: ordinal, Length: length}
-	slot, err := b.place(c, entry)
+	slot, err := b.place(ordinal, offset, entry)
 	if err != nil {
 		return err
 	}
@@ -587,6 +520,7 @@ func (b *builder) applyIdentity(ordinal uint64, offset int64, length uint32, ent
 		}
 	}
 	turnID := entry.TurnID
+	c := contributor{Offset: offset, Ordinal: ordinal, Length: length}
 	switch entry.Kind {
 	case schema.TurnTool, schema.TurnToolResults:
 		if err := b.completeCommunications(slot, entry, c); err != nil {
@@ -646,7 +580,7 @@ func (b *builder) applyIdentity(ordinal uint64, offset int64, length uint32, ent
 
 // place returns the summary slot of the new-format turn the entry joins,
 // appending a summary for a turn's first entry.
-func (b *builder) place(c contributor, entry *schema.Turn) (uint64, error) {
+func (b *builder) place(ordinal uint64, offset int64, entry *schema.Turn) (uint64, error) {
 	id := entry.TurnID
 	if slot, ok := b.open[id]; ok {
 		return slot, nil
@@ -664,13 +598,8 @@ func (b *builder) place(c contributor, entry *schema.Turn) (uint64, error) {
 			return slot, nil
 		}
 	}
-	if apptranscript.EndsWaitForResults(entry) {
-		if err := b.settleUnpaired(c); err != nil {
-			return 0, err
-		}
-	}
 	kind := turnKindOf(entry.TurnKind)
-	slot, err := b.openTurn(id, kind, c.Ordinal, c.Offset)
+	slot, err := b.openTurn(id, kind, ordinal, offset)
 	if err != nil {
 		return 0, err
 	}

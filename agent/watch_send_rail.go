@@ -1241,7 +1241,6 @@ func (jm *jobManager) detachWatchConfigSnapshotLocked(target watchConfigTerminal
 	}
 	closeWatchConfig(target.cfg)
 	delete(jm.watches, target.key)
-	jm.endTimerHoldLocked(target.cfg)
 	return true
 }
 

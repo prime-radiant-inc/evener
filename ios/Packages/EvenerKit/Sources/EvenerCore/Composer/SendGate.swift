@@ -392,12 +392,11 @@ extension ThreadModel {
 }
 
 extension ComposerVerb {
-    /// The verb a Send decision submits on a session with that recovery face;
-    /// nil when the decision offers none.
-    init?(_ decision: SendQueueDecision, recovery: SendQueueRecovery) {
+    /// The verb a Send decision submits; nil when the decision offers none.
+    init?(_ decision: SendQueueDecision) {
         switch decision.action {
-        case .send: self = recovery == .sendResumes ? .resumeAndSend : .send
-        case .queue: self = recovery == .sendResumes ? .resumeAndQueue : .queue
+        case .send: self = decision.reason == .recoverySend ? .resumeAndSend : .send
+        case .queue: self = .queue
         case .resume: self = .send
         case .none: return nil
         }

@@ -327,13 +327,6 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
         return payloadId.isEmpty ? clientMutationId : payloadId
     }
 
-    /// Whether this recovery row is a Clear that went out and got no answer,
-    /// as opposed to one the hub refused: it left the outbox parked and with
-    /// no reason (`MutationOutboxStore.setAsideUnansweredClears`).
-    public var isUnansweredClear: Bool {
-        payload.isClear && recoveryKind == .rejected && state == .blockedUnknown && recoveryReason == nil
-    }
-
     /// Whether a pending receipt keeps an accepted copy of this record
     /// (retainsAcceptedCopy): input-bearing turn verbs keep one to show until
     /// a read reflects them, a note keeps one so a retry can tell a save is

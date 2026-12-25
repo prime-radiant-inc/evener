@@ -45,7 +45,7 @@ import { AnsiLineContent, CodeBlock, OpenButton, ShellCommandBlock } from "../..
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { type JobStatusStripJob, jobStatusStrip } from "../../chrome/activityFormat";
 import { useNowTick, useSessionNow } from "../../liveness";
-import { type LatestJobTail, readLatestJobTail } from "../jobTail";
+import { fetchLatestJobTail, type LatestJobTail } from "../jobTail";
 import { openTranscript } from "../openTranscript";
 import type { ToolRenderProps, ToolStatusLineProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
@@ -101,7 +101,15 @@ function useJobTailRead(
     // plus one last read when activity reports settlement before the read
     // itself did. A read that already states settlement reads nothing more.
     if (read !== undefined && !live && readJob?.terminal === true) return;
-    return readLatestJobTail(jobId, resolvedOwner, setRead);
+    let cancelled = false;
+    fetchLatestJobTail(jobId, resolvedOwner).then((result) => {
+      // A failed read changes nothing the entity-view row was not already
+      // showing, so it never re-renders the surface.
+      if (!cancelled && result !== null) setRead(result);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [jobId, resolvedOwner, live, live ? tick : undefined]);
   // The caller sees one resolved projection: the read's own rider when it
   // carried one, else the entity row standing in whole.

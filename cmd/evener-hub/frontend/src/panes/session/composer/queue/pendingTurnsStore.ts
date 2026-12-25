@@ -58,7 +58,6 @@ import {
   removeQueuedMutation,
   resendRecoveryMutation,
   retryBlockedMutation,
-  retryUnansweredClear,
   setPendingProjectionLoaded,
   subscribeDirectSendAdmission,
   subscribeMutationPersistence,
@@ -905,10 +904,6 @@ export function discardRecoveryPendingTurn(
   return mutateThenRefresh(ref, () =>
     discardRecoveryMutation(clientMutationId, ref, shouldDiscard, expectedCompositionRevision),
   );
-}
-
-export function retryUnansweredClearPendingTurn(clientMutationId: string, ref: string): Promise<boolean> {
-  return mutateThenRefresh(ref, () => retryUnansweredClear(clientMutationId, ref));
 }
 
 export function editQueuedPendingTurn(

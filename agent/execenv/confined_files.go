@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-
-	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // GrepConfinedFiles searches path using the ordinary confined grep walk, but
@@ -100,7 +98,7 @@ func NewConfinedFileRoot(stateRoot, relativeRoot string) (*ConfinedFileRoot, err
 		return nil, errors.New("file root must remain beneath its host anchor")
 	}
 	stateRoot = filepath.Clean(stateRoot)
-	if err := fsatomic.MkdirAll(stateRoot, 0o700); err != nil {
+	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
 		return nil, err
 	}
 	host := newScratchSandboxFS(stateRoot)

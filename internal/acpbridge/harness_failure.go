@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpdiag"
 )
@@ -31,7 +30,7 @@ func SaveHarnessFailure(stateDir, sessionID string, d acpdiag.Diagnostic) error 
 	if err != nil {
 		return err
 	}
-	if err := fsatomic.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	return acpdiag.WriteLaunchFile(path, d)

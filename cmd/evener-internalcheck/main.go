@@ -49,7 +49,6 @@ var libraryPackages = []string{
 	"primeradiant.com/evener/llm/registry",
 	"primeradiant.com/evener/execsupport/componentlog",
 	"primeradiant.com/evener/execsupport/fsatomic",
-	"primeradiant.com/evener/execsupport/fsatomic/fsatomictest",
 	"primeradiant.com/evener/execsupport/orphanpipe",
 	"primeradiant.com/evener/execsupport/orphanpipe/orphanpipetest",
 	"primeradiant.com/evener/execsupport/procgroup",

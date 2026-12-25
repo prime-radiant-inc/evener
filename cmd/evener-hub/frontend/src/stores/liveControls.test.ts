@@ -290,7 +290,7 @@ test("browserSendRecovery maps recoveryFence's four faces", () => {
 });
 
 // availabilityFor's answers, now read from the shared decision. These are the
-// rows the composer renders from: Send-resumes queues behind a waiting message,
+// rows the composer renders from: Send-resumes keeps Send with a parked send,
 // the folded face refuses a second send, blocked refuses both, and the
 // unfenced faces stay the table's plus the browser's shut-down substitution.
 test("foreign recovery never substitutes a Send for the owning harness capability", () => {
@@ -300,13 +300,9 @@ test("foreign recovery never substitutes a Send for the owning harness capabilit
 });
 
 test("sendQueueDecisionFor applies the shared gate to the browser's faces", () => {
-  expect(sendQueueDecisionFor(decisionTarget("notLoaded"), "none", true)).toEqual({
+  expect(sendQueueDecisionFor(decisionTarget("notLoaded"), "sending", true)).toEqual({
     action: "send",
     reason: "recovery-send",
-  });
-  expect(sendQueueDecisionFor(decisionTarget("notLoaded"), "sending", true)).toEqual({
-    action: "queue",
-    reason: "queue",
   });
   expect(sendQueueDecisionFor(decisionTarget("notLoaded", { resumeOnlyFoldable: true }), "none", true)).toEqual({
     action: "send",

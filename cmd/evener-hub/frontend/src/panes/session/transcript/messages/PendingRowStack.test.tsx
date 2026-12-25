@@ -794,43 +794,6 @@ test.each(
   settled.close();
 });
 
-// A Clear that got no answer may have been carried out, so the person decides:
-// Retry sends it again under its own wire id, and Dismiss drops it.
-test("a clear with no answer from a stopped session offers Retry and Dismiss", async () => {
-  const fake = connectFakeClient();
-  await hydrate(fake, "ref_a");
-  const storage = new MutationOutboxIndexedDB();
-  const clear = await storage.enqueueIntent({
-    targetRef: "ref_a",
-    method: "thread/clear",
-    payload: { ref: "ref_a", expectedInstanceId: "thr_ref_a" },
-    attachments: [],
-    optimisticDisplay: { method: "thread/clear" },
-  });
-  await storage.markAttempted(clear.clientMutationId);
-  await storage.markUnknown(clear.clientMutationId, "blockedUnknown");
-  await storage.transferToRecovery(clear.clientMutationId, "rejected", undefined, { wireDeliveryUncertain: true });
-  storage.close();
-  await refreshPendingTurnsProjection("ref_a");
-  await flushPendingTurnsProjectionForTests();
-  fake.on("thread/clear", (params) => {
-    throw new WireError("control refused", -32010, {
-      clientMutationId: params.clientMutationId,
-      mutationOutcome: "notAccepted",
-      retryDisposition: "none",
-    });
-  });
-  render(<PendingRowStack ref="ref_a" />);
-  expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).toBeNull());
-  expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
-  const calls = fake.calls.filter((call) => call.method === "thread/clear");
-  expect(calls.map((call) => (call.params as { clientMutationId: string }).clientMutationId)).toEqual([
-    clear.clientMutationId,
-  ]);
-});
-
 // A foreign image-only queue row arrives as texts: [""] with the daemon's
 // "[image]" preview (queuedEntryPreviewLine speaks the image grammar only
 // for a textless entry). The row must render that placeholder as its text -

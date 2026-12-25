@@ -59,10 +59,10 @@ func TestAppendBatchWritesEveryTurnAtContiguousSeqs(t *testing.T) {
 // spent: a reader in another process may have seen the lines before the
 // rollback took them out, so no later record may reuse them. A retry lands
 // the whole batch at the next ordinals and fresh sequence numbers.
-// Batch ops, from created on: Seek 0, Write 1 (faulted).
+// Batch ops after the header (indices 0-3): Seek 4, Write 5 (faulted).
 func TestAppendBatchRollsBackWholeBatchOnWriteFailure(t *testing.T) {
 	base := afero.NewMemMapFs()
-	w, err := newWriterFS(fault.FS(base, fault.FromBytes(faultPlan(created+1))), faultTranscriptPath, faultTestHeader(), true)
+	w, err := newWriterFS(fault.FS(base, fault.FromBytes(faultPlan(5))), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatalf("newWriterFS: %v", err)
 	}
@@ -97,12 +97,11 @@ func TestAppendBatchRollsBackWholeBatchOnWriteFailure(t *testing.T) {
 // fails and its rollback cannot take the whole line back out — a retained
 // record — the entry is in the file but not durable; AppendSynced's barrier
 // then fsyncs the whole file and, if that succeeds, the record is durable and
-// AppendSynced returns nil. Durable ops, from created on: Seek 0, Write 1,
-// Sync 2 (faulted), rollback Truncate 3 (faulted), Seek 4; barrier Sync 5
-// succeeds.
+// AppendSynced returns nil. Durable ops: Seek 4, Write 5, Sync 6 (faulted),
+// rollback Truncate 7 (faulted), Seek 8; barrier Sync 9 succeeds.
 func TestAppendSyncedReturnsNilWhenTheBarrierConfirmsARetainedRecord(t *testing.T) {
-	plan := faultPlan(created + 2)
-	plan[created+3] = 0x00 // rollback Truncate also fails, so the line stays: a retained record
+	plan := faultPlan(6)
+	plan[7] = 0x00 // rollback Truncate also fails, so the line stays: a retained record
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -125,12 +124,12 @@ func TestAppendSyncedReturnsNilWhenTheBarrierConfirmsARetainedRecord(t *testing.
 // AppendSynced returns an error when durability cannot be established, even
 // though the line is a record in the file. The writer is NOT poisoned — a whole
 // line is debt, not a partial-line poison — so the owner's own error path
-// handles it. Durable ops, from created on: Sync 2 (faulted), rollback
-// Truncate 3 (faulted); barrier Sync 5 (faulted).
+// handles it. Durable ops: Sync 6 (faulted), rollback Truncate 7 (faulted);
+// barrier Sync 9 (faulted).
 func TestAppendSyncedReturnsErrorWhenDurabilityCannotBeEstablished(t *testing.T) {
-	plan := faultPlan(created + 2)
-	plan[created+3] = 0x00 // rollback Truncate fails: the line stays, unsynced
-	plan[created+5] = 0x00 // barrier Sync fails: durability never established
+	plan := faultPlan(6)
+	plan[7] = 0x00 // rollback Truncate fails: the line stays, unsynced
+	plan[9] = 0x00 // barrier Sync fails: durability never established
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -172,16 +171,16 @@ func decodeMemEntries(t *testing.T, fs afero.Fs, path string) []Entry {
 
 // AppendSynced reports durability through its return, not the shared warning
 // queue, so it must not drop a diagnostic another append left there. A buffered
-// append whose sync failed queues its retained warning (ops Write 0, Sync 1);
+// append whose sync failed queues its retained warning (ops Write 4, Sync 5);
 // a following clean AppendSynced must leave that warning for the session to
 // drain.
 func TestAppendSyncedDoesNotDropAnotherAppendsQueuedWarning(t *testing.T) {
 	base := afero.NewMemMapFs()
-	w, err := newWriterFS(fault.FS(base, fault.FromBytes(faultPlan(created+1))), faultTranscriptPath, faultTestHeader(), true)
+	w, err := newWriterFS(fault.FS(base, fault.FromBytes(faultPlan(5))), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatalf("newWriterFS: %v", err)
 	}
-	// Buffered append: whole line lands, its fsync (op 1) fails → retained,
+	// Buffered append: whole line lands, its fsync (op 5) fails → retained,
 	// warning queued, writer usable.
 	if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("buffered retained")), RecordOptions{Door: DoorBuffered}); err != nil {
 		t.Fatalf("buffered Record error = %v, want nil", err)
@@ -199,11 +198,11 @@ func TestAppendSyncedDoesNotDropAnotherAppendsQueuedWarning(t *testing.T) {
 
 // AppendSynced raises its recovery barrier only for a retained append; a clean
 // durable append is already synced and needs no second fsync. Durable append
-// ops, from created on: Seek 0, Write 1, Sync 2. If AppendSynced fsynced again
-// it would be op 3 — faulting op 3 must not reach it, so the call succeeds.
+// ops after the header: Seek 4, Write 5, Sync 6. If AppendSynced fsynced again
+// it would be op 7 — faulting op 7 must not reach it, so the call succeeds.
 func TestAppendSyncedDoesNotDoubleFsyncACleanAppend(t *testing.T) {
 	base := afero.NewMemMapFs()
-	w, err := newWriterFS(fault.FS(base, fault.FromBytes(faultPlan(created+3))), faultTranscriptPath, faultTestHeader(), true)
+	w, err := newWriterFS(fault.FS(base, fault.FromBytes(faultPlan(7))), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatalf("newWriterFS: %v", err)
 	}
@@ -221,12 +220,12 @@ func TestAppendSyncedDoesNotDoubleFsyncACleanAppend(t *testing.T) {
 // fail, the whole line is retained in the file: AppendSynced returns
 // *RetainedUnsyncedError (errors.Is ErrRetainedUnsynced) carrying the seq, and
 // the writer holds exactly one line — an owner that adopts it and does not
-// re-append keeps the file duplicate-free. Durable ops, from created on: Seek 0,
-// Write 1, Sync 2 (fault), rollback Truncate 3 (fault); barrier Sync 5 (fault).
+// re-append keeps the file duplicate-free. Durable ops: Seq 4, Write 5, Sync 6
+// (fault), rollback Truncate 7 (fault); barrier Sync 9 (fault).
 func TestAppendSyncedReportsRetainedUnsyncedForAdoptionWithoutDuplication(t *testing.T) {
-	plan := faultPlan(created + 2)
-	plan[created+3] = 0x00 // rollback truncate fails: the whole line stays
-	plan[created+5] = 0x00 // recovery barrier fsync fails: durability unestablished
+	plan := faultPlan(6)
+	plan[7] = 0x00 // rollback truncate fails: the whole line stays
+	plan[9] = 0x00 // recovery barrier fsync fails: durability unestablished
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -305,14 +304,14 @@ func TestAppendBatchFailClosedDistinguishesClosedFromRecorded(t *testing.T) {
 // own fsync, its rollback, and the recovery barrier all fail; a LATER,
 // unfaulted EstablishDurability call (an owner's periodic barrier, or the
 // next successful append's own fsync) settles the debt without touching the
-// file again. Durable ops, from created on: Seek 0, Write 1, Sync 2 (fault),
-// rollback Truncate 3 (fault), barrier Sync 5 (fault) -- matching
+// file again. Durable ops after the header: Seek 4, Write 5, Sync 6 (fault),
+// rollback Truncate 7 (fault), barrier Sync 9 (fault) -- matching
 // TestAppendSyncedReportsRetainedUnsyncedForAdoptionWithoutDuplication. Every
-// op past 5 is unfaulted.
+// op past 9 is unfaulted.
 func TestRetainedUnsyncedRecordIsSettledByALaterSuccessfulFsync(t *testing.T) {
-	plan := faultPlan(created + 2)
-	plan[created+3] = 0x00 // rollback truncate fails: the whole line stays
-	plan[created+5] = 0x00 // recovery barrier fsync fails: durability unestablished
+	plan := faultPlan(6)
+	plan[7] = 0x00 // rollback truncate fails: the whole line stays
+	plan[9] = 0x00 // recovery barrier fsync fails: durability unestablished
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -345,9 +344,9 @@ func TestRetainedUnsyncedRecordIsSettledByALaterSuccessfulFsync(t *testing.T) {
 // and its own EstablishDurability-equivalent) neither drops it nor duplicates
 // it, and the reopened writer's next Seq continues past it.
 func TestRetainedUnsyncedRecordSurvivesACrashBeforeTheNextFsync(t *testing.T) {
-	plan := faultPlan(created + 2)
-	plan[created+3] = 0x00 // rollback truncate fails: the whole line stays
-	plan[created+5] = 0x00 // recovery barrier fsync fails: durability unestablished
+	plan := faultPlan(6)
+	plan[7] = 0x00 // rollback truncate fails: the whole line stays
+	plan[9] = 0x00 // recovery barrier fsync fails: durability unestablished
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {

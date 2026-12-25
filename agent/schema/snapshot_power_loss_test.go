@@ -9,15 +9,15 @@ import (
 	"testing"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/fuzz/fault"
 )
 
 const powerLossSessionID = "02wMz5Txv1C3Hut0M8GCeB"
 
 func TestSavedSessionMetaOutlivesAPowerCut(t *testing.T) {
-	// The project is new: only the state root was there before.
-	const dir = "/state/projects/one"
-	fs, err := fault.NewPowerLossFs("/state")
+	const dir = "/state"
+	fs, err := fault.NewPowerLossFs(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestSessionMetaSaveReportsARefusedDirectorySyncOnlyTheFirstTime(t *testing.
 	for _, failing := range []string{SessionsDir(dir), dir} {
 		t.Run(filepath.Base(failing), func(t *testing.T) {
 			fs := &failingDirSyncFs{Fs: afero.NewMemMapFs(), failing: failing}
-			if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID, Name: "first"}); !errors.Is(err, syscall.EIO) {
+			if err := SaveSessionMetaWithFS(fs, dir, SessionMeta{ID: powerLossSessionID, Name: "first"}); !errors.Is(err, fsatomic.ErrPublished) || !errors.Is(err, syscall.EIO) {
 				t.Fatalf("first save = %v, want the refused sync reported", err)
 			}
 

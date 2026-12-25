@@ -257,36 +257,6 @@ func fixtures() []fixture {
 		entryLine(results(result("k6", "communicate", "delivered"))),
 	}
 
-	// communicateGoesOn: calls whose results never came, and the session goes
-	// on: with a legacy input, and in the new format after a hook, with a
-	// result that comes too late.
-	communicateGoesOn := []fixtureLine{
-		entryLine(user("goes on")),
-		entryLine(assistant(callRaw("k13", "communicate", `{message: "first answer"}`))),
-		entryLine(user("and on")),
-		entryLine(assistant(text("said before"), callRaw("k15", "communicate", `{message: "said before"}`), callRaw("k14", "communicate", `{message: "second answer"}`), callRaw("k16", "communicate", `{message: "third answer"}`))),
-		entryLine(standalone(schema.TurnHookCompleted, "hook ran")),
-		entryLine(opens("turn_g71", schema.TurnSpanGap, standalone(schema.TurnEnvironment, "env"))),
-		entryLine(opens("turn_m71", schema.TurnSpanExecution, user("and on in the new format"))),
-		entryLine(inTurn("turn_m71", results(result("k14", "communicate", "too late")))),
-		entryLine(inTurn("turn_m71", assistant(text("done")))),
-		entryLine(completion("turn_m71", schema.TurnCompleted, 90, 10)),
-	}
-
-	// communicateInheritedGoesOn: turns a fork copied that hold nothing but a
-	// call without its result.
-	inherited := func(turnID, callID, args string) fixtureLine {
-		turn := opens(turnID, schema.TurnSpanExecution, assistant(callRaw(callID, "communicate", args)))
-		turn.Authorship = &schema.TranscriptAuthorship{Inherited: true}
-		return entryLine(turn)
-	}
-	communicateInheritedGoesOn := []fixtureLine{
-		entryLine(opens("turn_m72", schema.TurnSpanExecution, user("copied"))),
-		inherited("turn_m73", "k17", `{message: "one"}`),
-		inherited("turn_m74", "k18", `{message: "two"}`),
-		entryLine(opens("turn_m75", schema.TurnSpanExecution, user("own"))),
-	}
-
 	// communicateRejectedUnpaired: the transcript ends on a REJECTED
 	// communicate's tail — not the call itself (which is already covered by
 	// communicateUnpaired), but the fixture corpus should also exercise a
@@ -425,15 +395,13 @@ func fixtures() []fixture {
 		}},
 		{name: "transcript only", header: header, lines: interleaveTranscriptOnly(append(append([]fixtureLine(nil), basic...), communicate...))},
 	}
-	sets = append(sets, newFormatFixtures(header, prelude)...)
 	// Last: its final entry sits in the validated tail of "everything".
+	sets = append(sets, append(newFormatFixtures(header, prelude), fixture{name: "ordinals", header: header, lines: ordinals})...)
+	// Last four: each leaves a communicate call permanently unpaired, so
+	// nothing in "everything" follows them (see needsCommunicateHistory
+	// and TestAppendEntryByEntryMatchesTheReference); a reopen after
+	// this point restores the open call from meta.CommCalls.
 	sets = append(sets,
-		fixture{name: "communicate goes on unpaired", header: header, lines: communicateGoesOn},
-		fixture{name: "communicate inherited goes on unpaired", header: header, lines: communicateInheritedGoesOn},
-		fixture{name: "ordinals", header: header, lines: ordinals},
-		// Last four: each leaves a communicate call unpaired (see
-		// needsCommunicateHistory and TestAppendEntryByEntryMatchesTheReference);
-		// a reopen after this point restores the open call from meta.CommCalls.
 		fixture{name: "communicate rejected unpaired", header: header, lines: communicateRejectedUnpaired},
 		fixture{name: "communicate unpaired", header: header, lines: communicateUnpaired},
 		fixture{name: "communicate sparse part collision", header: header, lines: communicateSparsePartCollision},

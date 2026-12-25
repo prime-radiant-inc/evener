@@ -340,7 +340,7 @@ func (s *TaskStore) ensureAvailableLocked() error {
 // is on disk when it returns; a refused one leaves the file as it was.
 func (s *TaskStore) saveTasks(tasks []Task) error {
 	dir := filepath.Dir(s.path)
-	if err := fsatomic.MkdirAllFS(s.fs, dir, 0o755); err != nil {
+	if err := s.fs.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create tasks dir: %w", err)
 	}
 
@@ -356,6 +356,10 @@ func (s *TaskStore) saveTasks(tasks []Task) error {
 	}
 	err = fsatomic.WriteFS(s.fs, s.path, data, 0o644)
 	published := err == nil || errors.Is(err, fsatomic.ErrPublished)
+	if err == nil && first {
+		// The name of a new directory is part of the first save.
+		err = fsatomic.SyncDirFS(s.fs, filepath.Dir(dir))
+	}
 	if err == nil {
 		return nil
 	}

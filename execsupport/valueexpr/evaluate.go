@@ -49,14 +49,6 @@ const (
 // testable without a real 30-second wait.
 var commandTimeout = defaultCommandTimeout
 
-// commandContext carries one run's deadline; a test seam passes the deadline
-// at a chosen point of the command, however long its processes take to start.
-var commandContext = defaultCommandContext
-
-func defaultCommandContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), commandTimeout)
-}
-
 // drainGrace bounds the post-exit drain (the WaitDelay) the same way
 // commandTimeout bounds the run, and is a test seam for the same reason:
 // the ErrWaitDelay path is reachable only when the grace is strictly
@@ -141,7 +133,6 @@ func ResetForTest() {
 	RunCommand = realRunCommand
 	Now = time.Now
 	commandTimeout = defaultCommandTimeout
-	commandContext = defaultCommandContext
 	drainGrace = defaultDrainGrace
 }
 
@@ -272,7 +263,7 @@ func realRunCommand(command string, env []string) (string, error) {
 		// requirement, never the command.
 		return "", &CommandError{Detail: "command expressions are not supported on this platform: its processes cannot be contained to one group"}
 	}
-	ctx, cancel := commandContext()
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	shell, flag := "sh", "-c"
 	if runtime.GOOS == "windows" {

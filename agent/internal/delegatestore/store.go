@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-
-	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // ErrStoreClosed is returned by operations on a closed Store.
@@ -49,7 +47,7 @@ func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("delegatestore: path is empty")
 	}
-	if err := fsatomic.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("delegatestore: create parent directory: %w", err)
 	}
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
@@ -239,8 +237,7 @@ func (s *Store) initializeOrRecover() error {
 	return nil
 }
 
-// writeVersionHeader writes and syncs a fresh version header and the log's
-// name, which is new or was never confirmed when the log is empty. Callers must
+// writeVersionHeader writes and syncs a fresh version header. Callers must
 // ensure the file is empty with its offset at zero.
 func (s *Store) writeVersionHeader() error {
 	header, err := json.Marshal(versionRecord{Version: CurrentVersion})
@@ -257,9 +254,6 @@ func (s *Store) writeVersionHeader() error {
 	}
 	if err := s.ops.sync(s.f); err != nil {
 		return fmt.Errorf("delegatestore: sync version header: %w", err)
-	}
-	if err := fsatomic.SyncDir(filepath.Dir(s.path)); err != nil {
-		return fmt.Errorf("delegatestore: sync log name: %w", err)
 	}
 	return nil
 }

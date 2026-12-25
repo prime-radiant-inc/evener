@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/argrepair"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
 )
@@ -100,45 +99,4 @@ func FlushUnpairedCommunicates(turns *[]appwire.Turn, reg *ToolCallRegistry) boo
 		nextItem++
 	}
 	return true
-}
-
-// EndsWaitForResults reports whether entry, the first of its turn, ends the
-// wait for the results of the communicate calls before it: their session has
-// moved on, so their messages belong ahead of everything the turn shows. A
-// delivery can land while an execution still runs, a legacy group no input
-// opens can sit between a call and its result, and an entry of results can hold
-// the very one awaited; none of them ends the wait.
-func EndsWaitForResults(entry *schema.Turn) bool {
-	switch entry.Kind {
-	case schema.TurnTool, schema.TurnToolResults, schema.TurnCommunicate:
-		return false
-	}
-	if entry.Format == schema.TurnFormatIdentity {
-		return entry.TurnKind != schema.TurnSpanDelivery
-	}
-	return opensLogicalTurn(entry.Kind, entry.GoalContinuation != nil)
-}
-
-// SettlingUnpaired wraps a whole-file projector over reg so that a turn that
-// ends the wait for results (EndsWaitForResults) first yields the messages of
-// the communicate calls still pending, as items of the turn shown last. They
-// render as FlushUnpairedCommunicates renders them, and are pending no more.
-func SettlingUnpaired(reg *ToolCallRegistry, project EntryProjector) EntryProjector {
-	seen := map[string]bool{}
-	shown := ""
-	return func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
-		var settled []appwire.ThreadItem
-		opens := turn.Format != schema.TurnFormatIdentity || !seen[turnID]
-		if shown != "" && opens && EndsWaitForResults(&turn) {
-			settled = flushUnpairedCommunicateItems(reg, shown)
-			clear(reg.CommRawArgs)
-			clear(reg.CommAuthorship)
-		}
-		seen[turnID] = true
-		items := project(turn, turnID, entryIndex)
-		if len(items) > 0 {
-			shown = turnID
-		}
-		return append(settled, items...)
-	}
 }

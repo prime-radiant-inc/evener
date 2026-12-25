@@ -51,7 +51,7 @@ afterEach(() => {
 const lineText = (line: AnsiLine) => line.map((run) => run.text).join("");
 
 test("returns the latest tail lines and job metadata for a live job", async () => {
-  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF, () => true);
+  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF);
   const output = await peer.request("evener/jobs/output");
   peer.reply(output, {
     offsetBytes: 0,
@@ -63,12 +63,13 @@ test("returns the latest tail lines and job metadata for a live job", async () =
     job: LIVE_JOB,
   });
   const result = await resultPromise;
-  expect(result.job).toEqual(LIVE_JOB);
+  expect(result).not.toBeNull();
+  expect(result?.job).toEqual(LIVE_JOB);
   // Four scripted lines, a three-line tail: the fetch keeps the LAST rows,
   // so the first line falls off. The oracle is the scripted fixture, and
   // the assertion rides the runs' joined text, never the AnsiRun styling.
-  expect(result.tail.length).toBe(3);
-  expect(result.tail.map(lineText)).toEqual([
+  expect(result?.tail.length).toBe(3);
+  expect(result?.tail.map(lineText)).toEqual([
     "[trial 1/5] arm=A task=git-bisect PASS (38s)",
     "[trial 2/5] arm=B task=git-bisect PASS (41s)",
     "[trial 3/5] arm=A task=git-bisect running…",
@@ -76,7 +77,7 @@ test("returns the latest tail lines and job metadata for a live job", async () =
 });
 
 test("returns the final tail and terminal metadata for a settled job", async () => {
-  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF, () => true);
+  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF);
   const output = await peer.request("evener/jobs/output");
   peer.reply(output, {
     offsetBytes: 0,
@@ -88,20 +89,22 @@ test("returns the final tail and terminal metadata for a settled job", async () 
     job: SETTLED_JOB,
   });
   const result = await resultPromise;
-  expect(result.job).toEqual(SETTLED_JOB);
-  expect(result.tail.length).toBe(3);
-  expect(result.tail.map(lineText)).toEqual(["pair 3/5 done.", "pair 4/5 done.", "pair 5/5 done."]);
+  expect(result).not.toBeNull();
+  expect(result?.job).toEqual(SETTLED_JOB);
+  expect(result?.tail.length).toBe(3);
+  expect(result?.tail.map(lineText)).toEqual(["pair 3/5 done.", "pair 4/5 done.", "pair 5/5 done."]);
 });
 
-test("rejects when the tail sits inside the pruned region", async () => {
-  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF, () => true);
+test("returns null when the tail sits inside the pruned region", async () => {
+  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF);
   const output = await peer.request("evener/jobs/output");
   peer.fail(output, "jobOutputPruned", { retainedStartBytes: 100, totalBytes: 200 }, -32014);
-  await expect(resultPromise).rejects.toThrow();
+  const result = await resultPromise;
+  expect(result).toBeNull();
 });
 
 test("returns the readable suffix when earlier output was pruned away", async () => {
-  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF, () => true);
+  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF);
   const output = await peer.request("evener/jobs/output");
   // A successful latest read from a job whose retention floor clipped its
   // prefix: the page describes the retained window, not the whole log, and
@@ -116,20 +119,22 @@ test("returns the readable suffix when earlier output was pruned away", async ()
     job: SETTLED_JOB,
   });
   const result = await resultPromise;
-  expect(result.job).toEqual(SETTLED_JOB);
-  expect(result.tail.map(lineText)).toEqual(["pair 3/5 done.", "pair 4/5 done.", "pair 5/5 done."]);
+  expect(result?.job).toEqual(SETTLED_JOB);
+  expect(result?.tail.map(lineText)).toEqual(["pair 3/5 done.", "pair 4/5 done.", "pair 5/5 done."]);
 });
 
-test("rejects on an unresolved scope (a torn journal tail)", async () => {
-  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF, () => true);
+test("returns null on an unresolved scope (a torn journal tail)", async () => {
+  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF);
   const output = await peer.request("evener/jobs/output");
   peer.fail(output, "scope unresolved");
-  await expect(resultPromise).rejects.toThrow();
+  const result = await resultPromise;
+  expect(result).toBeNull();
 });
 
-test("rejects when the read fails", async () => {
-  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF, () => true);
+test("returns null when the read fails", async () => {
+  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF);
   const output = await peer.request("evener/jobs/output");
   peer.fail(output, "read failed");
-  await expect(resultPromise).rejects.toThrow();
+  const result = await resultPromise;
+  expect(result).toBeNull();
 });

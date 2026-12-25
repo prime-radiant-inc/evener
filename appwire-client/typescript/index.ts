@@ -332,7 +332,6 @@ export {
   isUpgradeRequiredError,
   mutationErrorData,
   RequestTimeoutError,
-  refusedBeforeRunning,
   StoreMessageError,
   sessionActionError,
   sessionActionHeadline,

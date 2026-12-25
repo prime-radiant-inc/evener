@@ -47,10 +47,6 @@ func (osFS) OpenFile(name string, flag int, perm os.FileMode) (*os.File, error) 
 func (osFS) Chmod(name string, mode os.FileMode) error { return os.Chmod(name, mode) }
 func (osFS) Rename(oldName, newName string) error      { return os.Rename(oldName, newName) }
 func (osFS) Remove(name string) error                  { return os.Remove(name) }
-func (osFS) Stat(name string) (os.FileInfo, error)     { return os.Stat(name) }
-func (osFS) MkdirAll(path string, perm os.FileMode) error {
-	return os.MkdirAll(path, perm)
-}
 
 // Write publishes data at path with permission perm. It writes a uniquely
 // named temp file in path's directory (created exclusively, so a symlink
@@ -60,8 +56,8 @@ func (osFS) MkdirAll(path string, perm os.FileMode) error {
 // wraps ErrPublished.
 //
 // The parent directory must exist. Write makes the file durable in that
-// directory; a caller that has to create it does so with MkdirAll, which makes
-// the directory durable too. A failed write removes its
+// directory; it does not sync the entries of directories the caller had to
+// create to get there. A failed write removes its
 // temp file; a crash between the create and the rename leaves a stray "<name>.tmp-*" file behind, which
 // is the cost of never reusing a name another process could plant.
 func Write(path string, data []byte, perm os.FileMode) error {
@@ -177,7 +173,7 @@ func SyncDir(dir string) error {
 }
 
 // SyncDirFS is SyncDir on the caller's filesystem.
-func SyncDirFS[F File](fs interface{ Open(name string) (F, error) }, dir string) error {
+func SyncDirFS[F File](fs FS[F], dir string) error {
 	d, err := fs.Open(dir)
 	if err != nil {
 		return fmt.Errorf("open directory %s: %w", dir, err)
@@ -188,60 +184,6 @@ func SyncDirFS[F File](fs interface{ Open(name string) (F, error) }, dir string)
 	}
 	if err := d.Close(); err != nil {
 		return fmt.Errorf("close directory %s: %w", dir, err)
-	}
-	return nil
-}
-
-// DirFS is the filesystem MkdirAllFS creates directories on. An afero.Fs is a
-// DirFS[afero.File].
-type DirFS[F File] interface {
-	Open(name string) (F, error)
-	Stat(name string) (os.FileInfo, error)
-	MkdirAll(path string, perm os.FileMode) error
-	Remove(name string) error
-}
-
-// MkdirAll is os.MkdirAll that also syncs the name of every directory it
-// creates in that directory's parent, so a file synced into dir later is still
-// found after a crash. Whoever creates a directory syncs its name: one that is
-// there already costs a stat and no sync.
-//
-// A refused sync is an error, and the created directories go again, so that the
-// next call starts over. A parent this user may not read cannot be synced; that
-// is tolerated, like a filesystem that cannot sync directories.
-func MkdirAll(dir string, perm os.FileMode) error {
-	return MkdirAllFS(osFS{}, dir, perm)
-}
-
-// MkdirAllFS is MkdirAll on the caller's filesystem.
-func MkdirAllFS[F File](fs DirFS[F], dir string, perm os.FileMode) error {
-	var created []string
-	for level := filepath.Clean(dir); ; level = filepath.Dir(level) {
-		info, err := fs.Stat(level)
-		if err == nil && info.IsDir() && len(created) == 0 {
-			return nil
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		// A root that is not there has no parent to go on to.
-		if err == nil || level == filepath.Dir(level) {
-			break
-		}
-		created = append(created, level)
-	}
-	if err := fs.MkdirAll(dir, perm); err != nil {
-		return err
-	}
-	for _, level := range created {
-		err := SyncDirFS(fs, filepath.Dir(level))
-		if err == nil || errors.Is(err, os.ErrPermission) {
-			continue
-		}
-		for _, level := range created {
-			_ = fs.Remove(level)
-		}
-		return fmt.Errorf("create directory %s: %w", level, err)
 	}
 	return nil
 }

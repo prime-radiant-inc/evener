@@ -606,7 +606,7 @@ public final class ComposerStore {
     }
 
     private func verb(for decision: SendQueueDecision) throws -> ComposerVerb {
-        guard let verb = ComposerVerb(decision, recovery: recovery) else { throw ComposerSubmitError.unavailable }
+        guard let verb = ComposerVerb(decision) else { throw ComposerSubmitError.unavailable }
         return verb
     }
 
@@ -898,13 +898,6 @@ public final class ComposerStore {
         guard try drop() else { return false }
         if neverLeft { onTakenBack?(clientMutationId) }
         return true
-    }
-
-    /// "Send now" on a Clear that got no answer. False when it is no longer
-    /// waiting for the person.
-    @discardableResult
-    public func sendUnansweredClear(_ clientMutationId: String) throws -> Bool {
-        try runtime.releaseUnansweredClear(clientMutationId, on: ref)
     }
 
     /// Drops a message the hub refused.

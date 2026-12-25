@@ -3432,25 +3432,6 @@ test("restart-required navigation disables daemon actions in the sidebar menu", 
   expect(screen.getByRole("menuitem", { name: "Rename" }).getAttribute("aria-disabled")).toBe("true");
 });
 
-test("a live row of a host out of reach shows no signal and offers nothing the host must do", async () => {
-  const row = {
-    live: true,
-    state: "active",
-    approval_pending: true,
-    rename: false,
-    host_id: "remote",
-    ref: "remote:s1",
-  };
-  renderRow(row);
-  expect(screen.getByTestId("rail-row-signal")).toBeTruthy();
-  cleanup();
-
-  renderRow({ ...row, offline: true });
-  expect(screen.queryByTestId("rail-row-signal")).toBeNull();
-  await openMenu(/actions for/i);
-  expect(screen.getByRole("menuitem", { name: "Shut down" }).getAttribute("aria-disabled")).toBe("true");
-});
-
 test("restart explanation survives job activity", () => {
   renderRow({
     state: "restartRequired",

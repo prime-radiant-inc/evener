@@ -26,7 +26,6 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm"
 )
 
@@ -605,17 +604,12 @@ func NewWriterNoSync(path string, header Header) (*Writer, error) {
 // newWriterFS is the filesystem-injecting seam behind NewWriter. Production
 // passes afero.NewOsFs() (byte-identical to direct os calls); tests and the
 // persistence fuzzer inject an in-memory or sandboxed filesystem. sync
-// controls whether the header, the file's name and the directories created for it
-// are fsynced before return.
+// controls whether the header write is fsynced before return.
 func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, error) {
 	header.Kind = "header"
 	header.FormatVersion = FormatVersion
 
-	mkdirAll := fs.MkdirAll
-	if sync {
-		mkdirAll = func(dir string, perm os.FileMode) error { return fsatomic.MkdirAllFS(fs, dir, perm) }
-	}
-	if err := mkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create transcript dir: %w", err)
 	}
 
@@ -650,9 +644,6 @@ func writeTranscriptHeader(fs afero.Fs, f afero.File, tail *appendTail, header H
 	if sync {
 		if err := f.Sync(); err != nil {
 			return nil, fmt.Errorf("sync transcript header: %w", err)
-		}
-		if err := fsatomic.SyncDirFS(fs, filepath.Dir(f.Name())); err != nil {
-			return nil, fmt.Errorf("sync transcript name: %w", err)
 		}
 	}
 

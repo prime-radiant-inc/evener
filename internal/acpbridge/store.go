@@ -262,8 +262,13 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 			return schema.ErrSessionDeleted
 		}
 		if errors.Is(journalErr, os.ErrNotExist) {
-			if err := fsatomic.MkdirAll(filepath.Dir(s.journalPath), 0700); err != nil {
+			if err := os.MkdirAll(filepath.Dir(s.journalPath), 0700); err != nil {
 				return err
+			}
+			for _, d := range []string{schema.SessionsDir(stateDir), stateDir} {
+				if err := fsatomic.SyncDir(d); err != nil {
+					return err
+				}
 			}
 			s.disk = journal{ThreadID: id, Profile: profile, CWD: cwd, Receipts: make(map[string]*admission)}
 			if err := s.save(); err != nil {

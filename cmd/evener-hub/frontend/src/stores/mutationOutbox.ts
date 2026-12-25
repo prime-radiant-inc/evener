@@ -25,18 +25,6 @@ export type MutationOptimisticRecord = PackageMutationOptimisticRecord<MutationA
 export type MutationRecoveryRecord = PackageMutationRecoveryRecord<MutationAttachment>;
 export type MutationCommit = PackageMutationCommit<MutationAttachment>;
 
-// Whether a recovery row is a Clear that went out and got no answer, as opposed
-// to one the hub refused: reconciliation set it aside parked and without a
-// reason.
-export function isUnansweredClear(record: MutationRecoveryRecord): boolean {
-  return (
-    record.method === "thread/clear" &&
-    record.recoveryKind === "rejected" &&
-    record.state === "blockedUnknown" &&
-    record.recoveryReason === undefined
-  );
-}
-
 // The class itself is the package's (state/mutation/outbox.ts): discovery over
 // a storage port, with every host-shaped capability an option. This module is
 // the web's side of that — the attachment type with bytes in it (above), and

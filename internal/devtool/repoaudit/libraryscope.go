@@ -46,7 +46,6 @@ type golangciConfig struct {
 var allExecsupportPackages = []string{
 	"primeradiant.com/evener/execsupport/componentlog",
 	"primeradiant.com/evener/execsupport/fsatomic",
-	"primeradiant.com/evener/execsupport/fsatomic/fsatomictest",
 	"primeradiant.com/evener/execsupport/orphanpipe",
 	"primeradiant.com/evener/execsupport/orphanpipe/orphanpipetest",
 	"primeradiant.com/evener/execsupport/procgroup",
@@ -63,7 +62,6 @@ var execsupportPackagesByGOOS = map[string][]string{
 	"windows": {
 		"primeradiant.com/evener/execsupport/componentlog",
 		"primeradiant.com/evener/execsupport/fsatomic",
-		"primeradiant.com/evener/execsupport/fsatomic/fsatomictest",
 		"primeradiant.com/evener/execsupport/orphanpipe",
 		"primeradiant.com/evener/execsupport/procgroup",
 		"primeradiant.com/evener/execsupport/proclive",

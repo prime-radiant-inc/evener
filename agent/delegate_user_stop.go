@@ -22,9 +22,9 @@ var (
 )
 
 // StopDelegateRun ends delegateID's current run at the user's request (S6).
-// Only that delegate's run ends, with the timers it armed for itself, which
-// end even when it is not running: subagents it started keep running and report
-// to it, and it takes their results the next time it runs. The run's own settlement records it as cancelled, and its
+// Only that delegate's run ends: subagents it started keep running and report
+// to it, and it takes their results the next time it runs. Nothing durable is
+// written here; the run's own settlement records it as cancelled, and its
 // coordinator reads delegateUserStopMessage. It is safe to repeat: a second
 // call finds nothing running and answers DelegateStopNotRunning.
 func (s *Session) StopDelegateRun(delegateID string) (appwire.DelegateStopOutcome, error) {
@@ -40,18 +40,13 @@ func (s *Session) StopDelegateRun(delegateID string) (appwire.DelegateStopOutcom
 	if sub == nil {
 		return appwire.DelegateStopNotRunning, nil
 	}
-	_, err := sub.requestRunCancel(true)
-	noRun := errors.Is(err, errSubagentNotRunning) || errors.Is(err, errSubagentSettling)
-	// A finished delegate can still be running a notification turn its parent
-	// drives, which a quota wait can hold for hours.
-	driveStopped := noRun && sub.stopDrive()
-	// After both cancels: a run or turn they reached ends the timers it still
-	// arms when it returns, and one they missed has armed its last.
-	sub.sess.endOwnTimers()
-	switch {
-	case driveStopped:
-		return appwire.DelegateStopStopping, nil
-	case noRun:
+	switch _, err := sub.requestRunCancel(true); {
+	case errors.Is(err, errSubagentNotRunning), errors.Is(err, errSubagentSettling):
+		// A finished delegate can still be running a notification turn its
+		// parent drives, which a quota wait can hold for hours.
+		if sub.stopDrive() {
+			return appwire.DelegateStopStopping, nil
+		}
 		return appwire.DelegateStopNotRunning, nil
 	case err != nil:
 		return "", err
@@ -146,28 +141,6 @@ func (s *Session) stopSubtreeDrives(delegateID string) {
 			sub.stopDrive()
 		}
 	}
-}
-
-// endSubtreeOwnTimers ends the timers every resident delegate in delegateID's
-// subtree armed for itself. A member still running can arm another until its
-// run or notification turn ends, and the end of either ends that one.
-func (s *Session) endSubtreeOwnTimers(delegateID string) {
-	if s.subagents == nil {
-		return
-	}
-	for _, childSessionID := range s.delegateController.subtreeChildSessionIDs(delegateID) {
-		if sub := s.subagentForChild(childSessionID); sub != nil {
-			sub.sess.endOwnTimers()
-		}
-	}
-}
-
-// stopPending reports whether an admitted Stop still covers delegateID. A
-// closing tree answers false: its teardown ends every watch itself.
-func (c *delegateTreeController) stopPending(delegateID string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return !c.closing && c.stopCoversLocked(delegateID)
 }
 
 // subtreeChildSessionIDs names the session of every delegate in

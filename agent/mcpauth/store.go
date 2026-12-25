@@ -206,7 +206,7 @@ func ensureOwnerOnlyDir(dir string) error {
 		if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("mcpauth: stat store directory %s: %w", dir, err)
 		}
-		if err := fsatomic.MkdirAll(dir, 0o700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("mcpauth: create store directory: %w", err)
 		}
 		info, err = os.Lstat(dir)

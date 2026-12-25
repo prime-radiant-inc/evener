@@ -75,11 +75,8 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // undelivered job notifications or claimable queued input reads as "active",
 // because work the session owns can start its next turn without user input. A
 // queue parked by a Stop is not claimable and reads as resting -- nothing will
-// move it until the user acts (kata wms7). News for an idle delegate counts
-// when the delegate can be woken for it now, so not while a Stop holds it back,
-// and the session's own news not while a hook-stopped prompt does.
-// Live child activity belongs to the child's wire state, not the settled
-// parent's, also while the child has news unread.
+// move it until the user acts (kata wms7). Live child activity belongs to the
+// child's wire state, not the settled parent's.
 //
 // Precedence: the override raises a resting state ONLY. A session awaiting
 // its user projects as awaiting even with autonomy in flight: a session that
@@ -194,45 +191,7 @@ func (s *Session) sessionWorkPending() bool {
 }
 
 func (s *Session) nonMutationWorkPending() bool {
-	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.hasPendingDelegateAttentionArmRetry() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) || s.notificationWakeOwed()
-}
-
-// notificationWakeOwed reports whether a notification wake has something to pass
-// on: a report for this session, news for one of its delegates, or the notice of
-// a job or a watch. Whoever sends such a wake for work already owed, or sends one
-// again that was turned away, asks this.
-//
-// A prompt that a hook kept from the model (hookStoppedTheInput) holds back what
-// takes a turn of this session, because the model would read the prompt in that
-// turn. It waits for the person's next input.
-func (s *Session) notificationWakeOwed() bool {
-	return s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
-}
-
-// endsWithStoppedPrompt reports whether the last thing said in entries is a message
-// that a hook kept from the model: its turn completed without a reply.
-func endsWithStoppedPrompt(entries *transcript.Entries) bool {
-	completed := false
-	for _, entry := range entries.Backward() {
-		switch turn := entry.Turn; turn.Kind {
-		case schema.TurnUserInput:
-			return completed
-		case schema.TurnAssistant, schema.TurnFailure:
-			return false
-		case schema.TurnCompletion:
-			if completed = turn.Completion.Status == schema.TurnCompleted; !completed {
-				return false
-			}
-		}
-	}
-	return false
-}
-
-// delegateAttentionWakeOwed reports whether a notification input of the root
-// would wake a delegate for news now. News a Stop holds back waits for the
-// person, and a delegate that already runs with its news unread needs no wake.
-func (s *Session) delegateAttentionWakeOwed() bool {
-	return s.hasPendingDelegateAttention() && s.delegateController.hasRunnableDelegateAttention() && !s.rootAttentionRailParked()
+	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.pendingRootDelegateAttention() || s.hasPendingDelegateAttentionArmRetry() || s.hasPendingDelegateAttention() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) || s.peekNotifications() > 0
 }
 
 func (s *Session) hasPendingDelegateAttention() bool {

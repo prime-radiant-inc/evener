@@ -1500,9 +1500,6 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	if sources != nil {
 		sources.SetOnSessionResumed(relay.resyncResumedThread)
 	}
-	if cfg.Roster != nil {
-		cfg.Roster.SetOnFenceEnded(relay.resyncUnfencedSession)
-	}
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}

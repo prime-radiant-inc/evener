@@ -26,7 +26,6 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
-	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -89,19 +88,8 @@ type jobManager struct {
 	// notification enqueue.
 	// Guarded by jm.mu, like running, which includes runs still finalizing.
 	noticesInFlight int
-	// timerHolds counts this session's own armed timers, plus every tick between
-	// its fire and the enqueue of its notice. A fired one-shot is therefore
-	// either held here or visible as a queued notification, never neither.
-	// Written under jm.mu; read without it, because the delegate controller
-	// reads it under its own mutex and jm.mu can be held across a journal write.
-	timerHolds atomic.Int32
-	// owedTimerEnds holds timers endOwnTimers ended whose end records the journal
-	// has not accepted. They are out of watches and can never fire. Guarded by
-	// jm.mu, like the retry that records them.
-	owedTimerEnds     []watchConfigTerminalSnapshot
-	owedTimerEndRetry backoffTimer
-	watches           map[watchKey]*watchConfig
-	terminalFlush     map[*watchConfig]bool
+	watches         map[watchKey]*watchConfig
+	terminalFlush   map[*watchConfig]bool
 	// hubRosterReplacement serializes roster setup through failure cleanup.
 	// Initialized under jm.mu, acquired without holding jm.mu or Session.mu.
 	hubRosterReplacement chan struct{}
@@ -834,7 +822,10 @@ func newJobManagerWithStoreOpen(stateDir, sessionID string, enqueue func(jobNoti
 
 func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(jobNotification), openStore jobStoreOpener, createOutput outputStoreOpener, restorePending, clearWatches func(*jobManager) error) (*jobManager, error) {
 	dir := jobsDir(stateDir, sessionID)
-	if err := fsatomic.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
 	}
 	store, err := openStore(filepath.Join(dir, "jobs.jsonl"))
@@ -1018,7 +1009,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 		jm.detachWatchConfigSnapshots(targets)
 		jm.removeWatchSendTerminalSnapshots(dropped)
 	}
-	watchCleanupErr := errors.Join(err, jm.recordOwedTimerEnds())
+	watchCleanupErr := err
 	jm.mu.Lock()
 	for _, handle := range running {
 		if run := jm.running[handle.jobID]; run != nil && run.stopStatus == "" {

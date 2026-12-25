@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	authMkdirAll = fsatomic.MkdirAll
+	authMkdirAll = os.MkdirAll
 	authMarshal  = json.MarshalIndent
 	authRemove   = os.Remove
 )

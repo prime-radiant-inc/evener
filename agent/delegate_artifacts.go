@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // delegateArtifactsSubdir names the per-delegation artifacts directory inside
@@ -57,7 +56,7 @@ func ensureDelegateArtifactsDir(stateDir, childSessionID string) (string, error)
 	// no-follow for the final component) after verifying any existing entry is a
 	// real directory, so a symlink planted at sessions/ or at the session dir is
 	// refused instead of followed.
-	if err := fsatomic.MkdirAll(stateDir, 0o700); err != nil {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return "", fmt.Errorf("delegate artifacts dir: %w", err)
 	}
 	if _, err := mkdirVerifiedDir(filepath.Dir(parent)); err != nil {
@@ -85,12 +84,6 @@ func ensureDelegateArtifactsDir(stateDir, childSessionID string) (string, error)
 func mkdirVerifiedDir(path string) (created bool, err error) {
 	err = os.Mkdir(path, 0o700)
 	if err == nil {
-		// Later stores of the session find the directory there and do not sync
-		// its name.
-		if err := fsatomic.SyncDir(filepath.Dir(path)); err != nil {
-			_ = os.Remove(path)
-			return false, fmt.Errorf("delegate artifacts dir: %w", err)
-		}
 		return true, nil
 	}
 	if !os.IsExist(err) {

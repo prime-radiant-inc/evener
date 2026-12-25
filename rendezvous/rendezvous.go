@@ -75,7 +75,7 @@ func ArtifactPath(dir string, pid int) string {
 // only by its owner, so neither entries nor daemon sockets inside it are
 // reachable by another account.
 func EnsureDir(dir string) error {
-	if err := fsatomic.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create rendezvous dir: %w", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {

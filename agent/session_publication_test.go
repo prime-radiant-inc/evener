@@ -18,7 +18,7 @@ import (
 func TestTranscriptPublicationRetainedUnsyncedRecord(t *testing.T) {
 	t.Parallel()
 	plan := bytes.Repeat([]byte{1}, 128)
-	plan[11] = 0 // The first entry's Sync, after its successful Write.
+	plan[5] = 0 // The first entry's Sync, after its successful Write.
 	w, err := transcript.NewWriterWithFS(fault.FS(afero.NewMemMapFs(), fault.FromBytes(plan)), "/session/transcript.jsonl", transcript.Header{SessionID: "retained-owner"})
 	if err != nil {
 		t.Fatal(err)

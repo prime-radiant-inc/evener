@@ -39,31 +39,21 @@ func faultPlan(k int) []byte {
 
 const faultTranscriptPath = "/session/transcript.jsonl"
 
-// created is how many operations newWriterFS spends on a transcript whose
-// directory is new, below one that is there. An append's operations count on
-// from it.
-const created = 10
-
 // --- 1. newWriterFS error arms -------------------------------------------------
 
 // The op-index ordering for newWriterFS was established empirically:
 //
-//	0-1 = Stat   2 = MkdirAll   3-4 = Open and Sync of the parent directory
-//	5 = Create   6 = header Write   7 = header Sync
-//	8-9 = Open and Sync of the transcript's directory
+//	0 = MkdirAll   1 = Create   2 = header Write   3 = header Sync
 func TestNewWriterFS_ErrorArms(t *testing.T) {
 	cases := []struct {
 		name       string
 		faultOp    int
 		wantPrefix string
 	}{
-		{"DirLookup", 0, "create transcript dir"},
-		{"MkdirAll", 2, "create transcript dir"},
-		{"DirNameSync", 4, "create transcript dir"},
-		{"Create", 5, "create transcript file"},
-		{"HeaderWrite", 6, "write transcript header"},
-		{"HeaderSync", 7, "sync transcript header"},
-		{"FileNameSync", 9, "sync transcript name"},
+		{"MkdirAll", 0, "create transcript dir"},
+		{"Create", 1, "create transcript file"},
+		{"HeaderWrite", 2, "write transcript header"},
+		{"HeaderSync", 3, "sync transcript header"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,15 +153,15 @@ func TestAppendDurable_Success(t *testing.T) {
 	}
 }
 
-// AppendDurable op indices, from created on:
+// AppendDurable op indices after newWriterFS consumes 0-3:
 //
-//	0 = Seek(end)   1 = entry Write   2 = entry Sync
+//	4 = Seek(end)   5 = entry Write   6 = entry Sync
 //
 // A faulted Write drives appendFailureLocked -> rollbackAppendLocked, whose
 // truncate/seek/sync all land on non-faulting ops so the returned error is just
 // the wrapped write failure with no "rollback failed" suffix.
 func TestAppendDurable_WriteFailsRollback(t *testing.T) {
-	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(created+1)))
+	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(5)))
 	w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatalf("newWriterFS: %v", err)
@@ -198,10 +188,10 @@ func TestAppendDurable_WriteFailsRollback(t *testing.T) {
 	}
 }
 
-// A faulted entry Sync (index 2) after a good write also runs rollback, which
+// A faulted entry Sync (index 6) after a good write also runs rollback, which
 // succeeds, so the returned error is the wrapped sync failure.
 func TestAppendDurable_SyncFailsRollback(t *testing.T) {
-	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(created+2)))
+	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(6)))
 	w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatalf("newWriterFS: %v", err)
@@ -221,10 +211,10 @@ func TestAppendDurable_SyncFailsRollback(t *testing.T) {
 	}
 }
 
-// A faulted Seek(end) at the start of a durable append (index 0) fails before
+// A faulted Seek(end) at the start of a durable append (index 4) fails before
 // any write, surfacing "seek transcript append start".
 func TestAppendDurable_SeekStartFails(t *testing.T) {
-	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(created)))
+	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(4)))
 	w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatalf("newWriterFS: %v", err)
@@ -242,17 +232,17 @@ func TestAppendDurable_SeekStartFails(t *testing.T) {
 }
 
 // A plain (non-durable) Append with a zero SyncInterval fsyncs every write; a
-// faulted Sync (index 1) leaves the whole line in the file — a record — so the
+// faulted Sync (index 5) leaves the whole line in the file — a record — so the
 // append returns nil and the sync failure surfaces as a warning, with no
 // rollback (rollback only runs on the durable path) and no poison (the position
 // is still the file's end, so the writer stays usable).
 func TestAppend_SyncFailsNoRollback(t *testing.T) {
-	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(created+1)))
+	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(5)))
 	w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatalf("newWriterFS: %v", err)
 	}
-	// SyncInterval defaults to 0 => sync every write. Write is index 0, Sync index 1.
+	// SyncInterval defaults to 0 => sync every write. Write is index 4, Sync index 5.
 	if _, err := w.Record(schema.NewTurn(schema.TurnAssistant, llm.Assistant("x")), RecordOptions{Door: DoorBuffered}); err != nil {
 		t.Fatalf("Record error = %v, want nil: the whole line is a record", err)
 	}
@@ -272,11 +262,11 @@ func TestAppend_SyncFailsNoRollback(t *testing.T) {
 
 // When the durable-write fault is compounded by a rollback-truncate fault,
 // appendFailureLocked reports both: the original write failure plus a
-// "rollback failed" suffix. Indices: Write 1 (fault), rollback Truncate 2 (fault).
+// "rollback failed" suffix. Indices: Write 5 (fault), rollback Truncate 6 (fault).
 func TestAppendDurable_WriteFailsRollbackAlsoFails(t *testing.T) {
 	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+1] = 0x00 // entry Write
-	plan[created+2] = 0x00 // rollback Truncate
+	plan[5] = 0x00 // entry Write
+	plan[6] = 0x00 // rollback Truncate
 	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(plan))
 	w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -304,8 +294,8 @@ func TestAppendDurable_WriteFailsRollbackAlsoFails(t *testing.T) {
 // pre-existing write-failure fixture produces.
 func TestAppendDurable_WriteTransferredNothingLeavesWriterUsable(t *testing.T) {
 	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+1] = 0x00 // entry Write, which fault.FS fails having transferred nothing
-	plan[created+2] = 0x00 // rollback Truncate
+	plan[5] = 0x00 // entry Write, which fault.FS fails having transferred nothing
+	plan[6] = 0x00 // rollback Truncate
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -333,10 +323,10 @@ func TestAppendDurable_WriteTransferredNothingLeavesWriterUsable(t *testing.T) {
 	}
 }
 
-// When the durable Sync faults (index 2), rollback runs; a compounding fault on a
+// When the durable Sync faults (index 6), rollback runs; a compounding fault on a
 // rollback op surfaces the "sync transcript entry: ...; rollback failed: ..."
 // shape and exercises each failure branch of rollbackAppendLocked.
-// Rollback ops after the faulted Sync: Truncate 3, Seek 4, Sync 5.
+// Rollback ops after the faulted Sync: Truncate 7, Seek 8, Sync 9.
 func TestAppendDurable_SyncFailsRollbackAlsoFails(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -350,17 +340,17 @@ func TestAppendDurable_SyncFailsRollbackAlsoFails(t *testing.T) {
 		// gone and the append reports the error.
 		retained bool
 	}{
-		{"truncateFails", []int{3}, "truncate to", true},
-		{"seekFails", []int{4}, "seek eof", false},
-		{"truncateAndSeekFail", []int{3, 4}, "seek eof", true},
-		{"rollbackSyncFails", []int{5}, "sync rollback truncate", false},
+		{"truncateFails", []int{7}, "truncate to", true},
+		{"seekFails", []int{8}, "seek eof", false},
+		{"truncateAndSeekFail", []int{7, 8}, "seek eof", true},
+		{"rollbackSyncFails", []int{9}, "sync rollback truncate", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := bytes.Repeat([]byte{0x01}, 128)
-			plan[created+2] = 0x00 // entry Sync
+			plan[6] = 0x00 // entry Sync
 			for _, op := range tc.faultOps {
-				plan[created+op] = 0x00
+				plan[op] = 0x00
 			}
 			fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(plan))
 			w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
@@ -410,12 +400,12 @@ func TestAppendDurable_SyncFailsRollbackAlsoFails(t *testing.T) {
 // entry back out leaves that entry in the file. The writer's own bookkeeping
 // has to agree with what a later reader of the file sees: the seq the entry
 // took is spent, so the next append must not reuse it, and the failure the
-// entry settles is one that reader counts. Indices: entry Sync 2 (fault),
-// rollback Truncate 3 (fault).
+// entry settles is one that reader counts. Indices: entry Sync 6 (fault),
+// rollback Truncate 7 (fault).
 func TestAppendDurable_RetainedEntryAdvancesSequenceAndFailureCount(t *testing.T) {
 	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+2] = 0x00 // entry Sync
-	plan[created+3] = 0x00 // rollback Truncate
+	plan[6] = 0x00 // entry Sync
+	plan[7] = 0x00 // rollback Truncate
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -489,10 +479,10 @@ func faultTestEntries(t *testing.T, fs afero.Fs) []Entry {
 // next append takes that number again and a reader finds two entries claiming
 // one sequence. The writer stays usable — the position is still the file's
 // end. This is the ordinary recordTurn door: the default SyncInterval of 0
-// sends every buffered append through it. Indices: entry Write 0, entry Sync 1 (fault).
+// sends every buffered append through it. Indices: entry Write 4, entry Sync 5 (fault).
 func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
 	plan := bytes.Repeat([]byte{0x01}, 128)
-	plan[created+1] = 0x00 // entry Sync
+	plan[5] = 0x00 // entry Sync
 	base := afero.NewMemMapFs()
 	w, err := newWriterFS(fault.FS(base, fault.FromBytes(plan)), faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
@@ -535,9 +525,9 @@ func TestAppend_SyncFailureSpendsTheSequenceOfTheLineItLeft(t *testing.T) {
 // --- 4. Close ------------------------------------------------------------------
 
 // The flush Sync inside Close faults. With a long interval the Append (Write at
-// index 0) leaves the writer dirty; Close's Sync at index 1 fails.
+// index 4) leaves the writer dirty; Close's Sync at index 5 fails.
 func TestClose_SyncFails(t *testing.T) {
-	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(created+1)))
+	fs := fault.FS(afero.NewMemMapFs(), fault.FromBytes(faultPlan(5)))
 	w, err := newWriterFS(fs, faultTranscriptPath, faultTestHeader(), true)
 	if err != nil {
 		t.Fatalf("newWriterFS: %v", err)

@@ -1237,15 +1237,11 @@ func (b *treeBuilder) buildNode(m schema.SessionMeta, kind string, acc *projectA
 // raise the rollup into an attention state (#2557). That state is read
 // through hubapi.AttentionState, so a session blocked on an approval
 // needs you rather than reading as working. Subagent failures still show
-// in the session's own Subagents chip and list. A session on a host out of
-// reach adds nothing: nobody knows what it does now, or can answer it.
-func rollupSessions(sessions []TreeNode, workingRoots map[string]bool, live map[string]LiveEntry) (rollup string, rollupLive, rollupAttn int) {
+// in the session's own Subagents chip and list.
+func rollupSessions(sessions []TreeNode, workingRoots map[string]bool) (rollup string, rollupLive, rollupAttn int) {
 	bestRank := 0
 	activeRank := hubapi.RollupRank("active", false, false, false)
 	for _, s := range sessions {
-		if live[s.ID].HostOffline {
-			continue
-		}
 		taskState := s.State
 		// The root's own pending facts decide its attention; a descendant can
 		// only raise the task tree to "active", never invent a question or
@@ -1303,7 +1299,7 @@ func (b *treeBuilder) buildProject(acc *projectAccum, workingRoots map[string]bo
 		sessions = append(sessions, b.buildNode(m, kind, acc, map[string]bool{}))
 	}
 
-	rollup, rollupLive, rollupAttn := rollupSessions(sessions, workingRoots, b.lv.liveMap)
+	rollup, rollupLive, rollupAttn := rollupSessions(sessions, workingRoots)
 
 	// lastActivity: the project's most recent last-touched moment (max
 	// last-activity across its top-level sessions). s.UpdatedAt is already

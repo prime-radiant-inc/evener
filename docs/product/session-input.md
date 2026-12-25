@@ -30,10 +30,6 @@ ancestor names the ancestor's scratch: the descendant's session-scoped document
 read cannot serve it, and the row shows the file as a non-opening marker rather
 than a control that would open an unreadable document.
 
-A stored file and the folders made for it are on the disk before the message
-that names it is recorded. A power cut cannot keep the message and lose the
-file, unless the system empties its temporary folder at boot.
-
 Hub ingress enforces the shared attachment caps before anything is forwarded or
 spawned: at most 8 attachment items, 8 MiB per image, 20 MiB per file and
 cumulatively across files, and 64 MiB across all attachments. File input is a
@@ -172,16 +168,14 @@ carries it out once, and until it comes the request does not keep an idle daemon
 from retiring.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
-`SteeringHeld`. While either stands, delegates' reports to the session and the
-session's news for its idle delegates wait with them. A start that waits behind a
-parked message or a person's parked steer waits with it until the hold is
-released, or until nothing parked is left ahead of it. A start with nothing parked
-ahead of it runs once the Stop is done. A fresh start, queue, steer, drain or
-promote clears both holds and wakes the session for what waited;
+`SteeringHeld`. A start that waits behind a parked message or a person's parked
+steer waits with it until the hold is released, or until nothing parked is left
+ahead of it. A start with nothing parked ahead of it runs once the Stop is done.
+A fresh start, queue, steer, drain or promote clears both holds;
 removing one queued entry does not. Holds survive worker exit, Stop timeout and
-harness failure. An admitted Stop keeps durable ownership until it completes
-even if the requesting client disconnects, so a retry reports the recorded
-receipt as replayed. A harness failure retires the generation without setting a
+harness failure. An admitted Stop keeps durable ownership until it completes even
+if the requesting client disconnects, so a retry reports the recorded receipt as
+replayed. A harness failure retires the generation without setting a
 hold, so after a successful resume unparked input runs again; the uncertain
 prompt of a failed turn is never replayed automatically. A helper that still has
 news to take waits for the person too: while a hold stands, the retry that would

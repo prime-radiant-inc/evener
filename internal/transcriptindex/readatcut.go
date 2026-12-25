@@ -340,20 +340,6 @@ func (x *Index) cutItems(cutOrdinal uint64, length int64, suffix suffixEffects) 
 		view.buf = append(view.buf, buf...)
 		view.n += count
 	}
-	for start := first; start < x.items.n; start += chunk {
-		count := min(uint64(chunk), x.items.n-start)
-		buf, err := x.items.read(start, int(count))
-		if err != nil {
-			return view, nil, err
-		}
-		for i := range count {
-			if decodeItem(buf[i*itemRecordSize:]).Flags&itemUnpaired != 0 {
-				// The suffix ended this call's wait: at the cut it was still
-				// pending, and the committed state no longer names it so.
-				return view, nil, errNotDerivable
-			}
-		}
-	}
 	return view, counts, nil
 }
 

@@ -2,9 +2,9 @@ package cmdutil
 
 import (
 	"fmt"
+	"os"
 
 	"primeradiant.com/evener/envvars/userdirs"
-	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // CheckLegacyDataDirs is the read-only half of EnsureUserConfigDirs: it
@@ -37,7 +37,7 @@ func EnsureUserConfigDirs() error {
 		userdirs.UserSkills(root),
 		userdirs.PluginStore(root),
 	} {
-		if err := fsatomic.MkdirAll(dir, 0o700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create user config dir %s: %w", dir, err)
 		}
 	}

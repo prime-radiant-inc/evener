@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -28,8 +27,8 @@ func TestDefaultStateDirWithStateHomeFallsBackToUserHome(t *testing.T) {
 }
 
 func TestSaveAuthMkdirFailureSurfaces(t *testing.T) {
-	// A regular file stands where the state dir belongs, so the auth
-	// subdirectory cannot be created beneath it.
+	// A regular file standing where the state dir belongs makes MkdirAll fail
+	// with ENOTDIR when it tries to create the auth subdirectory beneath it.
 	stateFile := filepath.Join(t.TempDir(), "state-is-a-file")
 	if err := os.WriteFile(stateFile, []byte("x"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -39,7 +38,7 @@ func TestSaveAuthMkdirFailureSurfaces(t *testing.T) {
 	if err == nil {
 		t.Fatal("SaveAuth() error = nil, want create-directory failure")
 	}
-	if !errors.Is(err, syscall.ENOTDIR) {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); !ok || pathErr.Op != "mkdir" {
 		t.Fatalf("SaveAuth() error = %v, want create-directory failure", err)
 	}
 }

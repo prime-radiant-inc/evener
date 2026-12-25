@@ -187,7 +187,7 @@ func (c *delegateTreeController) ClaimRuntimeReclamation(required int) (*delegat
 		}
 	}
 	if claimed < needed {
-		return nil, fmt.Errorf("retained delegate limit reached (%d): no delegate at rest can give up the %d required place(s). A delegate gives up its place when it and its descendants have finished, their background commands have ended, and the timers they armed for themselves have fired for the last time or been cleared. Wait for that, or call job_stop on a delegate you no longer need: it ends the commands and timers of that delegate and its descendants", c.maxRetainedTerminal, needed)
+		return nil, fmt.Errorf("retained delegate limit reached (%d): no quiescent terminal runtime subtree can reclaim %d required slot(s)", c.maxRetainedTerminal, needed)
 	}
 
 	roots := make([]delegateRuntimeReclamationEntry, 0, len(selected))
@@ -324,13 +324,6 @@ func (c *delegateTreeController) claimableRuntimeSubtreeLocked(rootID string) ([
 			// would be torn out from under it, by the idle release and by
 			// capacity reclamation alike.
 			if live.runtime != nil && live.runtime.inputsInFlight.Load() > 0 {
-				return nil, false
-			}
-			// An armed timer of the member's own is work, like a running
-			// background command: it fires only on this runtime. Other watches
-			// are not: a self watch on events cannot fire at rest, and a watch
-			// another session receives must not pin what it observes.
-			if live.runtime != nil && live.runtime.holdsRuntimeForOwnTimer() {
 				return nil, false
 			}
 			if live.runtime != nil {
@@ -576,14 +569,13 @@ func (s *Session) reclaimDelegateRuntimeCapacity(required int) (err error) {
 // A nil claim with a nil error means "not releasable right now": the delegate
 // is missing, not terminal-idle, holds no resident runtime, or its subtree
 // intersects process work — pending deliveries, claims, watchers, recovery
-// flags, waiters, a member's own armed timer, or a shared task store owned inside the subtree — that must
+// flags, waiters, or a shared task store owned inside the subtree — that must
 // settle first. Callers skip without forcing; the delegate's next finalize or
 // the capacity reclamation backstop will retry.
 //
 // The second return, retryable, splits that nil-claim class: transient
 // refusals — a member holds process work, recovery flags, waiters, steering
-// debt, or its own armed timer, or a descendant is still running, all of which
-// end without a new finalize of this delegate —
+// debt, or a descendant is still running, all of which settle on their own —
 // tell the caller to re-arm one more grace window; terminal refusals — the
 // delegate missing, not terminal-idle, already released, or a shared task
 // store owner — wait for the next finalize or the capacity backstop.

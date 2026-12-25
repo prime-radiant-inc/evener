@@ -106,7 +106,7 @@ func SaveAuth(stateDir, instance string, record AuthRecord) error {
 	if err != nil {
 		return fmt.Errorf("marshal GitHub Copilot auth record: %w", err)
 	}
-	if err := fsatomic.MkdirAll(filepath.Dir(path), authDirMode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), authDirMode); err != nil {
 		return fmt.Errorf("create GitHub Copilot auth directory: %w", err)
 	}
 	return fsatomic.Write(path, append(data, '\n'), authFileMode)
@@ -136,7 +136,7 @@ func WithRecordLock(stateDir, instance string, fn func() error) (err error) {
 	if path == "" {
 		return errNoStateDir
 	}
-	if err := fsatomic.MkdirAll(filepath.Dir(path), authDirMode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), authDirMode); err != nil {
 		return fmt.Errorf("create GitHub Copilot auth directory: %w", err)
 	}
 	release, err := lockRecordFile(path + lockSuffix)
