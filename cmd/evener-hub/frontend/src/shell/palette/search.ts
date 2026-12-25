@@ -83,12 +83,14 @@ function itemSearchTexts(item: ItemModel, projected: ReadonlyMap<string, readonl
   return texts;
 }
 
-// A search query without its quote characters. Quotes are the hub's phrase
-// syntax for a search across sessions; a scan of one session's loaded text
-// has no phrases, so a quoted query is read as its words, here and in the
-// session's Find the words are handed to.
+// A search query as its words, for a scan of one session's loaded text.
+// Quotes are the hub's phrase syntax for a search across sessions; a session
+// scan has no phrases, so it reads a quoted query as its words, here and in
+// the session's Find the words are handed to. A quote is a word boundary, as
+// the hub reads it: a quote and the whitespace beside it become one space, so
+// text glued to a quote stays its own word and the rest reads as typed.
 export function withoutQuotes(query: string): string {
-  return query.replaceAll('"', "");
+  return query.replace(/\s*"\s*/g, " ").trim();
 }
 
 export function findInSessionMatches(

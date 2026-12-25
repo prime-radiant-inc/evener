@@ -747,4 +747,6 @@ test("a quoted query scans a session as its words", () => {
   expect(findInSessionMatches(model, '"search party"', VIEW)).toEqual(
     findInSessionMatches(model, "search party", VIEW),
   );
+  // A quote is a word boundary: text glued to it stays a separate word.
+  expect(withoutQuotes('"a b"c')).toBe("a b c");
 });

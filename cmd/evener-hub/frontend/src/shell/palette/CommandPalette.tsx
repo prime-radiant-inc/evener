@@ -706,7 +706,7 @@ function PaletteBody({
   const openFindInSession = useMemo(() => {
     const ref = ctx.sessionRef;
     if (ref === null) return undefined;
-    return () => handoffToFind(ref, trimmedQuery ? { query: trimmedQuery } : {});
+    return () => handoffToFind(ref, trimmedQuery ? { query: withoutQuotes(trimmedQuery) } : {});
   }, [ctx.sessionRef, trimmedQuery, handoffToFind]);
 
   const seekingOlder = paletteOpen && mode === "search" && olderSearch !== null && olderSearch.query === trimmedQuery;

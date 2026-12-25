@@ -1532,6 +1532,28 @@ test("a quoted search offers the session's matching rows and hands Find the word
   expect(screen.getByTestId("find-request").getAttribute("data-item")).toBe("msg1");
 });
 
+test("a quoted search hands the Find in session header action the words without the quotes", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", { turns: [turn([item("msg1", "the search party met")])] });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), '"search party"');
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+
+  await user.click(screen.getByTestId("palette-open-find"));
+
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "search party", target: "p1" });
+  expect(request.result.current?.itemId).toBeUndefined();
+});
+
 test("a Tools-preset call's own lines are offered In session and hand Find the call", async () => {
   const user = userEvent.setup();
   scriptSearch({ live: [], past: [] });
@@ -1743,6 +1765,34 @@ describe("remote search results", () => {
     expect(within(rows[1] as HTMLElement).getByText("search party").tagName).toBe("MARK");
 
     await user.click(rows[1] as HTMLElement);
+
+    await waitFor(() => expect(window.location.pathname).toBe(`/s/${encodeURIComponent("local:m1")}`));
+  });
+
+  test("opens the first session found by message text on Enter", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const hits: SearchHit[] = [
+      { transcriptKey: "k1", position: { entry: 0, item: 1 }, snippet: [{ text: "ran search party", match: true }] },
+    ];
+    scriptSearch({
+      live: [],
+      past: [],
+      inSessions: [
+        { id: "local:m1", ref: "local:m1", title: "Old notes", project: "proj", state: "ended", age: "1d", hits },
+      ],
+    });
+
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "search party");
+    await waitFor(() => expect(paletteRowsOfKind("message")).toHaveLength(1));
+    expect(paletteRowsOfKind("message")[0]?.getAttribute("aria-selected")).toBe("true");
+
+    await user.keyboard("{Enter}");
 
     await waitFor(() => expect(window.location.pathname).toBe(`/s/${encodeURIComponent("local:m1")}`));
   });
