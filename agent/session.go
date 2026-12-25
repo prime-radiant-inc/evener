@@ -468,6 +468,10 @@ type Session struct {
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
 	retirementController atomic.Pointer[RetirementController]
+	// parentReports is where this session, as a stable delegate's child, reports
+	// its progress. A parent may bind a new run while a turn of the last one still
+	// reports, so each binding is published whole. Nil reports nothing.
+	parentReports atomic.Pointer[parentReportBinding]
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
@@ -2294,6 +2298,15 @@ func (s *Session) CostFor(ref string) *registry.Cost {
 		return nil
 	}
 	return res.Caps.Cost
+}
+
+// configSnapshot returns a copy of the config taken under s.mu, for a caller that
+// needs the whole value: copying it reads the settings that may change while a
+// turn runs. The caller must not hold s.mu.
+func (s *Session) configSnapshot() SessionConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
 }
 
 // SetReasoningEffort updates the reasoning effort used for future LLM calls.

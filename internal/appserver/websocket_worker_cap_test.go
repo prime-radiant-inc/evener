@@ -492,32 +492,35 @@ func TestSlowReadPhasesWhileReplyQueueIsFull(t *testing.T) {
 	}
 }
 
-// TestServeWebSocketSlowReadCapStallAdvisoryIsRateLimited pins that the stall
-// advisory uses time.NewTimer, which fires exactly once, so after the first
-// log the select blocks on slot-acquire/ctx-Done only — there is no
-// ready-channel spin and no log spam.
-func TestServeWebSocketSlowReadCapStallAdvisoryIsRateLimited(t *testing.T) {
-	server, logged, started, _ := parkedSlowReadServer(t)
-	server.slowReadStallThreshold = 100 * time.Millisecond
-	transport, _ := rawParkedCapConnection(t, server, started)
-
-	testwait.Until(t, "the first stall advisory to reach Logf", func() bool {
-		return strings.Contains(logged(), "parked")
-	})
-	// Hold the wedge ~3.5 more advisory intervals, then count. A ready
-	// timer channel spins the loop thousands of times in that window; a
-	// re-armed timer logs about once per interval.
-	time.Sleep(350 * time.Millisecond)
-	parked := 0
-	for line := range strings.SplitSeq(logged(), "\n") {
-		if strings.Contains(line, "parked") {
-			parked++
+// TestSlowReadStallIsReportedOnce pins one advisory per stalled read, however
+// long the read waits for a slot.
+func TestSlowReadStallIsReportedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, logged := captureLogfServer()
+		conn := server.NewConnection("test")
+		conn.setInitialized()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		HandleTyped(server.Router(), appwire.MethodThreadRead, func(ctx context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			<-ctx.Done()
+			return appwire.ThreadReadResponse{}, ctx.Err()
+		})
+		for id := range int64(slowReadDispatchCap + 1) {
+			conn.executeOrdered(ctx, rawRequest(t, id+1, appwire.MethodThreadRead, appwire.ThreadReadParams{}))
 		}
-	}
-	transport.Close() //nolint:errcheck // test cleanup releases the wedge
-	if parked > 6 {
-		t.Fatalf("stall advisories = %d in ~450ms at 100ms intervals, want at most ~6 (timer not re-armed)", parked)
-	}
+		advisories := func() int { return strings.Count(logged(), "stall_ms=") }
+
+		time.Sleep(server.slowReadStallThreshold - time.Nanosecond)
+		synctest.Wait()
+		if got := advisories(); got != 0 {
+			t.Fatalf("%d stall advisories before the threshold, want none", got)
+		}
+		time.Sleep(10 * server.slowReadStallThreshold)
+		synctest.Wait()
+		if got := advisories(); got != 1 {
+			t.Fatalf("%d stall advisories for one stalled read, want 1", got)
+		}
+	})
 }
 
 // TestServeWebSocketSlowReadCapComposedSaturationKeepsOrderedActionsMoving

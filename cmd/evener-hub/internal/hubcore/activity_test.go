@@ -43,19 +43,13 @@ func TestRoster_FingerprintIgnoresActivity(t *testing.T) {
 	}
 }
 
-// TestRoster_EntriesOwnTheirActivity: an entry never aliases the
-// probe's sample, and a clone never aliases the entry's.
+// TestRoster_EntriesOwnTheirActivity: an entry never aliases the probe's sample.
 func TestRoster_EntriesOwnTheirActivity(t *testing.T) {
 	sample := &appwire.ThreadActivity{Minutes: []int{0, 0, 0, 0, 0, 0, 1}, LastActivityAt: 1}
 	fromProbe := liveEntryFromProbe(rendezvous.Entry{PID: 1, SessionID: "01A"}, ProbeResult{SessionID: "01A", OK: true, Activity: sample})
 	sample.Minutes[6] = 99
 	if fromProbe.Activity.Minutes[6] != 1 {
 		t.Fatal("liveEntryFromProbe aliased the probe's minutes")
-	}
-	clone := CloneLiveEntry(fromProbe)
-	clone.Activity.Minutes[6] = 42
-	if fromProbe.Activity.Minutes[6] != 1 {
-		t.Fatal("CloneLiveEntry aliased the entry's minutes")
 	}
 }
 

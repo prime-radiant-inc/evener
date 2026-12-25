@@ -1413,12 +1413,14 @@ test("plain PageUp/PageDown keep their native meaning - no batch jump without Al
   const fake = connectReadyFakeClient();
   await renderTwoBatches(fake);
 
-  const batch1Radio = screen.getByRole("radio", { name: "Yes" });
-  batch1Radio.focus();
-  fireEvent.keyDown(batch1Radio, { key: "PageDown" });
-  expect(document.activeElement).toBe(batch1Radio);
-  fireEvent.keyDown(batch1Radio, { key: "PageUp" });
-  expect(document.activeElement).toBe(batch1Radio);
+  // Batch 1 is mid-send, so only batch 2 has a radio that can hold focus.
+  const openRadio = screen.getByRole("radio", { name: "later-opt" });
+  openRadio.focus();
+  expect(document.activeElement).toBe(openRadio);
+  fireEvent.keyDown(openRadio, { key: "PageDown" });
+  expect(document.activeElement).toBe(openRadio);
+  fireEvent.keyDown(openRadio, { key: "PageUp" });
+  expect(document.activeElement).toBe(openRadio);
 });
 
 test("a send that empties the dock requests composer focus", async () => {

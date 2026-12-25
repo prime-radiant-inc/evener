@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -468,6 +469,11 @@ description: tasks
 tasks:
   - title: T
     prompt: P
+  - title: U
+    prompt: Q
+    insert: parent_tasks
+  - title: V
+    prompt: R
 ---
 Body.
 `)
@@ -475,11 +481,14 @@ Body.
 	if err != nil {
 		t.Fatalf("ParseAgent error: %v", err)
 	}
-	if len(agent.Tasks) != 1 {
-		t.Fatalf("Tasks = %v, want 1", agent.Tasks)
+	if len(agent.Tasks) != 3 {
+		t.Fatalf("Tasks = %v, want 3", agent.Tasks)
 	}
-	if agent.Tasks[0].Title != "T" || agent.Tasks[0].Prompt != "P" {
-		t.Errorf("Task[0] = %+v", agent.Tasks[0])
+	for i, want := range []struct{ title, prompt, insert string }{{"T", "P", ""}, {"U", "Q", "parent_tasks"}, {"V", "R", ""}} {
+		got := agent.Tasks[i]
+		if got.Title != want.title || got.Prompt != want.prompt || got.Insert != want.insert {
+			t.Errorf("Task[%d] = %+v, want %+v", i, got, want)
+		}
 	}
 }
 
@@ -661,6 +670,32 @@ func TestDiscoverPluginAgents_NoDir(t *testing.T) {
 	}
 	if len(agents) != 0 {
 		t.Errorf("expected 0 agents, got %d", len(agents))
+	}
+}
+
+// Only .md files in agents/ are agents. The .txt file carries a valid agent
+// definition so it is skipped by its suffix, not because it fails to parse.
+func TestDiscoverPluginAgents_IgnoresNonMarkdownFiles(t *testing.T) {
+	dir := t.TempDir()
+	agentsDir := filepath.Join(dir, "agents")
+	if err := os.MkdirAll(agentsDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	const definition = "---\nname: %s\ndescription: Agent\n---\nBody.\n"
+	for file, name := range map[string]string{"reviewer.md": "reviewer", "notes.txt": "from-text"} {
+		if err := os.WriteFile(filepath.Join(agentsDir, file), []byte(fmt.Sprintf(definition, name)), 0644); err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+	}
+	agents, skipped, err := discoverPluginAgents(dir, nil, "p", nil)
+	if err != nil {
+		t.Fatalf("discoverPluginAgents error: %v", err)
+	}
+	if _, ok := agents["p:reviewer"]; !ok || len(agents) != 1 {
+		t.Fatalf("agents = %v, want only p:reviewer", agents)
+	}
+	if len(skipped) != 0 {
+		t.Fatalf("skipped = %v, want none", skipped)
 	}
 }
 

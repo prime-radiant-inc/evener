@@ -256,22 +256,6 @@ func (f *startupHostFixture) manager(t *testing.T, opts Options) *Manager {
 				"version":             f.version,
 				"launch_flags":        f.flags,
 			})
-		case strings.Contains(command, "api/health"):
-			if !f.running.Load() {
-				return nil, errors.New("connection refused")
-			}
-			return []byte(fmt.Sprintf(`{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`, f.version)), nil
-		case strings.Contains(command, "lsof -ti :9180"):
-			if f.running.Load() {
-				return []byte("1234\n"), nil
-			}
-			return []byte(noListenerMarker), nil
-		case strings.Contains(command, "list-units"):
-			return []byte("evener-hub.service loaded inactive dead\n"), nil
-		case strings.Contains(command, "systemctl start"), strings.Contains(command, "systemctl restart"):
-			f.starts.Add(1)
-			f.running.Store(true)
-			return nil, nil
 		case strings.Contains(command, "cat >"), strings.Contains(command, "evener-install.XXXXXX"):
 			f.deploys.Add(1)
 			return nil, errors.New("unexpected deploy")

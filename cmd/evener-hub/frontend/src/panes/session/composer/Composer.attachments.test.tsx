@@ -621,8 +621,7 @@ test("pasted image renders as a thumbnail tile with dimensions, remove button, a
 // opens the shared Dialog itself.
 //
 // jsdom cannot see the seam (it computes no boxes at all), but it can see the
-// cause: two image elements where the design has one. The geometric half is
-// scripts/layoutguard/cases/edhz-attachment-tile-single-image.
+// cause: two image elements where the design has one.
 test("a settled attachment tile draws exactly one image, not a stack of them (kata edhz)", async () => {
   installCanvasStubs();
   await mountComposer("ref_a");

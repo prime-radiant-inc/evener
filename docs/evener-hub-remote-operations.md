@@ -70,6 +70,8 @@ See [Upgrade the hub](evener-hub.md#upgrade-the-hub). Updating or backing up you
 
 A [Manager session](automation.md#manager-sessions) manages the sessions its own hub can reach, wherever you view it from. A Manager on your hub can start and message work on your connected hosts. A Manager running on a host sees what that host's hub sees.
 
+Ordinary sessions on your hub and on a connected host can see what each other is working on and send each other messages. A message can wake a session, but it can't run commands, approve anything or answer a question for you. To turn this off, set `peer_messaging = false` in `hub.toml` on either machine and restart that hub.
+
 Connected hubs identify each other, but anyone holding a hub's token has full access to that hub. Connect only machines and people you trust.
 
 <a id="when-a-host-wont-connect"></a>

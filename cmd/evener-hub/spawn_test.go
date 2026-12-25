@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2663,5 +2664,86 @@ func TestRecordLaunchDiagnosticKeepsDiagnosticWhenRecordFails(t *testing.T) {
 	d, ok := recordLaunchDiagnostic(io.Discard, path, acpdiag.RecordLaunchFile)
 	if !ok || d.ID != "pi" || d.Class != acpdiag.ClassHarnessError {
 		t.Fatalf("recordLaunchDiagnostic = %+v, %t; want the worker's diagnostic", d, ok)
+	}
+}
+
+func TestWaitForRendezvousOrExitReportsAChildThatExitsFirst(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cause := errors.New("child exit status 3")
+	exited := make(chan error, 1)
+	exited <- cause
+	_, err := waitForRendezvousOrExit(ctx, t.TempDir(), 123, exited)
+	if !errors.Is(err, errExitedBeforeRendezvous) || !errors.Is(err, cause) {
+		t.Fatalf("wait after a failing child exit = %v, want errExitedBeforeRendezvous wrapping the exit error", err)
+	}
+
+	exited = make(chan error, 1)
+	exited <- nil
+	_, err = waitForRendezvousOrExit(ctx, t.TempDir(), 123, exited)
+	if !errors.Is(err, errExitedBeforeRendezvous) {
+		t.Fatalf("wait after a clean child exit = %v, want errExitedBeforeRendezvous", err)
+	}
+}
+
+func TestSpawnAndResumeFailWhenTheEvenerBinaryIsMissing(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing-evener")
+	if _, err := spawnDaemonWithProviderConfig(context.Background(), missing, t.TempDir(), hubcore.SpawnRequest{}, time.Second, io.Discard, nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("spawn with a missing binary = %v, want the start failure (fs.ErrNotExist)", err)
+	}
+	if _, err := resumeDaemon(context.Background(), missing, t.TempDir(), hubcore.ResumeRequest{SessionID: "s"}, time.Second, io.Discard); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("resume with a missing binary = %v, want the start failure (fs.ErrNotExist)", err)
+	}
+}
+
+// Inline prompts are written under the session state directory, so without one
+// the launch is refused before any directory is created.
+func TestPrepareResolvedForSpawnRefusesInlinePromptsWithoutAStateDir(t *testing.T) {
+	previousMkdirAll := spawnMkdirAll
+	t.Cleanup(func() { spawnMkdirAll = previousMkdirAll })
+	spawnMkdirAll = func(string, os.FileMode) error { return nil }
+
+	_, _, err := prepareResolvedForSpawn("", launchconfig.Resolved{Effective: launchconfig.Layer{SystemPromptMode: "inline"}})
+	if err == nil {
+		t.Fatal("inline prompt without a state directory was accepted")
+	}
+}
+
+func TestEnvToMapKeepsTheLastValueAndSkipsEntriesWithoutEquals(t *testing.T) {
+	got := envToMap([]string{"A=1", "bad", "A=2", "B=x=y"})
+	if len(got) != 2 || got["A"] != "2" || got["B"] != "x=y" {
+		t.Fatalf("envToMap = %v, want A=2 and B=x=y", got)
+	}
+}
+
+func TestIsSensitiveEnvKeyMatchesCredentialNamesCaseInsensitively(t *testing.T) {
+	for _, key := range []string{"API_KEY", "auth_token", "CLIENT_SECRET", "DB_PASSWORD", "AWS_CREDENTIAL_FILE"} {
+		if !isSensitiveEnvKey(key) {
+			t.Errorf("isSensitiveEnvKey(%q) = false, want true", key)
+		}
+	}
+	for _, key := range []string{"HOME", "PATH", "EVENER_RUN_DIR"} {
+		if isSensitiveEnvKey(key) {
+			t.Errorf("isSensitiveEnvKey(%q) = true, want false", key)
+		}
+	}
+}
+
+func TestBuildSpawnArgsPassesTheRequestedAppReplaySize(t *testing.T) {
+	args := buildSpawnArgs(hubcore.SpawnRequest{WorkingDir: "/work", StateDir: "/state", RunDir: "/run", AppReplaySize: 2})
+	if got := argValue(args, "--app-replay-size"); got != "2" {
+		t.Fatalf("--app-replay-size = %q in %v, want 2", got, args)
+	}
+	if hasArg(buildSpawnArgs(hubcore.SpawnRequest{WorkingDir: "/work", StateDir: "/state", RunDir: "/run"}), "--app-replay-size") {
+		t.Fatal("a request with no replay size still passed --app-replay-size")
+	}
+}
+
+func TestResolveEvenerStateDirPrefersTheExplicitOverride(t *testing.T) {
+	got, err := resolveEvenerStateDirWithStateHome(t.TempDir(), "/override", t.TempDir())
+	if err != nil || got != "/override" {
+		t.Fatalf("state dir with an override = %q, %v, want the override", got, err)
 	}
 }

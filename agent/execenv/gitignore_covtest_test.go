@@ -112,13 +112,13 @@ func TestIsDotPath(t *testing.T) {
 	}
 }
 
-// TestLoadIgnoreSet_SkipFile covers the skip path for a file (line 62-63).
-func TestLoadIgnoreSet_SkipFile(t *testing.T) {
+// A skipped directory's rules are not loaded.
+func TestLoadIgnoreSet_SkipsDirectories(t *testing.T) {
 	t.Parallel()
 	fsys := fstest.MapFS{
-		".gitignore":      {Data: []byte("*.tmp\n")},
-		"skipme":          {Data: []byte("data\n")},
-		"skipme/file.txt": {Data: []byte("data\n")},
+		".gitignore":        {Data: []byte("*.tmp\n")},
+		"kept/.gitignore":   {Data: []byte("*.log\n")},
+		"skipme/.gitignore": {Data: []byte("*.log\n")},
 	}
 	set, err := loadIgnoreSet(t.Context(), fsys, func(relPath string) bool {
 		return relPath == "skipme"
@@ -126,9 +126,19 @@ func TestLoadIgnoreSet_SkipFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The .gitignore at root should still be loaded.
-	if !set.matches("test.tmp", false) {
-		t.Fatal("expected test.tmp to be ignored by root .gitignore")
+	for path, want := range map[string]bool{"test.tmp": true, "kept/a.log": true, "skipme/a.log": false} {
+		if got := set.matches(path, false); got != want {
+			t.Errorf("%s ignored = %t, want %t", path, got, want)
+		}
+	}
+}
+
+// A line that is only a negation mark has no pattern, so it changes nothing.
+func TestIgnoreSet_Matches_BareNegation(t *testing.T) {
+	t.Parallel()
+	set := loadIgnoreSetFromLines(t, ".", "*.tmp", "!")
+	if !set.matches("a.tmp", false) || set.matches("a.txt", false) {
+		t.Fatalf("after a bare negation: a.tmp ignored = %t, a.txt ignored = %t, want true and false", set.matches("a.tmp", false), set.matches("a.txt", false))
 	}
 }
 

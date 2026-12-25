@@ -579,9 +579,10 @@ nothing of it is left running:
 ios/scripts/test-live.sh
 ```
 
-Swift CI runs the pairing and empty-Board cases from this suite. They exercise
-credential approval, the AppWire handshake and the navigation manifest against
-the Go hub from the same checkout, using the repository's pinned Go toolchain.
+Swift CI runs the same command against the Go hub from the same checkout,
+using the repository's pinned Go toolchain. One test makes the hub ask GitHub
+for the newest release, so it is skipped unless `EVENER_UPDATE_CHECK_E2E=1`
+is set as well.
 
 [Building and distributing](../docs/design/mobile/ios-build-distribution.md)
 says what each lane of Swift CI proves and which changes run it. When a test
