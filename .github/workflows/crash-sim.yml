@@ -39,7 +39,8 @@ permissions:
 
 jobs:
   crash-sim:
-    runs-on: ubuntu-latest
+    # The Swift toolchain is made for this release and needs its libraries.
+    runs-on: ubuntu-24.04
     # The deadman covers a cold build, the plans and the longest usual search.
     timeout-minutes: 120
     steps:
@@ -58,7 +59,13 @@ jobs:
         env:
           SWIFT_ROOT: ${{ github.workspace }}/.build/swift
           JOBS: "4"
-        run: dst/clients/ios/build.sh
+        run: |
+          libraries=(apt-get install --yes --no-install-recommends --no-upgrade libncurses6 libsqlite3-0 libxml2)
+          sudo timeout --kill-after=10s 1m "${libraries[@]}" || {
+            sudo timeout --kill-after=10s 5m apt-get update
+            sudo timeout --kill-after=10s 5m "${libraries[@]}"
+          }
+          dst/clients/ios/build.sh
 
       # Every run mounts a disk in memory for itself, which takes root.
       - name: Replay the plans of fixed defects
