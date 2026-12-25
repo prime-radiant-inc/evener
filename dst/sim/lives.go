@@ -28,7 +28,7 @@ func (r *Runner) watchLives() {
 	r.W.K.OnLife = func(p *kernel.Proc, what kernel.Life) {
 		if what == kernel.Spawned && serves(p) {
 			if c := r.meant(p); c != nil {
-				c.Daemon = p
+				c.runsIn(p)
 			}
 		}
 		r.turns = append(r.turns, turn{p, what, r.W.Now()})

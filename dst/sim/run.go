@@ -48,15 +48,16 @@ type Chat struct {
 	early   string // what the ID was before there was a record
 	File    string
 	Daemon  *kernel.Proc
-	Host    string        // the machine it runs on; "" is the hub's own
-	Cut     bool          // an older version ended while a call of a tool had no result yet
-	Ref     string        // its address, if that is not made of the session id
-	From    *Chat         // what it is a copy of
-	Of      int           // the conversation that this was, before it was cleared
-	Gone    string        // cleared or deleted: no client can open it
-	Born    time.Duration // when somebody asked for the copy or to clear it, or when it was gone
-	past    bool          // it began under an older version, with the settings of then
-	copying *copying      // what it was copied by
+	daemons []*kernel.Proc // all of them; one may still be ending when the next begins
+	Host    string         // the machine it runs on; "" is the hub's own
+	Cut     bool           // an older version ended while a call of a tool had no result yet
+	Ref     string         // its address, if that is not made of the session id
+	From    *Chat          // what it is a copy of
+	Of      int            // the conversation that this was, before it was cleared
+	Gone    string         // cleared or deleted: no client can open it
+	Born    time.Duration  // when somebody asked for the copy or to clear it, or when it was gone
+	past    bool           // it began under an older version, with the settings of then
+	copying *copying       // what it was copied by
 
 	instead  int     // the chat whose unfinished start the person finished in place of this one
 	starting *Client // the client whose form for it is not through yet
@@ -272,7 +273,8 @@ func (r *Runner) watch() {
 		r.W.saved++
 		for _, c := range r.Chats {
 			if c.ID == m[1] {
-				c.Daemon, c.File = p, path
+				c.File = path
+				c.runsIn(p)
 				return
 			}
 			if (c.ID == "" || c.unborn()) && strings.Contains(string(data), c.First+" [") {
@@ -281,7 +283,8 @@ func (r *Runner) watch() {
 						x.Daemon = nil
 					}
 				}
-				c.ID, c.File, c.Daemon = m[1], path, p
+				c.ID, c.File = m[1], path
+				c.runsIn(p)
 				return
 			}
 		}
@@ -294,8 +297,17 @@ func (r *Runner) watch() {
 func (r *Runner) begins(p *kernel.Proc, id string, data []byte) {
 	for _, c := range r.Chats {
 		if c.ID != id && (c.ID == "" || c.unborn()) && strings.Contains(string(data), c.First+" [") {
-			c.ID, c.early, c.Daemon = id, id, p
+			c.ID, c.early = id, id
+			c.runsIn(p)
 		}
+	}
+}
+
+// runsIn notes the daemon that has the conversation now.
+func (c *Chat) runsIn(p *kernel.Proc) {
+	c.Daemon = p
+	if !slices.Contains(c.daemons, p) {
+		c.daemons = append(c.daemons, p)
 	}
 }
 

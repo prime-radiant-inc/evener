@@ -566,11 +566,13 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	})
 }
 
-// stoppedAfter reports whether somebody pressed Stop after a message was
-// written.
+// stoppedAfter reports whether somebody pressed Stop or End after a message
+// was written.
 func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
 	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.Why == "stopped" && e.At >= s.At })
+		return s.Marker == marker && slices.ContainsFunc(r.Ends, func(e End) bool {
+			return e.Session == c.ID && (e.Why == "stopped" || e.Why == "closed") && e.At >= s.At
+		})
 	})
 }
 
@@ -969,7 +971,7 @@ func (r *Runner) watchProcesses() {
 			}
 		}
 		for _, c := range r.Chats {
-			if c.Daemon == p && c.ID != "" {
+			if c.ID != "" && (c.Daemon == p || p.Died > 0 && slices.Contains(c.daemons, p)) {
 				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died", c, p.Died.Microseconds()})
 			}
 		}
