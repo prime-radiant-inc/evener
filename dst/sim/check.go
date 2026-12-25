@@ -82,8 +82,14 @@ func (r *Runner) Check() {
 	r.checkState()
 	r.checkWire()
 	r.checkLogs()
-	e := &Evidence{Records: records}
+	e := &Evidence{}
 	e.Shown, e.Views = r.look(records)
+	for _, c := range r.chats() {
+		if rec := records[c.Slot]; rec != nil {
+			records[c.Slot] = r.own(c, rec)
+		}
+	}
+	e.Records = records
 	shown := e.Shown
 	r.checkRecords(records, owner)
 	r.checkMessages(records, shown)

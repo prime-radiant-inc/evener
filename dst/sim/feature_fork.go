@@ -1,0 +1,104 @@
+//go:build dst
+
+package sim
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// forks: a person goes back to an earlier message and says something else
+// instead. The new conversation has everything that was said before that
+// message; the old one stays as it is.
+var _ = Register(&Feature{
+	Name: "forks",
+	User: []Move{
+		{10, func(g *generator, c int) (Step, bool) {
+			if g.open[c] == 0 || g.chats >= 5 {
+				return Step{}, false
+			}
+			g.chats++
+			g.open[c] = g.chats
+			g.last, g.lastBy = g.chats, c
+			return Step{Do: "fork", On: g.p.Clients[c].ID, Chat: g.chats, Text: g.text(), N: g.r.pickInt(0, 0, 0, 1, 2, 5)}, true
+		}},
+	},
+	Do: map[string]func(r *Runner, c *Client, s Step){"fork": (*Runner).fork},
+	Check: func(r *Runner, _ *Evidence) {
+		for _, c := range r.chats() {
+			if c.From != 0 {
+				r.checkFork(c)
+			}
+		}
+	},
+})
+
+// fork goes back to the message that is s.N before the last one on the screen
+// of c, and sends s.Text there.
+func (r *Runner) fork(c *Client, s Step) {
+	from := r.Chats[r.onScreen(c, 0)]
+	if from == nil {
+		return
+	}
+	var rows []Row
+	for _, x := range c.Look().Open.Rows {
+		if (x.Kind == "user" || x.Kind == "steering") && len(markersIn(x.Text)) > 0 {
+			rows = append(rows, x)
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	at := rows[max(0, len(rows)-1-s.N)]
+	r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text), Host: from.Host, From: from.Slot, Until: markersIn(at.Text)[0], Cut: from.Cut}
+	r.submit(c, s, map[string]any{"do": "fork", "key": at.Key})
+}
+
+// own is what a conversation has added to the record. A fork begins with a
+// copy of the older conversation.
+func (r *Runner) own(c *Chat, rec *Record) *Record {
+	if c.From == 0 {
+		return rec
+	}
+	return &Record{Entries: rec.Entries[rec.before(c.First):], Torn: rec.Torn}
+}
+
+// before is the number of entries that stand before a message.
+func (rec *Record) before(marker string) int {
+	i := slices.IndexFunc(rec.Entries, func(e Entry) bool {
+		return (e.Kind == "USER_INPUT" || e.Kind == "STEERING") && slices.Contains(markersIn(e.Text), marker)
+	})
+	if i < 0 {
+		return len(rec.Entries)
+	}
+	return i
+}
+
+// checkFork compares what a fork began with and what the older conversation
+// says up to that message.
+func (r *Runner) checkFork(c *Chat) {
+	from := r.Chats[c.From]
+	if c.File == "" || from.File == "" {
+		return
+	}
+	a, err1 := ReadRecord(from.File)
+	b, err2 := ReadRecord(c.File)
+	if err1 != nil || err2 != nil {
+		return // reported already
+	}
+	said := func(rec *Record, until string) []string {
+		var out []string
+		for _, e := range rec.Entries[:rec.before(until)] {
+			if e.Kind == "USER_INPUT" || e.Kind == "STEERING" {
+				out = append(out, markersIn(e.Text)...)
+			} else {
+				out = append(out, e.marks()...)
+			}
+		}
+		return out
+	}
+	if want, have := said(a, c.Until), said(b, c.First); !slices.Equal(want, have) {
+		r.W.fault("lost", fmt.Sprintf("chat %d was forked from chat %d at %s, which says %s before it, but the fork begins with %s", c.Slot, c.From, c.Until, strings.Join(want, " "), strings.Join(have, " ")))
+	}
+}

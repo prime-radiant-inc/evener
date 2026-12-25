@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"simrt"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,6 +46,8 @@ type Chat struct {
 	Daemon *kernel.Proc
 	Host   string // the machine it runs on; "" is the hub's own
 	Cut    bool   // an older version ended while a call of a tool had no result yet
+	From   int    // the conversation it was forked from, or 0
+	Until  string // marker of the message there that it replaces
 }
 
 // Runner carries out a plan.
@@ -501,6 +504,11 @@ func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
 		}
 		m := markersIn(text)
 		if len(m) == 0 || m[0] == next {
+			return ""
+		}
+		if slices.ContainsFunc(r.chats(), func(x *Chat) bool { return x.Until == m[0] }) {
+			// A fork opens with the message that it replaces in the box.
+			r.act(c, map[string]any{"do": "draft", "text": ""})
 			return ""
 		}
 		if by := r.tookBy[m[0]]; by != nil && by != c && by.Profile != "" && by.Profile == c.Profile {
