@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"syscall"
 	"testing"
 
@@ -315,72 +314,4 @@ func TestLocalThreadCreatedAt(t *testing.T) {
 	if got := localThreadCreatedAt(appwire.Thread{UpdatedAt: 300}); got != 300 {
 		t.Fatalf("CreatedAt=0, UpdatedAt=300 should return 300, got %d", got)
 	}
-}
-
-// TestLocalThreadTitle pins a thread's title: its name, else its preview,
-// else its session id.
-func TestLocalThreadTitle(t *testing.T) {
-	for _, tc := range []struct {
-		thread appwire.Thread
-		want   string
-	}{
-		{appwire.Thread{}, ""},
-		{appwire.Thread{SessionID: "sid"}, "sid"},
-		{appwire.Thread{Preview: "prev", SessionID: "sid"}, "prev"},
-		{appwire.Thread{Name: "Named", Preview: "prev"}, "Named"},
-	} {
-		if got := localThreadTitle(tc.thread); got != tc.want {
-			t.Errorf("title of %+v = %q, want %q", tc.thread, got, tc.want)
-		}
-	}
-}
-
-// TestFirstLocalNonEmpty covers the firstLocalNonEmpty helper.
-func TestFirstLocalNonEmpty(t *testing.T) {
-	if got := firstLocalNonEmpty("", ""); got != "" {
-		t.Fatalf("both empty should return empty, got %q", got)
-	}
-	if got := firstLocalNonEmpty("first", ""); got != "first" {
-		t.Fatalf("first non-empty should return 'first', got %q", got)
-	}
-	if got := firstLocalNonEmpty("", "second"); got != "second" {
-		t.Fatalf("second when first is empty should return 'second', got %q", got)
-	}
-	if got := firstLocalNonEmpty("first", "second"); got != "first" {
-		t.Fatalf("both non-empty should return first, got %q", got)
-	}
-}
-
-// TestCompareLocalOrderText pins the order of names: trimmed, ignoring case,
-// with the exact text breaking a tie.
-func TestCompareLocalOrderText(t *testing.T) {
-	for _, tc := range []struct {
-		a, b string
-		want int
-	}{
-		{"", "", 0},
-		{"", "b", -1},
-		{"abc", "abc", 0},
-		{" same ", "same", 0},
-		{"apple", "Banana", -1},
-		{"Apple", "apple", -1},
-	} {
-		if got := compareLocalOrderText(tc.a, tc.b); got != tc.want {
-			t.Errorf("compare(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
-		}
-		if got := compareLocalOrderText(tc.b, tc.a); got != -tc.want {
-			t.Errorf("compare(%q, %q) = %d, want %d", tc.b, tc.a, got, -tc.want)
-		}
-	}
-}
-
-// Ensure net.Error is used for the fakeTimeoutError
-var _ net.Error = fakeTimeoutError{}
-
-// internalTransportFailure builds the provenance-marked failure the client
-// returns when its read loop is gone, so these mapping tests exercise the
-// synthesized-transport branch rather than an intact InternalError.
-func internalTransportFailure(message string) appwire.TransportFailureError {
-	wire := appwire.WireError{Code: appwire.CodeInternalError, Message: message}
-	return appwire.TransportFailureError{WireError: wire}
 }

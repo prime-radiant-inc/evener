@@ -40,16 +40,230 @@ func (s *relaySession) registerTestListener(l *relayListener) {
 	s.listeners[l.id] = l
 }
 
-func TestRelayLeaseReadWithRoutePublicationNilArms(t *testing.T) {
+// A lease that is nil, or that has no session, refuses every call with a typed
+// SessionUnavailable, and closing it is a no-op.
+func TestRelayLeaseWithoutSessionRefusesCalls(t *testing.T) {
 	t.Parallel()
 	params := appwire.ThreadReadParams{Ref: "local:thread"}
 	var nilLease *relaySessionLease
-	if _, err := nilLease.ReadWithRoutePublication(t.Context(), params, nil); err == nil {
-		t.Fatal("nil lease ReadWithRoutePublication should fail")
+	for name, lease := range map[string]*relaySessionLease{
+		"nil lease":             nilLease,
+		"lease with no session": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := lease.Read(t.Context(), params)
+			assertSessionUnavailable(t, err, "Read")
+			_, err = lease.ReadWithRoutePublication(t.Context(), params, &RelayRoutePublication{})
+			assertSessionUnavailable(t, err, "ReadWithRoutePublication")
+			_, err = lease.Listen(t.Context())
+			assertSessionUnavailable(t, err, "Listen")
+			lease.Close()
+		})
 	}
-	emptySession := &relaySessionLease{}
-	if _, err := emptySession.ReadWithRoutePublication(t.Context(), params, &RelayRoutePublication{}); err == nil {
-		t.Fatal("nil session ReadWithRoutePublication should fail")
+}
+
+// Listen refuses a canceled context, a closed session and a released lease. The
+// closed-session row needs the flag set directly: acquiring a lease on a closed
+// session fails, and the last release is what closes a session.
+func TestRelaySessionListenRefusals(t *testing.T) {
+	t.Parallel()
+	t.Run("canceled context", func(t *testing.T) {
+		t.Parallel()
+		lease := newRelaySessionForTest().acquire()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := lease.Listen(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Listen error = %v, want context.Canceled", err)
+		}
+	})
+	t.Run("closed session", func(t *testing.T) {
+		t.Parallel()
+		s := newRelaySessionForTest()
+		lease := s.acquire()
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		_, err := lease.Listen(t.Context())
+		assertSessionUnavailable(t, err, "Listen on closed session")
+	})
+	t.Run("released lease", func(t *testing.T) {
+		t.Parallel()
+		s := newRelaySessionForTest()
+		released, _ := s.acquire(), s.acquire()
+		released.Close()
+		_, err := released.Listen(t.Context())
+		assertSessionUnavailable(t, err, "Listen on released lease")
+	})
+}
+
+// Read refuses a canceled caller context and a session whose own context is
+// done, without waiting for the command gate.
+func TestRelaySessionReadRefusals(t *testing.T) {
+	t.Parallel()
+	params := appwire.ThreadReadParams{Ref: "local:thread"}
+	t.Run("canceled context", func(t *testing.T) {
+		t.Parallel()
+		lease := newRelaySessionForTest().acquire()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := lease.Read(ctx, params); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Read error = %v, want context.Canceled", err)
+		}
+	})
+	t.Run("session context done", func(t *testing.T) {
+		t.Parallel()
+		s := newRelaySessionForTest()
+		lease := s.acquire()
+		s.cancel()
+		// The test session's gate is empty, so a Read that ignored the session
+		// context would wait here until the deadline.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, err := lease.Read(ctx, params)
+		assertSessionUnavailable(t, err, "Read on closed session")
+	})
+}
+
+// A lease released while other leases keep the session open can no longer read.
+func TestRelaySessionReadRefusesReleasedLease(t *testing.T) {
+	t.Parallel()
+	source, _ := newRelayTestSource(t, []rendezvous.Entry{relayEntry("thread-1")})
+	ref := appwire.Ref{SourceID: "local", ThreadID: "thread-1"}
+	released, err := source.AcquireRelaySession(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper, err := source.AcquireRelaySession(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keeper.Close()
+	released.Close()
+
+	_, err = released.Read(t.Context(), appwire.ThreadReadParams{Ref: "local:thread-1"})
+	assertSessionUnavailable(t, err, "Read on released lease")
+}
+
+// Each of these keeps a session open: a live lease, an in-flight command and an
+// installed capture. Releasing the last of them closes the session exactly
+// once, however many times idleness is checked afterwards. The command owner
+// and capture are set directly because only a read in flight sets them.
+func TestRelaySessionStaysOpenWhileInUse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		hold func(s *relaySession) (release func())
+	}{
+		{"live lease", func(s *relaySession) func() {
+			lease := s.acquire()
+			return lease.Close
+		}},
+		{"command owner", func(s *relaySession) func() {
+			s.mu.Lock()
+			s.commandOwners = 1
+			s.mu.Unlock()
+			return func() {
+				s.mu.Lock()
+				s.commandOwners = 0
+				s.mu.Unlock()
+			}
+		}},
+		{"capture", func(s *relaySession) func() {
+			s.mu.Lock()
+			s.capture = &relayCapture{}
+			s.mu.Unlock()
+			return func() {
+				s.mu.Lock()
+				s.capture = nil
+				s.mu.Unlock()
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var idled atomic.Int32
+			s := newRelaySession(nil, func(*relaySession) { idled.Add(1) })
+			t.Cleanup(s.cancel)
+
+			release := tc.hold(s)
+			s.maybeIdle()
+			if s.ctx.Err() != nil || idled.Load() != 0 {
+				t.Fatalf("session closed while in use (idle callbacks = %d)", idled.Load())
+			}
+
+			release()
+			s.maybeIdle()
+			s.maybeIdle()
+			if s.ctx.Err() == nil || idled.Load() != 1 {
+				t.Fatalf("session idle callbacks = %d after release, want exactly 1", idled.Load())
+			}
+		})
+	}
+}
+
+func TestRelaySessionEnsureConnectionRefusesCanceledContext(t *testing.T) {
+	t.Parallel()
+	s := newRelaySessionForTest()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.ensureConnection(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ensureConnection error = %v, want context.Canceled", err)
+	}
+}
+
+func TestRelaySessionReleaseUnknownLeaseKeepsSessionOpen(t *testing.T) {
+	t.Parallel()
+	var idled atomic.Int32
+	s := newRelaySession(nil, func(*relaySession) { idled.Add(1) })
+	t.Cleanup(s.cancel)
+	lease := s.acquire()
+
+	s.releaseLease(lease.id + 1)
+
+	s.mu.Lock()
+	held := s.leases[lease.id] == lease
+	s.mu.Unlock()
+	if !held || s.ctx.Err() != nil || idled.Load() != 0 {
+		t.Fatalf("releasing an unknown lease disturbed the live one: held=%v idle callbacks=%d", held, idled.Load())
+	}
+}
+
+// A listener leaves the session when its context ends, and a removal for a
+// listener that is already gone, as when its lease released first, is harmless.
+func TestRelaySessionRemovesListenerWhenItsContextEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newRelaySessionForTest()
+		lease := s.acquire()
+		ctx, cancel := context.WithCancel(t.Context())
+		out, err := lease.Listen(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		synctest.Wait()
+		s.mu.Lock()
+		registered := len(s.listeners)
+		s.mu.Unlock()
+		if registered != 0 {
+			t.Fatalf("registered listeners = %d after context end, want 0", registered)
+		}
+		if _, open := <-out; open {
+			t.Fatal("listener channel delivered after its context ended")
+		}
+		s.removeListener(999)
+	})
+}
+
+func TestRelayListenerCloseIsIdempotent(t *testing.T) {
+	t.Parallel()
+	l := relayDispatchListener(context.Background(), 1)
+	l.close()
+	l.close()
+	select {
+	case <-l.done:
+	default:
+		t.Fatal("close left the done channel open")
 	}
 }
 
