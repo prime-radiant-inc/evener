@@ -239,15 +239,15 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 func freshOf(c *Client) string { return "fresh-" + c.Host.Kind }
 
 // keepsSeen reports whether the hub knows of all these sessions what somebody
-// has read. It does not in an older version, nor of a session of which no turn
-// has ended: then every device goes by what it showed itself.
+// has read. It does not in an older version, nor of a session without a daemon
+// or of which no turn has ended: then every device goes by what it showed itself.
 func (r *Runner) keepsSeen(list []Listed) bool {
 	if slices.Contains(r.lacks["hub"], "seen") {
 		return false
 	}
 	ended := map[string]bool{}
 	for _, c := range r.chats() {
-		if c.File != "" {
+		if c.File != "" && c.Daemon != nil && !c.Daemon.Exited {
 			b, _ := os.ReadFile(c.File)
 			ended[r.refOf(c)] = bytes.Contains(b, []byte(`"TURN_COMPLETION"`))
 		}
