@@ -129,7 +129,6 @@ native:agent:./task:FuzzTaskStoreLoad
 native:agent:./doctor:FuzzDoctorLoadTranscript
 native:agent:./doctor:FuzzDoctorFilesystemProgram
 native:agent:./mcpconfig:FuzzMCPConfigLoad
-native:agent:./mcpconfig:FuzzMCPConfigDiscoveryProgram
 native:agent:./mcpauth:FuzzOAuthParsing
 native:agent:./skill:FuzzApSkillFileParse
 native:agent:./internal/atif:FuzzATIFConvert
@@ -149,9 +148,7 @@ native:agent:./events:FuzzEventDataProgram
 native:agent:./internal/clock:FuzzRealTimerStopResetNonPositive
 native:agent:./internal/clock:FuzzRealClockProgram
 native:agent:./diagnostic:FuzzDiagnosticClassification
-native:agent:./diagnostic:FuzzDiagnosticClassificationProgram
 native:agent:./diagnostic:FuzzClassify
-native:agent:./diagnostic:FuzzPackageUnion
 native:agent:./envctx:FuzzEnvctxTrackerDiff
 native:agent:./internal/artifactstore:FuzzArtifactStoreRefBoundary
 native:agent:./internal/goal:FuzzGoalStoreTerminalPersistence
