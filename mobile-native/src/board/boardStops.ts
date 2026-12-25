@@ -142,6 +142,7 @@ export class BoardStops {
 				threadId: thread.id,
 				instanceId: thread.evener.instanceId ?? thread.id,
 				input: [],
+				...(thread.evener.activeTurnId ? { runningTurnId: thread.evener.activeTurnId } : {}),
 			});
 		} catch {
 			host.dispose();

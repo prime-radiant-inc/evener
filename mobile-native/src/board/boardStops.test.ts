@@ -96,6 +96,31 @@ it("sends the interrupt now, fenced by a fresh read, and lets go once it has lan
 	await runtime.stop();
 });
 
+it("sends an interrupt that got no answer again while the turn it was pressed against runs", async () => {
+	const { runtime, client, stops } = setup("active", {
+		instanceId: "instance-1",
+		activeTurnId: "turn-1",
+		mutationStateAuthoritative: true,
+	});
+	client.on("turn/interrupt", () => {
+		throw new Error("connection lost");
+	});
+	expect(await stops.stop(client, "ref-1")).toBe("stopped");
+	await vi.waitFor(() => expect(calls(client, "turn/interrupt")).toHaveLength(1));
+	// No attempt is left on its way after this look at the waiting work.
+	await runtime.connectionReady();
+	const sent = calls(client, "turn/interrupt").length;
+	client.on("turn/interrupt", applied);
+	const lease = runtime.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await runtime.reconcileAuthoritativeRead(
+		lease!,
+		await client.request("thread/read", { ref: "ref-1", includeTurns: true }),
+	);
+	await vi.waitFor(() => expect(stops.stopping("ref-1")).toBe(false));
+	expect(calls(client, "turn/interrupt")).toHaveLength(sent + 1);
+	await runtime.stop();
+});
+
 it("fences the interrupt with the thread id when the read names no instance", async () => {
 	const { runtime, client, stops } = setup("active", {});
 	client.on("turn/interrupt", applied);

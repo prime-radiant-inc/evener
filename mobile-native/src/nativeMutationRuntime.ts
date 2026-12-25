@@ -660,6 +660,8 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		const notLoaded = status === "notLoaded";
 		const mutationStateAuthoritative = response.thread.evener.mutationStateAuthoritative === true;
 		if (mutationStateAuthoritative && !restartRequired && !notLoaded && !resumeRequired) {
+			await this.#dispatcher.settleUnansweredStops(response, true, () => this.storage.listOutbox(lease.targetKey));
+			if (!this.#isCurrentRead(lease)) return "stale";
 			await this.#dispatcher.restoreProvenAbsent(lease.targetKey, authoritativeIds);
 			if (!this.#isCurrentRead(lease)) return "stale";
 			// An accepted record is already applied; it is kept only until a read
@@ -675,7 +677,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (pruned.length > 0) this.#notifyStorageChange([lease.targetKey]);
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
-			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
+			await this.#dispatcher.settleUnansweredStops(response, false, () => this.storage.listOutbox(lease.targetKey));
 			if (!this.#isCurrentRead(lease)) return "stale";
 			if (servedWithoutDaemon(response) && !resumeRequired) {
 				// No later read can tell what became of a request here: only a
@@ -938,7 +940,9 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			// them. The interrupt itself passes no barrier - it IS the click
 			// the epoch records.
 			await this.start();
-			const record = await this.#outbox.enqueueInterruptAndCancel(intent);
+			const record = await this.#outbox.enqueueInterruptAndCancel(intent, (committed) =>
+				this.#dispatcher.noteStoppedTurn(committed, request.runningTurnId),
+			);
 			this.#notifyStorageChange([record.targetRef]);
 			return { clientMutationId: record.clientMutationId };
 		}

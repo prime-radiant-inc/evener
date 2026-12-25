@@ -1188,14 +1188,17 @@ test("Send now on a message a Stop held sends it after that Stop", async () => {
 	await runtime.stop();
 });
 
+// The turn that runs when loseStop's Stop is pressed.
+const STOPPED_TURN = "turn-stopped";
+
 // A Stop goes out behind a message it held (mutation-1), its answer is lost
 // with the connection, and the phone is connected again. read() is the
 // session's own read, and what any later one answers.
-async function loseStop() {
+async function loseStop({ knowsTurn = true, database = openDatabase() } = {}) {
 	let nextId = 0;
 	let tick = () => {};
 	let now = 1_000;
-	const runtime = new NativeMutationRuntime(openDatabase(), {
+	const runtime = new NativeMutationRuntime(database, {
 		createMutationId: () => `mutation-${++nextId}`,
 		now: () => now,
 		setInterval: (callback) => {
@@ -1211,7 +1214,7 @@ async function loseStop() {
 	});
 	await registerAndStart(runtime, client);
 	await runtime.submit(request("send"));
-	await runtime.submit(request("interrupt"));
+	await runtime.submit({ ...request("interrupt"), ...(knowsTurn ? { runningTurnId: STOPPED_TURN } : {}) });
 	client.emitStateChange("ready");
 	const read = async (response: ThreadReadResponse) => {
 		client.on("thread/read", () => response);
@@ -1241,6 +1244,16 @@ function savedRead(facts: object = NO_DAEMON, status = "notLoaded", resumeRequir
 	return { ...readResponse("ref-1", { status, authoritative: false, resumeRequired }), ...facts };
 }
 
+// The answer of a daemon that runs loseStop's session.
+function liveRead(evener: object, turns: object[] = [], answer: object = {}): ThreadReadResponse {
+	const response = readResponse("ref-1", { status: "active" });
+	return {
+		...response,
+		...answer,
+		thread: { ...response.thread, turns, evener: { ...response.thread.evener, ...evener } },
+	} as ThreadReadResponse;
+}
+
 test.each(["before", "after"])(
 	"a Stop whose session lost its daemon lets a message written %s the read go",
 	async (written) => {
@@ -1267,10 +1280,71 @@ test("a lost Stop that holds no message ends the turn its session runs again", a
 	expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "blockedUnknown" });
 
 	client.on("turn/interrupt", appliedReceipt);
-	await read(readResponse("ref-1", { status: "active" }));
+	await read(liveRead({ activeTurnId: STOPPED_TURN }));
 	await vi.waitFor(() => expect(sent("turn/interrupt")).toEqual(["mutation-2", "mutation-2"]));
 	await vi.waitFor(async () => expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined());
 	await runtime.stop();
+});
+
+test.each([
+	["still runs", liveRead({ activeTurnId: STOPPED_TURN }), true],
+	["is unfinished and about to run again", liveRead({}, [{ id: STOPPED_TURN, status: "inProgress" }]), true],
+	[
+		"waits as input that is about to run",
+		liveRead({ pendingMutations: [{ clientMutationId: "elsewhere", method: "turn/start", turnId: STOPPED_TURN }] }),
+		true,
+	],
+	["is not among the changes the answer carries", liveRead({}, [], { deltaOnly: true }), true],
+	["ended before another one began", liveRead({ activeTurnId: "turn-later" }), false],
+	["ended", liveRead({}, [{ id: STOPPED_TURN, status: "completed" }]), false],
+	[
+		"ended, as the changes say",
+		liveRead({}, [], { deltaOnly: true, changes: { turns: [{ id: STOPPED_TURN, status: "interrupted" }] } }),
+		false,
+	],
+	["is not in the history", liveRead({}, [{ id: "turn-later", status: "completed" }]), false],
+])("a lost Stop goes again only while the turn it was pressed against can run: it %s", async (_name, live, goes) => {
+	for (const stoppedBetween of [true, false]) {
+		const { runtime, client, read, sent } = await loseStop();
+		if (stoppedBetween) await read(savedRead());
+		client.on("turn/interrupt", appliedReceipt);
+		await read(live);
+		await runtime.connectionReady();
+		await vi.waitFor(async () => expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined());
+		expect(sent("turn/interrupt")).toHaveLength(goes ? 2 : 1);
+		await runtime.stop();
+	}
+});
+
+test.each([
+	["no daemon runs its session", savedRead()],
+	["a daemon runs its session", liveRead({ activeTurnId: STOPPED_TURN })],
+])("a lost Stop is over when the app does not know its turn and %s", async (_name, response) => {
+	const { runtime, client, read, sent } = await loseStop({ knowsTurn: false });
+	client.on("turn/interrupt", appliedReceipt);
+	await read(response);
+	await runtime.connectionReady();
+	expect(await runtime.storage.getOutbox("mutation-2")).toBeUndefined();
+	expect(sent("turn/interrupt")).toEqual(["mutation-2"]);
+	await runtime.stop();
+});
+
+test("a lost Stop does not outlive the app", async () => {
+	const database = openDatabase();
+	const { runtime, read } = await loseStop({ database });
+	await read(savedRead());
+	expect(await runtime.storage.getOutbox("mutation-2")).toMatchObject({ state: "blockedUnknown" });
+	await runtime.stop();
+
+	const restarted = new NativeMutationRuntime(database, { createMutationId: () => "unused" });
+	const client = new FakeClient("ready");
+	await registerAndStart(restarted, client);
+	const lease = restarted.beginAuthoritativeRead("hub-1", "ref-1", client);
+	await restarted.reconcileAuthoritativeRead(lease!, liveRead({ activeTurnId: STOPPED_TURN }));
+	await restarted.connectionReady();
+	expect(await restarted.storage.getOutbox("mutation-2")).toBeUndefined();
+	expect(client.calls).toEqual([]);
+	await restarted.stop();
 });
 
 test("a lost Stop holds the lost message before it, and lets that message go once the person sends it", async () => {
@@ -1285,7 +1359,7 @@ test("a lost Stop holds the lost message before it, and lets that message go onc
 		expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: true }),
 	);
 	// The Stop's answer is lost as well.
-	await runtime.submit(request("interrupt"));
+	await runtime.submit({ ...request("interrupt"), runningTurnId: STOPPED_TURN });
 	await runtime.storage.markAttempted("mutation-4");
 	client.on("turn/start", appliedReceipt);
 	await read(savedRead());

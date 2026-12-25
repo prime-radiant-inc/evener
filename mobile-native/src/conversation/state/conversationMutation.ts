@@ -14,6 +14,9 @@ export interface ConversationMutationContext {
 	readonly recoverySourceIds?: readonly string[];
 	/** Local correlation for an unconfirmed draft capture; never sent to the daemon. */
 	readonly draftCaptureToken?: string;
+	/** The turn that ran when the person pressed Stop, where the app knew it.
+	 * Neither saved nor sent. */
+	readonly runningTurnId?: string;
 }
 
 interface ConversationMutationTarget extends ConversationMutationContext {

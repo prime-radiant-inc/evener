@@ -290,7 +290,12 @@ export class OutboxFlush {
 				this.retryLater(generation, [key]);
 			}
 		} catch {
-			// A malformed answer or a storage failure: let go.
+			// A malformed answer or a storage failure: nothing announces that
+			// either has passed, so what waits is looked at again after the backoff.
+			if (await this.unsettled(runtime, key, "retry").catch(() => true)) {
+				this.readFailures += 1;
+				this.retryLater(generation, [key]);
+			}
 		}
 		claim.settling = false;
 		if (settled) await this.releaseIfDone(runtime, key, claim, generation);
