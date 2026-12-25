@@ -229,7 +229,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		if s.typed != nil || s.params != "" {
 			first = markerOf(s.Text)
 		}
-		r.Chats[s.N] = &Chat{Slot: s.N, First: first, ID: m.Thread.ID, File: r.recordOf(m.Thread.ID), From: source, copying: s, Born: asked, Host: source.Host}
+		r.Chats[s.N] = &Chat{Slot: s.N, First: first, ID: m.Thread.ID, File: r.recordOf(m.Thread.ID), From: source, copying: s, Born: asked, Host: source.Host, past: source.past}
 		if s.typed != nil {
 			r.Sent = append(r.Sent, s.typed)
 		}
@@ -239,6 +239,11 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		}
 		old := *source
 		old.Slot, old.Of, old.Gone, old.Born = 1000+len(r.Chats), source.Slot, "cleared", asked
+		for _, c := range r.Chats {
+			if c.From == source { // the copy has the words of what is cleared now
+				c.From = &old
+			}
+		}
 		r.Chats[old.Slot] = &old
 		source.Ref = r.refOf(source)
 		source.ID, source.File, source.From, source.Cut = m.Thread.ID, r.recordOf(m.Thread.ID), nil, false

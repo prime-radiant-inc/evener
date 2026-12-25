@@ -52,7 +52,7 @@ type Chat struct {
 	Of      int           // the conversation that this was, before it was cleared
 	Gone    string        // cleared or deleted: no client can open it
 	Born    time.Duration // when somebody asked for the copy or to clear it, or when it was gone
-	past    bool          // it began under an older version, with the settings of then
+	past    bool          // it, or what it is a copy of, began under an older version, with the settings of then
 	copying *copying      // what it was copied by
 
 	instead  int     // the chat whose unfinished start the person finished in place of this one
