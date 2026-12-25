@@ -170,7 +170,7 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 				if x.State == "sending" && unsure {
 					continue // it waits for the person to decide about the one before
 				}
-				if m := markersIn(x.Text); c.Daemon != nil && c.Daemon.Exited && len(m) > 0 && accepted[m[0]] {
+				if c.Daemon != nil && c.Daemon.Exited && slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] }) {
 					continue // it runs when the session is resumed
 				}
 				if x.State == "sending" || x.State == "queued" {
@@ -457,7 +457,8 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	})
 }
 
-// accepted returns the messages that daemons have taken over but not finished.
+// accepted returns the messages that daemons have taken over but not finished,
+// by marker and by text: an answer to a question has no marker.
 func (r *Runner) accepted() map[string]bool {
 	out := map[string]bool{}
 	var files []string
@@ -482,7 +483,7 @@ func (r *Runner) accepted() map[string]bool {
 		}
 		for _, e := range j.Journal {
 			for _, x := range e.Payload.Input {
-				for _, m := range markersIn(x.Text) {
+				for _, m := range append(markersIn(x.Text), x.Text) {
 					out[m] = out[m] || e.State != "terminal"
 				}
 			}
