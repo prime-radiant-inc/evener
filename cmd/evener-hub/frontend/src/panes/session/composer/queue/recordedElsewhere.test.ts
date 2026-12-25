@@ -11,6 +11,7 @@ import { setMutationClientIdentityForTests } from "../../../../stores/mutationCl
 import type { MutationIntent } from "../../../../stores/mutationOutbox";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import {
+  acquireBackgroundThread,
   installMutationBroadcastChannelForTests,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
@@ -20,6 +21,8 @@ import { readResponse } from "../../../../stores/threadsSessionActionsTestUtils"
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
 import { emitHistoryUpdated, type TestThreadOverrides } from "../../../../threadTestUtils";
 import {
+  editQueuedPendingTurn,
+  pendingTurnEntries,
   refreshPendingTurnsProjection,
   removeQueuedPendingTurn,
   resetPendingTurnsStoreForTests,
@@ -261,6 +264,33 @@ test("a read asked for before the other tab's word does not end the row, a later
   expect(ids()).toEqual([]);
 });
 
+test("a read asked for once the row was gone ends it, also when the other tab's word comes before the answer", async () => {
+  const fake = await open();
+  const ids = shownIds();
+  const id = await shownMessage("typed here");
+  await shared.settleApplied(id);
+  await refresh();
+  let answer: () => void = () => {};
+  const asked = new Promise<void>((resolve) => {
+    fake.on("thread/read", async () => {
+      resolve();
+      await new Promise<void>((release) => {
+        answer = release;
+      });
+      return readResponse(REF, session());
+    });
+  });
+  const reading = threadsStore.getState().refreshThread(REF);
+  await asked;
+  await settled(() => recordedByOtherTab(id));
+  expect(ids()).toEqual([id]);
+  await settled(async () => {
+    answer();
+    await reading;
+  });
+  expect(ids()).toEqual([]);
+});
+
 test("a read that still lists the message as queued shows it once", async () => {
   const fake = await open();
   const ids = shownIds();
@@ -315,6 +345,7 @@ test("the row does not outlive this tab's view of the session", async () => {
   });
   await settled(() => threadsStore.getState().releaseThread(REF));
   expect(threadsStore.getState().threads.has(REF)).toBe(false);
+  expect(pendingTurnEntries(REF)).toEqual([]);
   await settled(() => threadsStore.getState().ensureThread(REF));
   const ids = shownIds();
   await refresh();
@@ -357,7 +388,128 @@ test("a message recorded as part of another one is not drawn beside it", async (
   expect(ids()).toEqual([]);
 });
 
+// A removed row that no word explains stays remembered for its session.
+test.each([
+  ["no removed row", false],
+  ["a removed row", true],
+])("output in a background session reads none of its turns: %s", async (_name, withRemovedRow) => {
+  const fake = connectReadyFakeClient((client) => client.on("thread/read", () => readResponse(REF, session())));
+  const background = acquireBackgroundThread(REF);
+  const key = "tool:call_1";
+  const target = { ref: REF, threadId: THREAD };
+  const send = (notification: unknown) => fake.emitNotification(notification as never);
+  try {
+    await background.ready;
+    await flushPendingTurnsProjectionForTests();
+    if (withRemovedRow) {
+      const id = await shownMessage("taken back");
+      await shared.settleApplied(id);
+      await refresh();
+    }
+    send({
+      method: "overlay/upserted",
+      params: {
+        ...target,
+        item: {
+          key,
+          kind: "tool",
+          roundId: "r1",
+          turnId: "turn_1",
+          item: { type: "commandExecution", id: key, turnId: "turn_1", output: "", status: "inProgress" },
+        },
+      },
+    });
+    let reads = 0;
+    const publish = threadsStore.setState;
+    vi.spyOn(threadsStore, "setState").mockImplementation((update) => {
+      const next = typeof update === "function" ? update(threadsStore.getState()) : update;
+      const model = next.threads?.get(REF);
+      const turns = model && Object.getOwnPropertyDescriptor(model, "turns");
+      if (model && turns?.get) {
+        const { get } = turns;
+        Object.defineProperty(model, "turns", {
+          ...turns,
+          get() {
+            reads += 1;
+            return get.call(model);
+          },
+        });
+      }
+      publish(next);
+    });
+    for (let chunk = 0; chunk < 20; chunk += 1) {
+      send({ method: "overlay/delta", params: { ...target, key, field: "output", delta: "x" } });
+    }
+    expect(reads).toBe(0);
+    const model = threadsStore.getState().threads.get(REF);
+    const shown = model?.turns.flatMap((turn) => turn.items).find((item) => item.overlayKey === key);
+    expect(shown?.output).toBe("x".repeat(20));
+    expect(reads).toBe(1);
+  } finally {
+    background.release();
+  }
+});
+
+// A second page: its own copy of every module, over the storage both share.
+async function secondTab() {
+  vi.resetModules();
+  const threads = await import("../../../../stores/threads");
+  const outbox = await import("../../../../stores/mutationOutboxIndexedDB");
+  const connection = await import("../../../../testing/connectionTestUtils");
+  const pending = await import("./pendingTurnsStore");
+  const { settleProjectionWorkForTests } = await import("./testing/flushPendingTurnsProjection");
+  const target = new EventTarget();
+  threads.installMutationBroadcastChannelForTests(() => Object.assign(target, { postMessage() {}, close() {} }));
+  threads.setMutationStorageForTests(new outbox.MutationOutboxIndexedDB());
+  // Reads that never answer: this tab may send nothing, so its rows wait.
+  connection.connectReadyFakeClient((client) => {
+    client.on("thread/read", () => new Promise<never>(() => undefined));
+  });
+  void threads.threadsStore.getState().ensureThread(REF);
+  await pending.refreshPendingTurnsProjection();
+  await settleProjectionWorkForTests();
+  return {
+    ids: (ref: string) => pending.pendingTurnEntries(ref).map((row) => row.id),
+    // What the first tab posted, and then one scan of the shared storage.
+    async hearAndScan() {
+      for (const data of posted.splice(0)) target.dispatchEvent(new MessageEvent("message", { data }));
+      window.dispatchEvent(new Event("focus"));
+      await settleProjectionWorkForTests();
+    },
+    close: () => threads.resetThreadsStoreForTests(),
+  };
+}
+
 // The other side: what this tab tells the others.
+test("a message the person edits goes in the other tab, also while another session has one waiting", async () => {
+  const fake = await open();
+  // Offline, so that the message waits and can be edited.
+  fake.emitStateChange("reconnecting");
+  const { clientMutationId: id } = await shared.enqueueIntent(written("to edit", "turn/queue"));
+  const { clientMutationId: waiting } = await shared.enqueueIntent({
+    ...written("waits", "turn/queue"),
+    targetRef: "ref_b",
+    threadId: "thr_ref_b",
+  });
+  await refresh();
+  const other = await secondTab();
+  try {
+    await other.hearAndScan();
+    expect(other.ids(REF)).toEqual([id]);
+    expect(other.ids("ref_b")).toEqual([waiting]);
+    let edited: unknown;
+    await settled(async () => {
+      edited = await editQueuedPendingTurn(id, REF);
+    });
+    expect(edited).toBeDefined();
+    await other.hearAndScan();
+    expect(other.ids(REF)).toEqual([]);
+    expect(other.ids("ref_b")).toEqual([waiting]);
+  } finally {
+    other.close();
+  }
+});
+
 test("a tab names the row it removed because its history shows the message, and only that row", async () => {
   const fake = await open();
   const id = await shownMessage("recorded");
