@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +68,9 @@ func run(out, work, tags, patch string, mark bool, pkgs []string) error {
 		return err
 	}
 	if err := trimCatalog(overlay, work); err != nil {
+		return err
+	}
+	if err := leaveOutWebBuild(overlay); err != nil {
 		return err
 	}
 	all := strings.Trim("dst,faketime,evenerfuzz,"+tags, ",")
@@ -143,6 +147,22 @@ func addMain(overlay map[string]string, work string) error {
 		overlay[filepath.Join(filepath.Dir(src), name)] = out
 	}
 	return nil
+}
+
+// leaveOutWebBuild has the hub embed no built web app, as in a checkout that
+// has none. The clients bring their own, and whether somebody has built it
+// here must not change the course of a run.
+func leaveOutWebBuild(overlay map[string]string) error {
+	dist, err := filepath.Abs("cmd/evener-hub/frontend/dist")
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(dist, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() != "PLACEHOLDER" {
+			overlay[path] = "" // for the go command the file is not there
+		}
+		return err
+	})
 }
 
 // catalogKeep are the vendors whose models stay in the built-in catalog.
