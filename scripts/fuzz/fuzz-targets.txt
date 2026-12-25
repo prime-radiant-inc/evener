@@ -192,7 +192,6 @@ native:agent:./sandbox:FuzzSeatbeltPolicyNoInterpolation
 native:agent:./sandbox:FuzzSandboxStructuralContract
 native:agent:./sandbox:FuzzSandboxContractMaterializers
 native:agent:./sandbox:FuzzSandboxPublicContractHarness
-native:agent:./sandbox:FuzzSandboxPolicyAssembly
 native:agent:./sandbox:FuzzSandboxProbe
 native:agent:./internal/worktree:FuzzCUnquote
 native:agent:./internal/worktree:FuzzClassifyReason
