@@ -130,8 +130,9 @@ type numbered struct {
 }
 
 // check compares the files with what they once held and with what clients were
-// told is in them, and reads every record.
-func (l *ledger) check() {
+// told is in them, and reads every record. A power cut can take what clients
+// were told of the turn that was going on.
+func (l *ledger) check(r *Runner) {
 	have := map[string]bool{}
 	for _, path := range slices.Sorted(maps.Keys(l.books)) {
 		b, name := l.books[path], l.w.K.Short(path)
@@ -152,7 +153,7 @@ func (l *ledger) check() {
 	}
 	for _, m := range slices.Sorted(maps.Keys(l.w.Recorded)) {
 		s := l.w.Recorded[m]
-		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted {
+		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !r.cutInTurn(r.roundOf(s.In, m)) {
 			l.w.fault("lost", fmt.Sprintf("%s was told at %.3fs that %s is recorded, but no record holds it", s.By, s.At.Seconds(), m))
 		}
 	}

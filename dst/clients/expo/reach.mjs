@@ -15,17 +15,19 @@ export const ended = (reason) => (reason === null ? taken : refused(reason));
 export const refOf = (phone) => (phone.route?.name === "Conversation" || phone.route?.name === "Subagent" ? phone.route.params.ref : null);
 export const session = (phone) => (refOf(phone) === null ? null : phone.screen);
 
-// Backs out of whatever is in front until the Board shows.
+// Backs out of whatever is in front until the Board shows. Whoever went back past it finds the saved hubs there.
 export async function toBoard(phone) {
   for (let i = 0; phone.route !== null && phone.route.name !== "Sessions"; i++) {
-    if (i > 8 || phone.route.name === "Hubs" || !(await phone.back())) return false;
+    const hubs = phone.route.name === "Hubs" ? find(phone.screen, testId("group:saved-hubs")) : null;
+    if (i > 8 || (phone.route.name === "Hubs" && hubs === null)) return false;
+    if (!(hubs === null ? await phone.back() : await phone.press(find(hubs, enabled)))) return false;
   }
   return true;
 }
 
 export async function open(phone, { session: ref }) {
   if (refOf(phone) === ref) return taken;
-  if (!(await toBoard(phone))) return refused("the session list cannot be reached");
+  if (!(await toBoard(phone))) return refused(`the session list cannot be reached from ${phone.route?.name}`);
   const row = () => (phone.screen === null ? null : find(phone.screen, (el) => isRow(el) && rowOf(el)?.row.ref === ref));
   if (row() !== null) await phone.press(row());
   else {

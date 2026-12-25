@@ -1,6 +1,7 @@
 // The phone under the app: storage that outlives a launch, and the services its native modules answer from.
 
 import { DatabaseSync } from "node:sqlite";
+import { spared } from "../lib/profile.mjs";
 import { decodePicture, imageSize } from "../lib/values.mjs";
 
 const gone = () => new Error("the app is gone");
@@ -17,9 +18,12 @@ export class Disk {
   // Throws in SQLite's own words, by which the app tells a failing disk from a bug.
   check(writing) {
     const { fault } = this.profile;
-    if (fault === null || fault === "slow") return;
-    if (fault === "open") throw new Error("Error code 14: unable to open database file");
-    if (!writing) return;
+    if (fault === null || fault === "slow" || fault === "locked") return;
+    if (fault === "open") {
+      if (spared(this.profile)) return;
+      throw new Error("Error code 14: unable to open database file");
+    }
+    if (!writing || spared(this.profile)) return;
     if (fault === "abort-next-tx") this.profile.fault = null;
     throw new Error("Error code 13: database or disk is full");
   }
@@ -76,15 +80,18 @@ class Database {
 }
 const bound = (params) => (params.length === 1 && Array.isArray(params[0]) ? params[0] : params);
 
-// A durable map: each change is on disk once the call returns.
+// A durable map: each change is on disk once the call returns. An encrypted one cannot be opened while the phone's
+// key store refuses its key.
 class Store {
-  constructor(realm, disk, map) {
+  constructor(realm, disk, map, encrypted = false) {
     this.realm = realm;
     this.disk = disk;
     this.map = map;
+    this.encrypted = encrypted;
   }
   open(writing) {
     if (this.realm.dead || this.realm.halted) throw gone();
+    if (this.encrypted && this.disk.profile.fault === "locked") throw new Error("Could not encrypt/decrypt the value for SecureStore");
     this.disk.check(writing);
   }
   get(key) {
@@ -125,7 +132,7 @@ export class Device {
     this.random = realm.random;
     this.window = Object.freeze({ width, height, scale: 2.625, fontScale, x: 0, y: 0 });
     this.insets = Object.freeze({ top: 24, right: 0, bottom: 16, left: 0 });
-    this.secure = new Store(realm, disk, disk.secure);
+    this.secure = new Store(realm, disk, disk.secure, true);
     this.keyValues = new Store(realm, disk, disk.keyValues);
     this.files = disk.files;
     // The priority React gives an update: that of the native event being handled.
@@ -273,7 +280,7 @@ export class Device {
   // Android's alert keeps the first three buttons and closes on any of them.
   alert(title, message, buttons, options) {
     const kept = (buttons ?? [{ text: "OK" }]).slice(0, 3);
-    this.dialogs.push({ title: title || "", message: message || "", cancelable: options?.cancelable === true, onDismiss: options?.onDismiss, buttons: kept.map((b) => ({ label: b.text || "OK", onPress: b.onPress })) });
+    this.dialogs.push({ title: title || "", message: message || "", cancelable: options?.cancelable === true, onDismiss: options?.onDismiss, buttons: kept.map((b) => ({ label: b.text || "OK", style: b.style, onPress: b.onPress })) });
   }
   openURL(url) {
     this.realm.effect({ t: "open", url });

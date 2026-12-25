@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { openBundle } from "../lib/dist.mjs";
 import { serve, World } from "../lib/host.mjs";
 import { installBrowser } from "../lib/realm.mjs";
 import { act } from "./act.mjs";
@@ -32,8 +33,7 @@ function pair(disk, url, token) {
 }
 
 export function createExpoWorld(dist = process.env.DST_EXPO_DIST ?? path.join(here, "dist")) {
-  const meta = JSON.parse(fs.readFileSync(path.join(dist, "app.json"), "utf8"));
-  const code = fs.readFileSync(path.join(dist, "app.js"), "utf8");
+  const { meta, code } = openBundle(here, dist);
   const app = vm.compileFunction(`"use strict";\n${code}`, meta.free, { filename: "app.js" });
   const kind = {
     name: "expo",

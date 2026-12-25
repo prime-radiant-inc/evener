@@ -1,0 +1,32 @@
+{
+ "guards": "disagree.*sessions",
+ "seed": 1,
+ "yield": 1,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  }
+ ],
+ "steps": [
+  {
+   "at": 200,
+   "do": "start",
+   "on": "web-1",
+   "chat": 1,
+   "text": "m1 [ask] [say]"
+  },
+  {
+   "at": 6000,
+   "do": "archive",
+   "on": "web-1",
+   "chat": 1
+  },
+  {
+   "at": 16000,
+   "do": "answer",
+   "on": "web-1",
+   "chat": 1
+  }
+ ]
+}
