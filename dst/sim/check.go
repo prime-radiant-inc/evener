@@ -372,6 +372,20 @@ func diff(a, b []string) string {
 	return fmt.Sprintf("row %d is %s and %s", i+1, at(a), at(b))
 }
 
+// previewed is how much of a long text a client has before its row is looked at.
+const previewed = 512
+
+// shownOf returns the part of a long text that a client shows, when that is
+// only its beginning. Messages that were sent on together are one such text.
+func shownOf(text string, rows []string) string {
+	for _, row := range rows {
+		if len(row) == previewed && len(text) > previewed && strings.HasPrefix(text, row) {
+			return row
+		}
+	}
+	return text
+}
+
 // compareRecord checks that a client shows the messages and answers of the
 // saved record, in the record's order.
 func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
@@ -387,11 +401,12 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 			}
 		}
 	}
-	var saved, seen []string
+	var saved, seen, begun []string
 	for _, x := range p.Rows {
 		switch x.Kind {
 		case "user", "steering":
 			seen = append(seen, markersIn(x.Text)...)
+			begun = append(begun, x.Text)
 		case "assistant":
 			seen = append(seen, answerMark.FindAllString(x.Text, -1)...)
 		}
@@ -399,7 +414,7 @@ func (r *Runner) compareRecord(c *Chat, rec *Record, p *PaneState) {
 	for _, e := range rec.Entries {
 		switch e.Kind {
 		case "USER_INPUT", "STEERING":
-			saved = append(saved, markersIn(e.Text)...)
+			saved = append(saved, markersIn(shownOf(e.Text, begun))...)
 		case "ASSISTANT":
 			// What the model says counts as said once it is marked as given
 			// to the person or the call that says it has its result. An older
