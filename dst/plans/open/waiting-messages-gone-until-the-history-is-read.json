@@ -1,0 +1,70 @@
+{
+ "name": "waiting-messages-gone-until-the-history-is-read",
+ "seed": 3171897,
+ "slow": 338,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 133,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "host": "far",
+   "text": "m1 [fail 244]"
+  },
+  {
+   "at": 5674,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 25221,
+   "do": "vanish",
+   "on": "ssh"
+  },
+  {
+   "at": 25699,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m7 [say 6 169]",
+   "mode": "queue"
+  },
+  {
+   "at": 34980,
+   "do": "model",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "sim-2"
+  },
+  {
+   "at": 34998,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m11 [outside 1] [fail 197]"
+  }
+ ],
+ "uses": [
+  "choices",
+  "consent",
+  "machine",
+  "manage",
+  "notes",
+  "overlook",
+  "pids",
+  "script",
+  "eyes"
+ ],
+ "settings": "model_fallbacks = [\"spare/sim-2\", \"spare/sim-3\"]\nsandbox = \"workspace-write\"\n"
+}

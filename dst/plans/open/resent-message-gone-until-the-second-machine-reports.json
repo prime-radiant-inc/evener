@@ -1,0 +1,50 @@
+{
+ "name": "resent-message-gone-until-the-second-machine-reports",
+ "seed": 3171857,
+ "slow": 93,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 8620,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 3,
+   "host": "far",
+   "text": "m4 [say]"
+  },
+  {
+   "at": 11809,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 3,
+   "text": "m6 [run 856]"
+  },
+  {
+   "at": 11809,
+   "do": "cut",
+   "on": "ssh",
+   "chat": 3,
+   "mode": "reset",
+   "for": 17758,
+   "when": {
+    "on": "daemon",
+    "op": 7,
+    "after": true,
+    "for": 838,
+    "limit": 1500
+   }
+  }
+ ],
+ "uses": [
+  "copies",
+  "machine",
+  "script",
+  "tree",
+  "eyes"
+ ]
+}
