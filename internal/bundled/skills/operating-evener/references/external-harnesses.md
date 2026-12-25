@@ -59,7 +59,7 @@ A session started without these never gains them on resume. Removing the table t
 evener serve --acp-harness opencode --dir "$PWD" --addr 127.0.0.1:0
 ```
 
-`--acp-config-option <option-id>=<value>` (repeatable) sets the harness's initial options. Native sandbox, plugin and provider flags are refused.
+`--acp-config-option <option-id>=<value>` (repeatable) sets the harness's initial options. Native provider and model flags are refused. Sandbox and plugin flags are accepted only when the harness has `mode = "full"` under `[mcp.<id>]` (`claude`, `pi` and `antigravity`), where they apply to the tools Evener provides, not to the harness process.
 
 ## Sandbox refusal
 

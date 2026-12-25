@@ -40,13 +40,13 @@ Launch layers belong to hub launches. A direct `evener` command takes CLI flags 
 - `EVENER_LAUNCH_CONFIG_ROOT` moves the user launch configuration: unset uses the config root, empty disables the user layer, an absolute path replaces the root, relative paths are refused.
 - `EVENER_STATE_DIR` selects one invocation's project and session state directory. It does not move the state root or sign-in store.
 - Launch files are read from the selected working directory, with no upward search. MCP project config is at the Git root.
-- The old `<config-root>/projects/<id>/launch.toml` is read only when `launch.local.toml` is absent.
+- The old `<config-root>/projects/<id>/launch.toml` applies only while there is no trusted `launch.local.toml`. If it can't be read or parsed, new sessions in that project don't start; `evener mcp status` and the MCP servers list in Settings skip it with a diagnostic.
 
 ## Merge rules
 
-Order, later wins: user `launch.toml`, trusted repository `launch.toml`, trusted `launch.local.toml`, this launch's overrides. An untrusted file contributes nothing, except that an untrusted `launch.local.toml` can still make the sandbox stricter or turn its network off.
+Order, later wins: user `launch.toml`, trusted repository `launch.toml`, trusted `launch.local.toml`, this launch's overrides. An untrusted file contributes nothing, not even a stricter sandbox.
 
-The user approves each project file in **Project settings** with **Trust this file**. Approval covers the exact content, so an edit made outside Settings needs a new approval. Files a settings file points to, such as `mcp_configs` entries, plugin directories and prompt files, are not part of that content. Saving project overrides in Settings approves the saved file. After you edit one of these files, tell the user it is waiting for their review; approving it is their decision.
+The user approves each project file in **Project settings** with **Trust this file**. Approval covers the exact content, so an edit made outside Settings needs a new approval. Plugin directories and prompt files a settings file points to are not part of that content. An `mcp_configs` file inside the project needs its own approval, in the same place as `mcp.json`, unless the user's own settings also name it; one outside the project loads without approval. Saving project overrides in Settings approves the saved file. After you edit one of these files, tell the user it is waiting for their review; approving it is their decision.
 
 | Value | Rule |
 | --- | --- |
@@ -106,13 +106,11 @@ A project `launch.local.toml` with `reasoning_effort = "high"` changes only the 
 
 - Names containing `API_KEY`, `_KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL` (any case), in every layer. Put credentials in the credential store; do not rename a key to get past this.
 - `EVENER_MCP_OAUTH_STORE_ROOT`, in every layer.
-- `GITHUB_COPILOT_BASE_URL` and `EVENER_PROVIDERS_CONFIG`, in the project layer.
-- Provider endpoint variables are stripped from the project layer at spawn.
 - The hub sets `EVENER_HUB_STATE_ROOT` and `EVENER_MCP_OAUTH_STORE_ROOT` itself.
 
 ## Repository settings and trust
 
-The user reviews and trusts the file in Project settings. Trust is tied to the file's content. Paths in the repository layer must be relative and stay inside the working directory; paths in user and project layers must be absolute. Invalid entries are dropped with a diagnostic, trusted or not.
+The user reviews and trusts `launch.toml` and `launch.local.toml` in Project settings, under the same rules. Trust is tied to each file's content. Paths in either file can be absolute, or relative to the working directory without leading out of it; `~/` is refused. Paths in the user layer must be absolute. Invalid entries are dropped with a diagnostic.
 
 ## Commit provenance
 
@@ -123,6 +121,6 @@ The user reviews and trusts the file in Project settings. Trust is tied to the f
 - Provider file edits in the hub are noticed about every five seconds. An invalid edit keeps the last good configuration and blocks writes. A file invalid at hub startup leaves only implicit instances until repaired.
 - Credential command expressions are cached, not rerun for each token.
 - A settings page updating does not change a running session. `--resume-with` creates a new session that can pick new plugins; ordinary resume does not reload them.
-- Project and plugin MCP configs refuse command expressions; user and explicit MCP files allow them.
+- Project and plugin MCP configs refuse command expressions, including files in the project that only its launch files name; user and explicit MCP files allow them.
 
 Provider merge rules and credential resolution order are in `use_skill(skill_name="operating-evener", doc="references/provider-config.md")`. API clients can use `evener/launch/schema` and `evener/launch/resolve`.
