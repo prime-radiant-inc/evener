@@ -38,26 +38,39 @@ func openStore(repo, dir string) (store, error) {
 	return s, err
 }
 
-// fetch gets the commits and returns those that are gone. One that is gone
-// fails the others with it, so they are then asked for in ever smaller parts.
-func (s store) fetch(commits []string) (gone []string) {
+// fetch gets the commits and returns those that GitHub says are gone. One that
+// is gone fails the others with it, so they are then asked for in ever smaller
+// parts. Nothing is offered in return: the branches of a shallow checkout would
+// promise GitHub their whole history, and it would leave that out.
+func (s store) fetch(commits []string) (gone []string, err error) {
 	if len(commits) == 0 {
-		return nil
+		return nil, nil
 	}
-	if _, err := fed(s.dir, commits, "git", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--depth=1", "--filter=blob:none", "origin", "--stdin"); err == nil {
-		return nil
+	_, err = fed(s.dir, commits, "git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--depth=1", "--filter=blob:none", "origin", "--stdin")
+	if err == nil {
+		return nil, nil
+	}
+	if !strings.Contains(err.Error(), "not our ref") {
+		return nil, refuse(githubFailed, err)
 	}
 	if len(commits) == 1 {
-		return commits
+		return commits, nil
 	}
 	half := len(commits) / 2
-	return slices.Concat(s.fetch(commits[:half]), s.fetch(commits[half:]))
+	gone, err = s.fetch(commits[:half])
+	if err != nil {
+		return nil, err
+	}
+	rest, err := s.fetch(commits[half:])
+	return slices.Concat(gone, rest), err
 }
 
 // holding says for each commit, lane by lane, whether a result on it holds for
 // tip. It leaves out the commits that are gone, and returns them.
 func (s store) holding(a *analysis, tip string, commits []string) (holds map[string][]bool, gone []string, err error) {
-	gone = s.fetch(commits)
+	if gone, err = s.fetch(commits); err != nil {
+		return nil, nil, err
+	}
 	differ, err := s.changes(tip, slices.DeleteFunc(slices.Clone(commits), func(commit string) bool { return slices.Contains(gone, commit) }))
 	holds = map[string][]bool{}
 	for commit, changes := range differ {

@@ -1214,8 +1214,8 @@ only where that run would:
 - A run whose jobs GitHub does not list in full could have failed any check, and
   a job that ended in the future its own. A check that reads the same files
   there as here runs, for the reason `unread`.
-- A run whose commit can no longer be fetched tested nobody knows what. Its
-  passes do not count, and its failures count everywhere.
+- When GitHub no longer has a run's commit, nobody can tell what the run tested.
+  Its passes do not count, and its failures count everywhere.
 - A run that had no job, because it was stopped before one began, says nothing.
 - An index that cannot be read is passed over for the one before it.
 
@@ -1224,10 +1224,10 @@ is not known does every check run, and the verdict says why in one word:
 
 | Word | What happened |
 | --- | --- |
-| `no-index`, `index-damaged`, `github-failed` | none of main's last twenty runs left an index, or none of theirs could be read or fetched; or GitHub did not say which runs there are |
+| `no-index`, `index-damaged`, `github-failed` | none of main's last twenty runs left an index, or none of theirs could be read or fetched; or GitHub did not say which runs there are, or did not send the commits they tested |
 | `list-short` | the list of runs, or of this run's own earlier jobs, has fewer than GitHub counts |
 | `rate-limited`, `quota-low` | GitHub answers no more this hour, or less than a fifth of the token's requests is left |
-| `commits-missing` | the commit that main last tested can no longer be fetched |
+| `commits-missing` | GitHub says it no longer has the commit that main last tested |
 | `machinery-differs` | `.github`, `make`, `scripts`, the `Makefile`, `cmd/evener-cilanes` or `cmd/evener-gate` is not as in the last run on main that left an index |
 | `clock-differs` | the run itself began in the future |
 | `gate-failed` | anything else, such as a tree the rules cannot read |

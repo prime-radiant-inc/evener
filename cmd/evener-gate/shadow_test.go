@@ -179,8 +179,9 @@ func (s *githubStub) asked(part string) int {
 	return strings.Count(string(log), part)
 }
 
-// session is one run's jobs of the shadow gate: a checkout with nothing but
-// the run's commit, as actions/checkout makes it, and what judge hands on.
+// session is one run's jobs of the shadow gate: a checkout as actions/checkout
+// makes it, with nothing but the run's commit and a branch that leads to it, and
+// what judge hands on.
 type session struct {
 	*githubStub
 	run      *observed
@@ -193,8 +194,8 @@ func (s *githubStub) session(run *observed) session {
 	checkout := s.t.TempDir()
 	gittest.Run(s.t, checkout, "init", "-q")
 	gittest.Run(s.t, checkout, "remote", "add", "origin", "file://"+s.repo)
-	gittest.Run(s.t, checkout, "fetch", "-q", "--depth=1", "origin", run.Commit)
-	gittest.Run(s.t, checkout, "checkout", "-q", "FETCH_HEAD")
+	gittest.Run(s.t, checkout, "fetch", "-q", "--no-tags", "--depth=1", "origin", "+"+run.Commit+":refs/remotes/origin/main")
+	gittest.Run(s.t, checkout, "checkout", "-q", "-B", "main", "refs/remotes/origin/main")
 	return session{s, run, checkout, s.t.TempDir()}
 }
 

@@ -224,7 +224,9 @@ func (job shadowJob) findMergeCommits(runs []observed) error {
 			commits[ref] = commit
 		}
 	}
-	job.store.fetch(slices.Collect(maps.Values(commits)))
+	if _, err := job.store.fetch(slices.Collect(maps.Values(commits))); err != nil {
+		return err
+	}
 	for i := range runs {
 		o := &runs[i]
 		commit := commits[refs[o.Run.ID]]

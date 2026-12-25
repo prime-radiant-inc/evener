@@ -98,7 +98,9 @@ func (job shadowJob) judge(v *verdict) error {
 	if err != nil {
 		return err
 	}
-	if job.store.fetch([]string{trusted}) != nil {
+	if gone, err := job.store.fetch([]string{trusted}); err != nil {
+		return err
+	} else if gone != nil {
 		return refuse(commitsMissing, fmt.Errorf("%s, which main tested, is gone", trusted))
 	}
 	differ, err := job.store.changes(v.Commit, []string{trusted})

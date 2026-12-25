@@ -177,6 +177,19 @@ func TestACommitThatIsGoneKeepsNoOtherBack(t *testing.T) {
 	}
 }
 
+// Only GitHub can say that a commit is gone. When it does not answer, or sends
+// something else than what was asked for, nothing is known of any.
+func TestACommitThatCannotBeFetchedIsNotGone(t *testing.T) {
+	s := newGithubStub(t)
+	s.ci(s.prove("HEAD", 1))
+	s.commit(map[string]*string{"mobile-native/src/app.tsx": new("export const a = 1;\n")})
+	jobs := s.session(s.prove("HEAD", 1))
+	gittest.Run(t, jobs.checkout, "remote", "set-url", "origin", "file://"+t.TempDir())
+	if v := jobs.judge(); v.Refused != githubFailed || v.Cost.Gone != nil {
+		t.Errorf("refused %q, gone %q", v.Refused, v.Cost.Gone)
+	}
+}
+
 func TestAPassOnFilesNobodyCanTellIsNoPass(t *testing.T) {
 	g := newLedger(t)
 	runs := []observed{*g.prove("HEAD", 1), *g.prove("HEAD", 1, begun("native"))}
