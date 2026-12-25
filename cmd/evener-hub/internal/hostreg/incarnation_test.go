@@ -377,6 +377,21 @@ func TestSameRegistrationDistinguishesIncarnations(t *testing.T) {
 	if SameRegistration(base, rotated) {
 		t.Fatal("two incarnations with the same content and generation compared as one registration")
 	}
+	differentContent := base
+	differentContent.SSH = "b.example"
+	if SameRegistration(base, differentContent) {
+		t.Fatal("two captures with different content compared as one registration")
+	}
+	differentGeneration := base
+	differentGeneration.Generation = 8
+	if SameRegistration(base, differentGeneration) {
+		t.Fatal("two captures with different generations compared as one registration")
+	}
+	advancedPresence := base
+	advancedPresence.PresenceEpoch = base.PresenceEpoch + 1
+	if !SameRegistration(base, advancedPresence) {
+		t.Fatal("SameRegistration must keep ignoring the presence epoch")
+	}
 	r, err := New(nil)
 	if err != nil {
 		t.Fatalf("New(nil): %v", err)
