@@ -1072,6 +1072,96 @@ struct ThreadStoreTests {
         #expect(transcript.pending.shown.map(\.text) == ["taken"])
     }
 
+    private func queue(_ ids: [String], revision: UInt, named: Bool = true) -> QueueState {
+        QueueState(
+            depth: ids.count, revision: revision, ids: ids.map { "entry-\($0)" },
+            clientMutationIds: named ? ids : [], texts: ids)
+    }
+
+    /// The transcript of a session at work with `waiting` in its queue, and
+    /// the frame that changes the queue.
+    private func queuedSession(
+        _ waiting: QueueState, own: [PendingInput] = []
+    ) async -> (handle: ThreadStoreHandle, transcript: SessionTranscript, change: (QueueState) -> Void) {
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1, status: "inProgress")], requestGeneration: request?.requestGeneration ?? 0, activeTurnId: "t1")
+            answer.thread.status = ThreadStatus(type: ThreadStatusValue.active)
+            answer.thread.evener.queue = waiting
+            return answer
+        }
+        let handle = await opened()
+        let transcript = SessionTranscript(
+            thread: handle.store, pendingInputs: { own }, hubReach: { .connected },
+            persistence: InMemoryPersistence(), readingKey: "queue-place")
+        transcript.project()
+        return (handle, transcript, { [stores] queue in
+            stores.receive(.notification(.queueChanged(ThreadQueueChangedParams(threadId: K.threadId, ref: K.ref, queue: queue))))
+            transcript.project()
+        })
+    }
+
+    /// Records a message with the words of the first queued one.
+    private func record(_ clientMutationId: String, at position: UInt = 1, in transcript: SessionTranscript) {
+        stores.receive(.notification(K.updated([
+            K.item("t1", position) {
+                $0.type = "userMessage"
+                $0.text = "first"
+                $0.clientMutationId = clientMutationId
+            }
+        ])))
+        transcript.project()
+    }
+
+    @Test func aRecordedMessageLeavesTheQueueRowsBeforeTheQueueFrameArrives() async throws {
+        let ids = ["first", "second", "third", "fourth", "fifth"]
+        let unsent = PendingInput(id: "unsent", text: "first", attachmentCount: 0, delivery: .sending)
+        let (handle, transcript, _) = await queuedSession(queue(ids, revision: 4), own: [unsent])
+        defer { handle.release() }
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["first", "second", "third", "unsent"])
+        #expect(transcript.pending.moreQueued == 2)
+
+        record("first", in: transcript)
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["second", "third", "fourth", "unsent"])
+        #expect(transcript.pending.moreQueued == 1)
+        // The composer acts on an entry by its place in the session's queue.
+        #expect(transcript.pending.shown.first?.origin == .queue(index: 1, entryId: "entry-second"))
+        #expect(transcript.pending.inDock.map(\.clientMutationId) == ["second", "third", "fourth"])
+    }
+
+    @Test(arguments: [true, false])
+    func onlyTheIdTellsThatAQueuedMessageIsRecorded(named: Bool) async throws {
+        let (handle, transcript, _) = await queuedSession(queue(["first"], revision: 4, named: named))
+        defer { handle.release() }
+        record(named ? "another" : "first", in: transcript)
+        #expect(transcript.pending.shown.map(\.origin) == [.queue(index: 0, entryId: "entry-first")])
+    }
+
+    /// The daemon returns a message to its queue only when the transcript
+    /// holds no record of it.
+    @Test func aMessageARefusedTurnReturnsToTheQueueShowsAgain() async throws {
+        let (handle, transcript, change) = await queuedSession(queue(["first", "second"], revision: 4))
+        defer { handle.release() }
+        record("earlier", in: transcript)
+        change(queue(["second"], revision: 5))
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["second"])
+        change(queue(["first", "second"], revision: 6))
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["first", "second"])
+
+        // What decides is the transcript as it is now, not what it once held.
+        record("first", at: 2, in: transcript)
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["second"])
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([K.turn("t1", 1)], incarnation: "inc_b", requestGeneration: request?.requestGeneration ?? 0)
+            answer.thread.evener.queue = self.queue(["first", "second"], revision: 6)
+            return answer
+        }
+        _ = try await handle.store.reread()
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.clientMutationId) == ["first", "second"])
+    }
+
     /// While no daemon runs the session the hub may be unable to tell what
     /// waits. That answer empties nothing; the next one that can tell decides.
     @Test(arguments: [true, false])

@@ -199,8 +199,13 @@ names the message. An input a turn took leaves the set only after
 `history/updated` has shown it in the transcript, so it is never missing from
 both. The queue's own frame can arrive before the set moves. Until it does, a
 client keeps showing a message that left the queue, as on its way, unless the
-daemon has named its input as retired: someone removed it. A steer that takes
-waiting messages is then one message with every word it brings.
+daemon has named its input as retired: someone removed it. The queue's frame can
+also arrive after the history names the message. The iPhone then already shows
+only the recorded message, without the queue's actions. It tells this by the
+`clientMutationId` alone, never by the text, so an entry without an id stays
+until the queue changes. A message whose turn is refused before it is recorded
+goes back to the queue, is not in the transcript and shows as queued again. A
+steer that takes waiting messages is then one message with every word it brings.
 
 What the session says it holds under an id is the message, also on the client
 that sent it, whose own copy of a steer holds only the words typed with it. The
