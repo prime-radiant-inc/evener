@@ -1,17 +1,17 @@
 {
-	"name": "steer-to-a-resting-session-on-a-full-disk-never-runs",
+	"name": "steer-to-a-resting-session-on-a-full-disk",
 	"seed": 3170551,
 	"clients": [
 		{
-			"id": "expo-1",
-			"kind": "expo"
+			"id": "ios-1",
+			"kind": "ios"
 		}
 	],
 	"steps": [
 		{
 			"at": 194,
 			"do": "start",
-			"on": "expo-1",
+			"on": "ios-1",
 			"chat": 1,
 			"text": "m1 [say 3 164]"
 		},
