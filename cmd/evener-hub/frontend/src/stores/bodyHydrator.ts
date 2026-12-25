@@ -460,6 +460,9 @@ export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemMode
     outlineMeta: item.outlineMeta ?? body.outlineMeta,
     bodyOmitted: false,
   };
+  // The display can settle a row past its recorded status (a call cut off with
+  // its daemon). Only a newer record of the row says otherwise.
+  if (item.status !== undefined && (body.version ?? 0) <= (item.version ?? 0)) layered.status = item.status;
   // A running tool overlay lays live output, status, and images over the
   // recorded call row; layering a resident body keeps those overlay-owned
   // fields instead of reverting them to the recorded snapshot.
