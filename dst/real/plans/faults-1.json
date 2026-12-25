@@ -3,7 +3,7 @@
  {"at":2500,"do":"answer","on":"web-1","chat":1,"n":1},
  {"at":3000,"do":"open","on":"web-2","chat":1},
  {"at":4000,"do":"cut","on":"web-2","mode":"reset","for":1500},
- {"at":4100,"do":"send","on":"web-1","chat":1,"text":"m2 [run 3000][say]"},
+ {"at":4100,"do":"send","on":"web-1","chat":1,"text":"m2 [run 10000][say]"},
  {"at":4600,"do":"send","on":"web-1","chat":1,"text":"m3 [say]"},
  {"at":4900,"do":"look","text":"cut2"},
  {"at":5000,"do":"remove","on":"web-1","chat":1},

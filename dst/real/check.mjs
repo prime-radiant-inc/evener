@@ -88,6 +88,9 @@ export function check({ chats, sent, shown, looks, provider, ran, ends, uncaught
   const owner = new Map(sent.map((s) => [s.marker, s.chat]));
   const where = new Map();
   const saved = new Map();
+  // How often a person wrote a message, and how often it is saved. The same words may be typed again.
+  const written = (m, among = sent) => among.filter((s) => s.marker === m).length;
+  const times = new Map();
   for (const c of chat) {
     let seq = -1;
     for (const [i, e] of (records.get(c.slot) ?? []).entries()) {
@@ -95,7 +98,8 @@ export function check({ chats, sent, shown, looks, provider, ran, ends, uncaught
       seq = e.seq;
       if (!isInput(e)) continue;
       for (const m of markersIn(e.text)) {
-        if (where.has(m)) fault("repeated", `message ${m} is saved twice (chats ${where.get(m)} and ${c.slot})`);
+        times.set(m, (times.get(m) ?? 0) + 1);
+        if (times.get(m) > Math.max(1, written(m))) fault("repeated", `message ${m} is saved twice (chats ${where.get(m)} and ${c.slot})`);
         where.set(m, c.slot);
         saved.set(m, i + 1);
         if (owner.has(m) && owner.get(m) !== c.slot) fault("misplaced", `message ${m} for chat ${owner.get(m)} is saved in chat ${c.slot}`);
@@ -113,7 +117,8 @@ export function check({ chats, sent, shown, looks, provider, ran, ends, uncaught
   }
   const last = new Map();
   for (const s of sent) {
-    if (s.taken && !s.withdrawn && !saved.has(s.marker) && !kept.has(s.marker)) fault("lost", `message ${s.marker}, taken by ${s.client} for chat ${s.chat}, is neither saved nor shown`);
+    const due = written(s.marker, sent.filter((x) => x.taken && !x.withdrawn));
+    if (s.taken && !s.withdrawn && (times.get(s.marker) ?? 0) < due && !kept.has(s.marker)) fault("lost", `message ${s.marker}, taken by ${s.client} for chat ${s.chat}, is neither saved nor shown`);
     if (s.mode === "" && s.taken && saved.has(s.marker)) {
       const p = last.get(`${s.client} ${s.chat}`);
       if (p !== undefined && saved.get(p.marker) > saved.get(s.marker)) fault("order", `${s.client} sent ${p.marker} before ${s.marker} in chat ${s.chat}, but they are saved the other way round`);
@@ -150,10 +155,10 @@ export function check({ chats, sent, shown, looks, provider, ran, ends, uncaught
   // What the model was shown.
   const asked = new Set();
   for (const c of provider.calls) {
-    const seen = new Set();
+    const seen = new Map();
     for (const m of c.users) {
-      if (seen.has(m)) fault("repeated", `the model was shown message ${m} twice in one request at ${(c.at / 1000).toFixed(3)}s`);
-      seen.add(m);
+      seen.set(m, (seen.get(m) ?? 0) + 1);
+      if (seen.get(m) > Math.max(1, written(m))) fault("repeated", `the model was shown message ${m} twice in one request at ${(c.at / 1000).toFixed(3)}s`);
       asked.add(m);
     }
   }

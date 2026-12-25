@@ -147,7 +147,9 @@ export class Client {
       return await this[`do_${action.do.replace("-", "_")}`](action);
     } catch (e) {
       if (e instanceof ReaderFault) throw e;
-      return refused(`the page did not let me: ${e.message.split("\n")[0]}`);
+      // A control that is there and enabled, and yet cannot be pressed, is named with what covers it.
+      const covered = /<.*> (?:from .* )?(?:subtree )?intercepts pointer events/.exec(e.message)?.[0];
+      return { ...refused(`the page did not let me: ${e.message.split("\n")[0]}${covered ? ` ${covered}` : ""}`), ...(covered ? { covered: true } : {}) };
     }
   }
   at(selector, options) {
@@ -196,17 +198,21 @@ export class Client {
     await this.page.evaluate(() => history.back());
     return taken;
   }
-  async do_draft({ text }) {
+  // Presses again what a person already sent and finds back in the box, rather than typing over it.
+  async held(editor, holds, submit) {
+    const message = holds(await editor.innerText());
+    if (message === undefined) return undefined;
+    await this.press(submit, "the same control again");
+    return refused(`the box still holds ${message}`);
+  }
+  async do_send({ text, mode, holds }) {
     // A conversation that is still being started has no address, and no composer of its own.
     await this.page.waitForURL((u) => /^\/(s|thread)\//.test(u.pathname)).catch(() => {});
     const editor = this.pane().locator("[data-testid=composer-form] [role=textbox]");
     if (!(await this.there(editor))) return refused("the composer is hidden");
+    const held = await this.held(editor, holds, this.pane().locator("[data-testid=composer-submit]"));
+    if (held) return held;
     await this.write(editor, text);
-    return taken;
-  }
-  async do_send({ text, mode }) {
-    const written = await this.do_draft({ text });
-    if (!written.taken) return written;
     return this.press(this.pane().locator(mode === "steer" ? "[data-testid=composer-steer]" : "[data-testid=composer-submit]"), mode === "steer" ? "Steer" : "Send");
   }
   async do_stop() {
@@ -223,24 +229,25 @@ export class Client {
     return this.press(batch.locator("button").filter({ visible: true }).last(), "Send answers");
   }
   async pendingButton(key, label) {
-    const found = await this.page.evaluateHandle((key) => {
-      try {
-        return globalThis.__dst.pendingRow(key);
-      } catch (e) {
-        return { fault: e.stack };
-      }
-    }, key);
-    const row = found.asElement();
-    const fault = row === null && (await found.jsonValue())?.fault;
-    if (fault) throw new ReaderFault(`the reader failed in the page of ${this.id}: ${fault}`);
-    if (row === null) return refused("no such pending row");
-    for (const b of await row.$$("button")) {
-      if (!label.test((await b.getAttribute("aria-label")) ?? (await b.innerText()).trim())) continue;
-      if (!(await b.isEnabled())) return refused("the control is disabled");
-      await b.click();
-      return taken;
+    // The row can be drawn again under the hand; a person reaches for it once more.
+    for (let i = 0; i < 3; i++) {
+      const found = await this.page.evaluateHandle((key) => {
+        try {
+          return globalThis.__dst.pendingRow(key);
+        } catch (e) {
+          return { fault: e.stack };
+        }
+      }, key);
+      const row = found.asElement();
+      const fault = row === null && (await found.jsonValue())?.fault;
+      if (fault) throw new ReaderFault(`the reader failed in the page of ${this.id}: ${fault}`);
+      if (row === null) return refused("no such pending row");
+      const button = await row.evaluateHandle((row, label) => [...row.querySelectorAll("button")].find((b) => label.test(b.getAttribute("aria-label") ?? b.innerText.trim())) ?? null, label);
+      if (button.asElement() === null) return refused("the row does not offer it");
+      const pressed = await button.click({ timeout: 2000 }).then(() => true, () => false);
+      if (pressed) return taken;
     }
-    return refused("the row does not offer it");
+    return refused("the control did not let itself be pressed");
   }
   do_remove_pending({ key }) {
     return this.pendingButton(key, /^(Remove from queue|Dismiss)$/);
@@ -252,12 +259,12 @@ export class Client {
     // The list can redraw under the hand and take the menu with it; a person opens it again.
     for (let i = 0; i < 3; i++) {
       const row = this.at(`[data-session-ref=${JSON.stringify(session)}]`);
-      if ((await row.count()) > 0) await row.hover({ timeout: 1000 }).catch(() => {});
+      if ((await row.count()) > 0) await row.hover({ timeout: 5000 }).catch(() => {});
       const trigger = this.at(`button:has([data-session-actions-ref=${JSON.stringify(session)}])`);
-      if (!(await this.there(trigger, 1000))) return refused("no session menu");
-      const open = await trigger.click({ timeout: 1000 }).then(() => true, () => false);
+      if (!(await this.there(trigger, 5000))) return refused("no session menu");
+      const open = await trigger.click({ timeout: 5000 }).then(() => true, () => false);
       const item = this.page.getByRole("menuitem", { name: label }).first();
-      if (open && (await item.click({ timeout: 1500 }).then(() => true, () => false))) return taken;
+      if (open && (await item.click({ timeout: 5000 }).then(() => true, () => false))) return taken;
       await this.page.keyboard.press("Escape");
     }
     return refused("the menu does not offer it");
@@ -278,12 +285,19 @@ export class Client {
     return this.press(this.at(selector), selector);
   }
 
-  async do_start({ text, cwd }) {
+  // Brings the form for a new session to the front.
+  async do_form() {
     const card = this.at("[data-testid=spawn-prompt-card]");
-    if (!(await this.there(card, 300))) {
-      await this.at("button", { hasText: /^\s*new session\s*$/i }).or(this.page.getByRole("button", { name: /^new session$/i })).first().click();
-      if (!(await this.there(card))) return refused("the new-session form did not appear");
-    }
+    if (await this.there(card, 300)) return taken;
+    await this.at("button", { hasText: /^\s*new session\s*$/i }).or(this.page.getByRole("button", { name: /^new session$/i })).first().click();
+    return (await this.there(card)) ? taken : refused("the new-session form did not appear");
+  }
+  async do_start({ text, cwd, holds }) {
+    const opened = await this.do_form();
+    if (!opened.taken) return opened;
+    const editor = this.at("[data-testid=spawn-prompt-card]").locator("[role=textbox]");
+    const held = await this.held(editor, holds, this.at("[data-testid=spawn-submit]"));
+    if (held) return held;
     const shown = this.at("[data-testid=spawn-cwd-value]");
     if ((await shown.count()) === 0 || (await shown.getAttribute("title")) !== cwd) {
       await this.at("[data-testid=spawn-cwd-trigger], [data-label='Working directory']").click();
@@ -296,7 +310,7 @@ export class Client {
       await this.at("[data-testid=spawn-model-trigger]").click();
       await this.at("[role=option]").click();
     }
-    await this.write(card.locator("[role=textbox]"), text);
+    await this.write(editor, text);
     const submit = this.at("[data-testid=spawn-submit]");
     await this.page.waitForFunction(() => document.querySelector("[data-testid=spawn-submit]")?.disabled === false).catch(() => {});
     if (!(await submit.isEnabled())) return refused("Start is disabled");

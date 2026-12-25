@@ -29,6 +29,7 @@ const USAGE = `node dst/real/run.mjs --bin <evener> --plan <plan.json> [options]
   --headed          show the browser
   --keep            keep the private home (it is made in $TMPDIR)
 
+A cut with the mode "deaf" delivers what the client says and loses what it is told.
 Beyond the simulator's steps, {"do":"look","text":"name"} records what every client shows at that moment,
 {"do":"press","on":"web-1","text":"css selector"} clicks a control, and {"do":"settle"} waits until the installation
 is quiet, answering no questions.
@@ -66,6 +67,7 @@ const sent = [];
 const ends = [];
 const looks = {}; // name -> client -> {view, words}
 const undo = []; // faults that have yet to end
+const problems = [];
 let browser;
 
 // ---- clients ----
@@ -102,9 +104,11 @@ async function act(c, action) {
 }
 async function submit(c, step, action) {
   const s = { marker: step.text.split(" ")[0], client: step.on, chat: step.chat, mode: step.mode ?? "", at: now(), text: step.text };
+  const holds = (text) => markersIn(text).find((m) => m !== s.marker && sent.some((x) => x.marker === m && x.taken && !x.withdrawn));
   sent.push(s);
-  const r = await act(c, action);
+  const r = await act(c, { ...action, holds });
   Object.assign(s, { taken: r.taken, ...(r.why ? { why: r.why } : {}) });
+  if (r.covered) problems.push({ kind: "stuck", detail: `${step.on} cannot send ${s.marker}: ${r.why}` });
 }
 
 // Records what every client shows: the view the checks use, the words on the screen (twice, to see what moves by
@@ -169,8 +173,10 @@ function later(name, ms, f) {
   undo.push(x);
   setTimeout(() => x.f().catch(harness), ms ?? 0).unref();
 }
+// A fault that found nobody leaves nothing known about what the plan is kept for.
+const missed = (step) => problems.push({ kind: "missed", detail: `a step of this plan was not carried out: ${step.do} ${step.on}` });
 async function stopHub(step, stop) {
-  if (machine.hub === null) return;
+  if (machine.hub === null) return missed(step);
   const gone = new Promise((r) => machine.hub.once("exit", r));
   stop(machine.hub.pid);
   gone.then(() => later("start hub", step.for, () => machine.hub === null && machine.startHub()));
@@ -185,6 +191,7 @@ function unsupported() {
     const hint = s.do === "crash" ? '; give the step "once" in its place, or use --crash-when' : "; take it out and give the step a time";
     if (aim && !(aim === "text" && opt["crash-when"])) return `step ${i + 1} (${s.do}) waits for a write ("${aim}"), which cannot be aimed at here${hint}`;
     if (DO[s.do] === undefined) return `step ${i + 1} is "${s.do}", which cannot be done here`;
+    if (s.do === "cut" && s.mode && !["reset", "silent", "deaf"].includes(s.mode)) return `step ${i + 1} cuts in the mode "${s.mode}", which cannot be done here`;
   }
   const other = plan.clients.find((c) => c.kind !== "web");
   return other ? `${other.id} is a ${other.kind} client; only web clients run here` : "";
@@ -212,15 +219,25 @@ const DO = {
     if (s.on === "hub") return stopHub(s, (pid) => machine.kill(pid));
     const pid = await daemonOf(chat);
     if (pid) machine.kill(pid);
+    else missed(s);
   },
   term: (_, s) => stopHub(s, (pid) => machine.kill(pid, "SIGTERM")),
   async crash(_, s, chat) {
     if (s.on === "hub") return stopHub(s, (pid) => machine.crash(pid, crashAt(s)));
     const pid = await daemonOf(chat);
     if (pid) machine.crash(pid, crashAt(s));
+    else missed(s);
   },
   restart: () => machine.restartHub(),
   cut(c, s) {
+    if (s.mode === "deaf") {
+      // What the client says arrives; what it is told does not, and then the connection is gone.
+      c.link.deaf = true;
+      return later(`cut ${s.on}`, s.for, () => {
+        c.link.reset(false);
+        c.link.deaf = false;
+      });
+    }
     c.link.refuse = true;
     c.link.reset(s.mode === "silent");
     later(`cut ${s.on}`, s.for, () => (c.link.refuse = false));
@@ -289,7 +306,7 @@ async function play() {
   let base = now();
   let last = 0;
   if (opt["crash-when"] && !plan.steps.some((s) => s.do === "crash")) {
-    until(60000, () => (identify(), chats.get(1)?.daemon)).then((up) => up && machine.crash(chats.get(1).daemon, crashAt({})));
+    until(60000, () => (identify(), chats.get(1)?.daemon)).then((up) => (up ? machine.crash(chats.get(1).daemon, crashAt({})) : missed({ do: "crash", on: "daemon" })));
   }
   for (const s of plan.steps) {
     const at = s.at ?? last;
@@ -335,7 +352,10 @@ async function quiet(still, answering = true) {
 async function settle() {
   note("plan", "settle");
   for (const x of [...undo]) await x.f();
-  for (const t of machine.tracers) t.stop();
+  for (const t of machine.tracers) {
+    if (!t.done) problems.push({ kind: "missed", detail: "a crash waited for a write that never came" });
+    t.stop();
+  }
   if (machine.hub === null) await machine.startHub();
   for (const c of clients.values()) if (!c.running) await c.start();
   await sleep(5000);
@@ -374,7 +394,6 @@ async function main() {
   for (const c of await ready()) throw new Error(`${c.id} did not reach the web app: status ${c.answer}, and the page says ${JSON.stringify(await c.says())}`);
   await sleep(2000);
   await play();
-  const problems = [];
   if (!(await settle())) problems.push({ kind: "busy", detail: "still working 5 minutes after the last disturbance" });
   const start = healthyStart();
   if (start && chats.get(start.chat).id === "") {
@@ -382,6 +401,12 @@ async function main() {
     throw new Error(`the first Start began no conversation, though nothing disturbed it: ${s.taken ? "it was pressed" : s.why}`);
   }
   await look("end");
+  // The message of a start that was never confirmed stays in the form, which has to be opened to show it.
+  for (const s of sent) {
+    const c = clients.get(s.client);
+    if (!s.taken || chats.get(s.chat)?.first !== s.marker || chats.get(s.chat).id !== "" || !c?.running) continue;
+    if ((await act(c, { do: "form" })).taken) await look(`form${s.chat}`);
+  }
   await addClient({ id: "fresh" });
   await ready();
   await sleep(2000);
@@ -398,7 +423,7 @@ async function main() {
     for (const id of ["fresh", ...clients.keys()]) shown[chat.slot][id] ??= await clients.get(id).view();
   }
   const uncaught = Object.fromEntries([...clients.values()].map((c) => [c.id, c.uncaught]));
-  const { problems: found, records } = check({ chats, sent, shown, looks: Object.values(looks.end).map((x) => x.view), provider, ran: machine.ran(), ends, uncaught, stateDir: machine.state });
+  const { problems: found, records } = check({ chats, sent, shown, looks: Object.entries(looks).filter(([name]) => name === "end" || /^form\d+$/.test(name)).flatMap(([, seen]) => Object.values(seen).map((x) => x.view)), provider, ran: machine.ran(), ends, uncaught, stateDir: machine.state });
   problems.push(...found);
   save(problems, records);
   for (const p of problems) console.log(`  ${p.kind}: ${p.detail}`);
