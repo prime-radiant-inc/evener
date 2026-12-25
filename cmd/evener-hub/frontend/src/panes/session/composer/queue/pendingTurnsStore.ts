@@ -1,4 +1,9 @@
-import { type ComposerMention, type ImageMarkerRange, pendingProjectionKey } from "@evener/appwire-client";
+import {
+  type ComposerMention,
+  type ImageMarkerRange,
+  pendingProjectionKey,
+  type ThreadModel,
+} from "@evener/appwire-client";
 import {
   awaitingFirstFrameSend,
   blockedEntriesIncludingDisplayed,
@@ -7,6 +12,7 @@ import {
   createMutationProjectionFence,
   createPendingTurnsStore,
   createSubmissionRunner,
+  deliveredSourceIds,
   type MutationPersistencePort,
   type MutationPersistenceSnapshot,
   type MutationProjectionRefresh,
@@ -26,6 +32,7 @@ import { attachmentPreviewUrls } from "../../../../stores/attachmentHydration";
 import { isOwnMutationRecord } from "../../../../stores/mutationClientIdentity";
 import type {
   MutationAttachment,
+  MutationOptimisticRecord,
   MutationOutboxRecord,
   MutationRecoveryRecord,
   MutationStopCapture,
@@ -44,6 +51,7 @@ import {
   type InputAttachment,
   installQueuedMutationProjection,
   installResumeOnlyProjection,
+  latestReadSequence,
   notifyReadyForMutationDispatch,
   preserveRecoveryMutation,
   readMutationPersistence,
@@ -54,6 +62,7 @@ import {
   setPendingProjectionLoaded,
   subscribeDirectSendAdmission,
   subscribeMutationPersistence,
+  subscribeRecordedElsewhere,
   subscribeThreadPresentation,
   threadsStore,
   transientRefusalRetryPending,
@@ -64,6 +73,7 @@ import {
 } from "../../../../stores/threads";
 import { clearDraft, readComposerDraft, readDraftRevision } from "../draft";
 import type { PendingMethod, PendingTurnEntry } from "./pendingReconcile";
+import { createRecordedElsewhere, sameConversation } from "./recordedElsewhere";
 
 export type { PendingMethod, PendingTurnEntry } from "./pendingReconcile";
 
@@ -151,6 +161,48 @@ const loadedRefs = new Set<string>();
 // bounded read can drop the item from the model; the delivered fact must not
 // resurrect the pending row. Page-lifetime only, like submittedHere.
 const deliveredHere = new Set<string>();
+
+// What this page still has to show of rows that other tabs removed from the
+// shared outbox. In memory only: a reloaded page reads the session anew.
+const recordedElsewhere = createRecordedElsewhere();
+
+function shownRows(): (MutationOutboxRecord | MutationOptimisticRecord)[] {
+  const { outbox, optimistic } = pendingTurnsStore.getState();
+  return [...outbox.values(), ...optimistic.values()];
+}
+
+function dropKeptRows(keys: readonly string[]): void {
+  if (keys.length === 0) return;
+  pendingTurnsStore.setState((state) => {
+    const optimistic = new Map(state.optimistic);
+    for (const key of keys) optimistic.delete(key);
+    return { optimistic };
+  });
+}
+
+// A kept row ends when this page's own model names the message, and with its
+// conversation: another one took its place, or the page left it.
+function endKeptRows(): void {
+  if (recordedElsewhere.size() === 0) return;
+  const { threads } = threadsStore.getState();
+  dropKeptRows(
+    recordedElsewhere.endWhere((ref, wireId, record) => {
+      const model = threads.get(ref);
+      return !model || !sameConversation(record, model) || deliveredHere.has(wireId) || sourceIdsFor(model).has(wireId);
+    }),
+  );
+}
+
+subscribeRecordedElsewhere((change) => {
+  if (change.kind === "read") {
+    dropKeptRows(recordedElsewhere.endCovered(change.ref, change.readSequence));
+    return;
+  }
+  recordedElsewhere.noteRecorded(change.ref, change.clientMutationIds, shownRows(), latestReadSequence(change.ref));
+  endKeptRows();
+  // Its row is gone from storage: the refresh puts the kept one in its place.
+  if (threadsStore.getState().threads.has(change.ref)) void refreshPendingTurnsProjection(change.ref);
+});
 
 // The ref's standing delivery-uncertain rows in one pass, unsorted: the fence
 // predicate needs only WHETHER any stand, so this never pays the sorted
@@ -250,7 +302,6 @@ async function readProjectionIntoStore(ref?: string): Promise<boolean> {
   invalidateProjectionLoaded(ref);
   const accepted = await projectionFence.refresh(persistencePort, ref);
   if (!accepted) return false;
-  const { snapshot } = accepted;
   // Provenance is monotonic knowledge about ids rather than a view of the
   // records currently in storage, so it is published from every read the
   // fence accepted and in its own setState: a read a newer generation has
@@ -258,11 +309,12 @@ async function readProjectionIntoStore(ref?: string): Promise<boolean> {
   // read - taken later - may be looking at storage that record has since
   // been settled out of. Skipping it there would leave the id known to
   // nobody.
-  pendingTurnsStore.recordSubmittedHere(snapshot);
+  pendingTurnsStore.recordSubmittedHere(accepted.snapshot);
   // apply() re-decides the accepted targets right here, not at refresh()'s
   // resolution: a live commit's advance() for one of them can land in
   // between, and it must still out-rank this snapshot for that target.
   const targets = accepted.apply();
+  const snapshot = recordedElsewhere.complete(targets, accepted.snapshot, shownRows(), latestReadSequence);
   pendingTurnsStore.projectSnapshot(targets, snapshot);
   // Readiness follows the fence's own ownership check, at the same moment the
   // snapshot is projected: a read a newer read or a live commit has already
@@ -426,6 +478,7 @@ const NO_BLOCKED: MutationOutboxRecord[] = [];
 const NO_PENDING_MESSAGES: PendingMessage<MutationAttachment>[] = [];
 const NO_TRANSCRIPT_IDS: ReadonlySet<string> = new Set();
 const transcriptIdsByProjection = new WeakMap<object, Set<string>>();
+const sourceIdsByProjection = new WeakMap<object, ReadonlySet<string>>();
 
 type ThreadsPortModel = ReturnType<typeof threadsPort.getThreadModel>;
 
@@ -436,6 +489,18 @@ function transcriptIdsFor(model: ThreadsPortModel): ReadonlySet<string> {
   if (ids === undefined) {
     ids = transcriptMutationIds(model);
     transcriptIdsByProjection.set(key, ids);
+  }
+  return ids;
+}
+
+// The messages `model` shows as recorded, also the ones it shows as part of the
+// message that steered or drained them.
+function sourceIdsFor(model: ThreadModel): ReadonlySet<string> {
+  const key = pendingProjectionKey(model);
+  let ids = sourceIdsByProjection.get(key);
+  if (ids === undefined) {
+    ids = deliveredSourceIds(model);
+    sourceIdsByProjection.set(key, ids);
   }
   return ids;
 }
@@ -898,6 +963,7 @@ export function resetPendingTurnsStoreForTests(): void {
   for (const ref of loadedRefs) setPendingProjectionLoaded(ref, false);
   loadedRefs.clear();
   deliveredHere.clear();
+  recordedElsewhere.clear();
   pendingTurnsStore.setState({
     outbox: new Map(),
     optimistic: new Map(),
@@ -946,4 +1012,5 @@ threadsStore.subscribe((state, previous) => {
       void refreshPendingTurnsProjection(ref);
     }
   }
+  if (state.threads !== previous.threads) endKeptRows();
 });
