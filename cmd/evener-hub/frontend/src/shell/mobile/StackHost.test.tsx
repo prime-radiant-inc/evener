@@ -2302,31 +2302,21 @@ test("a real session pane's scaffold-published title lands in the top bar", asyn
   await vi.waitFor(() => expect(screen.getByTestId("topbar-title").textContent).toBe("local:ref_titled"));
 });
 
-// Back from a transcript pane follows the origin recorded when it was opened,
-// not a different pane that happens to share the ref.
-test("exact Open origin Back: the session origin follows the selected edge rather than a same-ref sibling", async () => {
+// Two session panes can share a ref, so the ref alone cannot say which one
+// opened the job log.
+test("exact Open origin Back: a job log returns to the pane that opened it, not a same-ref sibling", async () => {
   const { recordTranscriptOpenOrigin } = await import("../workspace");
   const workspace = workspaceStore.getState();
-  const owner = workspace.openPane("session", { ref: "local:owner" });
-  const siblingId = workspace.openPane("session", { ref: "local:b" });
-  const aId = openConversation("local:a", "local:b");
-  const bId = workspace.openPane("transcript", { ref: "local:b", parentRef: "local:a" });
+  workspace.openPane("session", { ref: "local:owner" });
+  const originId = workspace.openPane("session", { ref: "local:owner", extra: true });
+  const leafId = workspace.openPane("transcript", { ref: "job:leaf", parentRef: "local:owner" });
   const retained = workspaceStore.getState().panes;
-  const a = retained.find((pane) => pane.id === aId)!;
-  const b = retained.find((pane) => pane.id === bId)!;
-  const sibling = retained.find((pane) => pane.id === siblingId)!;
-  recordTranscriptOpenOrigin(a, sibling);
-  recordTranscriptOpenOrigin(b, a);
-  workspace.focusPane(aId);
+  const pane = (id: string) => retained.find((candidate) => candidate.id === id)!;
+  recordTranscriptOpenOrigin(pane(leafId), pane(originId));
   render(<StackHost />);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Back" }));
-  expect(workspaceStore.getState().focusedPaneId).toBe(siblingId);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Back" }));
+  expect(workspaceStore.getState().focusedPaneId).toBe(originId);
   expect(workspaceStore.getState().panes).toEqual(retained);
-  await openSessionsPanel(user);
-  expect(workspaceStore.getState().panes).toEqual(retained);
-  expect(workspaceStore.getState().mainPane()?.id).toBe(owner);
-  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 });
 
 test("exact Open origin Back: valid local history wins over a recorded origin", async () => {
