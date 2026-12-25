@@ -394,13 +394,16 @@ for the background queue.
   [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
   Messages written after a Clear take the new conversation's instance in
   IndexedDB before they go out.
-  When a read's serving facts establish that no daemon runs the session, an
-  interrupt with no answer and an unsent message behind it
-  [settles](message-recovery.md#a-stop-whose-session-has-no-daemon), and a message
-  or note save with no answer goes out
+  An interrupt with no answer goes out again on a live read only while the turn it
+  was pressed against [can still run](message-recovery.md#a-stop-with-no-answer);
+  the page keeps that turn in memory, never in IndexedDB. The person's Retry is a
+  new press and goes out whatever runs. When a read's serving
+  facts establish that no daemon runs the session, an interrupt with a message
+  behind it [settles](message-recovery.md#a-stop-whose-session-has-no-daemon), and
+  a message or note save with no answer goes out
   [again under its own id](message-recovery.md#a-message-whose-session-has-no-daemon).
-  An interrupt with nothing behind it stays, asks for no reads by itself while no
-  daemon runs the session, and goes out again on the next live read.
+  An interrupt with nothing behind it stays and asks for no reads by itself while
+  no daemon runs the session.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. A fork without an answer keeps its `clientMutationId` in page
