@@ -113,8 +113,8 @@ function queuedSteerText(record: MutationRecoveryRecord<MutationAttachmentRef>):
 }
 
 // Whether a record can offer a restore at all, independent of the composer: a
-// rejected, non-interrupt mutation whose text a restore can write and which
-// carries no attachment a text-only restore would drop. A Stop's interrupt is
+// refused or orphaned, non-interrupt mutation whose text a restore can write and
+// which carries no attachment a text-only restore would drop. A Stop's interrupt is
 // never restorable - it carries no composer text to replay - so the fence is
 // explicit rather than inferred from the text alone. This is the record-aware
 // half of the fence, and now the whole of it: whether the composer can accept a
@@ -122,7 +122,7 @@ function queuedSteerText(record: MutationRecoveryRecord<MutationAttachmentRef>):
 // input.
 export function recordOffersRestore(record: MutationRecoveryRecord<MutationAttachmentRef>): boolean {
 	return (
-		record.recoveryKind === "rejected" &&
+		record.recoveryKind !== "editing" &&
 		record.method !== "turn/interrupt" &&
 		recoveredComposerText(record).length > 0 &&
 		!recordCarriesAttachments(record)

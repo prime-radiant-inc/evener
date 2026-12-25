@@ -777,7 +777,7 @@ func adoptCallerMutationReceipt(receipt appwire.MutationReceipt, clientMutationI
 // direct mutation path returned: first nameTargetDeletedFailure's stamp for an
 // ID-LESS target deletion, then adoptCallerMutationID's canonical rewrite.
 //
-// A target deletion is the one failure the hub can always attribute to the
+// A target deletion is one failure the hub can always attribute to the
 // caller whose mutation hit it, even when the error says nothing about which
 // mutation that was: a preflight thread/read deletion relayed from a remote hub
 // reaches the hub with no clientMutationId at all (app_relay.go's startTurn
@@ -788,11 +788,16 @@ func adoptCallerMutationReceipt(receipt appwire.MutationReceipt, clientMutationI
 // is reused exactly as the retry path uses it -- it already refuses to touch a
 // deletion that names a different mutation.
 //
+// A mutation this hub never forwarded to the session's remote hub is the other:
+// the refusal is about this request, and nothing was sent. It is named as not
+// accepted and safe to retry, or the client would keep the attempt as one that
+// may have arrived.
+//
 // Nothing else acquires an id here. An error that already names a DIFFERENT
 // mutation is not this caller's to own (adoptCallerMutationID leaves it, and
-// nameTargetDeletedFailure declines it), and an ID-LESS error that is not a
-// deletion could belong to any caller, so it is left exactly as it is rather
-// than claimed for this one.
+// nameTargetDeletedFailure declines it), and any other ID-LESS error could
+// belong to any caller, so it is left exactly as it is rather than claimed for
+// this one.
 func adoptFailureClientMutationID(err error, clientMutationID string) error {
 	if err == nil || clientMutationID == "" {
 		return err
@@ -801,6 +806,10 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 		if enriched := nameTargetDeletedFailure(clientMutationID, err); enriched != nil {
 			return enriched
 		}
+	}
+	if refusal, ok := appsource.MutationNeverForwarded(err); ok {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+		return refusal
 	}
 	return adoptCallerMutationID(err, clientMutationID)
 }
@@ -1407,6 +1416,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 			TranscriptDisplaySettings:  true,
 			KeybindingsSettings:        true,
 			ThreadStartIdempotency:     cfg.CreationIdempotencyAvailable(),
+			ThreadForkIdempotency:      cfg.CreationIdempotencyAvailable(),
 			FileInput:                  true,
 			MutationStatusV1:           true,
 			HistoryOutlineV1:           true,

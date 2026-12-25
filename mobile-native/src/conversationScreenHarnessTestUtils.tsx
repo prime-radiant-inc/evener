@@ -401,6 +401,8 @@ export async function mount(
 		// pending.
 		compacting = Promise.resolve(),
 		openedBy = undefined as "next" | undefined,
+		// The title the screen was opened by.
+		title = "Session",
 		// The bottom bar lays out as it would on a device (0pt here, so it
 		// leaves the transcript's geometry as it was); a test of what waits
 		// for that layout says false.
@@ -421,7 +423,7 @@ export async function mount(
 	const route = {
 		key: `conversation-${ref}`,
 		name: "Conversation",
-		params: { hubId: "hub-1", ref, title: "Session", ...(openedBy ? { openedBy } : {}) },
+		params: { hubId: "hub-1", ref, title, ...(openedBy ? { openedBy } : {}) },
 	} as unknown as ConversationScreenProps["route"];
 	navigationState.state = { index: 0, routes: [route] };
 	// Await mount-time accessibility and navigation reads, not the session

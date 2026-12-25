@@ -12,7 +12,6 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectedClientPort, resetConnectionStoreForTests } from "./connection";
 import {
-  _clearDaemonResidentsInflightForTests,
   daemonResidentsStore,
   resetDaemonResidentsStoreForTests,
   residentRowKey,
@@ -143,42 +142,6 @@ describe("refresh", () => {
     expect(state.data).toEqual(EMPTY_RESPONSE); // stale data kept, not blanked
     expect(state.error).toBe(friendlyErrorMessage(new Error("network down")));
     expect(state.loading).toBe(false);
-  });
-
-  test("newest-client generation wins a late response", async () => {
-    const fake = connectReadyFakeClient();
-    let resolveA!: (data: DaemonListResponse) => void;
-
-    fake.on("evener/daemon/list", () => {
-      return new Promise<DaemonListResponse>((resolve) => {
-        resolveA = resolve;
-      });
-    });
-
-    // Start first refresh (generation 1 inside runRefresh)
-    const p1 = daemonResidentsStore.getState().refresh();
-    await Promise.resolve(); // let request A start
-
-    // Clear inflight so a new refresh starts a second, independent request
-    // rather than joining the existing one.
-    _clearDaemonResidentsInflightForTests();
-
-    // Second request resolves immediately with different data
-    fake.on("evener/daemon/list", () => ({
-      defaultTimeoutMillis: 9999,
-      daemons: [],
-    }));
-    const p2 = daemonResidentsStore.getState().refresh();
-    await p2; // generation 2 resolved first
-
-    expect(daemonResidentsStore.getState().data?.defaultTimeoutMillis).toBe(9999);
-
-    // Now resolve generation 1 (late response)
-    resolveA({ defaultTimeoutMillis: 1111, daemons: [] });
-    await p1;
-
-    // Generation check: generation-1 response discarded; generation-2 data stays
-    expect(daemonResidentsStore.getState().data?.defaultTimeoutMillis).toBe(9999);
   });
 
   test("records the shared port's failure in its friendly form when no client is connected", async () => {

@@ -149,7 +149,9 @@ final class MutationDispatcher {
     }
 
     private func applyFailure(_ error: any Error, to record: MutationRecord) -> AttemptOutcome {
-        switch MutationFailureDisposition.classify(error, wireId: record.wireId, isStop: record.payload.isStop) {
+        switch MutationFailureDisposition.classify(
+            error, wireId: record.wireId, isClear: record.payload.isClear, isStop: record.payload.isStop
+        ) {
         case .nothingLeft:
             do { try store.settleApplied(record.clientMutationId) } catch { return .stop }
             return .advance

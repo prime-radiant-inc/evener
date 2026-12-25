@@ -110,14 +110,16 @@ function provide(
 	current: Session,
 	{
 		removeThrows,
+		saveThrows,
 		artifactsDir,
 		scratchDir,
-	}: { removeThrows?: string; artifactsDir?: string; scratchDir?: string } = {},
+	}: { removeThrows?: string; saveThrows?: string; artifactsDir?: string; scratchDir?: string } = {},
 ) {
 	const requests: { method: string; params: Record<string, unknown> }[] = [];
 	const client = {
 		request: async (method: string, params: Record<string, unknown>) => {
 			requests.push({ method, params });
+			if (method === "notes/human/set" && saveThrows) throw new Error(saveThrows);
 			if (method === "notes/human/set")
 				return {
 					note: params.note,
@@ -312,6 +314,63 @@ describe("your note (spec 8.8)", () => {
 		expect(editor(tree)).toBeUndefined();
 		expect(renderedText(tree)).toContain("keep the tests");
 		expect(markers(tree, "note-status")).toEqual([]);
+	});
+
+	it.each([
+		["ended", { status: { type: "ended" } as ThreadModel["status"] }],
+		["closed", { status: { type: "closed" } as ThreadModel["status"] }],
+		["not loaded", { status: { type: "notLoaded" } as ThreadModel["status"] }],
+		["restart required", { status: { type: "restartRequired" } as ThreadModel["status"] }],
+		["fenced for resume", { resumeRequired: true }],
+	])("keeps an unsaved note in view, read-only, while the session is %s and editable after", (_name, unwritable) => {
+		const current = session();
+		const { notes, requests } = provide(current);
+		const tree = sheet();
+		act(() => editor(tree)?.props.onChangeText("typed before the stop"));
+		const show = (next: Session) =>
+			act(() =>
+				notesHosts.provide(sheetKey(HUB, REF), owner, {
+					session: next,
+					notes,
+					saved: vi.fn(),
+					cwd: CWD,
+					title: "Fix race",
+				}),
+			);
+		show({ ...current, ...unwritable });
+		expect(editor(tree)).toBeUndefined();
+		expect(renderedText(tree)).toContain("typed before the stop");
+		expect(markers(tree, "empty-state")).not.toContain("nothingShared");
+		expect(markers(tree, "note-status")).toEqual([]);
+		show(current);
+		expect(editor(tree)?.props.value).toBe("typed before the stop");
+		expect(requests).toEqual([]);
+	});
+
+	it("keeps a failed save's words and its status in view in a read-only session, until the hub holds them", async () => {
+		const current = session({ humanNote: "saved before" });
+		const { notes } = provide(current, { saveThrows: "offline" });
+		notes.edit("never arrived");
+		await act(async () => void (await notes.flush()));
+		current.status = { type: "ended" } as ThreadModel["status"];
+		const tree = sheet();
+		expect(editor(tree)).toBeUndefined();
+		expect(renderedText(tree)).toContain("never arrived");
+		expect(renderedText(tree)).not.toContain("saved before");
+		expect(markers(tree, "note-status")).toEqual(["failed"]);
+		act(() => tree.unmount());
+		current.humanNote = "never arrived";
+		const again = sheet();
+		expect(renderedText(again)).toContain("never arrived");
+		expect(markers(again, "note-status")).toEqual([]);
+	});
+
+	it("shows the saved note in a read-only session when the unsaved one has no words", () => {
+		const current = session({ humanNote: "saved before" });
+		const { notes } = provide(current);
+		notes.edit("");
+		current.status = { type: "ended" } as ThreadModel["status"];
+		expect(renderedText(sheet())).toContain("saved before");
 	});
 
 	it("says No shared notes, and nothing else, for a read-only session with nothing saved", () => {

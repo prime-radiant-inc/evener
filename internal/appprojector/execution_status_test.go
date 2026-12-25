@@ -122,6 +122,7 @@ func TestProjectorEmitsNoHistory(t *testing.T) {
 		events.ToolCallOutputDeltaData{CallID: "call", Delta: "out"},
 		events.ToolCallEndData{ToolName: "shell", CallID: "call"},
 		events.ToolResultImagesPersistedData{CallIDs: []string{"call"}},
+		events.ToolCallRepairedData{ToolName: "shell", CallID: "call", Changes: []string{"alias"}},
 		events.SteeringInjectedData{Text: "steer"},
 		events.WarningData{Message: "warning"},
 		events.ErrorData{Error: "failure"},
@@ -215,5 +216,52 @@ func TestProjectModelRetryCarriesTheWaitIdentity(t *testing.T) {
 	wake := retryParams(events.ModelRetryData{Attempt: 1, DelayMS: 0, WaitStartedAt: 4})
 	if wake.WaitStartedAt != 4 || wake.ResumesAt != 0 {
 		t.Fatalf("wait wake = %+v, want the wait's stamp 4 and no resume instant", wake)
+	}
+}
+
+func TestProjectSessionNameChangedCarriesNameAndSource(t *testing.T) {
+	p := NewAppEventProjector("th_1", "local:th_1")
+
+	out := projectEvent(p, events.SessionNameChangedData{Name: "Fix the build", Source: "auto"})
+
+	if len(out) != 1 || out[0].Method != appwire.NotifyThreadNameChanged {
+		t.Fatalf("session name change = %+v, want one %s", out, appwire.NotifyThreadNameChanged)
+	}
+	got, ok := out[0].Params.(appwire.ThreadNameChangedParams)
+	if !ok {
+		t.Fatalf("params = %T, want ThreadNameChangedParams", out[0].Params)
+	}
+	want := appwire.ThreadNameChangedParams{ThreadID: "th_1", Ref: "local:th_1", Name: "Fix the build", Source: "auto"}
+	if got != want {
+		t.Fatalf("params = %+v, want %+v", got, want)
+	}
+}
+
+// A projector built without a thread id takes it from the first event it sees,
+// so every notification names the session that produced it.
+func TestProjectorWithoutThreadIDTakesItFromTheFirstEvent(t *testing.T) {
+	p := NewAppEventProjector("", "local:derived")
+	ev := events.New(events.ExecutionStartedData{TurnID: "t_1"})
+	ev.SessionID = "derived"
+
+	out := p.Project(ev)
+
+	if len(out) != 1 || out[0].Method != appwire.NotifyThreadStatusChanged {
+		t.Fatalf("notifications = %+v, want one thread/status/changed", out)
+	}
+	if got := out[0].Params.(appwire.ThreadStatusChangedParams).ThreadID; got != "derived" {
+		t.Fatalf("thread id = %q, want the first event's session", got)
+	}
+}
+
+// Only a shell job's end is announced; another kind of job finishing projects
+// nothing.
+func TestProjectJobFinishedIgnoresNonShellJobs(t *testing.T) {
+	p := NewAppEventProjector("th_1", "local:th_1")
+
+	out := projectEvent(p, events.JobFinishedData{JobID: "job_1", JobType: "delegate", Status: "completed"})
+
+	if len(out) != 0 {
+		t.Fatalf("non-shell job finish projected %+v, want nothing", out)
 	}
 }

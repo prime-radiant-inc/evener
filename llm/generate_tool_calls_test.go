@@ -22,7 +22,7 @@ type callInterval struct{ start, end time.Time }
 // goroutine is blocked. Calls launched together therefore cover the same
 // interval, and serialized calls abut exactly.
 func TestExecuteToolCallsRunsNeighbouringReadsTogetherAndTheRestAlone(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// groups holds the calls in order; the calls of one group run together,
@@ -152,5 +152,23 @@ func TestPrepareToolsPreservesTheNoArgumentDefinition(t *testing.T) {
 	// no-argument tool, so preserving nil must not cost argument checking.
 	if _, ok := idx["no_args"]; !ok {
 		t.Fatal("the no-argument tool must still be callable")
+	}
+}
+
+func TestPrepareToolsRejectsDefinitionsItCannotCompile(t *testing.T) {
+	t.Parallel()
+	cases := map[string]ToolDefinition{
+		"name with a hyphen":      {Name: "bad-name", Parameters: map[string]any{"type": "object"}},
+		"root is not an object":   {Name: "x", Parameters: map[string]any{"type": "array"}},
+		"invalid pattern":         {Name: "x", Parameters: map[string]any{"type": "object", "patternProperties": map[string]any{"[": map[string]any{}}}},
+		"schema is not JSON data": {Name: "x", Parameters: map[string]any{"type": "object", "default": make(chan int)}},
+	}
+	for name, def := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, _, err := prepareTools([]Tool{{Definition: def}}); err == nil {
+				t.Fatal("prepareTools accepted the definition")
+			}
+		})
 	}
 }
