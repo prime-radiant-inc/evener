@@ -69,9 +69,11 @@ const simIDs = 1 << 19
 
 type simID struct{ addr, id uint64 }
 
+func simOnHeap(x uint64) bool { return x>>36 == 0xc000000000>>36 }
+
 //go:nosplit
 func simHashKey(x uint64) uint64 {
-	if x>>36 != 0xc000000000>>36 || sim.ids == nil {
+	if !simOnHeap(x) || sim.ids == nil {
 		return x
 	}
 	i := (x * 0x9e3779b97f4a7c15) >> (64 - 19)
@@ -91,6 +93,10 @@ func simHashKey(x uint64) uint64 {
 		i = (i + 1) % simIDs
 	}
 }
+
+//go:linkname maps_simHashKey internal/runtime/maps.simHashKey
+//go:nosplit
+func maps_simHashKey(x uint64) uint64 { return simHashKey(x) }
 
 func simInit() {
 	sim.ids = (*[simIDs]simID)(persistentalloc(unsafe.Sizeof([simIDs]simID{}), 8, &memstats.other_sys))
@@ -498,6 +504,9 @@ func simTrap(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, errno uintptr, done 
 func sim_enable(now int64) {
 	if gomaxprocs != 1 {
 		throw("simulation needs GOMAXPROCS=1")
+	}
+	if !simOnHeap(uint64(uintptr(unsafe.Pointer(getg())))) {
+		throw("the heap is not where simHashKey looks for it")
 	}
 	sim.on = true
 	if sim.dead == nil {
