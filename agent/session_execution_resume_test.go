@@ -3,14 +3,19 @@ package agent
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -18,17 +23,29 @@ import (
 // a new session, as a restarted daemon would.
 func restoreExecutionSession(t *testing.T, stateDir, id string) *Session {
 	t.Helper()
+	return restoreExecutionSessionWith(t, stateDir, id, &executionAdapter{})
+}
+
+func restoreExecutionSessionWith(t *testing.T, stateDir, id string, adapter *executionAdapter) *Session {
+	t.Helper()
+	return restoreExecutionSessionOn(t, stateDir, id, adapter, nil)
+}
+
+// restoreExecutionSessionOn is restoreExecutionSessionWith for a restore that
+// attached may give another disk before it records anything.
+func restoreExecutionSessionOn(t *testing.T, stateDir, id string, adapter llm.ProviderAdapter, attached func(*Session)) *Session {
+	t.Helper()
 	meta, err := schema.LoadSessionMeta(stateDir, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := llm.NewClient()
-	client.Register(&executionAdapter{})
+	client.Register(adapter)
 	restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{
 		StateDir:       stateDir,
 		LLMRetryPolicy: &llm.RetryPolicy{MaxRetries: 2},
 		LLMSleep:       func(context.Context, time.Duration) error { return nil },
-		testOnly:       testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		testOnly:       testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true, restoredTranscriptAttached: attached},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -480,5 +497,529 @@ func TestRecoverClientMutationFailuresOwnBranchCompletesOnlyOnce(t *testing.T) {
 	defer restored.Close()
 	if got := completionsOf(transcriptTurnsOf(t, restored), started.Turn.ID); len(got) != 1 || got[0] != schema.TurnFailed {
 		t.Fatalf("completions after the restore = %v, want exactly one failed", got)
+	}
+}
+
+// crashImageAt returns the directory that receives a copy of s's state as it
+// stands the moment the first entry matching cut is in the transcript: what a
+// daemon killed right there leaves behind.
+func crashImageAt(t *testing.T, s *Session, cut func(schema.Turn) bool) string {
+	t.Helper()
+	image := filepath.Join(t.TempDir(), "crashed")
+	taken := false
+	s.SetTranscriptRecordedFunc(func(rec transcript.Record) {
+		if !taken && cut(rec.Turn) {
+			taken = true
+			copyCrashImage(t, s.stateDir, image)
+		}
+	})
+	return image
+}
+
+// recordedMessage matches the COMMUNICATE entry of one call.
+func recordedMessage(callID string) func(schema.Turn) bool {
+	return func(turn schema.Turn) bool {
+		return turn.Kind == schema.TurnCommunicate && turn.Communicate.CallID == callID
+	}
+}
+
+func recordedKind(kind schema.TurnKind) func(schema.Turn) bool {
+	return func(turn schema.Turn) bool { return turn.Kind == kind }
+}
+
+func sayCall(id, content, next string) llm.ToolCallData {
+	return communicateCallArgs(id, map[string]any{"content": content, "next": next})
+}
+
+// countingAdapter answers every model call and counts them.
+func countingAdapter(calls *int) *executionAdapter {
+	adapter := &executionAdapter{}
+	for range 4 {
+		adapter.script(func(context.Context) (llm.Response, error) {
+			*calls++
+			return agenttest.CommunicateResponse(true, "the next answer"), nil
+		})
+	}
+	return adapter
+}
+
+// toolRound is a model round that makes calls.
+func toolRound(calls ...llm.ToolCallData) func(context.Context) (llm.Response, error) {
+	return func(context.Context) (llm.Response, error) { return agenttest.ToolCallResponse(calls...), nil }
+}
+
+// firstInputTurn is the turn that recorded the transcript's first user input.
+func firstInputTurn(t *testing.T, turns []schema.Turn) string {
+	t.Helper()
+	i := slices.IndexFunc(turns, func(turn schema.Turn) bool { return turn.Kind == schema.TurnUserInput })
+	if i < 0 {
+		t.Fatal("no user input recorded")
+	}
+	return turns[i].TurnID
+}
+
+// spanKinds is the kinds of the entries recorded in turnID, in order.
+func spanKinds(turns []schema.Turn, turnID string) []schema.TurnKind {
+	var kinds []schema.TurnKind
+	for _, turn := range turns {
+		if turn.TurnID == turnID {
+			kinds = append(kinds, turn.Kind)
+		}
+	}
+	return kinds
+}
+
+// A turn whose final answer is in the transcript is over, wherever the crash
+// fell after it. Resume records what the crash cut off, asks the model for
+// nothing, and leaves the message settled; the next message runs as a turn of
+// its own, after a model history that says the answer was delivered.
+func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
+	bareReply := func(context.Context) (llm.Response, error) {
+		return llm.Response{Message: llm.Assistant("the answer"), Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, nil
+	}
+	end, more, ask := schema.CommunicateNextSendAndEndTurn, schema.CommunicateNextSendAndContinue, schema.CommunicateNextSendAndAwaitAnswer
+	for name, tc := range map[string]struct {
+		round func(context.Context) (llm.Response, error)
+		cut   func(schema.Turn) bool
+		// delivered is the verdict the model reads for each delivered message's
+		// call; unknown is the calls whose outcome the crash took.
+		delivered map[string]bool
+		unknown   []string
+		state     SessionState
+		// send runs the input; the default is a client's start.
+		send func(*testing.T, *Session)
+	}{
+		"before the tool results": {
+			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
+		},
+		"before the completion": {
+			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnToolResults),
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
+		},
+		"after the completion": {
+			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
+		},
+		"the answer to a queued message": {
+			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
+			send: func(t *testing.T, s *Session) {
+				if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "cm-answered", Input: clientMutationInput("answer me", nil, nil)}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		"the answer to input no client owns": {
+			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
+			send: func(t *testing.T, s *Session) {
+				if _, err := s.ProcessInput(context.Background(), "answer me", nil); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		"an answer that waits for the user": {
+			round: toolRound(sayCall("c1", "which one?", ask)), cut: recordedMessage("c1"),
+			delivered: map[string]bool{"c1": true}, state: SessionAwaiting,
+		},
+		"an answer beside a posted question": {
+			round: toolRound(sayCall("c1", "the answer", end), askUserCall("c2", askUserArgsValid())), cut: recordedKind(schema.TurnToolResults),
+			delivered: map[string]bool{"c1": true}, state: SessionAwaiting,
+		},
+		"progress and answer in one round": {
+			round: toolRound(sayCall("c1", "nearly there", more), sayCall("c2", "the answer", end)), cut: recordedMessage("c2"),
+			delivered: map[string]bool{"c1": true, "c2": true}, state: SessionIdle,
+		},
+		"a second answer recorded": {
+			round: toolRound(sayCall("c1", "the answer", end), sayCall("c2", "another", end)), cut: recordedMessage("c2"),
+			delivered: map[string]bool{"c1": true, "c2": false}, state: SessionIdle,
+		},
+		"a second answer never made": {
+			round: toolRound(sayCall("c1", "the answer", end), sayCall("c2", "another", end)), cut: recordedMessage("c1"),
+			delivered: map[string]bool{"c1": true}, unknown: []string{"c2"}, state: SessionIdle,
+		},
+		"a reply without a tool call": {
+			round: bareReply, cut: recordedKind(schema.TurnAssistant), state: SessionIdle,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, adapter := newExecutionSession(t)
+			image := crashImageAt(t, s, tc.cut)
+			adapter.script(tc.round)
+			if tc.send != nil {
+				tc.send(t, s)
+			} else {
+				acceptStart(t, s, "cm-answered")
+			}
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatal(err)
+			}
+			id := s.ID()
+			s.Close()
+
+			calls := 0
+			restored := restoreExecutionSessionWith(t, image, id, countingAdapter(&calls))
+			if err := runAcceptedInput(restored); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 0 {
+				t.Errorf("resume called the model %d times for an answered turn", calls)
+			}
+			if got := restored.State(); got != tc.state {
+				t.Errorf("state after resume = %q, want %q", got, tc.state)
+			}
+			turns := transcriptTurnsOf(t, restored)
+			turnID := firstInputTurn(t, turns)
+			_, spans := entriesByTurn(turns)
+			requireExecution(t, spans[turnID], schema.TurnCompleted)
+			kinds := spanKinds(turns, turnID)
+			if slices.Contains(kinds, schema.TurnReopen) {
+				t.Errorf("the answered turn was reopened: %v", kinds)
+			}
+			requireToolOutcomes(t, turns, tc.delivered, tc.unknown)
+			answers := 0
+			for _, turn := range turns {
+				for callID := range tc.delivered {
+					if verdict := apptranscript.CommunicateTerminalAccepted(turn, callID); verdict != nil && *verdict {
+						answers++
+					}
+				}
+			}
+			if want := min(len(tc.delivered), 1); answers != want {
+				t.Errorf("the answered turn holds %d accepted answers, want %d", answers, want)
+			}
+			restored.mu.Lock()
+			history := slices.Clone(restored.history)
+			restored.mu.Unlock()
+			requireToolOutcomes(t, history, tc.delivered, tc.unknown)
+
+			acceptStart(t, restored, "cm-next")
+			if err := runAcceptedInput(restored); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 {
+				t.Errorf("the next message made %d model calls, want 1", calls)
+			}
+			restored.Close()
+			again := transcriptTurnsOf(t, restoreExecutionSession(t, image, id))
+			if got := spanKinds(again, turnID); !slices.Equal(got, kinds) {
+				t.Errorf("a second resume changed the answered turn from %v to %v", kinds, got)
+			}
+		})
+	}
+}
+
+// requirePairedToolCalls checks what a provider checks: a request's tool results
+// stand right behind the message that made their calls, one for each call.
+func requirePairedToolCalls(t *testing.T, messages []llm.Message) {
+	t.Helper()
+	open := map[string]bool{}
+	for i, message := range append(slices.Clone(messages), llm.Message{}) {
+		results := false
+		for _, part := range message.Content {
+			if part.ToolResult == nil {
+				continue
+			}
+			results = true
+			if !open[part.ToolResult.ToolCallID] {
+				t.Errorf("message %d answers %s, which the message before it did not call", i, part.ToolResult.ToolCallID)
+			}
+			delete(open, part.ToolResult.ToolCallID)
+		}
+		if results {
+			continue
+		}
+		if len(open) != 0 {
+			t.Errorf("message %d follows calls with no result: %v", i, open)
+		}
+		open = map[string]bool{}
+		for _, call := range assistantToolCalls(message) {
+			open[call.ID] = true
+		}
+	}
+}
+
+// A daemon can die at any point of the recovery that finishes an answered turn,
+// and a disk can refuse the recovery's entries while the session goes on. The
+// next restore finishes the turn: it ends once, never runs again, and leaves a
+// history the provider takes.
+func TestResumeFinishesAnAnsweredTurnAnEarlierResumeLeftOpen(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		// refused is the first entry the recovery could not record.
+		refused schema.TurnKind
+		// later is whether another message ran before the next restore.
+		later bool
+	}{
+		"before its tool results":                    {refused: schema.TurnToolResults},
+		"before its tool results, a message later":   {refused: schema.TurnToolResults, later: true},
+		"before its completion":                      {refused: schema.TurnCompletion},
+		"before its completion, and a message later": {refused: schema.TurnCompletion, later: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, adapter := newExecutionSession(t)
+			image := crashImageAt(t, s, recordedMessage("c1"))
+			adapter.script(toolRound(sayCall("c1", "the answer", schema.CommunicateNextSendAndEndTurn)))
+			acceptStart(t, s, "cm-answered")
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatal(err)
+			}
+			id := s.ID()
+			s.Close()
+
+			model, asked := &agenttest.ModelTrackingAdapter{Provider: "openai", Respond: func(llm.Request) (llm.Response, error) {
+				return agenttest.CommunicateResponse(true, "done"), nil
+			}}, 0
+			run := func(s *Session, messages ...string) {
+				t.Helper()
+				for _, message := range messages {
+					acceptStart(t, s, message)
+				}
+				if err := runAcceptedInput(s); err != nil {
+					t.Fatal(err)
+				}
+				asked += len(messages)
+				if got := len(model.Requests()); got != asked {
+					t.Errorf("%d model calls, want %d: one for each later message", got, asked)
+				}
+			}
+			resumed := restoreExecutionSessionOn(t, image, id, model, func(s *Session) {
+				refuseEntries(t, s, tc.refused)
+			})
+			answered := firstInputTurn(t, transcriptTurnsOf(t, resumed))
+			if ends := completionsOf(transcriptTurnsOf(t, resumed), answered); len(ends) != 0 {
+				t.Fatalf("setup: the refused recovery left the completions %v", ends)
+			}
+			if owed := resumed.clientMutations.snapshot(); len(owed.PendingExecutions) != 0 || len(owed.InputQueue) != 0 || owed.ActiveTurnID != "" {
+				t.Errorf("the refused recovery left pending %v, queue %v, active turn %q, want nothing owed", owed.PendingExecutions, owed.InputQueue, owed.ActiveTurnID)
+			}
+			refuseEntries(t, resumed, "") // the disk takes every entry again
+			if tc.later {
+				run(resumed, "cm-later")
+			}
+
+			for range 2 {
+				killed := filepath.Join(t.TempDir(), "killed")
+				copyCrashImage(t, resumed.stateDir, killed)
+				resumed.Close()
+				resumed = restoreExecutionSessionOn(t, killed, id, model, nil)
+				run(resumed)
+				turns := transcriptTurnsOf(t, resumed)
+				if ends := completionsOf(turns, answered); !slices.Equal(ends, []schema.TurnCompletionStatus{schema.TurnCompleted}) {
+					t.Errorf("completions of the answered turn = %v, want one completed", ends)
+				}
+				if kinds := spanKinds(turns, answered); slices.Contains(kinds, schema.TurnReopen) {
+					t.Errorf("the answered turn was reopened: %v", kinds)
+				}
+			}
+			run(resumed, "cm-next")
+			for _, request := range model.Requests() {
+				requirePairedToolCalls(t, request.Messages)
+			}
+		})
+	}
+}
+
+// stopRunningTurn accepts a Stop of the running turn, as a daemon does: the
+// Stop cancels the turn and settles only once it has unwound.
+func stopRunningTurn(t *testing.T, s *Session, cancel func(), ended <-chan struct{}) {
+	fenced, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { <-done })
+	go func() {
+		defer close(done)
+		if _, err := s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "cm-stop"}, func() {
+			cancel()
+			close(fenced)
+			<-ended
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	<-fenced
+}
+
+// Input accepted after the answer is not part of it: a steer runs as its own
+// turn, and a Stop still ends the turn it names, which nothing runs again.
+func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// accept takes the input in; cancel ends the running turn's context, and
+		// ended is closed once the turn has unwound.
+		accept func(t *testing.T, s *Session, cancel func(), ended <-chan struct{})
+		// cut is the entry behind the input the crash falls after; nil is right
+		// after the input, inside the answer's round.
+		cut    func(schema.Turn) bool
+		status schema.TurnCompletionStatus
+		calls  int
+	}{
+		"a steer": {
+			accept: func(t *testing.T, s *Session, _ func(), _ <-chan struct{}) {
+				if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
+					ClientMutationID: "cm-steer", Input: clientMutationInput("and then?", nil, nil),
+				}); err != nil {
+					t.Error(err)
+				}
+			},
+			status: schema.TurnCompleted, calls: 1,
+		},
+		"a Stop": {accept: stopRunningTurn, status: schema.TurnInterrupted},
+		// The message is settled before the stopped turn records its end.
+		"a Stop that settled the message": {
+			accept: stopRunningTurn,
+			cut:    func(turn schema.Turn) bool { return turn.SteeringKind == events.SteeringKindInterrupted },
+			status: schema.TurnInterrupted,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, adapter := newExecutionSession(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ended := make(chan struct{})
+			image := filepath.Join(t.TempDir(), "crashed")
+			if tc.cut != nil {
+				image = crashImageAt(t, s, tc.cut)
+			}
+			// A call behind the answer holds its round open.
+			s.registerTool("crash_point", "", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
+				tc.accept(t, s, cancel, ended)
+				if tc.cut == nil {
+					copyCrashImage(t, s.stateDir, image)
+				}
+				return "ok", nil
+			})
+			adapter.script(toolRound(
+				sayCall("c1", "the answer", schema.CommunicateNextSendAndEndTurn),
+				llm.ToolCallData{ID: "c2", Name: "crash_point", Arguments: []byte(`{}`), Type: "function"},
+			))
+			acceptStart(t, s, "cm-answered")
+			_, _, _ = s.ProcessClientMutationStart(ctx, nil) // the Stop cuts it short
+			close(ended)
+			id := s.ID()
+			s.Close()
+
+			calls := 0
+			restored := restoreExecutionSessionWith(t, image, id, countingAdapter(&calls))
+			if err := runAcceptedInput(restored); err != nil {
+				t.Fatal(err)
+			}
+			if calls != tc.calls {
+				t.Errorf("resume made %d model calls, want %d", calls, tc.calls)
+			}
+			turns := transcriptTurnsOf(t, restored)
+			answered := firstInputTurn(t, turns)
+			if got := completionsOf(turns, answered); len(got) != 1 || got[0] != tc.status {
+				t.Errorf("completions of the answered turn = %v, want one %s", got, tc.status)
+			}
+			if kinds := spanKinds(turns, answered); slices.Contains(kinds, schema.TurnReopen) {
+				t.Errorf("the answered turn was reopened: %v", kinds)
+			}
+			for _, turn := range turns {
+				if turn.ClientMutationID == "cm-steer" && turn.TurnID == answered {
+					t.Error("the steer was recorded inside the answered turn")
+				}
+			}
+			if s := restored.clientMutations.snapshot(); len(s.PendingExecutions) != 0 || s.InterruptFence != nil {
+				t.Errorf("work left after resume = %+v, fence %+v", s.PendingExecutions, s.InterruptFence)
+			}
+		})
+	}
+}
+
+// A turn that has not settled an answer runs again under its own name: its
+// last message left it working, a question asked beside the answer was never
+// posted, or a Stop hook had not decided on the answer yet and may have sent
+// the turn on.
+func TestResumeRunsAgainATurnWithNoSettledAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		next     string
+		beside   []llm.ToolCallData
+		stopHook bool
+		cut      func(schema.Turn) bool
+	}{
+		"an answer beside a question not yet posted":   {next: schema.CommunicateNextSendAndEndTurn, beside: []llm.ToolCallData{askUserCall("c2", askUserArgsValid())}, cut: recordedMessage("c1")},
+		"a progress message":                           {next: schema.CommunicateNextSendAndContinue, cut: recordedMessage("c1")},
+		"an answer a Stop hook was about to see":       {next: schema.CommunicateNextSendAndEndTurn, stopHook: true, cut: recordedMessage("c1")},
+		"an answer a Stop hook had not yet decided on": {next: schema.CommunicateNextSendAndEndTurn, stopHook: true, cut: recordedKind(schema.TurnToolResults)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var plugins []string
+			if tc.stopHook {
+				plugins = append(plugins, hookPluginDirForEvent(t, string(plugin.HookStop), "true"))
+			}
+			s, adapter := newExecutionSession(t, plugins...)
+			image := crashImageAt(t, s, tc.cut)
+			adapter.script(toolRound(append([]llm.ToolCallData{sayCall("c1", "a message", tc.next)}, tc.beside...)...))
+			acceptStart(t, s, "cm-open")
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatal(err)
+			}
+			id := s.ID()
+			s.Close()
+
+			// The second resume follows a crash right behind the next tool
+			// results the first one records.
+			for resume := range 2 {
+				calls := 0
+				restored := restoreExecutionSessionWith(t, image, id, countingAdapter(&calls))
+				image = crashImageAt(t, restored, recordedKind(schema.TurnToolResults))
+				if err := runAcceptedInput(restored); err != nil {
+					t.Fatal(err)
+				}
+				if calls != 1 {
+					t.Errorf("resume %d made %d model calls, want 1", resume, calls)
+				}
+				turns := transcriptTurnsOf(t, restored)
+				open := firstInputTurn(t, turns)
+				if kinds := spanKinds(turns, open); !slices.Contains(kinds, schema.TurnReopen) {
+					t.Errorf("resume %d did not reopen the open turn: %v", resume, kinds)
+				}
+				if got := completionsOf(turns, open); len(got) != 1 || got[0] != schema.TurnCompleted {
+					t.Errorf("completions of the open turn after resume %d = %v, want one completed", resume, got)
+				}
+				// The model reads that the message was delivered, and nobody that
+				// the turn ended with it.
+				requireToolOutcomes(t, turns, map[string]bool{"c1": true}, nil)
+				for _, turn := range turns {
+					if verdict := apptranscript.CommunicateTerminalAccepted(turn, "c1"); verdict != nil {
+						t.Errorf("resume %d gave the message of a turn that ran on the verdict %v", resume, *verdict)
+					}
+				}
+				restored.Close()
+			}
+		})
+	}
+}
+
+// requireToolOutcomes checks that turns hold exactly one result for each call:
+// the communicate verdict of each delivered call, and an error for each call
+// whose outcome is unknown.
+func requireToolOutcomes(t *testing.T, turns []schema.Turn, delivered map[string]bool, unknown []string) {
+	t.Helper()
+	results := map[string][]*llm.ToolResultData{}
+	for _, turn := range turns {
+		if turn.Kind != schema.TurnToolResults {
+			continue
+		}
+		for _, part := range turn.Message.Content {
+			if part.ToolResult != nil {
+				results[part.ToolResult.ToolCallID] = append(results[part.ToolResult.ToolCallID], part.ToolResult)
+			}
+		}
+	}
+	for id, accepted := range delivered {
+		got := results[id]
+		if len(got) != 1 || got[0].IsError {
+			t.Errorf("results of %s = %+v, want one success", id, got)
+			continue
+		}
+		if state, ok := schema.DecodeCommunicateToolState(got[0].ToolState); !ok || state.Accepted == nil || *state.Accepted != accepted {
+			t.Errorf("verdict of %s = %s, want accepted %v", id, got[0].ToolState, accepted)
+		}
+	}
+	for _, id := range unknown {
+		if got := results[id]; len(got) != 1 || !got[0].IsError {
+			t.Errorf("results of %s = %+v, want one error", id, got)
+		}
 	}
 }

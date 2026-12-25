@@ -140,13 +140,33 @@ present. Full delegate, job, and watch history stays on the
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
 A stored outline belongs to the projection that produced it, so a projection
 bump that changes a stored outline rebuilds the index from the journal
-and transcript instead of serving the older row.
+and transcript instead of serving the older row. The whole index is derived:
+a read that meets damage, through any view, has it thrown away and rebuilt.
+Damage is a record or a string it names that is blank or lies past what the
+index counts, and a call id other than the one in the transcript entry it was
+taken from, without which a finished command would go on running. What an
+interrupted extension left past those counts is none: the next one takes the
+index up where they end. A live session's read waits for the rebuild and
+answers; a hub's read of a saved session answers `transcriptIndexRebuilding`
+while its background repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
-fragment read instead of an outline view. A hub forwarding an outline request
+fragment read instead of an outline view. After a resync that window names no
+changes to the older pages the iPhone holds. They stay on screen while the phone
+reads them again and merges what changed in place, and the reread stays owed
+until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
+cut before the missed frames names those changes, and a full read for message
+reconciliation does not stand in for it. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
 full window.
+The hub returns that refusal even when the first read could not route the
+session and only a roster refresh found its owner. For a subscribing read, any
+other error that owner answers with, such as an index it is rebuilding, reaches
+the client too, which then reads the full view or retries and keeps its
+subscription. A read without a subscription falls back to saved history on
+those errors. Saved history also answers when that owner disappears before the
+retry or no daemon serves the session.
 
 ## Manager bounded transcript reads
 
@@ -174,6 +194,50 @@ Clear keeps the workspace ref but starts a new session. When a local live read
 names only the ref, the hub uses the responding session's journal for saved
 titles and turns. An explicit thread ID still selects its own journal.
 
+The replacement's metadata records the ref it took over (`workspace_ref`)
+before the daemon moves its rendezvous marker. Every replacement keeps that
+record, so a conversation is the session that opened it and all that claim its
+ref, and the newest claim says which one answers. A daemon that resumes the
+replacement serves the same ref, so a conversation stays cleared through a
+daemon exit, a crash and a hub restart.
+
+One function decides which session is current (`conversationSessions` in
+`cmd/evener-hub/internal/hubcore`): the one a live daemon serves the ref with,
+else the newest saved claim. Reads by the ref, or by the ref and the thread ID
+it repeats, resume, fork, rename, the Board, the thread list and messages from
+other sessions all reach that session, and a message is refused for age by that
+session's age. A cleared session has no row and no search result of its own;
+its journal stays on disk and readable by its thread ID. A replacement that was
+cleared in turn also stays readable by the ref its own ID forms, as history
+only: a resume under that ref starts the newest session. Deleting the
+conversation, by its ref or by the ID of the session that answers for it,
+removes every session it moved through; deleting a replacement that was cleared
+in turn removes that session alone. A question about what one
+session recorded, such as the receipt of a message, the outcome of a scheduled
+run or the rest of a truncated item, names that session and is answered from its
+journal, also when the ref repeats the ID.
+
+A claim is worth nothing while another session serves the conversation. When a
+Clear is abandoned its claim is withdrawn; a withdrawal that the disk refuses
+stands in memory and is repeated when the daemon stops. A daemon that resumes a
+session withdraws the claims that would outrank it, which covers a daemon that
+died between the claim and the swap. A claim whose session still has a live
+process is left to that process.
+
+A daemon can also die after the swap and before it announces the replacement.
+Its marker then names the replacement, so the hub reads that session's record
+before it tells subscribers to read again. Subscriptions belong to the ref or
+thread a client named, not to the session that answers. Whatever the hub itself
+tells the readers of a conversation, such as a resync or a new name, reaches both.
+A new name for a replacement that was cleared in turn is news to the readers of
+that session alone.
+
+A daemon from before `workspace_ref` drops the record when it resumes a
+replacement and saves it. The conversation then returns to the newest session
+that still claims it, or to the one that opened it, and stays there; the
+replacement keeps its content under its own row. A daemon that withdrew the
+older claim at each Clear leaves the sessions in between with rows of their own.
+
 Window and item cursors are hub-owned and bind the requested ref, source
 incarnation and projection. The client sends the requested ref with a cursor,
 and the hub checks that binding. A saved item's retained entry also records
@@ -181,7 +245,7 @@ the session whose journal supplied the item. A local fetch opens that
 journal, a forwarded fetch names it to the owning hub, and the requested ref
 still selects the owner. A read that named no thread of its own records none, so
 its fetch stays ref-only and the owning hub resolves its stable ref itself —
-including a cleared ref onto its live replacement. Window continuations retain
+including a cleared ref onto its replacement. Window continuations retain
 the original selection
 and bounds. A settled truncated item can carry a version-fenced fetch cursor.
 Before measuring or truncating a Manager window, the hub applies its visible image
@@ -376,6 +440,14 @@ ID, so the reader sees one copy throughout. Only the end waits for publication.
 New deltas and resets continue, and a round with no recorded replacement ends
 immediately. A history resync replaces the overlay along with the recorded view.
 
+A subagent that is used again, after its idle runtime was unloaded or its
+session closed, continues the history its readers hold. The daemon's updates go
+on from the last row it sent for that subagent, so they include the message the
+subagent was given, although that is recorded before the new runtime's first
+event. Readers keep what they hold and are not asked to read again. The
+[history registry](../../server/thread_histories.go) carries that position from
+one runtime to the next.
+
 Recording an entry also drops the live fragments the daemon has yet to publish
 for it. A reply recorded before its first fragment is published has no live
 preview, and readers see it once, from `history/updated`.
@@ -445,6 +517,43 @@ Keeping both paths carries two response contracts and two merge policies;
 remove that compatibility path only when legacy methods and their clients are
 retired together.
 
+## Older pages after a re-read
+
+A client holds an unbroken run of rows down from the live end and one cursor
+for what is older. A latest-window read that merges into held rows returns a
+cursor of its own, for the rows below its window. One rule decides which of
+the two continues
+([`olderFrontier.ts`](../../appwire-client/typescript/olderFrontier.ts)):
+
+- The held cursor, or the held end of history, continues while held rows reach
+  further back than the window and the window's first row is one of them. It
+  points below everything held, so nothing is loaded twice.
+- The read's cursor continues when the window reaches at least as far back,
+  or when a hub refused the held cursor. A hub names cursors for its own run,
+  so a restart refuses every earlier one. A cursor counts as good until it is
+  refused.
+- The read's cursor also continues when the window has older history but its
+  first row is not held: rows may be missing between the two. The held rows
+  stay on screen, and the client sets their own cursor or end of history
+  aside. Once a page reaches the newest row below the gap, the one set aside
+  continues again. Gaps nest, newest first. Paging by position, for a saved
+  view or for trimmed rows, starts above the newest gap.
+
+A refused page re-reads the latest window and asks again in the same scroll
+with the read's cursor. A second refusal ends the attempt; the next scroll
+starts over. A `deltaOnly` answer carries no cursor, so the browser's outline
+read after a refusal names no `heldSnapshot`. If the record grew past what the
+browser holds, that window cannot tell which rows outside it changed: a second
+read names the held snapshot and brings the changes, and the demand that is left
+renews the cursor. The rows held below the window stay on screen, also in the
+browser cache. When the thread
+advertises `pageBefore`, the request also names the oldest of them as `before`,
+which moves the cursor past them. Any other hub pages down through them, and
+each row merges into the copy already held.
+
+When a page or a read comes from the saved index as a fallback, the live cursor
+is kept for the live view's return.
+
 ## Browser transcript cache
 
 The browser caches recorded history by session, turn and item. The
@@ -467,7 +576,9 @@ optional companion document
 path for a skill call, or the scoped path for a memory read. Each label field
 holds up to 120 UTF-8 bytes and works offline. A completed compaction with an
 omitted result still offers a disclosure. Opening it shows the cached detail
-if available, or fetches it when connected.
+if available, or fetches it when connected. An agent-note update works the same
+way. A cleared note keeps its stored empty value in the row, so its summary
+still says the note was cleared and it offers no empty disclosure.
 For a task update, the row keeps up to 160 bytes of its folded label. Readers
 can see a status change or a new note offline; successful read-only calls and
 calls that only repeat the current status stay hidden.
@@ -646,7 +757,9 @@ its version is current. It never writes into the thread model: callers layer
 resident bodies over outline items. Pins keep a body resident for a viewport,
 an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
-leaves the outline row readable and retries on the next demand. Fetched bodies
+leaves the outline row readable. An open disclosure
+[keeps asking](browser-data-flows.md#from-recorded-history-to-pixels);
+other rows ask again on their next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees. Outline capture compares the accepted model with the
 previous accepted model, skipping shared turns and item arrays and queueing
@@ -862,11 +975,22 @@ fsync settles, and only a partial line poisons the writer — because a whole
 line is a record every reader finds. There is no per-outcome rule set and no
 poisoned-transcript dead end: the writer settles every rollback outcome
 itself, and reopening the transcript rebuilds the writer from the complete
-records the file still holds, truncating a torn tail a crash may have left. A
+records the file still holds, truncating a torn tail a crash may have left.
+Until then the transcript reads as it stands: wherever a crash ended it, inside
+a line or between a call and its result, readers serve its complete lines, and
+at most one index repair makes every later read work. A
+record whose sync waits for the writer's interval is synced when the interval
+ends, although nothing follows it: a tool that runs for minutes does not leave
+the answer before it exposed to a power loss. A disk that refuses that sync is
+reported once and asked again, at a growing distance, until the debt is settled.
+A compaction is one write: its markers, the copies of the turns it keeps and its
+steering are recorded together or not at all. One that a crash cut off inside a
+line is not recorded: readers leave its complete lines out too, and the next
+resume takes them out of the file and goes on from before the compaction, so
+every message it would have kept is still there. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
-history; the fold's replay tail and merged-back turns are re-appended only
-after their marker lands. A served session fails closed — one diagnostic,
+history. A served session fails closed — one diagnostic,
 every later input refused — only when the transcript can no longer record what
 it announces (a COMMUNICATE message or a turn completion was not recorded);
 ordinary append failures keep the session running with a warning. The retained

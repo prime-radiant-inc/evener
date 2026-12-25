@@ -48,6 +48,7 @@ extension ThreadModel {
             ?? thread.turns.first(where: { $0.status == ThreadWireValues.Status.inProgress })?.id
         queue = evener.queue
         pendingMutations = evener.pendingMutations
+        waitingInputUnknown = evener.waitingInputUnknown
         conversationProvenance = evener.conversationProvenance
         tasks = evener.tasks
         if let diagnostics = evener.diagnostics {
@@ -67,13 +68,12 @@ extension ThreadModel {
         humanNote = evener.humanNote
         agentNote = evener.agentNote
         sessionUrls = evener.sessionUrls
-        contextUsed = evener.contextUsed
-        contextWindow = evener.contextWindow
-        contextPressure = evener.contextPressure
-        contextAssumed = evener.contextAssumed
-        compactionThreshold = evener.compactionThreshold
-        usage = evener.usage
-        cost = evener.cost.nonEmpty
+        apply(
+            ThreadMeters(
+                contextPressure: evener.contextPressure, contextUsed: evener.contextUsed,
+                contextWindow: evener.contextWindow, contextAssumed: evener.contextAssumed,
+                compactionThreshold: evener.compactionThreshold, usage: evener.usage, cost: evener.cost,
+                workMillis: evener.workMillis, activeTurnStartedAt: evener.activeTurnStartedAt))
         // Absent is "nobody counted", never 0.
         failedToolCalls = evener.failedToolCalls
         // A usage-limit wait installs only when the summary carries its stamp;
@@ -83,8 +83,6 @@ extension ThreadModel {
             quotaWaitStartedAt = failure.waitStartedAt
         }
         access = evener.access
-        workMillis = evener.workMillis
-        activeTurnStartedAt = wireInstant(milliseconds: evener.activeTurnStartedAt)
         lastTurnEndedAt = wireInstant(milliseconds: evener.lastTurnEndedAt)
         reasoningEffortLevels = evener.reasoningEffortLevels
         supportsReasoning = evener.supportsReasoning
@@ -94,6 +92,28 @@ extension ThreadModel {
         projectPath = thread.projectPath.nonEmpty
         createdAt = wireInstant(seconds: thread.createdAt)
         updatedAt = wireInstant(seconds: thread.updatedAt)
+    }
+
+    /// Keeps the waiting input `held` shows for the same thread when the read
+    /// behind this model could not tell what waits.
+    mutating func keepWaitingInput(of held: ThreadModel) {
+        guard waitingInputUnknown, held.threadId == threadId else { return }
+        queue = held.queue
+        pendingMutations = held.pendingMutations
+    }
+
+    /// Installs the figures a turn moves, complete: a read and a status frame
+    /// carry the same ones, and one left out is one the session has not got.
+    mutating func apply(_ meters: ThreadMeters) {
+        contextUsed = meters.contextUsed
+        contextWindow = meters.contextWindow
+        contextPressure = meters.contextPressure
+        contextAssumed = meters.contextAssumed
+        compactionThreshold = meters.compactionThreshold
+        usage = meters.usage
+        cost = meters.cost.nonEmpty
+        workMillis = meters.workMillis
+        activeTurnStartedAt = wireInstant(milliseconds: meters.activeTurnStartedAt)
     }
 
     /// `fields` laid over this model, as the reference spreads a read's
@@ -108,6 +128,7 @@ extension ThreadModel {
         next.conversationProvenance = fields.conversationProvenance ?? conversationProvenance
         next.diagnostics = fields.diagnostics ?? diagnostics
         next.access = fields.access ?? access
+        next.keepWaitingInput(of: self)
         // A read never names these; they carry over.
         next.turns = turns
         next.history = history
@@ -313,10 +334,10 @@ extension ThreadSyncState {
     /// Folds one backfill page. Returns false when the page carried no
     /// snapshot identity or the model holds no versioned history, which this
     /// port does not merge (the reference's unversioned turn merge is left
-    /// out).
-    mutating func mergeOlderItemPage(_ page: ThreadHistoryTurnsListResponse) -> Bool {
+    /// out). A page read again keeps the held older cursor.
+    mutating func mergeOlderItemPage(_ page: ThreadHistoryTurnsListResponse, takeCursor: Bool = true) -> Bool {
         guard model.history != nil, page.snapshot != nil else { return false }
-        mergeVersionedPage(page, takeCursor: true)
+        mergeVersionedPage(page, takeCursor: takeCursor)
         return true
     }
 

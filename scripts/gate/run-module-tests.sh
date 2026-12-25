@@ -613,8 +613,8 @@ run_module() {
 			shard_labels+=("$label")
 		done < <(root_shard_runners)
 		# ROOT_FULL removes short mode through module_test_flags_array while
-		# retaining the regular Test/Example name filter. Fuzz-owned targets and
-		# sanity functions stay under the explicit make fuzz gate.
+		# retaining the regular Test/Example name filter. Fuzz targets and the
+		# rapid sequence and schema tests stay under the explicit make fuzz gate.
 		if root_rest_enabled; then
 			if [ "$timing_enabled" -eq 1 ]; then
 				printf '%s\n' "${packages[@]}" >"$timing_rows_dir/root.packages"
