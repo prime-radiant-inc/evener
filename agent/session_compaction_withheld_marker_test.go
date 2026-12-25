@@ -898,7 +898,12 @@ func TestLeasedRequestKeepsASteerAcceptedAfterTheFirstCapture(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerRunning(t, c, "dlg_target", "")
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	// Its own controller goes back before the session closes. Nothing finishes
+	// the harness's run, so closing on the harness would wait for it until the
+	// stop's whole share of the close budget is spent.
+	own := s.delegateController
 	s.delegateController = c
+	defer func() { s.delegateController = own }()
 	c.mu.Lock()
 	c.live[lease.delegateID].runtime = s
 	c.live[lease.delegateID].binding.runtime = s
