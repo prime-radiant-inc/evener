@@ -325,7 +325,9 @@ for the background queue.
   uncertain rows with history. An unchanged Retry reuses the identity. Edits
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
-  cancels unattempted sends as it records the session interrupt.
+  cancels unattempted sends as it records the session interrupt. An uncertain
+  Stop of a session that is not loaded goes out again before the messages
+  behind it.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. Force Stop uses a separate recovery socket. Resume can change

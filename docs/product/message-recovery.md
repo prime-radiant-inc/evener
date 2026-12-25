@@ -108,6 +108,17 @@ and wherever the evidence row sorts. When a daemon stops before it settles such
 a message, its saved session cannot prove the outcome: Retry stays disabled,
 and **Edit message** and **Remove from queue** let later messages move.
 
+A Stop whose answer was lost offers neither, so it never waits for the person
+when its daemon is gone. When a read shows that the session is not loaded and
+needs no explicit resume, the browser sends the Stop again under the same wire
+ID, in its place in the order. The hub does not start a session for a Stop. It
+refuses it when no daemon has the session, and hands it to the daemon that runs
+when the read was only answered from saved history. The messages behind the Stop
+go after that answer, so the Stop cannot end a run that one of them starts. A
+refused Stop shows with **Dismiss** and holds nothing back. A delivery-uncertain
+message before the Stop still holds both back. While the hub cannot say what
+became of the Stop, the browser offers it at most once per recovery scan.
+
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
 reads the row's own target — the snapshot flags a press consults, plus the

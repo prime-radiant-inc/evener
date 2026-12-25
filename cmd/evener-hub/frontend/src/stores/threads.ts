@@ -6481,6 +6481,28 @@ function reconcileAcceptedReadRecovery(ref: string, response: ThreadReadResponse
   }
 }
 
+// Reopens the ref's blockedUnknown rows outside excludedIds. The fresh rows are
+// undelivered work this tab owes, so they register here, before the pin
+// refresh's background read, which failing storage can starve forever. The
+// retired rows' registrations resolve through the storage write's own retiredIds
+// publication. This registers WITHOUT the in-flight durable-enqueue count: that
+// count guards USER enqueues a fallback send must not jump, and a background
+// reconcile wedged inside its own write would hold it forever and strand the
+// send. The pending-reconciliation fence owns this window: while the reconcile
+// is in flight the ref refuses the fallback unless the fallback's own storage
+// failure waives it.
+async function reopenBlockedMutations(
+  runtime: MutationRuntime,
+  ref: string,
+  excludedIds: ReadonlySet<string>,
+): Promise<void> {
+  const requeued = await runtime.dispatcher.restoreProvenAbsent(ref, excludedIds);
+  noteCommittedOutboxRows(
+    ref,
+    requeued.map((row) => ({ clientMutationId: row.clientMutationId, undelivered: row.state !== "canceled" })),
+  );
+}
+
 async function publishAndReconcileThreadHydration(
   ref: string,
   pending: PendingThreadHydration,
@@ -6647,10 +6669,30 @@ async function publishAndReconcileThreadHydration(
           published.status.type === "restartRequired" ||
           published.status.type === "notLoaded"
         ) {
-          for (const record of await runtime.storage.listOutbox(ref)) {
+          // A Stop is the exception. Only a running session has something to
+          // stop, so nothing would load this one to settle its Stop while the
+          // messages that could load it wait behind it. The hub never starts a
+          // session for a Stop: it refuses it, or hands it, under the same wire
+          // ID, to a daemon that this saved read missed. Either answer settles
+          // it before a message behind it can start a run it was not meant for.
+          const resendsStop = (record: MutationOutboxRecord) =>
+            published.status.type === "notLoaded" &&
+            hydration.response.thread.evener.resumeRequired !== true &&
+            record.method === "turn/interrupt";
+          const records = await runtime.storage.listOutbox(ref);
+          for (const record of records) {
             if (!current()) return;
-            if (record.state === "submitting")
+            if (record.state === "submitting" && !resendsStop(record))
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
+          }
+          if (!current()) return;
+          // A scoped caller reopens only its own record, which is never a Stop.
+          if (
+            reopenOnlyClientMutationId === undefined &&
+            records.some((record) => record.state === "blockedUnknown" && resendsStop(record))
+          ) {
+            const kept = records.filter((record) => !resendsStop(record)).map((record) => record.clientMutationId);
+            await reopenBlockedMutations(runtime, ref, new Set(kept));
           }
           notifyMutationPersistence([ref]);
         } else {
@@ -6668,26 +6710,7 @@ async function publishAndReconcileThreadHydration(
             }
             if (!current()) return;
           }
-          // Round-12: the automatic mint registers the rows it re-queued,
-          // exactly like the explicit Retry wrapper - the fresh row is
-          // undelivered work this tab owes, and a fallback send must see it
-          // before the pin refresh's background read (which failing storage
-          // can starve forever). The predecessor's and the swept siblings'
-          // registrations resolve through the storage write's own retiredIds
-          // publication. Round-13 (the CI red on round-12): this registers
-          // WITHOUT the in-flight durable-enqueue count. That count guards
-          // USER enqueues a fallback send must not jump, but a background
-          // reconcile wedged inside its own write would hold it forever, and
-          // the pinned contract is that a wedged reconcile must not strand a
-          // send. The pending-reconciliation fence owns this window: while
-          // the reconcile is in flight the ref refuses the fallback unless
-          // the fallback's own storage failure waives it - exactly the
-          // storage-blocked waiver.
-          const requeued = await runtime.dispatcher.restoreProvenAbsent(ref, reopenExcludedIds);
-          noteCommittedOutboxRows(
-            ref,
-            requeued.map((row) => ({ clientMutationId: row.clientMutationId, undelivered: row.state !== "canceled" })),
-          );
+          await reopenBlockedMutations(runtime, ref, reopenExcludedIds);
         }
         if (!current()) return;
         await refreshMutationPins(runtime, [ref]);
