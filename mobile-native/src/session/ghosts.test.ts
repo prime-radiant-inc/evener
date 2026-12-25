@@ -232,6 +232,14 @@ describe("messages on their way", () => {
 		for (const ghost of list) expect(ghost.caption).not.toBe("");
 	});
 
+	it("says a steer a Stop left behind waits for the next turn, not for a step", () => {
+		const caption = (status: string, state: PendingTurnEntry["state"]) =>
+			ghosts(session(status), [pending({ method: "steer", state })], null, [], true)[0]?.caption;
+		const nextTurn = caption("notLoaded", "held");
+		expect(caption("active", "accepted")).not.toBe(nextTurn);
+		expect(caption("idle", "accepted")).toBe(nextTurn);
+	});
+
 	it("names the ACP steering boundary while leaving native steering copy untouched", () => {
 		const steer = pending({ id: "acp-steer", method: "steer", state: "accepted", text: "steered" });
 		const acp = ghosts(session("active", [], { harness: "pi" }), [steer], null, [], true);

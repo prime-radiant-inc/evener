@@ -166,11 +166,13 @@ export function ghosts(
 	};
 	const steering = (entry: PendingTurnEntry) =>
 		STEERS.has(entry.method) && (entry.state === "accepted" || entry.state === "claimed" || entry.state === "held");
-	const steeringCaption =
-		session !== null && hasForeignHarness(session)
-			? isTurnActive(session.status.type)
-				? "Steering · sends when this turn ends"
-				: STEERS_ON_RESUME
+	// With no turn running there is no next step: a steer a Stop left behind
+	// goes with the next turn.
+	const atRest = session !== null && !isTurnActive(session.status.type);
+	const steeringCaption = atRest
+		? STEERS_ON_RESUME
+		: session !== null && hasForeignHarness(session)
+			? "Steering · sends when this turn ends"
 			: CAPTIONS.steering;
 	const out: Ghost[] = own
 		.filter(steering)
