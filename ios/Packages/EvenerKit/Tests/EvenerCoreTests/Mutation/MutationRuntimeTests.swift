@@ -325,6 +325,8 @@ struct MutationRuntimeTests {
     @Test func aStopWhoseSessionLostItsDaemonLetsTheNextMessageGo() async throws {
         let runtime = try makeRuntime()
         let (held, stop) = try await loseStop(runtime)
+        // The connection that lost the answer may have sent the Stop again.
+        let sent = connection.calls(to: .turnInterrupt).count
         let epoch = runtime.store.stopEpoch(of: testTarget.ref)
 
         answerReadsAndStarts { savedRead() }
@@ -333,7 +335,7 @@ struct MutationRuntimeTests {
         #expect(await settled { connection.calls(to: .turnStart).count == 1 })
         #expect(try connection.params(of: .turnStart).map(\.clientMutationId) == [next.clientMutationId])
         #expect(runtime.store.outbox(stop.clientMutationId) == nil)
-        #expect(connection.calls(to: .turnInterrupt).count == 1)
+        #expect(connection.calls(to: .turnInterrupt).count == sent)
         // What the Stop held waits for the person, as after an answered one.
         #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [held.clientMutationId])
         #expect(connection.calls(to: .turnQueue).isEmpty)
