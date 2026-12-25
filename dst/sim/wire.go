@@ -655,6 +655,10 @@ func (r *Runner) checkWire() {
 		if x.Outcome == "" && x.Message == "context canceled" {
 			continue
 		}
+		// Nothing is queued while a Stop is being carried out.
+		if x.Method == "turn/queue" && x.Info == "conflict" && strings.HasSuffix(x.Message, "turn interrupt is pending") && r.midStop(x) {
+			continue
+		}
 		if x.Info == "conflict" && r.clearedAt(x) {
 			w.known("cleared meanwhile", what)
 			continue
@@ -718,6 +722,15 @@ func (r *Runner) about(x Refusal) string {
 		}
 	}
 	return x.Thread[strings.LastIndex(x.Thread, ":")+1:]
+}
+
+// midStop reports whether x was under way while somebody's Stop of the
+// conversation was carried out. One whose answer got lost takes a few seconds.
+func (r *Runner) midStop(x Refusal) bool {
+	_, id, _ := strings.Cut(x.Thread, ":")
+	return slices.ContainsFunc(r.Ends, func(e End) bool {
+		return e.Why == "stopped" && e.Session == id && e.At <= x.At && min(r.heededAt(e), e.At+10e6) >= x.Asked
+	})
 }
 
 // clearedAt reports whether somebody cleared the conversation at the moment
