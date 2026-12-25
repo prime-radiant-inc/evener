@@ -232,7 +232,7 @@ func collectShellRuntimeLossEvidence(path string) (shellRuntimeLossEvidence, err
 		ids = append(ids, jobID)
 	}
 	slices.Sort(ids)
-	var evidence shellRuntimeLossEvidence
+	evidence := shellRuntimeLossEvidence{runningOwners: make(map[string]string)}
 	for _, jobID := range ids {
 		record := records[jobID]
 		if record == nil || record.Type != jobstore.JobShell {
@@ -240,6 +240,7 @@ func collectShellRuntimeLossEvidence(path string) (shellRuntimeLossEvidence, err
 		}
 		if record.Status == jobstore.StatusRunning {
 			evidence.runningJobIDs = append(evidence.runningJobIDs, jobID)
+			evidence.runningOwners[jobID] = record.OwnerSessionID
 		}
 		if record.Status.IsTerminal() && record.NotifyState == jobstore.NotifyPending && record.TerminalGen != "" {
 			evidence.pendingNotification = append(evidence.pendingNotification, shellNotificationIdentity{
@@ -306,16 +307,6 @@ func (plan delegateShellRepairPlan) jobIDs() map[string]bool {
 	return ids
 }
 
-// repairShells carries out plan. Owners of copied commands that it could not
-// read are a warning: the repair is written without them.
-func (c *delegateTreeController) repairShells(plan delegateShellRepairPlan) ([]agentevent.WarningData, error) {
-	err := executeDelegateShellRepair(plan, c.now())
-	if unread, ok := errors.AsType[unreadJobOwnersError](err); ok {
-		return []agentevent.WarningData{unread.warning()}, nil
-	}
-	return nil, err
-}
-
 func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) error {
 	if plan.storePath == "" {
 		return errors.New("delegate shell repair store path is empty")
@@ -366,7 +357,10 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 			copies[jobID] = record
 		}
 	}
-	ownerEnds, unread := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	if err != nil {
+		return err
+	}
 	events := make([]jobstore.Event, 0, len(runningIDs)*3+len(plan.pendingNotification))
 	clearedJobs := make(map[string]struct{})
 	seenRunning := make(map[string]struct{})
@@ -487,10 +481,7 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 	for _, jobID := range clearedIDs {
 		events = append(events, recoveredTerminalSendWatchClearEvents(watches, jobID, now)...)
 	}
-	if err := store.AppendBatch(events); err != nil {
-		return err
-	}
-	return unread
+	return store.AppendBatch(events)
 }
 
 // recoveredTerminalSendWatchClearEvents clears the send watches for a job the
