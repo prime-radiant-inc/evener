@@ -280,8 +280,10 @@ messages behind it, until the session starts.
   few seconds and each attempt starts a process. After a failure it answers the
   session's messages with that failure for 1 second, doubling to 30 seconds. The
   next message then tries again.
-- A resume that works ends the pause. A Resume that a person presses does not
-  wait for it, and neither does a scheduled start.
+- A message that a daemon takes ends the pause, and so does a Resume that a
+  person presses. That a daemon started does not: one that is gone again before
+  it takes the message counts as one more failure. A Resume that a person presses
+  does not wait for the pause, and neither does a scheduled start.
 - A session that waits for a person, because it was force-stopped or its daemon
   must be restarted, keeps its fence. The hub reports its messages as blocked.
 
