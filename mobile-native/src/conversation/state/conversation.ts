@@ -46,6 +46,7 @@ import {
 	notificationTouchesTranscript,
 	sessionControls,
 	WireError,
+	withHeldWaitingInput,
 } from "@evener/appwire-client";
 import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
 import { appliedMutationIdentities, ownPendingSend, settledSourceIds } from "@evener/appwire-client/state/mutation";
@@ -1997,7 +1998,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							issuedAfterInvalidation: admitModel.history?.awaited === heldHistory?.awaited,
 						});
 					} else {
-						appliedModel = conversation;
+						appliedModel = withHeldWaitingInput(conversation, currentConvForMerge);
 						// A frame that arrived while the recovery read was
 						// awaited is newer than the read's snapshot: replay it
 						// onto the fresh window so replacing the stale base

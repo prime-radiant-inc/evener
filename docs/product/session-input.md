@@ -204,6 +204,14 @@ that sent it, whose own copy of a steer holds only the words typed with it. The
 own copy stands alone until the session names the message, and afterwards adds
 only what the session leaves out, such as the bytes of a photo.
 
+While no daemon runs the session, the hub answers a read from the saved journal,
+so what waits stays on every screen until the next daemon takes it. When the
+journal cannot be read, or a daemon may be changing it, the answer carries
+`waitingInputUnknown` beside an empty queue and set. History is served all the
+same, and a client keeps the waiting inputs it shows until a read or a frame can
+tell. One that has none yet shows none: nothing can name them to it before a
+daemon runs.
+
 An ordinary send or steer costs two such frames: one when the daemon accepts it
 and one when a turn takes it. An accepted steer with no turn to join, a parked
 one included, reads on every client as delivering with the next turn, not as

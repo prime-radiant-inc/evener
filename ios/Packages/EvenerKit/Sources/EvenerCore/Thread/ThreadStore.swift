@@ -651,6 +651,8 @@ public final class ThreadStore {
 
     private func replace(with fresh: ThreadSyncState) {
         issuedWithoutHistory = max(issuedWithoutHistory, fresh.model.history?.issuedGeneration ?? 0)
+        var fresh = fresh
+        if let held = state?.model { fresh.update { $0.keepWaitingInput(of: held) } }
         state = fresh
     }
 
