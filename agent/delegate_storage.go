@@ -48,7 +48,7 @@ type delegateUnavailableError struct {
 }
 
 func (e *delegateUnavailableError) Error() string {
-	return fmt.Sprintf("delegate %s is temporarily unavailable because its saved files cannot be read: %s. Nothing was sent or changed. Evener keeps checking the files, restores the delegate when they are readable, and tells you when it is back.", e.delegateID, e.reason)
+	return fmt.Sprintf("delegate %s is unavailable because its saved files cannot be read: %s. Nothing was sent. You will be told when it is back.", e.delegateID, e.reason)
 }
 
 // delegateUnavailability is why a delegate is set aside and which sessions were
@@ -197,15 +197,11 @@ func delegateNotice(delegateID, name, text string) delegateStorageNotice {
 }
 
 func delegateUnavailableNotice(delegateID, name, reason string) delegateStorageNotice {
-	return delegateNotice(delegateID, name, fmt.Sprintf(" is temporarily unavailable because its saved files cannot be read: %s. "+
-		"It has not finished, and its identity, files, history and unfinished work are kept. "+
-		"A command it started before the restart may still be running and changing the workspace. "+
-		"Evener keeps checking the files, restores the delegate when they are readable, and tells you when it is back. "+
-		"Your other work can continue. If a step needs this delegate's result, you can wait, investigate the files, or choose another way within the task.", reason))
+	return delegateNotice(delegateID, name, fmt.Sprintf(" is unavailable because its saved files cannot be read (%s), so go on without it until you are told that it is back.", reason))
 }
 
 func delegateAvailableNotice(delegateID, name string) delegateStorageNotice {
-	return delegateNotice(delegateID, name, " is available again. Its saved files are readable, and it kept its history and unfinished work.")
+	return delegateNotice(delegateID, name, " is available again with its history and unfinished work, and you can message it.")
 }
 
 // tellUnavailableDelegates queues, for this session's agent, which of its
