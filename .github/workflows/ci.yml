@@ -33,7 +33,8 @@ env:
   # A fetch from GitHub normally takes seconds, but now and then one crawls for
   # minutes, and a merge waits for its slowest job. Git gives up on a fetch that
   # stays under 1 MB/s for 15 s, and actions/checkout then tries again, up to
-  # three times in all.
+  # three times in all. On some machines every try crawls, so each job then
+  # fetches once more without the limit.
   GIT_HTTP_LOW_SPEED_LIMIT: 1000000
   GIT_HTTP_LOW_SPEED_TIME: 15
   # The verdict of every aggregate job below (web, static, race-root,
@@ -71,7 +72,15 @@ jobs:
     steps:
       # The pull request's merge commit and its first parent, the base it
       # merges onto: HEAD^1...HEAD is exactly what the merge changes.
-      - uses: actions/checkout@v7
+      - id: checkout
+        uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+      - if: ${{ steps.checkout.outcome == 'failure' }}
+        uses: actions/checkout@v7
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: 0
         with:
           fetch-depth: 2
 
@@ -137,7 +146,18 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        id: checkout
+        uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          persist-credentials: false
+
+      - &checkout-slow
+        if: ${{ steps.checkout.outcome == 'failure' }}
+        uses: actions/checkout@v7
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: 0
         with:
           persist-credentials: false
 
@@ -200,9 +220,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-node@v7.2.0
         with:
@@ -271,7 +290,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-node@v7.2.0
         with:
@@ -300,9 +320,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         with:
@@ -357,9 +376,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -453,9 +471,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -532,9 +549,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -597,9 +613,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -640,9 +655,18 @@ jobs:
       # go-cache-save deletes this kind's superseded entry before saving (#7025).
       actions: write
     steps:
-      - uses: actions/checkout@v7
+      - id: checkout
+        uses: actions/checkout@v7
+        continue-on-error: true
         with:
           # The base revision is read in a detached worktree.
+          fetch-depth: 0
+          persist-credentials: false
+      - if: ${{ steps.checkout.outcome == 'failure' }}
+        uses: actions/checkout@v7
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: 0
+        with:
           fetch-depth: 0
           persist-credentials: false
 
@@ -787,9 +811,8 @@ jobs:
           echo "PR_BASE_SHA=$PR_BASE_SHA"
           echo "PR_MERGE_SHA=$PR_MERGE_SHA"
 
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         if: ${{ startsWith(matrix.part, 'hub-') }}
@@ -894,9 +917,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         if: ${{ matrix.scope != 'nonagent' }}
@@ -983,9 +1005,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         if: ${{ startsWith(matrix.scope, 'root-') }}
@@ -1124,7 +1145,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         with:
@@ -1154,9 +1176,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -1228,9 +1249,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         with:
