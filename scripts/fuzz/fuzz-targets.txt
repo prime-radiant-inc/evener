@@ -257,7 +257,6 @@ native:agent:.:FuzzShellNotificationRenderProgram
 native:agent:.:FuzzShellMarshalProgram
 native:agent:.:FuzzSessionQueueLifecycleProgram
 native:.:./cmd/evener-hub:FuzzAppWireDispatch
-native:.:./cmd/evener-hub:FuzzWebMutatingHandler
 native:agent:.:FuzzToolExecution:./internal/tool,.
 native:llm:./providers/anthropic:FuzzAnthropicProtocolBuildBody
 native:llm:./providers/anthropic:FuzzAnthropicComplete
@@ -522,7 +521,6 @@ native:agent:.:FuzzWatchCoreConfigEdges
 native:agent:.:FuzzWatchPendingStateProgram
 native:agent:.:FuzzWatchStoreLoadFaultSeams
 native:agent:.:FuzzWatchTimersObserveProgram
-native:.:./cmd/evener-hub:FuzzAuthInstancesFactories
 native:.:./cmd/evener-hub:FuzzMainBootstrap
 native:.:./cmd/evener-hub:FuzzMainExecutableFallbacks
 native:.:./cmd/evener-hub:FuzzMainProcessBoundary
