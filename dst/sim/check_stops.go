@@ -64,7 +64,7 @@ func (r *Runner) nextStart(p *Call) bool {
 	start := r.Sent[i]
 	return !slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		return s.Chat == start.Chat && s.At < start.At && s.Taken && s.Mode != "steer" && s.Withdrawn == "" &&
-			!slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool { return c.Marker == s.Marker && c.At <= p.At })
+			!slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool { return slices.Contains(c.Users, s.Marker) && c.At <= p.At })
 	})
 }
 
