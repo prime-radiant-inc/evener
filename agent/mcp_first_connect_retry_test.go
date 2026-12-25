@@ -1,5 +1,3 @@
-//go:build !short
-
 package agent
 
 import (

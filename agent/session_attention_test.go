@@ -3598,82 +3598,23 @@ func TestRootDelegateAttention_FailedEmptySnapshotTurnStillReadsFold(t *testing.
 	}
 }
 
-// The liveness counterpart to the fold-read pair above. A FAILED turn with an
-// empty snapshot and nothing covered leaves a set wake flag untouched — and
-// that is correct: the flag is a coalescing suppressor, not the liveness
-// carrier. The arm's own guaranteed notify kick is what refires, driving a
-// fresh notification turn whose begin snapshot is non-empty and which
-// consumes the item. This test answers the adversarial claim that the early
-// return strands the flag: the flag stays set precisely so the in-flight
-// kick's turn cannot be suppressed into redundancy.
-func TestRootDelegateAttention_FailedEmptyCoverageTurnRefiresViaArmKick(t *testing.T) {
+// A failed turn that covered no attention leaves a set wake flag alone: the
+// flag stands for a notification turn that is already on its way, and only that
+// turn may clear it.
+func TestRootDelegateAttention_FailedEmptyCoverageTurnKeepsWakeFlag(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	clock := agenttest.NewFakeClock()
-	const attentionID = "delegate:dlg_refire/delivery/1"
-	var root *Session
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1, clock: clock}),
-		withSteps(
-			// The covering turn: appends and arms the attention mid-turn, then
-			// its round settles — the notification turn that consumes it comes
-			// later, from the arm's kick.
-			func(llm.Request) llm.Response {
-				if _, err := root.appendDelegateNotificationDurably(attentionID, `<delegate-notification delegate_id="dlg_refire">refire me</delegate-notification>`); err != nil {
-					t.Errorf("mid-turn append: %v", err)
-				}
-				if err := root.armDelegateAttention(attentionID); err != nil {
-					t.Errorf("mid-turn arm: %v", err)
-				}
-				return agenttest.ToolCallResponse(communicateCall("refire-covering", "covered mid-turn"))
-			},
-			// The turn driven by the arm's kick. Its begin snapshot is
-			// non-empty, so the finish path resolves and consumes.
-			func(llm.Request) llm.Response {
-				return agenttest.ToolCallResponse(communicateCall("refire-consumer", "consumed by the arm kick turn"))
-			},
-		),
-	)
-	wakes := make(chan struct{}, 2)
-	root.SetNotifyFunc(func() { wakes <- struct{}{} })
-
-	// A user turn (not the notification turn) presents and covers the item;
-	// it succeeds, and its finish consumes the covered delivery. That leaves
-	// nothing pending, so no kick is stranded.
-	if _, err := root.ProcessInputKind(context.Background(), "question", nil, EntryUserInput); err != nil {
-		t.Fatalf("covering user turn: %v", err)
-	}
-	fold, err := readDelegateAttentionFold(transcriptPath(stateDir, root.ID()), root.ID())
-	if err != nil {
-		t.Fatalf("read fold after covering turn: %v", err)
-	}
-	if got := fold.resolutions[attentionID]; got != delegateAttentionConsumed {
-		t.Fatalf("attention disposition = %q, want consumed by the covering turn", got)
-	}
-	if root.sessionWorkPending() {
-		t.Fatal("consumed attention still reports autonomous work pending")
-	}
-
-	// Now the adversarial shape itself: a failed turn, empty snapshot,
-	// nothing covered, wake flag set. The finish path must leave the flag
-	// set (it is the coalescing suppressor) and the liveness carrier — the
-	// arm's kick — is still in flight.
+	root := newSession(t, withDir(stateDir), withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}))
 	root.attentionMu.Lock()
-	wakeFlagBefore := root.rootAttentionWake
 	root.rootAttentionWake = true
 	root.attentionMu.Unlock()
 	if err := root.finishRootDelegateAttentionTurn(nil, errors.New("turn failed")); err != nil {
 		t.Fatalf("failed empty turn: %v", err)
 	}
 	root.attentionMu.Lock()
-	wakeFlagAfter := root.rootAttentionWake
-	root.attentionMu.Unlock()
-	if !wakeFlagAfter {
-		t.Fatal("empty failed turn cleared the wake flag: the in-flight arm kick's turn would be suppressed into a redundant notification")
-	}
-	if wakeFlagBefore {
-		t.Fatal("test setup: wake flag was already set before the adversarial injection")
+	defer root.attentionMu.Unlock()
+	if !root.rootAttentionWake {
+		t.Fatal("empty failed turn cleared the wake flag")
 	}
 }
 

@@ -225,6 +225,7 @@ func (v *voiceService) arm(w http.ResponseWriter, r *http.Request) {
 		InstanceID: request.ExpectedInstanceID, Epoch: epoch,
 		GrantHash: hex.EncodeToString(digest[:]), ExpiresAt: expires, Active: true,
 		Provider: request.Provider, Model: request.Model, Voice: request.Voice,
+		SignIn: hubedge.SignInID(r.Context()),
 	}
 	if err := journal.CreateBinding(r.Context(), binding, request.Takeover); err != nil {
 		if errors.Is(err, hubcore.ErrVoiceBindingBusy) {

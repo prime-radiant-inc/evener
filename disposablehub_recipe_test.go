@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	hub "primeradiant.com/evener/cmd/evener-hub"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/devtool/repoaudit"
 )
@@ -266,6 +267,15 @@ func TestDisposableHubRecipeIsolatesTheHubEnvironment(t *testing.T) {
 	tmp := t.TempDir()
 	got, out := runRecipe(t, scaffoldRepo(t), recipe+reportScript(ambient), tmp, ambient)
 	assertIsolated(t, got, ambient, tmp, out)
+
+	// On its defaults a hub clones its seeded marketplaces from GitHub.
+	config, err := hub.LoadConfig(filepath.Join(got["HOME"], ".config", "evener", "hub.toml"))
+	if err != nil {
+		t.Fatalf("load the isolated hub's config: %v", err)
+	}
+	if config.PluginAutoUpgrade {
+		t.Error("the disposable hub would refresh plugin marketplaces over the network")
+	}
 }
 
 // TestSharedHubHandoffRecipeIsolatesTheHubEnvironment executes the sibling
@@ -300,6 +310,15 @@ func TestSharedHubHandoffRecipeIsolatesTheHubEnvironment(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runDir, "home", ".local", "state", "evener", "auth-token"), []byte("isolated-token\n"), 0o600); err != nil {
 		t.Fatalf("write auth-token: %v", err)
 	}
+	// The running hub's own config, which isolating a second shell must not touch.
+	hubConfig := filepath.Join(runDir, "home", ".config", "evener", "hub.toml")
+	const liveConfig = "plugin_auto_upgrade = true\n"
+	if err := os.MkdirAll(filepath.Dir(hubConfig), 0o755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	if err := os.WriteFile(hubConfig, []byte(liveConfig), 0o600); err != nil {
+		t.Fatalf("write hub.toml: %v", err)
+	}
 	prelude := "printf '%s' \"$$\" > \"$run/hub.pid\"\n"
 	extra := []string{"run=" + runDir, "EVENER_E2E_RUN=" + runDir}
 
@@ -309,6 +328,9 @@ func TestSharedHubHandoffRecipeIsolatesTheHubEnvironment(t *testing.T) {
 	tokenReport := "\nprintf 'TOKEN=%s\\n' \"$TOKEN\"\n"
 	got, out := runRecipe(t, repoRoot, prelude+recipe+tokenReport+reportScript(ambient), tmp, ambient, extra...)
 	assertIsolated(t, got, ambient, tmp, out)
+	if after, err := os.ReadFile(hubConfig); err != nil || string(after) != liveConfig {
+		t.Errorf("the hand-off recipe changed the live hub's config to %q (%v), want %q", after, err, liveConfig)
+	}
 	if got["TOKEN"] != "isolated-token" {
 		t.Errorf("the hand-off recipe read TOKEN=%q, want the isolated token %q from "+
 			"$HOME/.local/state/evener/auth-token; a legacy path read would leave it empty:\n%s",

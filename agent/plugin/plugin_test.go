@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -907,10 +908,12 @@ func TestLoad_SkipsAMalformedComponentFileAndKeepsTheRest(t *testing.T) {
 	}
 }
 
-func TestLoad_SkipsAnUnreadableCommandFileAndKeepsTheRest(t *testing.T) {
+func TestLoad_SkipsAnUnreadableComponentFileAndKeepsTheRest(t *testing.T) {
 	dir := makePluginDir(t, "unreadable")
 	writeAgentFile(t, dir, "commands", "good.md", "run it\n")
 	writeAgentFile(t, dir, "commands", "locked.md", "never read\n")
+	writeAgentFile(t, dir, "agents", "helper.md", "---\nname: helper\ndescription: helps\n---\nbody\n")
+	writeAgentFile(t, dir, "agents", "locked.md", "---\nname: locked\ndescription: never read\n---\nbody\n")
 
 	orig := pluginReadFile
 	pluginReadFile = func(path string) ([]byte, error) {
@@ -923,13 +926,26 @@ func TestLoad_SkipsAnUnreadableCommandFileAndKeepsTheRest(t *testing.T) {
 
 	lp, err := Load(dir)
 	if err != nil {
-		t.Fatalf("Load must skip an unreadable command file: %v", err)
+		t.Fatalf("Load must skip an unreadable component file: %v", err)
 	}
 	if _, err := ResolveCommand(lp.Commands, "unreadable:good"); err != nil {
 		t.Fatalf("healthy command did not load: %v", err)
 	}
-	if len(lp.SkippedComponents) != 1 || filepath.Base(lp.SkippedComponents[0].File) != "locked.md" {
-		t.Fatalf("SkippedComponents = %v, want the unreadable file", lp.SkippedComponents)
+	if _, ok := lp.Agents["unreadable:helper"]; !ok {
+		t.Fatalf("healthy agent did not load: %v", keys(lp.Agents))
+	}
+	if len(lp.Commands) != 1 || len(lp.Agents) != 1 {
+		t.Fatalf("loaded %d commands and %d agents, want only the healthy ones", len(lp.Commands), len(lp.Agents))
+	}
+	skipped := map[string]bool{}
+	for _, s := range lp.SkippedComponents {
+		if filepath.Base(s.File) != "locked.md" {
+			t.Fatalf("SkippedComponents = %v, want only the unreadable files", lp.SkippedComponents)
+		}
+		skipped[s.Kind] = true
+	}
+	if len(lp.SkippedComponents) != 2 || !skipped["command"] || !skipped["agent"] {
+		t.Fatalf("SkippedComponents = %v, want the unreadable command and the unreadable agent", lp.SkippedComponents)
 	}
 }
 
@@ -1048,4 +1064,264 @@ func TestPluginLoader_HubLaunchEnvDoesNotExposeAmbient(t *testing.T) {
 			t.Fatalf("%s warning leaked the ambient secret: %q", name, warning)
 		}
 	}
+}
+
+// stubForTest replaces *target for the rest of the test.
+func stubForTest[T any](t *testing.T, target *T, replacement T) {
+	t.Helper()
+	orig := *target
+	*target = replacement
+	t.Cleanup(func() { *target = orig })
+}
+
+// loadFixtureFiles writes each relative path under dir.
+func loadFixtureFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for rel, content := range files {
+		writeAgentFile(t, dir, filepath.Dir(rel), filepath.Base(rel), content)
+	}
+}
+
+const (
+	assembledPluginInlineHooks = `{
+		"$schema": "https://example.invalid/hooks.schema.json",
+		"PreToolUse": [{"matcher": "Bash|Read", "hooks": [
+			{"type": "prompt", "prompt": "review ${CLAUDE_PLUGIN_ROOT}/x", "args": ["${PLUGIN_ROOT}/arg"]},
+			{"type": "command", "command": "never-run"}
+		]}],
+		"SessionStart": [{"matcher": "startup", "hooks": [{"type": "prompt", "prompt": "start ${PLUGIN_ROOT}/y"}]}],
+		"WorktreeCreate": [],
+		"FuturePluginEvent": []
+	}`
+	assembledPluginInlineMCP = `{
+		"shared": {"command": "${PLUGIN_ROOT}/inline-server", "args": ["--inline"]},
+		"inline": {"command": "inline-server"}
+	}`
+)
+
+// Load assembles skills, agents, commands, hooks and MCP servers from one
+// manifest. The two variants write the same plugin with the other accepted
+// spelling of the component overrides and the hooks object.
+func TestLoad_AssemblesEveryComponentKind(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		agentsOverride, cmdsOverride string
+		hooks                        string
+	}{
+		{"list overrides and wrapped hooks", `["extra-agents"]`, `["extra-commands"]`, `{"description": "wrapper", "hooks": ` + assembledPluginInlineHooks + `}`},
+		{"string overrides and direct hooks", `"extra-agents"`, `"extra-commands"`, assembledPluginInlineHooks},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := makePluginDir(t, "alpha")
+			loadFixtureFiles(t, dir, map[string]string{
+				".claude-plugin/plugin.json": `{"name": "alpha", "agents": ` + tc.agentsOverride + `, "commands": ` + tc.cmdsOverride +
+					`, "hooks": ` + tc.hooks + `, "mcpServers": ` + assembledPluginInlineMCP + `}`,
+				".codex-plugin/plugin.json": `{"name": "ignored-codex"}`,
+				"skills/inspect/SKILL.md":   "---\nname: inspect\ndescription: inspect\n---\nbody\n",
+				"agents/helper.md":          "---\nname: helper\ndescription: helps\n---\nbody\n",
+				"extra-agents/reviewer.md":  "---\nname: reviewer\ndescription: reviews\n---\nbody\n",
+				"commands/hello.md":         "---\ndescription: hello\n---\nhello $ARGUMENTS\n",
+				"extra-commands/review.md":  "review\n",
+				".mcp.json":                 `{"mcpServers": {"shared": {"command": "${CLAUDE_PLUGIN_ROOT}/file-server"}, "file": {"command": "file-server"}}}`,
+			})
+
+			alpha, err := Load(dir)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if alpha.ManifestFlavor != "claude" || alpha.ManifestPath != filepath.Join(dir, ".claude-plugin", "plugin.json") {
+				t.Fatalf("manifest selection = flavor %q path %q", alpha.ManifestFlavor, alpha.ManifestPath)
+			}
+			if _, ok := alpha.Skills["alpha:inspect"]; !ok {
+				t.Fatalf("skills = %v, want alpha:inspect", keys(alpha.Skills))
+			}
+			for _, name := range []string{"alpha:helper", "alpha:reviewer"} {
+				if _, ok := alpha.Agents[name]; !ok {
+					t.Fatalf("agents = %v, want %s", keys(alpha.Agents), name)
+				}
+			}
+			for _, name := range []string{"alpha:hello", "alpha:review"} {
+				if _, ok := alpha.Commands[name]; !ok {
+					t.Fatalf("commands = %v, want %s", keys(alpha.Commands), name)
+				}
+			}
+
+			pre := alpha.Hooks[HookPreToolUse]
+			if len(pre) != 2 || pre[0].Type != "prompt" || pre[0].Timeout != 30 || pre[1].Type != "command" || pre[1].Timeout != 60 {
+				t.Fatalf("PreToolUse = %+v, want the prompt hook (30s) then the command hook (60s)", pre)
+			}
+			for event, hooks := range alpha.Hooks {
+				for _, hook := range hooks {
+					if hook.Event != event || hook.PluginName != "alpha" || hook.PluginDir != alpha.Dir || hook.SourcePath != "" {
+						t.Fatalf("hook metadata = %+v under %s, want inline hooks of alpha at %s", hook, event, alpha.Dir)
+					}
+					if strings.Contains(hook.Prompt, "${") || strings.Contains(strings.Join(hook.Args, " "), "${") {
+						t.Fatalf("hook placeholder was not expanded: %+v", hook)
+					}
+				}
+			}
+			if !alpha.UnsupportedHooks[HookEvent("WorktreeCreate")] || !alpha.UnknownHooks["FuturePluginEvent"] {
+				t.Fatalf("hook diagnostics unsupported=%v unknown=%v, want WorktreeCreate and FuturePluginEvent", alpha.UnsupportedHooks, alpha.UnknownHooks)
+			}
+
+			commands := map[string]string{}
+			for _, cfg := range alpha.MCPConfigs {
+				commands[cfg.Name] = cfg.Command
+			}
+			if commands["plugin_alpha_shared"] != filepath.Join(dir, "inline-server") {
+				t.Fatalf("MCP commands = %v, want the inline layer to shadow the file layer", commands)
+			}
+			if commands["plugin_alpha_file"] == "" || commands["plugin_alpha_inline"] == "" || len(commands) != 3 {
+				t.Fatalf("MCP commands = %v, want shared, file and inline", commands)
+			}
+
+			again, err := Load(dir)
+			if err != nil {
+				t.Fatalf("Load again: %v", err)
+			}
+			if !reflect.DeepEqual(again, alpha) {
+				t.Fatalf("a second Load changed the result:\nfirst=%+v\nsecond=%+v", alpha, again)
+			}
+		})
+	}
+}
+
+// A hooks file records where it came from: the manifest-named file for a codex
+// manifest and hooks/hooks.json when the manifest names none.
+func TestLoad_RecordsTheHooksFileItLoadedFrom(t *testing.T) {
+	const hooksFile = `{"hooks": {"PostToolUse": [{"matcher": "Read", "hooks": [{"type": "prompt", "prompt": "from file"}]}]}}`
+	for _, tc := range []struct {
+		name, flavor, manifest, hooksPath string
+	}{
+		{"codex manifest names the file", "codex", `{"name": "beta", "hooks": "hooks/custom.json"}`, "hooks/custom.json"},
+		{"default hooks file", "claude", `{"name": "gamma"}`, "hooks/hooks.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := testfs.CanonicalTempDir(t)
+			loadFixtureFiles(t, dir, map[string]string{
+				"." + tc.flavor + "-plugin/plugin.json": tc.manifest,
+				tc.hooksPath:                            hooksFile,
+			})
+
+			lp, err := Load(dir)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			hooks := lp.Hooks[HookPostToolUse]
+			if lp.ManifestFlavor != tc.flavor || len(hooks) != 1 ||
+				hooks[0].SourcePath != filepath.Join(dir, tc.hooksPath) || hooks[0].PluginDir != lp.Dir {
+				t.Fatalf("flavor %q hooks %+v, want one hook from %s", lp.ManifestFlavor, hooks, filepath.Join(dir, tc.hooksPath))
+			}
+		})
+	}
+}
+
+// A plugin that fails to load yields the zero Instance, never the part of it
+// built before the failure.
+func TestLoad_FailureYieldsNoInstance(t *testing.T) {
+	fault := errors.New("scripted filesystem fault")
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+	}{
+		{"absolute path fault", func(t *testing.T, _ string) {
+			stubForTest(t, &pluginAbs, func(path string) (string, error) { return path, fault })
+		}},
+		{"manifest stat fault", func(t *testing.T, dir string) {
+			// The codex manifest is loadable, so a loader that mistook the
+			// fault for "no claude manifest" would succeed.
+			loadFixtureFiles(t, dir, map[string]string{".codex-plugin/plugin.json": `{"name": "p"}`})
+			stubForTest(t, &pluginStat, func(path string) (os.FileInfo, error) {
+				if strings.HasSuffix(path, filepath.Join(".claude-plugin", "plugin.json")) {
+					return nil, fault
+				}
+				return os.Stat(path)
+			})
+		}},
+		{"component directory read fault", func(t *testing.T, _ string) {
+			stubForTest(t, &pluginReadDir, func(string) ([]os.DirEntry, error) { return nil, fault })
+		}},
+		{"agent discovery fault", func(t *testing.T, _ string) {
+			stubForTest(t, &pluginDiscoverAgents, func(string, json.RawMessage, string, *readRecorder) (map[string]Agent, []SkippedComponent, error) {
+				return nil, nil, fault
+			})
+		}},
+		{"command discovery fault", func(t *testing.T, _ string) {
+			stubForTest(t, &pluginDiscoverCommands, func(string, json.RawMessage, string, *readRecorder) (map[string]Command, []SkippedComponent, error) {
+				return nil, nil, fault
+			})
+		}},
+		{"hook discovery fault", func(t *testing.T, _ string) {
+			stubForTest(t, &pluginDiscoverHooks, func(string, json.RawMessage, string, *readRecorder) (map[HookEvent][]RegisteredHook, map[HookEvent]bool, map[string]bool, error) {
+				return nil, nil, nil, fault
+			})
+		}},
+		{"MCP discovery fault", func(t *testing.T, _ string) {
+			stubForTest(t, &pluginDiscoverMCP, func(string, json.RawMessage, string) ([]mcpconfig.ServerConfig, []string, error) {
+				return nil, nil, fault
+			})
+		}},
+		{"manifest names a missing hooks file", func(t *testing.T, dir string) {
+			loadFixtureFiles(t, dir, map[string]string{".claude-plugin/plugin.json": `{"name": "p", "hooks": "hooks/missing.json"}`})
+		}},
+		{"default hooks path is a directory", func(t *testing.T, dir string) {
+			if err := os.MkdirAll(filepath.Join(dir, "hooks", "hooks.json"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"plugin directory is missing", func(t *testing.T, dir string) {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"plugin directory is a file", func(t *testing.T, dir string) {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dir, []byte("not a directory"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := makePluginDir(t, "p")
+			writeAgentFile(t, dir, "agents", "helper.md", "---\nname: helper\ndescription: helps\n---\nbody\n")
+			writeAgentFile(t, dir, "commands", "hello.md", "hello\n")
+			tc.setup(t, dir)
+
+			inst, err := Load(dir)
+			if err == nil {
+				t.Fatalf("Load = %+v, want an error", inst)
+			}
+			if !reflect.DeepEqual(inst, Instance{}) {
+				t.Fatalf("Load returned %+v with its error, want the zero Instance", inst)
+			}
+		})
+	}
+}
+
+// ManifestName resolves the same plugin directory and manifest as Load, so it
+// fails on the same filesystem faults.
+func TestManifestName_FilesystemFaultsFail(t *testing.T) {
+	fault := errors.New("scripted filesystem fault")
+	t.Run("absolute path fault", func(t *testing.T) {
+		dir := makePluginDir(t, "p")
+		stubForTest(t, &pluginAbs, func(path string) (string, error) { return path, fault })
+		if name, err := ManifestName(dir); err == nil || name != "" {
+			t.Fatalf("ManifestName = %q, %v, want an error and no name", name, err)
+		}
+	})
+	t.Run("manifest stat fault", func(t *testing.T) {
+		dir := makePluginDir(t, "p")
+		loadFixtureFiles(t, dir, map[string]string{".codex-plugin/plugin.json": `{"name": "p"}`})
+		stubForTest(t, &pluginStat, func(path string) (os.FileInfo, error) {
+			if strings.HasSuffix(path, filepath.Join(".claude-plugin", "plugin.json")) {
+				return nil, fault
+			}
+			return os.Stat(path)
+		})
+		if name, err := ManifestName(dir); err == nil || name != "" {
+			t.Fatalf("ManifestName = %q, %v, want an error and no name", name, err)
+		}
+	})
 }

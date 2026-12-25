@@ -297,7 +297,7 @@ func (plan delegateShellRepairPlan) jobIDs() map[string]bool {
 	return ids
 }
 
-func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (err error) {
+func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) error {
 	if plan.storePath == "" {
 		return errors.New("delegate shell repair store path is empty")
 	}
@@ -308,11 +308,13 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("delegate shell repair store %s is not a regular file", plan.storePath)
 	}
-	store, err := jobstore.Open(plan.storePath)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, store.Close()) }()
+	// The journal's helper can have it open, and records of its own to add.
+	return jobstore.WithStore(plan.storePath, func(store *jobstore.Store) error {
+		return repairDelegateShells(store, plan, now)
+	})
+}
+
+func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, now time.Time) error {
 	planned := plan.jobIDs()
 	records, err := store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return planned[rec.JobID] })
 	if err != nil {

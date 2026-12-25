@@ -905,7 +905,7 @@ func TestGoalHandoffSupervision(t *testing.T) {
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	sendAndAcknowledge(t, root, fixture.delegateID, "work")
-	waitForStableSupervisionRun(t, root, fixture.childID, fixture.adapter)
+	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	requests := fixture.adapter.Requests()
 	wantEq(t, "child requests (warm, work, nudge)", len(requests), 3)

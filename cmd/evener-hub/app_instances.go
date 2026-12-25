@@ -1090,7 +1090,7 @@ func credentialHeaderFrom(field string) (map[string]string, error) {
 	name, value, ok := strings.Cut(field, "=")
 	name, value = strings.TrimSpace(name), strings.TrimSpace(value)
 	if !ok || name == "" {
-		return nil, appwire.InvalidParams("credential header must be NAME=VALUE, as in Authorization=Bearer $PORTKEY_KEY")
+		return nil, appwire.InvalidParams("credential header must be NAME=VALUE, as in Authorization=Bearer $PORTKEY_API_KEY")
 	}
 	if err := registry.CheckCredentialHeaderName(name); err != nil {
 		return nil, appwire.InvalidParams(err.Error())
