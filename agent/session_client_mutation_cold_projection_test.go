@@ -216,7 +216,8 @@ func TestPersistedClientMutationProjectionMatchesRestore(t *testing.T) {
 				t.Errorf("pending before the resume = %+v\nafter it = %+v", coldPending, restoredPending)
 			}
 
-			if !runs {
+			// A steer alone is no work to stop until a turn takes it.
+			if !restored.sessionWorkPending() {
 				return
 			}
 			// A Stop a client sends again may come before the resumed session

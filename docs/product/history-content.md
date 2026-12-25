@@ -125,13 +125,17 @@ replaces the held history even under an unchanged identity. Both are gated by
 boot generation first and epoch second: a read from an older boot or an older
 epoch is discarded, while a restarted daemon's newer boot is applied even when
 its epoch restarts. When neither the read nor the held history names a boot
-generation, as with a hub that stamps none, a lower epoch does not prove an
-older read: a read that names another snapshot incarnation replaces the held
-history on the web and on both phone apps, so a session whose daemon died after
-a Clear shows its recorded state. Request order keeps old answers out: a client
-drops every answer to a request that a newer one superseded, or that it sent
-before the history was last invalidated. Live updates and older pages carry no
-request order, so a lower epoch still retires them. A saved-index fallback stays
+generation, as with a hub that stamps none, a lower epoch is the count of a
+restarted daemon, not an older read: a full window replaces the held history on
+the web and on both phone apps and brings its own epoch. That holds for another
+snapshot incarnation, as after a Clear whose daemon died, and for the same one,
+whether the resumed record grew or lost its unsynced end. A `deltaOnly` answer
+across two epochs is discarded, and the full read that follows it replaces.
+Request order keeps old answers out: a client drops every answer to a request
+that a newer one superseded, or that it sent before the history was last
+invalidated. Live updates and older pages carry no request order, so a lower
+epoch still retires them; the resync the hub sends ahead of a resumed daemon's
+updates asks for the read that brings their rows. A saved-index fallback stays
 additive to held history even when it names a replacement window. Ephemeral flush rows are re-delivered by
 every read and are never persisted; a read that advances the snapshot drops
 the previous copy.

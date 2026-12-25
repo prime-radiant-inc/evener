@@ -378,9 +378,10 @@ for the background queue.
   IndexedDB before they go out.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
-  consumers. A fork without an answer keeps its `clientMutationId` in page
-  memory; the same fork asked again sends that id, so the hub returns the session
-  it already made. Force Stop uses a separate recovery socket. Resume can change
+  consumers. A [compaction](lifecycles.md#requested-compaction) that outlasts its
+  request is no failure; the thread's status follows it. A fork without an
+  answer keeps its `clientMutationId` in page memory; the same fork asked again
+  sends that id, so the hub returns the session it already made. Force Stop uses a separate recovery socket. Resume can change
   the ref; the store moves affected work and checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
