@@ -98,7 +98,7 @@ import (
 	"path/filepath"
 )
 
-var _, _ = os.ReadFile(filepath.Join("..", "mobile-native", "app.json"))
+var _, _ = os.ReadFile(filepath.Join("..", "appwire-client", "typescript", "wire.json"))
 `,
 		"tools/standalone/go.mod":                         "module standalone\n",
 		"tools/standalone/main.go":                        "package main\n",
@@ -106,8 +106,7 @@ var _, _ = os.ReadFile(filepath.Join("..", "mobile-native", "app.json"))
 		"cmd/evener-hub/frontend/src/other.ts":            "export {};\n",
 		"cmd/evener-hub/frontend/dist/PLACEHOLDER":        "\n",
 		"appwire-client/typescript/src/index.ts":          "export {};\n",
-		"mobile-native/app.json":                          "{}\n",
-		"mobile-native/src/app.tsx":                       "export {};\n",
+		"appwire-client/typescript/wire.json":             "{}\n",
 		"docs/developing-evener/testing.md":               "# Testing\n",
 		"scripts/gate/run.go":                             "package main\n",
 		"scripts/gate/run.sh":                             "#!/bin/sh\n",
@@ -335,7 +334,7 @@ func TestDeletedPackageStillRunsItsModuleLanes(t *testing.T) {
 }
 
 // The TypeScript lanes, plus the build that embeds the frontend.
-var typeScriptLanes = []string{"web-unit", "web-browser", "native", "api-package", "static-build"}
+var typeScriptLanes = []string{"web-unit", "web-browser", "api-package", "static-build"}
 
 // The hub's tests read frontend/src by path, so a frontend change runs the
 // hub's lanes. Only its tests read it, so the hub's importers (cmd/evener,
@@ -355,7 +354,6 @@ func TestFrontendFileNoGoPackageNamesRunsOnlyTheTypeScriptLanes(t *testing.T) {
 		"cmd/evener-hub/frontend/src/other.ts",
 		"cmd/evener-hub/frontend/scripts/guard/run.mjs",
 		"appwire-client/typescript/src/index.ts",
-		"mobile-native/src/app.tsx",
 	} {
 		t.Run(changed, func(t *testing.T) {
 			requireRuns(t, planFixture(t, changed), typeScriptLanes...)
@@ -432,9 +430,9 @@ func TestQuotedEmbedPatternRunsTheEmbeddingPackagesLanes(t *testing.T) {
 	}
 }
 
-// llm's test reads ../mobile-native/app.json, resolved from its own directory.
+// llm's test reads ../appwire-client/typescript/wire.json, resolved from its own directory.
 func TestPackageRelativeReadRunsTheReadersLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "mobile-native/app.json"), append([]string{
+	requireRuns(t, planFixture(t, "appwire-client/typescript/wire.json"), append([]string{
 		"fuzz-parts/agent",
 		"fuzz-parts/others",
 		"race-module-shards/nonagent",
@@ -607,7 +605,7 @@ func TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes(t *testing.T) {
 	leafLanes := slices.Concat([]string{"fuzz-parts/agent", "fuzz-parts/others"}, agentTestLanes, agentRaceLanes, goSourceLanes)
 	for name, reader := range map[string]map[string]string{
 		"raw import from the file": {"appwire-client/typescript/src/leaf.test.ts": "import leafGo from \"../../../agent/leaf/leaf.go?raw\";\n"},
-		"path from the tree":       {"mobile-native/src/leaf.test.ts": "const s = readFileSync(path.resolve(process.cwd(), '../agent/leaf/leaf.go'), 'utf8');\n"},
+		"path from the tree":       {"cmd/evener-hub/frontend/src/leaf.test.ts": "const s = readFileSync(path.resolve(process.cwd(), '../../../agent/leaf/leaf.go'), 'utf8');\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireRuns(t, planFixtureWith(t, reader, "agent/leaf/leaf.go"), append(leafLanes, typeScriptLanes...)...)
@@ -617,12 +615,11 @@ func TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes(t *testing.T) {
 }
 
 func TestMixedChangeRunsTheUnionOfItsFilesLanes(t *testing.T) {
-	requireRuns(t, planFixture(t, "agent/leaf/leaf.go", "mobile-native/src/app.tsx"), slices.Concat([]string{
+	requireRuns(t, planFixture(t, "agent/leaf/leaf.go", "appwire-client/typescript/src/index.ts"), slices.Concat([]string{
 		"fuzz-parts/agent",
 		"fuzz-parts/others",
 		"web-unit",
 		"web-browser",
-		"native",
 		"api-package",
 	}, agentTestLanes, agentRaceLanes, goSourceLanes)...)
 }
@@ -634,7 +631,7 @@ func TestOutputsNameSkippedJobsAndExcludedCells(t *testing.T) {
 	}
 	got := parseOutputs(t, out.String())
 	want := map[string]string{
-		"skip":                       `["web-unit","web-browser","native","api-package","race-root-parts","hub-integration"]`,
+		"skip":                       `["web-unit","web-browser","api-package","race-root-parts","hub-integration"]`,
 		"exclude_tests_parts":        `[{"scope":"root-hub-1"},{"scope":"root-hub-2"},{"scope":"root-cli"},{"scope":"root-repo"},{"scope":"root-index"},{"scope":"root-internal"},{"scope":"root-rest"}]`,
 		"exclude_race_root_parts":    `[]`,
 		"exclude_race_module_shards": `[{"scope":"nonagent"}]`,

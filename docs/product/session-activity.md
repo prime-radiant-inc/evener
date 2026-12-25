@@ -387,7 +387,7 @@ The title HoverCard's detail line names a pending question, approval, or failure
 title, then, while the session is idle or ended, `last_message`: the opening of
 the last agent message, including a reply to a background job notification.
 
-The phone's [alert feed](../../mobile-native/src/alerts/alertEvents.ts) follows
+The iPhone app's [session events](../../ios/Packages/EvenerKit/Sources/EvenerCore/Notifications/SessionEvents.swift) follow
 Board bands. A new nonblocking Warning waits while live children run. A warning
 that remains alerts when the last child settles; one that clears first never
 alerts. Warnings carrying a pending question or approval remain immediately
@@ -744,9 +744,8 @@ rows current. A released ancestor gets no live updates; its next thread read
 lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
 
-The [delegate projection](../../agent/session_activity_delegates.go),
+The [delegate projection](../../agent/session_activity_delegates.go) and
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)
-and [phone outcome adapter](../../mobile-native/src/subagents/subagentModel.ts)
 define this boundary. The recordings include real done, failed, stopped and
 resumed runs; regenerate them with `make fuzz-goldens` when the producer changes.
 
@@ -1729,25 +1728,11 @@ transcript for a job log. Saved layouts restore a legacy session-ref
 transcript pane as its conversation pane; job-log transcript panes keep
 their pane.
 
-The [native binding](../../mobile-native/src/subagents/subagentTree.ts) projects
-subtree activity through the same shared store. Summary holders and collection
-holders acquire demand separately, and client replacement fences old replies.
-Its retained rendering tree does not own a separate network or retry loop.
-Client lifetime changes retire pending model replies even when the same client
-object later returns; accepted model evidence remains useful during disconnect.
-[Stop-request display records](../../mobile-native/src/subagents/stopRequests.ts)
-use the authoritative child ref and raw delegate ID, so another source's equal
-ID cannot acquire that request's label or suppress its stop control.
-[Conversation reads](../../mobile-native/src/conversation/services/conversation.ts) and
-[session links](../../mobile-native/src/session/sessionMessage.ts) use the same
-additive thread lease as activity, preserving another holder when a screen closes.
-
 The [browser ownership tests](../../cmd/evener-hub/frontend/src/stores/sessionActivitySubscriptions.test.ts),
-[visible paging and action tests](../../cmd/evener-hub/frontend/src/shell/activitybar/activityApi.test.tsx),
-[native binding tests](../../mobile-native/src/subagents/sessionActivityBinding.test.ts)
-and [native lease tests](../../mobile-native/src/session/sessionActivityLeases.test.ts)
-exercise these boundaries. Browser geometry and native bundling are separate
-qualification gates; these contracts do not establish a device or provider run.
+[visible paging and action tests](../../cmd/evener-hub/frontend/src/shell/activitybar/activityApi.test.tsx)
+and the iPhone app's
+[activity store tests](../../ios/Packages/EvenerKit/Tests/EvenerCoreTests/Activity/SessionActivityStoreTests.swift)
+exercise these boundaries. Browser geometry is a separate qualification gate; these contracts do not establish a device or provider run.
 
 ## Navigation boundary
 
@@ -1767,7 +1752,7 @@ keeps the pages already loaded. A failed page stays retryable while the other
 catalog can still advance. On reconnect, the Board keeps the older hub’s rows
 until fresh data replaces them or the manifest confirms the catalog is empty.
 
-While the React Native Board is visible, it retries failed reads of the mixed
+While a Board is visible, it retries failed reads of the mixed
 catalog until they succeed or the hub reports it empty. Each chip shows the
 section’s ordinary total plus the mixed rows already assigned to that section.
 
@@ -1812,6 +1797,6 @@ When changing this boundary, update the [subsystem map](subsystems.md), public
 contracts, domain producers, routing tests and actual client lifetimes together.
 Preserve user-visible assertions when migrating an activity consumer to a new
 API, and verify recorded delegate outcomes in `agent/testdata/subagentwire`
-through the shared adapter and phone renderer. Paging tests must cover refresh
+through the shared adapter. Paging tests must cover refresh
 and reconnect after loading multiple pages, including a visible row on a later
 page. The APIs are useful independently of a particular panel or navigation layout.

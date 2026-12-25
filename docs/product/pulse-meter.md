@@ -4,8 +4,7 @@
 top-level sessions. It answers what each session's whole tree finished in the
 last seven minutes, how many subagents it is running, how long it has been
 quiet, what its root turn last set out to do, and when the tree last moved. The
-phone Board draws its
-[pulse meter](../../mobile-native/DESIGN.md#state-marks-and-the-pulse-meter)
+iPhone Board draws its pulse meter
 and its `Quiet` and `May be stuck` lines from it. On a hub that tracks seen
 marks, the web reads it for an open, visible session pane whose row carries a
 `seen_through` mark, supplying the session's `lastMovedAt` to that mark. The
@@ -90,7 +89,7 @@ row never blanks every meter; a response that is not a session list throws, and
 a caller keeps the meters it already drew. The same module owns the shared
 `Quiet` and `May be stuck` thresholds.
 
-On the phone, [`ActivityPoll`](../../mobile-native/src/board/activityPoll.ts)
+On the phone, [`ActivityPoll`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/ActivityPoll.swift)
 polls every ten seconds while the Board or a session screen is in front. The
 Board asks with no refs; a session screen asks for its one ref. A read older
 than two poll intervals is treated as no read at all, so a hub that reports
@@ -150,10 +149,8 @@ fallbacks belong to [session activity](session-activity.md).
   attached-host answer forwarding.
 - [Shared decoder](../../appwire-client/typescript/sessionActivity.ts): row
   validation and the shared `Quiet` / `May be stuck` thresholds.
-- [Phone poll](../../mobile-native/src/board/activityPoll.ts) and
-  [meter geometry](../../mobile-native/src/board/pulse.ts).
+- [Phone poll](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/ActivityPoll.swift) and
+  [meter levels](../../ios/Packages/EvenerKit/Sources/EvenerCore/PulseLevels.swift).
 - [Web rail](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts):
   shared samples for working rows and cards, and working-status precedence.
-- [Native design](../../mobile-native/DESIGN.md#state-marks-and-the-pulse-meter):
-  the Board's presentation.
 - [Web seen mark](../../cmd/evener-hub/frontend/src/panes/session/markSeen.ts).

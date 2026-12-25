@@ -5,7 +5,7 @@ import {
   createTranscriptCacheBridge,
   type HubTranscriptCacheBackend,
   type TranscriptCacheBridge,
-} from "../../../../../mobile-native/src/hubWeb/transcriptCacheBridge";
+} from "../testing/transcriptCacheBridge";
 import { IOSQLiteTranscriptCachePort } from "./iosSQLiteTranscriptCache";
 import {
   currentTranscriptCachePort,

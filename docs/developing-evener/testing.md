@@ -628,8 +628,7 @@ required aggregate job passes only when every part does:
 | `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/3` to `3/3`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
-The native gate runs as `make test-native-checks` and two shards of `make
-test-native-unit`. `static-build` runs as the build, the vet and the
+`static-build` runs as the build, the vet and the
 `GOOS=windows` vet, `lint-golangci` as three package sets for each of its host
 and darwin passes ([CI module concurrency](linting.md#ci-module-concurrency)),
 `lint-tagged` as one job per build tag and one for the `evenerfuzz` tag's
@@ -815,10 +814,7 @@ pass.
 A fresh agent worktree has no frontend install. The cheap setup that stays inside
 every preflight's rules is to symlink a lockfile-matched real install from
 another tree: `cmp` this tree's `package-lock.json` against the install's first,
-then `ln -s`. The frontend tree's `.gitignore` ignores the link, but
-`mobile-native/.gitignore` uses `node_modules/`, which does not match a symlink:
-that link shows as untracked in `git status`, so keep it out of commits by path,
-not by ignore.
+then `ln -s`. The frontend tree's `.gitignore` ignores the link.
 
 The web gate (`evener-dev dev web-checks`: typecheck, test, lint) writes nothing
 under `cmd/evener-hub/frontend`, so it runs in a checkout whose frontend
@@ -919,8 +915,8 @@ advance it with `vi.advanceTimersByTimeAsync`, or `vi.runOnlyPendingTimersAsync`
 and assert the state right after. Never pass `shouldAdvanceTime`, which lets the
 fake clock follow wall time and so makes a debounce or countdown fire earlier
 on a loaded host; `make lint-repo-audit`'s `fake-timers-no-wall-clock-drift`
-check fails on it anywhere tracked in the frontend, `appwire-client/typescript`
-and `mobile-native`, Vitest configs included. To read a Tooltip from a
+check fails on it anywhere tracked in the frontend and
+`appwire-client/typescript`, Vitest configs included. To read a Tooltip from a
 test that otherwise runs on real timers, use `hoverForTooltip`
 (src/widgets/tooltip/tooltipTestUtils.ts): it crosses the show delay on a fake
 clock scoped to the hover, so it needs none of that wiring, and it must be called
@@ -1049,40 +1045,6 @@ container (Apple container or Docker) is a way to audit this contract by
 snapshotting the filesystem and process table around a cold and a warm cycle, not
 a local or CI gate dependency.
 
-## The Native Gate Bundles the App
-
-The native npm test command uses
-`scripts/native/run-tests.sh` to size Vitest with the shared load-aware budget.
-The pool is capped at four workers and shrinks to one when spare capacity is
-exhausted. An unavailable machine probe falls back to four. Native uses isolated
-forks, so it can run with one worker without the frontend VM pool's two-worker
-floor. The budget is sampled when each command starts; it does not coordinate
-concurrent gates or change per-test deadlines or file isolation.
-
-`make test-native` starts by bundling the real Android entry point (`make
-test-native-bundle`, `scripts/native/test-native-bundle.sh`). Nothing else in the
-repository runs Metro, and that is the whole reason the target exists.
-
-The native app has three resolvers and only one of them ships. Vitest resolves
-through Vite, `tsc` resolves through TypeScript's own resolver reading `tsconfig`,
-and the app on a device resolves through `mobile-native/metro.config.js`: its
-`watchFolders`, its `nodeModulesPaths`, and the `resolveRequest` hook that
-redirects specifiers coming from the shared `mobile/` and frontend sources. A
-regression in that third resolver (a stale alias, a dropped `watchFolders` entry,
-a package that moved) is invisible to the first two and would otherwise fail
-first on an Android device.
-
-So the gate bundles: `npx expo export --platform android`, which drives Metro over
-`index.ts` without a device, a simulator, or a running packager, and exits
-non-zero naming the unresolved specifier and its import stack. It runs with
-`--clear` and a private `HOME`, `TMPDIR` and XDG roots so the verdict is never
-inherited from a warm Metro cache, and it runs ahead of the Vitest suites because
-a bundle that does not build fails sooner. The export must write an Android bundle.
-
-A hung bundler is bounded by `timeout 900` where coreutils provides it (the ubuntu
-runner, or a Mac with `gtimeout`) and by the CI step's own `timeout-minutes`
-everywhere else.
-
 ## Pull Requests Skip Lanes a Change Cannot Reach
 
 On a pull request, CI's `changes` job runs `cmd/evener-cilanes` against the
@@ -1112,8 +1074,7 @@ Each changed path is one of four kinds:
   from the naming file, its tree or the repository root) runs the TypeScript
   lanes too: those tests pin Go constants by reading the Go source.
 - **A path inside a TypeScript tree** (`cmd/evener-hub/frontend`,
-  `appwire-client/typescript`, `mobile-native`) runs `web-unit`,
-  `web-browser`, `native`, `api-package` and `static-build`, and every lane
+  `appwire-client/typescript`) runs `web-unit`, `web-browser`, `api-package` and `static-build`, and every lane
   that runs a package whose source names that path or a directory inside the
   tree holding it.
 - **Anything else** runs everything: docs, `testdata`, root configuration,
@@ -1145,7 +1106,7 @@ part runs only for a change that reaches a package it tests, so a
 TypeScript-only change skips `race-module-shards`, the `cli` and `index` parts
 of `race-root`, and in `tests` the `root-cli` and `root-index` parts and every
 part outside the root module.
-`native` and `api-package` skip on a Go-only change that no TypeScript names,
+`api-package` skips on a Go-only change that no TypeScript names,
 `web-unit` too when that change also misses `cmd/evener-dev/gatebin`, the
 binary the web gate runs on, and the Go lint lanes (`lint-golangci`,
 `lint-tagged`, `fuzz-checks`) skip on a TypeScript-only change.
@@ -2081,16 +2042,10 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 | `make test-web` | The frontend's single gate entry point: typecheck, unit tests, then lint, run concurrently. | jsdom/unit-level frontend behavior, type safety, and source lint. | Local pre-merge; required CI web job. | The Go toolchain (the gate is the prebuilt evener-dev) and the installed Node dependencies; deterministic after those. Each check owns a private process home plus temporary/XDG roots and disables Node's compile cache; no real browser, provider, or network service. WEB_PART splits the gate across CI's runners: k/n runs the k-th of n vitest shards, and checks runs everything else. | Any of the three streams is nonzero; a missing or unhealthy frontend install fails preflight. |
 | `make test-web-browser` | The Playwright E2E smoke suite against a real built `evener hub` and scripted `fakellm` provider. | The built frontend, AppWire WebSocket protocol, real Chromium rendering, and `evener` daemon runtime integrate cleanly across core user journeys (session lifecycle, reload persistence, navigation, attachments, and desktop/mobile responsive layouts). | Required CI web job; local pre-merge on a Chromium-capable host. | Go, Node 22+, frontend dependencies, and Playwright Chromium (`make web-preflight` then `(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)`). | Any Playwright journey fails, reports runtime console/page errors, or cannot launch Chromium or the local hub server. |
 | `make test-hub-integration` | The hub's runner-bound integration tests, outside the timing ratchet. | The hub's daemon-retirement, host-deploy, live-stack E2E, and remote-hub source-budget tests pass with the full stack. | Required CI hub-integration job; local `make merge-approval-gate`. | Go and the live-stack binaries built by TestMain; an enforcing bwrap sandbox on CI. The default gate skips this exact set. | Any selected test fails, or the pattern matches no test. |
-| `make check-mermaid-freshness` | Fail if the committed mermaid bundle is stale (matches no rebuild). | src/generated/mermaidPage.ts equals `npx tsx scripts/build-mermaid-page.mts`, so the offline WebView page matches the generator and the shared sanitize constants it substitutes. | Local pre-merge when the generator, mermaid, DOMPurify, or the shared sanitize constants change; merge-approval-gate. | mobile-native's real node_modules install (esbuild, tsx). | The committed module differs from a rebuild; the message names the regeneration command. |
-| `make test-native` | The Expo Android app gate. | Metro bundles the real Android entry point, the native Vitest suites plus strict native TypeScript compilation pass against the checked-in Expo/React Native sources, the `mobile-native/src` sources match the native Biome formatter config (`mobile-native/biome.jsonc`, the `npm run lint` step), and the hand-run scripts/*.mts tools still resolve their module graph under tsx. | Native CI; local pre-merge when native sources change. | Node 22.13+ and an already-installed mobile-native dependency tree; does not contact a hub or provider - script resolution is checked without loading anything, since every one of those scripts opens a socket the moment its body runs. | Bundling, native tests, native typechecking, formatting, or script module resolution fail. |
-| `make test-native-checks` | The native gate without its Vitest suites; CI runs it on its own runner. | Metro bundles the real Android entry point, the strict native TypeScript compilation passes, the sources match the native Biome config, and the hand-run scripts/*.mts tools resolve their module graph under tsx. | Native CI; make test-native. | The same installed dependency tree as test-native. | Bundling, typechecking, formatting, or script module resolution fails. |
-| `make test-native-unit` | The native Vitest suites. | The native Vitest suites pass against the checked-in Expo/React Native sources. NATIVE_SHARD=k/n runs the k-th of Vitest's n shards of them, which is how CI splits the suites across runners. | Native CI; make test-native. | The same installed dependency tree as test-native. | Any suite of the shard fails. |
-| `make native-preflight` | Ensure the mobile-native dependency install is present, real, and lockfile-compatible before any native target runs. | mobile-native/node_modules exists as a real directory, matches package-lock.json, and holds an executable .bin/expo, so Metro bundles with the pinned Expo instead of whatever `npx` finds on PATH. | Setup prerequisite for the native gates. | Node 22.13+; never installs, refusing instead with the command to run. | node_modules is missing, is a symlink (the bundler resolves no module through one, whatever the lockfiles say), is older than package-lock.json, or has no executable .bin/expo; the message names `cd mobile-native && npm ci`. |
-| `make test-native-bundle` | The Android app's Metro bundling gate. | Metro resolves every specifier the real Android entry point reaches — the app's own sources, the frontend sources its resolveRequest redirects, and the AppWire client wherever that package lives — and the export writes an Android bundle. | Native CI (via make test-native); local pre-merge when native sources or metro.config.js change. | Node 22.13+ and an already-installed mobile-native dependency tree; no device, simulator, packager, hub, or provider. Runs with a private process home plus temporary and XDG roots and passes --clear, so the verdict never comes from a warm Metro cache. ~10s on a developer Mac, bounded by `timeout 900` where coreutils provides it (the ubuntu runner, or a Mac with gtimeout); without it the run is unbounded and the CI step's timeout-minutes is the backstop. | Metro cannot resolve a module, the export fails, or the export writes no Android bundle. |
 | `make api-package-preflight` | Ensure the appwire-client/typescript dependency install is present and healthy before the qualification runner starts. | node_modules carries every dependency package-lock.json declares (optional entries aside), including the pinned tsc and the ws the qualification runner imports, or is repaired with npm ci. | Setup prerequisite for test-api-package. | Node 22+; never runs npm ci through a symlinked node_modules. | node_modules is missing and npm ci fails, is a mismatched symlink, or is newer than the lockfile yet incomplete — lacking a working tsc, the ws, or any other declared dependency; on a real install the message names `cd appwire-client/typescript && npm ci`, and on a symlinked one it names the shared install instead. |
 | `make test-api-package` | The independently consumable AppWire package qualification gate. | A packed package installs outside the checkout, exposes ESM and CommonJS runtime/type entry points, and executes its shipped read-only example against a scripted local WebSocket server. | Package CI; local pre-merge when protocol sources change. | Node 22+ and the protocol package's installed development dependencies (installed by api-package-preflight); qualification makes no external network requests. | Build, pack, outside-checkout install, runtime import/require, declaration checking, example protocol exchange or output validation fails. |
 | `make test` | The default local test gate: Go modules (short mode) plus the frontend, run concurrently. | Root short-mode tests, other module tests, and frontend typecheck/Vitest/Biome all pass. | Local quick check; included by the merge gate. | Scripted/fake external boundaries for default tests; runs ZERO fuzz-family tests, even at reduced depth. WEB=0 skips the frontend stream. TEST_SCOPE picks the Go modules: all (default), root (the root module alone), agent (the agent module alone) or nonroot (every module but the root one). TEST_ROOT_PART (root scope only) splits the root module: all (default), hub-k/m (part k of m of cmd/evener-hub's shards), cli (cmd/evener), repo (the repository's own test package), index (internal/transcriptindex), internal (the other packages under internal/), or rest (every other root package). TEST_AGENT_PART splits the agent module: all (default), k/m (part k of m of the agent package's equally weighted shards; agent scope), or subpackages (its other packages; agent or nonroot scope). CI runs each part on its own runner. | Any module, frontend stream, or setup failure is nonzero. |
-| `make merge-approval-gate` | The canonical serial post-merge gate: lint, build, full tests, and native/package qualification. | make lint, make build, ROOT_FULL=1 make test, the timing budget checked against the rows that same test run produced, make test-hub-integration, make test-native and make test-api-package all pass, in that order. | Local pre-merge/post-merge; CI keeps equivalent checks in separate named jobs. | Does not run fuzz search, race testing, provider calls, or browser E2E smoke tests; those have separate owners. The timing check reads the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is strict where the ratchet's own policy is (CI) and warn-only on a local run; a named per-test ceiling breach is nonzero there, while an unnamed test over the flat ceiling only warns (#4601). | The first failing phase stops the gate and returns nonzero; do not infer a verdict from partial logs. |
+| `make merge-approval-gate` | The canonical serial post-merge gate: lint, build, full tests, and package qualification. | make lint, make build, ROOT_FULL=1 make test, the timing budget checked against the rows that same test run produced, make test-hub-integration and make test-api-package all pass, in that order. | Local pre-merge/post-merge; CI keeps equivalent checks in separate named jobs. | Does not run fuzz search, race testing, provider calls, or browser E2E smoke tests; those have separate owners. The timing check reads the gate's own run (EVENER_GATE_TIMING_TSV), so no test executes twice; it is strict where the ratchet's own policy is (CI) and warn-only on a local run; a named per-test ceiling breach is nonzero there, while an unnamed test over the flat ceiling only warns (#4601). | The first failing phase stops the gate and returns nonzero; do not infer a verdict from partial logs. |
 | `make test-race` | The permanent -race gate across every non-fuzz module. | Data races in the non-fuzz modules surface; frontend is intentionally not duplicated. | Required CI; local diagnostic. | A race-capable Go toolchain and more CPU/memory; WEB=0, AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub shards, no cost survey: under -race the survey costs as much as the run). RACE_SCOPE defaults to all; CI uses the root, agent and nonagent scopes, the first two in parts, each on its own runner. The agent and nonagent scopes derive from GO_MODULES; nonroot remains the local aggregate. RACE_ROOT_PART (root scope only) splits the root module as make test's TEST_ROOT_PART does, and RACE_AGENT_PART the agent module as TEST_AGENT_PART does, except that all (the default) runs it as one unsharded go test. | Any race report, test failure, or setup failure is nonzero. |
 | `make vet` | go vet across every non-fuzz workspace module. | go vet diagnostics for every module, independent of the tagged lint floors. | Required CI; local diagnostic. | Deterministic Go analysis; no provider calls. | Any module's vet failure is nonzero. |
 | `make test-timing-budget` | Ratchet per-package test CPU time, with a wall-time backstop, against testing-budget.json. | A timing regression does not silently erode the suite's runtime wins — fail at 1.5x the checked-in CPU budget, warn at 1.1x, fail at 2.5x the wall budget (a package slowed by waiting), plus a per-test ceiling: a test named in the map is compared strictly against its ceiling (a breach is nonzero under CHECK=1 in a CI-shaped environment), while a test named nowhere keeps the flat perTestCeilingSeconds and is warn-only in every mode, CHECK=1 included, so the unnamed backlog cannot red the gate (#4601). The checked-in budget carries the package-cpu-seconds metric marker, so per-package ratios are enforced; the frontend "web" row, which has no CPU measurement, keeps 1.5x/1.1x of its wall budget. A budget file without the marker downgrades every ratio failure to a warning. | Local/on-demand. merge-approval-gate runs the check through --measured over the rows its own ROOT_FULL=1 make test run captured, so enforcing the budget no longer needs a second full test run (issue #144); invoked bare it still measures by running the suite itself. CHECK=1 enforces the ratios; bare invocation only measures and prints them, except for a broken measurement, which is nonzero either way. | Deterministic; no provider calls. Reuses gate-surface-lib.sh, so it measures the same surface ROOT_FULL=1 make test proves. | A broken measurement — go list or go test exiting nonzero, a go list package with no terminal event in the stream, or a Go package that ran tests with no CPU row — is nonzero in every mode, and --bless refuses it. A narrowed bless refreshes the packages it measured and preserves the rest of the file instead of deleting entries it did not measure; a full rebaseline also drops entries go list no longer reports. Under CHECK=1 in a CI-shaped environment a Go package over 1.5x its CPU budget or 2.5x its wall budget is nonzero once the budget file carries the CPU metric marker; while the marker is absent those ratios warn, the "web" row among them. A named per-test ceiling breach is nonzero under CHECK=1; a test named nowhere that is over the flat ceiling is reported but nonzero in no mode. A missing budget file, or one whose packages and wallPackages maps are both empty, always exits zero; a malformed budget file (a top-level value that is not an object, invalid JSON, a packages or wallPackages value that is present but not an object, a package budget value that is not a finite number, a perTestCeilingSeconds that is present but not a finite number, a perTestCeiling that is present but not an object, or a per-test ceiling that is not a finite, float-convertible number including an integer too large to convert) is a broken config and is nonzero in every mode, naming the file and the entry (#4609, #4614, #4618, #4622, #4629). |
