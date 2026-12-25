@@ -1,5 +1,10 @@
 import { expect, test } from "vitest";
-import type { SessionActivityContext, SessionDelegate, ThreadReadResponse } from "@evener/appwire-client";
+import {
+	type SessionActivityContext,
+	type SessionDelegate,
+	type ThreadReadResponse,
+	WireError,
+} from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
 import { SubagentTree } from "./subagentTree";
@@ -131,6 +136,43 @@ test("summary-only holder never scans, and detail release leaves the badge subsc
 	await unsubscribed;
 	expect(client.calls.filter((call) => call.method === "thread/unsubscribe")).toHaveLength(1);
 	forgetSubagentTrees("summary-hub");
+});
+
+test("opening the lists brings back the counts of a summary refused after a reconnect", async () => {
+	const live = hub();
+	const tree = new SubagentTree(context.ref, "root");
+	await tree.setClient(live);
+	await tree.setClient(null);
+	const saved = hub();
+	const empty = { known: true, total: 0, active: 0, completed: 0, failed: 0 };
+	saved.on("evener/thread/activity/read", () => {
+		throw new WireError("thread not found: root", -32012, { evenerErrorInfo: "sessionUnavailable" });
+	});
+	await tree.setClient(saved);
+	expect(tree.getSnapshot()).toMatchObject({ summary: null, unsupported: true });
+	const replacement: SessionActivityContext = { ...context, epoch: "two" };
+	saved.on("evener/thread/activity/read", ({ scope }) => ({
+		context: replacement,
+		scope: scope ?? "session",
+		delegates: empty,
+		jobs: empty,
+		watches: empty,
+	}));
+	const page = { context: replacement, scope: "subtree" as const, page: { complete: true, issues: [] } };
+	saved.on("evener/thread/delegates/list", () => ({ ...page, delegates: [] }));
+	saved.on("evener/thread/jobs/list", () => ({ ...page, jobs: [] }));
+	const counted = new Promise<void>((resolve) => {
+		tree.subscribe(() => {
+			if (tree.getSnapshot().summary) resolve();
+		});
+	});
+	tree.observeActivity();
+	await counted;
+	expect(tree.getSnapshot()).toMatchObject({
+		summary: { context: { epoch: "two" }, delegates: { known: true, total: 0 }, jobs: { known: true, total: 0 } },
+		unsupported: false,
+	});
+	await tree.setClient(null);
 });
 
 test("retained rows retire when the routing alias proves a replacement session", async () => {
