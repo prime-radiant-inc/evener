@@ -101,6 +101,35 @@ there; every other step finds it by its number. The link is called `ssh` in
 takes the power from the machine, and `"when":{"on":"far",...}` waits for a write
 of its hub.
 
+## Programs and conversations of other versions
+
+The feature `mixed` puts programs of different versions together and updates them in the
+middle of their work, in any order. The code of an older version is not at hand. `sim/older.go`
+has a table of novelties instead: what a program that lacks one does not offer when a
+connection opens, which methods and parameters it refuses, and which fields it leaves out.
+Everything between two programs passes through it.
+
+- `{"do":"version","on":"hub","text":"outline seen"}` says what a program lacks from the start.
+  `on` is `hub` (with the daemons it starts), `far` (the second machine), `app` (every client)
+  or one client.
+- `{"do":"upgrade","on":"hub","text":"outline"}` installs another program, which lacks what `text`
+  names. Daemons that run go on as they were. `mode` says how the old hub ends, `for` how long it takes.
+- The novelty `protocol` changes the number of the protocol, so both ends must have it or neither.
+
+The feature `past` puts conversations on the disk that older versions saved, before anything of this
+version has run there. The step is `found`:
+
+- `text` holds the messages, with ` | ` between them. One with `+` before it waits in the queue, one with
+  `~` was a steer that the running turn had just taken; neither has run yet, and both must run once.
+- `n` is the shape of the record (`shapeText` to `shapeTurns`, oldest first), `for` how the old program
+  ended (`endDone`, `endAsked`, `endCalled`, `endTorn`).
+- `mode` is any of `fold` (an old checkpoint), `jobs` (a job that ran, a helper of a retired kind),
+  `steer` (a reminder no turn had taken) and `pin` (pinned in an index of the old form).
+
+The feature `forks` starts another conversation from an earlier message: `{"do":"fork","chat":2,"n":1,"text":"m5 [say]"}`
+replaces the message before the newest one in the conversation on the screen. The hub writes the copy, so
+the simulator knows a fork by what the hub wrote, and compares the copy with the older conversation.
+
 ## Rules for checks
 
 - A check states something a person would call wrong. It must hold for current
@@ -122,3 +151,7 @@ of its hub.
 - `ssh` speaks a protocol of its own. It has OpenSSH's exit codes, messages and
   time limits, but no keys, host keys, configuration files or shared connections.
 - One processor: goroutines interleave but never run at the same instant.
+- An older version is known by what it does not say or understand, not by its code: mistakes of older
+  programs that were repaired since do not occur.
+- Of the formats that older versions saved, memory pages, `delegates.jsonl`, questions without call
+  ids, archived and favourite rows of the old index, and tool output beside the record are not made yet.
