@@ -33,7 +33,7 @@ type classification struct {
 //     variable.
 //
 // Everything else is per-node.
-func classify(units []*unit, overrides map[string]Override) (*classification, error) {
+func classify(units []*unit) (*classification, error) {
 	c := &classification{
 		perNode: map[string]string{},
 		shared:  map[string]string{},
@@ -153,12 +153,12 @@ func classify(units []*unit, overrides map[string]Override) (*classification, er
 	peers := map[string][]string{} // variables of one specification, which is rewritten as a whole
 	evalsByFunc := map[string][]*evaluation{}
 	facts := map[string]*varFact{}
-	forced := map[string]Override{}
+	forced := map[string]string{} // variables that stay shared -> why
 	var queue []string
 	touched := map[string]string{} // function -> reason it touches per-node state
 	untouched := map[string]bool{} // not selected: per-node only by propagation
 	mark := func(v, why string) {
-		if o, ok := forced[v]; ok && o.Shared {
+		if _, ok := forced[v]; ok {
 			if _, ok := c.pinned[v]; ok && c.pinned[v] == "" {
 				c.pinned[v] = why
 			}
@@ -194,12 +194,6 @@ func classify(units []*unit, overrides map[string]Override) (*classification, er
 					seeds = append(seeds, pendingMark{id, why})
 				} else {
 					untouched[id] = true
-				}
-			}
-			if o, ok := overrides[id]; ok {
-				forced[id] = o
-				if !o.Shared {
-					seeds = append(seeds, pendingMark{id, "override: " + o.Reason})
 				}
 			}
 			if v.Value == absUnknown {
@@ -324,7 +318,7 @@ func classify(units []*unit, overrides map[string]Override) (*classification, er
 	}
 	pin := func(id, why string) {
 		if _, ok := forced[id]; !ok && facts[id] != nil {
-			forced[id] = Override{Shared: true, Reason: why}
+			forced[id] = why
 			c.pinned[id] = ""
 		}
 	}
@@ -395,8 +389,8 @@ func classify(units []*unit, overrides map[string]Override) (*classification, er
 		if _, ok := c.perNode[id]; ok {
 			continue
 		}
-		if o, ok := forced[id]; ok && o.Shared {
-			c.shared[id] = o.Reason
+		if why, ok := forced[id]; ok {
+			c.shared[id] = why
 			continue
 		}
 		if untouched[id] {

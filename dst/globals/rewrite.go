@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"golang.org/x/mod/modfile"
 )
@@ -47,18 +46,9 @@ func toolHash() (string, error) {
 // Rewrite makes the package-level variables of a program per-node. It returns
 // the overlay for go build: original path -> replacement path.
 func Rewrite(cfg Config) (overlay map[string]string, report Report, err error) {
-	start := time.Now()
-	if cfg.Simrt == "" {
-		cfg.Simrt = "simrt"
-	}
 	if cfg.Vars == nil {
 		cfg.Vars = LibraryVars()
 	}
-	if cfg.Exclude == nil {
-		cfg.Exclude = []string{"primeradiant.com/evener/dst/..."}
-	}
-	cfg.GOOS = cmp.Or(cfg.GOOS, "linux")
-	cfg.GOARCH = cmp.Or(cfg.GOARCH, "amd64")
 	if cfg.ModDir == "" {
 		cache, err := os.UserCacheDir()
 		if err != nil {
@@ -93,25 +83,14 @@ func Rewrite(cfg Config) (overlay map[string]string, report Report, err error) {
 	if err := l.analyse(); err != nil {
 		return nil, report, err
 	}
-
-	t := time.Now()
-	c, err := classify(l.units, cfg.Overrides)
+	c, err := classify(l.units)
 	if err != nil {
 		return nil, report, err
 	}
-	report.Stats.Classify = time.Since(t)
-
-	if !cfg.Survey {
-		t = time.Now()
-		overlay, err = l.write(c, &report)
-		if err != nil {
-			return nil, report, err
-		}
-		report.Stats.Rewrite = time.Since(t)
+	if overlay, err = l.write(c, &report); err != nil {
+		return nil, report, err
 	}
 	l.report(c, &report)
-	report.Stats.Packages = len(l.units)
-	report.Stats.Total = time.Since(start)
 	return overlay, report, nil
 }
 
@@ -153,11 +132,11 @@ func (l *loader) addSupport() error {
 		if err != nil {
 			return err
 		}
-		if err := add(l.cfg.Simrt, data); err != nil {
+		if err := add(simrtPath, data); err != nil {
 			return err
 		}
 	}
-	return add(registryPath, registrySource(l.cfg.Simrt))
+	return add(registryPath, registrySource())
 }
 
 // selectUnits decides which packages get per-node variables and which are
@@ -175,10 +154,10 @@ func (l *loader) selectUnits() error {
 		vars[v[:i]][v[i+1:]] = l.cfg.Vars[v]
 	}
 	for _, u := range l.units {
-		if len(u.files) == 0 || u.path == l.cfg.Simrt || u.path == registryPath {
+		if len(u.files) == 0 || u.path == simrtPath || u.path == registryPath {
 			continue
 		}
-		u.rewrite = (u.inRepo || matchAny(l.cfg.Include, u.path)) && !matchAny(l.cfg.Exclude, u.path)
+		u.rewrite = u.inRepo && !isSimulator(u.path)
 		if !u.rewrite && vars[u.path] != nil {
 			u.rewrite, u.only = true, vars[u.path]
 		}
@@ -186,7 +165,7 @@ func (l *loader) selectUnits() error {
 		for _, d := range u.deps {
 			u.scan = u.scan || d.rewrite
 		}
-		if u.scan && !u.rewrite && u.mod != nil && !matchAny(l.cfg.Exclude, u.path) {
+		if u.scan && !u.rewrite && u.mod != nil && !isSimulator(u.path) {
 			// None of its variables are selected, but one whose initialiser
 			// uses a per-node variable becomes per-node too.
 			u.rewrite, u.only = true, map[string]string{}

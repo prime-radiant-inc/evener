@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/tools/go/gcexportdata"
@@ -107,8 +106,7 @@ func (l *loader) read(path string) ([]byte, error) {
 }
 
 func (l *loader) loadMetadata() error {
-	start := time.Now()
-	flags := append([]string(nil), l.cfg.BuildFlags...)
+	var flags []string
 	if len(l.cfg.Tags) > 0 {
 		flags = append(flags, "-tags="+strings.Join(l.cfg.Tags, ","))
 	}
@@ -194,7 +192,6 @@ func (l *loader) loadMetadata() error {
 	if _, err := visit(roots[0]); err != nil {
 		return err
 	}
-	l.stats.Metadata = time.Since(start)
 	return nil
 }
 
@@ -238,7 +235,7 @@ func (l *loader) fixedKey(u *unit, version string) string {
 
 func (l *loader) env() []string {
 	env := os.Environ()
-	env = append(env, "CGO_ENABLED=0", "GOOS="+l.cfg.GOOS, "GOARCH="+l.cfg.GOARCH)
+	env = append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	return append(env, l.cfg.Env...)
 }
 
@@ -251,7 +248,7 @@ func (l *loader) cachePath(kind, key string) string {
 }
 
 func (l *loader) computeKey(u *unit, contents map[string][]byte) error {
-	parts := []string{"unit", l.toolHash, l.goVer, l.cfg.GOOS, l.cfg.GOARCH, u.path, u.goVer, u.flags}
+	parts := []string{"unit", l.toolHash, l.goVer, goos, goarch, u.path, u.goVer, u.flags}
 	if u.fixed != "" {
 		parts = append(parts, u.fixed)
 	} else {
@@ -277,17 +274,12 @@ func (l *loader) computeKey(u *unit, contents map[string][]byte) error {
 // analyse brings every unit's API hash, and the facts of every scanned unit, up
 // to date. Units whose inputs are unchanged come from the cache.
 func (l *loader) analyse() error {
-	start := time.Now()
 	l.pkgs = map[string]*types.Package{"unsafe": types.Unsafe}
 	done := make(map[*unit]chan struct{}, len(l.units))
 	for _, u := range l.units {
 		done[u] = make(chan struct{})
 	}
-	jobs := l.cfg.Jobs
-	if jobs <= 0 {
-		jobs = runtime.GOMAXPROCS(0)
-	}
-	sem := make(chan struct{}, jobs)
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
 	var g errgroup.Group
 	var failed sync.Once
 	abort := make(chan struct{})
@@ -315,7 +307,6 @@ func (l *loader) analyse() error {
 		})
 	}
 	err := g.Wait()
-	l.stats.Analyse = time.Since(start)
 	return err
 }
 
@@ -382,7 +373,7 @@ func (l *loader) checkUnit(u *unit, contents map[string][]byte) error {
 	conf := types.Config{
 		IgnoreFuncBodies: !u.scan,
 		FakeImportC:      true,
-		Sizes:            types.SizesFor("gc", l.cfg.GOARCH),
+		Sizes:            types.SizesFor("gc", goarch),
 		Importer:         importerFor{l, u},
 		Error: func(err error) {
 			if firstErr == nil {
@@ -458,7 +449,6 @@ func (l *loader) ensureTypes(u *unit) error {
 	}
 	l.pkgsMu.Lock()
 	defer l.pkgsMu.Unlock()
-	l.stats.Imported++
 	_, err = gcexportdata.Read(bytes.NewReader(data), token.NewFileSet(), l.pkgs, u.path)
 	return err
 }

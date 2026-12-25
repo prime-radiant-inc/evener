@@ -3,10 +3,8 @@ package globals
 import (
 	"fmt"
 	"io"
-	"path"
 	"slices"
 	"strings"
-	"time"
 )
 
 // Config selects what to rewrite and where to put the result.
@@ -15,13 +13,10 @@ type Config struct {
 	Dir string
 	// Root is the package pattern of the program, such as "./cmd/evener".
 	Root string
-	// Tags are the build tags, and BuildFlags further go list flags. They
-	// must match the later go build.
-	Tags       []string
-	BuildFlags []string
+	// Tags are the build tags. They must match the later go build.
+	Tags []string
 	// Env adds to the environment of the go command. CGO_ENABLED is always 0.
-	Env          []string
-	GOOS, GOARCH string // default linux/amd64
+	Env []string
 
 	// Overlay is an overlay to build on: sources are read through it, and the
 	// result contains its entries unless they were rewritten in turn.
@@ -33,47 +28,32 @@ type Config struct {
 	// share it share compiled packages, so it has a fixed place by default.
 	ModDir string
 
-	// Include lists the import path patterns whose variables become per-node,
-	// in addition to the packages of the workspace: "net/http", "log/...".
-	Include []string
-	// Vars names further single variables, "import/path.Name", in packages that
-	// otherwise keep one copy of everything, each with the reason. Variables
-	// whose initialisers use them become per-node too. The default is
-	// LibraryVars.
+	// Vars names further single variables, "import/path.Name", in packages
+	// outside the workspace, which otherwise keep one copy of everything, each
+	// with the reason. Variables whose initialisers use them become per-node
+	// too. The default is LibraryVars.
 	Vars map[string]string
-	// Exclude removes packages from that set; default the simulator itself.
-	Exclude []string
-	// Overrides settles individual variables, named "import/path.Name".
-	Overrides map[string]Override
 
-	// Simrt is the import path of the runtime support package, whose function
-	// Node returns the number of the node that the current goroutine belongs
-	// to; default "simrt". Packages that it imports cannot be rewritten.
-	Simrt string
-	// StubSimrt adds a stand-in implementation of Simrt to the overlay as a
+	// StubSimrt adds a stand-in implementation of simrt to the overlay as a
 	// standard-library package, for use without the simulator's kernel.
 	StubSimrt bool
-
-	// Survey only reports.
-	Survey bool
-
-	// Jobs bounds parallel analysis; default GOMAXPROCS.
-	Jobs int
 }
 
-// Override is a manual decision for one variable.
-type Override struct {
-	Shared bool   `json:"shared"`
-	Reason string `json:"reason"`
-}
+const (
+	// simrtPath is the import path of the runtime support package, whose
+	// function Node returns the number of the node that the current goroutine
+	// belongs to. Packages that it imports cannot be rewritten.
+	simrtPath = "simrt"
+	// simulatorPath holds the simulator itself, whose variables stay shared.
+	simulatorPath = "primeradiant.com/evener/dst"
+	// The simulator runs on this platform only.
+	goos, goarch = "linux", "amd64"
+)
 
-// Stats says where the time went.
+// Stats says how much a rewrite had to do again.
 type Stats struct {
-	Metadata, Analyse, Classify, Rewrite, Total time.Duration
-	Packages                                    int // in the build
-	Checked                                     int // type-checked from source in this run
-	Imported                                    int // loaded from cached export data
-	Written                                     int // files whose rewritten contents changed
+	Checked int // packages type-checked from source in this run
+	Written int // files whose rewritten contents changed
 }
 
 // Report lists every decision.
@@ -138,19 +118,8 @@ func (r *Report) Count() (perNode, shared int) {
 	return perNode, shared
 }
 
-func matchAny(patterns []string, p string) bool {
-	for _, pat := range patterns {
-		if base, ok := strings.CutSuffix(pat, "/..."); ok {
-			if p == base || strings.HasPrefix(p, base+"/") {
-				return true
-			}
-			continue
-		}
-		if ok, err := path.Match(pat, p); err == nil && ok {
-			return true
-		}
-	}
-	return false
+func isSimulator(p string) bool {
+	return p == simulatorPath || strings.HasPrefix(p, simulatorPath+"/")
 }
 
 // WriteText writes the report for people.
