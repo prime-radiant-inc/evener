@@ -341,7 +341,7 @@ func (s *Session) disposeEvaluateLane(run worktree.GitRunner, id, lanePath strin
 	}
 	if !disposable && !force {
 		aheadDesc := "unmerged commit(s) unknown"
-		if ahead, ok := laneAheadCount(run, lanePath, sc.BaseSHA); ok {
+		if ahead, ok := laneAheadCount(run, lanePath, sc.BaseSHA, ""); ok {
 			aheadDesc = fmt.Sprintf("%d unmerged commit(s)", ahead)
 		}
 		return fmt.Errorf("manage_worktree dispose: %s has %s (%s); merge them first or pass force to discard them", id, aheadDesc, reason)
@@ -538,19 +538,26 @@ func laneWorktreePresent(lanePath string) bool {
 	return err == nil
 }
 
-// laneAheadCount returns how many commits the lane's HEAD is ahead of its
-// recorded base, for a legible unmerged-refusal message. It is decoration on
-// an already-decided refusal, not an input to the decision, so an unresolvable
-// count reports ok=false rather than a bogus 0 — the caller says the count is
-// unknown instead of claiming zero commits are what stands in the way.
-func laneAheadCount(run worktree.GitRunner, lanePath, baseSHA string) (n int, ok bool) {
-	out, err := run("-C", lanePath, "rev-list", "--count", baseSHA+"..HEAD")
-	if err != nil {
-		return 0, false
+// laneAheadCount returns how many commits the lane holds past its recorded
+// base: the larger of its HEAD's count and, when branch is named, that
+// branch's, whose commits need not be checked out. It is decoration for a
+// report, not an input to a disposal decision, so an unresolvable HEAD count
+// reports ok=false rather than a bogus 0.
+func laneAheadCount(run worktree.GitRunner, lanePath, baseSHA, branch string) (n int, ok bool) {
+	count := func(tip string) (int, bool) {
+		out, err := run("-C", lanePath, "rev-list", "--count", baseSHA+".."+tip)
+		if err != nil {
+			return 0, false
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(out))
+		return n, err == nil
 	}
-	n, convErr := strconv.Atoi(strings.TrimSpace(out))
-	if convErr != nil {
-		return 0, false
+	n, ok = count("HEAD")
+	if !ok || branch == "" {
+		return n, ok
+	}
+	if held, ok := count("refs/heads/" + branch); ok {
+		n = max(n, held)
 	}
 	return n, true
 }

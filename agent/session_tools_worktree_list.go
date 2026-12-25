@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -362,13 +361,10 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 				entry.AheadUnknown = true
 			}
 			if entry.HasMetadata && entry.BaseSHA != "" {
-				aheadOut, aErr := run("-C", e.Path, "rev-list", "--count", entry.BaseSHA+"..HEAD")
-				n, convErr := strconv.Atoi(strings.TrimSpace(aheadOut))
-				switch {
-				case aErr != nil, convErr != nil:
-					entry.AheadUnknown = true
-				default:
+				if n, ok := laneAheadCount(run, e.Path, entry.BaseSHA, sidecars[origIdx].BranchOrName()); ok {
 					entry.AheadCommits = n
+				} else {
+					entry.AheadUnknown = true
 				}
 				// A failed merge read leaves Merged false, which reads as
 				// "unmerged" — the direction that keeps the lane rather than
