@@ -164,10 +164,6 @@ func TestLocalDaemonSourceRPCSurface(t *testing.T) {
 	}
 }
 
-func emptyHandler[T any](context.Context, T) (appwire.EmptyResponse, error) {
-	return appwire.EmptyResponse{}, nil
-}
-
 func TestLocalDaemonErrorMappingRemainingBranches(t *testing.T) {
 	for _, err := range []error{errors.New("I/O TIMEOUT"), appwire.InternalError("failed to get reader"), appwire.InternalError("semantic failure")} {
 		if got := localDaemonCallError(err); got == nil {
