@@ -83,6 +83,7 @@ type testConfig struct {
 	// Tests use it to move the active turn across that window. Nil in
 	// production.
 	interruptSampled func()
+
 	// restoredTranscriptAttached observes a restored session whose transcript is
 	// attached, before the restore records anything in it. Tests swap the writer
 	// there for one on a disk that refuses the restore's own entries. Nil in

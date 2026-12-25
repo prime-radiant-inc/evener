@@ -134,6 +134,21 @@ func taskStateEntry(t *testing.T, state []taskToolStateEntry, id int) taskToolSt
 	return taskToolStateEntry{}
 }
 
+// laterSavesRefusedFs takes a task store's first save and refuses the others.
+// Every save publishes its file with one rename.
+type laterSavesRefusedFs struct {
+	afero.Fs
+	saves int
+}
+
+func (fs *laterSavesRefusedFs) Rename(oldname, newname string) error {
+	fs.saves++
+	if fs.saves > 1 {
+		return fault.ErrInjected
+	}
+	return fs.Fs.Rename(oldname, newname)
+}
+
 func TestTaskTool_AutoAdvanceSaveFailureReportsCommittedMutation(t *testing.T) {
 	t.Parallel()
 	base := afero.NewMemMapFs()
@@ -145,15 +160,9 @@ func TestTaskTool_AutoAdvanceSaveFailureReportsCommittedMutation(t *testing.T) {
 		t.Fatalf("seed tasks: %v", err)
 	}
 
-	// One successful save consumes MkdirAll, OpenFile, Write, and Rename. Fail
-	// the next save at its MkdirAll so the explicit terminal update commits but
-	// its follow-up auto-advance cannot be persisted.
-	plan := make([]byte, 9)
-	for i := range plan {
-		plan[i] = 1
-	}
-	plan[4] = 0
-	store.SetFs(fault.FS(base, fault.FromBytes(plan)))
+	// The first save is the explicit terminal update, the second its follow-up
+	// auto-advance.
+	store.SetFs(&laterSavesRefusedFs{Fs: base})
 
 	h := newTaskToolHarness(t, nil)
 	h.store = store

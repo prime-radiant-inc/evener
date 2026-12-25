@@ -32,6 +32,7 @@ import {
   settleOutlineWritesForTests,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
+import { holdCachedOpenDeadline } from "./testing/cachedOpenDeadline";
 import { resetThreadsStoreForTests, threadsStore } from "./threads";
 import type { TranscriptCachePort } from "./transcriptCachePort";
 
@@ -388,6 +389,7 @@ describe("eligibleLiveRefs", () => {
         liveRow("local:idle"),
         liveRow("local:delegate", { kind: "subagent" }),
         liveRow("local:ended", { live: false }),
+        liveRow("remote-c:unreachable", { host_id: "remote-c", offline: true }),
       ]),
     ]).toEqual(["local:idle", "remote-a:nested", "remote-b:same-id"]);
   });
@@ -1177,6 +1179,7 @@ describe("startBackgroundTranscripts", () => {
 
 describe("background outline warm-up", () => {
   test("reads and persists the fence-verified outline for a Live peer", async () => {
+    holdCachedOpenDeadline();
     const REF = "local:outline-warm";
     world.pages = onePage([liveRow(REF)]);
     // Older pages can be missing even when the cached snapshot is current.
@@ -1205,6 +1208,7 @@ describe("background outline warm-up", () => {
   });
 
   test("a complete cached outline paints immediately and subscribes during background warm-up", async () => {
+    holdCachedOpenDeadline();
     const REF = "local:outline-complete";
     world.pages = onePage([liveRow(REF)]);
     await seedCachedOutline(outlinePort, REF);

@@ -26,6 +26,7 @@ import {
   liveCodeCallRaw,
   markItemIdentityOnly,
   memoryFileTarget,
+  noteLeft,
   OUTLINE_COMMAND_OUTPUT_LIMIT,
   parseArgs,
   shellCommand,
@@ -389,7 +390,10 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         stripped = true;
       }
       if (rawBytes > (toolDetail === "on-demand" && !display ? 0 : COMMAND_RAW_LIMIT)) {
-        outline.raw = display ? { version: 1, display_id: display } : undefined;
+        // The row's words tell a cleared note from a written one by the stored
+        // empty note, so that marker stays with the row.
+        const clearedNote = item.toolName === "notes_agent_set" && noteLeft(item)?.trim() === "";
+        outline.raw = display ? { version: 1, display_id: display } : clearedNote ? { agentNote: "" } : undefined;
         stripped = true;
       }
       // A pruned skeleton reaches this function with its body already gone;
@@ -456,6 +460,9 @@ export function layerBodyOverOutline(item: ItemModel, body: ItemModel): ItemMode
     outlineMeta: item.outlineMeta ?? body.outlineMeta,
     bodyOmitted: false,
   };
+  // The display can settle a row past its recorded status (a call cut off with
+  // its daemon). Only a newer record of the row says otherwise.
+  if (item.status !== undefined && (body.version ?? 0) <= (item.version ?? 0)) layered.status = item.status;
   // A running tool overlay lays live output, status, and images over the
   // recorded call row; layering a resident body keeps those overlay-owned
   // fields instead of reverting them to the recorded snapshot.
@@ -599,6 +606,16 @@ export class BodyHydrator {
       this.#bodies.set(transcriptKey, resident);
     }
     return resident;
+  }
+
+  /** Whether the hub said it holds no body for this version of the row. A
+   * failed or lost read says nothing and leaves this false. */
+  isMissing(item: Pick<ItemModel, "position" | "version">): boolean {
+    return item.position !== undefined && this.#holdsNoBody(positionKey(item.position), item.version);
+  }
+
+  #holdsNoBody(key: string, version: number | undefined): boolean {
+    return (this.#missing.get(key) ?? -1) >= (version ?? 0);
   }
 
   layerItem(item: ItemModel, touch = true): ItemModel {
@@ -758,7 +775,7 @@ export class BodyHydrator {
     let added = false;
     for (const request of admitted) {
       const key = positionKey(request.position);
-      if ((this.#missing.get(key) ?? -1) >= (request.version ?? 0)) continue;
+      if (this.#holdsNoBody(key, request.version)) continue;
       const openRow = priority !== "visible" && this.#rowOpen(request.transcriptKey);
       const existing = this.#pending.get(key);
       if (existing !== undefined) {
@@ -1032,6 +1049,7 @@ export class BodyHydrator {
     }
     const missing = new Set((response.missingPositions ?? []).map(positionKey));
     const resolved = new Set<string>();
+    let learnedMissing = false;
     for (const pending of batch) {
       const key = positionKey(pending.position);
       const body =
@@ -1046,6 +1064,7 @@ export class BodyHydrator {
       if (missing.has(key)) {
         resolved.add(key);
         this.#missing.set(key, pending.version ?? 0);
+        learnedMissing = true;
         this.#resolve(pending, undefined);
       }
     }
@@ -1054,6 +1073,7 @@ export class BodyHydrator {
       this.#requeue(pending);
     }
     if (fetched.length > 0) this.#persist(fetched);
+    if (learnedMissing) this.#notify();
   }
 
   #requeue(pending: PendingBodyRequest): void {

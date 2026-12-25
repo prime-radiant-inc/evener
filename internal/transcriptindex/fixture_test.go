@@ -257,6 +257,36 @@ func fixtures() []fixture {
 		entryLine(results(result("k6", "communicate", "delivered"))),
 	}
 
+	// communicateGoesOn: calls whose results never came, and the session goes
+	// on: with a legacy input, and in the new format after a hook, with a
+	// result that comes too late.
+	communicateGoesOn := []fixtureLine{
+		entryLine(user("goes on")),
+		entryLine(assistant(callRaw("k13", "communicate", `{message: "first answer"}`))),
+		entryLine(user("and on")),
+		entryLine(assistant(text("said before"), callRaw("k15", "communicate", `{message: "said before"}`), callRaw("k14", "communicate", `{message: "second answer"}`), callRaw("k16", "communicate", `{message: "third answer"}`))),
+		entryLine(standalone(schema.TurnHookCompleted, "hook ran")),
+		entryLine(opens("turn_g71", schema.TurnSpanGap, standalone(schema.TurnEnvironment, "env"))),
+		entryLine(opens("turn_m71", schema.TurnSpanExecution, user("and on in the new format"))),
+		entryLine(inTurn("turn_m71", results(result("k14", "communicate", "too late")))),
+		entryLine(inTurn("turn_m71", assistant(text("done")))),
+		entryLine(completion("turn_m71", schema.TurnCompleted, 90, 10)),
+	}
+
+	// communicateInheritedGoesOn: turns a fork copied that hold nothing but a
+	// call without its result.
+	inherited := func(turnID, callID, args string) fixtureLine {
+		turn := opens(turnID, schema.TurnSpanExecution, assistant(callRaw(callID, "communicate", args)))
+		turn.Authorship = &schema.TranscriptAuthorship{Inherited: true}
+		return entryLine(turn)
+	}
+	communicateInheritedGoesOn := []fixtureLine{
+		entryLine(opens("turn_m72", schema.TurnSpanExecution, user("copied"))),
+		inherited("turn_m73", "k17", `{message: "one"}`),
+		inherited("turn_m74", "k18", `{message: "two"}`),
+		entryLine(opens("turn_m75", schema.TurnSpanExecution, user("own"))),
+	}
+
 	// communicateRejectedUnpaired: the transcript ends on a REJECTED
 	// communicate's tail — not the call itself (which is already covered by
 	// communicateUnpaired), but the fixture corpus should also exercise a
@@ -395,13 +425,15 @@ func fixtures() []fixture {
 		}},
 		{name: "transcript only", header: header, lines: interleaveTranscriptOnly(append(append([]fixtureLine(nil), basic...), communicate...))},
 	}
+	sets = append(sets, newFormatFixtures(header, prelude)...)
 	// Last: its final entry sits in the validated tail of "everything".
-	sets = append(sets, append(newFormatFixtures(header, prelude), fixture{name: "ordinals", header: header, lines: ordinals})...)
-	// Last four: each leaves a communicate call permanently unpaired, so
-	// nothing in "everything" follows them (see needsCommunicateHistory
-	// and TestAppendEntryByEntryMatchesTheReference); a reopen after
-	// this point restores the open call from meta.CommCalls.
 	sets = append(sets,
+		fixture{name: "communicate goes on unpaired", header: header, lines: communicateGoesOn},
+		fixture{name: "communicate inherited goes on unpaired", header: header, lines: communicateInheritedGoesOn},
+		fixture{name: "ordinals", header: header, lines: ordinals},
+		// Last four: each leaves a communicate call unpaired (see
+		// needsCommunicateHistory and TestAppendEntryByEntryMatchesTheReference);
+		// a reopen after this point restores the open call from meta.CommCalls.
 		fixture{name: "communicate rejected unpaired", header: header, lines: communicateRejectedUnpaired},
 		fixture{name: "communicate unpaired", header: header, lines: communicateUnpaired},
 		fixture{name: "communicate sparse part collision", header: header, lines: communicateSparsePartCollision},
@@ -615,9 +647,46 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 		entryLine(completion("turn_m22", schema.TurnInterrupted, 80, 10)),
 	}
 
+	cutOffResult := result("rc6", "shell", "no output was recorded")
+	cutOffResult.ToolResult.IsError = true
+	reclaimedCalls := []fixtureLine{
+		// The process dies while rc1 runs. Recovery reclaims the turn, and its
+		// later rounds announce calls of their own.
+		entryLine(opens("turn_m24", execution, user("crash mid-call, then go on"))),
+		entryLine(inTurn("turn_m24", inRound(assistant(text("calling"), call("rc1", "shell", `{"cmd":"sleep"}`), call("rc2", "read_file", `{}`)), "r_24"))),
+		entryLine(inTurn("turn_m24", results(result("rc2", "read_file", "partial results")))),
+		entryLine(reopen("turn_m24")),
+		entryLine(inTurn("turn_m24", inRound(assistant(call("rc3", "shell", `{"cmd":"ls"}`)), "r_25"))),
+		entryLine(inTurn("turn_m24", results(result("rc3", "shell", "listing")))),
+		entryLine(inTurn("turn_m24", inRound(assistant(text("done")), "r_26"))),
+		entryLine(completion("turn_m24", schema.TurnCompleted, 95, 10)),
+		// A result that could not be saved fails its turn; the turn then runs
+		// again.
+		entryLine(opens("turn_m25", execution, user("lose a result"))),
+		entryLine(inTurn("turn_m25", inRound(assistant(call("rc4", "shell", `{"cmd":"make"}`)), "r_27"))),
+		entryLine(inTurn("turn_m25", standalone(schema.TurnFailure, "the result was not saved"))),
+		entryLine(completion("turn_m25", schema.TurnFailed, 96, 10)),
+		entryLine(reopen("turn_m25")),
+		entryLine(inTurn("turn_m25", inRound(assistant(call("rc5", "shell", `{"cmd":"make"}`)), "r_28"))),
+		entryLine(inTurn("turn_m25", results(result("rc5", "shell", "built")))),
+		entryLine(completion("turn_m25", schema.TurnCompleted, 97, 10)),
+		// The process dies while rc6 runs and again right after the reopen, so
+		// the reopen after that records why rc6 has no output. Interrupting
+		// rc7, which has its output already, changes nothing.
+		entryLine(opens("turn_m26", execution, user("crash twice"))),
+		entryLine(inTurn("turn_m26", inRound(assistant(call("rc6", "shell", `{"cmd":"sleep"}`), call("rc7", "read_file", `{}`)), "r_29"))),
+		entryLine(inTurn("turn_m26", results(result("rc7", "read_file", "contents")))),
+		entryLine(reopen("turn_m26")),
+		entryLine(reopen("turn_m26")),
+		entryLine(inTurn("turn_m26", results(cutOffResult))),
+		entryLine(inTurn("turn_m26", inRound(assistant(text("done")), "r_30"))),
+		entryLine(completion("turn_m26", schema.TurnCompleted, 98, 10)),
+	}
+
 	return []fixture{
 		{name: "new format session", header: prelude, lines: session},
 		{name: "interrupted call", header: header, lines: interruptedCall},
+		{name: "calls cut off before a reopen", header: header, lines: reclaimedCalls},
 		{name: "gap turns", header: header, lines: gaps},
 		{name: "delivery inside an execution", header: header, lines: deliveries},
 		{name: "failed execution and retry", header: header, lines: failedRetry},

@@ -219,7 +219,7 @@ public final class MutationOutboxStore {
                         row.payload = MutationPayload(verb, to: target, input: placeholder.input)
                         row.payload.clientMutationId = row.clientMutationId
                     }
-                    row.resumeForSend = verb == .resumeAndSend ? true : nil
+                    row.resumeForSend = verb.resumes ? true : nil
                     row.bind(to: target)
                     snapshot.outbox[index] = row
                 case .refuse(let refusal):
@@ -433,6 +433,34 @@ public final class MutationOutboxStore {
 
     // MARK: Settlement
 
+    /// Retires the target's Stops that went out, got no answer and hold an
+    /// unsent record behind them, as their receipts would. What they held
+    /// stays held.
+    func settleUnansweredStops(_ targetRef: String) throws {
+        func isStop(_ row: MutationRecord) -> Bool {
+            if case .interrupt = row.payload { return true }
+            return false
+        }
+        try commit { snapshot in
+            let lastUnsent = snapshot.outbox
+                .filter { $0.targetRef == targetRef && !isStop($0) && $0.state == .submitting && !$0.attempted }
+                .map(\.intentSequence).max()
+            snapshot.outbox.removeAll { row in
+                guard let lastUnsent, row.targetRef == targetRef, isStop(row) else { return false }
+                return row.attempted && row.intentSequence < lastUnsent
+            }
+        }
+    }
+
+    /// Moves the target's parked Clears to recovery, where the person sends or
+    /// discards each (`MutationRecord.isUnansweredClear`): no daemon can answer
+    /// until something behind them starts one.
+    func setAsideUnansweredClears(_ targetRef: String) throws {
+        for row in outbox(for: targetRef) where row.payload.isClear && row.state == .blockedUnknown {
+            try transferToRecovery(row.clientMutationId, kind: .rejected, deliveryUncertain: true)
+        }
+    }
+
     /// Records a receipt. A pending receipt for an input-bearing message or a
     /// note keeps an accepted copy until a read shows it; anything else is
     /// retired from every store that holds it.
@@ -607,6 +635,24 @@ public final class MutationOutboxStore {
                     && ($0.state == .blockedUnknown || $0.state == .canceled)
             }
             return snapshot.outbox.count != before
+        }
+    }
+
+    /// "Send now" on a Clear that got no answer: puts it at the back of its
+    /// target's line under its own id, so the session's journal replays it if
+    /// the first request landed.
+    @discardableResult
+    func releaseUnansweredClear(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        try commit { snapshot in
+            guard let index = snapshot.recovery.firstIndex(where: {
+                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef && $0.isUnansweredClear
+            }) else { return false }
+            let row = snapshot.recovery.remove(at: index)
+            _ = try insert(
+                MutationIntent(
+                    targetRef: targetRef, threadId: row.threadId, instanceId: row.instanceId, payload: row.payload),
+                state: .submitting, id: clientMutationId, into: &snapshot)
+            return true
         }
     }
 

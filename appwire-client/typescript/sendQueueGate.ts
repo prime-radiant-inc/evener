@@ -10,10 +10,11 @@
 //
 //   1. restartRequired                        -> none("restart-required")
 //   2. recovery blocked                       -> none("recovery-fenced")
-//   3. recovery send-resumes                  -> send("recovery-send")
-//   4. recovery folded-resume                 -> pending send ? none("pending-send-in-flight")
+//   3. recovery send-resumes                  -> message waiting and the table can queue
+//                                                ? queue("queue") : send("recovery-send")
+//   4. recovery folded-resume                 -> send in flight ? none("pending-send-in-flight")
 //                                                : send("resume-folded")
-//   5. recovery explicit-resume               -> pending send ? table(hasPendingSend: true),
+//   5. recovery explicit-resume               -> send in flight ? table(hasPendingSend: true),
 //                                                queue when it can, else none("queue-unavailable")
 //                                                : resume("resume")
 //   6. offline                                -> shut-down first message ? capabilities.send
@@ -45,6 +46,7 @@
 // differences, not client identity, and keep them from being silently
 // unified.
 import { deriveSendQueueAvailability, type SendQueueAvailability } from "./sendQueueAvailability";
+import type { PendingSend } from "./state/mutation/pendingEntries";
 import { SHUT_DOWN_STATUSES } from "./submitRouting";
 import type { ThreadCapabilities } from "./types.gen";
 
@@ -106,8 +108,9 @@ export interface SendQueueGateInput {
   readonly statusType: string;
   readonly capabilities: Pick<ThreadCapabilities, "send" | "queue">;
   /** ownPendingSend over this client's reconciled pending entries. Never the
-   *  daemon's session-wide pendingMutations projection. */
-  readonly hasPendingSend: boolean;
+   *  daemon's session-wide pendingMutations projection. A "held" send drives no
+   *  resume, so the two resume faces refuse nothing for it. */
+  readonly pendingSend: PendingSend;
   /** Native: the live connection. Browser: always true; the browser has no
    *  connectivity branch. */
   readonly connected: boolean;
@@ -141,7 +144,7 @@ function tableAvailability(
 }
 
 export function sendQueueGate(input: SendQueueGateInput): SendQueueDecision {
-  const { statusType, capabilities, hasPendingSend, connected, recovery, policy } = input;
+  const { statusType, capabilities, pendingSend, connected, recovery, policy } = input;
 
   // 1. Restart before every recovery face: the daemon's older process must be
   // stopped first, so neither Send nor Queue nor a resume may act.
@@ -150,12 +153,17 @@ export function sendQueueGate(input: SendQueueGateInput): SendQueueDecision {
   // 2. A fenced client has already refused both actions.
   if (recovery.kind === "blocked") return { action: "none", reason: "recovery-fenced" };
 
-  // 3. Send drives this client's own resume, even with a send already parked.
-  if (recovery.kind === "send-resumes") return { action: "send", reason: "recovery-send" };
+  // 3. Send drives this client's own resume. A message behind a waiting one
+  // queues and drives it as well; where the harness has no queue it stays a Send.
+  if (recovery.kind === "send-resumes") {
+    return pendingSend === "sending" && tableAvailability(statusType, capabilities, true).canQueue
+      ? { action: "queue", reason: "queue" }
+      : { action: "send", reason: "recovery-send" };
+  }
 
   // 4. A hub-admitted folded resume offers Send only with no pending send.
   if (recovery.kind === "folded-resume") {
-    return hasPendingSend
+    return pendingSend === "sending"
       ? { action: "none", reason: "pending-send-in-flight" }
       : { action: "send", reason: "resume-folded" };
   }
@@ -165,7 +173,7 @@ export function sendQueueGate(input: SendQueueGateInput): SendQueueDecision {
   // resume itself is never gated on send: the wire fence clears that bit as
   // it sets resumeRequired.
   if (recovery.kind === "explicit-resume") {
-    if (!hasPendingSend) return { action: "resume", reason: "resume" };
+    if (pendingSend !== "sending") return { action: "resume", reason: "resume" };
     const availability = tableAvailability(statusType, capabilities, true);
     return availability.canQueue
       ? { action: "queue", reason: "queue" }
@@ -176,7 +184,7 @@ export function sendQueueGate(input: SendQueueGateInput): SendQueueDecision {
   // turn may be running, so every non-resume route asks the table as if a send
   // of this phone's were already pending (tier 6).
   if (!connected) {
-    if (SHUT_DOWN_STATUSES.has(statusType) && !hasPendingSend) {
+    if (SHUT_DOWN_STATUSES.has(statusType) && pendingSend === "none") {
       return capabilities.send
         ? { action: "resume", reason: "resume" }
         : { action: "none", reason: "send-unavailable" };
@@ -188,7 +196,7 @@ export function sendQueueGate(input: SendQueueGateInput): SendQueueDecision {
   }
 
   // 7. Online: the table applies with the real pending bit.
-  const availability = tableAvailability(statusType, capabilities, hasPendingSend);
+  const availability = tableAvailability(statusType, capabilities, pendingSend !== "none");
   if (availability.canQueue) return { action: "queue", reason: "queue" };
   // A shut-down session has no runtime: a first message resumes it.
   if (SHUT_DOWN_STATUSES.has(statusType) && capabilities.send) {

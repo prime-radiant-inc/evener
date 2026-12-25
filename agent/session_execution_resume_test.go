@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -677,6 +678,17 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 				t.Errorf("the answered turn was reopened: %v", kinds)
 			}
 			requireToolOutcomes(t, turns, tc.delivered, tc.unknown)
+			answers := 0
+			for _, turn := range turns {
+				for callID := range tc.delivered {
+					if verdict := apptranscript.CommunicateTerminalAccepted(turn, callID); verdict != nil && *verdict {
+						answers++
+					}
+				}
+			}
+			if want := min(len(tc.delivered), 1); answers != want {
+				t.Errorf("the answered turn holds %d accepted answers, want %d", answers, want)
+			}
 			restored.mu.Lock()
 			history := slices.Clone(restored.history)
 			restored.mu.Unlock()
@@ -945,21 +957,35 @@ func TestResumeRunsAgainATurnWithNoSettledAnswer(t *testing.T) {
 			id := s.ID()
 			s.Close()
 
-			calls := 0
-			restored := restoreExecutionSessionWith(t, image, id, countingAdapter(&calls))
-			if err := runAcceptedInput(restored); err != nil {
-				t.Fatal(err)
-			}
-			if calls != 1 {
-				t.Errorf("resume made %d model calls, want 1", calls)
-			}
-			turns := transcriptTurnsOf(t, restored)
-			open := firstInputTurn(t, turns)
-			if kinds := spanKinds(turns, open); !slices.Contains(kinds, schema.TurnReopen) {
-				t.Errorf("the open turn was not reopened: %v", kinds)
-			}
-			if got := completionsOf(turns, open); len(got) != 1 || got[0] != schema.TurnCompleted {
-				t.Errorf("completions of the open turn = %v, want one completed", got)
+			// The second resume follows a crash right behind the next tool
+			// results the first one records.
+			for resume := range 2 {
+				calls := 0
+				restored := restoreExecutionSessionWith(t, image, id, countingAdapter(&calls))
+				image = crashImageAt(t, restored, recordedKind(schema.TurnToolResults))
+				if err := runAcceptedInput(restored); err != nil {
+					t.Fatal(err)
+				}
+				if calls != 1 {
+					t.Errorf("resume %d made %d model calls, want 1", resume, calls)
+				}
+				turns := transcriptTurnsOf(t, restored)
+				open := firstInputTurn(t, turns)
+				if kinds := spanKinds(turns, open); !slices.Contains(kinds, schema.TurnReopen) {
+					t.Errorf("resume %d did not reopen the open turn: %v", resume, kinds)
+				}
+				if got := completionsOf(turns, open); len(got) != 1 || got[0] != schema.TurnCompleted {
+					t.Errorf("completions of the open turn after resume %d = %v, want one completed", resume, got)
+				}
+				// The model reads that the message was delivered, and nobody that
+				// the turn ended with it.
+				requireToolOutcomes(t, turns, map[string]bool{"c1": true}, nil)
+				for _, turn := range turns {
+					if verdict := apptranscript.CommunicateTerminalAccepted(turn, "c1"); verdict != nil {
+						t.Errorf("resume %d gave the message of a turn that ran on the verdict %v", resume, *verdict)
+					}
+				}
+				restored.Close()
 			}
 		})
 	}

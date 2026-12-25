@@ -1130,6 +1130,11 @@ its cells are.
 group, on main, and when the classifier fails, and every lane runs on empty
 outputs. The classifier writes no outputs unless it finishes.
 
+**Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
+queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
+In a merge group the `tested-ahead` job reports whether such a run has passed on
+exactly the group's files. No lane is skipped for it.
+
 **Keeping the catalog true.** `cmd/evener-cilanes/lanes.go` lists each
 skippable job and matrix cell with what it runs. A job missing from the
 catalog always runs. A matrix cell missing from the catalog would be
@@ -1793,8 +1798,9 @@ slip through shows up on the hub's stderr:
 ## Driving Turns from a Go Fixture
 
 A session runs one turn at a time. A `turn/start` during an active turn is
-refused with `turn is already active`, so a fixture must wait for each turn to
-finish before starting the next.
+accepted and runs after it, in the order of acceptance. Set `requireIdle` on the
+start when it must be refused while the session is busy. A fixture that checks
+what one turn did must wait for that turn to finish before it starts the next.
 
 To wait on the turn lifecycle, call `thread/read` with `ThreadReadParams{Ref: ref,
 Subscribe: true}` on the same daemon connection before `TurnStart`. Without

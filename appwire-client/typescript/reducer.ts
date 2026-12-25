@@ -26,7 +26,7 @@ import {
   withoutEphemeralFlushRows,
   withoutNewerPageOmissions,
 } from "./transcriptHistory";
-import { upsertStableDelegate } from "./transcriptItems";
+import { threadMeterFields, upsertStableDelegate } from "./transcriptItems";
 import type {
   AnyNotification,
   HistoryUpdatedParams,
@@ -371,6 +371,27 @@ export function notificationTouchesTranscript(method: string): boolean {
   return !THREAD_SCALAR_ONLY_METHODS.has(method);
 }
 
+/**
+ * Refreshes the turns and items the model already holds from updates that a
+ * read's answer covers but may not repeat: an answer of whole rows names its
+ * window only. Versions decide, so no row returns to an older state. Nothing
+ * is added, the model's position in the record stays, and an update of another
+ * history is ignored.
+ */
+export function refreshHeldRows<M extends ThreadModel>(model: M, notifications: readonly AnyNotification[]): M {
+  const { history } = model;
+  if (!history || history.failed !== undefined || history.invalidatedAtGeneration !== undefined) return model;
+  let turns = history.turns;
+  for (const n of notifications) {
+    if (n.method !== "history/updated" || !notificationTargetsThread(n, model)) continue;
+    const { bootGeneration, epoch, snapshot } = n.params;
+    if (classifySignal(history, { bootGeneration, epoch, incarnation: snapshot.incarnation }) !== "apply") continue;
+    const fragment = wireFragment(n.params.turns, n.params.items, modelImageSessionRoute(model));
+    turns = mergeHistory(turns, withoutNewerPageOmissions(history, fragment, snapshot.length), true);
+  }
+  return turns === history.turns ? model : withDisplay(model, { ...history, turns }, model.overlay ?? {});
+}
+
 // A pushed set names its images without their bytes. Those a read brought stay
 // with the same item of the same message.
 function withHeldImageBytes(pushed: readonly PendingMutation[], held: readonly PendingMutation[]): PendingMutation[] {
@@ -505,12 +526,14 @@ function applyNotificationToThread<M extends ThreadModel>(
         ...(heldChip !== undefined && !endedWaitChip ? { modelRetry: heldChip } : {}),
         ...(n.params.activeTurnId ? { runningTurnId: n.params.activeTurnId } : {}),
         status,
-        // The work-clock anchor (activeTurnStartedAt) has no live push to
-        // refresh it, so a cold-hydrated live anchor would keep clocking
-        // now-minus-anchor forever once the turn ends (StatusRow.tsx feeds it to
-        // totalWorkMillis unconditionally). Drop it on any non-active
-        // transition so the model never carries a live anchor while at rest.
-        activeTurnStartedAt: status.type === "active" ? model.activeTurnStartedAt : undefined,
+        // The context, token, cost and work figures, complete: a figure the
+        // block leaves out is one a read leaves out too. A frame without the
+        // block (an older daemon's, a descendant's) updates none of them.
+        ...(n.params.meters ? threadMeterFields(n.params.meters) : {}),
+        // The work-clock anchor belongs to a running turn. Dropped at rest
+        // whatever the frame carries, so the clock never ticks while nothing
+        // runs (StatusRow.tsx feeds it to totalWorkMillis unconditionally).
+        ...(status.type === "active" ? {} : { activeTurnStartedAt: undefined }),
         // A usage-limit wait belongs to ONE running turn, so it ends with that
         // turn's status the same way the anchor above does. The daemon's own
         // end-of-wait signal (a no-delay quota_exceeded retry) does not cover

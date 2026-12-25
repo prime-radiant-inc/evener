@@ -781,17 +781,10 @@ type Session struct {
 	// recoveredTurnID is the ActiveTurnID the durable client-mutation snapshot
 	// named when this process restored the session, and only when the pending
 	// execution that owns it is a client turn/start. That start is the user
-	// turn a dead process left mid-flight, which restore reclaims and re-runs;
-	// a follow-up turn/start behind it is the user speaking again, so
-	// AcceptClientMutationStart admits it once the inherited turn is actually
-	// running (see recoveredTurnRunning).
-	//
-	// A queue-origin turn (a queued message that was mid-run at the crash)
-	// deliberately leaves this empty even though it also leaves ActiveTurnID
-	// set: no follow-up is admitted behind it. The claim path prefers starts,
-	// so a follow-up start admitted behind an inherited queue turn would wait
-	// for a claim that can never come. It stays refused, which is the pre-fix
-	// behaviour.
+	// turn a dead process left mid-flight, which restore reclaims and re-runs.
+	// The claim path runs it before every start accepted behind it, also when
+	// its id carries no place in the accepted order, and gives its claim back
+	// once when its run fails before its message is recorded.
 	//
 	// It is a per-process fact and is deliberately never persisted. A turn id
 	// is never reused, so the field needs no clearing: once the inherited turn
@@ -815,6 +808,10 @@ type Session struct {
 	// openPendingExecutions holds the executions restore found open and left
 	// open because pending client work owns them; guarded by mu.
 	openPendingExecutions map[string]bool
+	// cutOffRounds holds the last round of each execution pending client work
+	// will run again, when the round has calls without a recorded result;
+	// guarded by mu. See recordCutOffResults.
+	cutOffRounds map[string]*recordedRound
 	// recordedExecutions holds the TurnID of every execution turn this
 	// session's transcript records, so one that runs again reopens; guarded
 	// by mu.
@@ -834,6 +831,12 @@ type Session struct {
 	// executionStarted is called with each execution's TurnID before its
 	// first entry is recorded; guarded by mu. See SetExecutionStartedFunc.
 	executionStarted func(turnID string)
+	// compactionRunning learns when a requested compaction starts and ends;
+	// guarded by mu. See SetCompactionRunningFunc.
+	compactionRunning func(running bool)
+	// requestedCompaction is the compaction a client asked for, until it is
+	// over; guarded by mu.
+	requestedCompaction *requestedCompaction
 	// transcriptRecorded is the recorded-entry hook installed on every writer
 	// the session attaches; guarded by mu. See SetTranscriptRecordedFunc.
 	transcriptRecorded func(transcript.Record)
@@ -1162,7 +1165,10 @@ type Session struct {
 	notifyWakeHolds    int
 	notifyWakeDeferred bool
 	notifyFunc         func()
-	jobNotifyRetry     backoffTimer
+	// notifyWakeRefused is true while a notification wake the entry gate
+	// refused has not been followed by a notification turn. Guarded by mu.
+	notifyWakeRefused bool
+	jobNotifyRetry    backoffTimer
 	// jobNotifyCallbacks counts in-flight scheduled notification retry
 	// callbacks, including callbacks begun before retirement controller
 	// attachment. Guarded by pendingJobNotifsMu.
@@ -2010,9 +2016,6 @@ func (s *Session) SetNotifyFunc(f func()) {
 	if f == nil {
 		return
 	}
-	s.pendingJobNotifsMu.Lock()
-	pending := s.owedJobNotificationsLocked() > 0
-	s.pendingJobNotifsMu.Unlock()
 	// The USER's steering and queued input both count as pending work here for
 	// the same reason the rest does. Either one accepted durably and then lost
 	// to a crash is rebuilt by restoreDurableClientMutationQueues, and nothing
@@ -2030,7 +2033,7 @@ func (s *Session) SetNotifyFunc(f func()) {
 	// the user, not work in progress, and waking for it at attach would restart
 	// the session and deliver the steer the user just stopped -- the open
 	// steering rail issue #174 closes (issue #146, Option C — park in place).
-	if pending || s.hasRunnableUserSteering() || s.queueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.pendingRootDelegateAttention() || s.hasPendingDelegateAttention() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) {
+	if s.hasRunnableUserSteering() || s.queueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.notificationWakeOwed() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) {
 		f()
 	}
 }

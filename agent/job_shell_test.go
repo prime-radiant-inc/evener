@@ -386,6 +386,70 @@ func TestRunShellStartFailureIncludesDiagnostic(t *testing.T) {
 	}
 }
 
+// startedStreamingExecutor counts the commands it starts and stops.
+type startedStreamingExecutor struct{ started, stopped atomic.Int32 }
+
+func (e *startedStreamingExecutor) StreamCommand(context.Context, string, string, map[string]string, io.Writer) (*execenv.StreamHandle, error) {
+	e.started.Add(1)
+	done := make(chan struct{})
+	var once sync.Once
+	return &execenv.StreamHandle{
+		Wait: func() (int, error) { <-done; return 0, nil },
+		Signal: func() {
+			once.Do(func() {
+				e.stopped.Add(1)
+				close(done)
+			})
+		},
+	}, nil
+}
+
+// A background command whose job the journal cannot record fails with the
+// journal's reason in its text, and is not kept. One the journal would refuse
+// from the outset never runs.
+func TestRunShellBackgroundCarriesTheJournalsRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		refuse func(*jobManager, error)
+		ran    int32
+	}{
+		{"before the command", func(jm *jobManager, refusal error) {
+			jm.appendEvents = func([]jobstore.Event) error { return refusal }
+		}, 0},
+		{"after the command started", func(jm *jobManager, refusal error) {
+			jm.appendEvent = func(jobstore.Event) error { return refusal }
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			jm := newTestJM(t)
+			refusal := errors.New("sentinel-7f3a")
+			tc.refuse(jm, refusal)
+			executor := &startedStreamingExecutor{}
+
+			res := runShell(context.Background(), jm, executor, shellArgs{Command: "true", Background: true})
+			if res.Status != string(jobstore.StatusFailed) || res.JobID != "" || res.RunningInBackground {
+				t.Fatalf("result = %+v, want a failure that names no job", res)
+			}
+			if started, stopped := executor.started.Load(), executor.stopped.Load(); started != tc.ran || stopped != tc.ran {
+				t.Fatalf("commands started and stopped = %d and %d, want %d of each", started, stopped, tc.ran)
+			}
+			formatted, err := marshalShellToolResult(res, shellToolResultDefaultMaxChars, 0, false, "")
+			if err != nil {
+				t.Fatalf("marshalShellToolResult: %v", err)
+			}
+			state, ok := formatted.State.(shellToolResult)
+			if !formatted.IsError || !strings.Contains(formatted.Output, refusal.Error()) || !ok || state.Output == nil || !strings.Contains(*state.Output, refusal.Error()) {
+				t.Fatalf("tool result = %+v, want an error that carries the journal's refusal to the model and the person", formatted)
+			}
+			if records, err := jm.store.Load(); err != nil || len(records) != 0 {
+				t.Fatalf("recorded jobs = %+v, %v, want none", records, err)
+			}
+		})
+	}
+}
+
 func (waitErrorStreamingExecutor) StreamCommand(_ context.Context, _ string, _ string, _ map[string]string, out io.Writer) (*execenv.StreamHandle, error) {
 	_, _ = out.Write([]byte("partial"))
 	return &execenv.StreamHandle{

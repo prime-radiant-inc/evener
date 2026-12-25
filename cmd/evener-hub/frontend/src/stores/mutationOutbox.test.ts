@@ -930,6 +930,32 @@ describe("MutationOutbox discovery", () => {
     expect(discoveries).toContainEqual({ targets: [TARGET], reason: "broadcast" });
   });
 
+  test("a peer without a connection discovers a commit broadcast by another tab", async () => {
+    const channels = new Set<TestBroadcastChannel>();
+    const createBroadcastChannel = (name: string) => new TestBroadcastChannel(name, channels);
+    const discoveries: Array<{ targets: string[]; reason: string }> = [];
+    const tabA = new MutationOutbox(new MutationOutboxIndexedDB({ indexedDB, databaseName }), {
+      getClient: () => null,
+      onDiscover: () => {},
+      createBroadcastChannel,
+    });
+    const tabB = new MutationOutbox(new MutationOutboxIndexedDB({ indexedDB, databaseName }), {
+      getClient: () => null,
+      onDiscover: (targets, reason) => {
+        discoveries.push({ targets, reason });
+      },
+      createBroadcastChannel,
+    });
+    await tabA.start();
+    await tabB.start();
+
+    await tabA.enqueueIntent(intent("written while away"));
+    await discovered(() => discoveries.some((entry) => entry.reason === "broadcast"));
+    await tabA.stop();
+    await tabB.stop();
+    expect(discoveries).toContainEqual({ targets: [TARGET], reason: "broadcast" });
+  });
+
   test("a retire that removed a recovery row wakes sibling tabs' discovery", async () => {
     const channels = new Set<TestBroadcastChannel>();
     const createBroadcastChannel = (name: string) => new TestBroadcastChannel(name, channels);
@@ -969,6 +995,42 @@ describe("MutationOutbox discovery", () => {
     // The announcing tab never scheduled local discovery from its own wake:
     // a regression to local scheduling shows here as a broadcast-reason entry.
     expect(tabADiscoveries.filter((entry) => entry.reason === "broadcast")).toEqual([]);
+  });
+
+  // Tabs of different builds share the channel. One that knows nothing of
+  // recorded rows, here one without a handler for them, takes the message as an
+  // ordinary wake; one that does takes the wakes of the other as before.
+  test("a wakeup that names recorded rows wakes a tab that does not know them", async () => {
+    const channels = new Set<TestBroadcastChannel>();
+    const createBroadcastChannel = (name: string) => new TestBroadcastChannel(name, channels);
+    const woken: string[] = [];
+    const recorded: unknown[] = [];
+    const tab = (name: string, onRecordedElsewhere?: (targetRef: string, ids: string[]) => void) =>
+      new MutationOutbox(new MutationOutboxIndexedDB({ indexedDB, databaseName }), {
+        getClient: () => READY_CLIENT,
+        onDiscover: (_targets, reason) => {
+          if (reason === "broadcast") woken.push(name);
+        },
+        onRecordedElsewhere,
+        createBroadcastChannel,
+      });
+    const unaware = tab("unaware");
+    const aware = tab("aware", (targetRef, ids) => recorded.push([targetRef, ids]));
+    await unaware.start();
+    await aware.start();
+    const sender = createBroadcastChannel([...channels][0]?.name ?? "");
+    try {
+      sender.postMessage({ version: 1, targetRef: TARGET, recorded: ["m1"] });
+      await discovered(() => woken.includes("unaware"));
+      expect(recorded).toEqual([[TARGET, ["m1"]]]);
+
+      unaware.announceCrossTabWork(TARGET);
+      await discovered(() => woken.includes("aware"));
+      expect(recorded).toHaveLength(1);
+    } finally {
+      await unaware.stop();
+      await aware.stop();
+    }
   });
 
   test("a discovery failure cannot report a committed message as a failed submission", async () => {

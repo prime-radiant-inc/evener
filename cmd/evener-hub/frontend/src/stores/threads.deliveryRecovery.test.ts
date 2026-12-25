@@ -409,6 +409,98 @@ for (const status of ["active", "idle"]) {
   });
 }
 
+// A Stop on an active session gets no answer; every id is minted in order from
+// "lost-stop-1". serve() sets what the next reads of the session answer.
+async function loseStop() {
+  let mintedId = 0;
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => `lost-stop-${++mintedId}` });
+  setMutationStorageForTests(storage);
+  const fake = connectFakeClient("connecting");
+  let snapshot: ThreadReadResponse = readResponse("ref_a", { status: { type: "active" } });
+  fake.on("thread/read", (params) => ({ ...snapshot, requestGeneration: params.requestGeneration }));
+  fake.on("turn/interrupt", () => {
+    throw new RequestTimeoutError("no answer");
+  });
+  onTurnStart(fake);
+  fake.emitReady();
+  await threadsStore.getState().ensureThread("ref_a");
+  await threadsStore.getState().interrupt("ref_a");
+  await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/interrupt"));
+  const serve = (response: ThreadReadResponse) => {
+    snapshot = response;
+  };
+  const sent = (method: string) => fake.calls.filter((call) => call.method === method).length;
+  return { storage, fake, serve, sent };
+}
+
+function savedRead(facts: object = { servedFrom: "saved-index" }): ThreadReadResponse {
+  const response = { ...readResponse("ref_a", { status: { type: "notLoaded" } }), ...facts };
+  response.thread.evener.mutationStateAuthoritative = false;
+  return response;
+}
+
+test.each([
+  { daemon: "gone", written: "before", facts: { servedFrom: "saved-index" }, settles: true },
+  { daemon: "gone", written: "after", facts: { servedFrom: "saved-index" }, settles: true },
+  {
+    daemon: "unread",
+    written: "after",
+    facts: { servedFrom: "saved-index", fallbackReason: "live-read-failed" },
+    settles: false,
+  },
+  { daemon: "unknown to an older hub", written: "after", facts: {}, settles: false },
+])(
+  "a Stop with no answer lets a message written $written the read go only once its daemon is gone: $daemon",
+  async ({ written, facts, settles }) => {
+    const { storage, serve, sent } = await loseStop();
+    if (written === "before") await threadsStore.getState().send("ref_a", "next");
+    serve(savedRead(facts));
+    await threadsStore.getState().refreshThread("ref_a");
+    if (written === "after") await threadsStore.getState().send("ref_a", "next");
+    // A fixed pump: the refusing cases must show that nothing goes out, and no
+    // reconciliation may outlive the case.
+    await flushIndexedDBUntil(() => false, 60);
+    expect((await storage.getOutbox("lost-stop-1"))?.state).toBe(settles ? undefined : "blockedUnknown");
+    expect(sent("turn/start")).toBe(settles ? 1 : 0);
+    expect(sent("turn/interrupt")).toBe(1);
+  },
+);
+
+test("a Stop with no answer that holds no message ends the turn its session runs again", async () => {
+  const { storage, fake, serve, sent } = await loseStop();
+  serve(savedRead());
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+  expect((await storage.getOutbox("lost-stop-1"))?.state).toBe("blockedUnknown");
+
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  serve(readResponse("ref_a", { status: { type: "active" } }));
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => sent("turn/interrupt") === 2);
+  await flushIndexedDBUntil(() => false, 60);
+  expect(await storage.listOutbox("ref_a")).toEqual([]);
+});
+
+test("a message with no answer keeps its place when no daemon runs its session", async () => {
+  const { storage, fake, serve, sent } = await loseStop();
+  await threadsStore.getState().send("ref_a", "unanswered");
+  fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  fake.on("turn/start", () => {
+    throw new RequestTimeoutError("no answer");
+  });
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => sent("turn/start") === 1);
+  await threadsStore.getState().send("ref_a", "next");
+  serve(savedRead());
+  await threadsStore.getState().refreshThread("ref_a");
+  await flushIndexedDBUntil(() => false, 60);
+  expect((await storage.listOutbox("ref_a")).map(({ state, attempted }) => ({ state, attempted }))).toEqual([
+    { state: "blockedUnknown", attempted: true },
+    { state: "submitting", attempted: false },
+  ]);
+  expect(sent("turn/start")).toBe(1);
+});
+
 for (const state of ["blockedUnknown", "submitting"] as const) {
   test(`incompatible refresh preserves ${state} until a compatible snapshot arrives`, async () => {
     const storage = new MutationOutboxIndexedDB({ createMutationId: () => "upgrade-pending" });
@@ -1362,3 +1454,125 @@ test("a storage-blocked ref refuses a queued record's Retry press", async () => 
   expect((await wedge.readOutbox("ref_a")).map((row) => row.state)).toEqual(["canceled"]);
   expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
 });
+
+const messageCalls = (fake: ReturnType<typeof connectMutationClient>) =>
+  fake.calls.filter((call) => ["turn/start", "turn/queue", "turn/steer"].includes(call.method));
+
+function answerMessages(fake: ReturnType<typeof connectMutationClient>): void {
+  onTurnStart(fake);
+  fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+  fake.on("turn/steer", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+}
+
+test.each(["same page", "reloaded page"])(
+  "messages written while the hub is away go out once and in order after the reconnect, %s",
+  async (page) => {
+    let storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    let fake = connectMutationClient();
+    answerMessages(fake);
+    await threadsStore.getState().ensureThread("ref_a");
+    fake.emitStateChange("reconnecting");
+
+    await threadsStore.getState().send("ref_a", "first");
+    await threadsStore.getState().queue("ref_a", "second");
+    await threadsStore.getState().steer("ref_a", "third");
+
+    const written = await storage.listOutbox("ref_a");
+    expect(written).toMatchObject([
+      { method: "turn/start", state: "submitting", attempted: false },
+      { method: "turn/queue", state: "submitting", attempted: false },
+      { method: "turn/steer", state: "submitting", attempted: false },
+    ]);
+    expect(messageCalls(fake)).toEqual([]);
+
+    if (page === "reloaded page") {
+      resetThreadsStoreForTests();
+      resetConnectionStoreForTests();
+      storage = new MutationOutboxIndexedDB();
+      setMutationStorageForTests(storage);
+      fake = connectFakeClient("connecting");
+      fake.on("thread/read", (params) => readResponse(params.ref ?? "ref_a"));
+      answerMessages(fake);
+    }
+    fake.emitReady();
+
+    await waitFor(async () => expect(await storage.listOutbox("ref_a")).toEqual([]));
+    expect(messageCalls(fake).map((call) => call.params)).toMatchObject(
+      written.map((record) => ({ clientMutationId: record.clientMutationId })),
+    );
+  },
+);
+
+test("a Stop from another tab holds a message written while the hub is away", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  answerMessages(fake);
+  await threadsStore.getState().ensureThread("ref_a");
+  fake.emitStateChange("reconnecting");
+  // Holds the press between its Stop capture and its own write.
+  const captured = deferred<void>();
+  const stopped = deferred<void>();
+  const readStopEpoch = storage.readStopEpoch.bind(storage);
+  vi.spyOn(storage, "readStopEpoch").mockImplementationOnce(async (ref) => {
+    const epoch = await readStopEpoch(ref);
+    captured.resolve();
+    await stopped.promise;
+    return epoch;
+  });
+  const pressed = threadsStore.getState().send("ref_a", "pressed before the Stop");
+  await captured.promise;
+  const otherTab = new MutationOutboxIndexedDB();
+  await otherTab.cancelUnattempted("ref_a");
+  otherTab.close();
+  stopped.resolve();
+  await pressed;
+  await threadsStore.getState().send("ref_a", "pressed after the Stop");
+
+  fake.emitReady();
+  await waitFor(async () => expect(await storage.listOutbox("ref_a")).toMatchObject([{ state: "canceled" }]));
+  expect(messageCalls(fake)).toHaveLength(1);
+});
+
+test("a message pressed on a client that cannot reconnect is refused and not stored", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  await threadsStore.getState().ensureThread("ref_a");
+
+  fake.emitStateChange("reconnecting");
+  fake.terminalReason = "protocol";
+  await expect(threadsStore.getState().send("ref_a", "words")).rejects.toBeInstanceOf(Error);
+  fake.terminalReason = null;
+  fake.emitStateChange("closed");
+  await expect(threadsStore.getState().send("ref_a", "words")).rejects.toBeInstanceOf(Error);
+
+  expect(await storage.listOutbox()).toEqual([]);
+});
+
+test.each(["no storage", "refused write"])(
+  "a message that cannot be stored while the hub is away is refused, %s",
+  async (kind) => {
+    if (kind === "no storage") vi.stubGlobal("indexedDB", undefined);
+    else {
+      const storage = new MutationOutboxIndexedDB();
+      storage.enqueueIntent = async () => {
+        throw new DOMException("full", "QuotaExceededError");
+      };
+      setMutationStorageForTests(storage);
+    }
+    try {
+      const fake = connectMutationClient();
+      answerMessages(fake);
+      await threadsStore.getState().ensureThread("ref_a");
+      fake.emitStateChange("reconnecting");
+      await expect(threadsStore.getState().send("ref_a", "words")).rejects.toBeInstanceOf(Error);
+      fake.emitReady();
+      await settleCallerContinuations();
+      expect(messageCalls(fake)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

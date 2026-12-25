@@ -30,6 +30,12 @@ permissions:
   contents: read
 
 env:
+  # A fetch from GitHub normally takes seconds, but now and then one crawls for
+  # minutes, and a merge waits for its slowest job. Git gives up on a fetch that
+  # stays under 1 MB/s for 15 s, and actions/checkout then tries again, up to
+  # three times in all.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000000
+  GIT_HTTP_LOW_SPEED_TIME: 15
   # The verdict of every aggregate job below (web, static, race-root,
   # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
@@ -76,6 +82,26 @@ jobs:
 
       - id: plan
         run: go run ./cmd/evener-cilanes/bin --base HEAD^1 >> "$GITHUB_OUTPUT"
+
+  # Says whether a run that ahead.yml started has already passed on exactly this
+  # merge group's files. It only reports: every lane still runs, and none waits.
+  tested-ahead:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+    steps:
+      - continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.merge_group.head_commit.tree_id }}
+        run: |
+          set -euo pipefail
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100" |
+            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[]
+              | select((.head_branch | startswith("ahead/")) and .head_commit.tree_id == $tree).html_url) // ""')"
+          echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Every job carries a timeout-minutes of about three times its slowest green
   # run, never under 20, so a hang ends in tens of minutes instead of at the

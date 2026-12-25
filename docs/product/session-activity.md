@@ -273,6 +273,10 @@ collapsing the card releases its share of the watch. A mounted card keeps its
 last five quotes and counts so the reader keeps their place while the watch
 reconnects on return. The parent still supplies status, and an open child
 conversation keeps its own subscription. Preview cards never start a watch.
+A subagent that is used again adds to the history its card already shows: the
+message it was given and every later row arrive as
+[updates](history-content.md#live-message-handoff), so the turn count and the
+quotes stay complete without another read.
 
 On iPhone, the child transcript uses its activity alias as the compact title.
 Tapping the title reveals the conversation name and the immediate parent from
@@ -537,6 +541,23 @@ journal or change lifecycle state. Shell managers, delegate controllers and watc
 managers remain the mutation authorities described by [job control](../internals/job-control.md).
 Derived activity indexes are disposable; losing one does not lose the work.
 
+## Context, tokens, cost and work time
+
+A client that has a session open shows the context, token, cost and work
+figures a new client would read, without reading the thread again. Every
+`thread/status/changed` of the served session carries them complete as `meters`,
+so the status that ends a turn brings that turn's figures and the one that
+starts a turn brings the start of its work clock. An ordinary turn costs no
+extra frame. When the figures move with no turn running, because a turn's last
+events arrive after its status, or because of a compaction or a model change,
+the daemon sends the resting status once more to carry them. A session watch
+does not deliver such a repeat, nor a waiting question a second time with it,
+because nothing changed since the watch's last status or snapshot.
+
+While a turn runs, an open client keeps the figures from its start, and they
+settle when it ends. A frame without `meters`, from an older daemon or for a
+subagent, changes none of them.
+
 ## Context, counts and incomplete evidence
 
 Each response identifies the resolved session, controller root, parent and
@@ -556,14 +577,26 @@ Summary counts describe the requested scope independently of downloaded rows.
 Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
-an established empty source. Current job sources need no repeated probe; invalidated
-unchanged sources revalidate their file evidence without replaying records.
-Cold sources are never created or scanned merely for a badge. Source replacement
-or shrinkage retires establishment rather than rebuilding replacement history.
+an established empty source. Current job sources of a live session need no
+repeated probe; invalidated unchanged sources revalidate their file evidence
+without replaying records.
+A descendant admitted after an established source above it was opened is new:
+its journal holds nothing older, so a summary folds it from its start within the
+same budget, and an open client counts a subagent started while it watches.
+Any source above it can establish this, so opening a new descendant's own list
+does not hide the counts of the branch below it.
+Every other cold source, such as a descendant that predates that source, is
+never created or scanned merely for a badge. Source replacement or shrinkage
+retires establishment rather than rebuilding replacement history.
+A summary of a saved session checks each established job source against its file
+before it uses the source's counts, because the process that ran the session
+sends this reader no notice when it appends. A changed file is folded further
+within the same budget.
 Establishing retained child ancestry may advance the root delegate journal in
 bounded steps. Optional summary `refreshPending` identifies bounded recovery of
-established source evidence; its absence means no such demand. Cold unknown
-counts and retained registrations with unproved armed state do not set it.
+established source evidence or of a new descendant's journal; its absence means
+no such demand. Other cold unknown counts and retained registrations with
+unproved armed state do not set it.
 Footer and sidebar badges show a dash for unknown counts and name that state
 explicitly for assistive technology. Unknown evidence does not imply that a read
 is pending; collection views show their own loading progress.
@@ -604,6 +637,10 @@ Summary `issues` identify unavailable physical sources encountered in the curren
 Watch state is `armed`, `ended` or `unknown`. A retained registration alone does
 not prove that its runtime still has an armed watch. Recorded delivery counts
 and end reasons remain useful, and retained watch history has a bounded lifetime.
+A settled delegate that holds an armed timer of its own keeps its runtime: the
+timer stays `armed` and fires on time, and the delegate still counts as settled,
+not running. Its runtime is released once the timer has ended.
+
 Releasing a settled delegate's runtime while its session continues leaves the
 watches it held `unknown` and the watch counts of their receivers unknown.
 Restoring the runtime ends those watches; it does not arm them again. Disposing
@@ -1121,7 +1158,10 @@ reuses the page's input cursor and updates only those jobs, preserving older
 rows and the next page cursor. A membership read supersedes a pending sample.
 A stale cursor or a job that moved off its page calls for a fresh list walk.
 An expanded row reads `evener/jobs/output` for its tail and uses the same reply
-for status.
+for status. While the row stays open, a failed read repeats with growing pauses
+until it lands; a refusal that no retry can clear (the job or its session is
+gone, or the request is invalid) ends the repeats. A job's hover card reads its
+tail the same way.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and

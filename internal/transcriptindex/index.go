@@ -59,7 +59,12 @@ const (
 	// the old plain preview.
 	// A job_send_message row's stored outline now names the agent its stripped
 	// state recorded, so a v25 outline would leave the row without one.
-	projectionID = "transcript-read-model-v26"
+	// A call its turn was awaiting when the turn reopened is stored as
+	// interrupted by the reopen, so a v26 index would leave it running. A
+	// communicate message no result answered stands in the turn that sent it
+	// once another turn opens, so a v27 index would keep showing it as the
+	// newest item of whatever turn came last.
+	projectionID = "transcript-read-model-v28"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).
@@ -213,6 +218,9 @@ type meta struct {
 	// Records past the committed counts may name outlines the meta did not
 	// cover; a recovery ignores them and re-appends.
 	OutlineBytes uint64 `json:"outline_bytes,omitempty"`
+	// StringBytes is how many bytes of the strings file are committed. Zero
+	// means not counted: a writer that does not know the field leaves it out.
+	StringBytes uint64 `json:"string_bytes,omitempty"`
 	// LatestExecutionTurnSlot is the one-based turn-table slot of the latest
 	// execution summary; zero means the covered transcript has no execution.
 	LatestExecutionTurnSlot uint64 `json:"latest_execution_turn_slot,omitempty"`
@@ -860,6 +868,11 @@ func (x *Index) adopt(m meta) error {
 	if err != nil {
 		return err
 	}
+	if m.StringBytes > uint64(info.Size()) {
+		// Taken as it is, the next extension would write other strings where
+		// the records name the lost ones.
+		return fmt.Errorf("%w: meta counts string bytes the strings file lacks", errCorrupt)
+	}
 	outlinesInfo, err := x.outlines.file.Stat()
 	if err != nil {
 		return err
@@ -1013,6 +1026,13 @@ func (x *Index) extend(length int64) error {
 			return err
 		}
 	}
+	// A committed record that extension rewrote in place names strings it
+	// left, and the scan below keeps such a record: then they stay.
+	if count := x.meta.StringBytes; count > 0 && len(unsafeOffsets) == 0 && x.strings.n > count {
+		if err := x.strings.truncate(count); err != nil {
+			return err
+		}
+	}
 	// Outlines never buffer, so an interrupted or refused extension can have
 	// written bytes past the committed count. Drop them before this scan
 	// appends: the commit below counts only what it publishes.
@@ -1056,13 +1076,10 @@ func (x *Index) extend(length int64) error {
 	x.builder.replayOrdinals = nil
 	x.meta.PendingCommunicate = len(x.builder.commCalls) > 0
 	if x.meta.PendingCommunicate && !x.builder.lastAssistantKnown {
-		// A communicate call just became pending with lastAssistantText
-		// still unknown. restoreBuilder now restores it from meta (see its
-		// doc comment), so this should not happen once any build has run;
-		// kept as a defensive fallback for an index built before that field
-		// existed (a lower formatVersion rebuilds instead, but a defense in
-		// depth costs nothing here). The echo check pendingFlush relies on
-		// would be missing the true prior text otherwise.
+		// A communicate call is pending with lastAssistantText unknown, and the
+		// echo check pendingFlush relies on needs it. Only an adopted build
+		// whose own full build never recorded the text gets here; the rebuild
+		// records it, so the next extension does not ask again.
 		if err := x.resetOutlines(); err != nil {
 			return err
 		}
@@ -1209,11 +1226,11 @@ func (x *Index) restoreBuilder() error {
 				break
 			}
 			if record.Call.Len > 0 {
-				call, err := x.strings.get(record.Call)
+				call, err := x.strings.text(record.Call)
 				if err != nil {
 					return err
 				}
-				b.calls[string(call)] = slot - 1
+				b.calls[call] = slot - 1
 			}
 		}
 	}
@@ -1275,13 +1292,13 @@ func (b *builder) restoreOpenTurns() error {
 		if err != nil {
 			return err
 		}
-		id, err := b.x.strings.get(decodeTurn(buf).ID)
+		id, err := b.x.strings.text(decodeTurn(buf).ID)
 		if err != nil {
 			return err
 		}
-		b.open[string(id)] = slot
+		b.open[id] = slot
 		if gap >= 0 && slot == uint64(gap) {
-			b.gap = string(id)
+			b.gap = id
 		}
 	}
 	return nil
@@ -1408,6 +1425,8 @@ func (x *Index) buildNew(length int64, incarnation string) error {
 	x.stale, x.builderStale = false, false
 	x.builder = newBuilder(x)
 	x.builder.global = map[string]string{}
+	// A build from the first entry knows the sticky text: none yet.
+	x.builder.lastAssistantKnown = true
 	x.rebuilds++
 	if err := x.scan(length); err != nil {
 		return err
@@ -1720,7 +1739,7 @@ func (x *Index) publishMeta() error {
 	b := &x.builder
 	x.meta.TailSHA256 = sum
 	x.meta.Items, x.meta.Turns, x.meta.Updates = x.items.n, x.turns.n, x.updates.n
-	x.meta.OutlineBytes = x.outlines.n
+	x.meta.OutlineBytes, x.meta.StringBytes = x.outlines.n, x.strings.n
 	if x.turnSlots != nil {
 		x.meta.TurnSlotsFile, x.meta.TurnSlotsCapacity = x.turnSlots.name, x.turnSlots.capacity
 	}

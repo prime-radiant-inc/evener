@@ -96,6 +96,11 @@ public enum MutationPayload: Codable, Hashable, Sendable {
         }
     }
 
+    var isStop: Bool {
+        if case .interrupt = self { return true }
+        return false
+    }
+
     var isClear: Bool {
         if case .clear = self { return true }
         return false
@@ -320,6 +325,13 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
     public var wireId: String {
         let payloadId = payload.clientMutationId
         return payloadId.isEmpty ? clientMutationId : payloadId
+    }
+
+    /// Whether this recovery row is a Clear that went out and got no answer,
+    /// as opposed to one the hub refused: it left the outbox parked and with
+    /// no reason (`MutationOutboxStore.setAsideUnansweredClears`).
+    public var isUnansweredClear: Bool {
+        payload.isClear && recoveryKind == .rejected && state == .blockedUnknown && recoveryReason == nil
     }
 
     /// Whether a pending receipt keeps an accepted copy of this record

@@ -3,11 +3,13 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -198,25 +200,26 @@ func (r *hubRelay) startRelayForThread(ctx context.Context, thread appwire.Threa
 	return nil
 }
 
-// resyncThreadView publishes the per-thread resync after a cold pick's relay
-// attach commits. A pane whose first subscription was to saved history rides
-// the relay only once the attach adopts the capture onto the relay key, so
-// the relay session's own startup resync can have been published first and
-// missed; the pane re-reads instead of keeping the pre-pick model and
-// reasoning controls until some other read. Members that already saw the
-// startup resync re-read once more — the signal is idempotent.
-func (r *hubRelay) resyncThreadView(ctx context.Context, thread appwire.Thread) {
+// resyncResumedThread tells the clients subscribed to a session that a daemon
+// serves it again. A client that opened the session while it was stopped holds
+// a subscription to saved history, which no frame of the new daemon reaches;
+// its re-read subscribes to the daemon. Sending the re-read signal rather than
+// attaching the relay here keeps a session nobody has open free of a
+// daemon-side subscription, which the daemon would count as a viewer. The
+// signal is idempotent, and it takes no ownership: the re-read it asks for is
+// the one that is fenced.
+func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 	ref, threadID := relayThreadRef(thread)
 	if threadID == "" {
 		return
 	}
-	source, err := sourceForThreadWithDeletionFence(ctx, r.cfg, r.sources, ref, threadID)
+	source, err := sourceForThread(r.sources, ref, threadID)
 	if err != nil {
 		return // best-effort: an unresolvable source means nothing to signal
 	}
 	// A client subscribed under the identity its own read named: the session,
 	// or the ref of a conversation the session took over.
-	sessionKey, _, err := threadRelayTarget(source, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID})
+	sessionKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID})
 	if err != nil {
 		return
 	}
@@ -229,5 +232,42 @@ func (r *hubRelay) resyncThreadView(ctx context.Context, thread appwire.Thread) 
 			ThreadID: threadID,
 			Ref:      ref,
 		})
+	}
+}
+
+// resyncUnfencedSession tells the clients that have a session or one of its
+// delegates open that no daemon of another protocol holds it any longer. They
+// read it while it was fenced, and what they read withholds every action until
+// they read again.
+func (r *hubRelay) resyncUnfencedSession(was hubcore.LiveEntry) {
+	resync := func(ref, threadID string) {
+		broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref})
+	}
+	resync(hubcore.LiveRowRef(was), was.SessionID)
+	stateDir := was.StateDir
+	if stateDir == "" && r.cfg.Past != nil {
+		if saved, ok := r.cfg.Past.Find(was.SessionID); ok {
+			stateDir = saved.StateDir
+		}
+	}
+	if stateDir == "" {
+		return
+	}
+	delegates, err := agent.SessionOwnedDelegateIDs(r.server.Lifetime(), stateDir, was.SessionID)
+	if err != nil {
+		r.log.Warn(fmt.Sprintf("readers of the delegates of %s are not told that its daemon is gone: %v", was.SessionID, err))
+	}
+	for _, id := range delegates {
+		resync(localAppRef(id), id)
+	}
+}
+
+// broadcastLocalThread tells every client that has a local session open. A
+// client is subscribed under the identity its own read named: the session, or
+// the ref of a conversation the session took over.
+func broadcastLocalThread(server *appserver.Server, ref, threadID, method string, params any) {
+	server.Broadcast(ref, method, params)
+	if session := localAppRef(threadID); session != ref {
+		server.Broadcast(session, method, params)
 	}
 }
