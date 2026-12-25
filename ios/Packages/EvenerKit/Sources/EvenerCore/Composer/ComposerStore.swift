@@ -455,7 +455,7 @@ public final class ComposerStore {
             statusType: thread?.status.type ?? "",
             capabilities: thread?.capabilities ?? ThreadCapabilities(),
             queueDepth: thread?.queue?.depth ?? 0,
-            hasPendingSend: runtime.hasPendingSend(to: ref),
+            hasPendingSend: runtime.hasPendingSend(to: ref, on: thread),
             connected: runtime.isConnected,
             recovery: recovery,
             policy: .native,
@@ -599,7 +599,7 @@ public final class ComposerStore {
             verb = .send
         } else {
             verb = try self.verb(for: thread.sendDecision(
-                hasPendingSend: runtime.hasPendingSend(to: ref), connected: runtime.isConnected))
+                hasPendingSend: runtime.hasPendingSend(to: ref, on: thread), connected: runtime.isConnected))
         }
         let input = ComposerInput.build(text: text)
         return try runtime.submit(verb, to: MutationTarget(thread), input: input, composerText: text, barrier: barrier)

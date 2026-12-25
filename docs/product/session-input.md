@@ -217,7 +217,9 @@ daemon runs.
 An ordinary send or steer costs two such frames: one when the daemon accepts it
 and one when a turn takes it. An accepted steer with no turn to join, a parked
 one included, reads on every client as delivering with the next turn, not as
-still being sent.
+still being sent. So does an accepted start while no turn runs and a parked
+message or steer is ahead of it, and the user's next Send still goes out as a
+Send that runs first.
 
 ## Messages from other sessions
 
