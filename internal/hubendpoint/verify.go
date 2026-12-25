@@ -28,17 +28,24 @@ const localDialTimeout = 2 * time.Second
 
 // DialLocal connects to the hub on this machine that published expected and
 // returns the connection, reusable, once the hub answers health on it as that
-// instance. It prefers the hub's owner-local socket. A hub without one, or
-// whose socket this process cannot reach, is dialed at its TCP listener, where
-// nothing proves that the answering process holds the hub's token.
+// instance. It prefers the hub's owner-local socket, whose answer is final. A
+// hub without one, or whose socket this process cannot reach, is dialed at its
+// TCP listener, where nothing proves that the answering process holds the
+// hub's token; a record verified over the socket is never dialed there.
 func DialLocal(ctx context.Context, origin Origin, expected Record) (net.Conn, VerifiedHealth, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, localDialTimeout)
 	defer cancel()
-	if conn, err := dialSocket(dialCtx, expected.HubStateRoot); err == nil {
-		if health, err := readHealth(ctx, conn, origin, expected); err == nil {
-			return conn, health, nil
+	socket, err := dialSocket(dialCtx, expected.HubStateRoot)
+	if err == nil {
+		health, err := readHealth(ctx, socket, origin, expected)
+		if err != nil {
+			_ = socket.Close()
+			return nil, VerifiedHealth{}, err
 		}
-		_ = conn.Close()
+		return socket, health, nil
+	}
+	if expected.OverSocket {
+		return nil, VerifiedHealth{}, err
 	}
 	pinned, err := LocalOrigin(expected.BoundAddr)
 	if err != nil {

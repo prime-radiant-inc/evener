@@ -122,6 +122,7 @@ func resolveHubEndpoint(ctx context.Context, opts endpointOptions, deps mainDeps
 		}
 		return unavailableEndpoint(report, "unreachable")
 	}
+	record.OverSocket = conn.RemoteAddr().Network() == "unix"
 	_ = conn.Close()
 	held, err = hostlock.IsHeld(lockPath)
 	if errors.Is(err, hostlock.ErrNonlocalStorage) {

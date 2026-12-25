@@ -21,12 +21,22 @@ func socketPath(stateRoot string) string {
 // the socket is elsewhere and the state root holds a symlink to it. The caller
 // closes the listener before releasing the lock.
 func ListenSocket(ctx context.Context, stateRoot string) (net.Listener, error) {
+	link := socketPath(stateRoot)
+	// A predecessor that crashed or was replaced in place left its socket.
+	replaced, err := os.Readlink(link)
+	if err != nil || filepath.Base(replaced) != userdirs.HubSocketFileName {
+		replaced = ""
+	}
 	var config net.ListenConfig
 	listener, err := daemonprocess.ListenSocket(ctx, config.Listen, stateRoot, userdirs.HubSocketFileName)
 	if err != nil {
 		return nil, err
 	}
-	link := socketPath(stateRoot)
+	if replaced != "" {
+		// The directory holds only the socket, so a non-empty one is not ours.
+		_ = os.Remove(replaced)
+		_ = os.Remove(filepath.Dir(replaced))
+	}
 	if listener.Addr().String() == link {
 		return listener, nil
 	}

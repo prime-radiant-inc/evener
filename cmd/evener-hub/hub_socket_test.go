@@ -3,8 +3,10 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/internal/credentials"
+	"primeradiant.com/evener/internal/hubendpoint"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -209,6 +212,40 @@ func TestLocalCommandsReachAHubWithoutASocketOverTCP(t *testing.T) {
 			t.Fatal("local commands opened no TCP connection past an unreachable socket")
 		}
 	})
+}
+
+// A command that found the hub on its socket sends its credential nowhere else,
+// even when another process answers health identically on the hub's old port.
+func TestCredentialStaysOnTheSocketDiscoveryUsed(t *testing.T) {
+	root, state := endpointTestRoot(t)
+	path := endpointTestConfig(t, root, state, "127.0.0.1:0")
+	_, stop := runSocketTestHub(t, path, state)
+	discovered, err := resolveHubEndpoint(t.Context(), endpointOptions{configPath: path, configExplicit: true}, defaultMainDeps())
+	if err != nil || discovered.Running == nil {
+		t.Fatalf("discovery: %+v, %v", discovered, err)
+	}
+	record := *discovered.Running
+	stop()
+
+	listener, err := net.Listen("tcp", record.BoundAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_ = json.NewEncoder(w).Encode(hubendpoint.VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
+	})}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	defer func() { _ = server.Close(); <-done }()
+
+	if _, err := createSignInLink(t.Context(), record, hubSocketTestToken); err == nil {
+		t.Error("a hub that is gone made a sign-in link")
+	}
+	if got := requests.Load(); got != 0 {
+		t.Errorf("the old port received %d requests, want none", got)
+	}
 }
 
 // A crashed hub leaves its record and its socket behind. The next hub to take

@@ -31,6 +31,10 @@ type Record struct {
 	PublicURL           string    `json:"public_url,omitempty"`
 	Version             string    `json:"version,omitempty"`
 	BackendGitSHA       string    `json:"backend_git_sha,omitempty"`
+
+	// OverSocket is set by a command that verified this instance over its
+	// owner-local socket, which confines later connections to that socket.
+	OverSocket bool `json:"-"`
 }
 
 func validateRecord(record Record, root string) error {
