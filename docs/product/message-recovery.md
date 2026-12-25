@@ -366,8 +366,9 @@ messages, so the messages behind it wait for its outcome.
 - A session that runs a turn, holds a queue or waits for an answer does not
   offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
   not to be retried. It leaves the line as a refused control and the messages
-  behind it go out, also the answer that the session waits for. The person
-  presses Clear again when it is offered.
+  behind it go out, also the answer that the session waits for. The refusal
+  carries the daemon's reason, whether the hub or the daemon meets the work, and
+  every client shows it. The person presses Clear again when it is offered.
 - While the session is still being resumed there is no refusal: the Clear is
   offered until a daemon answers it. A session whose daemon is on its way out
   refuses it to be retried automatically.
@@ -398,6 +399,28 @@ messages, so the messages behind it wait for its outcome.
 - A Clear offered again after its answer was lost finds another instance behind
   the ref than the one it names. The hub then leaves the answer to the daemon's
   journal, whatever the new conversation offers.
+- When the answer to a Clear is lost behind the send, the hub offers that Clear
+  once more itself. If that fails too, it reports the outcome as unknown, to be
+  retried automatically, whatever stopped the second offer. The browser and the
+  iPhone keep the Clear in line and offer it again.
+- A Clear whose session the hub cannot read is refused too, because the person
+  may have gone on by the time a retry would empty the session. A daemon on its
+  way out refuses the read only until the next offer resumes the session, so
+  that Clear is to be retried automatically.
+
+## When the hub checks a request before it sends it
+
+The hub reads the session before it forwards a note save, a link removal or a
+message whose input needs a capability. What this check stops was sent to no
+daemon:
+
+- When the check decides against the request, the hub refuses it by name: not
+  accepted, not to be retried.
+- When the session was resumed for the request and then cannot be read, nothing
+  is decided. The hub answers not accepted, to be retried automatically, unless
+  the read itself got a definite refusal. A message, and the browser's note
+  save, stay in the outbox and go out again. The iPhone saves notes and
+  removes links directly: it shows the failure and keeps the note as a draft.
 
 ## Transactions and races
 
@@ -469,6 +492,33 @@ A Stop that is refused because no turn runs (`turnNotRunning`) or because no
 daemon serves the session (`sessionUnavailable`, not to be retried) has nothing
 left to do, so every client settles it and shows nothing. A Stop refused for any
 other reason stays visible as a refused Stop.
+
+## While a stopped session cannot start
+
+A message for a stopped session resumes it. The resume can fail for a reason
+that passes, for example when one of the session's files cannot be read for some
+seconds and the new daemon exits before it is ready. No daemon took the message,
+so nothing about it is unknown. The hub refuses it by name: not accepted, to be
+retried automatically. The message stays an ordinary unsent one, and the client
+offers it again, in order with the messages behind it, until the session starts.
+
+- The hub paces the attempts, because every client offers its own messages every
+  few seconds and each attempt starts a process. After a failure it answers the
+  session's messages with that failure for 1 second, doubling to 30 seconds. The
+  next message then tries again.
+- A message that a daemon takes ends the pause, and so does a Resume that a
+  person presses. That a daemon started does not: one that is gone again before
+  it takes the message counts as one more failure. A Resume that a person presses
+  does not wait for the pause, and neither does a scheduled start.
+- Messages that come while a resume runs for another one share its outcome. They
+  start no daemon of their own when it fails.
+- The cause may never pass, for example when the session's working directory is
+  gone. The person can take the message back between two attempts: the browser
+  keeps its Edit and Remove, and the iPhone offers Discard on touch and hold.
+- A session that waits for a person keeps its fence, and the hub reports its
+  messages as blocked: it was force-stopped, its daemon must be restarted, it
+  runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
+  of such a session, or the session it moved to was stopped.
 
 ## iPhone workspace
 

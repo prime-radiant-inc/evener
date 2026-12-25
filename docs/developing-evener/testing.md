@@ -592,7 +592,11 @@ mode unless `ROOT_FULL=1` is set.
 The gate scripts pass `-count=1` deliberately (`scripts/gate/run-module-tests.sh`
 behind `make test`, plus the timing, fuzz and coverage scripts): a gate's evidence
 is fresh execution, and Go's per-package test cache would otherwise replay a
-previous result. A new *local* convenience target must not copy that flag:
+previous result. The merge queue has one exception: a merge group does not
+repeat a full run that passed within the last day on exactly its files. That run
+was itself fresh, and main's run after the merge always is
+([Tested ahead](#pull-requests-skip-lanes-a-change-cannot-reach)).
+A new *local* convenience target must not copy that flag:
 `-count=1` throws the cache away and turns every warm re-run into a full run.
 The test cache is Go's only changed-only mechanism (there is no `--changed`
 flag), and it invalidates a package on any input change, `testdata` fixtures
@@ -859,11 +863,12 @@ test-web`, `make vet` and `make lint` one at a time. Before a push, run
 `make lint-changed` instead of the full `make lint` set, which CI runs.
 
 `LOAD_AWARE_LOAD1` replaces the measured load average for every budget the helper
-sizes. The CI `tests` lanes set it to 0, because a fresh runner's own checkout
-and cache restore are still in the one-minute average when the gate starts, which
-would otherwise shrink every Go budget on a 4-core runner. Vitest file isolation
-prevents worker-count or file assignment from sharing module stores, panes, or
-mocks; per-file teardown is still required for timers, clients, and listeners.
+sizes. The CI `tests` and `race-modules` lanes set it to 0, because a fresh
+runner's own checkout and cache restore are still in the one-minute average when
+the gate starts, which would otherwise shrink every Go budget on a 4-core runner.
+Vitest file isolation prevents worker-count or file assignment from sharing
+module stores, panes, or mocks; per-file teardown is still required for timers,
+clients, and listeners.
 
 The suite runs on Vitest's `vmThreads` pool (vite.config.ts): each file gets its
 own VM context, module registry and jsdom window, but workers are reused, so
@@ -1048,8 +1053,9 @@ a local or CI gate dependency.
 ## Pull Requests Skip Lanes a Change Cannot Reach
 
 On a pull request, CI's `changes` job runs `cmd/evener-cilanes` against the
-merge commit, and the lanes it names are skipped. A merge group and a push to
-main run every lane, so a wrong skip can bounce a pull request in the merge
+merge commit, and the lanes it names are skipped. A push to main runs every
+lane, and a merge group merges only files on which every lane has passed, so a
+wrong skip can bounce a pull request in the merge
 queue but cannot reach main. The classifier skips a lane only when it can show
 the change does not reach it; anything it cannot place runs every lane.
 
@@ -1093,7 +1099,7 @@ only says where the paths a test names start, so a test that builds
 not follow what a walk starts from: a file that names the root and walks a
 temporary directory counts as a whole-tree read, which runs more lanes, and a
 root named in one file and walked by a helper in another is not seen, which
-the merge group's full run catches. A rule about the repository's own text
+the full run before a merge catches. A rule about the repository's own text
 belongs in `make lint-repo-audit` rather than in a test that walks the tree
 ([linting.md](linting.md)).
 
@@ -1120,20 +1126,24 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 **Required checks still report.** A job skipped by its `if:` reports as
 passing, so every required check is an aggregate that always runs: `web`,
 `static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
-only when the `changes` job named it, and a
-cancelled run or a skip in a merge group still fails them, except that of
-`timing-budget`, which no merge group runs. Matrix cells are
+only when the `changes` job named it, and a cancelled run still fails them. The
+one exception is `timing-budget`, which no merge group runs. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
 
-**Failure runs everything.** The `changes` outputs are empty in a merge
-group, on main, and when the classifier fails, and every lane runs on empty
-outputs. The classifier writes no outputs unless it finishes.
+**Failure runs everything.** The `changes` outputs are empty on main, in a
+dispatched run, and when the classifier or the search for a tested-ahead run
+fails, and every lane runs on empty outputs.
 
 **Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
 queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
-In a merge group the `tested-ahead` job reports whether such a run has passed on
-exactly the group's files. No lane is skipped for it.
+One that conflicts, or that changes a workflow file, cannot be tested ahead:
+GitHub refuses that merge. If such a run has passed within the last day on
+exactly a merge group's files, the group skips every lane, and its `changes` job
+names the run it relies on. No other run counts: a pull request's may have
+skipped lanes, a merge group's may itself rest on another, and a re-run repeats
+only some jobs. To switch this off, disable the workflow "Test ahead" on the
+Actions page: with no new runs to find, every merge group runs every lane again.
 
 **Keeping the catalog true.** `cmd/evener-cilanes/lanes.go` lists each
 skippable job and matrix cell with what it runs. A job missing from the
@@ -1148,7 +1158,7 @@ What the classifier cannot see: a file read through a computed path no
 literal names; a walk of a directory above the one a name points at; a Go
 program written inside a string literal and built by a test, whose imports
 are text. Today the whole-tree tests cover the last case. A miss bounces a
-pull request in the merge queue, which still runs every lane.
+pull request in the merge queue, where every lane must have passed.
 
 ## CI Caches
 
@@ -1176,8 +1186,12 @@ What is cached, and where it is saved:
   saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
   both.
 - **Go module cache, one entry for every kind**, `gomod-…`, saved by
-  `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
-  module the entry lacks downloads it on each run.
+  `static-build` alone (go-cache-save's `modules`), when it passed. A job that
+  needs a module the entry lacks downloads it on each run. The key ends in a
+  hash of every `go.mod` and `go.sum`, not the commit, so only a dependency
+  change replaces the entry: a job that restores between the delete and the
+  save finds none and downloads every module.
+  `TestModuleCacheKeyFollowsDependencies` pins the key.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
   `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary
   beside the analysis results, saved by the two lint lanes on main. With both it
@@ -1201,7 +1215,10 @@ The rules that keep the budget:
   takes the newest entry of a prefix, so the predecessor is dead weight the
   moment the new entry saves; a save that fails after the delete costs that
   kind one cold run, while leaving the predecessor costs whichever entry the
-  eviction picks. The delete names entries by kind, runner image and arch but
+  eviction picks. No entry of the kind exists between the delete and the save,
+  so a job that finds no build cache waits ten seconds and looks once more
+  (`TestMissingBuildCacheIsLookedForOnceMore`).
+  The delete names entries by kind, runner image and arch but
   leaves out the Go version, although the restore and save keys carry it: a
   toolchain bump makes the previous version's entries dead weight no restore
   can pick, and the first save of the new version has to retire them or two
@@ -1248,8 +1265,8 @@ The rules that keep the budget:
   a main run wrote less than an hour earlier reads as used and rides along.
 - **A failed step does not skip a save.** Every save runs under
   `if: ${{ !cancelled() }}` and go-cache-save gets `job-status: ${{ job.status }}`.
-  A failed job saves everything it restored plus what it built, untrimmed, so a
-  run that stopped early never shrinks the entry; a lane that failed only by
+  A failed job saves its whole build cache, untrimmed, but no module cache, so a
+  run that stopped early never shrinks either entry; a lane that failed only by
   running cold saves a warm cache for the next run. The timing budget is checked
   in a job that saves nothing, so a budget breach still saves trimmed entries.
   `TestCacheSavesRunAfterAFailedStep` and `TestEveryRestoredGoCacheKindIsSaved`
@@ -1310,7 +1327,10 @@ its tests or bundle checks.
 `TestIOSSavedBuildReachesTheNextBuild` runs each lane's shipped steps for a push
 and then for a pull request, against stubs of GitHub and Xcode.
 
-The other iPhone lanes compile from scratch. `distribution` installs its Ruby
+The `kit` lane compiles from scratch and, on a pull request and in a merge group,
+saves its compiled tests. When an earlier run's pass on the same files spares the
+lane, `pairing` runs the tests which that run saved, the only saved build that is
+not main's. Otherwise it compiles them. `distribution` installs its Ruby
 gems from setup-ruby's own entry in the Actions cache.
 
 ## The Test Timing Ratchet

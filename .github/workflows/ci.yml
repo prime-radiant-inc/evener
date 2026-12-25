@@ -33,13 +33,14 @@ env:
   # A fetch from GitHub normally takes seconds, but now and then one crawls for
   # minutes, and a merge waits for its slowest job. Git gives up on a fetch that
   # stays under 1 MB/s for 15 s, and actions/checkout then tries again, up to
-  # three times in all.
+  # three times in all. On some machines every try crawls, so a lane then
+  # fetches once more without the limit.
   GIT_HTTP_LOW_SPEED_LIMIT: 1000000
   GIT_HTTP_LOW_SPEED_TIME: 15
   # The verdict of every aggregate job below (web, static, race-root,
   # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
-  # cancelled run, or any skip in a merge group or on main, where changes
+  # cancelled run, or any skip on main or in a dispatched run, where changes
   # names none) fails the aggregate. The one exception is timing-budget, which
   # does not run in a merge group.
   REQUIRE_LANES: >-
@@ -53,17 +54,22 @@ jobs:
   # On a pull request, names the lanes the change cannot reach, as
   # cmd/evener-cilanes decides them (docs/developing-evener/testing.md, "Pull
   # Requests Skip Lanes a Change Cannot Reach"). `skip` lists whole jobs, and
-  # each exclude_* output lists matrix cells to drop. Every lane runs in a
-  # merge group and on main, where this job is skipped, and when it fails:
-  # its outputs are then empty, so nothing is skipped. Those runs keep
-  # main safe from a wrong skip, which can only bounce a pull request in the
-  # merge queue.
+  # each exclude_* output lists matrix cells to drop.
+  #
+  # In a merge group, names every lane if a full run that ahead.yml dispatched
+  # has passed on exactly the group's files. A dispatched run and a push to
+  # main do not run this job, so they run every lane: no pass rests on another
+  # pass, and main is always tested in full. So does a run in which this job
+  # fails, because its outputs are then empty.
   changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      skip: ${{ steps.plan.outputs.skip }}
+      skip: ${{ steps.plan.outputs.skip || steps.ahead.outputs.skip }}
       exclude_race_root_parts: ${{ steps.plan.outputs.exclude_race_root_parts }}
       exclude_race_module_shards: ${{ steps.plan.outputs.exclude_race_module_shards }}
       exclude_tests_parts: ${{ steps.plan.outputs.exclude_tests_parts }}
@@ -72,36 +78,40 @@ jobs:
       # The pull request's merge commit and its first parent, the base it
       # merges onto: HEAD^1...HEAD is exactly what the merge changes.
       - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
 
       - uses: actions/setup-go@v7.1.0
+        if: github.event_name == 'pull_request'
         with:
           go-version-file: go.work
           cache: false
 
       - id: plan
+        if: github.event_name == 'pull_request'
         run: go run ./cmd/evener-cilanes/bin --base HEAD^1 >> "$GITHUB_OUTPUT"
 
-  # Says whether a run that ahead.yml started has already passed on exactly this
-  # merge group's files. It only reports: every lane still runs, and none waits.
-  tested-ahead:
-    if: github.event_name == 'merge_group'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      actions: read
-    steps:
-      - continue-on-error: true
+      # A pass counts for a day, because the runner image, the date and the
+      # network change without a change to the files. A run that passed only
+      # when some jobs were repeated does not count.
+      - id: ahead
+        if: github.event_name == 'merge_group'
+        continue-on-error: true
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.merge_group.head_commit.tree_id }}
+          LANES: '["web-unit", "web-browser", "api-package", "static-build", "lint-golangci", "lint-tagged", "lint-repository",
+            "fuzz-checks", "go-dependency-review", "race-root-parts", "race-module-shards", "tests-parts", "hub-integration", "fuzz-parts"]'
         run: |
           set -euo pipefail
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=100" |
-            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[]
-              | select((.head_branch | startswith("ahead/")) and .head_commit.tree_id == $tree).html_url) // ""')"
+            jq -r --arg tree "${TREE:?}" 'first(.workflow_runs[] | select((.head_branch | startswith("ahead/"))
+              and .head_commit.tree_id == $tree and .run_attempt == 1 and (.created_at | fromdate) > now - 86400).html_url) // ""')"
           echo "${run:+proven by }${run:-not proven}" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ -n "$run" ] || exit 0
+          echo "skip=$LANES" >> "$GITHUB_OUTPUT"
 
   # Every job carries a timeout-minutes of about three times its slowest green
   # run, never under 20, so a hang ends in tens of minutes instead of at the
@@ -137,7 +147,18 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        id: checkout
+        uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          persist-credentials: false
+
+      - &checkout-slow
+        if: ${{ steps.checkout.outcome == 'failure' }}
+        uses: actions/checkout@v7
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: 0
         with:
           persist-credentials: false
 
@@ -200,9 +221,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-node@v7.2.0
         with:
@@ -271,7 +291,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-node@v7.2.0
         with:
@@ -300,9 +321,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         with:
@@ -332,12 +352,14 @@ jobs:
         run: GOOS=windows make vet
 
       # Building and vetting every GO_MODULES module downloads the modules
-      # nearly every kind needs, so this lane saves the shared module cache.
+      # nearly every kind needs, so this lane saves the shared module cache,
+      # and only when it passed: an entry stays until a dependency changes, so
+      # one from a run that stopped early would leave every lane downloading.
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() && matrix.part == 'build' }}
         with:
           job-status: ${{ job.status }}
-          modules: "true"
+          modules: ${{ job.status == 'success' }}
 
   # A change to a package most others import re-analyzes the workspace once per
   # GOOS, however warm the caches, so each GOOS has its own runner.
@@ -357,9 +379,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -453,9 +474,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -525,6 +545,8 @@ jobs:
           job-status: ${{ job.status }}
 
   lint-repository:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-repository') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -532,9 +554,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -597,9 +618,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -787,9 +807,8 @@ jobs:
           echo "PR_BASE_SHA=$PR_BASE_SHA"
           echo "PR_MERGE_SHA=$PR_MERGE_SHA"
 
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         if: ${{ startsWith(matrix.part, 'hub-') }}
@@ -894,9 +913,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         if: ${{ matrix.scope != 'nonagent' }}
@@ -908,14 +926,14 @@ jobs:
         with:
           go-cache-kind: race-nonagent
 
-      # Sized to the runner, as race-root's hub lane is: the load-aware
-      # budgets would read a fresh runner's checkout load and start too few.
+      # Sized to the runner, as the tests lanes are: the load-aware budgets
+      # would read a fresh runner's checkout load and start too few packages
+      # and shards at once.
       - name: Test (race detector — ${{ matrix.scope }})
         env:
           SCOPE: ${{ matrix.scope }}
+          LOAD_AWARE_LOAD1: "0"
           AGENT_SHARD_COUNT: 24
-          AGENT_SHARD_CONCURRENCY: 4
-          AGENT_SHARD_PARALLEL: 3
         run: |
           case "$SCOPE" in
           agent-[0-9]) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/6" ;;
@@ -983,9 +1001,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         if: ${{ startsWith(matrix.scope, 'root-') }}
@@ -1124,7 +1141,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         with:
@@ -1154,9 +1172,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: actions/setup-go@v7.1.0
         with:
@@ -1228,9 +1245,8 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
+      - *checkout-slow
 
       - uses: ./.github/actions/setup-toolchain
         with:
@@ -1266,9 +1282,10 @@ jobs:
 
   # The repository's Actions cache holds 10GB and evicts the least recently
   # accessed entries beyond it. Every main push saves a new entry for each Go
-  # cache kind, the golangci-lint analysis caches, the shared module cache and
-  # the iOS qualification workflow's DerivedData build tree, all keyed by
-  # commit, and runs restore only the newest entry per key prefix. This job
+  # cache kind, the golangci-lint analysis caches and the iOS qualification
+  # workflow's DerivedData build tree, all keyed by commit, and one for the
+  # shared module cache when a dependency changed. Runs restore only the newest
+  # entry per key prefix. This job
   # is the backstop for that one generation: each saving job already deletes
   # its kind's predecessor before it saves (#7025), and this job collects what
   # those deletes skipped, such as an exact-hit re-run or a failed save. Once

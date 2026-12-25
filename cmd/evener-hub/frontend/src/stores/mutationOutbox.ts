@@ -55,11 +55,18 @@ export function mayHaveRunInQueue(record: MutationRecoveryRecord): boolean {
   return record.state === "blockedUnknown" && record.clientMutationId.endsWith(TAKEN_BACK);
 }
 
-// The saved messages that belong to the daemon's queue: their cancel is open, so
-// nobody may offer or move them on their own. A superseded cancel says nothing;
-// the row that took its place does.
-export function messagesInQueue(outbox: readonly MutationOutboxRecord[]): Set<string> {
-  const cancels = outbox.filter((record) => record.method === "turn/cancelQueued" && record.state !== "superseded");
+// The saved messages that belong to the daemon's queue: their cancel is open, or
+// was refused by a tab that knows nothing of them, so nobody may offer or move
+// them on their own. A superseded cancel says nothing; the row that took its
+// place does.
+export function messagesInQueue(
+  outbox: readonly MutationOutboxRecord[],
+  recovery: readonly MutationRecoveryRecord[],
+): Set<string> {
+  const cancels = [
+    ...outbox.filter((record) => record.state !== "superseded"),
+    ...recovery.filter((record) => record.recoveryKind === "rejected"),
+  ].filter((record) => record.method === "turn/cancelQueued");
   return new Set(cancels.map((record) => takenBackMessageId(effectiveWireId(record))));
 }
 

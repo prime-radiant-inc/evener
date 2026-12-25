@@ -589,6 +589,22 @@ func blockedUnknownMutationError(clientMutationID string, err error) error {
 	return appwire.MutationUnknown(clientMutationID, err.Error())
 }
 
+// unservedMutationError reports a mutation that no daemon took: none served its
+// session, and err says why none could be started or reached. Nothing is
+// unknown about it, and the cause can pass without anyone acting, so the caller
+// keeps the message as unsent and offers it again.
+func unservedMutationError(clientMutationID string, err error) error {
+	refusal, _ := appwire.SessionUnavailable(err.Error()).WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+	return refusal
+}
+
+// resumeMayRecover reports whether a resume that failed with err can succeed
+// later by itself. A deleted target stays deleted, and a recovery or restart
+// fence waits for a person.
+func resumeMayRecover(err error) bool {
+	return !isTargetDeletedError(err) && !isDaemonRestartRequiredError(err) && !isSessionRecoveryAdmissionError(err)
+}
+
 // mutationResumeFailureError reports a resume failure the way the mutation that
 // needed the resume must see it.
 //
@@ -614,9 +630,14 @@ func blockedUnknownMutationError(clientMutationID string, err error) error {
 // deletionFenceError, the single-target fence, which answers for the requested
 // target and names the caller's own id -- instead of trusting whichever alias the
 // resume reported. When it answers, that refusal is returned (the deletion, named
-// for this caller, with its own outcome); when it does not, the failure keeps
-// exactly the blocked-unknown envelope it gets today, as does every non-deletion
-// resume failure. Nothing here touches the id the daemon stored.
+// for this caller, with its own outcome); when it does not, the failure keeps the
+// blocked-unknown envelope.
+//
+// A resume that failed for any reason that can pass leaves the mutation not
+// accepted. A mutation asks for a resume only after its own attempt ended before
+// a daemon took it: no source, no daemon to reach, or a daemon that refused it
+// because it was retiring. A response lost after the request went out is
+// mutationOutcomeUnknown, which asks for no resume.
 func mutationResumeFailureError(cfg hubcore.WebConfig, ref, threadID, clientMutationID string, resumeErr error) error {
 	if clientMutationID == "" {
 		return resumeErr
@@ -638,6 +659,9 @@ func mutationResumeFailureError(cfg hubcore.WebConfig, ref, threadID, clientMuta
 				return own
 			}
 		}
+	}
+	if resumeMayRecover(resumeErr) {
+		return unservedMutationError(clientMutationID, resumeErr)
 	}
 	return blockedUnknownMutationError(clientMutationID, resumeErr)
 }
@@ -834,6 +858,47 @@ func adoptFailureClientMutationID(err error, clientMutationID string) error {
 	return adoptCallerMutationID(err, clientMutationID)
 }
 
+// refusedBeforeSend names clientMutationID as not accepted by err, a failure
+// the hub met before it sent the mutation to a daemon. Only the place that
+// knows nothing was sent may call it: a daemon can answer with the same code
+// and text.
+//
+// A few failures keep their own answer. A read that failed decided nothing (see
+// uncheckedError); a session without a daemon is what a resume is for; a
+// deleted target, a recovery or restart fence and a refused request shape each
+// tell the client more; and the caller's own cancellation is no mutation
+// outcome.
+//
+// A failure that says it passes by itself, as a daemon on its way out does,
+// leaves the mutation to be sent again.
+func refusedBeforeSend(clientMutationID string, err error) error {
+	if _, unchecked := errors.AsType[uncheckedError](err); unchecked ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		isSessionUnavailableError(err) || !resumeMayRecover(err) || isShapeRefusal(err) {
+		return err
+	}
+	refusal := appserver.WireError(err)
+	if data, _ := typedWireErrorData(err); data.RetryDisposition == appwire.RetryDispositionAutomatic {
+		refusal, _ = refusal.WithMutation(clientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+	} else {
+		refusal = refusal.NotAccepted(clientMutationID)
+	}
+	return causedWireError{wire: refusal, cause: err}
+}
+
+// uncheckedError is the failure of a read that a check before the send needed.
+// The check could not be made, which says nothing for or against the request.
+type uncheckedError struct{ error }
+
+func (e uncheckedError) Unwrap() error { return e.error }
+
+// refusesRead reports whether a read failed with an answer that asking again
+// would only repeat: the request, its method or its target is refused.
+func refusesRead(err error) bool {
+	wire := appserver.WireError(err)
+	return wire.Code == appwire.CodeInvalidParams || wire.Code == appwire.CodeInvalidRequest || wire.Code == appwire.CodeMethodNotFound
+}
+
 // requireClientMutationID refuses a mutation request that carries no
 // clientMutationId, which every receipt-bearing mutation correlates on.
 func requireClientMutationID(clientMutationID string) error {
@@ -891,17 +956,16 @@ func isShapeRefusal(err error) bool {
 	return evenerErrorInfoFromData(wire.Data) == string(appwire.ErrorInvalidParams)
 }
 
-// shapeRefusalNamesOtherMutation reports whether a shape refusal names a
-// clientMutationId that belongs to a caller other than this one: a non-empty id
-// that is not the caller's. The client dispatcher correlates by that id alone,
-// so such a refusal is unrelated to this caller's record and must not be
-// returned as the shape refusal it is.
+// namesOtherMutation reports whether a refusal names a clientMutationId that
+// belongs to a caller other than this one: a non-empty id that is not the
+// caller's. The client dispatcher correlates by that id alone, so such a refusal
+// is unrelated to this caller's record and must not be returned as its own.
 //
 // The comparison is canonical, like errorNamesClientMutation's: the daemon names
 // the trimmed id while the hub holds the caller's verbatim one, so a padded
-// caller id must still recognize its own shape refusal rather than have it
+// caller id must still recognize its own refusal rather than have it
 // treated as another caller's.
-func shapeRefusalNamesOtherMutation(err error, clientMutationID string) bool {
+func namesOtherMutation(err error, clientMutationID string) bool {
 	wire, ok := wireErrorFromError(err)
 	if !ok || wire.Data == nil {
 		return false
@@ -930,6 +994,9 @@ func shapeRefusalNamesOtherMutation(err error, clientMutationID string) bool {
 // blocked-unknown envelope so the mutation is retained for a retry rather than
 // left submitting forever (see blockedUnknownMutationError).
 //
+// A retry that again found no daemon was not accepted, like the attempt before
+// it, and is reported that way (see unservedMutationError).
+//
 // The one exemption that is enriched rather than returned unchanged is a target
 // deletion that names no mutation: it is handed back with this caller's
 // clientMutationId stamped on it (keeping MutationOutcomeTargetDeleted) so the
@@ -948,6 +1015,9 @@ func correlateRetryFailure(clientMutationID string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return nil
 	}
+	if isSessionUnavailableError(err) && !namesOtherMutation(err, clientMutationID) {
+		return unservedMutationError(clientMutationID, err)
+	}
 	if errorNamesClientMutation(err, clientMutationID) {
 		return nil
 	}
@@ -956,7 +1026,7 @@ func correlateRetryFailure(clientMutationID string, err error) error {
 	// naming a DIFFERENT mutation is not this caller's to act on, and passing it
 	// through unchanged would leave this caller's record submitting, so it falls
 	// through to the blocked-unknown default below.
-	if isShapeRefusal(err) && !shapeRefusalNamesOtherMutation(err, clientMutationID) {
+	if isShapeRefusal(err) && !namesOtherMutation(err, clientMutationID) {
 		return nil
 	}
 	if isTargetDeletedError(err) {
@@ -975,6 +1045,14 @@ func correlateRetryFailure(clientMutationID string, err error) error {
 		if enriched := nameTargetDeletedFailure(clientMutationID, err); enriched != nil {
 			return enriched
 		}
+	}
+	// Nothing was sent when the read before it failed. The client offers the
+	// request again, unless the read would only get the same refusal.
+	if unchecked, ok := errors.AsType[uncheckedError](err); ok && resumeMayRecover(err) {
+		if refusesRead(err) {
+			return refusedBeforeSend(clientMutationID, unchecked.error)
+		}
+		return unservedMutationError(clientMutationID, err)
 	}
 	return blockedUnknownMutationError(clientMutationID, err)
 }

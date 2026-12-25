@@ -709,6 +709,38 @@ struct MutationRuntimeTests {
         #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == [next.clientMutationId])
     }
 
+    /// A stopped session that cannot start answers its messages like this for
+    /// as long as the cause lasts. The message is on offer to discard between
+    /// two attempts, also after a relaunch, and never while one is out.
+    @Test func aMessageTheHubKeepsRefusingCanBeDiscardedAndTheNextOneGoes() async throws {
+        let out = Gate()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead(status: ThreadStatusValue.notLoaded) }
+        connection.handlers["turn/start"] = { params in
+            if out.arrivals == 0 { await out.wait() }
+            throw mutationError(
+                try params.decode(TurnStartParams.self).clientMutationId, outcome: .notAccepted, retry: .automatic)
+        }
+        connection.on(.turnQueue) { TurnQueueResponse(receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"])) }
+        let first = try makeRuntime()
+        let barrier = first.stopBarrier(for: testTarget.ref)
+        let head = try first.submit(.send, to: testTarget, input: text("cannot start"), barrier: barrier)
+        let next = try first.submit(.queue, to: testTarget, input: text("next"), barrier: barrier)
+        #expect(await settled { out.arrivals == 1 })
+        #expect(try !first.discardUndelivered(head.clientMutationId, on: testTarget.ref))
+        out.open()
+        #expect(await settled { first.store.outbox(head.clientMutationId)?.attempted == false })
+
+        let relaunched = try makeRuntime()
+        await relaunched.connected(generation: 1)
+        #expect(connection.calls(to: .turnStart).count == 2)
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+
+        #expect(try relaunched.discardUndelivered(head.clientMutationId, on: testTarget.ref))
+        #expect(await settled { connection.calls(to: .turnQueue).count == 1 })
+        #expect(try connection.params(of: .turnQueue).map(\.clientMutationId) == [next.clientMutationId])
+        #expect(connection.calls(to: .turnStart).count == 2)
+    }
+
     @Test func aDrainsReceiptSettlesTheQueuedMessagesItConsumed() async throws {
         let runtime = try makeRuntime()
         connection.on(.evenerThreadHistoryRead) { _ in historyRead(status: ThreadStatusValue.active, queued: []) }
