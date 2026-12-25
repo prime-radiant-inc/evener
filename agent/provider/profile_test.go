@@ -50,6 +50,17 @@ func fixtureRegistryWith(t *testing.T, extra map[string]registry.Provider) *regi
 	return r
 }
 
+// gatewayProvider is a chat-completions gateway instance carrying the given
+// per-model rows, the providers.toml [providers.gw.models.x] table as the
+// registry sees it. Pass it to fixtureRegistryWith under the name "gw".
+func gatewayProvider(models map[string]registry.Model) registry.Provider {
+	return registry.Provider{
+		Base: "openai", Protocol: registry.ProtocolOpenAIChat, Surface: registry.SurfaceGeneric, APIKey: "k",
+		Transport: registry.Transport{BaseURL: "https://gw.example.com/v1"},
+		Models:    models,
+	}
+}
+
 func mustResolve(t *testing.T, r *registry.Registry, ref string) *Profile {
 	t.Helper()
 	p, err := Resolve(r, ref)
@@ -247,22 +258,41 @@ func TestWithModelCarriesCommunicateOverrides(t *testing.T) {
 	}
 }
 
+// An id the instance cannot resolve at all (the Codex allowlist) is kept
+// verbatim on the instance, so the allowlist's membership check reports it.
+func TestWithModelKeepsAnIDOffTheCodexAllowlistVerbatim(t *testing.T) {
+	codex := mustResolve(t, fixtureRegistry(t), "openai-codex/gpt-5.6")
+	off := codex.WithModel("not-on-the-allowlist")
+	if off.ID() != "openai-codex" || off.Model() != "not-on-the-allowlist" {
+		t.Fatalf("an id off the allowlist = %s/%s, want openai-codex/not-on-the-allowlist", off.ID(), off.Model())
+	}
+}
+
 // TestWithResolvedReplacesFacts pins the live-listing seam: the profile is
 // rebuilt from the fresh record, per-session overrides survive it.
 func TestWithResolvedReplacesFacts(t *testing.T) {
 	p := mustResolve(t, fixtureRegistry(t), "work/glm-5")
+	baseWindow, baseEfforts := p.ContextWindowSize(), p.ReasoningEffortLevels()
 	res := p.Resolved()
 	res.Caps.ContextWindow = new(272000)
 	res.Caps.EffortValues = []string{"low", "high"}
 	q := p.WithResolved(res)
-	if q.ContextWindowSize() != 272000 || strings.Join(q.ReasoningEffortLevels(), ",") != "low,high" || p.ContextWindowSize() == 272000 {
+	if q == p || q.ContextWindowSize() != 272000 || strings.Join(q.ReasoningEffortLevels(), ",") != "low,high" || p.ContextWindowSize() == 272000 {
 		t.Fatalf("WithResolved clones with the new record: %d %v", q.ContextWindowSize(), q.ReasoningEffortLevels())
 	}
 	assertTaskListEffortEnum(t, q, []string{"low", "high"})
+	if p.ContextWindowSize() != baseWindow || !slices.Equal(p.ReasoningEffortLevels(), baseEfforts) {
+		t.Fatalf("WithResolved changed its base profile: %d %v, want %d %v", p.ContextWindowSize(), p.ReasoningEffortLevels(), baseWindow, baseEfforts)
+	}
+	assertTaskListEffortEnum(t, p, baseEfforts)
 	cheap := WithCheapModel(p, "gw/tiny")
 	kept := cheap.WithResolved(res)
 	if kept.ContextWindowSize() != 272000 || kept.CheapModelRefString() != "gw/tiny" {
 		t.Fatalf("routing survives WithResolved: %d %q", kept.ContextWindowSize(), kept.CheapModelRefString())
+	}
+	decided := WithAllowedDecisions(p, []string{"ship", "hold"}).WithResolved(res)
+	if _, bound := communicateOutputProperties(t, decided)["decision"]; !bound || !decided.HasCommunicateOutputOverride() {
+		t.Fatal("WithResolved dropped the bound communicate decisions")
 	}
 	if (*Profile)(nil).WithResolved(res) != nil {
 		t.Fatal("nil profile stays nil")
@@ -724,6 +754,9 @@ func TestWithModelCarriesCommunicateOutputSchemaAcrossSwitches(t *testing.T) {
 			if _, ok := communicateOutputProperties(t, switched)["my_field"]; !ok {
 				t.Fatalf("WithModel(%q) dropped the bound communicate output schema", tc.model)
 			}
+			if got := WithCheapModel(base, "other/tiny").WithModel(tc.model).CheapModelRefString(); got != "other/tiny" {
+				t.Fatalf("WithModel(%q) left the configured cheap model as %q, want other/tiny", tc.model, got)
+			}
 		})
 	}
 }
@@ -905,5 +938,160 @@ func TestWithModelKeepsTheProfileRegistry(t *testing.T) {
 	}
 	if p.WithModel("claude-sonnet-4-5").Registry() != r {
 		t.Fatal("WithModel changed the profile's registry")
+	}
+}
+
+// Every accessor that hands out a slice or map returns a copy, on each surface
+// and instance shape the agent drives: a caller that edits what it got cannot
+// change the profile. The ladder accessor is checked against the row's own
+// record, since returning that slice would alias the registry's data.
+func TestProfileAccessorsReturnCopies(t *testing.T) {
+	r := fixtureRegistry(t)
+	sliceAccessors := map[string]func(*Profile) []string{
+		"ProjectDocFiles":       (*Profile).ProjectDocFiles,
+		"ReasoningEffortLevels": (*Profile).ReasoningEffortLevels,
+		"InputModalities":       (*Profile).InputModalities,
+		"Warnings":              (*Profile).Warnings,
+	}
+	exercised := map[string]bool{}
+	for _, tc := range []struct{ ref, instance, model, surface string }{
+		{"openai/gpt-5.5", "openai", "gpt-5.5", registry.SurfaceOpenAI},
+		{"anthropic/claude-opus-5", "anthropic", "claude-opus-5", registry.SurfaceAnthropic},
+		{"google/gemini-3-pro", "google", "gemini-3-pro", registry.SurfaceGoogle},
+		{"work/glm-5", "work", "glm-5", registry.SurfaceGeneric},
+		{"orclaude/minimax/minimax-m3", "orclaude", "minimax/minimax-m3", registry.SurfaceAnthropic},
+		{"openrouter/openai/gpt-5.5", "openrouter", "openai/gpt-5.5", registry.SurfaceOpenAI},
+		{"ollama/llama3.1", "ollama", "llama3.1", registry.SurfaceGeneric},
+		{"anthropic/claude-new-thing", "anthropic", "claude-new-thing", registry.SurfaceAnthropic},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			p := mustResolve(t, r, tc.ref)
+			if p.ID() != tc.instance || p.Model() != tc.model || p.Surface() != tc.surface {
+				t.Fatalf("identity = %s/%s %s, want %s/%s %s", p.ID(), p.Model(), p.Surface(), tc.instance, tc.model, tc.surface)
+			}
+			if got := p.ConfiguredCheapModel(); got != "" {
+				t.Fatalf("a freshly resolved profile has configured cheap model %q", got)
+			}
+
+			defs := p.ToolDefinitions()
+			if len(defs) == 0 {
+				t.Fatal("profile advertises no tools")
+			}
+			defs[0].Name = "mutated"
+			if again := p.ToolDefinitions(); again[0].Name == "mutated" {
+				t.Fatal("ToolDefinitions exposed its slice")
+			}
+
+			for name, accessor := range sliceAccessors {
+				values := accessor(p)
+				if len(values) == 0 {
+					continue
+				}
+				exercised[name] = true
+				want := slices.Clone(values)
+				values[0] = "mutated"
+				if again := accessor(p); !slices.Equal(again, want) {
+					t.Fatalf("%s exposed its slice: %v, want %v", name, again, want)
+				}
+			}
+			if levels := p.ReasoningEffortLevels(); len(levels) > 0 {
+				levels[0] = "mutated"
+				if row := p.Resolved().Caps.EffortValues; row[0] == "mutated" {
+					t.Fatal("ReasoningEffortLevels aliased the row's effort ladder")
+				}
+			}
+
+			if names := p.ToolNameMap(); names != nil {
+				exercised["ToolNameMap"] = true
+				for key, value := range names {
+					names[key] = "mutated"
+					if again := p.ToolNameMap(); again[key] != value {
+						t.Fatalf("ToolNameMap exposed its map: %q -> %q, want %q", key, again[key], value)
+					}
+					break
+				}
+			}
+		})
+	}
+	for _, name := range []string{"ProjectDocFiles", "ReasoningEffortLevels", "InputModalities", "Warnings", "ToolNameMap"} {
+		if !exercised[name] {
+			t.Errorf("no resolved profile had a non-empty %s to check", name)
+		}
+	}
+}
+
+func TestCloneStringSlice(t *testing.T) {
+	if got := cloneStringSlice(nil); got != nil {
+		t.Fatalf("cloneStringSlice(nil) = %#v, want nil", got)
+	}
+	in := []string{"a", "b"}
+	got := cloneStringSlice(in)
+	if !slices.Equal(got, in) {
+		t.Fatalf("cloneStringSlice = %v, want %v", got, in)
+	}
+	got[0] = "changed"
+	if in[0] != "a" {
+		t.Fatal("cloneStringSlice aliased its input")
+	}
+}
+
+// A surface with no vendor conventions falls back to AGENTS.md and canonical
+// tool names, so a profile on a surface this build does not know is still
+// usable.
+func TestSurfaceConventionsFallBackToAgentsMD(t *testing.T) {
+	for _, surface := range []string{registry.SurfaceGeneric, "unheard-of"} {
+		docs, names := surfaceConventions(surface)
+		if !slices.Equal(docs, []string{"AGENTS.md"}) || names != nil {
+			t.Errorf("surfaceConventions(%q) = %v, %v; want [AGENTS.md] and no tool renames", surface, docs, names)
+		}
+	}
+}
+
+// The helpers that carry app-layer state across a re-resolve leave the
+// receiver alone when either side is missing.
+func TestCarryForwardHelpersTolerateNilProfiles(t *testing.T) {
+	base := NewOpenAIProfile("gpt-5.5")
+	if base.WithCommunicateOverridesFrom(nil) != base || base.withCheapModelFrom(nil) != base {
+		t.Fatal("a nil original must leave the receiver unchanged")
+	}
+	if (*Profile)(nil).WithCommunicateOverridesFrom(base) != nil || (*Profile)(nil).withCheapModelFrom(base) != nil {
+		t.Fatal("a nil receiver must stay nil")
+	}
+}
+
+// withCheapModelFrom restores the cheap-model routing a re-resolve dropped.
+func TestWithCheapModelFromCarriesTheRouting(t *testing.T) {
+	r := fixtureRegistry(t)
+	configured := WithCheapModel(mustResolve(t, r, "anthropic/claude-opus-5"), "other/tiny")
+	fresh := mustResolve(t, r, "anthropic/claude-opus-5")
+	if got := fresh.withCheapModelFrom(configured); got != fresh || got.CheapModelRefString() != "other/tiny" {
+		t.Fatalf("carried routing = %q, want other/tiny on the receiver", got.CheapModelRefString())
+	}
+}
+
+// WithCommunicateOverridesFrom appends the original's communicate tool when
+// the receiver has none, and leaves the receiver alone when the original has
+// none either.
+func TestWithCommunicateOverridesFromAppendsOrLeavesAlone(t *testing.T) {
+	original := WithAllowedDecisions(NewOpenAIProfile("gpt-5.5"), []string{"ship", "hold"})
+
+	target := &Profile{toolDefs: []llm.ToolDefinition{{Name: "shell"}}}
+	got := target.WithCommunicateOverridesFrom(original)
+	if names := toolNames(got); !slices.Equal(names, []string{"shell", "communicate"}) {
+		t.Fatalf("tools after the carry = %v, want [shell communicate]", names)
+	}
+	gb, _ := json.Marshal(findToolDef(got, "communicate"))
+	wb, _ := json.Marshal(findToolDef(original, "communicate"))
+	if !bytes.Equal(gb, wb) {
+		t.Fatalf("appended communicate differs from the original's\n got=%s\nwant=%s", gb, wb)
+	}
+	if !got.HasCommunicateOutputOverride() {
+		t.Fatal("the carry dropped the override marker")
+	}
+
+	bare := &Profile{toolDefs: []llm.ToolDefinition{{Name: "shell"}}}
+	untouched := &Profile{toolDefs: []llm.ToolDefinition{{Name: "shell"}}}
+	if got := untouched.WithCommunicateOverridesFrom(bare); got != untouched || len(got.toolDefs) != 1 || got.HasCommunicateOutputOverride() {
+		t.Fatalf("an original without communicate must change nothing: %v", toolNames(got))
 	}
 }

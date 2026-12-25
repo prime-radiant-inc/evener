@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -713,5 +714,39 @@ not yaml: [}
 	}
 	if len(agents) != 0 || len(skipped) != 1 || skipped[0].Kind != "agent" {
 		t.Fatalf("agents = %v, skipped = %v, want the bad file skipped", agents, skipped)
+	}
+}
+
+// A rejected agent file yields the zero Agent, never the fields parsed before
+// the bad one.
+func TestParseAgent_RejectedShapesReturnNoAgent(t *testing.T) {
+	for name, frontmatter := range map[string]string{
+		"empty name":            "name: \ndescription: d\n",
+		"tools star string":     "name: a\ndescription: d\ntools: \"*\"\n",
+		"non-string tool":       "name: a\ndescription: d\ntools:\n  - Read\n  - 7\n",
+		"non-list tools":        "name: a\ndescription: d\ntools: 7\n",
+		"non-string skill":      "name: a\ndescription: d\nskills:\n  - 7\n",
+		"non-list skills":       "name: a\ndescription: d\nskills: 7\n",
+		"scalar tasks":          "name: a\ndescription: d\ntasks: one\n",
+		"non-object task entry": "name: a\ndescription: d\ntasks:\n  - one\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent, err := ParseAgent([]byte("---\n"+frontmatter+"---\nbody\n"), "p")
+			if err == nil || !reflect.DeepEqual(agent, Agent{}) {
+				t.Fatalf("ParseAgent = %+v, %v, want an error and the zero Agent", agent, err)
+			}
+		})
+	}
+}
+
+// Tool names the runtime resolves later are kept as written, and blank skill
+// entries are dropped like empty comma segments.
+func TestParseAgent_KeepsUnknownToolsAndDropsBlankSkills(t *testing.T) {
+	agent, err := ParseAgent([]byte("---\nname: a\ndescription: d\ntools: unknown\nskills:\n  - '  '\n  - real\n---\n"), "p")
+	if err != nil {
+		t.Fatalf("ParseAgent: %v", err)
+	}
+	if !reflect.DeepEqual(agent.Tools, []string{"unknown"}) || !reflect.DeepEqual(agent.Skills, []string{"real"}) {
+		t.Fatalf("Tools = %v, Skills = %v, want [unknown] and [real]", agent.Tools, agent.Skills)
 	}
 }
