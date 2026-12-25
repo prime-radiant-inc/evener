@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -498,6 +500,114 @@ func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
 		runServeProbes(t, sess)
 		assertTurnsSaid(t, sess, []string{"asks"}, []string{reply, "after\n\nsteer"})
 	})
+
+	t.Run("a start accepted last, by a drain without words", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			queueOneMutation(t, sess, "cm-before", "before")
+			startMutation(t, sess, "start")
+			drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "")
+			return agenttest.FinalResponse("done")
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"running"}, []string{"before\n\nstart"})
+	})
+
+	t.Run("a spoken start", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		var heard *appwire.VoicePresentationContext
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			heard = voicePresentationFixture(sess.ID())
+			if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "cm-spoken",
+				Input:            []appwire.InputItem{{Type: "text", Text: "spoken", VoicePresentation: heard}},
+			}); err != nil {
+				t.Errorf("speak: %v", err)
+			}
+			queueOneMutation(t, sess, "cm-after", "after")
+			drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "steer")
+			return agenttest.FinalResponse("done")
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"running"}, []string{"spoken", "after\n\nsteer"})
+		if said := messagesByTurn(t, sess)[1][0]; !reflect.DeepEqual(said.VoicePresentation, heard) {
+			t.Fatalf("the spoken words carry the evidence %+v, want %+v", said.VoicePresentation, heard)
+		}
+	})
+
+	// It named its turn when it was accepted, and its sender follows that turn. A
+	// turn that a restarted daemon begins on its own comes first and takes nothing
+	// from it.
+	t.Run("a start for a session at rest", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		scheduled, err := crashed.AcceptClientMutationStart(appwire.TurnStartParams{
+			ClientMutationID: "cm-scheduled",
+			Input:            []appwire.InputItem{{Type: "text", Text: "scheduled"}},
+			RequireIdle:      true,
+		})
+		if err != nil {
+			t.Fatalf("start the scheduled run: %v", err)
+		}
+		crashed.Close()
+
+		var restored *Session
+		restored = restoreOrderTestSession(t, dir, crashed.ID(), func(llm.Request) llm.Response {
+			queueOneMutation(t, restored, "cm-after", "after")
+			drainMutation(t, restored, restored.clientMutations.snapshot().QueueRevision, "steer")
+			return agenttest.FinalResponse("done")
+		})
+		markServed(t, restored)
+		restored.SetClientMutationStartWakeFunc(func() {})
+		enqueueCompletedJobNotification(t, restored, "finished-job")
+		if _, err := restored.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+			t.Fatalf("run the notification: %v", err)
+		}
+		runServeProbes(t, restored)
+		assertTurnsSaid(t, restored, []string{"scheduled"}, []string{"after\n\nsteer"})
+		if ran := messagesByTurn(t, restored)[0][0].TurnID; ran != scheduled.Turn.ID {
+			t.Fatalf("the scheduled words ran in turn %q, want %q, which their sender follows", ran, scheduled.Turn.ID)
+		}
+	})
+}
+
+// A daemon can die when it has reserved the messages of a drain and has not
+// steered them. The drain sent again takes them along, and each is said once.
+func TestADrainCutOffWithItsDaemonIsCarriedOutWhenItIsSentAgain(t *testing.T) {
+	t.Parallel()
+	dir, image := t.TempDir(), t.TempDir()
+	crashed := newOrderTestSession(t, dir, nil)
+	queueOneMutation(t, crashed, "cm-queued", "queued")
+	startMutation(t, crashed, "start")
+	drain := appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "cm-drain",
+		ExpectedQueueRevision: crashed.clientMutations.snapshot().QueueRevision,
+		Input:                 []appwire.InputItem{{Type: "text", Text: "steer"}},
+	}
+	crashed.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+		copyCrashImage(t, dir, image)
+		return errors.New("the daemon died")
+	}
+	if _, err := crashed.AcceptClientMutationDrainAsSteer(drain); err == nil {
+		t.Fatal("the drain was applied, want it cut off")
+	}
+	crashed.clientMutations.faults.BeforeEffectSnapshotRename = nil
+	crashed.Close()
+
+	restored := restoreOrderTestSession(t, image, crashed.ID(), nil)
+	drained, err := restored.AcceptClientMutationDrainAsSteer(drain)
+	if taken := []string{"cm-queued", "cm-start"}; err != nil || !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, taken) {
+		t.Fatalf("the drain sent again took %q, %v, want %q", drained.Receipt.ConsumedClientMutationIDs, err, taken)
+	}
+	runServeProbes(t, restored)
+	assertTurnsSaid(t, restored, []string{"queued\n\nstart\n\nsteer"})
 }
 
 // A start a drain took along is settled like the queued messages beside it. The

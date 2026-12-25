@@ -680,9 +680,10 @@ func acpClaimResolvesAsk(claim agent.HeadlessInputClaim) bool {
 
 // recoverInputs reconciles durable input left by a previous owner with the
 // transcript at open, then records the completion rows recovery decided on.
-// A pre-dispatch start is recorded with its user row and an interrupted
-// completion; a dispatched-but-unconfirmed turn gets an uncertain completion
-// with its explanation.
+// A start that a Stop named before its user row was written is recorded with
+// that row and an interrupted completion; a dispatched-but-unconfirmed turn gets
+// an uncertain completion with its explanation. Input that was not written down
+// was not sent and is left to run.
 func (w *acpWorker) recoverInputs() error {
 	if w.input == nil || w.store == nil {
 		return nil
