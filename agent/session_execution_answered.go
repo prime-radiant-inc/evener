@@ -26,17 +26,19 @@ type recordedRound struct {
 	unresolved []llm.ToolCallData
 	// draft is whether the round's results hold its answer for a Stop hook.
 	draft bool
+	// over is whether a reopen marker or a recorded failure followed the
+	// round, so that nothing in it ended the turn.
+	over bool
 }
 
-// lastRecordedRounds reads the last model round of every execution open names
-// true. A reopen marker or a recorded failure leaves an execution without one:
-// what came before it did not end the turn.
-func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], open map[string]bool) map[string]*recordedRound {
+// lastRecordedRounds reads the last model round of every execution named true
+// in executions.
+func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], executions map[string]bool) map[string]*recordedRound {
 	rounds := map[string]*recordedRound{}
 	started := map[string]time.Time{}
 	for _, entry := range entries {
 		turn := entry.Turn
-		if turn.Format == 0 || turn.OriginalOrdinal != nil || !open[turn.TurnID] {
+		if turn.Format == 0 || turn.OriginalOrdinal != nil || !executions[turn.TurnID] {
 			continue
 		}
 		if started[turn.TurnID].IsZero() || turn.Kind == schema.TurnReopen {
@@ -46,9 +48,9 @@ func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], open map[strin
 		switch {
 		case turn.Kind == schema.TurnAssistant:
 			rounds[turn.TurnID] = &recordedRound{started: started[turn.TurnID], assistant: turn, unresolved: assistantToolCalls(turn.Message)}
-		case turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnFailure:
-			delete(rounds, turn.TurnID)
 		case round == nil:
+		case turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnFailure:
+			round.over = true
 		case turn.Kind == schema.TurnCommunicate && turn.Communicate != nil:
 			round.messages = append(round.messages, turn)
 		case turn.Kind == schema.TurnToolResults:
@@ -68,11 +70,14 @@ func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], open map[strin
 
 // answer is the entry that gave the round's final answer, or nil when the turn
 // was not over: the round only reported progress, a Stop hook (stopHook tells
-// whether one is configured) had yet to decide on the answer, or a question
-// asked beside it may never have been posted. What a Stop hook decided is
-// recorded with the completion alone, so an answer it had allowed counts as
-// undecided until then.
+// whether one is configured) had yet to decide on the answer, a question asked
+// beside it may never have been posted, or the turn failed or reopened after
+// the round. What a Stop hook decided is recorded with the completion alone, so
+// an answer it had allowed counts as undecided until then.
 func (r *recordedRound) answer(stopHook bool, canonicalName func(string) string) *schema.Turn {
+	if r.over {
+		return nil
+	}
 	for _, call := range r.unresolved {
 		if canonicalName(call.Name) == askUserToolName {
 			return nil
@@ -116,6 +121,9 @@ func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
 				next = tool.CommunicateNextSendAndEndTurn
 			}
 			response, state := communicateVerdict(next, accepted, []string{})
+			// A turn that runs on did not end with this answer. Its completion
+			// names the one it does end with.
+			state.BoundaryPending = r.over && accepted && info.EndTurn && !info.AwaitAnswer
 			output, _ := json.Marshal(response)
 			toolState, _ := json.Marshal(state)
 			*part.ToolResult = llm.ToolResultData{
@@ -130,18 +138,20 @@ func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
 }
 
 // finishAnsweredExecutions finishes every open execution whose final answer the
-// transcript holds: the user has that answer, so running the turn again would
-// give another. It marks each closed in executions and reports whether it
-// recorded anything.
+// transcript holds in its last round: the user has that answer, so running the
+// turn again would give another. It marks each closed in executions and reports
+// whether it recorded anything.
 //
 // A client message's work is settled before the entries that finish its turn
 // are written, as when a turn ends normally: a crash in between leaves an open
 // execution that owes no run, which the next restore finishes the same way. A
 // turn an accepted Stop names stays the Stop's to end.
-func (s *Session) finishAnsweredExecutions(entries iter.Seq2[int, transcript.Entry], executions map[string]bool) bool {
-	rounds := lastRecordedRounds(entries, executions)
+func (s *Session) finishAnsweredExecutions(rounds map[string]*recordedRound, executions map[string]bool) bool {
 	recorded := false
 	for _, turnID := range slices.Sorted(maps.Keys(rounds)) {
+		if !executions[turnID] {
+			continue
+		}
 		round := rounds[turnID]
 		answer := round.answer(s.hasReplyStopHook(), s.canonicalToolName)
 		if answer == nil {
@@ -228,6 +238,25 @@ func (s *Session) recordAnsweredTurnEnd(turnID string, round *recordedRound, ans
 		DurationMS:  max(answer.Timestamp.Sub(round.started).Milliseconds(), 0),
 	}})
 	return recorded || rec.Recorded, err
+}
+
+// recordCutOffResults records what restore found missing from the last round of
+// turnID, whose reopen marker is recorded: a result for every call the round
+// left without one. The marker comes first, so readers know that the call's run
+// had ended and the result only explains it. A crash in between leaves the
+// round as it was, and the next restore finds the same calls again.
+func (s *Session) recordCutOffResults(turnID string) {
+	s.mu.Lock()
+	round := s.cutOffRounds[turnID]
+	delete(s.cutOffRounds, turnID)
+	s.mu.Unlock()
+	if round == nil {
+		return
+	}
+	round.over = true
+	if _, err := s.recordMissingResults(turnID, round); err != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+	}
 }
 
 // recordMissingResults records a result for every call of round that has none,
