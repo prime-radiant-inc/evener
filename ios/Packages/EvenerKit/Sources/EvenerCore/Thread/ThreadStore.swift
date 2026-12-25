@@ -113,6 +113,10 @@ public final class ThreadStore {
     @ObservationIgnored var restoredTarget: MutationTarget?
     /// The mutation runtime following this store's latest-window reads.
     @ObservationIgnored var readFailureObserver: (@MainActor (any Error) -> Void)?
+    /// Hears each latest-window read once it is folded, with the moment
+    /// before its request went out.
+    @ObservationIgnored var readObserver: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?
+    @ObservationIgnored private var readStartedAt = Date.distantPast
 
     var conversationCheckpoint: ConversationCheckpoint? {
         guard let model, let history = model.history, history.isLive, history.failed == nil else { return nil }
@@ -172,6 +176,7 @@ public final class ThreadStore {
     func close() {
         closed = true
         readFailureObserver = nil
+        readObserver = nil
         bodyFetch?.cancel()
         retryTask?.cancel()
         retryTask = nil
@@ -349,6 +354,7 @@ public final class ThreadStore {
         let disk = await checkpointLoad?.value
         guard !closed else { return }
         let checkpoint = conversationCheckpoint ?? reconnectCheckpoint ?? (state == nil ? disk : nil)
+        readStartedAt = clock.wallTime()
         var generation = issueRead()
         var params = ThreadReadParams(
             includeTurns: true,
@@ -503,7 +509,11 @@ public final class ThreadStore {
         }
         checkpointLoad = nil
         reconnectCheckpoint = nil
-        if !closed { applyRead(response) }
+        let disposition = model?.history.map { readDisposition($0, response) } ?? .replace
+        if !closed {
+            applyRead(response)
+            if disposition != .discard { readObserver?(response, readStartedAt) }
+        }
         replayFramesAfterOutline()
         readFailures = 0
         readFailure = nil

@@ -318,6 +318,9 @@ package (`retainsAcceptedCopy`, `settlementRetiresRecovery`): a `pending` receip
 keeps an accepted copy of an input-bearing turn and of a note save until
 authoritative state describes it, a receipt-only control keeps none, and a
 recovery row a composer has edited outlives settlement.
+Each authoritative read of an open conversation on the iPhone also retires the
+copies accepted before that read started which it does not name. A read of only
+the changed rows counts the rows the phone holds as named.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, that token also
