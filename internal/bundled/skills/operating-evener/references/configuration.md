@@ -46,7 +46,7 @@ Launch layers belong to hub launches. A direct `evener` command takes CLI flags 
 
 Order, later wins: user `launch.toml`, trusted repository `launch.toml`, trusted `launch.local.toml`, this launch's overrides. An untrusted file contributes nothing, not even a stricter sandbox.
 
-The user approves each project file in **Project settings** with **Trust this file**. Approval covers the exact content, so an edit made outside Settings needs a new approval. Plugin directories and prompt files a settings file points to are not part of that content. An `mcp_configs` file inside the project needs its own approval, in the same place as `mcp.json`, unless the user's own settings also name it; one outside the project loads without approval. Saving project overrides in Settings approves the saved file. After you edit one of these files, tell the user it is waiting for their review; approving it is their decision.
+The user approves each project file in **Project settings** with **Trust this file**. Approval covers the file's settings, so changing one outside Settings needs a new approval; changing only comments or formatting does not. Plugin directories and prompt files a settings file points to are not covered. An `mcp_configs` file inside the project needs its own approval, covering its exact content, in the same place as `mcp.json`, unless the user's own settings also name it; one outside the project loads without approval. Saving project overrides in Settings approves the saved file. After you edit one of these files, tell the user it is waiting for their review; approving it is their decision.
 
 | Value | Rule |
 | --- | --- |

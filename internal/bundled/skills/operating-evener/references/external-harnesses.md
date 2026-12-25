@@ -63,7 +63,7 @@ evener serve --acp-harness opencode --dir "$PWD" --addr 127.0.0.1:0
 
 ## Sandbox refusal
 
-When the user's global or project `launch.toml` requires a sandbox mode other than off, the hub refuses to start or resume a harness. This is a boundary the user chose; tell them rather than changing it.
+When the user's global `launch.toml` or a project launch file in effect (an untrusted one is not) requires a sandbox mode other than off, the hub refuses to start or resume a harness. This is a boundary the user chose; tell them rather than changing it.
 
 ## Checks
 

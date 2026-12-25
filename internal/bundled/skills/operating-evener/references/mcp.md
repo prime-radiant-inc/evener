@@ -57,7 +57,7 @@ Variables must be set on the session host before launch; for the web app, in the
 
 ## Expansion and sandbox
 
-String fields expand `$NAME`, `${NAME}`, `${NAME:-default}` (used when unset or empty), and `$$` (a literal dollar). An unresolved variable fails that file. The global file and `--mcp-config` files also expand `$(command)`, which **runs on the host when the config loads**. Project and plugin files reject `$(command)`.
+String fields expand `$NAME`, `${NAME}`, `${NAME:-default}` (used when unset or empty), and `$$` (a literal dollar). An unresolved variable drops only that server from the global file, with a warning; elsewhere it normally fails the whole file. The global file and `--mcp-config` files also expand `$(command)`, which **runs on the host when the config loads**. Project and plugin files reject `$(command)`.
 
 With a sandbox on, `stdio` servers run inside it, so the executable must be readable there. The sandbox removes secret environment variables; values in `env` are passed in. `.evener/mcp.json` grants no extra filesystem access.
 

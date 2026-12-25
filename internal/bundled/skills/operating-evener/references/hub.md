@@ -18,7 +18,7 @@ Changing the listen address, setting `public_url` or putting a proxy in front, s
 
 Run `endpoint`, `login-url` and `restart` as the service user with the service's config path and XDG environment, or they select a different hub. These commands and `attach` reach the hub over `<hub_state_root>/hub.sock`, or its TCP listener when there is no socket to reach.
 
-`evener hub restart` needs a loopback origin. For a hub bound only to a private network address, the user restarts it from **Settings → Hub**.
+`evener hub restart` and `attach` need a hub with a loopback origin, even when the socket exists. For a hub bound only to a private network address, `attach` is refused and the user restarts it from **Settings → Hub**.
 
 ## Listener and origins
 
@@ -26,7 +26,7 @@ The listener is chosen in this order: `--addr`, `EVENER_HUB_LISTEN_ADDR`, `addr`
 
 `public_url` is the origin the hub advertises in sign-in links and pairing invitations: `http://host[:port]` or `https://host[:port]`, with no path, query or credentials. It changes neither the listener nor TLS. The hub serves plain HTTP and its cookie is not marked `Secure`, so a TLS proxy has to add `Secure`, proxy WebSockets, and keep `/auth/` paths out of public access logs.
 
-Every route needs a signed-in browser's cookie, a paired device's secret or the hub token, except `/auth/` links, `/api/health`, `/api/device-pairing` and the app icons. `/auth/code/<code>` is the single-use sign-in link. `/auth/<secret>` takes a paired device's secret or the hub token. Scripts send `Authorization: Bearer <token>`. `mobile_base_url` and `EVENER_HUB_ADDR` are retired and refused: use `public_url` and `EVENER_HUB_LISTEN_ADDR` (server) or `EVENER_HUB_URL` (client).
+Every route needs a signed-in browser's cookie, a paired device's secret or the hub token, except `/auth/` links, `/api/health`, `/api/device-pairing` and the app icons. `/auth/code/<code>` is the single-use sign-in link. `/auth/<secret>` takes the secret of a signed-in browser or paired device, or the hub token. Scripts send `Authorization: Bearer <token>`. `mobile_base_url` and `EVENER_HUB_ADDR` are retired and refused: use `public_url` and `EVENER_HUB_LISTEN_ADDR` (server) or `EVENER_HUB_URL` (client).
 
 **Settings → Clients** lists signed-in browsers and paired devices, each with **Sign out**. Each phone or other device gets its own secret when it pairs, never the hub token. An unused pairing secret stops working after 30 days. Signing out does not cut off anything that holds the hub token, such as scripts and phones paired with an older version, which are not in the list; replacing the token does, and signs out every browser and device.
 
