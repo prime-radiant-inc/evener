@@ -78,6 +78,11 @@ of the roster, saved metadata and organization decisions. A valid base allows
 conditional replies. A known root opens while [location lookup](../internals/evener-hub-web-routing.md#navigation-identity-and-mutations)
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
+A change inside an archived session leaves its project's archived count as it
+was, so an invalidation that names a project marks its loaded archived lists
+stale. The rail rereads a stale list it holds, one request at a time with the
+revision it has: the loaded rows stay until the answer arrives, at the depth the
+reader had paged to. A list marked while it is being read is read once more.
 
 The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
 groups loaded project pages once per projection. Each catalog keeps the first
@@ -328,6 +333,8 @@ for the background queue.
   live in IndexedDB with the recovered attachments. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
+  An interrupt with no answer settles when a read's serving facts establish that
+  [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. Force Stop uses a separate recovery socket. Resume can change
@@ -348,7 +355,7 @@ for the background queue.
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
 | Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |
-| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
+| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation; a save [another tab settled](../web-ui/shared-notes.md) ends when the shared outbox no longer holds it and the session's note has arrived. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
 
 ## Documents, browser storage and other clients
 

@@ -289,6 +289,10 @@ type Session struct {
 	installID       string
 	// origin round-trips saved legacy launch metadata; new sessions leave it empty.
 	origin string
+	// workspaceRef is the conversation this session answers for when a
+	// thread/clear installed it in place of another; empty when it answers for
+	// its own ref. Persisted with the meta; guarded by mu.
+	workspaceRef string
 	// strictTranscriptMaxLineBytes caps a child transcript line during resumability
 	// checks. Zero means the production default (transcript.DefaultMaxLineBytes); tests
 	// set a small value on their own session to exercise the oversized-line path
@@ -3218,6 +3222,25 @@ func (s *Session) Rename(name string) error {
 	s.emit(events.SessionNameChangedData{Name: name, Source: sessionNameSourceUser})
 	// maybeAutoSave re-acquires s.mu via s.Meta(); must not hold the lock here.
 	s.maybeAutoSave()
+	return nil
+}
+
+// SetWorkspaceRef records the conversation this session answers for: the ref of
+// the session a thread/clear had it replace, or "" for its own. The claim is
+// durable when it returns nil; a failed save leaves the recorded one standing.
+func (s *Session) SetWorkspaceRef(ref string) error {
+	s.metaSaveMu.Lock()
+	defer s.metaSaveMu.Unlock()
+	s.mu.Lock()
+	previous := s.workspaceRef
+	s.workspaceRef = ref
+	s.mu.Unlock()
+	if err := s.autoSaveMetaLocked(); err != nil {
+		s.mu.Lock()
+		s.workspaceRef = previous
+		s.mu.Unlock()
+		return err
+	}
 	return nil
 }
 

@@ -27,6 +27,9 @@ Controls follow that ownership, not the preview text or connection status.
 - Stop, queue cancellation and Clear retain **Retry** when canceled locally or
   delivery-uncertain. A definitive rejection replaces Retry with **Dismiss**;
   these controls have no composition to edit.
+- A Stop that got no answer settles by itself once the hub establishes that no
+  daemon runs its session; see
+  [A Stop whose session has no daemon](#a-stop-whose-session-has-no-daemon).
 - A repeated Clear gets the receipt of the first, also after its daemon
   restarted, and never clears twice. The receipts are in
   `thread-clear-journal.json`, which the daemons of a project share: each
@@ -76,7 +79,10 @@ Opening a retained conversation starts its queued read or reuses the read
 already in flight. Once the pane reconciles with the current connection,
 its durable queue can drain even if messages arrived during that read or
 another session is still recovering. Recovery of previously accepted copies
-still waits for the connection-wide check.
+still waits for the connection-wide check. An accepted copy's check that fails
+while the connection stays up is asked again on the next recovery scan or
+resync, at first at once and then up to a minute apart; an answered check is not
+repeated by later resyncs.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
@@ -98,7 +104,11 @@ identity and attempt evidence as the wire's one retained evidence row, so a
 late receipt or refusal still reconciles through it, whichever generation the
 authoritative feed names; repeated requeues bound retention to that one
 evidence row beside the live successor, and the wire's settlement or removal
-retires it with the rest.
+retires it with the rest. The live successor always owns the row and its
+controls, whether a press or an automatic history check requeued the message
+and wherever the evidence row sorts. When a daemon stops before it settles such
+a message, its saved session cannot prove the outcome: Retry stays disabled,
+and **Edit message** and **Remove from queue** let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
 `retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
@@ -197,9 +207,36 @@ including one pressed after the reconnect and before the session has been read.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
   releases it.
+- An uncertain message that the browser reopens by itself after a history check
+  keeps its place in that order. The messages behind it wait, however often the
+  check repeats. A **Retry** that a person presses moves the message to the end.
 - A message that Stop held before it left never counts: no turn can come of it.
 - On the iPhone and Android, a Send on a session that needs a resume still
   resumes it when it is queued behind waiting messages.
+
+## A Stop whose session has no daemon
+
+A Stop that went out and got no answer keeps its place in front of the
+client's later messages until its outcome is known. When its session's daemon
+has died, no daemon can answer, and only one of those messages would start one.
+
+- The browser, the iPhone and the Android client settle such a Stop when a read
+  establishes that no daemon runs the session: its status is `notLoaded` and its
+  [serving facts](history-content.md#serving-facts-and-status-comparison) name
+  the saved index without a fallback reason. The turn the Stop was to end is not
+  running. The messages behind the Stop go out as they would after its answer.
+- What the Stop held stays held, and the Stop epoch stays where the press put it.
+- Any other read leaves the Stop in its place, because the daemon may still run:
+  one that failed, such as for a machine that is away; saved history that stands
+  in for a failed live read; a session whose daemon must be restarted; and a hub
+  that sends no serving facts.
+- Settling the Stop resumes nothing and passes no resume fence. A session that a
+  person must resume keeps its messages waiting for that.
+- The daemon may have died before it recorded the Stop. Its unfinished turn is
+  then recovered like any other when the session next runs, and a new Stop ends
+  it.
+- Only a Stop settles this way. A message, a Clear or a note save asks for
+  something that is still to be done, so it stays delivery-uncertain.
 
 ## While the session's machine is away
 

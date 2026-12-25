@@ -215,6 +215,12 @@ type SessionMeta struct {
 	ParentSessionID string `json:"parent_session_id,omitempty"`
 	DivergenceTurn  int    `json:"divergence_turn,omitempty"`
 	ForkLabel       string `json:"fork_label,omitempty"`
+	// WorkspaceRef is the conversation ref this session answers for when that is
+	// not its own ID. A thread/clear replacement keeps the ref of the session it
+	// replaced, and records it here so that a restarted daemon serves the same
+	// conversation and a hub without a daemon still finds its current session.
+	// Empty means the session answers for its own ref.
+	WorkspaceRef string `json:"workspace_ref,omitempty"`
 	// IsSubagent is true on sessions spawned as a subagent (i.e. the session
 	// has a parent spawn). Written by the spawn path at session initialisation.
 	IsSubagent bool `json:"is_subagent,omitempty"`

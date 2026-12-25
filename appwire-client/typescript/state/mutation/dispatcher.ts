@@ -19,6 +19,7 @@
 import type { AppwireClientLike } from "../../clientLike";
 import { inputHasFileItems, inputHasImageItems } from "../../composerInput";
 import { isMethodNotFound, mutationErrorData, refusedBeforeRunning, WireError } from "../../errors";
+import { servedWithoutDaemon } from "../../historyServing";
 import {
   RETRY_SAFE_MUTATION_METHODS as GENERATED_RETRY_SAFE_MUTATION_METHODS,
   type InputItem,
@@ -26,6 +27,7 @@ import {
   type MutationReceipt,
   type NotesHumanSetResponse,
   type ThreadClearResponse,
+  type ThreadReadResponse,
 } from "../../types.gen";
 import { PENDING_TURN_METHODS } from "./composerMethods";
 import { isClientReady, type MutationOutboxStorage } from "./outbox";
@@ -214,6 +216,21 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     if (targetRefs.size > 0) this.#onStorageChange([...targetRefs]);
   }
 
+  // Settles the Stops among a target's records that went out and got no
+  // answer, once a read establishes that no daemon runs the session: the turn
+  // they were to end is not running. An unsettled one would hold the target's
+  // line until a daemon answers, and nothing behind it could start one.
+  async settleUnansweredStops(
+    response: ThreadReadResponse,
+    listRecords: () => Promise<readonly MutationOutboxRecord<A>[]>,
+  ): Promise<void> {
+    if (!servedWithoutDaemon(response)) return;
+    const stops = (await listRecords()).filter(
+      (record) => record.method === "turn/interrupt" && record.state !== "canceled" && record.attempted !== false,
+    );
+    await this.reconcileIdentities(stops.map((record) => record.clientMutationId));
+  }
+
   // A retained accepted copy is display-only after its outbox row settled. A
   // snapshot that names neither the copy nor its transcript item can mean
   // "delivered beyond this page" or "cancelled by another client while this
@@ -315,14 +332,18 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     // Group by the client that will answer, so one connection's status call
     // carries every copy it can settle.
     const groups = new Map<AppwireClientLike, MutationRecord<A>[]>();
+    let failed = false;
     for (const record of candidates) {
       const client = this.#getReplayClient(targetRef, record.method);
-      if (!client || !isClientReady(client)) continue;
+      if (!client || !isClientReady(client)) {
+        // A copy nobody was asked about is as unresolved as a failed ask.
+        failed = true;
+        continue;
+      }
       const group = groups.get(client) ?? [];
       group.push(record);
       groups.set(client, group);
     }
-    let failed = false;
     await Promise.all(
       [...groups].map(async ([client, records]) => {
         if (client.initializeResult?.features?.mutationStatusV1 === true) {

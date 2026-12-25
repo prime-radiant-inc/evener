@@ -96,6 +96,11 @@ func newHubSourceRegistry(cfg hubcore.WebConfig) *appsource.Registry {
 		// one cut short by a hub exit is finished by the next start's sweep.
 		stillLive := sessionStillLive(roster)
 		roster.SetOnSessionGone(func(gone hubcore.LiveEntry) {
+			// From here on the saved record alone says which session answers for
+			// the conversation, so the index holds it before anyone re-reads.
+			if cfg.Past != nil {
+				cfg.Past.FindForRead(gone.SessionID)
+			}
 			local.AnnounceDaemonGone(gone.Entry, gone.SessionID)
 			if cfg.ScratchReconcile != nil {
 				cfg.ScratchReconcile()

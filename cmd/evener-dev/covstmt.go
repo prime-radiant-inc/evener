@@ -1,12 +1,7 @@
-// The covstmt subcommand counts statements in Go coverage profiles, so the
-// shell coverage runners (coverage-floor.sh, e2e-cover.sh) invoke the same Go
-// primitive the repo's tests pin instead of a drifted Python duplicate.
-// Orchestration stays in shell; only the counting moved.
-//
-// `--gaps` reuses that same primitive for the ranking report coverage-gaps.sh
-// prints: the shell script keeps its flags, usage, and validation, and the Go
-// side owns the per-block parse + dedup + any-hit union the ranking is built
-// on — the one thing a second implementation could silently diverge on.
+// The covstmt subcommand counts statements in Go coverage profiles for the
+// shell coverage runners (coverage-floor.sh, e2e-cover.sh). `--gaps` prints the
+// ranking report behind coverage-gaps.sh from the same count, so the two cannot
+// disagree about what a block is or whether it is covered.
 package dev
 
 import (
@@ -18,8 +13,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/internal/devtool/covstmt"
 )
@@ -128,10 +121,8 @@ func covstmtRun(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// covstmtGapsRun reproduces the ranking report scripts/coverage/coverage-gaps.sh
-// used to print from embedded Python. The counting (parse, position dedup,
-// any-hit union) is covstmt.Blocks; the ranking and formatting are ported
-// byte-for-byte so the script's output is unchanged.
+// covstmtGapsRun prints the ranking report behind
+// scripts/coverage/coverage-gaps.sh.
 func covstmtGapsRun(profile, by string, top int, zeroOnly bool, inPattern string, stdout, stderr io.Writer) int {
 	if by != "package" && by != "file" {
 		_, _ = fmt.Fprintf(stderr, "evener-dev dev covstmt: --by must be package or file (got %s)\n", by)
@@ -169,20 +160,15 @@ func gapsIn(blocks []covstmt.Block, pattern string, top int, w io.Writer) {
 	}
 	var rows []row
 	total := 0
-	// Match the way Python did: both the pattern (argv, raw bytes in Go) and
-	// each file name are viewed through os.fsdecode's surrogateescape, then
-	// compared as rune sequences. A byte scan would let a raw 0xa9 pattern byte
-	// match the 0xc3 0xa9 tail of 'é', which Python does not.
-	patternRunes := surrogateEscapeRunes(pattern)
 	for _, b := range blocks {
-		if b.Covered || !containsRunes(surrogateEscapeRunes(b.File), patternRunes) {
+		if b.Covered || !strings.Contains(b.File, pattern) {
 			continue
 		}
 		rows = append(rows, row{ns: b.StmtCount, file: b.File, startLine: b.StartLine, endLine: b.EndLine})
 		total += b.StmtCount
 	}
-	// Python's `rows.sort(reverse=True)` on (ns, file, start, end): every field
-	// descending, so ties are totally ordered and the output is stable.
+	// Every field descending, so ties are totally ordered and the output is
+	// stable.
 	slices.SortFunc(rows, func(a, b row) int {
 		if c := cmp.Compare(b.ns, a.ns); c != 0 {
 			return c
@@ -196,7 +182,7 @@ func gapsIn(blocks []covstmt.Block, pattern string, top int, w io.Writer) {
 		return cmp.Compare(b.endLine, a.endLine)
 	})
 	if len(rows) == 0 {
-		_, _ = fmt.Fprintf(w, "no uncovered blocks in files matching %s\n", pyRepr(pattern))
+		_, _ = fmt.Fprintf(w, "no uncovered blocks in files matching %q\n", pattern)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "%8s  %s\n", "STMTS", "location")
@@ -207,8 +193,8 @@ func gapsIn(blocks []covstmt.Block, pattern string, top int, w io.Writer) {
 		_, _ = fmt.Fprintf(w, "%8d  %s:%d-%d\n", r.ns, r.file, r.startLine, r.endLine)
 	}
 	_, _ = fmt.Fprintln(w)
-	_, _ = fmt.Fprintf(w, "showing %d of %d uncovered blocks (%d statements) in files matching %s\n",
-		min(top, len(rows)), len(rows), total, pyRepr(pattern))
+	_, _ = fmt.Fprintf(w, "showing %d of %d uncovered blocks (%d statements) in files matching %q\n",
+		min(top, len(rows)), len(rows), total, pattern)
 }
 
 // gapsAggregate ranks packages (or files) by their UNCOVERED statement count,
@@ -256,7 +242,6 @@ func gapsAggregate(blocks []covstmt.Block, by string, top int, zeroOnly bool, w 
 		}
 		rows = append(rows, row{missing: missing, total: u.total, covered: u.covered, name: name})
 	}
-	// Python's `rows.sort(reverse=True)` on (missing, total, covered, name).
 	slices.SortFunc(rows, func(a, b row) int {
 		if c := cmp.Compare(b.missing, a.missing); c != 0 {
 			return c
@@ -282,7 +267,7 @@ func gapsAggregate(blocks []covstmt.Block, by string, top int, zeroOnly bool, w 
 		min(top, len(rows)), len(rows), by, grandMissing, grandTotal, pctOf(grandTotal-grandMissing, grandTotal))
 }
 
-// packageOf mirrors Python's `f.rsplit("/", 1)[0]`: the directory containing a
+// packageOf is the directory containing a
 // file, or the file path itself when it has no slash (so a top-level profile
 // path groups as its own package rather than under ".").
 func packageOf(file string) string {
@@ -292,98 +277,10 @@ func packageOf(file string) string {
 	return file
 }
 
-// pctOf mirrors Python's `100.0 * cov / tot if tot else 0.0`.
+// pctOf is covered as a percentage of total, and 0 of nothing.
 func pctOf(covered, total int) float64 {
 	if total == 0 {
 		return 0
 	}
 	return 100.0 * float64(covered) / float64(total)
-}
-
-// surrogateEscapeRunes decodes s the way Python's os.fsdecode does: a byte that
-// is not part of a valid UTF-8 sequence becomes U+DC00+byte. It gives argv (raw
-// bytes in Go) the same Unicode view Python saw, so repr() and substring
-// matching agree with it.
-func surrogateEscapeRunes(s string) []rune {
-	runes := make([]rune, 0, len(s))
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			runes = append(runes, 0xDC00+rune(s[i]))
-			i++
-			continue
-		}
-		runes = append(runes, r)
-		i += size
-	}
-	return runes
-}
-
-// containsRunes reports whether haystack contains needle as a contiguous rune
-// subsequence. Matching runes (not bytes) is what keeps --in equivalent to
-// Python's `in_pattern not in f`: a raw 0xa9 argv byte is U+DCA9 and must not
-// match the 0xc3 0xa9 that ends 'é', where a byte scan would falsely match.
-func containsRunes(haystack, needle []rune) bool {
-	if len(needle) == 0 {
-		return true
-	}
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		match := true
-		for j := range needle {
-			if haystack[i+j] != needle[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
-}
-
-// pyRepr renders s the way Python's repr() does: single-quoted, switching to
-// double quotes when the string contains a single quote but no double quote,
-// with backslashes, the chosen quote, and every non-printable rune escaped.
-// Escaping the non-printables (\xNN, \uNNNN, \UNNNNNNNN) matters even though no
-// coverage file path carries one: an --in pattern is caller-supplied, and a raw
-// ESC or NUL would otherwise reach the terminal and diverge from the Python
-// this report replaced.
-//
-// Python decodes argv with surrogateescape, so a byte that is not valid UTF-8
-// arrives as U+DC80..U+DCFF and repr() renders it as \udcXX. os.Args in Go holds
-// the raw bytes, and ranging over the string would replace them with U+FFFD;
-// decode the same way Python does so a non-UTF-8 pattern reprs identically.
-func pyRepr(s string) string {
-	runes := surrogateEscapeRunes(s)
-	decoded := string(runes)
-	quote := '\''
-	if strings.Contains(decoded, "'") && !strings.Contains(decoded, `"`) {
-		quote = '"'
-	}
-	var b strings.Builder
-	b.WriteRune(quote)
-	for _, r := range runes {
-		switch {
-		case r == '\\' || r == quote:
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case unicode.IsPrint(r):
-			b.WriteRune(r)
-		case r <= 0xff:
-			_, _ = fmt.Fprintf(&b, `\x%02x`, r)
-		case r <= 0xffff:
-			_, _ = fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			_, _ = fmt.Fprintf(&b, `\U%08x`, r)
-		}
-	}
-	b.WriteRune(quote)
-	return b.String()
 }

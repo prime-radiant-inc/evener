@@ -519,6 +519,14 @@ overlays can update an admitted row's status or output length, but cannot establ
 eligibility. The clients consume the same filtered pages and counts without
 reconstructing eligibility from notifications or navigation.
 
+A session's journal also holds copies of the jobs its delegates ran. Pages and
+counts attribute each job to the session its record names; a record naming none
+belongs to the journal's session. Session scope excludes the copies. Subtree
+scope shows each job once, from its owner's journal, and falls back to the copy
+only when no owner journal it read holds the job. A fallback row's
+`ownerSessionId` names the session that ran the job, while its `ownerRef` names
+the session whose copy answers detail and output reads.
+
 Complete diagnostic job history and direct saved output and job transcript reads
 remain available. Activity reads neither change historical journals nor infer
 background evidence from transcripts. Filtering precedes page admission; excluded
@@ -566,14 +574,23 @@ Summary counts describe the requested scope independently of downloaded rows.
 Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
-an established empty source. Current job sources need no repeated probe; invalidated
-unchanged sources revalidate their file evidence without replaying records.
-Cold sources are never created or scanned merely for a badge. Source replacement
-or shrinkage retires establishment rather than rebuilding replacement history.
+an established empty source. Current job sources of a live session need no
+repeated probe; invalidated unchanged sources revalidate their file evidence without replaying records.
+A descendant admitted after an established source above it was opened is new:
+its journal holds nothing older, so a summary folds it from its start within the
+same budget, and an open client counts a subagent started while it watches.
+Every other cold source, such as a descendant that predates that source, is
+never created or scanned merely for a badge. Source replacement or shrinkage
+retires establishment rather than rebuilding replacement history.
+A summary of a saved session checks each established job source against its file
+before it uses the source's counts, because the process that ran the session
+sends this reader no notice when it appends. A changed file is folded further
+within the same budget.
 Establishing retained child ancestry may advance the root delegate journal in
 bounded steps. Optional summary `refreshPending` identifies bounded recovery of
-established source evidence; its absence means no such demand. Cold unknown
-counts and retained registrations with unproved armed state do not set it.
+established source evidence or of a new descendant's journal; its absence means
+no such demand. Other cold unknown counts and retained registrations with
+unproved armed state do not set it.
 Footer and sidebar badges show a dash for unknown counts and name that state
 explicitly for assistive technology. Unknown evidence does not imply that a read
 is pending; collection views show their own loading progress.
@@ -760,6 +777,13 @@ thread of each live ancestor subagent, so an open subagent conversation keeps it
 rows current. A released ancestor gets no live updates; its next thread read
 lists the rows afresh. The [status roster](../../agent/status.go) and the
 [update routing](../../agent/delegate_activity_report.go) define this boundary.
+
+A delegate is recorded before its own transcript exists, so a process lost in
+between leaves a delegate without one. A saved thread read still lists that
+delegate, with only the attention the delegate journal queues, and the
+conversation stays readable. A delegate transcript that exists but cannot be
+read fails the read: its attention is unknown, not absent. The next daemon start
+closes the delegate without a transcript as not resumable and keeps the session.
 
 The [delegate projection](../../agent/session_activity_delegates.go),
 [recorded producer outcomes](../../agent/testdata/subagentwire/outcomes.json)

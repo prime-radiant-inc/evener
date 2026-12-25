@@ -53,6 +53,21 @@ without reopening the picker or reloading the page. Only that hub's rows are
 affected; another hub's cached list and the controller's own models keep their
 cache behavior.
 
+## Starting a session on a remote host
+
+The iPhone's New session form reads the chosen host's models, launch defaults,
+harnesses, recent projects and the project's branch from that host's hub, and
+follows the controller's host list while it is open. When the host comes back,
+or the list shows it attached after it refused one of those reads as
+unavailable, the form reads all of them again without being reopened. This
+covers a controller restart, a detached host, and a form opened while the host
+is still attaching. A host that stays attached is not read again on each poll:
+a read it refuses twice waits until the host has left and returned.
+
+The reread keeps the draft as the person left it, including an effort changed
+while the reread is out. A chosen model stays chosen while the host still
+offers it. While a start or a host change is out, the reread waits for it.
+
 ## Sending to a shut-down remote session
 
 A remote session with no running daemon reports `notLoaded`. When its host
@@ -96,9 +111,11 @@ A forwarded mutation whose response is lost is reported as outcome unknown
 rather than retried blindly, because the controller cannot tell whether the
 host applied it.
 
-A page the controller has already read in full is served from its retained
-window, so continuing that page keeps working while the host is detached; only
-a page outside the retained window needs the connection back.
+Older history is read from the host's hub while it is connected, because a
+recorded command or turn can still change after it was first read. A page the
+controller has already read in full is served from its retained window while the
+host is detached, so continuing that page keeps working; only a page outside the
+retained window needs the connection back.
 
 ## Related
 

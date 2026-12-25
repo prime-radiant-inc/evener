@@ -378,7 +378,10 @@ public final class MutationRuntime {
                 try store.pruneRefusedPromotions(targetRef, pending: read.thread.evener.pendingMutations)
             } else {
                 // Without a complete projection, a request that went out is
-                // of unknown outcome; it waits for a read that can tell.
+                // of unknown outcome; it waits for a read that can tell. A
+                // Stop needs no such read once no daemon runs the session:
+                // the turn it was to end is not running.
+                if read.servedWithoutDaemon { try store.settleUnansweredStops(targetRef) }
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)
                 }

@@ -224,6 +224,12 @@ ACP harness and its parent cannot interleave a read-modify-write.
 States: `active`, `complete`, `blocked`. `complete` and `blocked` are terminal.
 `SetTerminal` only moves an `active` goal.
 
+Setting, replacing or clearing the goal writes the session meta before the
+request is answered and before the goal starts work, so a confirmed change
+survives a daemon crash. When that write fails, the change applies to the
+running session and a warning says that it was not saved, as for the session's
+other settings.
+
 ### Goal admission
 
 An eligible goal admission sends the full `goal.Render` reminder as a real

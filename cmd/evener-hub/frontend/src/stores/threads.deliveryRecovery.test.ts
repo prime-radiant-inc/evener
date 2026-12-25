@@ -409,6 +409,42 @@ for (const status of ["active", "idle"]) {
   });
 }
 
+test.each([
+  { daemon: "gone", facts: { servedFrom: "saved-index" }, settles: true },
+  {
+    daemon: "unread",
+    facts: { servedFrom: "saved-index", fallbackReason: "live-read-failed" },
+    settles: false,
+  },
+  { daemon: "unknown to an older hub", facts: {}, settles: false },
+])("a Stop with no answer settles only once its daemon is gone: $daemon", async ({ facts, settles }) => {
+  let mintedId = 0;
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => `lost-stop-${++mintedId}` });
+  setMutationStorageForTests(storage);
+  const fake = connectFakeClient("connecting");
+  let snapshot: ThreadReadResponse = readResponse("ref_a", { status: { type: "active" } });
+  fake.on("thread/read", () => snapshot);
+  fake.on("turn/interrupt", () => {
+    throw new RequestTimeoutError("no answer");
+  });
+  onTurnStart(fake);
+  fake.emitReady();
+  await threadsStore.getState().ensureThread("ref_a");
+  await threadsStore.getState().interrupt("ref_a");
+  await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/interrupt"));
+
+  snapshot = { ...readResponse("ref_a", { status: { type: "notLoaded" } }), ...facts };
+  snapshot.thread.evener.mutationStateAuthoritative = false;
+  await threadsStore.getState().refreshThread("ref_a");
+  await threadsStore.getState().send("ref_a", "next");
+  // A fixed pump: the refusing cases must show that nothing goes out, and no
+  // reconciliation may outlive the case.
+  await flushIndexedDBUntil(() => false, 60);
+  expect((await storage.getOutbox("lost-stop-1"))?.state).toBe(settles ? undefined : "blockedUnknown");
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(settles ? 1 : 0);
+  expect(fake.calls.filter((call) => call.method === "turn/interrupt")).toHaveLength(1);
+});
+
 for (const state of ["blockedUnknown", "submitting"] as const) {
   test(`incompatible refresh preserves ${state} until a compatible snapshot arrives`, async () => {
     const storage = new MutationOutboxIndexedDB({ createMutationId: () => "upgrade-pending" });

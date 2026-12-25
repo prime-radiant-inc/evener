@@ -2319,6 +2319,8 @@ function handleDiscoveredMutations(
       // clears the storage-blocked fence.
       !refState.mutationReconciliationStorageBlocked.has(targetRef)
     ) {
+      // This ref owes no read, so no resync retries its failed replay.
+      retryFailedAcceptedCopyReplay(runtime, targetRef, refState.mutationAuthorityRefs.has(targetRef));
       // Another tab can block a shared record after this tab's snapshot.
       // Cached authority cannot settle that newly uncertain send.
       void refreshUncertainMutationAuthority(runtime, client, epoch, targetRef).catch(() => {
@@ -2345,6 +2347,7 @@ function handleDiscoveredMutations(
       !refState.mutationReconciliationStorageBlocked.has(targetRef) &&
       discoveryReadIsCurrent(targetRef)
     ) {
+      retryFailedAcceptedCopyReplay(runtime, targetRef, true);
       void hydrateDiscoveryRefForWork(runtime, client, epoch, targetRef, mutationStateGenerations.get(targetRef) ?? 0);
       continue;
     }
@@ -6644,6 +6647,7 @@ async function publishAndReconcileThreadHydration(
           published.status.type === "restartRequired" ||
           published.status.type === "notLoaded"
         ) {
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
             if (record.state === "submitting")
@@ -7885,35 +7889,65 @@ async function handleReady(
     await runtime.outbox.connectionReady();
     if (options?.replayAcceptedCopies) {
       for (const ref of replayRefs) {
+        failedAcceptedCopyReplays.delete(ref);
         if (authoritativePublishedRefs.has(ref)) {
           acceptedCopyReplayRefs.add(ref);
-          void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+          runAcceptedCopyReplay(runtime, ref, false);
           continue;
         }
         // A saved session publishes no live mutation authority, so nothing there
         // proves a payload replay is safe (a peer's queue verb resumes a retired
         // daemon): ask the journal for its retained copies instead, naming each
         // copy's own threadId, and leave them when the hub cannot answer.
-        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly: true });
+        runAcceptedCopyReplay(runtime, ref, true);
       }
     }
   } else if (targetRef && dispatchableMutationRefs.has(targetRef) && (options?.suppressTargetDispatch?.() ?? true)) {
     scheduleMutationDispatch(runtime, [targetRef]);
   }
-  if (
-    targetedResync &&
-    targetRef &&
-    options?.deferReplay !== true &&
-    authoritativePublishedRefs.has(targetRef) &&
-    acceptedCopyReplayRefs.has(targetRef)
-  ) {
+  if (!targetedResync || !targetRef || options?.deferReplay === true) return;
+  const authoritative = authoritativePublishedRefs.has(targetRef);
+  if (authoritative && acceptedCopyReplayRefs.has(targetRef)) {
     // One replay per ref per reconnect. Leaving the flag set made every later
     // targeted resync of this ref replay every accepted copy again, because an
     // empty authoritative set makes each of them eligible. The flag exists to
     // cover the reconnect, not to become a permanent re-send policy.
     acceptedCopyReplayRefs.delete(targetRef);
-    void runtime.dispatcher.reconcileAcceptedCopies(targetRef, new Set());
+    runAcceptedCopyReplay(runtime, targetRef, false);
+  } else {
+    retryFailedAcceptedCopyReplay(runtime, targetRef, authoritative);
   }
+}
+
+// A replay that failed resolved nothing, and a healthy ref may see no other
+// read that asks, so the ref keeps its claim to one until a replay succeeds.
+// Discovery scans and resyncs retry it, at a distance that widens with each
+// failure: a hub can refuse the same copy for as long as it waits.
+const failedAcceptedCopyReplays = new Map<string, { statusOnly: boolean; failures: number; retryAt: number }>();
+
+function runAcceptedCopyReplay(runtime: MutationRuntime, ref: string, statusOnly: boolean): void {
+  runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly }).then(
+    () => {
+      if (isCurrentMutationRuntime(runtime)) failedAcceptedCopyReplays.delete(ref);
+    },
+    () => {
+      if (!isCurrentMutationRuntime(runtime)) return;
+      const failures = (failedAcceptedCopyReplays.get(ref)?.failures ?? 0) + 1;
+      // The first retry takes the next opportunity, later ones wait up to a minute.
+      const delay = Math.min(2_000 * (2 ** (failures - 1) - 1), 60_000);
+      failedAcceptedCopyReplays.set(ref, { statusOnly, failures, retryAt: performance.now() + delay });
+    },
+  );
+}
+
+function retryFailedAcceptedCopyReplay(runtime: MutationRuntime, ref: string, authoritative: boolean): void {
+  const failed = failedAcceptedCopyReplays.get(ref);
+  if (!failed || performance.now() < failed.retryAt) return;
+  // Only a live read proves a payload replay safe; a status ask always is.
+  if (!authoritative && !failed.statusOnly) return;
+  // The attempt in flight owns the claim until it answers.
+  failed.retryAt = Number.POSITIVE_INFINITY;
+  runAcceptedCopyReplay(runtime, ref, !authoritative);
 }
 
 // rewireClient is the single place this store's onNotification/onReady
@@ -10011,6 +10045,7 @@ export function resetThreadsStoreForTests(): void {
   dispatchReadyEpoch = -1;
   replayAcceptedCopiesOnReady = false;
   acceptedCopyReplayRefs.clear();
+  failedAcceptedCopyReplays.clear();
   pendingConsumedSettlements.clear();
   consumedQueueRows.clear();
   resetThreadOwnersForTests();
