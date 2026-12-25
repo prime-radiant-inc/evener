@@ -87,6 +87,26 @@ func (c *delegateTreeController) noteStorageFailure(err error) bool {
 	return ok && c.noteStorageUnavailable(failure.delegateID, failure.err)
 }
 
+// stillUnavailable keeps the reason of a delegate that is set aside current, so
+// that a refusal names the failure that holds now.
+func (c *delegateTreeController) stillUnavailable(delegateID string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reason := sanitizeWarningText(err.Error())
+	if entry := c.unavailable[delegateID]; entry != nil && entry.reason != reason {
+		entry.reason = reason
+		slog.Warn("delegate storage still unavailable", "session", c.rootSessionID, "delegate", delegateID, "error", reason)
+	}
+}
+
+// delegateAtWork reports whether the delegate has a runtime or a run.
+func (c *delegateTreeController) delegateAtWork(delegateID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	live := c.live[delegateID]
+	return live != nil && (live.runtime != nil || live.binding != nil)
+}
+
 func (c *delegateTreeController) storageUnavailable(delegateID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -167,20 +187,27 @@ func (c *delegateTreeController) storageBlockLocked(delegateID string) error {
 	return nil
 }
 
-// delegateFilesReadable reports whether every file a delegate needs can be read
-// and lets it resume. The root asks it while it runs, when a missing file can be
+// delegateFilesError says why the files a delegate needs cannot be read or do
+// not let it resume. The root asks it while it runs, when a missing file can be
 // one that is just being put back, so a missing file is not readable yet: only a
 // start decides anything from a file's absence.
-func (s *Session) delegateFilesReadable(descriptor delegatestore.Descriptor) bool {
+func (s *Session) delegateFilesError(descriptor delegatestore.Descriptor) error {
 	storePath := filepath.Join(jobsDir(s.stateDir, descriptor.ChildSessionID), "jobs.jsonl")
-	if info, err := os.Stat(storePath); err != nil || !info.Mode().IsRegular() {
-		return false
+	info, err := os.Stat(storePath)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("command journal %s is not a regular file", storePath)
 	}
 	if _, err := s.delegateController.shellEvidence.read(storePath); err != nil {
-		return false
+		return err
 	}
 	missing, err := missingDelegateRestoreInputReason(s.stateDir, descriptor, s.delegateRestoreStat, s.delegateRestoreReadFile)
-	return err == nil && missing == ""
+	if err == nil && missing != "" {
+		err = errors.New(missing)
+	}
+	return err
 }
 
 // delegateStorageNotice is one message for one agent about its delegates.
@@ -406,6 +433,8 @@ func (s *Session) recoverUnavailableDelegates() {
 // away. The rest of the tree is live by now, so work that reaches a resident
 // receiver goes through the delegate's own restored runtime. The look at the
 // files is no work, so only the return itself holds the retirement of the process.
+// Only files keep a delegate away. Whatever else fails is what any delegate can
+// meet, so it is warned of and the attention drive goes on with it.
 func (s *Session) recoverUnavailableDelegate(delegateID string) {
 	c := s.delegateController
 	c.mu.Lock()
@@ -416,7 +445,8 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 	}
 	descriptor := cloneDelegateStartDescriptor(aggregate.Descriptor)
 	c.mu.Unlock()
-	if !s.delegateFilesReadable(descriptor) {
+	if err := s.delegateFilesError(descriptor); err != nil {
+		c.stillUnavailable(delegateID, err)
 		return
 	}
 	release, err := s.beginRetirementMutation("delegate_restore")
@@ -424,7 +454,8 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 		return
 	}
 	defer release()
-	if s.repairRecoveredDelegateShells(delegateID, descriptor) != nil {
+	if err := s.repairRecoveredDelegateShells(delegateID, descriptor); err != nil {
+		c.stillUnavailable(delegateID, err)
 		return
 	}
 	c.mu.Lock()
@@ -432,17 +463,21 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 	c.evidenceVersion++
 	c.mu.Unlock()
 	err = s.settleCopiesOfRecovered(descriptor)
+	unreadable := err
 	if err == nil {
 		err = s.resumeRecoveredDelegate(delegateID)
+		if err != nil {
+			unreadable = s.delegateFilesError(descriptor)
+		}
+	}
+	// A message can have started the delegate meanwhile, and then it is back.
+	if unreadable != nil && !c.delegateAtWork(delegateID) {
+		c.noteStorageUnavailable(delegateID, unreadable)
 	}
 	c.mu.Lock()
-	again := c.unavailable[delegateID]
-	if live := c.live[delegateID]; again != nil || err != nil && (live == nil || live.runtime == nil) {
+	if again := c.unavailable[delegateID]; again != nil {
 		// The return failed half way, so the same agents still wait for it.
-		if again != nil {
-			entry.reason = again.reason
-		}
-		c.unavailable[delegateID] = entry
+		again.told = entry.told
 		c.mu.Unlock()
 		return
 	}
@@ -519,29 +554,29 @@ func (s *Session) resumeRecoveredDelegate(delegateID string) error {
 		}
 	}
 	c.mu.Unlock()
-	if err := s.admitOwedDelegateAttentionStartsFor(returned); err != nil {
-		return err
+	failed := s.admitOwedDelegateAttentionStartsFor(returned)
+	if failed != nil {
+		// The start that failed was not the only thing the delegates owe.
+		failed = errors.Join(failed, c.reconcileDelegateAttentionFromTranscriptsPreserving(nil, returned))
 	}
 	c.mu.Lock()
 	if c.unavailable[delegateID] != nil {
 		c.mu.Unlock()
-		return nil
+		return failed
 	}
 	deliveries := c.replayDeliveriesForOwnerLocked(delegateID)
 	c.mu.Unlock()
-	if err := s.executeDelegateMutationPlans(delegateMutationPlans{deliveries: deliveries}); err != nil {
-		return err
-	}
+	failed = errors.Join(failed, s.executeDelegateMutationPlans(delegateMutationPlans{deliveries: deliveries}))
 	if err := c.deliverColdWatchSends(returned); err != nil {
 		s.emit(warningDataFromError("deliver watch news to a delegate whose files can be read again", err))
 	}
 	// The delegate's own restore delivers the command completions its journal
 	// still holds.
 	if c.residentDelegateRuntime(delegateID) != nil {
-		return nil
+		return failed
 	}
 	_, _, err := s.restoreColdDelegateAttentionRuntime(delegateID)
-	return err
+	return errors.Join(failed, err)
 }
 
 // delegateStopHistory knows, from the events of the delegate journal, which

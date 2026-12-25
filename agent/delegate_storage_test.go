@@ -666,11 +666,61 @@ func TestDelegateStorage_ReturnsAfterARefusedRestoreInput(t *testing.T) {
 	}
 }
 
-// A return that fails half way leaves the delegate away, and nobody hears that
-// it is back until it is.
+// A return that meets more damage half way leaves the delegate away with the
+// damage that holds now, and nobody hears that it is back until it is.
 func TestDelegateStorage_AFailedReturnIsNotAnnounced(t *testing.T) {
 	fixture := newReturnableDelegateFixture(t)
 	journal, _ := oweDelegateShellReport(t, fixture)
+	heal := replaceFileForTest(t, journal, zeroMiddle)
+	clk := agenttest.NewFakeClock()
+	restored := restoreWithDelegateStorage(t, fixture, clk)
+	defer restored.Close()
+	reason := func() string {
+		c := restored.delegateController
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if entry := c.unavailable[fixture.delegateID]; entry != nil {
+			return entry.reason
+		}
+		return ""
+	}
+	first := reason()
+	healTranscript := replaceFileForTest(t, fixture.transcriptPath, zeroMiddle)
+	heal()
+	retryDelegateStorage(clk)
+	assertDelegateSetAside(t, restored, fixture)
+	second := reason()
+	if second == first {
+		t.Fatalf("the delegate is refused for the damage that was repaired: %q", first)
+	}
+	if err := os.Rename(fixture.metaPath, fixture.metaPath+".away"); err != nil {
+		t.Fatal(err)
+	}
+	retryDelegateStorage(clk)
+	assertDelegateSetAside(t, restored, fixture)
+	if got := reason(); got == second {
+		t.Fatalf("the delegate is refused for the damage found before: %q", got)
+	}
+	if err := os.Rename(fixture.metaPath+".away", fixture.metaPath); err != nil {
+		t.Fatal(err)
+	}
+	healTranscript()
+	retryDelegateStorage(clk)
+	if restored.delegateController.storageUnavailable(fixture.delegateID) {
+		t.Fatal("the delegate did not return")
+	}
+	if got := len(delegateStorageNotices(restored, fixture.delegateID)); got != 2 {
+		t.Fatalf("notices about the delegate = %d after its return, want 2", got)
+	}
+}
+
+// Only files keep a delegate away. A delegate that cannot be opened for another
+// reason is back, takes the reports that waited for it, and can be started.
+func TestDelegateStorage_ADelegateThatCannotBeOpenedIsBack(t *testing.T) {
+	fixture := newReturnableDelegateFixture(t)
+	journal, _ := oweDelegateShellReport(t, fixture)
+	addDelegateBelow(t, &fixture, "dlg_below", fixture.delegateID)
+	appendToDelegateJournal(t, &fixture, finishedRunEvents("dlg_below", "report")...)
 	heal := replaceFileForTest(t, journal, zeroMiddle)
 	clk := agenttest.NewFakeClock()
 	restored := restoreWithDelegateStorage(t, fixture, clk)
@@ -684,16 +734,58 @@ func TestDelegateStorage_AFailedReturnIsNotAnnounced(t *testing.T) {
 	}
 	heal()
 	retryDelegateStorage(clk)
-	assertDelegateSetAside(t, restored, fixture)
-	if err := os.Remove(plan); err != nil {
-		t.Fatal(err)
-	}
-	retryDelegateStorage(clk)
-	if restored.delegateController.residentDelegateRuntime(fixture.delegateID) == nil {
-		t.Fatal("the delegate did not return")
+	c := restored.delegateController
+	if c.storageUnavailable(fixture.delegateID) {
+		t.Fatal("the delegate is still refused for files that can be read")
 	}
 	if got := len(delegateStorageNotices(restored, fixture.delegateID)); got != 2 {
 		t.Fatalf("notices about the delegate = %d after its return, want 2", got)
+	}
+	if got := pendingDeliveryCount(restored, fixture.delegateID); got != 0 {
+		t.Fatalf("reports still waiting after the return = %d", got)
+	}
+	reservation, err := c.ReserveStart(rootDelegateActor(restored.id), fixture.delegateID)
+	if err != nil {
+		t.Fatalf("start of the returned delegate: %v", err)
+	}
+	if err := c.AbortStart(reservation); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A message can start the delegate while its return is under way.
+func TestDelegateStorage_ADelegateStartedDuringItsReturnIsBack(t *testing.T) {
+	fixture := newReturnableDelegateFixture(t)
+	journal, _ := oweDelegateShellReport(t, fixture)
+	addDelegateBelow(t, &fixture, "dlg_below", fixture.delegateID)
+	appendToDelegateJournal(t, &fixture, finishedRunEvents("dlg_below", "report")...)
+	heal := replaceFileForTest(t, journal, zeroMiddle)
+	clk := agenttest.NewFakeClock()
+	restored := restoreWithDelegateStorage(t, fixture, clk)
+	defer restored.Close()
+	c := restored.delegateController
+	started := false
+	emit := c.emitUpdate
+	c.emitUpdate = func(plan delegateUpdatePlan) {
+		if !started && !c.storageUnavailable(fixture.delegateID) {
+			started = true
+			reservation, err := c.ReserveStart(rootDelegateActor(restored.id), fixture.delegateID)
+			if err == nil {
+				_, err = c.CommitStart(reservation)
+			}
+			if err != nil {
+				t.Errorf("start during the return: %v", err)
+			}
+		}
+		emit(plan)
+	}
+	heal()
+	retryDelegateStorage(clk)
+	if !started {
+		t.Fatal("the return gave no moment for a start")
+	}
+	if c.storageUnavailable(fixture.delegateID) {
+		t.Fatal("the delegate that has started is listed as away")
 	}
 }
 

@@ -255,7 +255,10 @@ above it get a notification with the delegate and the reason, once for the same
 damage however often the root starts. The running root retries with backoff, at
 most a minute apart, returns the delegate to the work it owes once its files can
 be read, and tells the same agents. A file that is missing during a retry decides
-nothing; only a start closes a delegate for one.
+nothing; only a start closes a delegate for one. A refusal names the damage found
+last. Only its files keep a delegate away: when something else goes wrong during the
+return, such as a delegate that cannot be opened, the root warns, the delegate is
+back, and its work is retried like that of any other delegate.
 
 A stop aimed at an unavailable delegate is refused, because nobody can say yet
 what it would settle. A stop of a delegate above it, and one already under way
