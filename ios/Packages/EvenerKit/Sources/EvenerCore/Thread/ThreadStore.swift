@@ -590,12 +590,9 @@ public final class ThreadStore {
         let wireError = error as? WireCallError
         let info = wireError?.evenerErrorInfo
         if info == ErrorInfo.transcriptHistoryFailed.rawValue {
-            // The hub keeps failing this history: mark it once and wait for
-            // the next event to read again.
+            // The history shown stays, marked failed, until a read lands. The
+            // hub can serve it again without an event to say so.
             mutate { $0.applyHistoryReadFailure(HistoryFailure(errorInfo: info), requestGeneration: generation) }
-            readFailure = ThreadReadFailure(errorInfo: info, permanent: false)
-            if let wireError { readFailureObserver?(wireError) }
-            return
         }
         let deleted = wireError?.mutationOutcome == .targetDeleted
         let permanent = info == ErrorInfo.upgradeRequired.rawValue || deleted
