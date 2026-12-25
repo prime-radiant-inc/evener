@@ -277,8 +277,9 @@ same vocabulary without `running`.
 A start is recorded before the delegate is built, so one that then fails ends its
 run `failed`. The owner gets that failure as the run's report, once; the error in
 the call that started the delegate describes the start and does not replace the
-report. A stop that settles the run first ends it `stopped`, and the owner's
-report says so.
+report. Its owner waits for no run that never began, whether or not the disk
+takes the failure. A stop that settles the run first ends it `stopped`, and the
+owner's report says so.
 
 An end the journal refuses is written once the journal takes writes again,
 whoever owes it. Until then the run stays `running`, or stopping, and the daemon

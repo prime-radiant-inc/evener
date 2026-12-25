@@ -303,18 +303,17 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		finish := delegatePermanentStartFailure(preseedErr, delegatestore.ReasonInputPersistFailed)
 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
 		s.announceFailedStart(plans)
+		runtime.retainAdoptedWithoutLaunch(prepared, preseedErr)
 		if completeErr != nil {
-			runtime.retainAdoptedWithoutLaunch(prepared)
 			s.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
 			return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(preseedErr, completeErr)))
 		}
-		runtime.retainAdoptedWithoutLaunch(prepared)
 		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, preseedErr))
 	}
 	plans, err := s.delegateController.CompleteStartInput(claim, true, delegateFinish{})
 	s.delegateController.emitDelegateUpdates(plans)
 	if err != nil {
-		runtime.retainAdoptedWithoutLaunch(prepared)
+		runtime.retainAdoptedWithoutLaunch(prepared, err)
 		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, err))
 	}
 	bindDelegateActivity(prepared.sub.sess, s.delegateController, started.lease)
@@ -851,7 +850,7 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, constructionErr)
 	}
 	if finishErr != nil {
-		retainErr := runtime.retainFailedStartCandidate(prepared)
+		retainErr := runtime.retainFailedStartCandidate(prepared, constructionErr)
 		retained := prepared
 		if retainErr != nil {
 			retained = nil
@@ -870,11 +869,11 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
 	return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, constructionErr)
 }
 
-func (runtime delegateRuntime) retainFailedStartCandidate(prepared *preparedSubagentRun) error {
+func (runtime delegateRuntime) retainFailedStartCandidate(prepared *preparedSubagentRun, startErr error) error {
 	if prepared == nil {
 		return nil
 	}
-	prepared.runCancel()
+	prepared.sub.endWithoutRun(startErr)
 	existing, retained, err := runtime.owner.subagents.trackIfAbsent(prepared.sub)
 	if err != nil {
 		prepared.disposeUnadopted()
@@ -938,7 +937,7 @@ func (runtime delegateRuntime) failAdoptedStart(started delegateStartCommit, iso
 	plans, _, finishErr := runtime.owner.delegateController.FailCommittedStart(started.lease, finish, reason, nil)
 	runtime.owner.announceFailedStart(plans)
 	if finishErr != nil {
-		runtime.retainAdoptedWithoutLaunch(prepared)
+		runtime.retainAdoptedWithoutLaunch(prepared, startErr)
 		runtime.owner.delegateController.discardStartOnceSettled(started.lease, func() {
 			runtime.discardRetainedStart(started, isolation, prepared)
 		})
@@ -950,8 +949,11 @@ func (runtime delegateRuntime) failAdoptedStart(started delegateStartCommit, iso
 	return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, startErr)
 }
 
-func (runtime delegateRuntime) retainAdoptedWithoutLaunch(prepared *preparedSubagentRun) {
-	prepared.runCancel()
+// retainAdoptedWithoutLaunch keeps the child of a start that ended with startErr
+// before its run was launched, as a child at rest: its owner waits for no run,
+// and the delegate's next start may use it.
+func (runtime delegateRuntime) retainAdoptedWithoutLaunch(prepared *preparedSubagentRun, startErr error) {
+	prepared.sub.endWithoutRun(startErr)
 	runtime.owner.sendersWG.Done()
 }
 
