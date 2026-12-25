@@ -364,7 +364,7 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 			copies[jobID] = record
 		}
 	}
-	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, now)
+	ownerEnds, err := endsRecordedByOwners(filepath.Dir(plan.storePath), copies, plan.closedOwners, now)
 	if err != nil {
 		return err
 	}

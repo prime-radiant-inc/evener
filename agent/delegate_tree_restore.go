@@ -66,6 +66,8 @@ type delegateShellRepairPlan struct {
 	// ownerRests leaves everything but the end of a running command to the
 	// opening of the delegate, which tells it.
 	ownerRests bool
+	// closedOwners are the sessions whose journals no copy waits for.
+	closedOwners map[string]bool
 }
 
 type delegateReconcileRequirements struct {
@@ -489,8 +491,8 @@ func (c *delegateTreeController) shellRepairPlanLocked(id string, evidence shell
 		return nil
 	}
 	// The copies of a delegate that is set aside stay as they are: only its own
-	// journal knows their ends.
-	setAside := c.unavailableDelegateSessionsLocked()
+	// journal knows their ends. Those of a closed one are lost.
+	setAside, closedOwners := c.unavailableDelegateSessionsLocked()
 	delete(setAside, c.durable[id].Descriptor.ChildSessionID)
 	shell.runningJobIDs = slices.DeleteFunc(slices.Clone(shell.runningJobIDs), func(jobID string) bool {
 		return setAside[evidence.runningOwners[jobID]]
@@ -520,6 +522,7 @@ func (c *delegateTreeController) shellRepairPlanLocked(id string, evidence shell
 		unnotifiedTerminal:  append([]shellNotificationIdentity(nil), shell.unnotifiedTerminal...),
 		suppressOwnerNotify: covered,
 		ownerRests:          ownerRests,
+		closedOwners:        closedOwners,
 	}
 }
 

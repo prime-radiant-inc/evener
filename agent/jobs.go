@@ -1572,7 +1572,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 
 	localRecs := make(map[string]*jobstore.JobRecord, len(recs))
 	copies := make(map[string]*jobstore.JobRecord)
-	setAside := jm.delegateController.unavailableDelegateSessions()
+	setAside, _ := jm.delegateController.unavailableDelegateSessions()
 	for jobID, rec := range recs {
 		if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
 			if !setAside[rec.OwnerSessionID] {

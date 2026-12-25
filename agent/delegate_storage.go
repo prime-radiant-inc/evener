@@ -128,25 +128,53 @@ func (c *delegateTreeController) unavailableDelegateIDsLocked() map[string]bool 
 	return ids
 }
 
-// unavailableDelegateSessions is the set of sessions of the delegates that are
-// set aside.
-func (c *delegateTreeController) unavailableDelegateSessions() map[string]bool {
+// unavailableDelegateSessions are the sessions of the delegates that are set
+// aside: awaited ones may record more, and closed ones never come back, so
+// nothing asks for their files again.
+func (c *delegateTreeController) unavailableDelegateSessions() (awaited, closed map[string]bool) {
 	if c == nil {
-		return nil
+		return nil, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.unavailableDelegateSessionsLocked()
 }
 
-func (c *delegateTreeController) unavailableDelegateSessionsLocked() map[string]bool {
-	sessions := make(map[string]bool, len(c.unavailable))
+func (c *delegateTreeController) unavailableDelegateSessionsLocked() (awaited, closed map[string]bool) {
+	awaited, closed = make(map[string]bool), make(map[string]bool)
 	for id := range c.unavailable {
-		if aggregate := c.durable[id]; aggregate != nil {
-			sessions[aggregate.Descriptor.ChildSessionID] = true
+		if aggregate := c.durable[id]; aggregate == nil {
+			continue
+		} else if aggregate.Phase == delegatestore.PhaseClosed {
+			closed[aggregate.Descriptor.ChildSessionID] = true
+		} else {
+			awaited[aggregate.Descriptor.ChildSessionID] = true
 		}
 	}
-	return sessions
+	return awaited, closed
+}
+
+// settleCopiesOfClosed ends the commands of the delegates at and below
+// delegateID that were closed while they were set aside, in the journals of the
+// sessions above them.
+func (c *delegateTreeController) settleCopiesOfClosed(delegateID string) error {
+	c.mu.Lock()
+	root := c.rootRuntime
+	var closed []delegatestore.Descriptor
+	for id := range c.subtreeMembersLocked(delegateID) {
+		if aggregate := c.durable[id]; c.unavailable[id] != nil && aggregate.Phase == delegatestore.PhaseClosed {
+			closed = append(closed, cloneDelegateStartDescriptor(aggregate.Descriptor))
+		}
+	}
+	c.mu.Unlock()
+	if root == nil {
+		return nil
+	}
+	var errs []error
+	for _, descriptor := range closed {
+		errs = append(errs, root.settleCopiesOf(descriptor))
+	}
+	return errors.Join(errs...)
 }
 
 // awaitedDelegatesLocked is the set of unavailable delegates that can take work
@@ -466,7 +494,7 @@ func (s *Session) recoverUnavailableDelegate(delegateID string) {
 	delete(c.unavailable, delegateID)
 	c.evidenceVersion++
 	c.mu.Unlock()
-	err = s.settleCopiesOfRecovered(descriptor)
+	err = s.settleCopiesOf(descriptor)
 	unreadable := err
 	if err == nil {
 		err = s.resumeRecoveredDelegate(delegateID)
@@ -515,13 +543,14 @@ func (s *Session) repairRecoveredDelegateShells(delegateID string, descriptor de
 	return executeDelegateShellRepair(*plan, c.now())
 }
 
-// settleCopiesOfRecovered gives the ends in the delegate's journal to the
-// copies that the sessions above it hold. The bootstrap left them out.
-func (s *Session) settleCopiesOfRecovered(descriptor delegatestore.Descriptor) error {
+// settleCopiesOf gives the ends of the delegate's commands to the copies that
+// the sessions above it hold.
+func (s *Session) settleCopiesOf(descriptor delegatestore.Descriptor) error {
 	c := s.delegateController
 	for id := descriptor.ParentDelegateID; ; {
 		above := s
 		var parent delegatestore.Descriptor
+		aside := false
 		if id != "" {
 			c.mu.Lock()
 			aggregate := c.durable[id]
@@ -530,10 +559,16 @@ func (s *Session) settleCopiesOfRecovered(descriptor delegatestore.Descriptor) e
 				return nil
 			}
 			parent = cloneDelegateStartDescriptor(aggregate.Descriptor)
+			// One that is set aside settles its copies when it returns.
+			aside = c.unavailable[id] != nil
 			c.mu.Unlock()
 			above = c.residentDelegateRuntime(id)
 		}
 		var err error
+		if aside {
+			id = parent.ParentDelegateID
+			continue
+		}
 		if above == nil {
 			err = s.repairRecoveredDelegateShells(id, parent)
 		} else if above.jobManager != nil {

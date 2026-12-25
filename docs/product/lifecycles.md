@@ -207,7 +207,8 @@ session that ran it; the copy in the parent's journal takes that end over, at th
 next restart if this one could not write it. A journal that cannot be read holds
 up only the copies of its own jobs: the conversation warns once and works on, and
 the copies end when the journal can be read again, in the running daemon or after
-a restart. A delegate that was at work is not
+a restart. When the delegate is closed for good instead, nothing waits for its
+journal and the copies end as `runtime_lost`. A delegate that was at work is not
 woken for this, nor when its files can be read again. It learns what became of its jobs when somebody next writes to it
 or other news wakes it. See [a delegate's lost
 jobs](../../agent/delegate_lost_commands_test.go).

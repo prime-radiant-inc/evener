@@ -1154,6 +1154,84 @@ func TestDelegateStorage_ParentHearsTheReturnedDelegate(t *testing.T) {
 	}
 }
 
+// A closed delegate never returns, so nothing waits for its journal: the copies
+// of its commands end when it is closed, and at a start that finds it closed.
+func TestDelegateStorage_CopiesOfAClosedDelegatesCommandsEnd(t *testing.T) {
+	for _, atStart := range []bool{true, false} {
+		t.Run(fmt.Sprintf("closed before the start=%t", atStart), func(t *testing.T) {
+			fixture := newReturnableDelegateFixture(t)
+			below := addDelegateBelow(t, &fixture, "dlg_below", fixture.delegateID)
+			started := time.Unix(1_700_000_200, 0).UTC()
+			command := func(visible string) jobstore.Event {
+				return jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job-below", Type: jobstore.JobShell, OwnerSessionID: delegateChildSession(below),
+					ParentDelegateID: below.delegateID, VisibleToSession: visible, StartedAt: &started}
+			}
+			appendDelegateShellEventsAt(t, delegateCommandJournal(below), command(""))
+			appendDelegateShellEventsAt(t, delegateCommandJournal(fixture), command(delegateChildSession(fixture)))
+			appendDelegateShellEventsAt(t, rootCommandJournal(fixture), command(fixture.meta.ID))
+			replaceFileForTest(t, delegateCommandJournal(below), zeroMiddle)
+			closure := delegatestore.Event{Kind: delegatestore.EventDelegateResumabilityClosed, TS: started.Add(time.Hour), DelegateID: below.delegateID,
+				ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: sharedWorkspaceLaneRemovalReason}}
+			if atStart {
+				appendToDelegateJournal(t, &fixture, closure)
+			}
+			root := restoreWithDelegateStorage(t, fixture, agenttest.NewFakeClock())
+			defer root.Close()
+			c := root.delegateController
+			if !c.storageUnavailable(below.delegateID) {
+				t.Fatal("the delegate was not set aside")
+			}
+			if !atStart {
+				_, sub, err := root.restoreColdDelegateAttentionRuntime(fixture.delegateID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plans, err := c.closeSharedDelegateResumability(sub.sess, below.delegateID, sharedWorkspaceLaneRemovalReason)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.emitDelegateUpdates(plans)
+			}
+			for _, journal := range []string{delegateCommandJournal(fixture), rootCommandJournal(fixture)} {
+				records, err := loadJobRecordsForTest(journal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if records["job-below"].Status == jobstore.StatusRunning {
+					t.Errorf("the command of the closed delegate still runs in %s", journal)
+				}
+			}
+		})
+	}
+}
+
+// The agent can dispose of the lane of a delegate whose files cannot be read.
+func TestDelegateStorage_DisposalEndsTheCopiesOfTheDelegatesCommands(t *testing.T) {
+	r := newWorktreeRepo(t)
+	delegateID, _, _ := r.seedIsolationLane(t)
+	c := r.s.delegateController
+	owner := delegateAggregateSnapshot(t, c, delegateID).Descriptor.ChildSessionID
+	started := time.Unix(1_700_000_200, 0).UTC()
+	if err := r.s.jobManager.store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job-lane", Type: jobstore.JobShell,
+		OwnerSessionID: owner, ParentDelegateID: delegateID, VisibleToSession: r.s.ID(), StartedAt: &started}); err != nil {
+		t.Fatal(err)
+	}
+	c.noteStorageUnavailable(delegateID, errors.New("damaged"))
+	if _, err := r.s.reg.Get("manage_worktree").Exec(t.Context(), r.s.currentEnv(), map[string]any{"operation": "dispose", "id": delegateID}); err != nil {
+		t.Fatalf("dispose: %v", err)
+	}
+	if !r.stableDisposalClosurePresent(t, delegateID) {
+		t.Fatal("the disposal did not close the delegate")
+	}
+	record, err := r.s.jobManager.store.LoadJob("job-lane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Status == jobstore.StatusRunning {
+		t.Error("the command of the disposed delegate still runs in the journal above it")
+	}
+}
+
 // Sessions above a delegate hold copies of its commands. While the delegate is
 // set aside nobody knows how those ended, so the copies stay as they are, and
 // the delegate that holds some of them works on. Its return settles them all.

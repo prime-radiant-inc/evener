@@ -629,16 +629,25 @@ func recordedEnd(rec *jobstore.JobRecord, now time.Time) jobstore.Event {
 // records one. The owners' session directories lie beside dir, the one the
 // copies are in. It only reads the journals: an owner at work has its own open.
 // One that cannot be read does not keep back the ends the others record: they
-// are returned along with the error.
-func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now time.Time) (map[string]jobstore.Event, error) {
+// are returned along with the error. The journal of a closed owner is not read:
+// its jobs are lost.
+func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, closed map[string]bool, now time.Time) (map[string]jobstore.Event, error) {
 	owned := make(map[string]map[string]bool)
+	ends := make(map[string]jobstore.Event)
 	for jobID, rec := range copies {
+		if closed[rec.OwnerSessionID] {
+			reapBackgroundProcessGroup(rec)
+			for _, end := range jobstore.Reconcile(map[string]*jobstore.JobRecord{jobID: rec}, nil, now) {
+				end.Provenance = provenance.Clone(rec.Provenance)
+				ends[jobID] = end
+			}
+			continue
+		}
 		if owned[rec.OwnerSessionID] == nil {
 			owned[rec.OwnerSessionID] = make(map[string]bool)
 		}
 		owned[rec.OwnerSessionID][jobID] = true
 	}
-	ends := make(map[string]jobstore.Event)
 	var unread []error
 	for _, ownerID := range slices.Sorted(maps.Keys(owned)) {
 		jobIDs := owned[ownerID]
@@ -659,7 +668,8 @@ func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now
 // adoptOwnerEnds gives each of copies the end its owner's journal records, and
 // passes that on to the sessions above.
 func (jm *jobManager) adoptOwnerEnds(copies map[string]*jobstore.JobRecord) (unread, err error) {
-	ends, unread := endsRecordedByOwners(jm.dir, copies, jm.now())
+	_, closed := jm.delegateController.unavailableDelegateSessions()
+	ends, unread := endsRecordedByOwners(jm.dir, copies, closed, jm.now())
 	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
 		if err := jm.forwardEvent(ends[jobID]); err != nil {
 			return unread, err
