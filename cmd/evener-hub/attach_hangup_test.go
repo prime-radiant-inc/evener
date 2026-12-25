@@ -13,26 +13,6 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
-// failAfterWriter forwards writes until fail is closed, then returns err.
-type failAfterWriter struct {
-	io.Writer
-	fail    <-chan struct{}
-	partial bool
-	err     error
-}
-
-func (w failAfterWriter) Write(p []byte) (int, error) {
-	select {
-	case <-w.fail:
-		if w.partial {
-			return 1, w.err
-		}
-		return 0, w.err
-	default:
-		return w.Writer.Write(p)
-	}
-}
-
 // The peer of an attach can go away while the hub still has a message for it.
 // Its stdin stays open here, so the failed write is the only thing that can
 // tell the bridge.
@@ -42,13 +22,13 @@ func TestAttachTreatsAHangUpFoundByAWriteAsACleanClose(t *testing.T) {
 	runSocketTestHub(t, path, state)
 	errOther := errors.New("stdout failed")
 	for name, tc := range map[string]struct {
-		err     error
-		partial bool
-		want    error
+		writeErr error
+		midFrame bool
+		want     error
 	}{
-		"before a frame":        {err: io.ErrClosedPipe},
-		"partway through one":   {err: io.ErrClosedPipe, partial: true},
-		"any other write error": {err: errOther, want: errOther},
+		"before a frame":        {writeErr: io.ErrClosedPipe},
+		"partway through one":   {writeErr: io.ErrClosedPipe, midFrame: true},
+		"any other write error": {writeErr: errOther, want: errOther},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
@@ -57,15 +37,28 @@ func TestAttachTreatsAHangUpFoundByAWriteAsACleanClose(t *testing.T) {
 			defer input.Close()
 			output, stdout := io.Pipe()
 			defer output.Close()
-			hungUp := make(chan struct{})
 			deps := defaultMainDeps()
-			deps.stdin, deps.stdout = stdin, failAfterWriter{Writer: stdout, fail: hungUp, partial: tc.partial, err: tc.err}
+			deps.stdin, deps.stdout = stdin, stdout
 			deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) {
 				return context.WithCancel(ctx)
 			}
 			done := make(chan error, 1)
 			go func() { done <- runAttach([]string{"--stdio", "--config", path}, io.Discard, deps) }()
-			hangUpWithAReplyDue(ctx, t, input, output, func() { close(hungUp) })
+			ping := initializeThroughAttach(ctx, t, input, output)
+			if tc.midFrame {
+				// The pipe holds nothing, so one byte read leaves the bridge
+				// partway through writing a frame.
+				if err := ping(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.ReadFull(output, make([]byte, 1)); err != nil {
+					t.Fatal(err)
+				}
+				_ = output.CloseWithError(tc.writeErr)
+			} else {
+				_ = output.CloseWithError(tc.writeErr)
+				_ = ping()
+			}
 			if err := <-done; !errors.Is(err, tc.want) || ctx.Err() != nil {
 				t.Fatalf("attach = %v (context %v), want %v", err, ctx.Err(), tc.want)
 			}
@@ -92,29 +85,38 @@ func TestAttachProcessExitsCleanlyWhenItsReaderLeaves(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	hangUpWithAReplyDue(ctx, t, input, output, func() { _ = output.Close() })
+	ping := initializeThroughAttach(ctx, t, input, output)
+	_ = output.Close()
+	_ = ping()
 	// StdinPipe is closed by Wait only after the process has exited.
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("attach exit: %v", err)
 	}
 }
 
-// hangUpWithAReplyDue completes a handshake through the bridge, stops reading,
-// and then asks the hub for one more reply.
-func hangUpWithAReplyDue(ctx context.Context, t *testing.T, input io.WriteCloser, output io.ReadCloser, hangUp func()) {
+// initializeThroughAttach completes a handshake through the bridge. The returned
+// ping makes the hub owe the bridge one more frame. After the peer has stopped
+// reading, a ping can fail: a notification the hub sent on its own may already
+// have shown the bridge that its peer is gone.
+func initializeThroughAttach(ctx context.Context, t *testing.T, input io.WriteCloser, output io.ReadCloser) (ping func() error) {
 	t.Helper()
 	peer := appwire.NewStreamTransport(&endpointJourneyStdio{ReadCloser: output, WriteCloser: input})
-	request := func(id int64, method string, params any) {
-		t.Helper()
-		if err := peer.Send(ctx, appwire.RequestMessage(appwire.NewIntID(id), method, params)); err != nil {
-			t.Fatal(err)
+	if err := peer.Send(ctx, appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion})); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		msg, err := peer.Recv(ctx)
+		if err != nil {
+			t.Fatalf("initialize through attach: %v", err)
+		}
+		if msg.Notification != nil {
+			continue
+		}
+		if msg.Response == nil {
+			t.Fatalf("initialize through attach: %+v", msg)
+		}
+		return func() error {
+			return peer.Send(ctx, appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodPing, nil))
 		}
 	}
-	request(1, appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion})
-	reply, err := peer.Recv(ctx)
-	if err != nil || reply.Response == nil {
-		t.Fatalf("initialize through attach: %+v, %v", reply, err)
-	}
-	hangUp()
-	request(2, appwire.MethodPing, nil)
 }
