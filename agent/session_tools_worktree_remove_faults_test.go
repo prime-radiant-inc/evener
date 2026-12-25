@@ -263,3 +263,52 @@ func TestWorktreeRemove_SidecarBookkeepingFailureIsAnError(t *testing.T) {
 		})
 	}
 }
+
+// force is the consent that deletes a branch the merge gate would keep; without
+// it the branch of an unmerged lane survives the remove.
+func TestWorktreeRemove_ForceDeletesUnmergedBranch(t *testing.T) {
+	t.Parallel()
+	h, faults := newWorktreeFaultSession(t)
+	faults.mergeMode = worktreeFaultUnmerged
+
+	kept := scriptedCreate(t, h, "unmerged")
+	h.exitToRoot(t)
+	h.git.entry(kept).head = "tip-unmerged"
+	h.git.branches["unmerged"] = "tip-unmerged"
+	out, err := h.exec(map[string]any{"operation": "remove", "name": "unmerged", "delete_branch": true})
+	if err != nil {
+		t.Fatalf("unmerged removal: %v", err)
+	}
+	if out["branch_deleted"] != false {
+		t.Fatalf("unmerged branch disposition = %#v, want kept", out)
+	}
+	if _, ok := h.git.branches["unmerged"]; !ok {
+		t.Fatal("unmerged branch was deleted without force")
+	}
+
+	forced := scriptedCreate(t, h, "forced")
+	h.exitToRoot(t)
+	h.git.entry(forced).head = "tip-forced"
+	h.git.branches["forced"] = "tip-forced"
+	out, err = h.exec(map[string]any{"operation": "remove", "name": "forced", "force": true, "delete_branch": true})
+	if err != nil || out["branch_deleted"] != true {
+		t.Fatalf("forced branch deletion = (%#v, %v)", out, err)
+	}
+	if _, ok := h.git.branches["forced"]; ok {
+		t.Fatal("forced removal kept the branch")
+	}
+	h.requireNoSidecar(t, "forced")
+}
+
+// A subagent whose session has no environment is never reported as live work.
+func TestWorktreeLiveWorkUnder_IgnoresSubagentWithoutEnvironment(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	child := &Session{id: "no-environment-child"}
+	h.s.subagents.track(&subagent{id: child.id, sess: child})
+	t.Cleanup(func() { h.s.subagents.remove(child.id) })
+
+	if live := h.s.liveWorkUnder(h.root); len(live) != 0 {
+		t.Fatalf("live work = %v, want none", live)
+	}
+}

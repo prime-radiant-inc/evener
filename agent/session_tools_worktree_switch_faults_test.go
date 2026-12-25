@@ -160,3 +160,20 @@ func TestWorktreeSwitch_FailedEnterOfExternalPathKeepsPriorState(t *testing.T) {
 	h.requireAtRoot(t)
 	h.requireUnlocked(t, external)
 }
+
+// Switching by name outside a git repository is refused before any git command
+// runs.
+func TestWorktreeSwitch_OutsideRepositoryIsRefusedBeforeGit(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	if err := os.RemoveAll(filepath.Join(h.root, ".git")); err != nil {
+		t.Fatalf("remove .git: %v", err)
+	}
+
+	if _, err := h.s.worktreeSwitchByName(context.Background(), "lane"); err == nil {
+		t.Fatal("switch by name outside a repository succeeded")
+	}
+	if len(h.git.calls) != 0 {
+		t.Fatalf("refused switch ran git: %v", h.git.calls)
+	}
+}
