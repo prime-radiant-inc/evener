@@ -23,15 +23,22 @@ Use this boundary when adding or fixing tests:
   `EVENER_LIVE_TESTS=1` style environment variable in addition to the provider
   credential. A provider key by itself must never make the default suite issue
   live requests.
-- Default tests reach only this machine and take no provider settings from the
-  environment. The hub's test setup (`cmd/evener-hub/internal/hubtestenv`)
-  clears every variable the provider registry reads and sets
-  `EVENER_OFFLINE=1`, which the hubs and daemons its tests start inherit. The
-  end-to-end hub stack also sends outside requests to a proxy that refuses them,
-  and fails the test that made one. `./agent` and `./cmd/evener` run behind
-  `internal/loopbackguard`, which fails the run when a test dials anything but
-  loopback. The live opt-ins above keep the provider settings and lift the
-  proxy and the guard.
+- Default tests reach only this machine, whatever provider settings the
+  environment holds. `internal/loopbackguard` holds these packages to it:
+  `./agent`, `./cmd/evener`, `./cmd/evener/internal/launchcheck`, and
+  `./cmd/evener-hub` with its `internal/hubcore` and `internal/fspaths`. Their
+  run exits non-zero, although every test passed, when a request made through
+  `http.DefaultTransport` or a clone of it goes anywhere but loopback. The guard
+  does not see what a started process asks for; the end-to-end hub stack sends
+  that to a proxy that refuses it, and fails the test. In any other package
+  nothing checks, so give a test there a local server or a scripted provider.
+- The guarded packages but `./agent` also clear Evener's configuration and the
+  provider variables (`loopbackguard.HostConfigEnvVars`), and so does
+  `TestInstallTarget` for the binary it installs. A test in `./agent` that
+  depends on such a variable sets it. The hub packages and `TestInstallTarget`
+  run what they start with `EVENER_OFFLINE=1`.
+- The live opt-ins above keep the provider settings, and lift the guard and the
+  end-to-end proxy.
 - Do not use sleeps, polling races, or large string snapshots to prove behavior
   when a structured event, state field, file result, or fake transport script can
   prove the same contract.

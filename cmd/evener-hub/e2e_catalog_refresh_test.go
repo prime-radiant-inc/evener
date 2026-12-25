@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/envvars"
@@ -28,8 +29,12 @@ func TestE2E_HubRefreshesTheCatalogUnlessOffline(t *testing.T) {
 	}
 	outside := startOutsideProxy(t)
 	bin := filepath.Join(liveStackBinaries(t, repoRootForTestMain()), "evener")
+	// Users leave the variable unset, which must not mean offline.
+	online := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, envvars.EVENEROffline.Name+"=")
+	})
 	startHubStackWithOptions(t, "", "", bin, hubStackOptions{
-		ChildEnv: append(os.Environ(), envvars.EVENEROffline.Assignment("0")),
+		ChildEnv: online,
 		Outside:  outside,
 	})
 	testwait.Until(t, "the hub to ask for the model catalog", func() bool {

@@ -1,18 +1,15 @@
 package hubtestenv
 
 import (
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/loopbackguard"
-	"primeradiant.com/evener/llm/registry"
 )
 
 func TestRedirectClearsRetiredHubAddr(t *testing.T) {
@@ -73,42 +70,6 @@ func TestRedirectKeepsProviderSettingsOnlyForLiveRuns(t *testing.T) {
 
 func withoutLiveSwitches(environ []string) []string {
 	return slices.DeleteFunc(environ, func(entry string) bool { return loopbackguard.OptedIn([]string{entry}) })
-}
-
-// TestRedirectClearsWhatTheProviderRegistryReads records every variable the
-// registry looks up when all of them answer, so a new provider's key is either
-// cleared or fails here. HOME is redirected instead.
-func TestRedirectClearsWhatTheProviderRegistryReads(t *testing.T) {
-	if loopbackguard.OptedIn(os.Environ()) {
-		t.Skip("a live run keeps its provider settings")
-	}
-	var mu sync.Mutex
-	read := map[string]bool{}
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(name string) (string, bool) {
-			mu.Lock()
-			defer mu.Unlock()
-			read[name] = true
-			return "set", true
-		}),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.Instances()) == 0 {
-		t.Fatal("no instances resolved, so nothing was recorded")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	delete(read, envvars.Home.Name)
-	for _, v := range HostConfigEnvVars() {
-		delete(read, v.Name)
-	}
-	if len(read) > 0 {
-		t.Fatalf("the provider registry reads variables Redirect leaves in place: %v", slices.Sorted(maps.Keys(read)))
-	}
 }
 
 // TestContainedInResolvesSymlinksAndTraversal pins the containment test every

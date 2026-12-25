@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/devtool/shardrun"
+	"primeradiant.com/evener/internal/loopbackguard"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -520,7 +521,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	code := m.Run()
+	report := loopbackguard.ForTests()
+	code := report(m.Run())
 	root := os.Getenv(sandboxtest.RootVar)
 	if hostCleanupRootMustBeRetained(root) {
 		fmt.Fprintf(os.Stderr, "evener-hub TestMain: retaining HostTemp root after unproved SSH hub cleanup: %s\n", root)
@@ -882,13 +884,6 @@ func (p fakeProber) Probe(rendezvous.Entry) hubcore.ProbeResult {
 	return hubcore.ProbeResult{SessionID: p.sessionID, Status: p.status, PendingAsk: p.pendingAsk, OK: true}
 }
 
-// evenerEnvScrubHelperVar gates the helper below, which is only meaningful in a
-// re-executed copy of this binary whose parent seeded a developer-shaped
-// environment. Like hubtestenv.RootVar it names the harness rather than the
-// product, so it is absent from envvars.All() and TestMain's scrub leaves it
-// alone -- the same property that keeps EVENER_LIVE_TESTS working.
-const evenerEnvScrubHelperVar = "EVENER_HUB_TEST_ENV_SCRUB_HELPER"
-
 // TestHostEvenerEnvNeverReachesTheTestEnvironment pins the isolation rule that
 // makes this package's results a property of its fixtures rather than of the
 // machine it runs on.
@@ -909,50 +904,9 @@ const evenerEnvScrubHelperVar = "EVENER_HUB_TEST_ENV_SCRUB_HELPER"
 // The assertion is on the whole set, not on the one variable that bit us,
 // because the failure mode is a scrub list that falls behind the product.
 func TestHostEvenerEnvNeverReachesTheTestEnvironment(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
-
-	env := append([]string{}, os.Environ()...)
-	seeded := 0
-	for _, v := range hubtestenv.HostConfigEnvVars() {
-		env = append(env, v.Assignment("host-value-that-must-not-survive"))
-		seeded++
-	}
-	if seeded == 0 {
-		t.Fatal("envvars declares no EVENER_* variables, so this test asserts nothing")
-	}
-	env = append(env, hubtestenv.RootVar+"="+testEnv.Root, evenerEnvScrubHelperVar+"=1")
-
-	cmd := exec.Command(exe, "-test.run=^TestEvenerEnvScrubHelper$")
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("a host EVENER_* environment survived into the test process (%d variables seeded): %v\n%s", seeded, err, out)
-	}
-}
-
-// TestEvenerEnvScrubHelper is the re-executed half of
-// TestHostEvenerEnvNeverReachesTheTestEnvironment. It runs after this package's
-// TestMain, so what it sees is what every subprocess the tests start would see.
-func TestEvenerEnvScrubHelper(t *testing.T) {
-	if os.Getenv(evenerEnvScrubHelperVar) == "" {
-		t.Skip("re-executed helper for TestHostEvenerEnvNeverReachesTheTestEnvironment")
-	}
-	for _, v := range hubtestenv.HostConfigEnvVars() {
-		if sandboxtest.Redirected(v) {
-			continue // the test rig's own value, which replaced the seeded one
-		}
-		if v.Name == envvars.EVENEROffline.Name {
-			if v.Getenv() != "1" {
-				t.Errorf("%s=%q after TestMain: every evener these tests start would fetch the model catalog", v.Name, v.Getenv())
-			}
-			continue
-		}
-		if value, ok := os.LookupEnv(v.Name); ok {
-			t.Errorf("%s=%q survived TestMain; the hub, its daemons and `evener launch-check` all inherit it", v.Name, value)
-		}
+	loopbackguard.RequireHostConfigCleared(t)
+	if got := envvars.EVENEROffline.Getenv(); got != "1" {
+		t.Errorf("%s = %q after TestMain: every evener these tests start would fetch the model catalog", envvars.EVENEROffline.Name, got)
 	}
 }
 

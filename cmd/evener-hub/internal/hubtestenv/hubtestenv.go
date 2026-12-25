@@ -30,11 +30,6 @@ import (
 // below leaves it alone.
 const RootVar = "EVENER_HUB_TEST_ENV_ROOT"
 
-// retiredEvenerEnvVars are names the product no longer declares but that a
-// developer machine may still export from when it did. envvars cannot list them
-// (nothing reads them any more), so they are carried here.
-var retiredEvenerEnvVars = []string{"EVENER_API_TOKEN", "EVENER_HUB_ADDR"}
-
 // Env is a throwaway environment root and the knowledge of whether this process
 // created it. Anything a test needs for the whole run rather than for one case —
 // the live-stack binaries, for one — belongs under Root, so Discard is the only
@@ -54,7 +49,7 @@ type NamedPath struct {
 
 // Redirect builds (or inherits) a throwaway root, redirects HOME, the XDG bases
 // and CODEX_HOME into it, clears every variable the product takes configuration
-// from (HostConfigEnvVars), and sets EVENER_OFFLINE.
+// from (loopbackguard.HostConfigEnvVars), and sets EVENER_OFFLINE.
 // prefix names the temporary directory so a leak can be traced to the package
 // that leaked it. It writes to stderr and exits the process on failure, which is
 // the only useful answer before m.Run.
@@ -119,7 +114,7 @@ func Redirect(prefix string) *Env {
 	// sandboxtest.RedirectHostTemp exported before calling this: it is the rig's
 	// own, not the developer's, and it keeps the evener binaries the tests start
 	// from sweeping the developer's /tmp at startup.
-	for _, v := range HostConfigEnvVars() {
+	for _, v := range loopbackguard.HostConfigEnvVars() {
 		if sandboxtest.Redirected(v) {
 			continue
 		}
@@ -183,36 +178,6 @@ func BaseRoots() []NamedPath {
 		{Name: envvars.XDGStateHome.Name, Path: envvars.XDGStateHome.Getenv()},
 		{Name: envvars.XDGCacheHome.Name, Path: envvars.XDGCacheHome.Getenv()},
 	}
-}
-
-// HostConfigEnvVars is every variable Evener reads its configuration from: the
-// EVENER_* set, and the provider keys, base URLs and cloud projects. Redirect
-// clears the lot, bar the host temp bases a sandboxtest redirect set;
-// TestHostEvenerEnvNeverReachesTheTestEnvironment asserts it did. Deriving the set
-// from envvars rather than writing it out is the point: a variable added to the
-// product is isolated from these tests the day it exists, which a hand-kept list
-// does not manage (EVENER_PROVIDERS_CONFIG was missing from one for as long as
-// it took a developer to export it).
-//
-// A key alone must never make a test use a real service, so the provider
-// variables stay only for a run that opts in to one, which reads its keys from
-// them.
-//
-// The harness's own EVENER_-prefixed variables — RootVar, the env-scrub helper
-// gate, EVENER_LIVE_TESTS, EVENER_TEST_PROVIDER and EVENER_TEST_MODEL — name the
-// test rig, not the product, so they are absent from envvars and survive.
-func HostConfigEnvVars() []envvars.Var {
-	live := loopbackguard.OptedIn(os.Environ())
-	out := []envvars.Var{}
-	for _, v := range envvars.All() {
-		if strings.HasPrefix(v.Name, "EVENER_") || v.Visibility == envvars.Public && !live {
-			out = append(out, v)
-		}
-	}
-	for _, name := range retiredEvenerEnvVars {
-		out = append(out, envvars.Var{Name: name})
-	}
-	return out
 }
 
 // canonicalizeExisting resolves symlinks through the deepest ancestor of path

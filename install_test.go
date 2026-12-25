@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/loopbackguard"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -1102,11 +1103,6 @@ api_key  = "sk-install-test"
 
 	env := overlayEnv(baseEnv, map[string]string{
 		"EVENER_PROVIDERS_CONFIG": providersPath,
-		"EVENER_HUB_TOKEN":        "",
-		// The ambient session's EVENER_STATE_DIR names a foreign bucket and
-		// would defeat the serve's default per-project discovery under the
-		// test's XDG_STATE_HOME.
-		"EVENER_STATE_DIR": "",
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1607,8 +1603,8 @@ func writeExecutable(t *testing.T, path, content string) {
 }
 
 // installTestEnv is the environment install and the binary it installs run in:
-// this process's, with its own home, no provider settings, and no catalog
-// refresh.
+// this process's, with its own home, none of the host's Evener or provider
+// configuration, and no catalog refresh.
 func installTestEnv(t *testing.T, home string, extra map[string]string) []string {
 	t.Helper()
 
@@ -1625,13 +1621,14 @@ func installTestEnv(t *testing.T, home string, extra map[string]string) []string
 
 		envvars.EVENEROffline.Name: "1",
 	}
-	for _, v := range envvars.All() {
-		if v.Visibility == envvars.Public && !strings.HasPrefix(v.Name, "EVENER_") {
-			overrides[v.Name] = ""
-		}
-	}
 	maps.Copy(overrides, extra)
-	return overlayEnv(os.Environ(), overrides)
+	// Removed rather than blanked: Evener refuses some of these when empty.
+	hostConfig := loopbackguard.HostConfigEnvVars()
+	base := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return slices.ContainsFunc(hostConfig, func(v envvars.Var) bool { return v.Name == key })
+	})
+	return overlayEnv(base, overrides)
 }
 
 func goEnv(t *testing.T, key string) string {

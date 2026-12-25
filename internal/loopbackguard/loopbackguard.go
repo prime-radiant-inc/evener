@@ -1,6 +1,6 @@
 // Package loopbackguard holds a default test run to the machine it runs on: a
 // test that dials an outside address fails its run, whatever the environment
-// holds.
+// holds, and test setups take from here what of that environment to clear.
 package loopbackguard
 
 import (
