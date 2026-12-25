@@ -117,7 +117,12 @@ func (r *Runner) retryFirst() {
 	for _, c := range r.W.Clients {
 		if v := c.Look(); v != nil && !v.Connected && !c.joined {
 			r.W.known("C01", c.ID+" was started while the hub was away and waits for Retry")
-			r.act(c, map[string]any{"do": "press", "label": "Retry"})
+			for range 10 { // the button comes up a moment after the connection is given up
+				if taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry"}); taken || c.joined {
+					break
+				}
+				r.W.Run(time.Second, nil)
+			}
 			r.W.Run(2*time.Second, nil)
 		}
 	}
