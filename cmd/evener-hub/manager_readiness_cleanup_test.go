@@ -1103,21 +1103,6 @@ func TestRemoveHostFixtureAfterProof(t *testing.T) {
 	}
 }
 
-func withoutEnv(env []string, names ...string) []string {
-	blocked := make(map[string]bool, len(names))
-	for _, name := range names {
-		blocked[name] = true
-	}
-	filtered := make([]string, 0, len(env))
-	for _, entry := range env {
-		name, _, _ := strings.Cut(entry, "=")
-		if !blocked[name] {
-			filtered = append(filtered, entry)
-		}
-	}
-	return filtered
-}
-
 // cleanupBarrier is the parent's read side of the milestone pipe a fixture
 // process inherits as fd 3. The helper writes one line per milestone after its
 // file barrier exists, so the parent blocks on the helper's own completion

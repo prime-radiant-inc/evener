@@ -406,6 +406,21 @@ func TestTestMainBindsTheExportedLiveStackDirectory(t *testing.T) {
 	}
 }
 
+func withoutEnv(env []string, names ...string) []string {
+	blocked := make(map[string]bool, len(names))
+	for _, name := range names {
+		blocked[name] = true
+	}
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if !blocked[name] {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
 func TestMain(m *testing.M) {
 	// The daemon-nice initial-thread probe must run before any of the setup
 	// below can park the main goroutine onto another thread: the runtime
