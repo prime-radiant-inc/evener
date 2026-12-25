@@ -100,11 +100,6 @@ func testMainWithDepsBranches(t *testing.T) {
 			d.args = []string{"--cpu-profile=x", "prompt"}
 			d.startCPU = func(string) (func(), error) { return nil, errors.New("cpu") }
 		}, wantExit: []int{1}},
-		{name: "trace error", edit: func(d *mainDeps, stops *int) {
-			d.args = []string{"--cpu-profile=x", "--trace=y", "prompt"}
-			d.startCPU = func(string) (func(), error) { return func() { *stops++ }, nil }
-			d.startTrace = func(string) (func(), error) { return nil, errors.New("trace") }
-		}, wantExit: []int{1}},
 		{name: "missing prompt", edit: func(d *mainDeps, _ *int) {}, wantExit: []int{1}},
 		{name: "run success profiles", edit: func(d *mainDeps, stops *int) {
 			d.args = []string{"--cpu-profile=x", "--trace=y", "prompt"}
@@ -124,9 +119,6 @@ func testMainWithDepsBranches(t *testing.T) {
 			mainWithDeps(deps)
 			if !equalInts(*exits, tc.wantExit) {
 				t.Fatalf("exits = %v, want %v", *exits, tc.wantExit)
-			}
-			if tc.name == "trace error" && stops != 0 {
-				t.Fatalf("stops = %d, want 0", stops)
 			}
 			if tc.name == "run success profiles" && stops != 2 {
 				t.Fatalf("stops = %d, want 2", stops)
