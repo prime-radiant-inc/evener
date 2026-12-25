@@ -242,7 +242,7 @@ test("clean focused editors accept authoritative store updates without a write",
   expect(seen).toHaveLength(0);
 });
 
-test.each(["ended", "capability"])("deadline rechecks %s without changing the original fence", async (loss) => {
+test("deadline rechecks an ended session without changing the original fence", async () => {
   const { fake, user } = clockClient();
   const model = testModel({ instanceId: "original-instance" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
@@ -255,16 +255,96 @@ test.each(["ended", "capability"])("deadline rechecks %s without changing the or
   render(<LivePanel sessionRef={model.ref} />);
   await user.type(editor(), "retained sentinel");
   await user.tab();
-  const changed =
-    loss === "ended"
-      ? { ...model, status: { type: "ended" as const } }
-      : { ...model, capabilities: { ...model.capabilities, sharedNotes: false } };
-  act(() => threadsStore.setState({ threads: new Map([[model.ref, changed]]) }));
+  act(() =>
+    threadsStore.setState({ threads: new Map([[model.ref, { ...model, status: { type: "ended" as const } }]]) }),
+  );
   await advance(10_000);
   expect(seen).toHaveLength(0);
   act(() => threadsStore.setState({ threads: new Map([[model.ref, model]]) }));
   expect(editor().value).toBe("retained sentinel");
   expect(screen.getByTestId("shared-notes-error")).toBeTruthy();
+});
+
+test("a note due while the session takes none shows no error and is saved when it does", async () => {
+  const { fake, user } = clockClient();
+  const model = testModel();
+  holdSessionPane(model.ref);
+  threadsStore.setState({ threads: new Map([[model.ref, model]]) });
+  await threadsStore.getState().ensureThread(model.ref);
+  const seen: unknown[] = [];
+  fake.on("notes/human/set", (params) => {
+    seen.push(params);
+    return noteResponse(params);
+  });
+  const panel = render(<LivePanel sessionRef={model.ref} />);
+  await user.type(editor(), "kept sentinel");
+  await user.tab();
+  const closed = { ...model, resumeRequired: true };
+  act(() => threadsStore.setState({ threads: new Map([[model.ref, closed]]) }));
+  await advance(10_000);
+  // Closing and reopening the panel leaves the wait and its words alone.
+  panel.unmount();
+  render(<LivePanel sessionRef={model.ref} />);
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("kept sentinel");
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
+  expect(seen).toHaveLength(0);
+
+  act(() => threadsStore.setState({ threads: new Map([[model.ref, model]]) }));
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
+  await advance(60_000);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({ ref: model.ref, note: "kept sentinel" });
+});
+
+test("a panel closed and reopened while its note waits for the connection keeps the words and saves them once", async () => {
+  const { fake, user } = clockClient();
+  const model = testModel();
+  holdSessionPane(model.ref);
+  threadsStore.setState({ threads: new Map([[model.ref, model]]) });
+  await threadsStore.getState().ensureThread(model.ref);
+  const seen: unknown[] = [];
+  fake.on("notes/human/set", (params) => {
+    seen.push(params);
+    return noteResponse(params);
+  });
+  fake.on("thread/read", () => ({
+    thread: {
+      id: model.threadId,
+      sessionId: model.threadId,
+      preview: "",
+      ephemeral: false,
+      modelProvider: "anthropic",
+      createdAt: 1000,
+      updatedAt: 1000,
+      status: { type: "idle" },
+      cwd: "/tmp/project",
+      cliVersion: "1.0.0",
+      source: "evener",
+      evener: {
+        ref: model.ref,
+        mutationStateAuthoritative: true,
+        capabilities: FULL_CAPABILITIES,
+        queue: { revision: 0 },
+      },
+    },
+  }));
+  const panel = render(<LivePanel sessionRef={model.ref} />);
+  await user.type(editor(), "kept sentinel");
+  await user.tab();
+  act(() => fake.emitStateChange("reconnecting"));
+  await advance(10_000);
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
+  panel.unmount();
+  render(<LivePanel sessionRef={model.ref} />);
+  expect(editor().value).toBe("kept sentinel");
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
+  expect(seen).toHaveLength(0);
+
+  act(() => fake.emitStateChange("ready"));
+  await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
+  await advance(60_000);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({ ref: model.ref, note: "kept sentinel" });
 });
 
 // A rotation the client has observed is not a refusal: the drafts path asserts
