@@ -46,7 +46,7 @@ func timingEvenerDevBin(t *testing.T) string {
 		}
 		timingBinDir = dir
 		bin := filepath.Join(dir, "evener-dev")
-		build := exec.Command("go", "build", "-o", bin, "./cmd/evener-dev/bin")
+		build := exec.Command("go", "build", "-o", bin, "./cmd/evener-dev/gatebin")
 		build.Env = append(os.Environ(), "GOFLAGS=", "GOENV=off")
 		if out, err := build.CombinedOutput(); err != nil {
 			errTimingBin = fmt.Errorf("building evener-dev for the timing tests: %w\n%s", err, out)
@@ -145,7 +145,7 @@ func TestTimingBudgetFailsOnCPUTimeBudgets(t *testing.T) {
 
 // TestTimingParseHelperEmitsTheRatchetsRows covers the glue the other tests do
 // not: test-timing-budget.sh reaches the parser through `go run
-// ./cmd/evener-dev/bin dev timing-parse`. A renamed subcommand, a changed flag,
+// ./cmd/evener-dev/gatebin dev timing-parse`. A renamed subcommand, a changed flag,
 // or a wrong binary path would otherwise only surface when the gate ran, so
 // this drives the same command over a fixture stream — a data seam, not a faked
 // toolchain — and asserts the rows the ratchet reads.
@@ -156,7 +156,7 @@ func TestTimingParseHelperEmitsTheRatchetsRows(t *testing.T) {
 		`{"Action":"pass","Package":"example.com/mod","Elapsed":0.45}`+"\n")
 	pkgs := filepath.Join(dir, "packages")
 	writeAuditScriptFixture(t, pkgs, "example.com/mod\n")
-	cmd := exec.Command("go", "run", "./cmd/evener-dev/bin", "dev", "timing-parse",
+	cmd := exec.Command("go", "run", "./cmd/evener-dev/gatebin", "dev", "timing-parse",
 		"--json", stream, "--packages", pkgs)
 	// Isolate the toolchain, as the other Go-invoking tests do and as the
 	// script itself does (`GOFLAGS= go run`): a developer's persisted
@@ -287,7 +287,7 @@ func TestTimingBudgetBlessFloorsGoBudgetsAtTwoSeconds(t *testing.T) {
 // TMPDIR with a space does: the package's stream still carries its CPU line.
 func TestTimingGoTestExecSurvivesASpaceInThePath(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "dir with space", "evener-dev")
-	build := exec.Command("go", "build", "-o", bin, "./cmd/evener-dev/bin")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/evener-dev/gatebin")
 	build.Env = append(os.Environ(), "GOFLAGS=")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building evener-dev: %v\n%s", err, out)
@@ -1191,7 +1191,7 @@ func TestCheckedInTimingBudgetEnforcesPackageRatios(t *testing.T) {
 
 // TestCheckedInTimingBudgetAcceptsHealthyWebMeasurement pairs with the test
 // above: with the ratios armed, the "web" row must be a CI-class number, so a
-// healthy web-unit measurement (the slowest seen was 547.26s) passes.
+// healthy frontend measurement (the slowest seen was 547.26s) passes.
 func TestCheckedInTimingBudgetAcceptsHealthyWebMeasurement(t *testing.T) {
 	dir := t.TempDir()
 	measured := filepath.Join(dir, "measured.tsv")
@@ -1203,7 +1203,7 @@ func TestCheckedInTimingBudgetAcceptsHealthyWebMeasurement(t *testing.T) {
 }
 
 // TestTimingTSVLibParsesFromAnyDirectoryWithoutRepoRoot pins the way CI's
-// web-unit lane uses the lib: sourced in a bare step by a relative path, with
+// timing-budget job uses the lib: sourced in a bare step by a relative path, with
 // no repo_root set and a report path relative to the caller's directory, after
 // the caller has changed directory. The lib must find its own checkout and read
 // the report where the caller meant it.

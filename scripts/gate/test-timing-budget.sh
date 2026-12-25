@@ -207,7 +207,7 @@ ensure_evener_dev() {
 		return 0
 	fi
 	EVENER_DEV_BIN="$work/evener-dev"
-	if ! ( cd "$repo_root" && GOWORK= GOFLAGS= go build -o "$EVENER_DEV_BIN" ./cmd/evener-dev/bin ) >"$work/evener-dev-build.log" 2>&1; then
+	if ! ( cd "$repo_root" && GOWORK= GOFLAGS= go build -o "$EVENER_DEV_BIN" ./cmd/evener-dev/gatebin ) >"$work/evener-dev-build.log" 2>&1; then
 		echo "test-timing-budget: could not build evener-dev (see $work/evener-dev-build.log)" >&2
 		run_failed=1; exit 1
 	fi
