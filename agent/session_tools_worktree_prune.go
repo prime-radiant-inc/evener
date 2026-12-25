@@ -736,12 +736,6 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 		}
 	}
 
-	// A record an adopt replaced since the listing is the adopter's, and no
-	// reason to stop.
-	aborts := func(err error) bool {
-		return policy.abortOnError && !errors.Is(err, worktree.ErrSidecarChanged)
-	}
-
 	for _, sc := range sidecars {
 		if ctxCancelled(ctx) {
 			break
@@ -773,8 +767,8 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 
 		branch := sc.BranchOrName()
 		if !branchExists(run, branch) {
-			if err := s.deleteJudgedSidecar(metaDir, sc); err != nil && !os.IsNotExist(err) {
-				if aborts(err) {
+			if err := s.deleteWorktreeSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
+				if policy.abortOnError {
 					return nil, nil, fmt.Errorf("manage_worktree prune: deleting stale sidecar %q: %w", sc.Name, err)
 				}
 				skipped = append(skipped, WorktreePruneEntry{Name: sc.Name, Reason: "collect race: " + err.Error()})
@@ -795,8 +789,8 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 		// user has since built on it (tip is neither the recorded base nor
 		// the tip evener recorded at removal time) — evener's claim expires.
 		if sc.WorktreeRemoved && worktree.Adopted(tip, sc.BaseSHA, sc.TipSHAAtRemoval) {
-			if err := s.deleteJudgedSidecar(metaDir, sc); err != nil && !os.IsNotExist(err) {
-				if aborts(err) {
+			if err := s.deleteWorktreeSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
+				if policy.abortOnError {
 					return nil, nil, fmt.Errorf("manage_worktree prune: deleting adopted sidecar %q: %w", sc.Name, err)
 				}
 				skipped = append(skipped, WorktreePruneEntry{Name: sc.Name, Reason: "collect race: " + err.Error()})
@@ -837,8 +831,8 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 			skipped = append(skipped, WorktreePruneEntry{Name: sc.Name, Reason: reason})
 			continue
 		}
-		if err := s.deleteJudgedSidecar(metaDir, sc); err != nil && !os.IsNotExist(err) {
-			if aborts(err) {
+		if err := s.deleteWorktreeSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
+			if policy.abortOnError {
 				return nil, nil, fmt.Errorf("manage_worktree prune: deleting sidecar %q: %w", sc.Name, err)
 			}
 			skipped = append(skipped, WorktreePruneEntry{Name: sc.Name, Reason: "collect race: " + err.Error()})

@@ -417,18 +417,18 @@ func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAd
 		CreatorSession: s.id,
 		CreatedAt:      s.sclock().Now().UTC().Format(time.RFC3339),
 	}
-	// Two concurrent adopts both pass the read above, and a plain write would
-	// let the loser overwrite the winner's provenance. So the write is a swap
-	// for the record read there or, with none (left), O_EXCL as in create.
+	// Two concurrent adopts can both read no record above, and a plain write would
+	// let the loser overwrite the winner's provenance, so that write is O_EXCL as
+	// in create.
 	werr := scErr
 	if replacing {
-		werr = worktree.SwapSidecar(metaDir, existing, &sc)
+		werr = s.updateWorktreeSidecar(metaDir, name, func(rec *worktree.Sidecar) { *rec = sc })
 	}
 	if os.IsNotExist(werr) {
 		werr = s.writeWorktreeSidecar(metaDir, name, sc)
 	}
 	if werr != nil {
-		if os.IsExist(werr) || errors.Is(werr, worktree.ErrSidecarChanged) {
+		if os.IsExist(werr) {
 			return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: %s is already being adopted", entry.Path)
 		}
 		return WorktreeAdoptResult{}, fmt.Errorf("manage_worktree adopt: write sidecar: %w", werr)

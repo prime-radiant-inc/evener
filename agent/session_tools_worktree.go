@@ -51,15 +51,6 @@ func (s *Session) deleteWorktreeSidecar(dir, name string) error {
 	return worktree.DeleteSidecar(dir, name)
 }
 
-// deleteJudgedSidecar deletes sc's record unless it has changed since sc was
-// read (worktree.ErrSidecarChanged).
-func (s *Session) deleteJudgedSidecar(dir string, sc worktree.Sidecar) error {
-	if hook := s.cfg.testOnly.worktree.deleteSidecar; hook != nil {
-		return hook(dir, sc.Name)
-	}
-	return worktree.SwapSidecar(dir, sc, nil)
-}
-
 func (s *Session) updateWorktreeSidecar(dir, name string, mutate func(*worktree.Sidecar)) error {
 	if hook := s.cfg.testOnly.worktree.updateSidecar; hook != nil {
 		return hook(dir, name, mutate)

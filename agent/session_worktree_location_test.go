@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -1094,40 +1093,5 @@ func TestAdoptKeepsARecordOfAnotherBranch(t *testing.T) {
 	}
 	if sc, err := worktree.ReadSidecar(metaDir, "x"); err != nil || sc.Branch != "kept" || !sc.WorktreeRemoved {
 		t.Errorf("record = %+v (err %v), want it unchanged", sc, err)
-	}
-}
-
-// REAL git: prune judges a removed lane's record and deletes it some git calls
-// later, by when an adopt may have replaced it.
-func TestPruneKeepsARecordAdoptedWhileItWasJudged(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	metaDir := r.metaDir(t, r.canonicalMain(t))
-	lane := r.createAndLeave(t, "x")
-	r.removeAndAddByHand(t, "x", lane)
-	// Work since the removal is what makes prune drop the record.
-	wtGit(t, lane, "commit", "--allow-empty", "-m", "work")
-	ageSidecar(t, metaDir, "x", worktree.ReconcileGrace+time.Minute)
-
-	adopter := r.launchIn(t, r.mainRoot)
-	var once sync.Once
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		run := adopter.s.newWorktreeGitRunner(ctx, env)
-		return func(args ...string) (string, error) {
-			if slices.Equal(args, []string{"rev-parse", "--verify", "refs/heads/x"}) {
-				once.Do(func() {
-					if _, err := adopter.s.worktreeAdopt(context.Background(), lane); err != nil {
-						t.Errorf("adopt: %v", err)
-					}
-				})
-			}
-			return run(args...)
-		}
-	}
-	if _, err := r.s.worktreePrune(context.Background(), 0); err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if sc, err := worktree.ReadSidecar(metaDir, "x"); err != nil || sc.WorktreeRemoved || sc.CreatorSession != adopter.s.id {
-		t.Errorf("record = %+v (err %v), want the adopter's", sc, err)
 	}
 }

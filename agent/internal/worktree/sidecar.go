@@ -256,34 +256,6 @@ func DeleteSidecar(metaDir, name string) error {
 	return os.Remove(sidecarPath(metaDir, name))
 }
 
-// ErrSidecarChanged means a sidecar no longer holds what its caller read.
-var ErrSidecarChanged = errors.New("worktree: sidecar changed since it was read")
-
-// SwapSidecar replaces judged, a sidecar read earlier, with next, or deletes it
-// when next is nil. Nothing occupies a removed worktree's name, so an adopt and
-// a prune can both act on its record: whichever swaps second gets
-// ErrSidecarChanged, or an error satisfying os.IsNotExist if the first deleted
-// it, and leaves the first one's result alone.
-func SwapSidecar(metaDir string, judged Sidecar, next *Sidecar) error {
-	unlock, err := lockSidecars(filepath.Join(metaDir, ".lock"))
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	current, err := ReadSidecar(metaDir, judged.Name)
-	if err != nil {
-		return err
-	}
-	if current != judged {
-		return ErrSidecarChanged
-	}
-	if next == nil {
-		return DeleteSidecar(metaDir, judged.Name)
-	}
-	raw, _ := json.MarshalIndent(*next, "", "  ")
-	return replaceSidecar(sidecarPath(metaDir, judged.Name), raw)
-}
-
 // ListSidecars reads every sidecar under metaDir. Entries that are not a
 // evener-written sidecar — non-".json" files, subdirectories, ".json" files
 // whose basename is not valid EncodeSidecarName output, or ".json" files
