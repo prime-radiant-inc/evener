@@ -150,6 +150,7 @@ import { acknowledgeHumanNote, resetHumanNoteDrafts } from "./humanNoteDrafts";
 import { KeyedWaiters } from "./keyedWaiters";
 import {
   effectiveWireId,
+  isUnansweredClear,
   type MutationAttachment,
   type MutationCommit,
   type MutationIntent,
@@ -4002,26 +4003,48 @@ export async function resendRecoveryMutation(
   // still-displayed session cancels this resend exactly like one on the
   // destination.
   const displayedBarrier = displayedBarrierRead === undefined ? undefined : await displayedBarrierRead;
+  return dispatchRecoveryResend(runtime, clientMutationId, targetRef, () =>
+    runtime.storage.resendRecoveryResult(
+      clientMutationId,
+      intent,
+      barrier,
+      expectedRecoveryRevisions,
+      compositionOwnerId,
+      displayedBarrier,
+    ),
+  );
+}
+
+// The person's Retry of a Clear that got no answer. It goes out under its own
+// wire id, so the daemon's journal replays it if the first request landed.
+export async function retryUnansweredClear(clientMutationId: string, targetRef: string): Promise<boolean> {
+  const runtime = requireMutationRuntime();
+  await runtime.start;
+  const source = await runtime.storage.getRecovery(clientMutationId);
+  if (!source || !isUnansweredClear(source)) return false;
+  const { threadId, instanceId, method, payload, attachments, optimisticDisplay } = source;
+  const intent = { targetRef, threadId, instanceId, method, payload, attachments, optimisticDisplay };
+  const result = await dispatchRecoveryResend(runtime, clientMutationId, targetRef, () =>
+    runtime.storage.resendRecoveryResult(clientMutationId, intent),
+  );
+  return result.status === "sent";
+}
+
+async function dispatchRecoveryResend(
+  runtime: MutationRuntime,
+  clientMutationId: string,
+  targetRef: string,
+  resend: () => Promise<MutationRecoveryResendResult>,
+): Promise<MutationRecoveryResendResult> {
   // Registered around the write: the resent row is undelivered work, and a
   // fallback send must see it before the async refresh can.
-  const result = await trackOutboxWrite(
-    targetRef,
-    () =>
-      runtime.storage.resendRecoveryResult(
-        clientMutationId,
-        intent,
-        barrier,
-        expectedRecoveryRevisions,
-        compositionOwnerId,
-        displayedBarrier,
-      ),
-    (outcome) =>
-      outcome.status !== "sent"
-        ? undefined
-        : {
-            clientMutationId: outcome.record.clientMutationId,
-            undelivered: outcome.record.state !== "canceled",
-          },
+  const result = await trackOutboxWrite(targetRef, resend, (outcome) =>
+    outcome.status !== "sent"
+      ? undefined
+      : {
+          clientMutationId: outcome.record.clientMutationId,
+          undelivered: outcome.record.state !== "canceled",
+        },
   );
   if (result.status !== "sent") return result;
   const { record } = result;
@@ -6744,6 +6767,19 @@ async function publishAndReconcileThreadHydration(
             if (!current()) return;
             if (record.state === "submitting")
               await runtime.storage.markUnknown(record.clientMutationId, "blockedUnknown", { onlyAttempted: true });
+          }
+          // Only a message behind a parked Clear can start a stopped session,
+          // so there the Clear must not hold it: it becomes a row that the
+          // person retries or dismisses. Saved history that stands in for a
+          // failed live read says nothing of a stop.
+          if (published.status.type === "notLoaded" && !historyFallback(hydration.response)) {
+            for (const record of await runtime.storage.listOutbox(ref)) {
+              if (!current()) return;
+              if (record.method === "thread/clear" && record.state === "blockedUnknown")
+                await runtime.storage.transferToRecovery(record.clientMutationId, "rejected", undefined, {
+                  wireDeliveryUncertain: true,
+                });
+            }
           }
           notifyMutationPersistence([ref]);
         } else {
