@@ -191,9 +191,9 @@ its journal stays on disk and readable by its thread ID. A replacement that was
 cleared in turn also stays readable by the ref its own ID forms, as history
 only: a resume under that ref starts the newest session. Deleting the
 conversation removes every session it moved through. A question about what one
-session recorded, such as the receipt of a message or the outcome of a
-scheduled run, names that session and is answered from its journal, also when
-the ref repeats the ID.
+session recorded, such as the receipt of a message, the outcome of a scheduled
+run or the rest of a truncated item, names that session and is answered from its
+journal, also when the ref repeats the ID.
 
 A claim is worth nothing while another session serves the conversation. When a
 Clear is abandoned its claim is withdrawn; a withdrawal that the disk refuses
