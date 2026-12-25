@@ -126,6 +126,17 @@ readable in the call's body and leaves the call `interrupted`. When other input
 already follows the round, the result stays in the model's request alone, because
 a result recorded there would no longer follow its call.
 
+Until the session runs again, the browser and the iPhone client show the call as
+`interrupted`, the status its settlement records. `callsAreCutOff`, in the [shared
+client](../../appwire-client/typescript/transcriptHistory.ts) and in the [iPhone
+client](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/OverlayDisplay.swift),
+applies this only while the session is shut down and the read's
+[serving facts](history-content.md#serving-facts-and-status-comparison) name no
+fallback: a fallback read stands in for a daemon that did not answer, so its
+open call stays open. This is a display rule. Neither the transcript nor the
+client's held history changes, because versions, not statuses, decide which
+copy of a row wins.
+
 A turn whose final answer is recorded is over even if the daemon died before it
 recorded the end. [Restore](../../agent/session_execution_answered.go) records
 the missing tool results and a `completed` completion dated to the answer, and
