@@ -189,11 +189,12 @@ struct InlineAgentResolver {
         return agent(id: notification.delegateId, ref: recordedChildRef(notification.transcriptRef), name: notification.name)
     }
 
-    /// Another session on the host that recorded `recorded`, or nil for one
-    /// this conversation cannot reach.
+    /// Another session on the host that recorded `recorded`, or on a host
+    /// connected to this hub, or nil for one this conversation cannot reach.
+    /// Only the hub's own sessions name its hosts as the app does.
     private func session(_ recorded: String?, name: String?) -> InlineAgent? {
         guard let other = recordedChildRef(recorded), isValidTranscriptRef(other), other != ref,
-              other.prefix(while: { $0 != ":" }) == ref.prefix(while: { $0 != ":" }) else { return nil }
+              ref.hasPrefix("local:") || other.prefix(while: { $0 != ":" }) == ref.prefix(while: { $0 != ":" }) else { return nil }
         return InlineAgent(target: .session(other), name: name ?? other)
     }
 

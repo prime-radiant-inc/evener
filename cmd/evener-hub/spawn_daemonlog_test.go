@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -510,6 +511,10 @@ func TestDaemonLogNameCannotEscapeItsDirectory(t *testing.T) {
 			t.Fatalf("session id %q names %q, which lands in %q instead of %q", id, name, got, dir)
 		}
 	}
+	// Every character that is not an id character is folded to an underscore.
+	if got, want := daemonLogName("session/../evil"), "daemon-session____evil.log"; got != want {
+		t.Fatalf("daemonLogName(%q) = %q, want %q", "session/../evil", got, want)
+	}
 	if want := "daemon-033z7k96Nj0LLiLImAqa9s.log"; daemonLogName("033z7k96Nj0LLiLImAqa9s") != want {
 		t.Fatalf("an ordinary session id must keep its own name: got %q, want %q", daemonLogName("033z7k96Nj0LLiLImAqa9s"), want)
 	}
@@ -711,4 +716,522 @@ func readEventually(t *testing.T, path, want string) string {
 		return strings.Contains(last, want), last
 	})
 	return last
+}
+
+// readDirNames lists the entry names of dir, failing the test when it cannot.
+func readDirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// unwritableLogsDir creates <run>/logs read-only so that creating a file in it
+// fails, and returns the run dir.
+func unwritableLogsDir(t *testing.T) string {
+	t.Helper()
+	testperm.RequireUnwritableDirEnforced(t)
+	runDir := filepath.Join(t.TempDir(), "run")
+	dir := filepath.Join(runDir, daemonLogDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	return runDir
+}
+
+// A log that cannot be opened refuses the launch, whichever step failed, and
+// leaves nothing behind that a later sweep would have to find.
+func TestOpenDaemonLogRefusesWhenItCannotCreateTheFile(t *testing.T) {
+	t.Parallel()
+	t.Run("no run dir", func(t *testing.T) {
+		t.Parallel()
+		if _, err := openDaemonLog("", "session-1"); err == nil {
+			t.Fatal("openDaemonLog with no run dir succeeded")
+		}
+	})
+	t.Run("run dir under a regular file", func(t *testing.T) {
+		t.Parallel()
+		conflict := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(conflict, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openDaemonLog(filepath.Join(conflict, "sub"), ""); err == nil {
+			t.Fatal("openDaemonLog under a regular file succeeded")
+		}
+	})
+	t.Run("pending log in an unwritable logs dir", func(t *testing.T) {
+		t.Parallel()
+		runDir := unwritableLogsDir(t)
+		if _, err := openDaemonLog(runDir, ""); err == nil {
+			t.Fatal("openDaemonLog for a pending log succeeded in an unwritable dir")
+		}
+	})
+	t.Run("session log in an unwritable logs dir", func(t *testing.T) {
+		t.Parallel()
+		runDir := unwritableLogsDir(t)
+		if _, err := openDaemonLog(runDir, "033z7k96Nj0LLiLImAqa9s"); err == nil {
+			t.Fatal("openDaemonLog for a session log succeeded in an unwritable dir")
+		}
+	})
+	t.Run("canonical path is a directory", func(t *testing.T) {
+		t.Parallel()
+		runDir := filepath.Join(t.TempDir(), "run")
+		const sessionID = "033z7k96Nj0LLiLImAqa9s"
+		logs := filepath.Join(runDir, daemonLogDirName)
+		if err := os.MkdirAll(filepath.Join(logs, daemonLogName(sessionID)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openDaemonLog(runDir, sessionID); err == nil {
+			t.Fatal("openDaemonLog succeeded with a directory where the session log belongs")
+		}
+		if got := readDirNames(t, logs); len(got) != 1 || got[0] != daemonLogName(sessionID) {
+			t.Fatalf("failed snapshot left a half-written copy behind: %v", got)
+		}
+	})
+}
+
+// A pending log is named by nobody yet; a session log is a replacement
+// candidate aimed at the session's canonical path and starts counting this
+// launch's bytes after whatever history it inherited.
+func TestOpenDaemonLogStates(t *testing.T) {
+	t.Parallel()
+	const sessionID = "033z7k96Nj0LLiLImAqa9s"
+	t.Run("pending", func(t *testing.T) {
+		t.Parallel()
+		l, err := openDaemonLog(t.TempDir(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.close()
+		if !l.pending || l.replacementTarget != "" || l.launchOffset != 0 {
+			t.Fatalf("pending log = %+v", l)
+		}
+		if _, err := os.Stat(l.path); err != nil {
+			t.Fatalf("pending log file: %v", err)
+		}
+	})
+	t.Run("session without history", func(t *testing.T) {
+		t.Parallel()
+		runDir := t.TempDir()
+		l, err := openDaemonLog(runDir, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.close()
+		want := filepath.Join(runDir, daemonLogDirName, daemonLogName(sessionID))
+		if l.pending || l.replacementTarget != want || l.launchOffset != 0 || l.path == want {
+			t.Fatalf("session log = %+v, want an unpending candidate for %s", l, want)
+		}
+		if _, err := os.Stat(want); !os.IsNotExist(err) {
+			t.Fatalf("opening a session log created the canonical file before promote: %v", err)
+		}
+		if _, err := l.file.WriteString("one\n"); err != nil {
+			t.Fatalf("log file is not writable: %v", err)
+		}
+	})
+	t.Run("session with history", func(t *testing.T) {
+		t.Parallel()
+		runDir := t.TempDir()
+		logPath := filepath.Join(runDir, daemonLogDirName, daemonLogName(sessionID))
+		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const history = "old daemon output\n"
+		if err := os.WriteFile(logPath, []byte(history), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		l, err := openDaemonLog(runDir, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.close()
+		if l.launchOffset != int64(len(history)) {
+			t.Fatalf("launchOffset = %d, want %d", l.launchOffset, len(history))
+		}
+		got, err := os.ReadFile(l.path)
+		if err != nil || string(got) != history {
+			t.Fatalf("candidate = %q, %v; want the history copied in", got, err)
+		}
+	})
+}
+
+func TestDaemonLogAdopt(t *testing.T) {
+	t.Parallel()
+	const sessionID = "033z7k96Nj0LLiLImAqa9s"
+	t.Run("renames a pending log to the session's name", func(t *testing.T) {
+		t.Parallel()
+		l, err := openDaemonLog(t.TempDir(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.close()
+		old := l.path
+		l.adopt(sessionID)
+		if l.pending || filepath.Base(l.path) != daemonLogName(sessionID) {
+			t.Fatalf("adopt left %+v", l)
+		}
+		if _, err := os.Stat(old); !os.IsNotExist(err) {
+			t.Fatalf("pending name survived adopt: %v", err)
+		}
+		if _, err := os.Stat(l.path); err != nil {
+			t.Fatalf("adopted log missing: %v", err)
+		}
+	})
+	t.Run("an empty id leaves the log pending", func(t *testing.T) {
+		t.Parallel()
+		l, err := openDaemonLog(t.TempDir(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.close()
+		old := l.path
+		l.adopt("")
+		if !l.pending || l.path != old {
+			t.Fatalf("adopt(\"\") changed the log: %+v", l)
+		}
+		if _, err := os.Stat(old); err != nil {
+			t.Fatalf("pending log missing: %v", err)
+		}
+	})
+	t.Run("a log already at the session's path stays put", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, daemonLogName(sessionID))
+		if err := os.WriteFile(path, []byte("kept\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l := &daemonLog{path: path, pending: true}
+		l.adopt(sessionID)
+		if l.pending || l.path != path {
+			t.Fatalf("adopt at the same path left %+v", l)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != "kept\n" {
+			t.Fatalf("log = %q, %v", got, err)
+		}
+	})
+}
+
+func TestDaemonLogPromote(t *testing.T) {
+	t.Parallel()
+	t.Run("moves the candidate over the canonical path", func(t *testing.T) {
+		t.Parallel()
+		const sessionID = "033z7k96Nj0LLiLImAqa9s"
+		runDir := t.TempDir()
+		canonical := filepath.Join(runDir, daemonLogDirName, daemonLogName(sessionID))
+		if err := os.MkdirAll(filepath.Dir(canonical), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(canonical, []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l, err := openDaemonLog(runDir, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.close()
+		candidate := l.path
+		if _, err := l.file.WriteString("new\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.promote(); err != nil {
+			t.Fatalf("promote: %v", err)
+		}
+		if l.path != canonical || l.replacementTarget != "" {
+			t.Fatalf("promote left %+v", l)
+		}
+		if got, err := os.ReadFile(canonical); err != nil || string(got) != "old\nnew\n" {
+			t.Fatalf("canonical log = %q, %v", got, err)
+		}
+		if _, err := os.Stat(candidate); !os.IsNotExist(err) {
+			t.Fatalf("candidate name survived promote: %v", err)
+		}
+	})
+	t.Run("a log with no replacement target is left alone", func(t *testing.T) {
+		t.Parallel()
+		l, err := openDaemonLog(t.TempDir(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.close()
+		before := l.path
+		if err := l.promote(); err != nil {
+			t.Fatalf("promote: %v", err)
+		}
+		if l.path != before {
+			t.Fatalf("promote moved a log with no target: %q -> %q", before, l.path)
+		}
+	})
+	t.Run("a rename that fails is reported", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		l := &daemonLog{path: filepath.Join(dir, "missing.log"), replacementTarget: filepath.Join(dir, "target.log")}
+		if err := l.promote(); err == nil {
+			t.Fatal("promote of a missing candidate succeeded")
+		}
+		if l.replacementTarget == "" {
+			t.Fatal("a failed promote forgot its target")
+		}
+	})
+}
+
+// tail returns the last limit bytes this launch wrote and nothing from before
+// launchOffset; a log it cannot read yields an empty string rather than a
+// partial one.
+func TestDaemonLogTail(t *testing.T) {
+	t.Parallel()
+	const content = "old content\nnew content\n"
+	write := func(t *testing.T) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "daemon-test.log")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name   string
+		offset int64
+		limit  int
+		want   string
+	}{
+		{"whole log", 0, 1024, content},
+		{"from the launch offset", int64(len("old content\n")), 1024, "new content\n"},
+		{"limit keeps the newest bytes", 0, 4, "ent\n"},
+		{"limit applies after the offset", int64(len("old content\n")), 4, "ent\n"},
+		{"negative offset", -1, 1024, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := &daemonLog{path: write(t), launchOffset: tc.offset}
+			if got := l.tail(tc.limit); got != tc.want {
+				t.Fatalf("tail(%d) = %q, want %q", tc.limit, got, tc.want)
+			}
+		})
+	}
+	t.Run("log path that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		l := &daemonLog{path: t.TempDir()}
+		if got := l.tail(1024); got != "" {
+			t.Fatalf("tail of an unreadable log = %q, want empty", got)
+		}
+	})
+	t.Run("missing file", func(t *testing.T) {
+		t.Parallel()
+		l := &daemonLog{path: filepath.Join(t.TempDir(), "nonexistent.log")}
+		if got := l.tail(1024); got != "" {
+			t.Fatalf("tail of a missing log = %q, want empty", got)
+		}
+	})
+}
+
+// A launch that fails drops what it was going to promote or adopt, and never
+// touches a log a session already owns.
+func TestDaemonLogRemoveIfUncommitted(t *testing.T) {
+	t.Parallel()
+	const sessionID = "033z7k96Nj0LLiLImAqa9s"
+	t.Run("replacement candidate is removed and the canonical log kept", func(t *testing.T) {
+		t.Parallel()
+		runDir := t.TempDir()
+		canonical := filepath.Join(runDir, daemonLogDirName, daemonLogName(sessionID))
+		if err := os.MkdirAll(filepath.Dir(canonical), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(canonical, []byte("history\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l, err := openDaemonLog(runDir, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.close()
+		l.removeIfUncommitted()
+		if _, err := os.Stat(l.path); !os.IsNotExist(err) {
+			t.Fatalf("candidate survived: %v", err)
+		}
+		if got, err := os.ReadFile(canonical); err != nil || string(got) != "history\n" {
+			t.Fatalf("canonical log = %q, %v", got, err)
+		}
+	})
+	t.Run("pending log is removed", func(t *testing.T) {
+		t.Parallel()
+		l, err := openDaemonLog(t.TempDir(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.close()
+		l.removeIfUncommitted()
+		if _, err := os.Stat(l.path); !os.IsNotExist(err) {
+			t.Fatalf("pending log survived: %v", err)
+		}
+	})
+	t.Run("adopted log is kept", func(t *testing.T) {
+		t.Parallel()
+		l, err := openDaemonLog(t.TempDir(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.close()
+		l.adopt(sessionID)
+		l.removeIfUncommitted()
+		if _, err := os.Stat(l.path); err != nil {
+			t.Fatalf("adopted log was removed: %v", err)
+		}
+	})
+}
+
+func TestDaemonLogCloseReleasesTheHubDescriptor(t *testing.T) {
+	t.Parallel()
+	l, err := openDaemonLog(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.close()
+	if _, err := l.file.WriteString("x"); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("write after close = %v, want os.ErrClosed", err)
+	}
+}
+
+// failingDaemonLogReader yields data once and then err.
+type failingDaemonLogReader struct {
+	data []byte
+	err  error
+}
+
+func (r *failingDaemonLogReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestCopyDaemonLogSnapshotRefusals(t *testing.T) {
+	t.Parallel()
+	errBoom := errors.New("boom")
+	t.Run("negative size", func(t *testing.T) {
+		t.Parallel()
+		err := copyDaemonLogSnapshot(io.Discard, strings.NewReader("x"), -1)
+		if err == nil || errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("negative size error = %v, want a refusal that is not a short copy", err)
+		}
+	})
+	t.Run("read error is returned", func(t *testing.T) {
+		t.Parallel()
+		err := copyDaemonLogSnapshot(io.Discard, &failingDaemonLogReader{err: errBoom}, 10)
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("err = %v, want the reader's error", err)
+		}
+	})
+	t.Run("a source shorter than its captured size is an unexpected EOF", func(t *testing.T) {
+		t.Parallel()
+		var dst bytes.Buffer
+		err := copyDaemonLogSnapshot(&dst, strings.NewReader("short"), 100)
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("err = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+}
+
+func TestWriteDaemonLogSnapshot(t *testing.T) {
+	t.Parallel()
+	snapshot := func(t *testing.T, source []byte) (string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		src := filepath.Join(dir, "source.log")
+		if source != nil {
+			if err := os.WriteFile(src, source, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dst, err := os.CreateTemp(dir, "dst-*.log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = dst.Close() }()
+		if err := writeDaemonLogSnapshot(dst, src); err != nil {
+			return "", err
+		}
+		got, err := os.ReadFile(dst.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(got), nil
+	}
+
+	t.Run("missing source copies nothing", func(t *testing.T) {
+		t.Parallel()
+		got, err := snapshot(t, nil)
+		if err != nil || got != "" {
+			t.Fatalf("snapshot of a missing source = %q, %v", got, err)
+		}
+	})
+	t.Run("small source is copied whole", func(t *testing.T) {
+		t.Parallel()
+		got, err := snapshot(t, []byte("small log\n"))
+		if err != nil || got != "small log\n" {
+			t.Fatalf("snapshot = %q, %v", got, err)
+		}
+	})
+	t.Run("source at the cap is copied whole", func(t *testing.T) {
+		t.Parallel()
+		source := bytes.Repeat([]byte("x"), daemonLogRetainedBytes)
+		got, err := snapshot(t, source)
+		if err != nil || got != string(source) {
+			t.Fatalf("snapshot of %d bytes returned %d bytes, %v", len(source), len(got), err)
+		}
+	})
+	t.Run("oversized source keeps whole trailing lines under a trim notice", func(t *testing.T) {
+		t.Parallel()
+		line := strings.Repeat("y", 99) + "\n"
+		source := strings.Repeat("x", 1000) + "\n" + strings.Repeat(line, daemonLogRetainedBytes/len(line)+10)
+		got, err := snapshot(t, []byte(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) > daemonLogRetainedBytes {
+			t.Fatalf("snapshot is %d bytes, cap is %d", len(got), daemonLogRetainedBytes)
+		}
+		if !strings.HasPrefix(got, daemonLogTrimNotice) {
+			t.Fatalf("snapshot does not open with the trim notice")
+		}
+		kept := strings.TrimPrefix(got, daemonLogTrimNotice)
+		if !strings.HasSuffix(source, kept) || !strings.HasPrefix(kept, line) {
+			t.Fatalf("retained %d bytes are not the source's trailing whole lines", len(kept))
+		}
+	})
+	t.Run("oversized source with no newline keeps its trailing bytes", func(t *testing.T) {
+		t.Parallel()
+		source := strings.Repeat("a", 100) + strings.Repeat("b", daemonLogRetainedBytes)
+		got, err := snapshot(t, []byte(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := strings.TrimPrefix(got, daemonLogTrimNotice)
+		if len(got) != daemonLogRetainedBytes || strings.Trim(kept, "b") != "" {
+			t.Fatalf("snapshot = %d bytes with a non-b byte kept=%v", len(got), strings.Trim(kept, "b") != "")
+		}
+	})
+	t.Run("directory source is an error", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		dst, err := os.CreateTemp(dir, "dst-*.log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = dst.Close() }()
+		if err := writeDaemonLogSnapshot(dst, dir); err == nil {
+			t.Fatal("snapshot of a directory succeeded")
+		}
+	})
 }

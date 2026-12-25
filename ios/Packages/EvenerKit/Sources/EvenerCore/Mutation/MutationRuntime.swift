@@ -148,6 +148,7 @@ public final class MutationRuntime {
 
     private struct WeakSource {
         weak var source: (any MutationThreadSource)?
+        let refused: (@MainActor (String) -> Void)?
     }
 
     public init(store: MutationOutboxStore, connection: any MutationConnection, clock: any SessionClock) {
@@ -161,7 +162,8 @@ public final class MutationRuntime {
                 guard let source = self?.sources[ref]?.source else { return }
                 Task { _ = try? await source.reread() }
             },
-            onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil }
+            onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil },
+            onRefused: { [weak self] record in self?.noteRefused(record) }
         )
     }
 
@@ -208,10 +210,14 @@ public final class MutationRuntime {
     }
 
     /// Lets `source` do the settle reads for `ref`, so the read that settles
-    /// mutations is the one the conversation folds. Held weakly.
-    public func attach(_ source: any MutationThreadSource, to ref: String) {
+    /// mutations is the one the conversation folds. Held weakly. `refused`
+    /// hears the id of each message to `ref` that the hub refused for good
+    /// and that provably did not land.
+    public func attach(
+        _ source: any MutationThreadSource, to ref: String, refused: (@MainActor (String) -> Void)? = nil
+    ) {
         sources[ref]?.source?.observeReadFailures(nil)
-        sources[ref] = WeakSource(source: source)
+        sources[ref] = WeakSource(source: source, refused: refused)
         source.observeReadFailures { [weak self] error in
             self?.recoverTerminalReadFailure(error, for: ref)
         }
@@ -220,6 +226,10 @@ public final class MutationRuntime {
     public func detach(_ ref: String) {
         sources[ref]?.source?.observeReadFailures(nil)
         sources[ref] = nil
+    }
+
+    private func noteRefused(_ record: MutationRecord) {
+        sources[record.targetRef]?.refused?(record.clientMutationId)
     }
 
     /// Whether calls go straight out now.
@@ -326,8 +336,8 @@ public final class MutationRuntime {
             guard isCurrent() else { return }
             settleFailed(targetRef)
             // No later read of a deleted session, or of a history the hub
-            // reports failed for good, can bind a provisional message or
-            // confirm an accepted one; both wait with the refused ones.
+            // reports failed for good, can open the target or confirm an
+            // accepted message; everything waits with the refused ones.
             recoverTerminalReadFailure(error, for: targetRef)
             return
         }
@@ -359,7 +369,12 @@ public final class MutationRuntime {
                 try store.pruneUnlistedAccepted(targetRef, acceptedBefore: readStarted, authoritativeIds: ids)
             } else {
                 // Without a complete projection, a request that went out is
-                // of unknown outcome; it waits for a read that can tell.
+                // of unknown outcome; it waits for a read that can tell. A
+                // Stop that holds an unsent message settles once no daemon
+                // runs the session, because only that message can start one.
+                // Any other Stop stays: the turn it was to end runs again
+                // when the session next starts, and the Stop then ends it.
+                if read.servedWithoutDaemon { try store.settleUnansweredStops(targetRef) }
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)
                 }
@@ -422,7 +437,7 @@ public final class MutationRuntime {
     private func recoverTerminalReadFailure(_ error: any Error, for targetRef: String) {
         guard let refusal = error as? WireCallError, let kind = terminalReadRecovery(refusal) else { return }
         let reason = kind == .orphaned ? nil : refusal.message
-        try? store.refuseProvisional(targetRef, kind: kind, reason: reason)
+        try? store.refuseUnsettled(targetRef, kind: kind, reason: reason)
         try? store.refuseAccepted(targetRef, kind: kind, reason: reason)
     }
 
@@ -485,7 +500,8 @@ public final class MutationRuntime {
             kick(thread.evener.ref)
         } catch let refusal as WireCallError {
             if requested() {
-                _ = try? store.transferToRecovery(send.clientMutationId, kind: .rejected, reason: refusal.message)
+                let moved = try? store.transferToRecovery(send.clientMutationId, kind: .rejected, reason: refusal.message)
+                if let moved, !moved.attempted { noteRefused(moved) }
             }
         } catch {
             settleFailed(source)

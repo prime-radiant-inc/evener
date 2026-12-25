@@ -1,10 +1,11 @@
 import Foundation
 
-/// A hub's origin and the shared credential that opens it. A direct pairing
+/// A hub's origin and the credential that opens it. A direct pairing
 /// link, an approved invitation and a hand-typed address all produce one.
 public struct HubCredential: Sendable, Equatable {
     public let origin: HubOrigin
-    /// The hub's bearer token. Empty only for a hand-typed hub that runs
+    /// The bearer credential: this device's own secret, or the hub's token when
+    /// an older hub paired it. Empty only for a hand-typed hub that runs
     /// without authentication.
     public let token: String
 
@@ -29,7 +30,7 @@ public struct PairingLinkError: Error, Equatable, Sendable {}
 extension HubCredential {
     /// Reads a hub's direct pairing link, `<origin>/auth/<token>`, as the hub
     /// shows it in a QR code or as text (hubedge.AuthURLFor). It carries the
-    /// shared credential, so using it connects with no approval step.
+    /// credential itself, so using it connects with no approval step.
     ///
     /// Follows parsePairingURL in mobile-native/src/connection.ts: the link
     /// must already be in the exact form a browser would keep, so nothing in

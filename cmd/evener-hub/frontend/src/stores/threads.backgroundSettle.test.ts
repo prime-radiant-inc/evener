@@ -3,7 +3,7 @@ import type { AnyNotification } from "@evener/appwire-client";
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import {
@@ -86,14 +86,11 @@ test("settleBackgroundTranscriptsForTests waits for a real in-flight outline wri
     await background.ready;
     // The first outline write is issued a task after the read publishes; drain
     // it so the next write we hold is the one this notification issues.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await settleOutlineWritesForTests();
-    expect(outlineSessionForTests(REF)?.cacheWritten).toBe(true);
+    await vi.waitFor(() => expect(outlineSessionForTests(REF)?.cacheWritten).toBe(true));
     await settleOutlineWritesForTests();
 
     hold = holdNextTranscriptWrite();
     fake.emitNotification(completedFrame(REF, 1));
-    await new Promise((r) => setTimeout(r, 400));
     // The accept path issues the background batch synchronously; wait until the
     // held transaction has been opened and its completion event delivered (the
     // work is durably done yet still in flight for everything awaiting it).

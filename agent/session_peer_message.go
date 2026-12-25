@@ -167,5 +167,5 @@ func peerMessageFrame(m PeerMessage) string {
 		attrs = append(attrs, notificationAttr("project", m.FromProject))
 	}
 	attrs = append(attrs, notificationAttr("message_id", m.ID), notificationAttr("authority", peerMessageAuthority))
-	return "<session-notification " + strings.Join(attrs, " ") + ">\n" + escapeNotificationBody(m.Text) + "\n</session-notification>"
+	return "<agent-peer-message " + strings.Join(attrs, " ") + ">\n" + escapeNotificationBody(m.Text) + "\n</agent-peer-message>"
 }

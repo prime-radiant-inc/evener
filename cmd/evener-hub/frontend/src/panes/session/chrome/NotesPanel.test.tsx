@@ -330,6 +330,27 @@ test("a definite refusal stays visible and keeps its draft across close and reop
   render(<LivePanel sessionRef={model.ref} />);
   expect(editor().value).toBe("failed sentinel");
   expect(screen.getByTestId("shared-notes-error")).toBeTruthy();
+
+  // The daemon stops: the words and the reason they are unsaved stay in view.
+  const patch = (change: Partial<ThreadModel>) =>
+    act(() => {
+      const current = threadsStore.getState().threads.get(model.ref) ?? model;
+      threadsStore.setState({ threads: new Map([[model.ref, { ...current, ...change }]]) });
+    });
+  patch({ status: { type: "ended" } });
+  expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("failed sentinel");
+  expect(screen.getByTestId("shared-notes-error").textContent).toContain("refusal sentinel");
+
+  // It takes notes again: the same draft and error are back in the editor.
+  patch({ status: { type: "idle" } });
+  expect(editor().value).toBe("failed sentinel");
+  expect(screen.getByTestId("shared-notes-error")).toBeTruthy();
+
+  // Once the session holds the same words, nothing is unsaved.
+  patch({ status: { type: "ended" }, humanNote: "failed sentinel" });
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("failed sentinel");
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
 });
 
 beforeEach(() => {
@@ -520,32 +541,47 @@ test("notes panel is read-only when restartRequired: values shown, no editor", (
   expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
 });
 
-// A session under the recovery fence reads as live+idle with the SharedNotes
-// capability retained, so the status/capability gate admits edits the hub
-// refuses until an explicit resume. The panel must fall back to the read-only
-// rendering, and an edit made before the fence arrived must survive so it is
-// still there to retry once the fence clears.
-test("notes panel is read-only under the recovery fence and keeps a dirty draft for retry", () => {
-  const model = testModel({
-    status: { type: "idle" },
-    resumeRequired: true,
-    humanNote: "human hello",
-    agentNote: "agent hello",
-  });
+// The recovery fence reads as live+idle with the SharedNotes capability
+// retained, so it is a case of its own beside the statuses. In every one the
+// hub refuses edits, so the panel is read-only, and the words typed before it
+// stay in view and are still there to edit once the session takes notes again.
+test.each<[string, Partial<ThreadModel>]>([
+  ["ended", { status: { type: "ended" } }],
+  ["closed", { status: { type: "closed" } }],
+  ["not loaded", { status: { type: "notLoaded" } }],
+  ["restart required", { status: { type: "restartRequired" } }],
+  ["fenced for resume", { resumeRequired: true }],
+])("an unsaved draft stays readable while the session is %s and editable after", (_name, unwritable) => {
+  const model = testModel({ humanNote: "human hello", agentNote: "agent hello" });
   threadsStore.setState({ threads: new Map([[model.ref, model]]) });
   syncHumanNote(model.ref, "human hello");
-  editHumanNote(model.ref, "draft written before the fence");
+  editHumanNote(model.ref, "draft written\nbefore the stop");
 
-  const panel = render(<NotesPanelBody sessionRef={model.ref} model={model} />);
-  expect(screen.getByTestId("shared-notes-section")).toBeTruthy();
-  expect(screen.getByTestId("shared-notes-human").textContent).toMatch(/human hello/);
-  expect(screen.getByTestId("shared-notes-agent").textContent).toMatch(/agent hello/);
+  const panel = render(<NotesPanelBody sessionRef={model.ref} model={{ ...model, ...unwritable }} />);
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("draft written\nbefore the stop");
+  expect(screen.getByTestId("shared-notes-agent").textContent).toBe("agent hello");
   expect(screen.queryByRole("textbox", { name: "Human note" })).toBeNull();
+  expect(screen.queryByTestId("shared-notes-error")).toBeNull();
 
-  // An explicit resume clears the fence on the refreshed model; the retained
-  // draft is editable again rather than having been discarded or submitted.
-  panel.rerender(<NotesPanelBody sessionRef={model.ref} model={{ ...model, resumeRequired: false }} />);
-  expect(editor().value).toBe("draft written before the fence");
+  panel.rerender(<NotesPanelBody sessionRef={model.ref} model={model} />);
+  expect(editor().value).toBe("draft written\nbefore the stop");
+});
+
+test("a first unsaved note is not reported as no notes in a read-only session", () => {
+  const model = testModel({ status: { type: "ended" } });
+  syncHumanNote(model.ref, "");
+  editHumanNote(model.ref, "first words");
+  openPanel(model);
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("first words");
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+});
+
+test("a draft with no words leaves the saved note readable in a read-only session", () => {
+  const model = testModel({ status: { type: "ended" }, humanNote: "human hello" });
+  syncHumanNote(model.ref, "human hello");
+  editHumanNote(model.ref, "");
+  openPanel(model);
+  expect(screen.getByTestId("shared-notes-human").textContent).toBe("human hello");
 });
 
 // The whiteboards keep their line breaks (the agent's is a paragraph, a "Now:"

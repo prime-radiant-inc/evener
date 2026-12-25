@@ -326,8 +326,11 @@ extension ThreadSyncState {
             // it can park the ones behind it.
             if active, model.status.type != ThreadStatusValue.active { model.startsDue = [] }
             model.status = status
-            // No push refreshes the work-clock anchor, so it drops at rest.
-            model.activeTurnStartedAt = active ? model.activeTurnStartedAt : nil
+            // Absent (an older daemon's or a descendant's frame) means no
+            // update.
+            if let meters = params.meters { model.apply(meters) }
+            // The work-clock anchor belongs to a running turn.
+            if !active { model.activeTurnStartedAt = nil }
             // A usage-limit wait belongs to one running turn.
             model.quotaResumesAt = active && !replacedTurn ? heldResumesAt : nil
             model.quotaWaitStartedAt = active && !replacedTurn ? heldStamp : nil

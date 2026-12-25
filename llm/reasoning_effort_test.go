@@ -6,7 +6,7 @@ import (
 )
 
 func TestClampReasoningEffort(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	cases := []struct {
 		name      string
 		requested string
@@ -43,6 +43,8 @@ func TestClampReasoningEffort(t *testing.T) {
 			"medium", []string{"low", "high"}, "high"},
 		{"unknown level passes through",
 			"turbo", []string{"low", "medium", "high"}, "turbo"},
+		{"no recognized supported level leaves the request alone",
+			"high", []string{"bogus", "none"}, "high"},
 		{"case-insensitive match",
 			"HIGH", []string{"low", "medium", "high"}, "high"},
 	}
@@ -56,7 +58,7 @@ func TestClampReasoningEffort(t *testing.T) {
 }
 
 func TestReasoningEffortRank(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if ReasoningEffortRank("max") <= ReasoningEffortRank("xhigh") {
 		t.Errorf("max should rank above xhigh: max=%d xhigh=%d", ReasoningEffortRank("max"), ReasoningEffortRank("xhigh"))
 	}
@@ -125,7 +127,7 @@ func TestVouchedEffort(t *testing.T) {
 // explicit off must stay distinguishable from "nothing configured" so the
 // session's default effort never overrides a user who turned thinking off.
 func TestNormalizeReasoningEffort(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	cases := map[string]string{
 		"none": "none", "null": "none", "off": "none", "false": "none", "0": "none",
 		"NONE": "none", "  none  ": "none",
@@ -150,7 +152,7 @@ func TestValidateReasoningEffort_AcceptsNone(t *testing.T) {
 }
 
 func TestReasoningBudget_MinimalAndXHigh(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	if ReasoningBudget("minimal") <= 0 {
 		t.Errorf("ReasoningBudget(minimal) = %d, want a small positive budget", ReasoningBudget("minimal"))
 	}
@@ -160,7 +162,7 @@ func TestReasoningBudget_MinimalAndXHigh(t *testing.T) {
 }
 
 func TestIsOpenAICompatEncryptedReasoning(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	cases := []struct {
 		name string
 		in   string
@@ -190,7 +192,7 @@ func TestIsOpenAICompatEncryptedReasoning(t *testing.T) {
 
 // TestReasoningBudget covers every recognized effort level and the default.
 func TestReasoningBudget(t *testing.T) {
-	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
+	t.Parallel()
 	tests := map[string]int{
 		"minimal": 1024, "low": 1024, "medium": 8192, "high": 32768,
 		"xhigh": 131072, "max": 131072, "unknown": 0, "": 0,

@@ -170,6 +170,10 @@ type clientMutationRecord struct {
 	// the payload names each file by content hash only, so the journal stays
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
+	// reservationReleased is process-local: it marks an in-flight record that
+	// nobody carries out. Until a retry takes it over, it holds none of its
+	// StableQueueEntryIDs and does not keep the daemon from retiring.
+	reservationReleased bool
 }
 
 type clientMutationFailure struct {
@@ -1452,7 +1456,8 @@ func (s *Session) InterruptClientMutation(
 	// those. The turn can settle between this sample and the fence; a Stop
 	// pressed as its turn ended then cancels nothing, which is the outcome it
 	// asked for.
-	sessionRunning := s.WireState() == string(SessionProcessing)
+	// A requested compaction is work to stop as well, with or without a turn.
+	sessionRunning := s.WireState() == string(SessionProcessing) || s.compactionRequested()
 	// The running execution is sampled alongside it for the same reason. Its id
 	// names the turn that is actually cancelled; the durable slot can name a
 	// reserved mutation turn that has not started (#5802).
@@ -1472,7 +1477,7 @@ func (s *Session) InterruptClientMutation(
 			return nil
 		}
 		if sessionIsQuiesced(sessionRunning, snapshot.ActiveTurnID) {
-			rejectClientMutation(record, appwire.Conflict("session is not processing"))
+			rejectClientMutation(record, appwire.TurnNotRunning())
 			return nil
 		}
 		// The fence records the durable name of the mutation this interrupt is
@@ -1569,6 +1574,7 @@ func (s *Session) InterruptClientMutation(
 	}
 	defer lookup.Lease.Release()
 
+	s.stopRequestedCompaction()
 	if cancelAndWait != nil && !s.clientMutations.interruptCallbackCompleted(params.ClientMutationID) {
 		cancelAndWait()
 		current, terminal, err := s.clientMutations.markInterruptCallbackCompleted(lookup.Lease)
@@ -2106,6 +2112,9 @@ type clientMutationStore struct {
 	interruptCallbacksCompleted map[string]struct{}
 	nextOwnerToken              uint64
 	faults                      clientMutationFaults
+	// dirNamed is set once a sync covered the name of the directory the
+	// snapshots are in, which the session may be the first to use.
+	dirNamed bool
 }
 
 type clientMutationLease struct {
@@ -2193,8 +2202,8 @@ func (s *clientMutationStore) executeAtomic(
 		}
 	}
 
+	next := cloneClientMutationSnapshot(s.state)
 	if !exists {
-		next := cloneClientMutationSnapshot(s.state)
 		current = clientMutationRecord{
 			Actor:            request.Actor,
 			ClientMutationID: request.ClientMutationID,
@@ -2216,39 +2225,31 @@ func (s *clientMutationStore) executeAtomic(
 		next = cloneClientMutationSnapshot(next)
 		retainClientMutationJournal(&next, time.Now())
 		current = next.Journal[request.ClientMutationID]
-		next.ConversationRevision = s.state.ConversationRevision + 1
-		if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
-			return clientMutationLookup{}, err
-		}
-		s.commitStateLocked(next)
-		if current.OperationState != clientMutationOperationInFlight {
-			return clientMutationLookup{
-				Disposition: clientMutationDispositionReserved,
-				Record:      cloneClientMutationRecord(current),
-			}, nil
-		}
-		if s.faults.AfterReservation != nil {
-			if err := s.faults.AfterReservation(); err != nil {
-				return clientMutationLookup{}, err
-			}
-		}
 	} else {
-		next := cloneClientMutationSnapshot(s.state)
+		if current.reservationReleased {
+			retakeQueueReservation(&next, &current)
+		}
 		current.AttemptGeneration++
 		next.Journal[request.ClientMutationID] = current
-		next.ConversationRevision = s.state.ConversationRevision + 1
-		if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
+	}
+	next.ConversationRevision = s.state.ConversationRevision + 1
+	if _, err := s.save(next, clientMutationWriteReservation); err != nil {
+		return clientMutationLookup{}, err
+	}
+	s.commitStateLocked(next)
+	if current.OperationState != clientMutationOperationInFlight {
+		return clientMutationLookup{
+			Disposition: clientMutationDispositionReserved,
+			Record:      cloneClientMutationRecord(current),
+		}, nil
+	}
+	if s.faults.AfterReservation != nil {
+		if err := s.faults.AfterReservation(); err != nil {
 			return clientMutationLookup{}, err
-		}
-		s.commitStateLocked(next)
-		if s.faults.AfterReservation != nil {
-			if err := s.faults.AfterReservation(); err != nil {
-				return clientMutationLookup{}, err
-			}
 		}
 	}
 
-	next := cloneClientMutationSnapshot(s.state)
+	next = cloneClientMutationSnapshot(s.state)
 	current = next.Journal[request.ClientMutationID]
 	if effect != nil {
 		if err := effect(&next, &current); err != nil {
@@ -2262,7 +2263,7 @@ func (s *clientMutationStore) executeAtomic(
 		return clientMutationLookup{}, err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed {
 		s.commitStateLocked(next)
 	}
@@ -2334,13 +2335,14 @@ func (s *clientMutationStore) reservePrepared(
 			}
 		}
 	}
+	record.reservationReleased = false
 	record.AttemptGeneration++
 	next.Journal[request.ClientMutationID] = record
 	next = cloneClientMutationSnapshot(next)
 	retainClientMutationJournal(&next, time.Now())
 	record = next.Journal[request.ClientMutationID]
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	if _, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteReservation, s.faults); err != nil {
+	if _, err := s.save(next, clientMutationWriteReservation); err != nil {
 		return clientMutationLookup{}, err
 	}
 	s.commitStateLocked(next)
@@ -2410,7 +2412,7 @@ func (s *clientMutationStore) update(lease *clientMutationLease, mutate func(*cl
 	}
 
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed {
 		s.commitStateLocked(next)
 	}
@@ -2612,7 +2614,7 @@ func (s *clientMutationStore) mutate(mutate func(*clientMutationSnapshot) error)
 		return err
 	}
 	next.ConversationRevision = s.state.ConversationRevision + 1
-	renamed, err := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, next, clientMutationWriteEffect, s.faults)
+	renamed, err := s.save(next, clientMutationWriteEffect)
 	if renamed {
 		s.commitStateLocked(next)
 	}

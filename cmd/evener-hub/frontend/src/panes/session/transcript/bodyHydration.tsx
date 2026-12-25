@@ -6,6 +6,7 @@
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 import { type BodyHydrator, layerHydratedItem, layerHydratedTurns } from "../../../stores/bodyHydrator";
+import { EmptyState } from "../../../widgets";
 
 const BodyHydrationContext = createContext<BodyHydrator | undefined>(undefined);
 
@@ -45,6 +46,22 @@ export function useHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefi
   const snapshot = useCallback(() => hydrator?.layerItem(item, false) ?? item, [hydrator, item]);
   useSyncExternalStore(subscribe, snapshot, snapshot);
   return layerHydratedItem(item, hydrator);
+}
+
+/** Whether this row still lacks its body and the hub said there is none.
+ * Takes the layered item, so a body that arrives anyway outranks the answer. */
+export function useBodyMissing(hydratedItem: ItemModel, hydrator: BodyHydrator | undefined): boolean {
+  const subscribe = useBodySubscription(hydrator);
+  const snapshot = useCallback(
+    () => hydratedItem.bodyOmitted === true && hydrator?.isMissing(hydratedItem) === true,
+    [hydrator, hydratedItem],
+  );
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** What an open row shows in place of a body the hub does not have. */
+export function MissingBody() {
+  return <EmptyState size="compact" title="This step is no longer in the transcript" reason="unavailable" />;
 }
 
 /**

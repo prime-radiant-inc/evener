@@ -7,7 +7,9 @@ import { execFileSync } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
 import { sourceTreeDigest, gitEnvironment } from './artifacts.mjs';
 
-const hash = b => createHash('sha256').update(b).digest('hex');
+export const hash = b => createHash('sha256').update(b).digest('hex');
+// The 24 checkpoints written out here, so a change to the production matrix fails.
+export const required = ['receipt','daily','configuration','extensions'].flatMap(scenario => ['cli','web'].flatMap(surface => ['entry','action','verified'].map(checkpoint => ({scenario,surface,checkpoint}))));
 // Cached buffers stay private. Return copies so callers cannot mutate the cache.
 const pngCache = new Map();
 
