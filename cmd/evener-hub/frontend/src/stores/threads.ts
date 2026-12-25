@@ -82,6 +82,7 @@ import {
   resolvePendingEscalation,
   retireThreadSubscriptions,
   SHUT_DOWN_STATUSES,
+  StoreMessageError,
   servedWithoutDaemon,
   type ThreadSubscriptionLease,
   UnansweredForks,
@@ -5435,6 +5436,25 @@ function waitsForConnection(client: AppwireClientLike, intent: MutationIntent): 
   return connectsByItself(client) && MESSAGE_METHODS.has(intent.method) && intent.preserveComposer !== true;
 }
 
+// Whether a due note save must keep waiting in its draft: the client is away,
+// the session's read on this connection has not landed, or the session takes no
+// notes now. An ended or deleted session never takes the note, so its save goes
+// on and is refused.
+export function noteSaveWaits(ref: string): boolean {
+  const state = threadsStore.getState();
+  const model = trackedThreadModel(ref);
+  if (state.deletedRefs.has(ref) || model?.status.type === "ended" || model?.status.type === "closed") return false;
+  return (
+    connectionStore.getState().client?.state !== "ready" ||
+    !dispatchReplayGateOpen(ref) ||
+    // A failed read is being retried, so the model is from before it.
+    ownedThreadHydrations.has(ref) ||
+    !displayConfirmedLive(model) ||
+    !canWriteSharedNotes(model) ||
+    isRecoveryFenced(state.restartBlockingObligations.has(ref) || state.stoppingRefs.has(ref))
+  );
+}
+
 // The direct-dispatch admission for a composer send with no durable row behind
 // it, shared by the two callers that may take that path: the storage-failure
 // fallback in enqueueMutationIntent and its no-IndexedDB branch. It re-earns the
@@ -9767,7 +9787,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
 
   async setHumanNote(ref, note, expectedInstanceId, onCommitted) {
     const model = trackedThreadModel(ref);
-    if (!canWriteSharedNotes(model)) throw new Error("Session cannot accept notes");
+    if (!canWriteSharedNotes(model)) throw new StoreMessageError("Session cannot accept notes");
     const instanceId = threadInstanceID(model) ?? "";
     if (expectedInstanceId !== undefined && expectedInstanceId !== instanceId)
       throw new Error("Session instance changed");
