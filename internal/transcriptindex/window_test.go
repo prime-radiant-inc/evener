@@ -108,23 +108,29 @@ func assertSampledWindows(t testing.TB, x *Index, path string) {
 	}
 }
 
-// assertAllCandidates pages through every item, newest page first, and
-// requires the whole list to equal the reference of the transcript at path.
-func assertAllCandidates(t testing.TB, x *Index, path string) {
+// allCandidates pages through everything x holds, from the latest item back.
+func allCandidates(t testing.TB, x *Index) []appitempaging.TranscriptItemCandidate {
 	t.Helper()
-	want := referenceCandidates(t, path)
-	var got []appitempaging.TranscriptItemCandidate
+	var all []appitempaging.TranscriptItemCandidate
 	window, err := x.Latest(appwire.TranscriptItemPageLimit)
 	for {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(append([]appitempaging.TranscriptItemCandidate(nil), window.Candidates...), got...)
+		all = append(append([]appitempaging.TranscriptItemCandidate(nil), window.Candidates...), all...)
 		if !window.HasOlder {
-			break
+			return all
 		}
 		window, err = x.Before(window.Candidates[0].Position, appwire.TranscriptItemPageLimit)
 	}
+}
+
+// assertAllCandidates pages through every item, newest page first, and
+// requires the whole list to equal the reference of the transcript at path.
+func assertAllCandidates(t testing.TB, x *Index, path string) {
+	t.Helper()
+	want := referenceCandidates(t, path)
+	got := allCandidates(t, x)
 	if len(want) == 0 {
 		want = nil
 	}

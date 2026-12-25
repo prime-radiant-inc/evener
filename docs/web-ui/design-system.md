@@ -5,11 +5,8 @@ system for the React + CSS Modules frontend under `cmd/evener-hub/frontend/src/`
 The real `/dev/widgets`, `/dev/type`, and `/dev/surfaces` galleries show it in both themes.
 
 **Platform scope.** This guide governs the web frontend, including its phone browser
-layout. The native iPhone app is governed by [mobile-native/DESIGN.md](../../mobile-native/DESIGN.md)
-and its [native tokens](../../mobile-native/src/design/tokens.ts). Both clients render the
-one palette in [the shared palette source](../../appwire-client/typescript/palette.ts); the native tokens alias its
-roles onto the phone's surface vocabulary, so the palette and its semantic meanings are
-shared rather than transcribed twice. Typography, geometry, and navigation remain
+layout. The native iPhone app is governed by the [Swift app guide](../../ios/README.md).
+The web's one palette is [the shared palette source](../../appwire-client/typescript/palette.ts). Typography, geometry, and navigation remain
 platform-native: do not copy this guide's type sizes, radii, or breakpoint rules literally
 onto iOS. The native app uses neutral light/dark surfaces, SF interface text, optional
 Source Serif reading text, Menlo evidence, and native stacks and sheets.
@@ -1939,7 +1936,7 @@ reopening the Rail closes Overview so the center column stays readable.
 ### Duo edge-gutter symmetry
 
 Both the Home Screen PWA (`src/shell/mobile/EdgeGutterRail.tsx`) and the native
-iOS host (`mobile-native/src/hubWeb/SessionHeader.tsx` `EdgeSessionToolbar`)
+iOS host (`EdgeSessionToolbar`, in earlier WebKit iPhone builds)
 anchor actions at the bottom of the reserved free side edge with identical slot
 order. The `SidebarIcon` control stays stationary in the bottom-most slot across
 closed, open drawer, and Overview states: in reader, navigation, and drawer

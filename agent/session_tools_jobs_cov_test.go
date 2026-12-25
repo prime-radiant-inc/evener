@@ -93,7 +93,7 @@ func TestDefaultJobPhase(t *testing.T) {
 		t.Fatalf("nil: %q", got)
 	}
 	// Terminal record.
-	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "" {
+	if got := defaultJobPhase(&jobstore.JobRecord{Status: jobstore.StatusCompleted, Type: jobstore.JobShell, Phase: "custom"}); got != "" {
 		t.Fatalf("terminal: %q", got)
 	}
 	// Non-terminal with explicit phase.

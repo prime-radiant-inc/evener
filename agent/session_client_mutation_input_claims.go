@@ -565,7 +565,7 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 			return nil
 		}
 		if sessionIsQuiesced(sample.Running, snapshot.ActiveTurnID) {
-			rejectClientMutation(record, appwire.Conflict("session is not processing"))
+			rejectClientMutation(record, appwire.TurnNotRunning())
 			return nil
 		}
 		target := snapshot.ActiveTurnID
