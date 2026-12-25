@@ -151,7 +151,11 @@ func (r *Runner) reopenPhones() {
 		if v == nil {
 			continue
 		}
-		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.State == "sending" || x.State == "waiting" })
+		accepted := r.accepted()
+		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool {
+			// What a daemon has taken only waits for its turn, whoever sent it.
+			return (x.State == "sending" || x.State == "waiting") && !slices.ContainsFunc(markersIn(x.Text), func(m string) bool { return accepted[m] })
+		})
 		if stuck {
 			r.W.fault("stuck", c.ID+" keeps a message to itself since its storage failed")
 		}
