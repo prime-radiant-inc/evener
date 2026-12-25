@@ -1048,9 +1048,11 @@ the change does not reach it; anything it cannot place runs every lane.
 
 Each changed path is one of four kinds:
 
-- **Paths that steer every lane** run everything: `go.mod`, `go.sum`,
-  `go.work` and `go.work.sum` anywhere, `.tool-versions`, the `Makefile` and
-  `make/`, `.github/`, and `scripts/`.
+- **Paths that steer every lane** run everything: `.tool-versions`, the
+  `Makefile` and `make/`, `.github/`, `scripts/`, and in any directory `go.mod`,
+  `go.sum`, `go.work`, `go.work.sum`, `.gitattributes` (which changes what Git
+  checks out of files that are the same) and the marks of other version control
+  systems (`.hg`, `.svn`, `.fslckout`, `_FOSSIL_`), on which `go build` fails.
 - **A workspace package's Go source** runs the lanes that compile or analyze
   every package (`static-build`, `lint-golangci`, `lint-tagged`,
   `fuzz-checks`) and every lane that runs a package the change reaches. A
@@ -1095,8 +1097,10 @@ the root to build binaries and walk session state. The root module's lanes
 therefore run for every change; a change in the
 TypeScript trees reaches the hub anyway, which embeds the frontend. The agent
 and other modules' lanes run only for a change that reaches their packages or
-the dev binary, which runs their tests, so a TypeScript-only change skips
-`race-module-shards` and `tests / nonroot`.
+the dev binary, which runs their tests. That binary also holds the web gate and
+the repository audits, whose source names the TypeScript trees, so a
+TypeScript-only change runs `race-module-shards` and `tests / nonroot` as well,
+although none of their tests reads it.
 `native` and `api-package` skip on a Go-only change that no TypeScript names,
 `web-unit` too when that change also misses the dev binary the web gate runs
 on, and the Go lint lanes (`lint-golangci`, `lint-tagged`, `fuzz-checks`)
@@ -1192,13 +1196,17 @@ says `unresolved` and not `missed`.
 differences. A path in a tree no lane compiles (`docs`, `docs-site`, `ios`,
 `specs`, `test/scenarios`, and documents at the repository root) is read by the
 lanes whose Go or TypeScript source names it or a directory holding it, not by
-every lane. `web-unit` and `web-browser` build commands and run none of their
-tests, so those tests are not read. The lanes whose tests the dev binary runs
-read what it is built from. `lint-repository` and `go-dependency-review` read
-everything. A file that a `//go:embed` pattern takes in is read by every lane
-that builds the embedding package and by the Go source lanes, whatever kind of
-file it is. A symbolic link, what it leads to, a submodule, and
-`cmd/evener-cilanes` and `cmd/evener-gate` are read by every lane.
+every lane. TypeScript names a Go file by how its path ends, since a path is
+often joined from parts: `"x.go"` alone names every file of that name. A path
+that a template completes, such as `docs/on-${name}.md`, names its directory.
+`web-unit` and `web-browser` build commands and run none of their tests, so
+those tests are not read. The lanes whose tests the dev binary runs read
+whatever the packages in that binary are built from or name, the TypeScript
+trees among them. `lint-repository` and `go-dependency-review` read everything.
+A file that a `//go:embed` pattern takes in is read by every lane that builds
+the embedding package and by the Go source lanes, whatever kind of file it is. A
+symbolic link, what it leads to, a submodule, C or assembly source beside Go
+source, and `cmd/evener-cilanes` and `cmd/evener-gate` are read by every lane.
 
 **What is not known** could be a failure. What is not known of one run matters
 only where that run would:
@@ -1276,10 +1284,14 @@ pass expires and why the shadow comes first.
 | A failed run is being run again when the index is written | `TestTheIndexKeepsWhatCanStillMatter` |
 | A deleted test, a new file in a listed directory, a deleted embed, an import of a deleted package | `TestAPathOnlyOneTreeHasCountsAgainstAResult`, `TestEitherTreesRulesSayWhetherAResultHolds` |
 | An embedded file that is not source to its own directory, or a quoted pattern | `TestEmbeddedFileRunsTheEmbeddingPackagesLanes`, `TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes` |
+| TypeScript reads a Go file or a document by a path it joins from parts | `TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes`, `TestFileInAReadTreeRunsOnlyTheLanesThatNameIt` |
+| A file that is not Go source steers Git or the go command | `TestFilesThatSteerGitOrTheGoCommandRunEveryLaneFromAnyDirectory`, `TestSourceInOtherLanguagesRunsEveryLaneOnlyBesideGoSource` |
 | The program that runs a lane's tests changes | `TestDevBinaryDependencyRunsTheLanesItRuns` |
+| A lane runs tests of another lane's package | `TestTheSandboxPackageRunsTheRootTestLane` |
 | A symbolic link, a submodule or a file's mode | `TestEveryLaneReadsWhatALinkLeadsTo`, `TestEveryLaneReadsASubmodulesCommit`, `TestAChangedModeCountsAgainstAResult` |
 | A run of a fork, of another workflow or of a pull request claims a pass | `TestOnlyTheRepositorysOwnRunsProve`, `TestOnlyMainsOwnRunLeavesAnIndex` |
-| A tree changes the workflow, the scripts or the gate itself | `TestATreeWithItsOwnMachineryReusesNothing` |
+| A tree changes the workflow, the scripts or the gate's rules | `TestATreeWithItsOwnMachineryReusesNothing` |
+| A tree changes the gate so that it no longer looks at that | open; the gate must be built from main's commit |
 | Part of a matrix has not passed, or two jobs share a name | `TestALaneSplitIntoPartsNeedsEveryPart`, `TestAWorkflowWhereTwoJobsShareALanesNameIsNotJudged` |
 | An answer of GitHub's is cut short, or a clock is wrong | `TestWithoutEveryAnswerEveryCheckRuns`, `TestWhatIsUnknownOfARunStaysWithItsFiles`, `TestAPassFromTheFutureIsNoPass` |
 | There are more runs than GitHub lists at once | `TestABusyWeekIsListedWhole` |

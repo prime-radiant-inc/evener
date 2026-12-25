@@ -268,6 +268,21 @@ func TestToolchainAndBuildFilesRunEveryLane(t *testing.T) {
 	}
 }
 
+// Git writes a checkout as .gitattributes says, so one changes what lanes see
+// in files whose blobs stay the same. The go command looks for the marks of
+// other version control systems above each command it builds, and fails on one
+// inside a Git repository.
+func TestFilesThatSteerGitOrTheGoCommandRunEveryLaneFromAnyDirectory(t *testing.T) {
+	for _, dir := range []string{"docs", "cmd/evener-hub/frontend/src", "agent/leaf"} {
+		for _, name := range []string{".gitattributes", ".hg/store", ".svn/entries", ".fslckout", "_FOSSIL_"} {
+			changed := dir + "/" + name
+			t.Run(changed, func(t *testing.T) {
+				requireRuns(t, reach(t, changed), allLaneIDs()...)
+			})
+		}
+	}
+}
+
 // Go source that is not a workspace package's own source is read as data or
 // built as a fixture, so nothing proves which lane it reaches.
 func TestGoSourceOutsideWorkspacePackagesRunsEveryLane(t *testing.T) {
@@ -284,6 +299,25 @@ func TestGoSourceOutsideWorkspacePackagesRunsEveryLane(t *testing.T) {
 	}
 }
 
+// The go command compiles C, assembly and the like beside a package's Go
+// source, and a package it cannot compile them for does not load. Away from Go
+// source they are files like any other.
+func TestSourceInOtherLanguagesRunsEveryLaneOnlyBesideGoSource(t *testing.T) {
+	example := map[string]string{"docs/examples/server/main.go": "package main\n\nfunc main() {}\n"}
+	for _, changed := range []string{
+		"docs/examples/server/add.c",
+		"docs/examples/server/add_amd64.s",
+		"docs/examples/server/add.syso",
+		"cmd/evener-hub/frontend/src/dev/fixtures/add.cpp",
+	} {
+		t.Run(changed, func(t *testing.T) {
+			requireRuns(t, reachWith(t, example, changed), allLaneIDs()...)
+		})
+	}
+	requireRuns(t, reachWith(t, example, "docs/examples/add.c"))
+	requireRuns(t, reachWith(t, example, "docs/examples/server/README.md"))
+}
+
 // The Go source lanes analyze or compile every package, so any Go change
 // runs them.
 var goSourceLanes = []string{"static-build", "lint-golangci", "lint-tagged", "fuzz-checks"}
@@ -294,6 +328,16 @@ func TestLeafAgentPackageRunsOnlyTheAgentModuleLanes(t *testing.T) {
 		"tests-parts/nonroot",
 		"race-module-shards/agent-1", "race-module-shards/agent-2",
 	}, goSourceLanes...)...)
+}
+
+// The root lane runs agent/sandbox's tests of a real sandbox beside its own
+// module's.
+func TestTheSandboxPackageRunsTheRootTestLane(t *testing.T) {
+	for _, changed := range []string{"agent/sandbox/sandbox.go", "agent/sandbox/sandbox_test.go"} {
+		if !reachWith(t, map[string]string{"agent/sandbox/sandbox.go": "package sandbox\n"}, changed).runs("tests-parts/root") {
+			t.Errorf("%s does not run it", changed)
+		}
+	}
 }
 
 // The hub imports agent/session and cmd/evener imports the hub, so a change
@@ -669,6 +713,9 @@ func TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes(t *testing.T) {
 	for name, reader := range map[string]map[string]string{
 		"raw import from the file": {"appwire-client/typescript/src/leaf.test.ts": "import leafGo from \"../../../agent/leaf/leaf.go?raw\";\n"},
 		"path from the tree":       {"mobile-native/src/leaf.test.ts": "const s = readFileSync(path.resolve(process.cwd(), '../agent/leaf/leaf.go'), 'utf8');\n"},
+		"segments of a join":       {"mobile-native/src/leaf.test.ts": "const s = readFileSync(join(root, \"agent\", \"leaf\", \"leaf.go\"), \"utf8\");\n"},
+		"end of a template":        {"mobile-native/src/leaf.test.ts": "const s = readFileSync(`${root}/leaf/leaf.go`, \"utf8\");\n"},
+		"name made in a template":  {"mobile-native/src/leaf.test.ts": "const s = readFileSync(join(dir, `${name}af.go`), \"utf8\");\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireRuns(t, reachWith(t, reader, "agent/leaf/leaf.go"), append(leafLanes, typeScriptLanes...)...)
@@ -736,6 +783,10 @@ func TestFileInAReadTreeRunsOnlyTheLanesThatNameIt(t *testing.T) {
 		"TypeScript that reads files breaks off at the tree": {
 			map[string]string{"mobile-native/src/guide.test.ts": "import fs from \"node:fs\";\nfs.readFileSync(`../docs/${name}`);\n"},
 			"docs/guide.md", typeScriptLanes,
+		},
+		"TypeScript that reads files makes up a name in its directory": {
+			map[string]string{"mobile-native/src/guide.test.ts": "import fs from \"node:fs\";\nfs.readFileSync(`../docs/guides/on-${name}.md`);\n"},
+			"docs/guides/on-start.md", typeScriptLanes,
 		},
 		"TypeScript globs a directory holding it": {
 			map[string]string{"mobile-native/src/guide.test.ts": "import { globSync } from \"glob\";\nglobSync(\"../docs/*.md\");\n"},

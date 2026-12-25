@@ -132,6 +132,9 @@ type sourceFacts struct {
 	Imports []string
 	// Names are the strings that could name a path.
 	Names []string
+	// GoEndings are the ends of the paths of the Go files that TypeScript
+	// source names.
+	GoEndings []string
 	// Embeds are the patterns of the file's //go:embed lines.
 	Embeds []string
 	// Walks reports a call that walks a directory tree.

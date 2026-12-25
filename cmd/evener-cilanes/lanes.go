@@ -108,5 +108,12 @@ var everyLanePaths = []string{
 	"scripts",
 }
 
-// everyLaneBaseNames are file names that steer every lane wherever they sit.
-var everyLaneBaseNames = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
+// everyLaneNames are the names of files and directories that steer every lane
+// wherever they sit: the Go module graph; .gitattributes, by which Git changes
+// what it writes of files whose blobs stay the same; and the marks of the other
+// version control systems, on which the go command fails inside a Git repository.
+var everyLaneNames = []string{
+	"go.mod", "go.sum", "go.work", "go.work.sum",
+	".gitattributes",
+	".hg", ".svn", ".fslckout", "_FOSSIL_",
+}

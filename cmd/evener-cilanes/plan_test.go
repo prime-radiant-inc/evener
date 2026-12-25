@@ -208,6 +208,21 @@ func TestToolchainAndBuildFilesRunEveryLane(t *testing.T) {
 	}
 }
 
+// Git writes a checkout as .gitattributes says, so one changes what lanes see
+// in files whose blobs stay the same. The go command looks for the marks of
+// other version control systems above each command it builds, and fails on one
+// inside a Git repository.
+func TestFilesThatSteerGitOrTheGoCommandRunEveryLaneFromAnyDirectory(t *testing.T) {
+	for _, dir := range []string{"docs", "cmd/evener-hub/frontend/src", "agent/leaf"} {
+		for _, name := range []string{".gitattributes", ".hg/store", ".svn/entries", ".fslckout", "_FOSSIL_"} {
+			changed := dir + "/" + name
+			t.Run(changed, func(t *testing.T) {
+				requireRuns(t, planFixture(t, changed), allLaneIDs()...)
+			})
+		}
+	}
+}
+
 // Go source that is not a workspace package's own source is read as data or
 // built as a fixture, so nothing proves which lane it reaches.
 func TestGoSourceOutsideWorkspacePackagesRunsEveryLane(t *testing.T) {

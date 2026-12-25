@@ -26,10 +26,13 @@ type workspace struct {
 	// they list its tracked files, or walk from its root. No name says which
 	// files they read, so every change reaches them.
 	wholeTreeTesters map[string]bool
-	// namedByTypeScript are the Go files, the files and directories of read
-	// trees, and the directories a glob for either searches, that
+	// goNamedByTypeScript are the ends of the paths of the Go files that
 	// TypeScript-tree code names, such as tests that read Go source to pin its
 	// constants.
+	goNamedByTypeScript []string
+	// namedByTypeScript are the files and directories of read trees, and the
+	// directories a glob for those or for Go files searches, that
+	// TypeScript-tree code names.
 	namedByTypeScript map[string]bool
 	// linked are the paths the tree's symbolic links lead to, and its links
 	// and submodules themselves. A link gives its target a second path the
@@ -61,9 +64,21 @@ var (
 	globsFiles = regexp.MustCompile(`\bglob|ls-files`)
 )
 
+// goEnding is how the path of a Go file ends that source names. The rest may
+// be in other strings that are joined to this one, or be put into a template,
+// so a bare "x.go" names every file of that name.
+func goEnding(name string) string {
+	ending := name[strings.LastIndex(name, "}")+1:]
+	if ending == name || strings.HasPrefix(ending, "/") {
+		return path.Clean("/" + ending)
+	}
+	return ending
+}
+
 // readTypeScript finds the Go files and the read-tree paths TypeScript-tree
 // source names. A path that breaks off at the read tree itself ("docs/" or
-// `docs/${name}`) names all of it in source that reads files, and a glob
+// `docs/${name}`) names all of it in source that reads files, one that breaks
+// off in a file's name (`docs/on-${name}.md`) names its directory, and a glob
 // names the directory it searches in source that globs them.
 func readTypeScript(data []byte) (sourceFacts, error) {
 	var facts sourceFacts
@@ -76,14 +91,24 @@ func readTypeScript(data []byte) (sourceFacts, error) {
 		}
 		return found
 	}
-	names := append(find(cilanes.GoFileLiteral, ".go"), find(readTreeJoin, readTrees...)...)
+	goFiles, names := find(cilanes.GoFileLiteral, ".go"), find(readTreeJoin, readTrees...)
 	inTrees := find(readTreeLiteral, append([]string{".md"}, readTrees...)...)
-	if len(names)+len(inTrees) == 0 {
+	if len(goFiles)+len(names)+len(inTrees) == 0 {
 		return facts, nil
+	}
+	for _, named := range goFiles {
+		if strings.Contains(named, "*") {
+			names = append(names, named)
+		} else {
+			facts.GoEndings = append(facts.GoEndings, goEnding(named))
+		}
 	}
 	reads := readsFiles.Match(data)
 	for _, named := range inTrees {
-		named, _, _ = strings.Cut(named, "${")
+		named, _, inTemplate := strings.Cut(named, "${")
+		if inTemplate && !strings.HasSuffix(named, "/") {
+			named = path.Dir(named)
+		}
 		if reads || !slices.Contains(readTrees, path.Clean(named)) {
 			names = append(names, named)
 		}
@@ -112,6 +137,7 @@ func (ws *workspace) readNamedByTypeScript(t *tree) error {
 		return err
 	}
 	for _, file := range sources {
+		ws.goNamedByTypeScript = append(ws.goNamedByTypeScript, facts[file].GoEndings...)
 		for _, name := range facts[file].Names {
 			for _, base := range []string{path.Dir(file), cilanes.TypeScriptTreeOf(file), "."} {
 				if named := path.Join(base, name); !strings.HasPrefix(named, "../") {
@@ -120,6 +146,8 @@ func (ws *workspace) readNamedByTypeScript(t *tree) error {
 			}
 		}
 	}
+	slices.Sort(ws.goNamedByTypeScript)
+	ws.goNamedByTypeScript = slices.Compact(ws.goNamedByTypeScript)
 	return nil
 }
 

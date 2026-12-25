@@ -62,6 +62,7 @@ const (
 	hubPackage           = "cmd/evener-hub"
 	runtimeBinaryPackage = "cmd/evener"
 	devBinaryPackage     = "cmd/evener-dev/bin"
+	sandboxPackage       = "agent/sandbox"
 )
 
 func isPackage(only string) func(string, string) bool {
@@ -75,8 +76,9 @@ func isPackage(only string) func(string, string) bool {
 // build compiles the frontend into the hub. The matrix lanes mirror make
 // test's TEST_SCOPE and make test-race's RACE_SCOPE and RACE_ROOT_PART, and
 // race-module-shards splits the agent module across two cells by
-// RACE_AGENT_PART; the dev binary runs the tests of them all. make fuzz
-// replays the seed corpus in every module.
+// RACE_AGENT_PART; the dev binary runs the tests of them all. The root cell of
+// tests-parts also runs agent/sandbox's tests that need a real bwrap. make
+// fuzz replays the seed corpus in every module.
 var catalog = []lane{
 	{job: "web-unit", typeScript: true, builds: []string{devBinaryPackage}, provedBy: strictRuns},
 	{job: "web-browser", typeScript: true, builds: []string{runtimeBinaryPackage, devBinaryPackage}, provedBy: anyRun},
@@ -93,7 +95,7 @@ var catalog = []lane{
 	{job: "race-module-shards", cell: "agent-1", runsPackage: cilanes.InModule("agent"), builds: []string{devBinaryPackage}, provedBy: anyRun},
 	{job: "race-module-shards", cell: "agent-2", runsPackage: cilanes.InModule("agent"), builds: []string{devBinaryPackage}, provedBy: anyRun},
 	{job: "race-module-shards", cell: "nonagent", runsPackage: cilanes.OutsideModules(".", "agent"), builds: []string{devBinaryPackage}, provedBy: anyRun},
-	{job: "tests-parts", cell: "root", runsPackage: cilanes.InModule("."), builds: []string{devBinaryPackage}, provedBy: strictRuns},
+	{job: "tests-parts", cell: "root", runsPackage: func(dir, m string) bool { return m == "." || dir == sandboxPackage }, builds: []string{devBinaryPackage}, provedBy: strictRuns},
 	{job: "tests-parts", cell: "nonroot", runsPackage: cilanes.OutsideModules("."), builds: []string{devBinaryPackage}, provedBy: strictRuns},
 	{job: "hub-integration", runsPackage: isPackage(hubPackage), provedBy: anyRun},
 	{job: "fuzz", runsPackage: func(string, string) bool { return true }, provedBy: anyRun},

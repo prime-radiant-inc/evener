@@ -21,9 +21,9 @@ import (
 // Where the other tree is the same at every one of them, the lane does there
 // what it does here, whatever else the other tree holds.
 //
-// A path that steers every lane, that a symbolic link leads to, or that no
-// rule below places, is read by every lane. The rest are placed by what they
-// are:
+// A path that steers every lane, that a symbolic link leads to, that the go
+// command compiles though it is no Go source, or that no rule below places, is
+// read by every lane. The rest are placed by what they are:
 //
 //   - A workspace package's Go source is read by the Go source lanes, and by
 //     every lane that runs or builds a package depending on it.
@@ -34,17 +34,19 @@ import (
 //   - A path that a //go:embed pattern takes in is part of its package's build,
 //     whatever else it is, and read by the Go source lanes.
 //   - A path TypeScript source names, or one in a directory it names, is read
-//     by the TypeScript lanes.
+//     by the TypeScript lanes. A Go file is named by the end of its path, and so
+//     more files may be than are meant.
 //
 // A whole-tree lane, and a lane that runs a package whose tests read the
 // whole repository, reads every file.
 func (ws *workspace) lanesReading(file string) []bool {
 	tree := treeOf(file)
 	pkgDir, isPackageSource := ws.PackageSource(file)
-	if steersEveryLane(file) || ws.isLinked(file) || (strings.HasSuffix(file, ".go") && !isPackageSource) || (tree == "" && !isPackageSource) {
+	if steersEveryLane(file) || ws.isLinked(file) || ws.isCompiledIntoGo(file) || (strings.HasSuffix(file, ".go") && !isPackageSource) || (tree == "" && !isPackageSource) {
 		return ws.lanesWhere("every", func(lane) bool { return true }, nil, nil)
 	}
-	typeScript := cilanes.TypeScriptTreeOf(file) != ""
+	typeScript := cilanes.TypeScriptTreeOf(file) != "" ||
+		slices.ContainsFunc(ws.goNamedByTypeScript, func(ending string) bool { return strings.HasSuffix("/"+file, ending) })
 	for p := file; !typeScript && p != "."; p = path.Dir(p) {
 		typeScript = ws.namedByTypeScript[p]
 	}
@@ -79,6 +81,17 @@ func (ws *workspace) lanesReading(file string) []bool {
 	return ws.lanesWhere(class, func(l lane) bool {
 		return l.wholeTree || (l.goSource && isSource) || (l.typeScript && typeScript)
 	}, buildSeeds, testSeeds)
+}
+
+// compiledIntoGo are the kinds of file, besides Go source, that the go command
+// compiles into the package they lie beside.
+var compiledIntoGo = []string{
+	".c", ".cc", ".cpp", ".cxx", ".f", ".F", ".for", ".f90", ".h", ".hh", ".hpp", ".hxx", ".m",
+	".s", ".S", ".sx", ".swig", ".swigcxx", ".syso",
+}
+
+func (ws *workspace) isCompiledIntoGo(file string) bool {
+	return ws.packages[path.Dir(file)] != nil && slices.Contains(compiledIntoGo, path.Ext(file))
 }
 
 // lanesWhere reports which lanes match, or run or build a package that a

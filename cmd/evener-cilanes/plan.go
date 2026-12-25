@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 )
@@ -123,8 +122,10 @@ func planLanes(ws *workspace, changed []string) plan {
 // SteersEveryLane reports whether a change to file runs every lane, whatever
 // the workspace holds.
 func SteersEveryLane(file string) bool {
-	if slices.Contains(everyLaneBaseNames, path.Base(file)) {
-		return true
+	for name := range strings.SplitSeq(file, "/") {
+		if slices.Contains(everyLaneNames, name) {
+			return true
+		}
 	}
 	return slices.ContainsFunc(everyLanePaths, func(p string) bool { return AtOrUnder(file, p) })
 }
