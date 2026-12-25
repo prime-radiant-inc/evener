@@ -3953,6 +3953,12 @@ export interface PendingMutation {
   projectionState: string;
 }
 
+export interface PendingMutationsChangedParams {
+  threadId: string;
+  ref: string;
+  pendingMutations: PendingMutation[];
+}
+
 export interface PendingQuestion {
   question: string;
   options?: string[];
@@ -7663,6 +7669,7 @@ export const NOTIFICATION_NAMES = [
   "thread/status/changed",
   "thread/queueChanged",
   "thread/conversation-provenance/changed",
+  "thread/pending-mutations/changed",
   "evener/thread/name/changed",
   "thread/model/changed",
   "thread/reasoning-effort/changed",
@@ -8330,6 +8337,7 @@ export interface NotificationTypes {
   "thread/status/changed": ThreadStatusChangedParams;
   "thread/queueChanged": ThreadQueueChangedParams;
   "thread/conversation-provenance/changed": ConversationProvenanceChangedParams;
+  "thread/pending-mutations/changed": PendingMutationsChangedParams;
   "evener/thread/name/changed": ThreadNameChangedParams;
   "thread/model/changed": ThreadModelChangedParams;
   "thread/reasoning-effort/changed": ThreadReasoningEffortChangedParams;

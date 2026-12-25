@@ -403,6 +403,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `thread/status/changed` | [ThreadStatusChangedParams](#threadstatuschangedparams) | Thread status (type + active flags) changed. |
 | `thread/queueChanged` | [ThreadQueueChangedParams](#threadqueuechangedparams) | The per-session input queue depth/preview changed. |
 | `thread/conversation-provenance/changed` | [ConversationProvenanceChangedParams](#conversationprovenancechangedparams) | Authoritative conversational admission, retirement or request coverage changed. |
+| `thread/pending-mutations/changed` | [PendingMutationsChangedParams](#pendingmutationschangedparams) | The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it but without the bytes of its images. |
 | `evener/thread/name/changed` | [ThreadNameChangedParams](#threadnamechangedparams) | The session title changed (generated or user-renamed). |
 | `thread/model/changed` | [ThreadModelChangedParams](#threadmodelchangedparams) | The session's model/provider changed mid-session (thread/model/set or an equivalent switch). |
 | `thread/reasoning-effort/changed` | [ThreadReasoningEffortChangedParams](#threadreasoningeffortchangedparams) | The session's reasoning effort changed mid-session (thread/reasoning-effort/set). |
@@ -3937,6 +3938,15 @@ Underlying Go kind: `string` (no struct fields).
 | `turnId` | string | yes |  |
 | `queueEntryIds` | []string | yes |  |
 | `projectionState` | [appwire.MutationProjectionState](#mutationprojectionstate) |  |  |
+
+
+### `PendingMutationsChangedParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `threadId` | string |  |  |
+| `ref` | string |  |  |
+| `pendingMutations` | [][appwire.PendingMutation](#pendingmutation) |  |  |
 
 
 ### `PendingQuestion`

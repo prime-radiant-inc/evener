@@ -64,6 +64,23 @@ struct MutationRuntimeTests {
         #expect(runtime.pendingInputs(for: testTarget.ref).map(\.id) == [record.clientMutationId])
     }
 
+    /// Until a turn takes them: a start runs by itself, a steer needs a turn
+    /// to join and may have none.
+    @Test func anAcceptedSteerIsNoLongerOnItsWayToTheSession() async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        connection.on(.turnSteer) { TurnSteerResponse(receipt: receipt($0.clientMutationId)) }
+        let barrier = runtime.stopBarrier(for: testTarget.ref)
+        let start = try runtime.submit(.send, to: testTarget, input: text("one"), barrier: barrier)
+        let steer = try runtime.submit(.steer, to: testTarget, input: text("two"), barrier: barrier)
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.sending, .sending])
+        #expect(await settled {
+            [start, steer].allSatisfy { runtime.store.accepted($0.clientMutationId) != nil }
+        })
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.delivery) == [.sending, .accepted])
+    }
+
     @Test func aRecordIsWrittenBeforeAnyCallAndSurvivesARelaunch() async throws {
         connection.isConnected = false
         let record: MutationRecord
