@@ -169,7 +169,7 @@ func (r *Runner) checkFallbacks() {
 		return
 	}
 	for i, x := range r.W.Provider.Calls {
-		if x.Did != "balk" || x.Done || x.Model == "sim-3" || r.disturbed(x) || r.deleted(x.Session) || r.found(x.Session) { // the last of the list may have nobody behind it
+		if x.Did != "balk" || x.Done || x.Model == "sim-3" || r.disturbed(x) || r.deleted(x.Session) || r.setUpElsewhere(x.Session) { // the last of the list may have nobody behind it
 			continue
 		}
 		if !slices.ContainsFunc(r.W.Provider.Calls[i+1:], func(y *Call) bool {

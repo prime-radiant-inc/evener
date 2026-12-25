@@ -69,31 +69,26 @@ func (r *Runner) Check() {
 	for _, s := range r.Sent {
 		owner[s.Marker] = s.Chat
 	}
+	r.checkFiles()
+	r.files.check()
+	r.checkState()
+	r.checkWire()
+	r.checkLogs()
+	shown, views := r.look()
+	// A timer may have woken a conversation while the clients were looked at.
 	records := map[int]*Record{}
 	for _, c := range r.chats() {
 		if c.File == "" || c.Gone == "deleted" {
 			continue
 		}
-		rec, err := ReadRecord(c.File)
+		rec, err := r.record(c)
 		if err != nil {
 			w.fault("rewritten", fmt.Sprintf("chat %d: %v", c.Slot, err))
 			continue
 		}
 		records[c.Slot] = rec
 	}
-	for _, c := range r.chats() {
-		if c.From != nil {
-			inherit(records[c.Slot], records[c.From.Slot])
-		}
-	}
-	r.checkFiles()
-	r.files.check()
-	r.checkState()
-	r.checkWire()
-	r.checkLogs()
-	e := &Evidence{Records: records}
-	e.Shown, e.Views = r.look(records)
-	shown := e.Shown
+	e := &Evidence{Records: records, Shown: shown, Views: views}
 	r.checkRecords(records, owner)
 	r.checkMessages(records, shown)
 	r.checkAnswers(records)
@@ -109,6 +104,16 @@ func (r *Runner) Check() {
 	})
 }
 
+// record reads what is saved of a conversation now.
+func (r *Runner) record(c *Chat) (*Record, error) {
+	rec, err := ReadRecord(c.File)
+	if err == nil && c.From != nil && c.From.File != "" {
+		source, _ := ReadRecord(c.From.File)
+		inherit(rec, source)
+	}
+	return rec, err
+}
+
 func (r *Runner) chats() []*Chat {
 	var out []*Chat
 	for _, c := range r.Chats {
@@ -120,7 +125,7 @@ func (r *Runner) chats() []*Chat {
 
 // look opens every conversation in every client and in one of each kind that
 // has never been used, and compares what they show.
-func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, map[int]map[string]*ViewState) {
+func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*ViewState) {
 	w := r.W
 	if len(w.Clients) == 0 {
 		return nil, nil
@@ -143,6 +148,10 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 		out[c.Slot] = map[string]*PaneState{}
 		fresh := map[string]*PaneState{}
 		views := r.OpenEverywhere(c)
+		var rec *Record
+		if c.File != "" {
+			rec, _ = r.record(c)
+		}
 		all[c.Slot] = views
 		order := slices.Clone(w.Clients)
 		slices.Reverse(order) // the unused ones come first
@@ -189,7 +198,7 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 			}
 			if id == freshOf(x) {
 				fresh[id] = p
-				r.compareRecord(c, records[c.Slot], p)
+				r.compareRecord(c, rec, p)
 				continue
 			}
 			f := fresh[freshOf(x)]
@@ -631,10 +640,11 @@ func (r *Runner) disturbed(c *Call) bool {
 	return false
 }
 
-// found reports whether a conversation was there before the run, with settings
-// of its own.
-func (r *Runner) found(session string) bool {
-	return slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.ID == session && c.past })
+// setUpElsewhere reports whether the settings of the plan do not hold for a
+// conversation: it was there before the run, or it is on the other machine,
+// which has settings of its own.
+func (r *Runner) setUpElsewhere(session string) bool {
+	return slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.ID == session && (c.past || c.Host != "") })
 }
 
 // deleted reports whether a conversation was deleted.
