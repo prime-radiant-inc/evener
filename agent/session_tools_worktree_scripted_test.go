@@ -726,12 +726,6 @@ func (h *scriptedWorktreeSession) hasRestoreEnv() bool {
 	return h.s.worktreeRestoreEnv != nil
 }
 
-func (h *scriptedWorktreeSession) currentState() (path string, managed bool) {
-	h.s.mu.Lock()
-	defer h.s.mu.Unlock()
-	return h.s.worktreeCurrentPath, h.s.worktreeCurrentManaged
-}
-
 func (h *scriptedWorktreeSession) exitToRoot(t *testing.T) {
 	t.Helper()
 	if !h.hasRestoreEnv() {

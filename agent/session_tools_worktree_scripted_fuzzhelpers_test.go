@@ -104,3 +104,9 @@ func (h *scriptedWorktreeSession) requireListMatches(t *testing.T) {
 		}
 	}
 }
+
+func (h *scriptedWorktreeSession) currentState() (path string, managed bool) {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	return h.s.worktreeCurrentPath, h.s.worktreeCurrentManaged
+}

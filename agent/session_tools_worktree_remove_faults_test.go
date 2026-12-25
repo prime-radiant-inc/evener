@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -72,9 +73,7 @@ func TestWorktreeRemove_RefusalLeavesLaneBranchAndSidecar(t *testing.T) {
 			tc.setup(h, faults, name, path)
 
 			args := map[string]any{"operation": "remove", "name": name, "delete_branch": true}
-			for k, v := range tc.args {
-				args[k] = v
-			}
+			maps.Copy(args, tc.args)
 			if _, err := h.exec(args); err == nil {
 				t.Fatal("remove succeeded")
 			}
@@ -146,9 +145,7 @@ func TestWorktreeRemove_CurrentLaneRefusalKeepsSessionInIt(t *testing.T) {
 			tc.setup(h, faults, path)
 
 			args := map[string]any{"operation": "remove", "name": name}
-			for k, v := range tc.args {
-				args[k] = v
-			}
+			maps.Copy(args, tc.args)
 			if _, err := h.exec(args); err == nil {
 				t.Fatal("remove of the current lane succeeded")
 			}
