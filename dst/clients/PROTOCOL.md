@@ -28,7 +28,7 @@ runs backwards for a client. Fields marked * are optional.
 | `http` | `client`, `req`, `status`, `headers`, `body` (base64), `error`* | completes a fetch |
 | `storage` | `profile`, `fault`, `ms`*, `after`* | arm a storage fault: `quota` (writes fail; a browser still removes rows), `abort-next-tx`, `open` (opening the database fails), `slow` (commits take up to `ms`; IndexedDB only, a phone's SQLite calls are synchronous), `locked` (a phone's key store does not open what is kept encrypted, such as the token), `none`. The first `after` writes still succeed; for `open`, the first `after` opens, and on a phone the first `after` accesses of any kind. |
 | `act` | `client`, `action` | one user-level action, below. `result` says whether the UI offered and took it. |
-| `view` | `client` | what the user can see now, below |
+| `view` | `client`, `only`* | what the user can see now, below. With `only` `listed` a host may leave out everything but `listed`. |
 | `screen` | `client` | what the last `survey` action read everywhere on the page, below |
 | `debug` | `on`* | send console output and stacks to stderr |
 | `memory` | | collects garbage and returns `{heap, rss}` in MB; a diagnostic, never part of a replayed script |
@@ -89,8 +89,8 @@ question key) and submit
 `{"do":"edit-pending","key","text"}`, `{"do":"remove-pending","key"}`, `{"do":"retry-pending","key"}`,
 `{"do":"steer-pending","key"}` press the control of a pending row; `key` is the row's `key` in `view`
 `{"do":"rename","session","title"}`, `{"do":"archive","session"}` (toggles), `{"do":"clear"}`, `{"do":"load-older"}`
-`{"do":"end","session"?}` shut the session down; `{"do":"delete","session"?}` delete one that has ended. The open session
-without a `session`
+`{"do":"end","session"?}` shut the session down; `{"do":"force","session"?}` (web) end its program by force;
+`{"do":"delete","session"?}` delete one that has ended. The open session without a `session`
 `{"do":"pin","session"?,"section"}` pin a session in the section with this name, a new one if none has it;
 `{"do":"unpin","session"?}`; `{"do":"favorite","project","on"?}` keep a project, by its key, at the top of the list, with
 `on:false` no longer
@@ -147,6 +147,7 @@ Where the clients offer what changes a session, and what one of them does not of
 | `stop-helper` | not offered | the helper's own page, or a message that asks its coordinator |
 | `stop-job` | not offered | not offered |
 | `archive`, `end` | the session's menu, in the list too | the session's menu, on the Board too |
+| `force` | the session's menu, in the list too | only for a program of another version, as Restart |
 | `delete` | the menu of a session that has ended, in the list too | Session info of a session that has ended |
 | `pin`, `unpin` | the session's menu; one that shows as pinned only offers Unpin | the page behind the open session's menu; the Board's menu has the item too, and the app throws when it is chosen on Android |
 | `favorite` | the project's menu in the list | the project's menu on the Board |
@@ -185,7 +186,7 @@ agent spelled the path another way; a `harness` one has a title. `choices` are t
 now, so a request whose answer is under way has none.
 `path` is the page's address on the web and the front screen's route name on the phone. `pages` names the pages of `hello`
 that stand open now, whoever opened them. `folded` says that a part of the listed page stands closed, so that rows can be in it. `listed` has the identities of the rows of such a page where they have one, as
-the agents and jobs of a session do. The phone's `alerts` are the warnings that stand on its pages.
+the agents and jobs of a session do, without headings and folds, which come and go with what stands under them. The phone's `alerts` are the warnings that stand on its pages.
 `rows` + `pending` is exactly what the transcript renders, in render order, computed with the
 client's own selectors/projections - never recomputed by the harness. `offScreen` marks rows the virtual list
 holds but has not mounted and, on the phone, the `moreQueued` pending ones past the first few, which its list only counts

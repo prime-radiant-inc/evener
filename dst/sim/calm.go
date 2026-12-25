@@ -126,6 +126,11 @@ func (r *Runner) turnedDown(x turndown) {
 
 // checkTurndowns finds actions that were turned down although nothing had been
 // disturbed for a while. A person sees such a refusal as a malfunction.
+// In the first second after a client has connected, a message may be turned
+// down, but its words have to stay: the hosts call a message turned down only
+// while the box still holds exactly what was in it at the press (send in
+// dst/clients/*/compose.mjs). Any other counts as taken, and is reported as
+// lost if it is neither saved nor shown in the end.
 func (r *Runner) checkTurndowns() {
 	for _, x := range r.downs {
 		if x.message && x.asked-x.joined >= time.Second && r.deliverable(x.client, x.asked, x.at) && !x.behind ||
@@ -162,7 +167,7 @@ func (r *Runner) checkRefusals(kept map[string]string) {
 		if strings.HasPrefix(how, "in the draft") && slices.ContainsFunc(r.wanted, func(x wanted) bool { return x.marker == s.Marker }) {
 			continue // a client puts it there before it asks for it
 		}
-		if r.versions != nil && slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
+		if r.givenUp(s) || r.versions != nil && slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
 			return r.versions.declined[x.mutation] && slices.Contains(strings.Fields(x.Marker), s.Marker)
 		}) {
 			continue

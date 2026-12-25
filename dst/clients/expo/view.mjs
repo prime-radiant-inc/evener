@@ -10,17 +10,24 @@ export function connection(container) {
   return any === null ? null : (propsAbove(any, (p) => p.value !== null && typeof p.value === "object" && "activeProfile" in p.value && "client" in p.value)?.value ?? null);
 }
 
-export function view(realm) {
+// The rows of the page in front, by what the page itself tells them apart with.
+function listed(phone, page) {
+  const activity = phone.route?.name === "Activity" ? find(phone.screen, (el) => el.type === "FlatList") : null;
+  if (activity === null) return {};
+  const folded = activity.props.data.some((row) => /Fold$/.test(row.kind) && !row.open);
+  return { ...(folded ? { folded } : {}), listed: { [page]: activity.props.data.filter((row) => row.kind === "row").map(activity.props.keyExtractor) } }; // without headings and folds
+}
+
+export function view(realm, only) {
   const phone = new Phone(realm);
+  if (only === "listed") return listed(phone, pageShown(phone));
   const { container, device } = phone;
   const link = connection(container);
   const phase = link?.state ?? "loading";
   const out = { connected: phase === "ready", phase, path: phone.route?.name ?? "", sessions: [] };
   const page = pageShown(phone);
   if (page !== null) out.pages = [page];
-  const activity = phone.route?.name === "Activity" ? find(phone.screen, (el) => el.type === "FlatList") : null;
-  if (activity?.props.data.some((row) => /Fold$/.test(row.kind) && !row.open)) out.folded = true;
-  if (activity !== null) out.listed = { [page]: activity.props.data.map(activity.props.keyExtractor) };
+  Object.assign(out, listed(phone, page));
   const toasts = findAll(container, (el) => typeof el.props.testID === "string" && el.props.testID.startsWith("toast:")).map((el) => textOf(find(el, (e) => e.type === "Text") ?? el));
   if (toasts.length > 0) out.toasts = toasts;
   const alerts = findAll(container, (el) => el.props.accessibilityRole === "alert").map(textOf);

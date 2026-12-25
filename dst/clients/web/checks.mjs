@@ -110,6 +110,12 @@ export async function visits(s, kept, missing = []) {
     assert.deepEqual(old[region], fresh[region]);
     assert.deepEqual((await surveyed(s, "a", ["page", "corrected", page])).corrected, []);
     assert.ok((await s.view()).pages.includes(page));
+    // A survey ends where it began, a second one too.
+    const { path } = await s.view();
+    for (let n = 0; n < 2; n++) {
+      await surveyed(s, "a", ["schedules"]);
+      assert.equal((await s.view()).path, path);
+    }
     await s.kill(client);
   }
   return s;

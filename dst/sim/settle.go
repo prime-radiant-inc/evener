@@ -14,7 +14,7 @@ import (
 func (r *Runner) activity() (n int, busy bool) {
 	w := r.W
 	n = w.saved + len(w.Provider.Calls) + len(w.Ran)
-	if w.Provider.active > 0 {
+	if w.Provider.active > 0 || r.restarting() {
 		busy = true
 	}
 	for _, p := range w.K.Procs() {
@@ -96,6 +96,7 @@ func (r *Runner) Settle() {
 	r.reopenPhones()
 	r.openAgain()
 	r.settled()
+	r.checkRestarts()
 	for _, c := range w.Clients {
 		if c.Running() {
 			r.startAgain(c)
@@ -154,7 +155,7 @@ func (r *Runner) reopenPhones() {
 		accepted := r.accepted()
 		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool {
 			// What a daemon has taken only waits for its turn, whoever sent it.
-			return (x.State == "sending" || x.State == "waiting") && !slices.ContainsFunc(markersIn(x.Text), func(m string) bool { return accepted[m] })
+			return (x.State == "sending" || x.State == "waiting") && !slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] })
 		})
 		if stuck {
 			r.W.fault("stuck", c.ID+" keeps a message to itself since its storage failed")

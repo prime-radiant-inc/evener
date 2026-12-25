@@ -1,0 +1,59 @@
+{
+ "name": "conversation-opened-as-a-crashed-session-comes-back",
+ "seed": 7000,
+ "wake": true,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 300,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 8000,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m2 [wait 2000] [run 9000] [say]"
+  },
+  {
+   "at": 8001,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1,
+   "when": {
+    "on": "hub",
+    "op": 7,
+    "file": "creations/",
+    "after": true,
+    "for": 2500,
+    "locks": 1240,
+    "any": true,
+    "limit": 8000
+   }
+  },
+  {
+   "at": 8351,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 2
+  },
+  {
+   "at": 8651,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  }
+ ]
+}

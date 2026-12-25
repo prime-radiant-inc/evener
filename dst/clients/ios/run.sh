@@ -5,9 +5,10 @@ set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
 build="${EVENER_IOS_HOST_BUILD:-$here/build}"
-# A host of other sources would quietly test another app.
+# A host of other sources would quietly test another app. EVENER_SRC names
+# sources that were changed on purpose, so for those there is no exception.
 now="$(python3 "$here/kit/assemble.py" --digest "$here/kit" "${EVENER_SRC:-$here/../../..}/ios/Packages")"
-if [ "$(cat "$build/built" 2>/dev/null)" != "$now" ] && [ -z "${EVENER_IOS_HOST_ANY:-}" ]; then
+if [ "$(cat "$build/built" 2>/dev/null)" != "$now" ] && { [ -z "${EVENER_IOS_HOST_ANY:-}" ] || [ -n "${EVENER_SRC:-}" ]; }; then
   echo "ios host: $build was not built from these sources; run dst/clients/ios/build.sh, or set EVENER_IOS_HOST_ANY=1 to use it all the same" >&2
   exit 1
 fi

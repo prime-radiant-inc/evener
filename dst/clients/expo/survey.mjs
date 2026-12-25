@@ -24,8 +24,7 @@ const AGENT_STATE = new RegExp(`^((?:running|done|failed|stopped) · )${SHORT}$`
 const BARE = new RegExp(`^(?:now|${SHORT})$`);
 
 function clocks(el, text) {
-  // That it was this phone which asked an agent to stop is known to this phone alone.
-  if (el.type === "Pressable") text = text.replace(SINCE, ", <ago>").replace(AGENT, "$1<elapsed>").replace(/(, Stopped) at your request(?=,|$)/, "$1");
+  if (el.type === "Pressable") text = text.replace(SINCE, ", <ago>").replace(AGENT, "$1<elapsed>");
   if (el.type === "Text" && BARE.test(text)) return "<ago>";
   if (idOf(el) === "subagent-row-state") text = text.replace(AGENT_STATE, "$1<elapsed>");
   // What counts as unread starts with this phone's first launch.

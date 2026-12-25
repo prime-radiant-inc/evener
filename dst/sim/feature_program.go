@@ -12,55 +12,69 @@ import (
 // scripted is the name under which a program takes part in a run.
 const scripted = "program"
 
-// program: somebody uses the installation through a program of their own that
-// speaks the documented protocol. It looks at the record and not at whether a
-// turn still runs, so it answers a question as soon as the question is there,
-// and sends, steers and stops at moments when no app would offer that. A
-// request without an answer it sends again under the same id, and sometimes
-// one that had an answer.
+// program gives whole runs to what every plan does now and then, see foreign.
 var _ = Register(&Feature{
 	Name: "program",
-	User: []Move{
-		{45, func(g *generator, c int) (Step, bool) {
-			r, chat := g.r, g.open[c]
-			first := r.pick("[ask] [say]", "[ask] [say]", "[run %d] [say]", "[say 4 %d]", "[run %d] [ask] [say]", "[wait %d]")
-			if strings.Contains(first, "%d") {
-				first = fmt.Sprintf(first, r.in(5, 700))
-			}
-			say := func(on, mode, text string, w *When) {
-				g.marker++
-				g.last, g.lastBy = chat, c
-				g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: "send", On: on, Chat: chat, Mode: mode, Text: fmt.Sprintf("m%d %s", g.marker, text), When: w})
-			}
-			say(g.p.Clients[c].ID, "", first, nil)
-			if r.one(40) { // the next turn begins where this one ends
-				g.at += int64(r.in(1, 150))
-				say(g.p.Clients[c].ID, "queue", r.pick("[say]", "[ask] [say]"), nil)
-			}
-			from := "said"
-			if strings.HasPrefix(first, "[run") && r.one(40) {
-				from = "called"
-			}
-			w := g.brink(from)
-			for range r.weighted([]int{0, 60, 30, 10}) {
-				switch do := r.pick("answer", "answer", "send", "queue", "steer", "stop"); {
-				case do == "answer" || do == "stop":
-					g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: do, On: scripted, Chat: chat, When: w})
-				default:
-					say(scripted, strings.TrimSuffix(do, "send"), r.pick("[say]", "[run 50] [say]"), w)
-				}
-				if s := &g.p.Steps[len(g.p.Steps)-1]; r.one(20) {
-					s.N, s.For = 1, int64(r.in(0, 500))
-				}
-				w = nil
-				g.at += int64(r.in(0, 40))
-			}
-			last := g.p.Steps[len(g.p.Steps)-1]
-			g.p.Steps = g.p.Steps[:len(g.p.Steps)-1]
-			return last, true
-		}},
-	},
+	User: []Move{{45, func(g *generator, c int) (Step, bool) { return g.foreign(c), true }}},
 })
+
+// foreign has somebody use the installation through a program of their own that
+// speaks the documented protocol. It looks at the record and not at whether a
+// turn still runs, so it answers a question as soon as the question is there,
+// and sends, steers and stops at moments when no app would offer that, also
+// while a daemon that died is started again. A request without an answer it
+// sends again under the same id, and sometimes one that had an answer.
+func (g *generator) foreign(c int) Step {
+	r, chat := g.r, g.open[c]
+	first := r.pick("[ask] [say]", "[ask] [say]", "[run %d] [say]", "[say 4 %d]", "[run %d] [ask] [say]", "[wait %d]")
+	if strings.Contains(first, "%d") {
+		first = fmt.Sprintf(first, r.in(5, 700))
+	}
+	say := func(on, mode, text string, w *When) {
+		g.marker++
+		g.last, g.lastBy = chat, c
+		g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: "send", On: on, Chat: chat, Mode: mode, Text: fmt.Sprintf("m%d %s", g.marker, text), When: w})
+	}
+	dies := r.one(25)
+	if dies { // work that goes on for a while after the restart
+		first = fmt.Sprintf("[wait %d] [say]", r.in(500, 6000))
+	}
+	say(g.p.Clients[c].ID, "", first, nil)
+	if dies { // the program goes on as if nothing had happened, and meets the turn that was taken up again
+		g.at += int64(r.in(300, 3000))
+		g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: "kill", On: "daemon", Chat: chat})
+		g.at += int64(r.in(0, 3000))
+		say(scripted, r.pick("", "", "queue", "steer"), r.pick("[say]", "[run 50] [say]"), nil)
+		last := g.p.Steps[len(g.p.Steps)-1]
+		g.p.Steps = g.p.Steps[:len(g.p.Steps)-1]
+		return last
+	}
+	if r.one(40) { // the next turn begins where this one ends
+		g.at += int64(r.in(1, 150))
+		say(g.p.Clients[c].ID, "queue", r.pick("[say]", "[ask] [say]"), nil)
+	}
+	from := "said"
+	if strings.HasPrefix(first, "[run") && r.one(40) {
+		from = "called"
+	}
+	w := g.brink(from)
+	for range r.weighted([]int{0, 60, 30, 10}) {
+		switch do := r.pick("answer", "answer", "send", "queue", "steer", "stop"); {
+		case do == "answer" || do == "stop":
+			g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: do, On: scripted, Chat: chat, When: w})
+		default:
+			say(scripted, strings.TrimSuffix(do, "send"), r.pick("[say]", "[run 50] [say]"), w)
+		}
+		if s := &g.p.Steps[len(g.p.Steps)-1]; r.one(20) {
+			s.N, s.For = 1, int64(r.in(0, 500))
+		}
+		w = nil
+		g.at += int64(r.in(0, 40))
+	}
+	last := g.p.Steps[len(g.p.Steps)-1]
+	g.p.Steps = g.p.Steps[:len(g.p.Steps)-1]
+	return last
+}
 
 // program carries out a step of the program. With s.N it sends the request
 // once more, s.For ms later.
@@ -84,9 +98,10 @@ func (r *Runner) program(s Step) {
 	case "stop":
 		method = "turn/interrupt"
 		at := w.Now().Microseconds()
+		r.asked = append(r.asked, End{chat.ID, at, "stopped", chat, ""})
 		done = func(outcome string) {
 			if outcome == agreed {
-				r.Ends = append(r.Ends, End{chat.ID, at, "stopped", chat})
+				r.Ends = append(r.Ends, End{chat.ID, at, "stopped", chat, ""})
 			}
 		}
 	case "answer":

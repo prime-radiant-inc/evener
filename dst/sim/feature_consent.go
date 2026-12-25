@@ -136,8 +136,9 @@ func (r *Runner) permit(c *Client, s Step) {
 	if c == nil || !c.Running() || chat == nil || chat.ID == "" {
 		return
 	}
-	r.try(c, map[string]any{"do": s.Do}, func(lacks bool) {
-		if !lacks {
+	action := map[string]any{"do": s.Do}
+	r.try(c, action, func(why string) {
+		if !lacks(action, why) {
 			return
 		}
 		r.call("thread/read", map[string]any{"ref": r.refOf(chat), "includeTurns": false}, func(outcome string, raw json.RawMessage) {

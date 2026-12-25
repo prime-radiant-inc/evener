@@ -19,6 +19,8 @@ type Feature struct {
 	// Asked is a feature that seeds do not draw like the others: a plan names
 	// it, a flag does, or Generate has a rule of its own for it.
 	Asked bool
+	// Share compares how often seeds draw it; 0 counts as 1.
+	Share int
 	// Setup changes the installation before anything of it runs, Ready waits
 	// for it to be complete, and Settle repairs what the feature broke.
 	Setup  func(r *Runner) error

@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -101,7 +102,7 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 		v := c.Look()
 		held := v != nil && v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.State == "waiting" || x.State == "uncertain" })
 		for _, region := range regionsOf(fresh, own) {
-			if standsOpen(region) || private(fresh, region) || private(own, region) {
+			if standsOpen(region) || private(fresh, region) || private(own, region) || r.showsWaiting(c, chat.Slot, region, own[region]) {
 				continue
 			}
 			old := r.versions.lacked("meters")
@@ -115,6 +116,7 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 			if held { // nothing before its own message is tried again
 				theirs, mine = without("[disabled]", theirs), without("[disabled]", mine)
 			}
+			mine = r.jobsSeen(c, chat, region, theirs, r.impersonal(c, chat, mine))
 			if d := diff(theirs, mine); d != "" {
 				for _, x := range []*Client{r.client(freshOf(c)), c} {
 					w.K.Trace.Note(x.ID, "screen", fmt.Sprintf("%s: %.4000s", region, strings.Join(screens[x.ID][region], " / ")))
@@ -126,6 +128,27 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 			}
 		}
 	}
+}
+
+// The words of a browser about jobs whose journal the disk no longer holds, and
+// what an open one keeps of those that it saw end.
+const jobsGone = "p Jobs unavailable for this session."
+
+var jobEnded = regexp.MustCompile(`^tool-call-body completed in \S+$`)
+
+// jobsSeen takes out of a region what only a browser can show that was open
+// before the job journal of its conversation was damaged.
+func (r *Runner) jobsSeen(c *Client, chat *Chat, region string, theirs, mine []string) []string {
+	if c.Host.Kind != "web" || !slices.ContainsFunc(r.spoils, func(s spoiled) bool { return s.chat == chat && s.kind == "jobs" }) {
+		return mine
+	}
+	switch {
+	case region == "overview jobs" && slices.Equal(theirs, []string{jobsGone}):
+		return theirs
+	case region == "transcript" && !slices.ContainsFunc(theirs, jobEnded.MatchString):
+		return slices.DeleteFunc(slices.Clone(mine), jobEnded.MatchString)
+	}
+	return mine
 }
 
 // private reports whether a client says itself that a region depends on what
@@ -148,6 +171,45 @@ func without(mark string, lines []string) []string {
 	out := make([]string, len(lines))
 	for i, l := range lines {
 		out[i] = strings.Replace(l, mark, "", 1)
+	}
+	return out
+}
+
+// An Android phone says on the row of a helper that it stopped at the request
+// of the phone's own person, in a line of its own below the row or in the row's
+// label. The number is the same in the helper's name and in its task.
+var (
+	helperEntry = regexp.MustCompile(`^button \((?:helper-|d)(\d+)\b`)
+	atRequest   = regexp.MustCompile(`(, Stopped) at your request(,|\))`)
+)
+
+// impersonal takes these words out of what a client shows of the helpers that
+// were stopped from it. Nobody else knows whose request it was, and a client
+// that says so of another helper is wrong.
+func (r *Runner) impersonal(c *Client, chat *Chat, lines []string) []string {
+	if chat == nil || chat.File == "" || !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, " at your request") }) {
+		return lines
+	}
+	stopped := map[string]bool{}
+	for id, h := range readHelpers(chat.file("delegates.jsonl")) {
+		stopped[strings.TrimPrefix(h.name, "helper-")] = slices.ContainsFunc(r.W.Decided, func(d *Decision) bool {
+			return d.What == "halted" && d.Of == id && d.Client == c.ID && !d.No
+		})
+	}
+	var out []string
+	helper := ""
+	for _, l := range lines {
+		if m := helperEntry.FindStringSubmatch(l); m != nil {
+			helper = m[1]
+		}
+		switch {
+		case !stopped[helper]:
+		case strings.HasPrefix(l, "subagent-why:stop-settled "):
+			continue
+		default:
+			l = atRequest.ReplaceAllString(l, "$1$2")
+		}
+		out = append(out, l)
 	}
 	return out
 }
@@ -181,10 +243,31 @@ var ownNotice = regexp.MustCompile(`^action-error:(not-sent|refused) `)
 // counted are the rows of the Overview that come with the meters alone.
 var counted = regexp.MustCompile(`^session-details-(context|tokens|cost|work-time)\b`)
 
+// quietYields is a group of turns in which the agent had nothing to say. The
+// line up to which this device has seen the conversation divides it.
+var quietYields = regexp.MustCompile(`^summary (\d+) quiet yields$`)
+
+// ungrouped counts the quiet turns of a transcript in one line at its end.
+func ungrouped(lines []string) []string {
+	total := 0
+	out := slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
+		m := quietYields.FindStringSubmatch(l)
+		if m != nil {
+			n, _ := strconv.Atoi(m[1])
+			total += n
+		}
+		return m != nil
+	})
+	if total > 0 {
+		out = append(out, fmt.Sprintf("%d quiet yields", total))
+	}
+	return out
+}
+
 // shared is what a client's screen shows that others can know of. The old ones
 // among them do not say how much of the model's window is used.
 func shared(lines []string, old bool) []string {
-	lines = slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return ownNotice.MatchString(l) || old && counted.MatchString(l) })
+	lines = slices.DeleteFunc(ungrouped(lines), func(l string) bool { return ownNotice.MatchString(l) || old && counted.MatchString(l) })
 	for i, l := range lines {
 		if old {
 			lines[i] = contextUse.ReplaceAllString(l, "${1}#${2}#${3}${5}")

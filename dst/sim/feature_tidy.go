@@ -43,7 +43,7 @@ var _ = Register(&Feature{
 		},
 		"end": func(r *Runner, c *Client, s Step) {
 			if chat := r.Chats[s.Chat]; chat != nil && chat.ID != "" && c != nil && c.Running() {
-				r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "closed", chat})
+				r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "closed", chat, ""})
 			}
 			r.wish(c, s, map[string]any{}, "thread/shutdown", map[string]any{"ref": nil})
 		},

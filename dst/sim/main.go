@@ -101,6 +101,9 @@ func Main(evener func()) {
 	if flag.NArg() > 0 {
 		fatal(fmt.Errorf("unknown argument %s", flag.Arg(0)))
 	}
+	if err := useUndone(); err != nil {
+		fatal(err)
+	}
 	if !given("seeds") {
 		seeds = tally.Span(*seed, uint64(max(*runs, 0)))
 	}

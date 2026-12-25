@@ -184,8 +184,12 @@ type Client struct {
 	changed  bool            // something was done to it since it was last filmed
 	did      int             // how often something was done to it
 	acts     int             // how often its user did something that may change what a list of it shows
-	frames   int             // messages that reached it
+	lines    int             // messages that reached it since a step waits for them
+	line     []byte          // what stands in those
 	wrote    []time.Duration // when its user wrote or answered something
+	spoke    []time.Duration // when a message of its user first went out to the hub
+	missed   map[string]any  // the last change of its storage while it was closed
+	taken    []*taking       // steers that took waiting messages, until the hub names them
 }
 
 type socket struct {
@@ -224,6 +228,14 @@ func (c *Client) Start() error {
 	c.joined = false
 	c.Hidden = "visible"
 	c.hc = nil
+	if c.missed != nil { // it names no client, for this one has yet to boot
+		if r, err := c.Host.call(c.missed); err != nil {
+			panic(hostDead{err})
+		} else if !r.OK {
+			c.w.fault("harness", fmt.Sprintf("%s: storage: %s", c.ID, r.Error))
+		}
+		c.missed = nil
+	}
 	options := map[string]any{}
 	if c.at != "" {
 		options["path"] = c.at
@@ -351,10 +363,12 @@ func (c *Client) step(now time.Time) bool {
 }
 
 // storage makes the client's durable storage fail after so many writes, or
-// work again.
+// work again. A closed client finds it so when it starts.
 func (c *Client) storage(fault string, ms, after int) {
+	c.missed = map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms, "after": after}
 	if c.Running() {
-		c.do(map[string]any{"op": "storage", "profile": c.Profile, "fault": fault, "ms": ms, "after": after})
+		c.do(c.missed)
+		c.missed = nil
 	}
 }
 
@@ -476,7 +490,9 @@ func (c *Client) connect(e Effect) {
 				done(code, "")
 				return
 			}
-			c.frames++
+			if bytes.Contains(data, c.line) {
+				c.lines++
+			}
 			c.answered(s, data)
 			event(map[string]any{"event": "message", "data": string(data)})
 		}
@@ -529,11 +545,15 @@ func (c *Client) fetch(e Effect) {
 // numbers its own actions, from one at each start.
 func (c *Client) actKey(act any) string { return fmt.Sprintf("%s/%d/%v", c.ID, c.Boot, act) }
 
+// unsaid are the actions that ask nothing of the model: a person looks at a
+// conversation, or keeps it in order.
+var unsaid = []any{"open", "leave", "load-older", "latest", "visit", "survey", "draft", "notes", "rename", "archive", "pin", "unpin", "favorite", "stop", "end", "force"}
+
 // Act performs one user action and says whether the client took it.
 // An action that has to wait for the hub first returns its id in pending and
 // ends in a later OnAct.
 func (c *Client) Act(action map[string]any) (taken bool, reason, pending string) {
-	if !slices.Contains([]any{"open", "leave", "load-older", "draft", "rename", "archive", "stop"}, action["do"]) {
+	if !slices.Contains(unsaid, action["do"]) {
 		c.wrote = append(c.wrote, c.w.Now())
 	}
 	if !slices.Contains([]any{"send", "draft", "rename", "stop", "answer"}, action["do"]) {
@@ -555,3 +575,8 @@ func (c *Client) Act(action map[string]any) (taken bool, reason, pending string)
 
 // View is what the user of the client can see.
 func (c *Client) View() json.RawMessage { return c.do(map[string]any{"op": "view"}) }
+
+// ViewListed is the part of a view that says which rows the open pages have.
+func (c *Client) ViewListed() json.RawMessage {
+	return c.do(map[string]any{"op": "view", "only": "listed"})
+}

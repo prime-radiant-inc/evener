@@ -23,7 +23,9 @@ import (
 type ledger struct {
 	w     *World
 	books map[string]*book
-	gone  []string // files that went with a deleted conversation
+	gone  []string        // files that went with a deleted conversation
+	hurt  []string        // records that somebody else has damaged
+	taken map[string]bool // what was in them and went with the damage
 }
 
 // book is what is known of one record file.
@@ -66,6 +68,24 @@ func (l *ledger) forget(path string) {
 	delete(l.books, path)
 }
 
+// damaged starts a record over that lost a part of its text.
+func (l *ledger) damaged(path string, before, after []byte) {
+	l.forget(path)
+	if !strings.HasSuffix(path, ".transcript.jsonl") {
+		return
+	}
+	l.hurt = append(l.hurt, path)
+	left := map[string]bool{}
+	for _, m := range said.FindAll(after, -1) {
+		left[string(m)] = true
+	}
+	for _, m := range said.FindAll(before, -1) {
+		if !left[string(m)] {
+			l.taken[string(m)] = true
+		}
+	}
+}
+
 // dropped forgets the files that went with a deleted conversation, but not
 // those of the conversations that are left.
 func (l *ledger) dropped(left []string) {
@@ -88,6 +108,9 @@ func (r *Runner) tookBack(m *kernel.Machine) {
 	l := &r.files
 	maps.DeleteFunc(l.w.Recorded, func(_ string, s Shown) bool { return l.w.Now()-s.At < unsynced })
 	for _, c := range r.chats() {
+		if c.fell != 0 && c.Daemon.On == m && !r.signedIn(c.Daemon) {
+			c.fell = 0
+		}
 		if c.ID == "" || !strings.HasPrefix(c.File, m.Root+"/") {
 			continue
 		}
@@ -100,7 +123,7 @@ func (r *Runner) tookBack(m *kernel.Machine) {
 		if died == 0 {
 			continue
 		}
-		r.Ends = append(r.Ends, End{c.ID, died.Microseconds(), "unsynced", c})
+		r.Ends = append(r.Ends, End{c.ID, died.Microseconds(), "unsynced", c, ""})
 		maps.DeleteFunc(l.w.Recorded, func(_ string, s Shown) bool { return s.In == c.ID && (died-s.At).Abs() < unsynced })
 	}
 	for path, b := range l.books {
@@ -169,12 +192,18 @@ func (l *ledger) check(r *Runner) {
 			}
 		}
 	}
-	tornOut := func(session string) bool {
-		return slices.ContainsFunc(r.spoils, func(s spoiled) bool { return s.kind == "helper record" && strings.Contains(s.path, session) })
+	for _, path := range l.hurt { // no longer compared line by line, but what was left of it must still be there
+		data, _ := os.ReadFile(path)
+		for _, m := range said.FindAll(data, -1) {
+			have[string(m)] = true
+		}
 	}
 	for _, m := range slices.Sorted(maps.Keys(l.w.Recorded)) {
 		s := l.w.Recorded[m]
-		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !tornOut(s.In) && !r.cutInTurn(r.roundOf(s.In, m)) {
+		if l.taken[m] {
+			continue
+		}
+		if deleted := slices.ContainsFunc(l.gone, func(path string) bool { return strings.Contains(path, s.In) }); !have[m] && !deleted && !r.cutInTurn(r.roundOf(s.In, m)) {
 			l.w.fault("lost", fmt.Sprintf("%s was told at %.3fs that %s is recorded, but no record holds it", s.By, s.At.Seconds(), m))
 		}
 	}

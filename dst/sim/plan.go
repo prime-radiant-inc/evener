@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Plan decides everything about a run. The same plan on the same build gives
@@ -85,7 +86,7 @@ type When struct {
 	On    string `json:"on"` // hub, the daemon of the step's conversation, or a client
 	Op    int    `json:"op"` // the write to stop in; for a client, how many messages reach it first
 	File  string `json:"file,omitempty"`
-	Line  string `json:"line,omitempty"`  // count only writes in which this stands
+	Line  string `json:"line,omitempty"`  // count only writes, or messages to the client, in which this stands
 	Quiet int64  `json:"quiet,omitempty"` // count only after it has been idle for so many ms
 	Owed  int    `json:"owed,omitempty"`  // count only from when so many helpers of the conversation are still to be told something. With op 0 the step comes For ms after that, and nothing is held
 	From  string `json:"from,omitempty"`  // count only from the next: "said" last word of the model in a turn, "helper" the same of a helper, "called" the model wants tools, there or in a helper, "exit" end of a command. With op 0 the step comes For ms after that, and nothing is held
@@ -154,11 +155,23 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	// further one makes a run dearer and seldom matters to the same failure.
 	drawn := slices.DeleteFunc(slices.Clone(features), func(f *Feature) bool { return f.Asked })
 	want := []int{0, 1, 2, 3, r.in(4, 7), len(drawn)}[r.weighted([]int{12, 33, 30, 13, 10, 2})]
+	shares := make([]int, len(drawn))
 	for i, f := range drawn {
-		if (len(only) == 0 && r.n(len(drawn)-i) < want-len(uses)) || slices.Contains(only, f.Name) || slices.Contains(with, f.Name) {
+		shares[i] = max(f.Share, 1)
+	}
+	if len(only) == 0 {
+		for range want {
+			shares[r.weighted(shares)] = 0
+		}
+	}
+	for i, f := range drawn {
+		if shares[i] == 0 || slices.Contains(only, f.Name) || slices.Contains(with, f.Name) {
 			uses = append(uses, f)
 			p.Uses = append(p.Uses, f.Name)
 		}
+	}
+	if len(only) == 0 && !slices.Contains(p.Uses, "lone") && r.one(10) { // they are cheap, and nothing hides what they find
+		p.Uses = append(p.Uses, "lone")
 	}
 	fills := rng(mix(seed ^ 0xf111))
 	full := fills.one(12) && len(only) == 0 && !slices.Contains(p.Uses, "lone")
@@ -204,6 +217,8 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	}
 	haste := rng(mix(seed ^ 0x4a57e))
 	p.hurry(&haste)
+	keys := rng(mix(seed ^ 0x6e795))
+	p.keysShut(&keys)
 	stalls := rng(mix(seed ^ 0x57a11))
 	for i := range p.Steps {
 		if w := p.Steps[i].When; w != nil && w.For > 0 && w.Op > 0 && w.Locks == 0 && !w.Ask && w.At == "" && !strings.Contains(w.On, "-") && stalls.one(45) {
@@ -448,6 +463,7 @@ func (g *generator) run() {
 			faults--
 			if r.one(35) {
 				g.amid()
+				g.leave()
 				continue
 			}
 			g.provoke()
@@ -455,9 +471,18 @@ func (g *generator) run() {
 			for r.one(45) {
 				g.react()
 			}
+			g.leave()
 			continue
 		}
 		g.user()
+	}
+}
+
+// leave has nobody do anything for a while, now and then: whatever is missed
+// then stays missed, and nothing that comes later hides it.
+func (g *generator) leave() {
+	if g.r.one(30) {
+		g.rest = int64(g.r.in(int((recovery+standstill)/time.Millisecond), 45_000))
 	}
 }
 
@@ -523,7 +548,7 @@ func (g *generator) user() {
 		return
 	}
 	chat := g.open[c]
-	switch r.weighted([]int{44, 8, 6, 7, 12, 7, 3, 3, 2, 4, 4}) {
+	switch r.weighted([]int{34, 8, 6, 7, 12, 7, 3, 3, 2, 4, 4, 7, 3}) {
 	case 0:
 		g.send(c, chat, r.pick("", "", "", "queue"))
 	case 1:
@@ -569,6 +594,12 @@ func (g *generator) user() {
 		g.add(Step{Do: "remove", On: id, Chat: chat})
 	case 10:
 		g.add(Step{Do: "edit", On: id, Chat: chat, Text: g.text()})
+	case 11:
+		g.add(g.hurried(c))
+		g.leave()
+	case 12:
+		g.add(g.foreign(c))
+		g.leave()
 	}
 }
 
@@ -594,7 +625,7 @@ func (g *generator) fault() {
 		return
 	}
 	c, hold := g.p.Clients[i].ID, g.hold
-	switch r.weighted([]int{16, 10, 6, 14, 10, 6, 10, 8, 8, 4, 4, 3, 5, 10, 8}) {
+	switch r.weighted([]int{14, 10, 6, 12, 8, 6, 10, 8, 8, 4, 4, 3, 5, 10, 8, 6}) {
 	case 0:
 		g.add(Step{Do: "kill", On: "hub", For: hold()})
 	case 1: // crash inside one of the next writes
@@ -625,5 +656,7 @@ func (g *generator) fault() {
 		g.add(Step{Do: "vanish", On: c})
 	case 14:
 		g.add(g.storageFails(i))
+	case 15:
+		g.add(g.unsaved())
 	}
 }

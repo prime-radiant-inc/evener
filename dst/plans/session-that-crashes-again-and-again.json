@@ -1,0 +1,72 @@
+{
+ "guards": "^(stuck|lost|repeated|order|unheeded)",
+ "seed": 101,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 50,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [run 5000] [run 5000] [run 5000] [run 5000] [say]"
+  },
+  {
+   "at": 3000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 4500,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  },
+  {
+   "at": 4501,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "at": "called",
+    "for": 300,
+    "limit": 20000
+   }
+  },
+  {
+   "at": 4502,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "at": "called",
+    "for": 300,
+    "limit": 20000
+   }
+  },
+  {
+   "at": 4503,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 1,
+    "at": "called",
+    "for": 300,
+    "limit": 20000
+   }
+  }
+ ]
+}

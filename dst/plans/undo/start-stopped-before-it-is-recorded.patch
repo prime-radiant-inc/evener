@@ -1,0 +1,12 @@
+diff --git a/agent/session_client_mutation.go b/agent/session_client_mutation.go
+--- a/agent/session_client_mutation.go
++++ b/agent/session_client_mutation.go
+@@ -1823,7 +1823,7 @@
+ 		// aimed at: it does not run and does not wait to run, but its words
+ 		// belong in the conversation. They stay pending until they are there
+ 		// (recordOwedClientInput).
+-		if pending.Method == clientMutationMethodStart && !claimedRecorded[id] &&
++		if false && pending.Method == clientMutationMethodStart && !claimedRecorded[id] &&
+ 			(pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed") {
+ 			if pending.ExecutionState == "accepted" {
+ 				// It counts as a turn, as one stopped after its claim does.

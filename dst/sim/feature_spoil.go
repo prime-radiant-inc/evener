@@ -168,6 +168,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		how = "torn" // anything worse closes the whole conversation (docs/product/friction.md, R04)
 	}
 	text, _ := os.ReadFile(path)
+	before := text
 	switch how {
 	case "gone":
 		_ = os.Remove(path)
@@ -186,8 +187,8 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		_ = os.WriteFile(path, text, 0o600)
 	}
 	r.W.K.Trace.Note("plan", "spoil", kind+" "+how+" "+r.W.K.Short(path))
-	r.files.forget(path)
 	r.spoils = slices.DeleteFunc(r.spoils, func(old spoiled) bool { return old.path == path }) // only the last damage says what is left
+	r.files.damaged(path, before, text)
 	r.spoils = append(r.spoils, spoiled{c, kind, path, text})
 	r.disturb("bad file")
 }
@@ -210,7 +211,8 @@ func (g *generator) pause() int64 { return int64(g.r.n(g.r.pickInt(20, 400, 4000
 // then nothing may be missing, or it is damaged for good, and then everything
 // else goes on without it.
 var _ = Register(&Feature{
-	Name: "spoil",
+	Name:  "spoil",
+	Share: 3,
 	Fault: []Move{
 		{90, func(g *generator, c int) (Step, bool) {
 			chat := g.open[c]

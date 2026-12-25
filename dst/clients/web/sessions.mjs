@@ -20,7 +20,7 @@ const listed = (run) => async (page, action) => {
   return (await besideList(page, runThere)) ?? refused("the list did not open");
 };
 export const stopListed = listed((page, { session }) => menu(page, session, "Stop"));
-const inList = { rename, archive, end, delete: remove, pin, unpin, favorite };
+const inList = { rename, archive, end, force, delete: remove, pin, unpin, favorite };
 export const ACTIONS = { ...inSession, ...Object.fromEntries(Object.entries(inList).map(([name, run]) => [name, listed(run)])) };
 
 // ---- another session from a message ----
@@ -75,6 +75,9 @@ async function confirmed(page, session, item, label) {
 }
 function end(page, { session }) {
   return confirmed(page, session, "Shut down", "Shut down");
+}
+function force(page, { session }) {
+  return confirmed(page, session, /^Force shutdown/, "Force shutdown");
 }
 function remove(page, { session }) {
   return confirmed(page, session, /^Delete/, "Delete");

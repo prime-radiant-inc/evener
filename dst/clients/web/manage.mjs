@@ -80,15 +80,16 @@ async function writeGoal(page, objective) {
   const field = group() === null ? null : find(group(), "textarea");
   if (field === null) return refused("the goal cannot be changed");
   await page.click(field);
-  // The conversation may end while somebody writes its goal.
+  // The conversation may end while somebody writes its goal, and takes the field along.
   const buttons = () => (group() === null ? [] : findAll(group(), "button"));
   const cancel = buttons().find((el) => labelOf(el) === "Cancel") ?? null;
-  if (cancel === null) return refused("the goal cannot be edited");
+  if (cancel === null) return refused(field.isConnected ? "the goal cannot be edited" : "the goal went away while somebody wrote it");
   let control = buttons().find((el) => labelOf(el) === "Clear") ?? null;
   if (objective !== "") {
     await page.type(field, objective);
     control = buttons().at(-1);
   }
+  if (!field.isConnected) return refused("the goal went away while somebody wrote it");
   if (control === null || !enabled(control)) {
     await page.click(cancel);
     return refused(control === null ? "there is no goal to clear" : "that is the goal already");

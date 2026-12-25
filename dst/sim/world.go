@@ -53,15 +53,20 @@ type World struct {
 	OnAct   func(id string, end ActEnd) // an action finished late
 	// OnAsk hears the requests of clients by method, OnTell the notifications they get.
 	OnAsk, OnTell map[string]func(c *Client, message []byte)
-	OnStill       func()         // called when nothing is left to do at an instant
-	saved         int            // writes to session records
-	frames        int            // messages clients sent
-	repeats       map[string]int // notices by client and method, while the runner listens
+	waits         map[string]string // the marker of a queued message by its conversation and entry
+	OnStill       func()            // called when nothing is left to do at an instant
+	saved         int               // writes to session records
+	frames        int               // messages clients sent
+	repeats       map[string]int    // notices by client and method, while the runner listens
 
 	troubles []*trouble
 	Asked    map[string]int // what clients asked the hub for, and how often
 	Refusals []Refusal
+	// asleep reports whether a conversation has had no program since some moment
+	// and nobody has tried to start one.
+	asleep   func(thread string, since int64) bool
 	late     []late                   // requests that people waited for
+	agreed   map[string]int64         // by marker: when the hub first said that it has the message
 	backs    []*back                  // requests to take a waiting message back
 	first    map[string]int64         // when a mutation was asked for the first time
 	said     map[string]telling       // by recording, entry and version
@@ -79,7 +84,9 @@ type World struct {
 	OnTold   func(from ask, result json.RawMessage) // hears what an answer says about a Clear whose own answer is missing
 	busy     map[string]bool                        // conversations that run a turn, as last told to any client
 	heeded   []heeded
-	replies  []ask // replies to questions that the hub took
+	errands  []*errand // what clients wanted of conversations, whatever became of it
+	replies  []ask     // replies to questions that the hub took
+	wakes    []ask     // requests that have a conversation go on
 	at       []alarm
 	burst    struct {
 		until time.Duration
@@ -139,9 +146,9 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 		c.Limit = 5 * time.Minute
 	}
 	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
-	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, unnamed: map[string]bool{}, said: map[string]telling{}, first: map[string]int64{},
+	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, unnamed: map[string]bool{}, said: map[string]telling{}, first: map[string]int64{}, agreed: map[string]int64{},
 		Asked: map[string]int{}, Requests: map[string]request{}, Recorded: map[string]Shown{}, ended: map[string]bool{}, Warned: map[string]time.Duration{}, posed: map[string]*question{}, put: map[string]*question{},
-		OnAsk: map[string]func(*Client, []byte){}, OnTell: map[string]func(*Client, []byte){}}
+		waits: map[string]string{}, OnAsk: map[string]func(*Client, []byte){}, OnTell: map[string]func(*Client, []byte){}}
 	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "home/work", "log"} {
 		if err := os.MkdirAll(filepath.Join(c.Root, d), 0o700); err != nil {
 			return nil, err

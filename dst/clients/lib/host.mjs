@@ -14,7 +14,7 @@ const settled = Promise.resolve();
 let collect;
 
 export class World {
-  // `kind` supplies { name, capabilities, pages, start(realm, request), act(realm, action), view(realm), close(realm), visibility(realm, state) }.
+  // `kind` supplies { name, capabilities, pages, start(realm, request), act(realm, action), view(realm, only), close(realm), visibility(realm, state) }.
   constructor(kind) {
     this.kind = kind;
     this.debug = process.env.DST_CLIENT_DEBUG === "1";
@@ -306,7 +306,7 @@ const OPS = {
   view(request) {
     const realm = this.realm(request.client);
     this.current = realm;
-    return { realm, after: () => this.kind.view(realm) };
+    return { realm, after: () => this.kind.view(realm, request.only) };
   },
   screen(request) {
     const realm = this.realm(request.client);

@@ -212,8 +212,9 @@ class WebSurvey extends Survey {
   }
   // Goes to another page, to come back from it in the end.
   async move(path) {
-    this.home ??= this.page.window.history.length - 1;
     go(this.page, path);
+    // Going there dropped what an earlier survey left ahead in the history.
+    this.home ??= this.page.window.history.length - 2;
     await this.rest();
   }
   // Reads `root()` with everything in it open.

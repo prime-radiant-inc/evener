@@ -3,13 +3,16 @@
 package sim
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // moment: people and faults meet a process as it begins to load, first answers,
 // falls silent or is gone. Others know of that only a little later, and act on
-// what was true before.
+// what was true before. A program that dies with accepted messages is started
+// again without anybody's doing, and may meet all that too.
 var _ = Register(&Feature{
 	Name: "moment",
 	User: []Move{
@@ -22,6 +25,28 @@ var _ = Register(&Feature{
 		{90, func(g *generator, c int) (Step, bool) { return g.meet(c, 65) }},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
+		"retire": func(r *Runner, _ *Client, s Step) { // on the page of the programs that run, as before an update of the machine
+			chat := r.Chats[s.Chat]
+			if chat == nil || chat.ID == "" {
+				return
+			}
+			r.call("evener/daemon/list", map[string]any{}, func(outcome string, raw json.RawMessage) {
+				var m struct {
+					Daemons []struct {
+						Identity map[string]any `json:"identity"`
+					} `json:"daemons"`
+				}
+				if outcome != agreed || json.Unmarshal(raw, &m) != nil {
+					return
+				}
+				for _, d := range m.Daemons {
+					if ref, _ := d.Identity["ref"].(string); strings.HasSuffix(ref, chat.ID) {
+						r.call("evener/daemon/retire", map[string]any{"identity": d.Identity}, nil)
+						return
+					}
+				}
+			})
+		},
 		"promote": func(r *Runner, c *Client, s Step) {
 			if c == nil {
 				return
@@ -91,7 +116,8 @@ func (g *generator) meet(c, faults int) (Step, bool) {
 		}
 	}
 	gone := func() { w.At = r.pick("dying", "dead", "dead") }
-	switch r.weighted([]int{26, 24, 22, 14, 14, away}) {
+	deed := func() Step { return g.deed(c, chat, faults) }
+	switch r.weighted([]int{26, 24, 22, 14, 14, away, 30}) {
 	case 0: // a new conversation
 		if g.chats >= 4 {
 			return Step{}, false
@@ -108,8 +134,12 @@ func (g *generator) meet(c, faults int) (Step, bool) {
 		g.send(c, chat, r.pick("", "", "queue", "steer"))
 		born()
 	case 3: // its program ends by itself, because there is nothing left to do
-		g.add(Step{Do: "archive", On: id, Chat: chat})
-		g.add(Step{Do: "open", On: id, Chat: chat})
+		if r.one(25) {
+			g.add(Step{Do: "retire", Chat: chat})
+		} else {
+			g.add(Step{Do: "archive", On: id, Chat: chat})
+			g.add(Step{Do: "open", On: id, Chat: chat})
+		}
 		gone()
 		w.Limit = 150_000
 		if r.one(70) { // it is half way through its last few writes
@@ -127,6 +157,38 @@ func (g *generator) meet(c, faults int) (Step, bool) {
 		if gone(); r.one(35) {
 			born()
 		}
+	case 6: // it dies with work that it has taken, and is started again for that while people go on
+		g.marker++
+		g.add(Step{Do: "send", On: id, Chat: chat, Text: fmt.Sprintf("m%d [run %d] [say]", g.marker, r.in(200, 6000))})
+		for range r.n(3) {
+			g.at += int64(r.in(0, 400))
+			g.send(c, chat, r.pick("queue", "queue", "steer", ""))
+		}
+		g.at += int64(r.in(50, 3000))
+		if r.one(25) { // nobody sees it die
+			g.add(Step{Do: "kill", On: "hub", For: int64(r.in(100, 6000))})
+			g.at += int64(r.pickInt(0, r.in(0, 1000)))
+		}
+		g.add(Step{Do: "kill", On: "daemon", Chat: chat})
+		if born(); r.one(30) {
+			gone()
+		}
+		deed = func() Step {
+			switch r.weighted([]int{40, 18, 12, 15, 10, 5}) {
+			case 1:
+				return Step{Do: "kill", On: "daemon", Chat: chat}
+			case 2:
+				return Step{Do: "stop", On: id, Chat: chat}
+			case 3:
+				g.last, g.lastBy = chat, c
+				return Step{Do: "send", On: id, Chat: chat, Text: g.text(), Mode: r.pick("", "queue", "steer")}
+			case 4:
+				return Step{Do: "kill", On: "hub", For: int64(r.in(1, 3000))}
+			case 5:
+				return Step{Do: "retire", Chat: chat}
+			}
+			return g.deed(c, chat, 30)
+		}
 	default: // the hub comes back
 		g.add(Step{Do: r.pick("kill", "term"), On: "hub", For: int64(r.in(1, 2000))})
 		w.On = "hub"
@@ -137,12 +199,12 @@ func (g *generator) meet(c, faults int) (Step, bool) {
 	if w.At != "" {
 		w.For = int64(r.pickInt(0, r.in(0, 5), r.in(0, 60), r.in(0, 900)))
 	}
-	s := g.deed(c, chat, faults)
+	s := deed()
 	s.When, s.Chat = w, chat
 	for range r.pickInt(0, 0, 1, 2) {
 		g.add(s)
 		g.at += int64(r.pickInt(0, r.in(0, 5), r.in(0, 60), r.in(0, 900)))
-		s = g.deed(c, chat, faults)
+		s = deed()
 	}
 	if r.one(30) { // whatever comes of it shows in peace
 		g.rest = int64(r.in(10_000, 45_000))

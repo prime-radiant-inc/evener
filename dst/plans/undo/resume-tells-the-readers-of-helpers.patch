@@ -1,10 +1,10 @@
---- a/cmd/evener-hub/app_relay.go
-+++ b/cmd/evener-hub/app_relay.go
-@@ -222,7 +222,6 @@
- 		return
+--- a/cmd/evener-hub/app_rpc.go
++++ b/cmd/evener-hub/app_rpc.go
+@@ -1586,7 +1586,6 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
  	}
- 	r.resyncLocalThread(ref, threadID)
--	r.resyncDelegates("", threadID)
- }
- 
- // resyncUnfencedSession tells the clients that have a session or one of its
+ 	if cfg.Roster != nil {
+ 		cfg.Roster.SetOnFenceEnded(relay.resyncUnfencedSession)
+-		cfg.Roster.SetOnSubagentsServed(relay.resyncDelegates)
+ 	}
+ 	if observeHubRelay != nil {
+ 		observeHubRelay(relay)

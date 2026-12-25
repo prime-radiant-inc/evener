@@ -1,0 +1,11 @@
+--- a/cmd/evener-hub/frontend/src/stores/threads.ts
++++ b/cmd/evener-hub/frontend/src/stores/threads.ts
+@@ -6114,7 +6114,7 @@
+ // is the only word on a held row outside that window. An outline answer names
+ // every change since the held snapshot, or replaces the window.
+ function withHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
+-  if (outlineProtocolEnabled(pending.client) && !outlineReadsDisabled(ref)) return model;
++  if (ref !== "" || outlineReadsDisabled(ref)) return model;
+   return refreshHeldRows(
+     model,
+     pending.notifications.map((update) => update.notification),

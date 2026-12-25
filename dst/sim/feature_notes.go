@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -134,12 +135,35 @@ func (r *Runner) note(c *Client, ref, text string, kind int) {
 	}
 }
 
+// saveAfter is how long a client waits before it saves a note.
+const saveAfter = 10 * time.Second
+
+// noteWaits reports whether a note may still stand unsaved in the client in
+// which it was written: a session that nothing runs takes none
+// (docs/web-ui/shared-notes.md).
+func (r *Runner) noteWaits(n *note) bool {
+	c := r.Chats[n.chat]
+	return c != nil && c.Daemon != nil && c.Daemon.Exited && c.Daemon.Fell.Sub(Epoch) < n.at+saveAfter+time.Second
+}
+
+// showsWaiting reports whether a screen of a client shows a note that waits in
+// it, which no other client can know. The session info says only that there is one.
+func (r *Runner) showsWaiting(c *Client, chat int, region string, screen []string) bool {
+	return slices.ContainsFunc(r.notes, func(n *note) bool {
+		return n.client == c && n.chat == chat && n.kind == typed && n.boot == c.Boot && r.noteWaits(n) &&
+			(region == "overview session info" || slices.ContainsFunc(screen, func(line string) bool { return strings.Contains(line, n.text) }))
+	})
+}
+
 // checkNotes reports a note that was never saved although the client it was
 // written in ran on, and one that comes back: it had been the note of its
 // conversation since the person wrote it, somebody replaced it, and then the
 // client, which knew of both, saved it over the newer one.
 func (r *Runner) checkNotes() {
 	for i, wrote := range r.notes {
+		if chat := r.Chats[wrote.chat]; chat != nil && chat.Gone == "deleted" { // its notes went with it
+			continue
+		}
 		if wrote.kind != typed || wrote.boot != wrote.client.Boot || slices.ContainsFunc(r.notes[i+1:], func(n *note) bool {
 			return n.chat == wrote.chat && n.client == wrote.client && (n.kind == typed || n.text == wrote.text)
 		}) {
@@ -149,6 +173,9 @@ func (r *Runner) checkNotes() {
 		said := func(is func(n *note) bool) bool {
 			known := lastNote(r.notes[:i], func(n *note) bool { return n.chat == wrote.chat && n.kind == held && is(n) })
 			return known >= 0 && r.notes[known].text == wrote.text
+		}
+		if r.noteWaits(wrote) {
+			continue
 		}
 		if !said(func(n *note) bool { return n.client == wrote.client }) && !said(func(*note) bool { return true }) {
 			r.W.fault("lost", fmt.Sprintf("%s never saved the note %q that was written in it for chat %d at %.3f s", wrote.client.ID, wrote.text, wrote.chat, wrote.at.Seconds()))

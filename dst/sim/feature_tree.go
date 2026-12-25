@@ -140,6 +140,7 @@ func owing(g *generator) *When {
 // turn: every piece of work reports to the one that ordered it.
 var _ = Register(&Feature{
 	Name:         "tree",
+	Share:        3,
 	Setup:        func(r *Runner) error { return r.addSpare("") },
 	ScriptWeight: 90,
 	Script: func(g *generator) string {
@@ -178,6 +179,9 @@ var _ = Register(&Feature{
 			chat := g.work(c, unfinished(g))
 			s := Step{Do: "pause", Chat: chat, When: &When{On: "daemon", From: r.pick("helper", "helper", "exit"), File: r.pick("transcript.jsonl$", "transcript.jsonl$", "delegates.jsonl", "jobs.jsonl"),
 				Op: r.in(1, 8), After: r.one(60), For: int64(r.in(20, 1500)), Limit: 9000}}
+			if r.one(30) {
+				s.When.File, s.When.Line, s.When.Op = "transcript.jsonl$", news, r.in(1, 3)
+			}
 			if r.one(40) {
 				g.add(s)
 				more := *s.When
@@ -203,7 +207,11 @@ var _ = Register(&Feature{
 			// may take a while, and there is news for its own helpers.
 			g.marker++
 			g.add(Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: fmt.Sprintf("m%d [follow %d %d %d] [say]", g.marker, g.r.n(3), g.r.n(len(works)), g.r.in(20, 3000))})
-			return Step{Do: "pause", Chat: chat, When: &When{On: "daemon", File: "delegates.jsonl", Op: g.r.in(1, 12), After: true, Locks: g.r.in(1, 1<<g.r.in(1, 9)), For: int64(g.r.in(500, 12000)), Limit: 12000}}, true
+			w := &When{On: "daemon", File: "delegates.jsonl", Op: g.r.in(1, 12), After: true, Locks: g.r.in(1, 1<<g.r.in(1, 9)), For: int64(g.r.in(500, 12000)), Limit: 12000}
+			if g.r.one(40) { // and the one who writes them down is slower than the one who brings the helper back
+				w = &When{On: "daemon", File: "transcript.jsonl$", Line: news, Op: g.r.in(1, 4), For: int64(g.r.in(100, 4000)), Limit: 12000}
+			}
+			return Step{Do: "pause", Chat: chat, When: w}, true
 		}},
 	},
 	Model: map[string]func(t *Round, d directive){

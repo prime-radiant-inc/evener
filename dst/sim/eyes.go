@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"primeradiant.com/evener/dst/kernel"
 )
 
 // noticed is how long something wrong has to stay on a screen for a person to
@@ -32,14 +34,19 @@ type gaze struct {
 	at        time.Duration
 	moved     time.Duration // when the client first did something after the last look, zero before that
 	ref       string
+	hub       *kernel.Proc             // the hub of the last look
+	afar      map[string]bool          // the sessions of another machine that this hub has yet to hear of again
 	shown     map[string]*sighting     // by what identifies it to a person: a message's marker, a tool call, a session in the list
 	doubled   map[string]time.Duration // since when an answer has a piece of its text twice; 0 when that was told
 	order     []string                 // the messages and calls of the last look, from the top
 	asks      []string                 // the calls that asked the person something
 	list      map[string]*sighting
 	pages     map[string]map[string]*sighting // the rows of the pages that stand open
+	read      int                             // did, when somebody last looked at those rows
+	turned    time.Duration                   // moved, since somebody looked at those rows
 	lengths   map[string]*length              // how much of each of them was loaded
 	away      time.Duration                   // when the client was last seen without its hub
+	offers    map[string]time.Duration        // since when it offers to change a message that a steer has taken; 0 when that was told
 }
 
 // length is how many rows of an open list its user has loaded.
@@ -60,7 +67,9 @@ type sighting struct {
 
 // keepLooking has somebody look at every client all along. What was on a
 // screen stays there until its user goes elsewhere or takes it away: it does
-// not disappear to come back later, and it is not there twice.
+// not disappear to come back later, and it is not there twice. Rows of a page
+// that stands open can jump for less than a glance, so whenever the client did
+// something somebody looks at those, and at nothing else.
 func (r *Runner) keepLooking() {
 	r.gazes = map[*Client]*gaze{}
 	r.W.OnStill = func() {
@@ -68,22 +77,36 @@ func (r *Runner) keepLooking() {
 			return
 		}
 		for _, c := range r.W.Clients {
-			g := r.gazes[c]
+			g, now := r.gazes[c], r.W.Now()
 			if g != nil && g.did != c.did && g.moved == 0 {
-				g.moved = r.W.Now()
+				g.moved = now
 			}
-			if !c.Running() || c.Hidden != "visible" || g != nil && (g.boot == c.Boot && g.did == c.did || len(g.pages) == 0 && r.W.Now()-g.at < glance) {
+			if g != nil && g.read != c.did && g.turned == 0 {
+				g.turned = now
+			}
+			if !c.Running() || c.Hidden != "visible" {
 				continue
 			}
 			if g == nil || g.boot != c.Boot {
-				g = &gaze{boot: c.Boot, shown: map[string]*sighting{}, list: map[string]*sighting{}}
+				at := -glance
+				if g != nil {
+					at = g.at
+				}
+				g = &gaze{boot: c.Boot, did: -1, at: at, shown: map[string]*sighting{}, list: map[string]*sighting{}}
 				r.gazes[c] = g
 			}
-			g.at = r.W.Now()
-			if v := c.Look(); v != nil {
-				r.glanceAt(c, g, v)
+			switch {
+			case g.did != c.did && now-g.at >= glance:
+				g.at = now
+				if v := c.Look(); v != nil {
+					r.glanceAt(c, g, v)
+				}
+				g.did, g.moved = c.did, 0
+				g.read, g.turned = c.did, 0
+			case g.read != c.did && len(g.pages) > 0:
+				r.readPages(c, g, c.listed())
+				g.read, g.turned = c.did, 0
 			}
-			g.did, g.moved = c.did, 0
 		}
 	}
 }
@@ -93,6 +116,22 @@ func (r *Runner) lookAway(c *Client) {
 	if g := r.gazes[c]; g != nil {
 		g.ref, g.pages, g.lengths = "", nil, nil // a page that stays open beside it follows the conversation
 	}
+}
+
+// readPages looks at the rows of the pages that stand open.
+func (r *Runner) readPages(c *Client, g *gaze, listed map[string][]string) {
+	pages := map[string]map[string]*sighting{}
+	for page, rows := range listed {
+		n := map[string]int{}
+		for _, x := range rows {
+			n[x] = 1
+		}
+		if pages[page] = g.pages[page]; pages[page] == nil {
+			pages[page] = map[string]*sighting{}
+		}
+		r.compareSights(c, g.turned, page, pages[page], n, nil, false, jump)
+	}
+	g.pages = pages
 }
 
 func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
@@ -113,26 +152,30 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 				}
 			}
 		}
-		r.compareSights(c, g, "a session in the list", g.list, n, hidden, false, noticed)
+		for ref := range g.list {
+			if r.W.putAway(ref[strings.LastIndex(ref, ":")+1:]) && n[ref] == 0 {
+				hidden[ref] = true
+			}
+		}
+		// The hub lists the sessions of another machine as at rest, and a new hub not at all, until it is attached again.
+		if g.hub != r.W.Hub || r.W.Far != nil && !r.W.Far.attached() {
+			g.hub, g.afar = r.W.Hub, map[string]bool{}
+			for ref := range g.list {
+				g.afar[ref] = strings.HasPrefix(ref, farHost+":")
+			}
+		}
+		for ref := range g.afar {
+			if g.afar[ref] && n[ref] == 0 {
+				hidden[ref] = true
+				delete(g.afar, ref)
+			}
+		}
+		r.compareSights(c, g.moved, "a session in the list", g.list, n, hidden, false, noticed)
 	}
-	pages := map[string]map[string]*sighting{}
-	for page, rows := range v.Listed {
-		if v.Folded { // what ended moves in there
-			continue
-		}
-		n := map[string]int{}
-		for _, x := range rows {
-			n[x] = 1
-		}
-		if pages[page] = g.pages[page]; pages[page] == nil {
-			pages[page] = map[string]*sighting{}
-		}
-		r.compareSights(c, g, page, pages[page], n, nil, false, jump)
-	}
-	g.pages = pages
+	r.readPages(c, g, v.rows())
 	r.compareLengths(c, g, v)
 	if v.Open == nil || v.Open.Ref != g.ref {
-		g.ref, g.shown, g.order, g.asks = "", map[string]*sighting{}, nil, nil
+		g.ref, g.shown, g.order, g.asks, g.offers = "", map[string]*sighting{}, nil, nil, nil
 		if v.Open == nil {
 			return
 		}
@@ -185,8 +228,14 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 			}
 		}
 	}
+	r.checkOffers(c, g, v)
 	if m := markersIn(v.Open.Draft.Text); len(m) > 0 && g.shown["message "+m[0]] != nil && n["message "+m[0]] == 0 {
 		add("message " + m[0]) // it is back in the box
+	}
+	if v.Open.OlderError != "" && !v.Open.HasOlder && g.shown["nothing older"+v.Open.OlderError] == nil {
+		// A lost connection is no reason either: there is nothing that could have failed to load.
+		g.shown["nothing older"+v.Open.OlderError] = &sighting{told: true}
+		r.W.fault("error", fmt.Sprintf("%s says about the older part of chat %s, of which it knows none: %s", c.ID, g.ref, v.Open.OlderError))
 	}
 	r.causeOf(c, g, "the older part of chat "+g.ref, v.Open.OlderError)
 	r.causeOf(c, g, "chat "+g.ref, v.Open.Error)
@@ -213,7 +262,7 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 			asleep = x.Daemon == nil || x.Daemon.Exited
 		}
 	}
-	r.compareSights(c, g, "chat "+g.ref, g.shown, n, above, asleep, noticed)
+	r.compareSights(c, g.moved, "chat "+g.ref, g.shown, n, above, asleep, noticed)
 	g.doubled = doubled
 	for _, what := range g.order { // what is missing keeps its place at the top
 		if n[what] == 0 && !above[what] {
@@ -221,6 +270,30 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		}
 	}
 	g.order = order
+}
+
+// checkOffers reports a message that a client goes on offering to edit or
+// remove although it was told that a steer took it.
+func (r *Runner) checkOffers(c *Client, g *gaze, v *ViewState) {
+	offers := map[string]time.Duration{}
+	for _, m := range slices.Sorted(maps.Keys(g.offers)) {
+		if since := g.offers[m]; since > 0 && r.W.Now()-since >= noticed {
+			r.W.fault("stale", fmt.Sprintf("%s, chat %s: message %s could be edited or removed for %v after a steer had taken it", c.ID, g.ref, m, r.W.Now()-since))
+			g.offers[m] = 0 // told
+		}
+	}
+	for _, x := range v.Open.Pending {
+		m := markerOf(x.Text)
+		if len(x.Controls) == 0 || !slices.ContainsFunc(c.taken, func(t *taking) bool { return slices.Contains(t.markers, m) }) {
+			continue
+		}
+		since, before := g.offers[m]
+		if !before {
+			since = r.W.Now()
+		}
+		offers[m] = since
+	}
+	g.offers = offers
 }
 
 // piece is what the model's answers are made of: their mark, and parts that
@@ -244,6 +317,19 @@ func saysTwice(text string) (mark string, twice bool) {
 		}
 	}
 	return "", false
+}
+
+// putAway reports whether whoever moved a session to the archive or out of it
+// last, or tried to, archived it. It is out of the list until somebody takes it
+// out of there again.
+func (w *World) putAway(session string) bool {
+	away := false
+	for _, d := range w.Decided {
+		if d.What == "archived" && d.Of == session && !d.No {
+			away = d.Value == "true"
+		}
+	}
+	return away
 }
 
 // causeOf looks for the reason of an error that has just come up on a screen.
@@ -294,7 +380,7 @@ func (r *Runner) compareLengths(c *Client, g *gaze, v *ViewState) {
 	g.lengths = lengths
 }
 
-func (r *Runner) compareSights(c *Client, g *gaze, where string, shown map[string]*sighting, n map[string]int, excused map[string]bool, asleep bool, least time.Duration) {
+func (r *Runner) compareSights(c *Client, moved time.Duration, where string, shown map[string]*sighting, n map[string]int, excused map[string]bool, asleep bool, least time.Duration) {
 	now := r.W.Now()
 	tell := func(x *sighting, what string) {
 		away := strings.Contains(what, " disappeared ")
@@ -321,8 +407,8 @@ func (r *Runner) compareSights(c *Client, g *gaze, where string, shown map[strin
 		case n[what] == 0 && x.gone == 0:
 			x.gone = now
 		case n[what] > 0 && x.gone > 0:
-			if g.moved-x.gone >= least {
-				tell(x, fmt.Sprintf("%s disappeared for %v", what, g.moved-x.gone))
+			if moved-x.gone >= least {
+				tell(x, fmt.Sprintf("%s disappeared for %v", what, moved-x.gone))
 			}
 			x.gone = 0
 		}
@@ -332,7 +418,7 @@ func (r *Runner) compareSights(c *Client, g *gaze, where string, shown map[strin
 		case x.twice > 0:
 			until := now
 			if n[what] < 2 {
-				until = g.moved
+				until = moved
 			}
 			if until-x.twice >= least && (!x.still || until-x.twice >= overlap) {
 				tell(x, fmt.Sprintf("%s was there twice for %v", what, until-x.twice))

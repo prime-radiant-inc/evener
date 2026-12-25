@@ -31,6 +31,7 @@ type Refusal struct {
 	Message string  `json:"message"`
 	Thread  string  `json:"thread,omitempty"`
 	Marker  string  `json:"marker,omitempty"` // of the message that it carried
+	Asleep  bool    `json:"asleep,omitempty"` // the program of the conversation was gone, and nobody has tried to start another one
 	Answer  bool    `json:"answer,omitempty"` // it carried the answer to a question
 	Asked   int64   `json:"asked"`
 	First   int64   `json:"first"` // when somebody first asked for the same thing
@@ -47,7 +48,73 @@ type ask struct {
 	at                             int64
 	first                          int64 // when the same thing was asked for the first time
 	set                            *Decision
+	errand                         *errand
 }
+
+// taking is a steer that took messages out of the queue, as its answer says.
+type taking struct {
+	mutation string
+	boot     int
+	markers  []string
+}
+
+// takes remembers under which entry of the queue a message waits, and which of
+// them a steer took.
+func (c *Client) takes(from ask, data []byte) {
+	if from.method != "turn/queue" && from.method != "turn/drainAsSteer" {
+		return
+	}
+	var m struct {
+		Result struct {
+			Receipt struct {
+				Mutation string   `json:"clientMutationId"`
+				Entries  []string `json:"queueEntryIds"`
+			} `json:"receipt"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return
+	}
+	x := &taking{mutation: m.Result.Receipt.Mutation, boot: c.Boot}
+	for _, id := range m.Result.Receipt.Entries {
+		key := from.thread + " " + id
+		if from.method == "turn/queue" {
+			c.w.waits[key] = markerOf(firstText(from.params))
+		} else if marker := c.w.waits[key]; marker != "" {
+			x.markers = append(x.markers, marker)
+		}
+	}
+	if len(x.markers) > 0 {
+		c.taken = append(c.taken, x)
+	}
+}
+
+// firstText is the first text of a request that sends a message.
+func firstText(params string) string {
+	var p struct {
+		Input []struct {
+			Text string `json:"text"`
+		} `json:"input"`
+	}
+	_ = json.Unmarshal([]byte(params), &p)
+	for _, x := range p.Input {
+		if x.Text != "" {
+			return x.Text
+		}
+	}
+	return ""
+}
+
+// errand is a request about a conversation that does more than read it: one
+// that stops it, or one that may start its program.
+type errand struct {
+	thread      string
+	stop        bool
+	asked, done int64 // done is 0 as long as nobody has heard the answer
+}
+
+// reading are the requests that leave a conversation as it is.
+var reading = regexp.MustCompile(`(/read|/list|/fetch|/status|/unsubscribe|/seen/set)$`)
 
 // Decision is something about a conversation that a person has set.
 type Decision struct {
@@ -80,7 +147,7 @@ var setters = map[string][]string{
 
 // reshaping are the requests that change which conversations there are, or
 // which of them run.
-var reshaping = []string{"thread/fork", "thread/clear", "thread/shutdown", "evener/session/delete"}
+var reshaping = []string{"thread/fork", "thread/clear", "thread/shutdown", "evener/thread/forceStop", "evener/session/delete"}
 
 // decision reads what a request sets.
 func (w *World) decision(method, client string, params json.RawMessage) *Decision {
@@ -159,11 +226,22 @@ func (c *Client) asked(s *socket, data string) {
 		}
 		if m.Params.Mutation != "" {
 			c.w.first[m.Params.Mutation] = first
+			if !again && len(m.Params.Input) > 0 {
+				c.spoke = append(c.spoke, c.w.Now())
+			}
 		}
-		a := ask{c.ID, m.Method, m.Params.Ref, string(m.Raw), len(m.Params.Input) > 0 && strings.HasPrefix(m.Params.Input[0].Text, "[answers]"), now, first, c.w.decision(m.Method, c.ID, m.Raw)}
+		a := ask{client: c.ID, method: m.Method, thread: m.Params.Ref, params: string(m.Raw), at: now, first: first, set: c.w.decision(m.Method, c.ID, m.Raw)}
+		a.answer = len(m.Params.Input) > 0 && strings.HasPrefix(m.Params.Input[0].Text, "[answers]")
+		if a.thread != "" && !reading.MatchString(a.method) {
+			a.errand = &errand{thread: a.thread, stop: slices.Contains([]string{"turn/interrupt", "thread/shutdown", "evener/thread/forceStop"}, a.method), asked: now}
+			c.w.errands = append(c.w.errands, a.errand)
+		}
 		s.asks[m.ID.String()] = a
 		if slices.Contains(reshaping, m.Method) {
 			c.w.unsure = append(c.w.unsure, a)
+		}
+		if slices.Contains(goingOn, m.Method) {
+			c.w.wakes = append(c.w.wakes, a)
 		}
 		if m.Method == "turn/cancelQueued" {
 			c.w.backs = append(c.w.backs, &back{ask: a})
@@ -289,6 +367,9 @@ func (c *Client) answered(s *socket, data []byte) {
 		}
 	}
 	c.w.entries(c.ID, data)
+	c.taken = slices.DeleteFunc(c.taken, func(x *taking) bool {
+		return x.boot != c.Boot || bytes.Contains(data, []byte(x.mutation))
+	})
 	tail := data[max(len(data)-40, 0):] // where an older hub writes the number
 	if !bytes.Contains(head, []byte(`"id":`)) && !bytes.Contains(tail, []byte(`"id":`)) || json.Unmarshal(data, &m) != nil || m.ID == "" {
 		return
@@ -296,6 +377,9 @@ func (c *Client) answered(s *socket, data []byte) {
 	from := s.asks[m.ID.String()]
 	delete(s.asks, m.ID.String())
 	c.w.took(from)
+	if from.errand != nil {
+		from.errand.done = c.w.Now().Microseconds()
+	}
 	if m.Error == nil {
 		if bytes.Contains(data, []byte(`"pendingEscalations":[{`)) { // a client that comes later hears of the request this way
 			var x struct {
@@ -309,6 +393,14 @@ func (c *Client) answered(s *socket, data []byte) {
 			}
 		}
 		c.joined = true
+		c.takes(from, data)
+		if slices.Contains(wordy, from.method) {
+			for _, marker := range markersIn(from.params) {
+				if _, again := c.w.agreed[marker]; !again {
+					c.w.agreed[marker] = c.w.Now().Microseconds()
+				}
+			}
+		}
 		if from.method == "turn/interrupt" {
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
 		}
@@ -355,7 +447,7 @@ func (c *Client) answered(s *socket, data []byte) {
 	}
 	_ = json.Unmarshal([]byte(from.params), &named)
 	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Asked: from.at, First: from.first, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
-		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Reason: e.Data.Reason, Message: template(e.Message), Marker: strings.Join(markersIn(from.params), " "), At: c.w.Now().Microseconds(), Quiet: c.w.quiet(), mutation: named.ID})
+		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Reason: e.Data.Reason, Message: template(e.Message), Marker: strings.Join(markersIn(from.params), " "), Asleep: c.w.asleep != nil && c.w.asleep(from.thread, from.at), At: c.w.Now().Microseconds(), Quiet: c.w.quiet(), mutation: named.ID})
 }
 
 // back is the request to take a waiting message out of the queue.
@@ -619,10 +711,19 @@ func (r *Runner) checkWire() {
 			w.fault("refused", fmt.Sprintf("the hub refused %s of %s because the program of the conversation was about to end", x.Method, x.Client))
 			continue
 		}
+		if r.metForce(x) {
+			continue
+		}
 		// Who asked can go away and come back: the hub does what it took on all
 		// the same, and knows how that ended.
 		if slices.Contains(wordy, x.Method) && x.Retry != "automatic" && (x.Outcome == "unknown" || x.Info == "mutationOutcomeUnknown") && r.onlyClients(x.First, x.At) {
 			w.fault("uncertain", fmt.Sprintf("the hub does not know what became of %s of %s, though nothing but connections of clients broke: %s", x.Method, x.Client, x.Message))
+			continue
+		}
+		// A message to a conversation without a program wakes it. Asking again
+		// does not help where the hub does nothing about it.
+		if x.Asleep && x.Method != "thread/start" && slices.Contains(wordy, x.Method) && x.Info == "sessionUnavailable" && !r.W.hadBadDisk(at-time.Minute, at) {
+			w.fault("refused", fmt.Sprintf("the hub refused %s of %s and did not start the conversation, which had no program: %s", x.Method, x.Client, x.Message))
 			continue
 		}
 		if !slices.Contains(wordy, x.Method) || x.Retry == "automatic" || x.Info == "mutationOutcomeUnknown" || r.W.hadBadDisk(at-time.Minute, at) {
@@ -651,8 +752,16 @@ func (r *Runner) checkWire() {
 		if x.Outcome == "" && x.Message == "context canceled" {
 			continue
 		}
-		if x.Info == "conflict" && r.clearedAt(x) {
+		// Nothing is queued while a Stop is being carried out.
+		if x.Method == "turn/queue" && x.Info == "conflict" && strings.HasSuffix(x.Message, "turn interrupt is pending") && r.midStop(x) {
+			continue
+		}
+		if x.Info == "conflict" && r.clearedAfter(x, x.Asked) {
 			w.known("cleared meanwhile", what)
+			continue
+		}
+		if typed := r.typedAt(x); x.Info == "conflict" && typed < x.Asked && r.clearedAfter(x, typed) {
+			r.stale = append(r.stale, staleSend{x, what})
 			continue
 		}
 		// docs/product/session-input.md: a question takes one reply. Tabs of one
@@ -684,19 +793,24 @@ func (r *Runner) idleStops(c *Client, rows []Row) {
 // repliedBefore reports whether the question that x was meant to answer had
 // its one reply: a message or a reply that somebody else sent after it stood.
 // A client sees what it sent itself and takes the question away; the program
-// sends without looking.
+// sends without looking. A message that was sent before the question can also
+// run after it, and then there is no question any more.
 func (r *Runner) repliedBefore(x Refusal) bool {
 	chat := r.chatOf(x.Thread)
 	if chat == nil {
 		return false
 	}
-	asked := int64(-1)
+	asked, by, ran := int64(-1), "", false
 	for _, c := range r.W.Provider.Calls {
-		if c.Session == chat.ID && c.Did == "ask" && c.Done && c.Ended <= x.At {
-			asked = c.Ended
+		switch {
+		case c.Session != chat.ID || c.Side:
+		case c.Did == "ask" && c.Done && c.Ended <= x.At:
+			asked, by, ran = c.Ended, c.Marker, false
+		case c.At <= x.At && c.Marker != by && !c.notice:
+			ran = true
 		}
 	}
-	return asked >= 0 && (slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+	return asked >= 0 && (ran || slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		return s.Chat == chat.Slot && s.Taken && (s.Client != x.Client || x.Client == "peer") && s.At > asked && s.At <= x.At
 	}) || slices.ContainsFunc(r.W.replies, func(y ask) bool {
 		return y.thread == x.Thread && y.client != x.Client && y.at > asked && y.at <= x.At
@@ -716,10 +830,52 @@ func (r *Runner) about(x Refusal) string {
 	return x.Thread[strings.LastIndex(x.Thread, ":")+1:]
 }
 
-// clearedAt reports whether somebody cleared the conversation at the moment
-// when x was sent, so that the person could not know.
-func (r *Runner) clearedAt(x Refusal) bool {
-	from := x.Asked - 3e6
+// midStop reports whether x was under way while somebody's Stop of the
+// conversation was carried out. One whose answer got lost takes a few seconds.
+func (r *Runner) midStop(x Refusal) bool {
+	_, id, _ := strings.Cut(x.Thread, ":")
+	return slices.ContainsFunc(r.Ends, func(e End) bool {
+		return e.Why == "stopped" && e.Session == id && e.At <= x.At && min(r.heededAt(e), e.At+10e6) >= x.Asked
+	})
+}
+
+// staleSend is a message that waited in its client until the conversation that it
+// was typed for had been cleared, and what is wrong unless its words are still there.
+type staleSend struct {
+	refusal Refusal
+	what    string
+}
+
+// checkStale finds such messages whose words the client that they were typed on
+// does not offer to its person any more. offered are the messages that each
+// client shows as waiting or has in its composer, and those of its person that
+// were saved or taken back since.
+func (r *Runner) checkStale(offered map[string][]string) {
+	for _, x := range r.stale {
+		markers := strings.Fields(x.refusal.Marker)
+		if len(markers) > 0 && !slices.ContainsFunc(markers, func(m string) bool { return !slices.Contains(offered[x.refusal.Client], m) }) {
+			r.W.known("cleared meanwhile", x.what)
+		} else {
+			r.W.fault("refused", x.what+", and "+x.refusal.Client+" does not offer the words any more")
+		}
+	}
+}
+
+// typedAt is when the first words of x were typed, or when it was sent.
+func (r *Runner) typedAt(x Refusal) int64 {
+	at := x.Asked
+	for _, s := range r.Sent {
+		if s.Client == x.Client && slices.Contains(strings.Fields(x.Marker), s.Marker) {
+			at = min(at, s.At)
+		}
+	}
+	return at
+}
+
+// clearedAfter reports whether somebody cleared the conversation while x was on
+// its way, or shortly before since, so that the person could not know.
+func (r *Runner) clearedAfter(x Refusal, since int64) bool {
+	from := since - 3e6
 	for _, t := range r.W.troubles { // the hub or the client was away, and the client was told nothing
 		if t.to.Microseconds() > x.Asked-10e6 && t.from.Microseconds() < x.Asked {
 			from = min(from, t.from.Microseconds()-3e6)
@@ -747,7 +903,16 @@ func (r *Runner) unknowable(client string, markers []string) bool {
 var complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure|s)?|cannot|can't|could not|corrupt(ed)?|invalid|malformed|unreadable|panic|lost|skipp(ed|ing))\b`)
 
 // expected holds complaints that say nothing about saved work.
-var expected = regexp.MustCompile(`host protocol incompatible|a crashed session could not be restarted.*signal: killed|keepalive ping failed|error(: |="?)context canceled|^context canceled$|committed mutation failed: context canceled|Could not attach live updates to the started session .*context canceled|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|^Summary failed for \S.*: cancelled$|no hub at \S+ failed to WebSocket dial: .*timeout|Summary failed .*kind\\?":\\?"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
+var expected = regexp.MustCompile(`host protocol incompatible|a crashed session stays stopped .*keep dying|keepalive ping failed|error(: |="?)context canceled|^context canceled$|committed mutation failed: context canceled|Could not attach live updates to the started session .*context canceled|plugin gc: .*: context canceled$|session log record too large|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|^Summary failed for \S.*: cancelled$|no hub at \S+ failed to WebSocket dial: .*timeout|Summary failed .*kind\\?":\\?"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
+
+// triesAgain matches what the hub writes when it could not restart a session and
+// will try again.
+var triesAgain = regexp.MustCompile(`a crashed session could not be restarted; the hub goes on trying .*session="?([^\s"]+)`)
+
+// down reports whether the conversation's last daemon died and none came after.
+func (c *Chat) down() bool {
+	return c.Gone == "" && len(c.daemons) > 0 && c.daemons[len(c.daemons)-1].WaitStatus != 0
+}
 
 // checkLogs reports failures that the hub or a daemon noticed by itself while
 // its disk was sound: what it wrote to its log and what it warned people of.
@@ -759,7 +924,16 @@ func (r *Runner) checkLogs() {
 		return complaint.MatchString(text) && !expected.MatchString(text) &&
 			!slices.ContainsFunc(r.excuses, func(e *regexp.Regexp) bool { return e.MatchString(text) })
 	}
+	down := map[string]bool{} // failed attempts to restart a session that has not come back
+	r.W.logLines(func(line string) {
+		if m := triesAgain.FindStringSubmatch(line); m != nil && slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.ID == m[1] && c.down() }) {
+			down[template(line)] = true
+		}
+	})
 	for _, line := range r.W.logged() {
+		if triesAgain.MatchString(line) && !down[line] {
+			continue // the hub tried again, and the session is back
+		}
 		if strings.Contains(line, "summary_failure=") && strings.Contains(line, "cancelled") {
 			// docs/product/lifecycles.md: it goes on without the client that asked for it.
 			if !slices.ContainsFunc(r.Ends, func(e End) bool { return e.Why != "died" }) && !slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.Gone != "" }) {

@@ -1,0 +1,287 @@
+{
+ "name": "stop-while-saving-fails",
+ "seed": 41011,
+ "yield": 20,
+ "lag": 50,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 178,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m1 [wait 2444]",
+   "when": {
+    "on": "daemon",
+    "op": 4,
+    "file": "mutations/",
+    "from": "said",
+    "after": true,
+    "for": 295,
+    "locks": 6,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 17782,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 5,
+    "after": true,
+    "for": 803,
+    "locks": 1,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 19896,
+   "do": "cut",
+   "on": "ios-1",
+   "mode": "reset",
+   "for": 59
+  },
+  {
+   "at": 20202,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [broken 1] [wait 1489]"
+  },
+  {
+   "at": 55612,
+   "do": "stop",
+   "on": "ios-2",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 5,
+    "for": 544,
+    "limit": 1500
+   },
+   "hasty": true
+  },
+  {
+   "at": 56051,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m3 [ask] [say]"
+  },
+  {
+   "at": 56170,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m4 [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 56225,
+   "do": "answer",
+   "on": "ios-2",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 8,
+    "after": true,
+    "for": 743,
+    "locks": 4,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 56239,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 56710,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m5 [write] [say 5 238]",
+   "when": {
+    "on": "daemon",
+    "op": 4,
+    "for": 260,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 56710,
+   "do": "badfile",
+   "chat": 1,
+   "text": "transcript.jsonl$",
+   "mode": "sync",
+   "n": 928,
+   "for": 27406,
+   "when": {
+    "on": "daemon",
+    "op": 12,
+    "file": "mutations/",
+    "from": "said",
+    "after": true,
+    "for": 5,
+    "locks": 7,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 56871,
+   "do": "remove",
+   "on": "ios-2",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 4,
+    "after": true,
+    "for": 725,
+    "locks": 53,
+    "any": true,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 59920,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m6 [say 4 347]"
+  },
+  {
+   "at": 59971,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m7 [say]",
+   "mode": "steer",
+   "when": {
+    "on": "daemon",
+    "op": 12,
+    "file": "mutations/",
+    "from": "said",
+    "after": true,
+    "for": 1374,
+    "locks": 4,
+    "limit": 5000
+   }
+  },
+  {
+   "at": 61325,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 61706,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m8 [write] [cut 5 79] [say 2 174]",
+   "mode": "steer",
+   "when": {
+    "on": "ios-1",
+    "op": 1,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 62040,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m9 [say 2 52]",
+   "mode": "queue"
+  },
+  {
+   "at": 62319,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "ios-1",
+    "op": 8,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 62326,
+   "do": "stop",
+   "on": "ios-2",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 2,
+    "file": ".log.jsonl",
+    "after": true,
+    "for": 716,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 62411,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m10 [say 2 164]",
+   "mode": "queue"
+  },
+  {
+   "at": 62411,
+   "do": "fail",
+   "on": "hub",
+   "chat": 1,
+   "text": "creations/",
+   "mode": "space",
+   "n": 2,
+   "for": 300
+  },
+  {
+   "at": 62412,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 6,
+    "for": 548,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 62547,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m11 [ask] [say]"
+  },
+  {
+   "at": 62547,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1,
+   "when": {
+    "on": "ios-1",
+    "op": 0,
+    "ask": true,
+    "limit": 8000
+   }
+  }
+ ],
+ "uses": [
+  "disk"
+ ]
+}

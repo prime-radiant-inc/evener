@@ -102,7 +102,8 @@ func (r *Runner) checkPages() {
 		}
 		fresh := r.client(freshOf(c))
 		for _, page := range v.Pages {
-			if chat := r.Chats[r.onScreen(c, 0)]; chat != nil {
+			chat := r.Chats[r.onScreen(c, 0)]
+			if chat != nil {
 				r.act(fresh, map[string]any{"do": "open", "session": r.refOf(chat)})
 				w.Run(3*time.Second, nil)
 			}
@@ -114,11 +115,11 @@ func (r *Runner) checkPages() {
 			w.Run(5*time.Second, nil)
 			region := "page " + page
 			want, own := r.standing(fresh, region), r.standing(c, region)
-			if want == nil || own == nil {
+			if want == nil || own == nil || r.showsWaiting(c, r.onScreen(c, 0), page, own) {
 				continue
 			}
 			old := r.versions.lacked("meters")
-			d := diff(shared(want, old), shared(own, old))
+			d := diff(shared(want, old), r.impersonal(c, chat, shared(own, old)))
 			// What came after the visit stands folded, and so does what ended
 			// since a person looked there. All of both pages has to agree.
 			if d != "" && (more.n > 0 || folds(c) != folds(fresh)) {
@@ -129,9 +130,11 @@ func (r *Runner) checkPages() {
 				if want, own = r.standing(fresh, region), r.standing(c, region); want == nil || own == nil {
 					continue
 				}
-				d = diff(shared(want, old), shared(own, old))
+				d = diff(shared(want, old), r.impersonal(c, chat, shared(own, old)))
 			}
 			if d != "" {
+				w.K.Trace.Note(fresh.ID, "screen", fmt.Sprintf("%s: %.4000s", region, strings.Join(want, " / ")))
+				w.K.Trace.Note(c.ID, "screen", fmt.Sprintf("%s: %.4000s", region, strings.Join(own, " / ")))
 				w.fault("disagree", fmt.Sprintf("%s has %q open, and a fresh client says otherwise: %s", c.ID, page, d))
 			}
 		}

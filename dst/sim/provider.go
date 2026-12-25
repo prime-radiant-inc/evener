@@ -255,7 +255,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 			c.notice = strings.Contains(m.text(), "-notification ")
 			folded = folded || strings.Contains(m.text(), "[CONTEXT ")
 			seen = watchNote.MatchString(m.text())
-			for _, found := range message.FindAllStringSubmatch(report.ReplaceAllString(m.text(), ""), -1) {
+			for _, found := range message.FindAllStringSubmatch(withoutHeading(report.ReplaceAllString(m.text(), "")), -1) {
 				if found[1] == brief && brief[0] == 'd' {
 					c.Users, c.Marker = nil, "" // what stands above was said to the one that called the helper
 				}
@@ -318,6 +318,21 @@ func (p *Provider) thinks() time.Duration {
 	}
 	x := float64(mix(p.w.Seed^uint64(len(p.Calls))<<20)%1000) / 1000
 	return time.Duration(math.Pow(float64(p.Think), x) * float64(time.Millisecond))
+}
+
+// withoutHeading leaves out the prompt that a checkpoint of the session log
+// names above the log, if the messages it quotes below hold that prompt too.
+// Only what is quoted there counts as shown.
+func withoutHeading(text string) string {
+	if !strings.HasPrefix(text, "[CONTEXT CHECKPOINT - SESSION LOG]") {
+		return text
+	}
+	heading, rest, _ := strings.Cut(text, "\nSession log:\n")
+	named := markersIn(heading)
+	if len(named) == 0 || !slices.Contains(markersIn(rest), named[0]) {
+		return text
+	}
+	return rest
 }
 
 // side answers a request that belongs to no conversation, such as naming a

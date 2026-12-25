@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 var patched = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/(\S+)`)
@@ -19,18 +22,20 @@ var clientTrees = []string{"cmd/evener-hub/frontend", "appwire-client/typescript
 
 // undo applies a patch without touching the checkout: Go files are replaced
 // through the overlay, client sources in a copy of their trees under
-// work/src, which the client hosts bundle when EVENER_SRC names it. With m,
+// work/src, which the client hosts bundle when EVENER_SRC names it. A patch that
+// changes client sources is named in the file src/undone and in the result, so
+// that the program built with it finds them. With m,
 // what the patch changes in a Go file counts how often it runs.
-func undo(overlay map[string]string, work, patch string, m *marks) error {
+func undo(overlay map[string]string, work, patch string, m *marks) (string, error) {
 	text, err := os.ReadFile(patch)
 	if err != nil {
-		return err
+		return "", err
 	}
 	dir := filepath.Join(work, "undo")
 	src := filepath.Join(work, "src")
 	for _, d := range []string{dir, src} {
 		if err := os.RemoveAll(d); err != nil {
-			return err
+			return "", err
 		}
 	}
 	clients := false
@@ -47,7 +52,7 @@ func undo(overlay map[string]string, work, patch string, m *marks) error {
 		}
 		abs, err := filepath.Abs(name)
 		if err != nil {
-			return err
+			return "", err
 		}
 		from := abs
 		if o, ok := overlay[abs]; ok {
@@ -60,18 +65,18 @@ func undo(overlay map[string]string, work, patch string, m *marks) error {
 			continue // the patch brings it back
 		}
 		if err != nil {
-			return err
+			return "", err
 		}
 		to := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-			return err
+			return "", err
 		}
 		if err := os.WriteFile(to, b, 0o644); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := apply(dir, patch); err != nil {
-		return err
+		return "", err
 	}
 	for _, name := range slices.Sorted(maps.Keys(seen)) {
 		abs, _ := filepath.Abs(name)
@@ -83,12 +88,12 @@ func undo(overlay map[string]string, work, patch string, m *marks) error {
 			overlay[abs] = "" // the patch removes it
 		} else if m != nil {
 			if err := m.markGo(name, before[name], overlay[abs]); err != nil {
-				return err
+				return "", err
 			}
 		}
 	}
 	if !clients {
-		return nil
+		return "", nil
 	}
 	if m != nil {
 		after := map[string]string{}
@@ -100,32 +105,56 @@ func undo(overlay map[string]string, work, patch string, m *marks) error {
 			}
 		}
 		if err := m.markClients(before, after); err != nil {
-			return err
+			return "", err
 		}
 	}
 	for _, t := range clientTrees {
 		if err := linkTree(t, filepath.Join(src, t)); err != nil {
-			return err
+			return "", err
 		}
 	}
 	for name := range seen {
 		to := filepath.Join(src, name)
 		if err := os.Remove(to); err != nil && !os.IsNotExist(err) {
-			return err
+			return "", err
 		}
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			return err
+			return "", err
 		}
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
-			return err
+			return "", err
 		}
 		if err := os.WriteFile(to, b, 0o644); err != nil {
-			return err
+			return "", err
 		}
+	}
+	if err := inHost(slices.Collect(maps.Keys(seen)), src); err != nil {
+		return "", err
+	}
+	id := fmt.Sprintf("%x", sha256.Sum256(text))
+	return id, os.WriteFile(filepath.Join(src, "undone"), []byte(id), 0o644)
+}
+
+// inHost refuses a patch of nothing but iPhone code that the iPhone host does
+// not contain, such as a screen: the program would be the one with the fix.
+func inHost(names []string, src string) error {
+	if slices.ContainsFunc(names, func(name string) bool { return !strings.HasPrefix(name, "ios/") }) {
+		return nil
+	}
+	var sums []string
+	for _, root := range []string{".", src} {
+		out, err := exec.CommandContext(context.Background(), "python3", "dst/clients/ios/kit/assemble.py", "--digest", "dst/clients/ios/kit", filepath.Join(root, "ios", "Packages")).Output()
+		if err != nil {
+			return fmt.Errorf("the sources of the iPhone host: %w", err)
+		}
+		sums = append(sums, string(out))
+	}
+	if sums[0] == sums[1] {
+		return errors.New("the patch changes only iPhone code that the iPhone host does not contain")
 	}
 	return nil
 }
@@ -143,7 +172,7 @@ func apply(dir, patch string) error {
 	return nil
 }
 
-// linkTree copies a source tree with hard links. Installed packages and build
+// linkTree copies a source tree, with hard links where the disk allows it. Installed packages and build
 // results are shared through symbolic links.
 func linkTree(from, to string) error {
 	from, err := filepath.Abs(from)
@@ -178,6 +207,13 @@ func linkTree(from, to string) error {
 			}
 			return os.Symlink(target, dest)
 		}
-		return os.Link(path, dest)
+		if err := os.Link(path, dest); !errors.Is(err, syscall.EXDEV) {
+			return err
+		}
+		b, err := os.ReadFile(path) // work is on another disk
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dest, b, 0o644)
 	})
 }

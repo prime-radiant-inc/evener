@@ -106,12 +106,13 @@ go run ./dst/cmd/dsttally -seeds 1-10000000 -o all.json campaign-*.json
 ```
 
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
-again. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
+again. When the fix is in client code, the program needs the changed sources under `-work`:
+it bundles its clients from them, and does not start once another build has replaced them. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
 many the simulator notices. `dst/recall` holds forty of them, each as the patch that
 takes the fix out of the present code. The patch is all a case has: what the fix was
 for, and how to provoke it, stays out, because the simulator must find it by itself. A
 change to the code around such a fix changes the patch with it; one that no longer
-applies is reported as not built.
+applies is reported as not built, and `dstrecall` ends with an error.
 
 For a missed case, `dstrecall` also says whether the simulator got there at all. The
 program it searches counts how often each place ran that the patch changes; that
@@ -142,8 +143,9 @@ or a case of `dst/recall`. `make crash-sim-guards` (`dstrecall -plans dst/plans`
 program without each of these repairs and says whether the plan reports it. One that stays
 silent guards nothing any more, because the code around it has changed: it was `never
 reached`, or `reached, not noticed`. The command ends with an error then. The nightly job
-runs it; every patch takes a build. The iPhone client is not built anew for a patch, so a
-plan for a repair in Swift names none.
+runs it; every patch takes a build. For a patch in Swift, `dstrecall -clients …,ios`
+builds an iPhone host of its own, which takes minutes; a patch of nothing but Swift that the host does not
+contain, such as a screen, is refused, and so is one when the iPhone takes no part.
 
 `dst/plans/open` holds the plans of defects that are not repaired yet; a run lists such a
 defect as known. With the repair, that entry goes and the plan moves up to `dst/plans`.

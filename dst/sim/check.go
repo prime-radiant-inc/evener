@@ -112,10 +112,12 @@ func (r *Runner) Check() {
 	r.checkCommands(records)
 	r.checkMemory()
 	r.checkRequests(records)
+	r.checkCutTurns(records)
 	r.checkDeliveries(records)
 	r.checkWork(true)
 	r.checkInsistence()
-	r.checkStops()
+	r.checkStops(records)
+	r.checkLate()
 	r.each(func(f *Feature) {
 		if f.Check != nil {
 			f.Check(r, e)
@@ -191,7 +193,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 		order := slices.Clone(w.Clients)
 		slices.Reverse(order) // the unused ones come first
 		for _, x := range order {
-			id, unused, web := x.ID, x.ID == freshOf(x), x.Host.Kind == "web"
+			id, unused, outbox := x.ID, x.ID == freshOf(x), x.Host.Kind != "ios"
 			v := views[id]
 			if v == nil || v.Open == nil || v.Open.Ref != r.refOf(c) {
 				w.fault("disagree", fmt.Sprintf("%s does not show chat %d after opening it", id, c.Slot))
@@ -217,8 +219,14 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				unsure = unsure || x.State == "uncertain" && len(x.Controls) > 0
 			}
 			for _, x := range p.Pending {
-				if x.State == "uncertain" && web && len(x.Controls) > 0 && r.stoppedAfter(c, markerOf(x.Text)) {
-					continue // docs/product/message-recovery.md: the Stop wins, and the person decides about it
+				if x.State == "uncertain" && x.Text == "" && r.stopStays(id, c) {
+					continue
+				}
+				if r.keptByForce(c, markersIn(x.Text)) {
+					continue // it waits for a person to have the session go on
+				}
+				if x.State == "uncertain" && outbox && slices.Contains(x.Controls, "Retry") && (r.endedAfter(c, markerOf(x.Text), "stopped") || r.answerEnded(c, id, x.Text, "stopped")) {
+					continue // docs/product/message-recovery.md: it had left when Stop was pressed, and only the person may send it again
 				}
 				if x.State == "uncertain" && r.versions.tellsServed(c) && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
@@ -236,7 +244,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if (x.State == "queued" || x.State == "held") && parked {
 					continue // Stop holds it until the person writes again
 				}
-				if x.State == "held" && (r.stoppedAfter(c, markerOf(x.Text)) || r.answerStopped(c, id, x.Text)) {
+				if x.State == "held" && (r.stoppedAfter(c, markerOf(x.Text)) || r.answerEnded(c, id, x.Text, stopping...)) {
 					continue // it had not left the device when Stop was pressed, and waits for the person to send it
 				}
 				if x.State == "sending" || x.State == "queued" || x.State == "waiting" || x.State == "held" {
@@ -533,7 +541,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 			}
 		}
 	}
-	kept := map[string]string{}
+	kept, offered := map[string]string{}, map[string][]string{}
 	for m, id := range r.inForm {
 		kept[m] = "in the new-session form of " + id
 	}
@@ -542,11 +550,13 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 			for _, x := range p.Pending {
 				for _, m := range markersIn(x.Text) {
 					kept[m] = x.State + " in " + id
+					offered[id] = append(offered[id], m)
 				}
 			}
 			for _, m := range markersIn(p.Draft.Text) {
 				if !r.offered(chat, m) {
 					kept[m] = "in the draft of " + id
+					offered[id] = append(offered[id], m)
 				}
 			}
 		}
@@ -565,6 +575,12 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		}
 	}
 	r.checkRefusals(kept)
+	for _, s := range r.Sent { // sent anew, or taken back by the person
+		if saved[s.Marker] != 0 || s.Withdrawn != "" {
+			offered[s.Client] = append(offered[s.Client], s.Marker)
+		}
+	}
+	r.checkStale(offered)
 	if r.Plan.Name != "" && !slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Taken }) {
 		w.fault("harness", "no message of this plan was taken, so it shows nothing")
 	}
@@ -589,7 +605,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		} else if b := r.askedBack(s.Marker); s.Taken && s.Withdrawn == "" && (b == nil || b.stays) && saved[s.Marker] == 0 && kept[s.Marker] == "" {
 			w.fault("lost", fmt.Sprintf("message %s, taken by %s for chat %d, is neither saved nor shown", s.Marker, s.Client, s.Chat))
 		}
-		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) && !r.clearedSince(c, s.At) {
+		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && s.At-5e6 > r.leftAt(c) && !r.clearedSince(c, s.At) {
 			w.fault("stuck", fmt.Sprintf("message %s of %s waits in chat %d for ever, though nothing runs there and nobody pressed Stop", s.Marker, s.Client, s.Chat))
 		}
 		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 && !s.again {
@@ -614,20 +630,29 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 // stoppedAfter reports whether somebody pressed Stop, or ended the session, after a
 // message was written.
 func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
-	return slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && r.stoppedSince(c, s.At) })
+	return r.endedAfter(c, marker, stopping...)
 }
 
-// answerStopped reports the same of an answer that a client holds. The question
+func (r *Runner) endedAfter(c *Chat, marker string, whys ...string) bool {
+	return slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && r.endedBy(c, s.At, whys...) })
+}
+
+// answerEnded reports the same of an answer that a client holds. The question
 // may be much older than its answer.
-func (r *Runner) answerStopped(c *Chat, client, text string) bool {
+func (r *Runner) answerEnded(c *Chat, client, text string, whys ...string) bool {
 	return slices.ContainsFunc(r.picked, func(a pickedAnswer) bool {
-		return a.client == client && a.ref == r.refOf(c) && strings.HasPrefix(text, "[answers]\n1. ["+a.header+"]") && r.stoppedSince(c, a.at)
+		return a.client == client && a.ref == r.refOf(c) && strings.HasPrefix(text, "[answers]\n1. ["+a.header+"]") && r.endedBy(c, a.at, whys...)
 	})
 }
 
-func (r *Runner) stoppedSince(c *Chat, from int64) bool {
+// stopping is how a person ends what a session does.
+var stopping = []string{"stopped", "closed", "ended"}
+
+func (r *Runner) stoppedSince(c *Chat, from int64) bool { return r.endedBy(c, from, stopping...) }
+
+func (r *Runner) endedBy(c *Chat, from int64, whys ...string) bool {
 	return slices.ContainsFunc(r.Ends, func(e End) bool {
-		return e.Session == c.ID && (e.Why == "stopped" || e.Why == "closed" || e.Why == "ended") && e.At >= from
+		return e.Session == c.ID && slices.Contains(whys, e.Why) && e.At >= from
 	})
 }
 
@@ -649,15 +674,37 @@ func (r *Runner) parked(c *Chat) bool {
 	return false
 }
 
-// endedSince reports whether anybody stopped the conversation, or its daemon
-// ended, from some moment on.
-func (r *Runner) endedSince(c *Chat, from int64) bool {
+// leftAt returns when a person last stopped the conversation or shut it down,
+// or tried to: a Stop that finds no program holds what waits as well.
+func (r *Runner) leftAt(c *Chat) int64 {
+	last := int64(math.MinInt64)
+	for _, e := range r.Ends {
+		if e.Session == c.ID && (e.Why == "stopped" || e.Why == "ended") {
+			last = max(last, e.At)
+		}
+	}
+	for _, x := range r.W.errands {
+		if x.stop && strings.HasSuffix(x.thread, c.ID) {
+			last = max(last, x.asked)
+		}
+	}
+	for _, h := range r.W.heeded { // it can reach the daemon late
+		if strings.HasSuffix(h.thread, c.ID) {
+			last = max(last, h.at)
+		}
+	}
+	return last
+}
+
+// endedBetween reports whether anybody stopped the conversation, or its daemon
+// ended, between two moments.
+func (r *Runner) endedBetween(c *Chat, from, to int64) bool {
 	return slices.ContainsFunc(r.Ends, func(e End) bool {
 		if e.Session != c.ID {
 			return false
 		}
 		done := r.heededAt(e) // a Stop can reach the daemon late
-		return e.At >= from || e.Why == "stopped" && done != math.MaxInt64 && done >= from
+		return e.At >= from && e.At <= to || e.Why == "stopped" && done >= from && done < to
 	})
 }
 
@@ -738,6 +785,7 @@ func (r *Runner) identify() {
 func (r *Runner) checkAnswers(records map[int]*Record) {
 	w := r.W
 	count := map[string]int{}
+	failed := map[string]bool{} // messages whose turn is saved as failed
 	for _, c := range r.chats() {
 		rec := records[c.Slot]
 		if rec == nil {
@@ -762,6 +810,18 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		results := map[string]int{}
 		calls := map[string]bool{}
 		broken := map[string]bool{} // turns that ended before all tools had
+		for _, e := range rec.Entries {
+			if e.Broken != "failed" || e.Old {
+				continue
+			}
+			for _, x := range rec.Entries {
+				if x.Turn == e.Turn && (x.Kind == "USER_INPUT" || x.Kind == "STEERING") {
+					for _, m := range markersIn(x.Text) {
+						failed[m] = true
+					}
+				}
+			}
+		}
 		for _, e := range rec.Entries {
 			if e.Kind == "ASSISTANT" && !e.Old {
 				for _, m := range e.marks() {
@@ -819,11 +879,17 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			continue
 		}
 		ended := time.Duration(c.Ended) * time.Microsecond
-		if w.hadBadDisk(ended, ended+time.Second) && slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool {
-			return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try
-		}) {
-			w.known("asked again as the disk took nothing", what)
-			continue
+		if w.hadBadDisk(ended, ended+time.Second) {
+			if slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool {
+				return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try
+			}) {
+				w.known("asked again as the disk took nothing", what)
+				continue
+			}
+			if failed[c.Marker] {
+				w.known("a turn failed as the disk took nothing", what)
+				continue
+			}
 		}
 		if r.cutInTurn(c) {
 			w.known("between syncs", what)
@@ -854,7 +920,7 @@ func (r *Runner) cutInTurn(c *Call) bool {
 		if e.at < c.At {
 			return e.at >= c.At-underWay // the answer found nobody
 		}
-		if c.Done && e.at > c.Ended+(unsynced+tenth).Microseconds() {
+		if c.Done && e.at > c.Ended+(unsynced+tenth).Microseconds()+r.heldUp() {
 			return false
 		}
 		return c.Did != "say" || slices.ContainsFunc(r.W.Provider.Calls, func(x *Call) bool {
@@ -895,14 +961,18 @@ func (r *Runner) askedAgain(first, second *Execution) bool {
 	})
 }
 
+// nextSave is the longest that a daemon waits before it tries a save again
+// that failed.
+const nextSave = 5 * time.Second
+
 // diedUnsaved reports whether a fault of the disk that struck between two times
-// lasted until the daemon of a session died, so that what it could not save
-// went with it.
+// lasted until the daemon of a session died, or until shortly before, so that
+// what it could not save went with it.
 func (r *Runner) diedUnsaved(session string, from, to time.Duration) bool {
 	return slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
 		return (t.what == "bad file" || t.what == "full disk") && t.to >= from && t.from <= to && slices.ContainsFunc(r.Ends, func(e End) bool {
 			at := time.Duration(e.At) * time.Microsecond
-			return e.Why == "died" && e.Session == session && at >= t.from && at <= t.to
+			return e.Why == "died" && e.Session == session && at >= t.from && at <= t.to+nextSave
 		})
 	})
 }
@@ -921,18 +991,25 @@ func (r *Runner) endedByDisk(rec *Record, c *Call) bool {
 	})
 }
 
+// heldUp is how long this run may keep a daemon from writing down an answer
+// that it has, in microseconds.
+func (r *Runner) heldUp() int64 {
+	held := int64(0)
+	if r.Plan.Lag > 0 {
+		held = 4e6 // a goroutine may get no processor for that long
+	}
+	for _, s := range r.Plan.Steps { // a step that waits for a moment of the daemon can hold it there
+		if s.When != nil && s.When.On == "daemon" {
+			held = max(held, s.When.For*1000)
+		}
+	}
+	return held
+}
+
 // disturbed reports whether the daemon that asked for this answer was killed
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
-	saving := int64(3e5)
-	if r.Plan.Lag > 0 {
-		saving += 4e6 // a goroutine may get no processor for that long
-	}
-	for _, s := range r.Plan.Steps { // a daemon that is held has not come to write it
-		if s.When != nil && s.When.On == "daemon" {
-			saving = max(saving, 3e5+s.When.For*1000)
-		}
-	}
+	saving := 3e5 + r.heldUp()
 	// The request may have come to the model long after its daemon's end.
 	if at := c.from.Fell; !at.IsZero() && at.Sub(r.W.Start).Microseconds() <= c.Ended+saving {
 		return true
@@ -984,7 +1061,8 @@ type End struct {
 	Session string
 	At      int64
 	Why     string
-	chat    *Chat // of a session whose id is not known yet
+	chat    *Chat  // of a session whose id is not known yet
+	by      string // the client whose person pressed Stop
 }
 
 func (r *Runner) checkCommands(records map[int]*Record) {
@@ -1119,7 +1197,7 @@ func (r *Runner) watchProcesses() {
 		}
 		for _, c := range r.Chats {
 			if c.Daemon == p || slices.Contains(c.daemons, p) {
-				r.Ends = append(r.Ends, End{c.ID, p.Fell.Sub(r.W.Start).Microseconds(), "died", c})
+				r.Ends = append(r.Ends, End{c.ID, p.Fell.Sub(r.W.Start).Microseconds(), "died", c, ""})
 			}
 		}
 	}

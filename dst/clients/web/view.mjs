@@ -7,8 +7,17 @@ import { pagesShown, panelOf } from "./screen.mjs";
 
 export const toastsOf = (doc) => findAll(doc, "section[aria-label=Notifications] > [data-kind]", (el) => el.getAttribute("data-motion") !== "closing");
 
-export function view(realm) {
+// The rows of the page beside the conversation, by what the page itself tells them apart with.
+function listed(doc, pages) {
+  const activity = pages.find((name) => name.startsWith("overview "));
+  if (activity === undefined) return {};
+  const folded = findAll(panelOf(doc), "[role=tabpanel] details").some((el) => !el.open && el.closest("[data-activity-anchor]") === null);
+  return { ...(folded ? { folded } : {}), listed: { [activity]: findAll(doc, "[data-activity-anchor]").map((el) => el.getAttribute("data-activity-anchor")) } };
+}
+
+export function view(realm, only) {
   const doc = realm.window.document;
+  if (only === "listed") return listed(doc, pagesShown(realm.window));
   const root = doc.getElementById("root");
   const banner = propsBelow(root, (p) => typeof p.onClientReplaced === "function" && typeof p.state === "string");
   const phase = banner?.state ?? "loading";
@@ -16,9 +25,7 @@ export function view(realm) {
   Object.assign(out, organized(doc));
   const pages = pagesShown(realm.window);
   if (pages.length > 0) out.pages = pages;
-  const activity = pages.find((name) => name.startsWith("overview "));
-  if (activity !== undefined && findAll(panelOf(doc), "[role=tabpanel] details").some((el) => !el.open && el.closest("[data-activity-anchor]") === null)) out.folded = true;
-  if (activity !== undefined) out.listed = { [activity]: findAll(doc, "[data-activity-anchor]").map((el) => el.getAttribute("data-activity-anchor")) };
+  Object.assign(out, listed(doc, pages));
   const toasts = toastsOf(doc).map((el) => el.textContent);
   if (toasts.length > 0) out.toasts = toasts;
   const panes = openPanes(doc);

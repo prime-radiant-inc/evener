@@ -2,13 +2,18 @@
 
 package sim
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
 
-// lone: one message in an otherwise quiet installation and one fault, which
-// comes at any one of the writes that the message causes. In plans with more in
-// them the same fault mostly finds nothing half done, or what it does is hidden
-// behind the next thing. With the flag -sweep such a plan is taken once for
-// every write there is.
+// lone: one message in an otherwise quiet installation, perhaps with others
+// that wait behind it, and one more thing: a fault, or something that somebody
+// does. It comes at any one of the writes that the message causes. In plans
+// with more in them the same thing mostly finds nothing half done, or what it
+// does is hidden behind the next one. With the flag -sweep such a plan is taken
+// once for every write there is.
 var _ = Register(&Feature{Name: "lone"})
 
 func (g *generator) lone() {
@@ -33,6 +38,10 @@ func (g *generator) lone() {
 		}
 		g.at++
 		g.send(0, 1, "")
+		for range r.weighted([]int{50, 35, 15}) {
+			g.at += int64(r.in(0, 60))
+			g.send(0, 1, r.pick("queue", "queue", ""))
+		}
 		if f.When != nil {
 			g.at++
 			g.add(f)
@@ -50,13 +59,13 @@ func (g *generator) lone() {
 			g.send(0, 1, "queue")
 		}
 	}
-	if r.one(70) {
-		g.at += int64(r.in(2000, 15000))
+	if r.one(50) {
+		g.at += int64(r.in(2000, 40000))
 		g.send(0, 1, "")
 	}
 }
 
-// alone makes the one fault of a plan.
+// alone makes the one thing that a plan is about.
 func (g *generator) alone(on string) Step {
 	r := g.r
 	s := Step{On: on, N: r.in(1, 40<<r.n(3))}
@@ -66,17 +75,35 @@ func (g *generator) alone(on string) Step {
 	if r.one(50) { // files that are seldom written get their share
 		s.Text, s.N = g.fileOf(on), r.in(1, 12)
 	}
-	switch r.weighted([]int{40, 40, 20}) {
+	switch r.weighted([]int{25, 25, 10, 40}) {
 	case 0:
 		s.Do, s.Mode, s.For = "crash", r.pick("before", "during", "after"), g.hold()
 	case 1:
 		s.Do, s.Mode, s.For = "fail", r.pick("io", "io", "space"), int64(r.pickInt(0, 0, 300, 5000))
-	default:
+	case 2:
 		w := &When{On: on, Op: s.N, File: s.Text, After: r.one(50), For: 1, Limit: 8000}
 		s = Step{Do: "cut", On: g.p.Clients[0].ID, Mode: r.pick("reset", "silent"), For: g.hold(), When: w}
 		if on == "daemon" {
 			s.Chat = 1
 		}
+	default:
+		w := &When{On: on, Op: s.N, File: s.Text, After: r.one(50), For: int64(r.in(20, 1500)), Limit: 8000}
+		if r.one(50) {
+			w = g.brink("said")
+		}
+		s = g.press(r.pick(g.p.Clients[0].ID, g.p.Clients[0].ID, scripted), 1, r.pick("stop", "stop", "steer", "queue", "send", "answer"), w)
+	}
+	return s
+}
+
+// press is something that a client or the program does in a conversation once w
+// has come.
+func (g *generator) press(on string, chat int, do string, w *When) Step {
+	s := Step{At: g.at, Do: do, On: on, Chat: chat, When: w}
+	switch do {
+	case "send", "queue", "steer":
+		g.marker++
+		s.Do, s.Mode, s.Text = "send", strings.TrimSuffix(do, "send"), fmt.Sprintf("m%d [say]", g.marker)
 	}
 	return s
 }

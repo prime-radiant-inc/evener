@@ -1,4 +1,6 @@
 {
+ "undo": "start-behind-parked-message-is-not-sending.patch",
+ "guards": "^stuck.*is sending for ever",
  "seed": 3166005,
  "wake": true,
  "uses": [

@@ -15,7 +15,8 @@ import (
 // Record is a conversation as saved on disk.
 type Record struct {
 	Entries []Entry
-	Torn    bool // the last line was cut short
+	Torn    bool      // the last line was cut short
+	Made    time.Time // when the file was begun
 }
 
 // Entry is one saved line.
@@ -33,6 +34,8 @@ type Entry struct {
 	Final bool
 	// Broken is how a turn ended that did not complete.
 	Broken string
+	// Stopped marks the note that the person stopped the turn.
+	Stopped bool
 	// Said names the call whose words the entry marks as given to the person.
 	Said string
 	// Old marks what a copy has from its source.
@@ -60,6 +63,11 @@ func ReadRecord(file string) (*Record, error) {
 	}
 	r := &Record{}
 	lines := bytes.Split(b, []byte("\n"))
+	var header struct {
+		Made time.Time `json:"created_at"`
+	}
+	_ = json.Unmarshal(lines[0], &header) // parseEntry reports a damaged line
+	r.Made = header.Made
 	for i, line := range lines {
 		if len(line) == 0 {
 			continue
@@ -92,6 +100,7 @@ func parseEntry(line []byte) (Entry, bool) {
 			At         time.Time `json:"timestamp"`
 			CopyOf     int       `json:"original_ordinal"`
 			Attention  string    `json:"attention_id"`
+			Steering   string    `json:"steering_kind"`
 			Completion struct {
 				Status string `json:"status"`
 			} `json:"completion"`
@@ -120,7 +129,7 @@ func parseEntry(line []byte) (Entry, bool) {
 	if e.Kind != "entry" || e.Turn.CopyOf != 0 {
 		return Entry{}, true
 	}
-	x := Entry{Seq: e.Seq, At: e.Turn.At, Kind: e.Turn.Kind, Turn: e.Turn.TurnID, Raw: string(line), Attention: e.Turn.Attention, Final: e.Turn.Communicate.EndTurn, Said: e.Turn.Communicate.CallID}
+	x := Entry{Seq: e.Seq, At: e.Turn.At, Kind: e.Turn.Kind, Turn: e.Turn.TurnID, Raw: string(line), Attention: e.Turn.Attention, Stopped: e.Turn.Steering == "interrupted", Final: e.Turn.Communicate.EndTurn, Said: e.Turn.Communicate.CallID}
 	if s := e.Turn.Completion.Status; s != "completed" {
 		x.Broken = s
 	}

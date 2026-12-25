@@ -66,6 +66,9 @@ type Chat struct {
 	opening  *Client // the client that has started it and may not show it yet
 	owed     int     // helpers that are still to be told something
 	owedAt   int64   // when the file that says so had this size
+
+	fell  time.Duration // when its program crashed, or was last started again in vain; 0 while nothing is to be made good
+	falls int           // how many of its programs came up and crashed
 }
 
 // Runner carries out a plan.
@@ -82,6 +85,7 @@ type Runner struct {
 	Phases   []Phase
 	Film     *Film
 	Ends     []End
+	asked    []End                       // every Stop of a program, whether or not it was answered
 	cuts     []cut                       // when the power went
 	acting   map[string]func(end ActEnd) // actions a client has yet to finish
 	editing  map[*Client]bool            // who has a waiting message on the way back to the box
@@ -92,6 +96,7 @@ type Runner struct {
 	settling bool                        // the disturbances are over
 	leaving  *kernel.Proc                // the hub that was last asked to end
 	vanished time.Duration               // when connections last led nowhere
+	stale    []staleSend                 // messages refused because a Clear came first
 	inForm   map[string]string           // message → client whose new-session form still holds it
 	left     map[*Client]int64           // when the person last opened a conversation or left one
 	tookBy   map[string]*Client          // by marker: the client that last took it
@@ -101,6 +106,7 @@ type Runner struct {
 	excuses  []*regexp.Regexp      // complaints that are true because of what the plan did
 	more     map[*Client]unfolded  // how much more of the last page it opened a client has unfolded
 	retries  bool                  // the person tries once more if this does not work
+	spare    bool                  // if the client has no control for this, a program of the person does it
 	copies   map[string][]*copying // by source: copies that nobody has confirmed
 	peer     *Client               // a program that talks to the hub by itself
 	calls    int                   // requests of the peer without an answer
@@ -109,9 +115,14 @@ type Runner struct {
 	versions *versions             // nil when every program is of one version
 	stopping *kernel.Proc          // the hub that a step ends, which also says when it comes back
 	turns    []turn                // what happened to processes since the step before the last
-	recitals []*recital            // what scripts asked for
-	wanted   []wanted              // which waiting messages somebody wanted back
+	died     map[*kernel.Proc]int64
+	signed   map[*kernel.Proc]bool  // daemons that the hub could find
+	trying   map[*kernel.Proc]int64 // when a hub looked whether a daemon can start, which it does just before it starts one
+	hubBorn  int64                  // when the hub's program was last started
+	recitals []*recital             // what scripts asked for
+	wanted   []wanted               // which waiting messages somebody wanted back
 	downs    []turndown
+	forced   []forced
 	notes    []*note
 	gazes    map[*Client]*gaze
 	favors   []favor
@@ -295,9 +306,12 @@ var (
 
 // watch learns which session and daemon belong to each conversation.
 func (r *Runner) watch() {
-	r.files = ledger{w: r.W, books: map[string]*book{}}
+	r.files = ledger{w: r.W, taken: map[string]bool{}, books: map[string]*book{}}
 	r.W.K.Trace.OnWrite = func(p *kernel.Proc, path string, data []byte) {
 		r.files.wrote(path, data)
+		if serves(p) && filepath.Base(filepath.Dir(path)) == "run" {
+			r.signed[p] = true
+		}
 		if r.noise != nil {
 			r.noise.Writes++
 			r.noise.Files[r.W.K.Short(path)]++
@@ -563,7 +577,7 @@ func (r *Runner) Do(s Step) {
 func (r *Runner) pressStop(c *Client, chat *Chat, action map[string]any, tries int) {
 	stopped := func(taken bool, _ string) {
 		if taken && chat != nil {
-			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat})
+			r.Ends = append(r.Ends, End{chat.ID, r.W.Now().Microseconds(), "stopped", chat, c.ID})
 		}
 	}
 	for {
@@ -665,7 +679,7 @@ func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool,
 		}
 	}
 	r.W.K.Trace.Note(c.ID, "act", fmt.Sprintf("%v taken=%v %s", action["do"], taken, why))
-	if !taken {
+	if !taken && !(r.spare && lacks(action, why)) {
 		r.refused(c, fmt.Sprint(action["do"]), why)
 	}
 	return taken, why
@@ -887,6 +901,15 @@ type ViewState struct {
 	} `json:"projects"`
 }
 
+// rows are those of the pages that stand open. A page with a part that stands
+// closed has none to look at: what ended moves in there.
+func (v *ViewState) rows() map[string][]string {
+	if v.Folded {
+		return nil
+	}
+	return v.Listed
+}
+
 // Listed is a session in the list of a client.
 type Listed struct {
 	Ref      string `json:"ref"`
@@ -946,11 +969,22 @@ type Row struct {
 }
 
 // Look reads what a client shows.
-func (c *Client) Look() *ViewState {
+func (c *Client) Look() *ViewState { return c.look(c.View) }
+
+// listed is the rows of the pages that stand open, and costs the client less
+// than a look at everything.
+func (c *Client) listed() map[string][]string {
+	if v := c.look(c.ViewListed); v != nil {
+		return v.rows()
+	}
+	return nil
+}
+
+func (c *Client) look(view func() json.RawMessage) *ViewState {
 	if !c.Running() {
 		return nil
 	}
-	raw := c.View()
+	raw := view()
 	if raw == nil {
 		return nil
 	}
@@ -1148,8 +1182,8 @@ func (r *Runner) await(s Step) time.Duration {
 			}
 			return time.Since(start)
 		}
-		from := c.frames
-		if w.Run(limit, func() bool { return c.frames >= from+s.When.Op }) {
+		c.line, c.lines = []byte(s.When.Line), 0
+		if w.Run(limit, func() bool { return c.lines >= s.When.Op }) {
 			came()
 		}
 		return time.Since(start)

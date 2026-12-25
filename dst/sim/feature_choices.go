@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,10 +58,15 @@ var _ = Register(&Feature{
 		},
 	},
 	Side: func(p *Provider, prompt string) (string, bool) {
-		if !strings.Contains(prompt, "[runtime_state]\ngoal_iterations: ") {
+		_, state, judged := strings.Cut(prompt, "[runtime_state]\ngoal_iterations: ")
+		if !judged {
 			return "", false
 		}
 		status := []string{"progressing", "progressing", "waiting", "stalled", "uncertain"}[mix(p.w.Seed^sum([]byte(prompt)))%5]
+		line, _, _ := strings.Cut(state, "\n")
+		if rounds, _ := strconv.Atoi(line); rounds >= 50 { // nothing has come of it for so long
+			status = "stalled"
+		}
 		b, _ := json.Marshal(map[string]any{"status": status, "evidence": "as before", "next_step": "go on", "impediment_key": "none"})
 		return string(b), true
 	},
@@ -131,15 +137,17 @@ func (g *generator) goal() string {
 	return fmt.Sprintf("g%d %s[achieve %d]", g.marker, g.r.pick("[run 20] ", "[job 500] ", "[run 900] ", ""), turns)
 }
 
-// try performs an action. If the client turns it down, no hears whether that
-// was for want of any control for it, usable or not.
-func (r *Runner) try(c *Client, action map[string]any, no func(lacks bool)) {
+// try performs an action. If the client turns it down, no hears why.
+func (r *Runner) try(c *Client, action map[string]any, no func(why string)) {
 	ended := func(taken bool, why string) {
 		if !taken {
-			no(lacks(action, why))
+			no(why)
 		}
 	}
-	if taken, why := r.actThen(c, action, ended); why != "pending" {
+	r.spare = true
+	taken, why := r.actThen(c, action, ended)
+	r.spare = false
+	if why != "pending" {
 		ended(taken, why)
 	}
 }
@@ -164,11 +172,37 @@ func (r *Runner) wish(c *Client, s Step, action map[string]any, method string, p
 	if _, ok := params["ref"]; ok {
 		params["ref"] = r.refOf(chat)
 	}
-	r.try(c, action, func(lacks bool) {
-		if lacks {
+	asked := r.W.Now()
+	r.try(c, action, func(why string) {
+		switch {
+		case lacks(action, why):
 			r.call(method, params, nil)
+		case why == goalWent:
+			r.goalLost(c, chat, asked)
 		}
 	})
+}
+
+// goalWent is what the web host says when the field of a goal is gone from the
+// page before its text was sent.
+const goalWent = "the goal went away while somebody wrote it"
+
+// goalLost looks for what took the field away since shortly before the time
+// asked: the conversation was cleared or is over, its program ended or started
+// anew, somebody else changed the goal, the client lost the hub, or its person
+// went to another conversation.
+func (r *Runner) goalLost(c *Client, chat *Chat, asked time.Duration) {
+	const recent = 10 * time.Second
+	now, since := r.W.Now(), asked-recent
+	if chat.Gone != "" || chat.Daemon == nil || chat.Daemon.Exited || chat.Daemon.Start >= r.W.Start.Add(since).UnixNano() ||
+		slices.ContainsFunc(r.W.Decided, func(d *Decision) bool {
+			return d.What == "goal" && d.Of == chat.ID && d.Client != c.ID && max(d.Asked, d.At) >= since
+		}) ||
+		r.vanished > 0 && now-r.vanished < 2*time.Minute || !r.calmFor(c, now, now-since, 0) ||
+		r.Chats[r.onScreen(c, chat.Slot)] != chat {
+		return
+	}
+	r.W.fault("flicker", fmt.Sprintf("%s, chat %d: the goal went away while somebody wrote it, though nothing had happened to the conversation", c.ID, chat.Slot))
 }
 
 // final is what the hub says that holds of a conversation in the end.

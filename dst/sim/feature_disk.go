@@ -19,6 +19,11 @@ var (
 	savedFiles = slices.Concat(daemonFiles, hubFiles)
 )
 
+// news stands in the line of a transcript that tells a conversation or a helper
+// what became of work that it ordered. Whoever has the news writes it, also into
+// the transcript of a helper that is not there at that moment.
+const news = `"attention_id":"`
+
 // lineKinds are the kinds of lines in the files that a daemon writes line by
 // line. A plan names one where the point is what the daemon wants to keep, and
 // not how many writes came before.
@@ -51,6 +56,19 @@ func (g *generator) fileOf(on string) string {
 	}
 }
 
+// unsaved has one save fail, and for a while what follows it on the same file.
+func (g *generator) unsaved() Step {
+	on := g.r.pick("daemon", "daemon", "daemon", "hub")
+	s := Step{Do: "fail", On: on, Chat: g.target(), Text: g.fileOf(on), N: g.r.in(1, 12),
+		Mode: g.r.pick("io", "io", "space"), For: int64(g.r.pickInt(0, 0, 20, 300, 5000))}
+	if on == "daemon" && g.r.one(50) {
+		if s.Line = g.lineOf(s.Text); s.Line != "" {
+			s.N = 1 + g.r.weighted([]int{60, 25, 15})
+		}
+	}
+	return s
+}
+
 var _ = Register(&Feature{
 	Name: "disk",
 	Fault: []Move{
@@ -60,17 +78,7 @@ var _ = Register(&Feature{
 			return Step{Do: "crash", On: on, Chat: g.target(), Text: g.fileOf(on), N: g.r.in(1, 8),
 				Mode: g.r.pick("before", "during", "during", "after"), For: g.hold()}, true
 		}},
-		{30, func(g *generator, _ int) (Step, bool) { // one save, and what follows it on the same file
-			on := g.r.pick("daemon", "daemon", "daemon", "hub")
-			s := Step{Do: "fail", On: on, Chat: g.target(), Text: g.fileOf(on), N: g.r.in(1, 12),
-				Mode: g.r.pick("io", "io", "space"), For: int64(g.r.pickInt(0, 0, 20, 300, 5000))}
-			if on == "daemon" && g.r.one(50) {
-				if s.Line = g.lineOf(s.Text); s.Line != "" {
-					s.N = 1 + g.r.weighted([]int{60, 25, 15})
-				}
-			}
-			return s, true
-		}},
+		{30, func(g *generator, _ int) (Step, bool) { return g.unsaved(), true }},
 		{30, func(g *generator, _ int) (Step, bool) {
 			s := Step{Do: "badfile", Text: savedFiles[g.r.n(len(savedFiles))], Mode: g.r.pick("read", "write", "sync", "replace"), For: g.hold()}
 			if g.r.one(40) { // from the next save on

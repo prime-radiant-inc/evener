@@ -1,0 +1,224 @@
+diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/App/SessionTranscript.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/App/SessionTranscript.swift
+index 6540e6bdcb..8f3c586c25 100644
+--- a/ios/Packages/EvenerKit/Sources/EvenerCore/App/SessionTranscript.swift
++++ b/ios/Packages/EvenerKit/Sources/EvenerCore/App/SessionTranscript.swift
+@@ -147,7 +147,7 @@ public final class SessionTranscript {
+             !recorded.contains($0.clientMutationId) && !retired.contains(clientInputPrefix + $0.clientMutationId)
+         }
+         return PendingRows(queue: model?.queue, statusType: model?.status.type ?? "", pending: inputs,
+-                           projected: projected, startsBehindParked: model?.startsBehindParked ?? [])
++                           projected: projected)
+     }
+ 
+     /// Whether the dock under this transcript has its cards for waiting
+diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift
+index 3ef8ecddfc..98bd815731 100644
+--- a/ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift
++++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Composer/ComposerStore.swift
+@@ -455,7 +455,7 @@ public final class ComposerStore {
+             statusType: thread?.status.type ?? "",
+             capabilities: thread?.capabilities ?? ThreadCapabilities(),
+             queueDepth: thread?.queue?.depth ?? 0,
+-            hasPendingSend: runtime.hasPendingSend(to: ref, on: thread),
++            hasPendingSend: runtime.hasPendingSend(to: ref),
+             connected: runtime.isConnected,
+             recovery: recovery,
+             policy: .native,
+@@ -599,7 +599,7 @@ public final class ComposerStore {
+             verb = .send
+         } else {
+             verb = try self.verb(for: thread.sendDecision(
+-                hasPendingSend: runtime.hasPendingSend(to: ref, on: thread), connected: runtime.isConnected))
++                hasPendingSend: runtime.hasPendingSend(to: ref), connected: runtime.isConnected))
+         }
+         let input = ComposerInput.build(text: text)
+         return try runtime.submit(verb, to: MutationTarget(thread), input: input, composerText: text, barrier: barrier)
+diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Model/ThreadModel.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Model/ThreadModel.swift
+index 73293f9153..b1916a5c1b 100644
+--- a/ios/Packages/EvenerKit/Sources/EvenerCore/Model/ThreadModel.swift
++++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Model/ThreadModel.swift
+@@ -87,10 +87,6 @@ public struct ThreadModel: Hashable, Sendable {
+ 
+     public var queue: QueueState?
+     public var pendingMutations: [PendingMutation]
+-    /// The starts among `pendingMutations` whose arrival showed that no queued
+-    /// message is parked ahead of them. Only the frames tell: neither the set
+-    /// nor the queue says which of a start and a queued message came first.
+-    var startsDue: Set<String> = []
+     /// The read behind this model could not tell which input still waits.
+     var waitingInputUnknown = false
+     /// The daemon's conversation provenance; `retiredInputs` names inputs that
+diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift
+index 115c5bac92..dccb001bfe 100644
+--- a/ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift
++++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationRuntime.swift
+@@ -575,7 +575,7 @@ public final class MutationRuntime {
+         guard store.awaitsBinding(targetRef) else { return }
+         let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
+         let target = MutationTarget(thread)
+-        var pendingSend = hasPendingSend(to: targetRef, on: thread, countingProvisional: false)
++        var pendingSend = hasPendingSend(to: targetRef, countingProvisional: false)
+         try store.bindProvisional(targetRef) { record in
+             var bound = target
+             if let shown = record.instanceId, shown != target.expectedInstanceId {
+@@ -912,22 +912,20 @@ public final class MutationRuntime {
+ 
+     /// Whether this phone has input of its own on its way to `ref` that opens
+     /// a turn on a session that reads idle (ownPendingSend): the next message
+-    /// then queues behind it. A turn/start counts until the session shows it,
+-    /// unless `thread` shows it waiting behind something a Stop parked.
++    /// then queues behind it. A turn/start counts until the session shows it.
+     /// Any other input counts while it waits in the outbox, which sends it
+     /// first; once accepted, the session orders it, and a plain Send may
+     /// still have to run ahead of what a Stop parked there. A provisional
+     /// message counts: whatever its verb becomes, it was pressed first.
+-    public func hasPendingSend(to ref: String, on thread: ThreadModel?) -> Bool {
+-        hasPendingSend(to: ref, on: thread, countingProvisional: true)
++    public func hasPendingSend(to ref: String) -> Bool {
++        hasPendingSend(to: ref, countingProvisional: true)
+     }
+ 
+-    private func hasPendingSend(to ref: String, on thread: ThreadModel?, countingProvisional: Bool) -> Bool {
+-        let behindParked = thread?.startsBehindParked ?? []
+-        return store.outbox(for: ref).contains {
++    private func hasPendingSend(to ref: String, countingProvisional: Bool) -> Bool {
++        store.outbox(for: ref).contains {
+             $0.payload.isPendingTurn && $0.state != .canceled && (countingProvisional || $0.provisional != true)
+         } || store.accepted(for: ref).contains {
+-            if case .start = $0.payload { !behindParked.contains($0.clientMutationId) } else { false }
++            if case .start = $0.payload { true } else { false }
+         }
+     }
+ 
+diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryReads.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryReads.swift
+index 15bed72ec7..4d053c67f8 100644
+--- a/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryReads.swift
++++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/HistoryReads.swift
+@@ -109,21 +109,11 @@ extension ThreadModel {
+     }
+ 
+     /// Keeps the waiting input `held` shows for the same thread when the read
+-    /// behind this model could not tell what waits. A read that could keeps
+-    /// the starts `held` knows to be due while all of them still wait: a turn
+-    /// that began since would have taken the first.
++    /// behind this model could not tell what waits.
+     mutating func keepWaitingInput(of held: ThreadModel) {
+-        guard held.threadId == threadId else { return }
+-        guard waitingInputUnknown else {
+-            let accepted = pendingMutations.filter { $0.executionState == "accepted" }
+-            if status.type != ThreadStatusValue.active, held.startsDue.isSubset(of: accepted.map(\.clientMutationId)) {
+-                startsDue = held.startsDue
+-            }
+-            return
+-        }
++        guard waitingInputUnknown, held.threadId == threadId else { return }
+         queue = held.queue
+         pendingMutations = held.pendingMutations
+-        startsDue = held.startsDue
+     }
+ 
+     /// `fields` laid over this model, as the reference spreads a read's
+diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift
+index 5d566cab9b..2ae5ab7687 100644
+--- a/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift
++++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadReducer.swift
+@@ -103,7 +103,6 @@ extension ThreadSyncState {
+ 
+         case .pendingMutationsChanged(let params):
+             update { model in
+-                model.startsDue = model.dueStarts(in: params.pendingMutations)
+                 let held = model.pendingMutations
+                 model.pendingMutations = params.pendingMutations.map { pushed in
+                     pushed.keepingImageBytes(of: held.first { $0.clientMutationId == pushed.clientMutationId })
+@@ -365,9 +364,6 @@ extension ThreadSyncState {
+             model.modelRetry = endedWaitChip ? nil : heldChip
+             // The running turn is the frame's; an idle frame ends it.
+             model.runningTurnId = frameTurnId
+-            // A turn that begins takes the start that was due, and a Stop of
+-            // it can park the ones behind it.
+-            if active, model.status.type != ThreadStatusValue.active { model.startsDue = [] }
+             model.status = status
+             // Absent (an older daemon's or a descendant's frame) means no
+             // update.
+diff --git a/ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift b/ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift
+index a80d4e4165..5a24ed8ff6 100644
+--- a/ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift
++++ b/ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/PendingRows.swift
+@@ -133,51 +133,6 @@ extension PendingInput {
+     }
+ }
+ 
+-extension PendingMutation {
+-    /// The place the session accepted this input in: the N of its
+-    /// "turn_m<N>".
+-    fileprivate var acceptedPlace: Int? {
+-        turnId.hasPrefix("turn_m") ? Int(turnId.dropFirst("turn_m".count)) : nil
+-    }
+-}
+-
+-extension ThreadModel {
+-    /// The starts the session accepted that wait behind something a Stop
+-    /// parked, instead of beginning a turn of their own, by client mutation
+-    /// id. A session at rest holds only what is parked: a queued message, or a
+-    /// person's steer. Another session's message is never in
+-    /// `pendingMutations`, and a start does not wait for it.
+-    var startsBehindParked: Set<String> {
+-        guard SessionControls.isResting(statusType: status.type) else { return [] }
+-        let accepted = pendingMutations.filter { $0.executionState == "accepted" }
+-        let queueParked = SessionControls.isQueueParked(statusType: status.type, queueDepth: queue?.depth ?? 0)
+-        let firstSteer = accepted
+-            .filter { PendingInput.Kind(method: $0.method)?.startsTurn == false }
+-            .compactMap(\.acceptedPlace).min()
+-        let waiting = accepted.filter { start in
+-            guard start.method == "turn/start" else { return false }
+-            if queueParked, !startsDue.contains(start.clientMutationId) { return true }
+-            guard let firstSteer, let place = start.acceptedPlace else { return false }
+-            return firstSteer < place
+-        }
+-        return Set(waiting.map(\.clientMutationId))
+-    }
+-
+-    /// The starts of `next`, the session's new pending set, with no queued
+-    /// message parked ahead of them. A start accepted while no turn runs
+-    /// releases what a Stop parked and runs first; one accepted during a turn
+-    /// stands behind the messages queued by then.
+-    func dueStarts(in next: [PendingMutation]) -> Set<String> {
+-        let held = Set(pendingMutations.map(\.clientMutationId))
+-        let arrivesDue = status.type != ThreadStatusValue.active || !next.contains { $0.method == "turn/queue" }
+-        let due = next.filter { mutation in
+-            let id = mutation.clientMutationId
+-            return mutation.method == "turn/start" && (held.contains(id) ? startsDue.contains(id) : arrivesDue)
+-        }
+-        return Set(due.map(\.clientMutationId))
+-    }
+-}
+-
+ /// Joins the queue's compact counts to the input projected by its owning mutation.
+ struct QueuedMessageInputs {
+     private var mutations: [String: [InputItem]] = [:]
+@@ -240,12 +195,8 @@ public struct PendingRows: Hashable, Sendable {
+     /// steer, then this client's inputs and those the session says it holds
+     /// (`projected`), each once. `statusType` is the thread status's type,
+     /// which decides what the queue waits for and whether a steer has a turn
+-    /// to join. `startsBehindParked` names the starts that wait for the next
+-    /// turn (ThreadModel.startsBehindParked).
+-    public init(
+-        queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = [],
+-        startsBehindParked: Set<String> = []
+-    ) {
++    /// to join.
++    public init(queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = []) {
+         var rows: [PendingRow] = []
+         var queuedRows = Set<String>()
+         var queuedInputs = Set<String>()
+@@ -335,9 +286,7 @@ public struct PendingRows: Hashable, Sendable {
+                 switch input.delivery {
+                 case .sending, .awaitingHistory: .sending
+                 case .queued: queueState
+-                case .accepted:
+-                    input.hasTurn(statusType: statusType) && !startsBehindParked.contains(input.id)
+-                        ? .sending : .nextTurn
++                case .accepted: input.hasTurn(statusType: statusType) ? .sending : .nextTurn
+                 case .ended: .ended
+                 case .uncertain: .uncertain
+                 }
