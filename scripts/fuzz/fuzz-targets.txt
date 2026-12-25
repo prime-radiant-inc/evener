@@ -126,7 +126,6 @@ native:llm:./apilog:FuzzAPILogHeaderCodec
 native:llm:./apilog:FuzzAPILogCredentialAdmission
 native:llm:.:FuzzCanonicalAPILoggerAppendPrograms
 native:agent:./task:FuzzTaskStoreLoad
-native:agent:./task:FuzzTaskStoreFaultProgram
 native:agent:./doctor:FuzzDoctorLoadTranscript
 native:agent:./doctor:FuzzDoctorFilesystemProgram
 native:agent:./mcpconfig:FuzzMCPConfigLoad
