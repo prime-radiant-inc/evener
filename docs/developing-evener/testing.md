@@ -1138,12 +1138,14 @@ fails, and every lane runs on empty outputs.
 **Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
 queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
 One that conflicts, or that changes a workflow file, cannot be tested ahead:
-GitHub refuses that merge. If such a run has passed within the last day on
-exactly a merge group's files, the group skips every lane, and its `changes` job
-names the run it relies on. No other run counts: a pull request's may have
-skipped lanes, a merge group's may itself rest on another, and a re-run repeats
-only some jobs. To switch this off, disable the workflow "Test ahead" on the
-Actions page: with no new runs to find, every merge group runs every lane again.
+GitHub refuses that merge. Once the queue's end has moved, a run under way on
+the old end is cancelled, unless its files are still to be tested. If a run
+ahead has passed within the last day on exactly a merge group's files, the group
+skips every lane, and its `changes` job names the run it relies on. No other run
+counts: a pull request's may have skipped lanes, a merge group's may itself rest
+on another, and a re-run repeats only some jobs. To switch this off, disable the
+workflow "Test ahead" on the Actions page: with no new runs to find, every merge
+group runs every lane again.
 
 **Keeping the catalog true.** `cmd/evener-cilanes/lanes.go` lists each
 skippable job and matrix cell with what it runs. A job missing from the

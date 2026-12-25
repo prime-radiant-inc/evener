@@ -59,6 +59,7 @@ jobs:
           numbers="${APPROVED:-$(gh api -X GET search/issues -f sort=updated -f per_page=10 --jq '.items[].number' \
             -f q="repo:$GITHUB_REPOSITORY is:pr is:open base:main draft:false review:approved -is:queued")}"
           places=2
+          trees=" "
           for number in $numbers; do
             [ "$places" -gt 0 ] || break
             [[ "$queued" != *" $number "* ]] || continue
@@ -76,6 +77,7 @@ jobs:
             # The queue's end holds it already.
             [ -n "$tree" ] || continue
             places=$((places - 1))
+            trees+="$tree "
 
             runs="$(gh api "$api/actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=$branch&per_page=100")"
             jq -e --arg tree "$tree" 'any(.workflow_runs[]; .head_commit.tree_id == $tree and .conclusion != "cancelled")' \
@@ -85,6 +87,15 @@ jobs:
             done
             gh api "$api/actions/workflows/ci.yml/dispatches" -f ref="$branch" -f "inputs[base]=$end"
             echo "#$number is being tested on $end."
+          done
+
+          # A run on another commit than the end is of use only if its files are
+          # still to be tested, as in a stack whose lower part has joined.
+          for run in $(gh api "$api/actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=100" |
+            jq -r --arg trees "$trees" '.workflow_runs[] | select((.head_branch | startswith("ahead/")) and .status != "completed"
+              and (.head_commit.tree_id as $tree | $trees | contains(" \($tree) ") | not)) | "\(.id):\(.head_sha)"'); do
+            base="$(gh api "$api/commits/${run#*:}" --jq '.parents[0].sha')" && [ "$base" != "$end" ] || continue
+            gh api -X POST "$api/actions/runs/${run%:*}/cancel" >/dev/null || echo "Run ${run%:*} had just ended."
           done
 
           # GitHub blocks the event that would say a pull request was closed
