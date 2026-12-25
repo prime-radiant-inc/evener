@@ -63,7 +63,7 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 	}
 	for _, c := range asked {
 		fresh, own := screens[freshOf(c)], screens[c.ID]
-		if c.ID == freshOf(c) || fresh == nil || own == nil {
+		if c.ID == freshOf(c) || fresh == nil || own == nil || !r.versions.alike(w.Clients, c.ID, freshOf(c)) {
 			continue
 		}
 		for _, region := range regionsOf(fresh, own) {

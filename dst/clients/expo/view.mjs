@@ -53,7 +53,8 @@ function sessions(screen) {
       title: row.title,
       status: row.state,
       needsYou: row.ask_pending === true || row.approval_pending === true || row.awaiting_answer === true || row.needs_you === true,
-      ...(item.unseen ? { unread: true } : {}),
+      // Without a turn end from the hub, unread is what this phone alone knows.
+      ...(item.unseen && row.turn_ended_at !== undefined ? { unread: true } : {}),
     });
   }
   return out;

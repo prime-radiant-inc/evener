@@ -224,8 +224,8 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 			if x.ID == freshOf(x) || v == nil || f == nil || len(f.Sessions) == 0 || len(v.Sessions) == 0 {
 				continue
 			}
-			want := listLines(f.Sessions)
-			if d := diff(want, listLines(v.Sessions)); d != "" && !said[x.ID+d] {
+			same := r.versions.alike(r.W.Clients, x.ID, freshOf(x)) // an older program may know nothing of unread
+			if d := diff(listLines(f.Sessions, same), listLines(v.Sessions, same)); d != "" && !said[x.ID+d] {
 				said[x.ID+d] = true
 				r.W.fault("disagree", fmt.Sprintf("session list of a fresh client and of %s: %s", x.ID, d))
 			}
@@ -237,10 +237,10 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 // when everything has settled.
 func freshOf(c *Client) string { return "fresh-" + c.Host.Kind }
 
-func listLines(list []Listed) []string {
+func listLines(list []Listed, unread bool) []string {
 	var out []string
 	for _, x := range list {
-		out = append(out, fmt.Sprintf("%s|%s|%s|needsYou=%v|unread=%v", x.Ref, x.Title, x.Status, x.NeedsYou, x.Unread))
+		out = append(out, fmt.Sprintf("%s|%s|%s|needsYou=%v|unread=%v", x.Ref, x.Title, x.Status, x.NeedsYou, unread && x.Unread))
 	}
 	return out
 }

@@ -60,7 +60,7 @@ var novelties = map[string]novelty{
 	"retiring":  {methods: []string{"evener/daemon/status", "evener/daemon/retire", "evener/daemon/idle-timeout/set"}},
 	"tools":     {features: []string{"sessionTools"}, methods: []string{"evener/runtime/session/bind", "evener/hub/session-tools/identify"}},
 	"metadata":  {methods: []string{"evener/thread/metadata/read"}},
-	"seen":      {hub: true, methods: []string{"evener/session/seen/set"}, rows: []string{"turn_ended_at", "unread"}},
+	"seen":      {hub: true, methods: []string{"evener/session/seen/set"}, rows: []string{"turn_ended_at", "unseen", "seen_through"}},
 	"sort":      {hub: true, features: []string{"navigationProjectSort"}, strict: params("sortKey", "evener/navigation/read")},
 	"creation":  {hub: true, features: []string{"threadStartIdempotency"}},
 	"recent":    {hub: true, methods: []string{"evener/activity/read", "evener/notices/list"}},
@@ -117,6 +117,19 @@ func (v *versions) started(p *kernel.Proc) {
 		}
 	}
 	v.running[p] = lacks
+}
+
+// alike reports whether two clients are of the same version. Others may word
+// and offer things differently.
+func (v *versions) alike(clients []*Client, a, b string) bool {
+	if v == nil {
+		return true
+	}
+	lacks := map[string][]string{}
+	for _, c := range clients {
+		lacks[c.ID] = slices.Sorted(slices.Values(v.running[c.Proc]))
+	}
+	return slices.Equal(lacks[a], lacks[b])
 }
 
 // lacked reports whether any program of the run has been without a novelty.

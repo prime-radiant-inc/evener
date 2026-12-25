@@ -53,7 +53,8 @@ function sessions(doc) {
       title: session?.title ?? title.firstChild?.textContent ?? "",
       status: session?.state ?? "",
       needsYou: session?.ask_pending === true || session?.approval_pending === true || session?.awaiting_answer === true || session?.needs_you === true,
-      ...(title.hasAttribute("data-unread") ? { unread: true } : {}),
+      // Without a turn end from the hub, unread is what this browser alone knows.
+      ...(title.hasAttribute("data-unread") && session?.turn_ended_at !== undefined ? { unread: true } : {}),
     });
   }
   return out;
