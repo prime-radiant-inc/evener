@@ -442,11 +442,19 @@ func findTurnStatus(turns []appwire.Turn, turnID string) (status, errMsg string,
 // reads the outline view plus one turn-window page for turns behind the cursor.
 func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, turnID string) (status schedule.RunStatus, turnFound, sessionFound bool, err error) {
 	params := namedSessionParams(appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline, ItemLimit: appwire.OutlineTranscriptItemPageLimit})
-	resp, ok, readErr := pastThreadReadResponse(ctx, a.cfg, params)
+	// A schedule acts on its target, so one whose metadata cannot be read is
+	// missing here although its history still reads.
+	read := func() (appwire.ThreadReadResponse, bool, error) {
+		if _, known := pastEntryForRead(a.cfg, params); !known {
+			return appwire.ThreadReadResponse{}, false, nil
+		}
+		return pastThreadReadResponse(ctx, a.cfg, params)
+	}
+	resp, ok, readErr := read()
 	if !ok && readErr == nil && a.cfg.Past != nil {
 		if targetID, local := localPastThreadID(params); local && targetID != "" {
 			a.cfg.Past.RefreshOne(targetID)
-			resp, ok, readErr = pastThreadReadResponse(ctx, a.cfg, params)
+			resp, ok, readErr = read()
 		}
 	}
 	if readErr != nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // seedNestedIdleDelegate seeds an idle, resumable delegate under parentID.
@@ -69,6 +70,10 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 
 	seamArrived := make(chan struct{})
 	seamRelease := make(chan struct{})
+	release := sync.OnceFunc(func() { close(seamRelease) })
+	// The session's close runs git through the same seam, so an early failure
+	// must open it first.
+	t.Cleanup(release)
 	var once sync.Once
 	scriptedGitRunner(r.s, func(args []string) (string, error, bool) {
 		if scriptedArgs(args, statusArgv(lanePath)...) {
@@ -82,10 +87,16 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 
 	disposeDone := make(chan error, 1)
 	go func() {
-		_, err := r.s.worktreeDispose(context.Background(), parentID, false, false)
+		_, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{})
 		disposeDone <- err
 	}()
-	waitForTestSignal(t, seamArrived, "the dispose lane-evaluation seam")
+	select {
+	case <-seamArrived:
+	case err := <-disposeDone:
+		t.Fatalf("dispose returned before its lane evaluation: %v", err)
+	case <-time.After(testwait.Budget(t)): // TRIPWIRE: the dispose reaches the seam in milliseconds.
+		t.Fatal("dispose neither reached its lane evaluation nor returned")
+	}
 
 	commit, _, commitErr := r.s.delegateController.idleDelegateRestoreCommit(nestedID)
 	installation, installErr := r.s.delegateController.beginIdleRuntimeInstallation(nestedID)
@@ -94,7 +105,7 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 	}
 	_, _, restoreErr := r.s.restoreColdDelegateAttentionRuntime(nestedID)
 
-	close(seamRelease)
+	release()
 	var disposeErr error
 	select {
 	case disposeErr = <-disposeDone:
@@ -135,7 +146,7 @@ func TestDelegateLaneHandoffReleasedAfterAbortedHandoff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(lanePath, "uncommitted"), []byte("keep me"), 0o600); err != nil {
 		t.Fatalf("make lane dirty: %v", err)
 	}
-	if _, err := r.s.worktreeDispose(context.Background(), parentID, false, false); err == nil {
+	if _, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{}); err == nil {
 		t.Fatal("dirty lane dispose succeeded, want the refusal that aborts the handoff")
 	}
 	if !laneWorktreePresent(lanePath) {
@@ -330,7 +341,7 @@ func TestDelegateLaneHandoffRefusesWhileColdRestoreInFlight(t *testing.T) {
 	}()
 	waitForTestSignal(t, afterCommit, "the cold restore commit seam")
 
-	if _, err := r.s.worktreeDispose(context.Background(), parentID, false, false); err == nil {
+	if _, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{}); err == nil {
 		release()
 		t.Fatal("dispose ran while a descendant cold restore was in flight")
 	}
@@ -341,7 +352,7 @@ func TestDelegateLaneHandoffRefusesWhileColdRestoreInFlight(t *testing.T) {
 
 	release()
 	waitForTestSignal(t, restoreDone, "the cold restore after its window released")
-	if _, err := r.s.worktreeDispose(context.Background(), parentID, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{}); err != nil {
 		t.Fatalf("dispose retry after the restore window closed: %v", err)
 	}
 	if laneWorktreePresent(lanePath) {
@@ -612,7 +623,7 @@ func TestDelegateLaneHandoffDisposesNestedLaneUnderParentFence(t *testing.T) {
 		t.Fatal("nested lane fixture was not created")
 	}
 
-	if _, err := r.s.worktreeDispose(context.Background(), parentID, false, false); err != nil {
+	if _, err := r.s.worktreeDispose(context.Background(), parentID, disposeOptions{}); err != nil {
 		t.Fatalf("dispose parent with nested lane: %v", err)
 	}
 	if laneWorktreePresent(nestedPath) {

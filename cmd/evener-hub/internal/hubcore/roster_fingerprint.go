@@ -63,13 +63,15 @@ var rosterShownFields = []string{
 // hashing them would broadcast an invalidation on every probe. Profile and
 // Project reach no row, and AgentNote and
 // CurrentWorkingDir reach only other sessions' peer list.
-// RosterInstanceID belongs to remote Manager roster publications, not local probes.
+// subagentsListed only says how far RunningSubagentIDs is confirmed.
+// RosterInstanceID belongs to remote Manager roster publications, not local
+// probes, and HostOffline to rows of other hosts, which no roster holds.
 // The rest are the parts of a shown struct that no row
 // reads: an escalation card's body (the ID names the card), a job's exit and
 // provenance details, a task list's Remaining (its three counts determine it)
 // and a lifecycle's last retirement attempt.
 var rosterNotShownFields = []string{
-	"Entry", "SessionID", "RosterInstanceID", "Activity", "Profile", "Project", "AgentNote", "CurrentWorkingDir",
+	"Entry", "SessionID", "RosterInstanceID", "HostOffline", "Activity", "Profile", "Project", "AgentNote", "CurrentWorkingDir", "subagentsListed",
 	"PendingEscalations.ThreadID", "PendingEscalations.Ref", "PendingEscalations.Mode",
 	"PendingEscalations.Tool", "PendingEscalations.Kind", "PendingEscalations.DeniedPath", "PendingEscalations.RequestedPath",
 	"PendingEscalations.Command", "PendingEscalations.OutputSoFar", "PendingEscalations.PartiallyRan",

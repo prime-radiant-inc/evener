@@ -56,6 +56,9 @@ func runnerEnv(t *testing.T, overrides ...string) []string {
 	controlled := map[string]bool{
 		"MODULES": true, "WAVE1": true, "WAVE2": true, "WEB": true,
 		"TMPDIR": true, "EVENER_RUNNER_TEST_OBSERVE": true,
+		// The tests lanes set this for the gate that runs these tests, which
+		// would hide whether the case sets it.
+		"LOAD_AWARE_LOAD1": true,
 		// The race lane exports this to keep the hub-integration set in its
 		// shards. A case that inherits it would silently run the default-gate
 		// fixture with the skip already lifted.

@@ -114,13 +114,13 @@ var manifestMarshal = json.Marshal
 // listed it, so ingestion only ever asks about a registered source. An unknown
 // ID therefore means "this WebServer was built without that source" — an
 // embedder, or a test that seeds the remote cache directly — where the row's
-// owner is not offline, only unregistered here; answering false would drop those
-// rows from the live set. A host removed from config is unreachable at runtime
+// owner is not offline, only unregistered here; answering false would mark those
+// rows as out of reach. A host removed from config is unreachable at runtime
 // anyway, since config is read once and the cache starts empty.
 //
 // The ID is trimmed before lookup so a padded source (" host-a ") resolves to
 // the registered host instead of missing the registry and fail-opening an
-// offline source's rows as live. Only TrimSpace applies: the registry keys the
+// offline source's rows as online. Only TrimSpace applies: the registry keys the
 // controller's own source as "local", so NormalizeDecisionSource's "local" →
 // "" mapping would bypass that entry rather than normalize it.
 func (s *WebServer) sourceOnline(id string) bool {

@@ -3,11 +3,13 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -71,10 +73,13 @@ func (r *hubRelay) backgroundFenceError(ref, threadID string) error {
 }
 
 // Only the relay's delivery loop calls wakeNavigation. A status is a wake,
-// never evidence that a question was answered. Keep at most one follow-up
-// while the authoritative read runs, without holding up acknowledgments.
+// never evidence that a question was answered. So is a delegate that works
+// although its daemon has not listed it yet, if somebody has it open: its
+// readers wait for that listing.
+// Keep at most one follow-up while the authoritative read runs, without holding
+// up acknowledgments.
 func (r *hubRelay) wakeNavigation(h *hubRelayHandle, thread appwire.Thread, source appsource.Source, n appwire.Notification) {
-	if n.Method != appwire.NotifyThreadStatusChanged || thread.Evener.Kind == "subagent" {
+	if (n.Method != appwire.NotifyThreadStatusChanged && n.Method != appwire.NotifyEvenerDelegateUpdated) || thread.Evener.Kind == "subagent" {
 		return
 	}
 	ref, err := appwire.ParseRef(thread.Evener.Ref)
@@ -83,6 +88,14 @@ func (r *hubRelay) wakeNavigation(h *hubRelayHandle, thread appwire.Thread, sour
 		return
 	}
 	local := ref.SourceID == appwire.LocalSourceID
+	if n.Method == appwire.NotifyEvenerDelegateUpdated {
+		var update appwire.EvenerDelegateParams
+		if !local || r.cfg.Roster == nil || json.Unmarshal(n.Params, &update) != nil || update.Delegate.Lifecycle != string(appwire.DelegatePhaseRunning) ||
+			r.server.SubscriberCount(localAppRef(update.Delegate.ChildSessionID)) == 0 ||
+			r.cfg.Roster.ServesSubagent(thread.SessionID, update.Delegate.ChildSessionID) {
+			return
+		}
+	}
 	if local {
 		if r.cfg.Roster == nil || status.ThreadID != thread.ID {
 			return
@@ -205,16 +218,49 @@ func (r *hubRelay) startRelayForThread(ctx context.Context, thread appwire.Threa
 // attaching the relay here keeps a session nobody has open free of a
 // daemon-side subscription, which the daemon would count as a viewer. The
 // signal is idempotent, and it takes no ownership: the re-read it asks for is
-// the one that is fenced.
+// the one that is fenced. The readers of the session's delegates are told
+// when the daemon serves those, see resyncDelegates.
 func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 	ref, threadID := relayThreadRef(thread)
 	if threadID == "" {
 		return
 	}
-	broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
-		ThreadID: threadID,
-		Ref:      ref,
-	})
+	r.resyncLocalThread(ref, threadID)
+}
+
+// resyncDelegates tells the readers of delegates to read again. The roster
+// calls it once a daemon serves them: until then a read of a delegate was
+// answered from saved history, however often the client asked.
+func (r *hubRelay) resyncDelegates(childIDs []string) {
+	for _, id := range childIDs {
+		r.resyncLocalThread(localAppRef(id), id)
+	}
+}
+
+// resyncUnfencedSession tells the clients that have a session or one of its
+// delegates open that no daemon of another protocol holds it any longer. They
+// read it while it was fenced, and what they read withholds every action until
+// they read again.
+func (r *hubRelay) resyncUnfencedSession(was hubcore.LiveEntry) {
+	r.resyncLocalThread(hubcore.LiveRowRef(was), was.SessionID)
+	stateDir := was.StateDir
+	if stateDir == "" && r.cfg.Past != nil {
+		if saved, ok := r.cfg.Past.Find(was.SessionID); ok {
+			stateDir = saved.StateDir
+		}
+	}
+	if stateDir == "" {
+		return
+	}
+	delegates, err := agent.SessionOwnedDelegateIDs(r.server.Lifetime(), stateDir, was.SessionID)
+	if err != nil {
+		r.log.Warn(fmt.Sprintf("readers of the delegates of %s are not told to read again: %v", was.SessionID, err))
+	}
+	r.resyncDelegates(delegates)
+}
+
+func (r *hubRelay) resyncLocalThread(ref, threadID string) {
+	broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref})
 }
 
 // broadcastLocalThread tells every client that has a local session open. A

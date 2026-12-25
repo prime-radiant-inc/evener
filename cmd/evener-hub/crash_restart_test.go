@@ -169,7 +169,7 @@ func TestAResumeLetsACrashedSessionRestartAgain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newCrashedSession(t, false, time.Minute)
-			hub, web := newHubRPCTestServerWithWeb(t, s.cfg)
+			hub, web := s.startHub()
 			defer hub.Close()
 			client := dialHubRPCInitialized(t, hub)
 			tc.stay(t, s, web, client)

@@ -206,6 +206,7 @@ func stopDelegate(ctx context.Context, s *Session, delegateID string, maxWaitMS 
 	// descendant watches live too.
 	executeDelegateCancelPlan(cancelPlan)
 	s.stopSubtreeDrives(delegateID)
+	s.endSubtreeOwnTimers(delegateID)
 	if err := s.executeDelegateMutationPlans(plans); err != nil {
 		return "", err
 	}
@@ -242,7 +243,7 @@ func populateDelegateStopEvidence(stop *jobStopResult, s *Session, delegateID st
 				stop.ScratchPath = metadata.ScratchPath
 				if wt := metadata.Worktree; wt != nil {
 					stop.Worktree = &delegateWorktreeReport{
-						Path: wt.Path, Branch: wt.Branch, HeadSHA: wt.HeadSHA, Ahead: wt.Ahead, Dirty: wt.Dirty,
+						Path: wt.Path, Branch: wt.Branch, HeadSHA: wt.HeadSHA, Ahead: wt.Ahead, Dirty: wt.Dirty, Unchanged: wt.Unchanged,
 					}
 				}
 			}
@@ -479,8 +480,7 @@ func formatJobStop(out jobStopResult) string {
 		fmt.Fprintf(&b, "\nscratch: %s", out.ScratchPath)
 	}
 	if out.Worktree != nil {
-		fmt.Fprintf(&b, "\nworktree: path=%s, branch=%s, head=%s, %d commits ahead, dirty=%t",
-			out.Worktree.Path, out.Worktree.Branch, out.Worktree.HeadSHA, out.Worktree.Ahead, out.Worktree.Dirty)
+		b.WriteString("\n" + out.Worktree.line())
 	}
 	if n := len(out.LiveWatches); n > 0 {
 		fmt.Fprintf(&b, "\nlive watches: %d still armed and delivering to this delegate", n)
