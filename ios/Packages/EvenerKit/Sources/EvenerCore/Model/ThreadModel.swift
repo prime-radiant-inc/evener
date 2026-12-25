@@ -87,6 +87,10 @@ public struct ThreadModel: Hashable, Sendable {
 
     public var queue: QueueState?
     public var pendingMutations: [PendingMutation]
+    /// The starts among `pendingMutations` whose arrival showed that no queued
+    /// message is parked ahead of them. Only the frames tell: neither the set
+    /// nor the queue says which of a start and a queued message came first.
+    var startsDue: Set<String> = []
     /// The read behind this model could not tell which input still waits.
     var waitingInputUnknown = false
     /// The daemon's conversation provenance; `retiredInputs` names inputs that

@@ -147,7 +147,7 @@ public final class SessionTranscript {
             !recorded.contains($0.clientMutationId) && !retired.contains(clientInputPrefix + $0.clientMutationId)
         }
         return PendingRows(queue: model?.queue, statusType: model?.status.type ?? "", pending: inputs,
-                           projected: projected)
+                           projected: projected, startsBehindParked: model?.startsBehindParked ?? [])
     }
 
     /// Whether the dock under this transcript has its cards for waiting

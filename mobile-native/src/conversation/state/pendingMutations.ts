@@ -55,6 +55,7 @@ export function samePendingRows(
 			a.id !== b.id ||
 			a.method !== b.method ||
 			a.state !== b.state ||
+			a.behindParked !== b.behindParked ||
 			a.source !== b.source ||
 			a.text !== b.text ||
 			a.imageCount !== b.imageCount ||
