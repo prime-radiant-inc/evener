@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -290,9 +289,6 @@ func TestPastIndex_SupersededRebuildDoesNotCoverTheTree(t *testing.T) {
 // the tree until a scan manages to list it, so the rebuild that could not must
 // not report the tree covered.
 func TestPastIndex_UnlistableProjectDoesNotCoverTheTree(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
-	}
 	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
