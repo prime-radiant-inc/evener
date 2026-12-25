@@ -1218,7 +1218,7 @@ func DefDoctorEvener() llm.ToolDefinition {
 // description and enforced by the handler, not the schema. Each arg's own
 // description names the operations that read it.
 func DefManageWorktree() llm.ToolDefinition {
-	desc := "Manage git worktrees for isolated, parallel, or risky work. `prune` removes lanes without unmerged work."
+	desc := "Manage git worktrees for isolated, parallel, or risky work. `prune` removes lanes without unmerged work. `dispose` permanently ends a delegate."
 	return llm.ToolDefinition{
 		Name:        "manage_worktree",
 		Description: desc,
@@ -1254,6 +1254,10 @@ func DefManageWorktree() llm.ToolDefinition {
 				"force_dirty": map[string]any{
 					"type":        "boolean",
 					"description": "Discard uncommitted changes.",
+				},
+				"keep_branch": map[string]any{
+					"type":        "boolean",
+					"description": "dispose: remove the worktree and keep its branch, merged or not.",
 				},
 				"delete_branch": map[string]any{
 					"type":        "boolean",
@@ -1293,7 +1297,7 @@ func DefManageWorktree() llm.ToolDefinition {
 // whole tools, not individual operations, so the handler enforces the same
 // restriction in-line (session_tools_worktree.go).
 func DefManageWorktreeDisposeOnly() llm.ToolDefinition {
-	desc := "Dispose one of your own delegates' isolation worktree lanes by `id`: unlocks, removes worktree, deletes branch, and marks disposed."
+	desc := "Dispose one of your own delegates' isolation worktree lanes by `id`: unlocks, removes worktree, deletes branch (kept with `keep_branch`), and permanently ends the delegate."
 	return llm.ToolDefinition{
 		Name:        "manage_worktree",
 		Description: desc,
@@ -1317,6 +1321,10 @@ func DefManageWorktreeDisposeOnly() llm.ToolDefinition {
 				"force_dirty": map[string]any{
 					"type":        "boolean",
 					"description": "Discard uncommitted changes.",
+				},
+				"keep_branch": map[string]any{
+					"type":        "boolean",
+					"description": "dispose: remove the worktree and keep its branch, merged or not.",
 				},
 			},
 			"required": []string{"operation"},

@@ -405,7 +405,7 @@ func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run workt
 	// delegateRecordQuiescent no longer counts a session's own undelivered
 	// render as work.
 	for _, dlg := range cascade.StableDelegateIDs {
-		if _, err := s.worktreeDispose(ctx, dlg, false, false); err != nil {
+		if _, err := s.worktreeDispose(ctx, dlg, false, false, false); err != nil {
 			// Name dispose's own force, not remove's: remove's force runs
 			// the sanctioned cascade and never widens a cascaded dispose's
 			// gates, so re-invoking remove force:true would only loop.

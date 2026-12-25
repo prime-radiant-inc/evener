@@ -1175,7 +1175,7 @@ func (s *Session) disposeAbortedInlineWorktree(ctx context.Context, delegateID, 
 	if s == nil || delegateID == "" {
 		return ""
 	}
-	res, err := s.worktreeDispose(ctx, delegateID, false, false)
+	res, err := s.worktreeDispose(ctx, delegateID, false, false, false)
 	if err == nil && !laneWorktreePresent(res.LanePath) {
 		return ""
 	}

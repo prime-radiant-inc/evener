@@ -246,7 +246,7 @@ func TestDisposedLaneChildLeavesTheRootEnvironmentAlone(t *testing.T) {
 	pid, done, release := startInFlightProcess(t, rootLocal)
 	rootScratch := heldParentScratch(t, rootLocal)
 
-	if _, err := root.worktreeDispose(context.Background(), id, false, false); err != nil {
+	if _, err := root.worktreeDispose(context.Background(), id, false, false, false); err != nil {
 		t.Fatalf("worktreeDispose: %v", err)
 	}
 
