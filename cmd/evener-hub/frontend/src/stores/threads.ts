@@ -6397,6 +6397,16 @@ function shouldReplayAcceptedCopies(ref: string, response: ThreadReadResponse, m
   return true;
 }
 
+// A reconnect's replay that fails proves nothing about its copies: they stay
+// stored, and the next reconnect asks again. The failure needs no other handling.
+function replayAcceptedCopiesAfterReconnect(
+  runtime: MutationRuntime,
+  ref: string,
+  options?: { statusOnly?: boolean },
+): void {
+  void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), options).catch(() => undefined);
+}
+
 // Admission comes from a fresh accepted server read, not generic model publication.
 // Clearing an obligation still requires tracked mutation reconciliation below;
 // a repository end/final read cannot prove uncertain outbox rows absent.
@@ -7888,14 +7898,14 @@ async function handleReady(
       for (const ref of replayRefs) {
         if (authoritativePublishedRefs.has(ref)) {
           acceptedCopyReplayRefs.add(ref);
-          void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+          replayAcceptedCopiesAfterReconnect(runtime, ref);
           continue;
         }
         // A saved session publishes no live mutation authority, so nothing there
         // proves a payload replay is safe (a peer's queue verb resumes a retired
         // daemon): ask the journal for its retained copies instead, naming each
         // copy's own threadId, and leave them when the hub cannot answer.
-        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly: true });
+        replayAcceptedCopiesAfterReconnect(runtime, ref, { statusOnly: true });
       }
     }
   } else if (targetRef && dispatchableMutationRefs.has(targetRef) && (options?.suppressTargetDispatch?.() ?? true)) {
@@ -7913,7 +7923,7 @@ async function handleReady(
     // empty authoritative set makes each of them eligible. The flag exists to
     // cover the reconnect, not to become a permanent re-send policy.
     acceptedCopyReplayRefs.delete(targetRef);
-    void runtime.dispatcher.reconcileAcceptedCopies(targetRef, new Set());
+    replayAcceptedCopiesAfterReconnect(runtime, targetRef);
   }
 }
 

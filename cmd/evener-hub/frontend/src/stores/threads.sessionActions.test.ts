@@ -19,7 +19,7 @@ import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { provenanceChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { clearDraft, readComposerDraft, writeDraft } from "../panes/session/composer/draft";
 import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
@@ -2812,6 +2812,64 @@ test("promoteQueuedAsSteer keeps an already-translated marker literal in its opt
   expect(input?.[0]).toEqual({ type: "text", text });
   expect(input?.[1]).toMatchObject({ type: "image", metadata: { marker: "1", attachmentRefId: "image-1" } });
 });
+
+test.each([true, false])(
+  "a journal ask that fails after a reconnect keeps the copy for the next one, authoritative=%s",
+  async (authoritative) => {
+    const unhandled = vi.fn();
+    // The web typecheck carries no Node types; the runner is Node.
+    const { process } = globalThis as unknown as {
+      process: Record<"on" | "off", (event: "unhandledRejection", listener: () => void) => void>;
+    };
+    process.on("unhandledRejection", unhandled);
+    onTestFinished(() => process.off("unhandledRejection", unhandled));
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
+    const outbox = await storage.enqueueIntent({
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/start",
+      payload: { ref: "ref_a", clientMutationId: "m1", input: [{ type: "text", text: "kept" }] },
+      attachments: [],
+      optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "kept" }] },
+    });
+    await storage.markAttempted(outbox.clientMutationId);
+    await storage.settleApplied(outbox.clientMutationId, { retainDisplayCopy: true });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    fake.on("thread/read", () =>
+      readResponse("ref_a", {
+        evener: { ref: "ref_a", capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: authoritative },
+      }),
+    );
+    const initialize = fake.initializeResult;
+    if (!initialize) throw new Error("FakeClient has no initialize result");
+    fake.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
+    let answers = false;
+    fake.on("evener/mutation/status", (params) => {
+      if (!answers) throw new RequestTimeoutError("no answer");
+      return {
+        receipts: params.clientMutationIds.map((id) => ({ ...mutationReceipt(id), projectionState: "reflected" })),
+      };
+    });
+    const asks = () => fake.calls.filter((call) => call.method === "evener/mutation/status").length;
+    await threadsStore.getState().ensureThread("ref_a");
+
+    fake.emitStateChange("reconnecting");
+    fake.emitStateChange("ready");
+    await flushIndexedDBUntil(() => asks() === 1);
+    await settleCallerContinuations();
+    expect(asks()).toBe(1);
+    expect(await storage.getOptimistic("m1")).toBeDefined();
+
+    answers = true;
+    fake.emitStateChange("reconnecting");
+    fake.emitStateChange("ready");
+    await flushIndexedDBUntil(async () => (await storage.getOptimistic("m1")) === undefined);
+    expect(await storage.getOptimistic("m1")).toBeUndefined();
+    expect(unhandled).not.toHaveBeenCalled();
+    storage.close();
+  },
+);
 
 test("a reconnect asks the journal for a saved session's retained copy", async () => {
   const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
