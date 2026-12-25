@@ -520,3 +520,25 @@ func TestToolRoundStopsWhenToolResultsCannotBePersisted(t *testing.T) {
 		t.Fatalf("model requests = %d, want 1: the round must end when its results are not recorded", got)
 	}
 }
+
+// A watch message that cannot be drained after a tool round ends the turn with
+// that error: the model is not asked again as if the message had been handled.
+func TestToolRoundStopsWhenWatchMessagesCannotBeDrained(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call_1", Name: "task_list", Arguments: json.RawMessage(`{}`), Type: "function"})
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("asked again") },
+	)
+	sess := newSession(t, withAdapter(adapter))
+	drainErr := errors.New("watch drain failed")
+	ctx := context.WithValue(tripwireCtx(t), sessionToolRoundHooksKey{}, sessionToolRoundHooks{drainErr: drainErr})
+
+	if _, err := sess.ProcessInput(ctx, "go", nil); !errors.Is(err, drainErr) {
+		t.Fatalf("ProcessInput error = %v, want the drain failure", err)
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1", got)
+	}
+}

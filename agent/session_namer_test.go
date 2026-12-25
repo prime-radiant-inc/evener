@@ -645,3 +645,27 @@ func TestNameSessionFromTextReturnsTheProviderFailure(t *testing.T) {
 		t.Fatalf("title = %q after a failed naming, want none", s.naming.value)
 	}
 }
+
+// A closing session starts no naming work for a compaction turn; an open one
+// names the session from it.
+func TestLaunchCompactionNamerStartsNothingWhileClosing(t *testing.T) {
+	t.Parallel()
+	summary := schema.NewTurn(schema.TurnSummary, llm.User("summary"))
+	for _, tc := range []struct {
+		name    string
+		closing bool
+		want    int32
+	}{
+		{"open", false, 1},
+		{"closing", true, 0},
+	} {
+		s := &Session{stateDir: t.TempDir(), profile: WithCheapModel(NewOpenAIProfile("main"), "cheap"), closing: tc.closing}
+		var named atomic.Int32
+		s.nameSessionFromTextFunc = func(context.Context, string, string) error { named.Add(1); return nil }
+		s.launchCompactionNamer(context.Background(), summary)
+		s.sendersWG.Wait()
+		if got := named.Load(); got != tc.want {
+			t.Errorf("%s: naming ran %d times, want %d", tc.name, got, tc.want)
+		}
+	}
+}
