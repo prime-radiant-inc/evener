@@ -1983,7 +1983,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 							: currentConvForMerge;
 					let appliedModel: MobileConversation;
 					if (mergesHeldHistory && admitModel !== null && !replaceHeldHistory) {
-						appliedModel = applyReadModel(admitModel, conversation, changes, undefined, { deltaOnly });
+						appliedModel = applyReadModel(admitModel, conversation, changes, undefined, {
+							deltaOnly,
+							// Every invalidation installs its own awaited identity.
+							issuedAfterInvalidation: admitModel.history?.awaited === heldHistory?.awaited,
+						});
 					} else {
 						appliedModel = conversation;
 						// A frame that arrived while the recovery read was
