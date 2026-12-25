@@ -94,7 +94,9 @@ recorded, a steer a Stop parked among them, in the thread's
 time it moves, with the same content a read carries. An input a turn took
 leaves the set only after `history/updated` has shown it in the transcript, so
 it is never missing from both. An ordinary send or steer costs two such frames:
-one when the daemon accepts it and one when a turn takes it.
+one when the daemon accepts it and one when a turn takes it. An accepted steer
+with no turn to join, a parked one included, reads on every client as delivering
+with the next turn, not as still being sent.
 
 ## Inline images
 
