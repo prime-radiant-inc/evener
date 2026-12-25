@@ -1122,6 +1122,39 @@ describe("stick-to-bottom vs. the new-content pill", () => {
     expect(list.scrollToIndex).toHaveBeenCalledWith(0, { align: "end" });
   });
 
+  test("a transcript that loads behind an already pending row opens at the live end and tracks the reader", () => {
+    const list = makeListHandle();
+    const handle = list.ref.current;
+    (list.ref as { current: VirtualListHandle | null }).current = null;
+    const { measure, set } = makeMeasure(AT_BOTTOM);
+    const loading: { m: ThreadModel | undefined; rowCount: number } = { m: undefined, rowCount: 1 };
+    const { result, rerender } = renderHook(
+      ({ m, rowCount }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: m,
+          listRef: list.ref,
+          loadOlder: vi.fn(),
+          measure,
+          renderedRowCount: rowCount,
+          pendingRowsVisible: true,
+        }),
+      { initialProps: loading },
+    );
+
+    // The pane draws no list until it has a model, whatever is pending.
+    (list.ref as { current: VirtualListHandle | null }).current = handle;
+    rerender({ m: model([turn("t1", ["i1"])]), rowCount: 2 });
+
+    expect(list.scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
+
+    set(SCROLLED_AWAY);
+    act(() => {
+      list.el.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current.pillVisible).toBe(true);
+  });
+
   test("a held arrival epoch bump while scrolled away surfaces the new-content pill once", () => {
     const { ref } = makeListHandle();
     const { measure } = makeMeasure(SCROLLED_AWAY);
