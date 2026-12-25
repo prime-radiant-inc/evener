@@ -174,6 +174,47 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+## The New session form
+
+The browser saves the New session form while the person fills it in. The text, its
+skill and command selections, the attachments, the host, the folder, the model and
+the other launch choices survive a reload, a crash, a closed tab and leaving the
+form. Nothing starts by itself: the form opens again and the person presses Start.
+
+- Each form is one [record](../../cmd/evener-hub/frontend/src/panes/spawn/spawnDraftStorage.ts)
+  in local storage, written with each change like a composer draft. Attachment
+  bytes are in IndexedDB, under the outbox's size limits. A form without text and
+  attachments has no record.
+- Start saves its `clientMutationId`, the launch it asked for and a digest of the
+  form before the request leaves. Start on the unchanged form repeats that request
+  under that id, also in a later page, so the hub returns the session the first
+  press made. A page that ended without an answer leaves the outcome unknown, and
+  a [refusal that speaks only for its own press](friction.md#c02-uncertain-session-creation)
+  keeps the id. An id is not given up because the hub or the list of hosts has not
+  yet said whether it is supported.
+- A session that was made removes the record and its attachments, also when the
+  answer comes after the person left the form. The answer then opens nothing.
+  Emptying the form removes them too. What the person typed while Start was
+  waiting stays.
+- **New session** without a folder opens the form this tab had open, else the one
+  edited last. With a folder it opens that folder's form.
+- A link that brings its own text replaces the text on screen. The saved form it
+  replaces keeps its record and opens in a later page.
+- A host that is offline sends the form back to this hub, as on an open page. The
+  record keeps the chosen host until the person changes the text, the model or the
+  host, or presses Start.
+- Tabs do not follow each other's typing. When two tabs change the same form, each
+  message keeps a record of its own. A tab with an untouched copy of a form that
+  another tab starts takes over the id, so Start there opens the same session. It
+  does not save its copy again once the other tab started or emptied the form.
+- Storage that refuses costs only the saving: the form works from memory, and the
+  next change tries again. When the bytes of an attachment were not saved, the
+  form opens with its reference, and Start waits until the person takes the
+  reference out. While storage cannot be read, the attachment's tile stays and the
+  read is repeated.
+- Signing the browser out keeps the record, as it keeps composer drafts. Records
+  belong to the page's origin, so a hub at another address does not see them.
+
 ## Input a stopped session still holds
 
 A daemon can stop after it accepted a message and before it recorded it. The
