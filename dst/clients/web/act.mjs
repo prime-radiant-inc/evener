@@ -269,7 +269,10 @@ async function chooseHost(page, host) {
   await page.click(summary);
   const list = () => find(doc, "[aria-label='Host options']");
   if (!(await realm.until(() => list() !== null, PATIENCE))) return "the hosts did not appear";
-  const { options, value } = propsAbove(list(), (p) => p.options !== undefined && p.onConnect !== undefined);
+  const offer = () => propsAbove(list(), (p) => p.options !== undefined && p.onConnect !== undefined);
+  await realm.until(() => list() === null || offer().options.some((option) => option.id === host && option.online), PATIENCE);
+  if (list() === null) return "the hosts went away";
+  const { options, value } = offer();
   const at = options.findIndex((option) => option.id === host);
   if (at < 0 || !options[at].online || value === host) {
     await page.click(summary);

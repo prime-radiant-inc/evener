@@ -161,7 +161,7 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 			parked := r.parked(c)
 			unsure := false
 			for _, x := range p.Pending {
-				unsure = unsure || x.State == "uncertain"
+				unsure = unsure || x.State == "uncertain" && len(x.Controls) > 0
 			}
 			for _, x := range p.Pending {
 				if (x.State == "sending" || x.State == "waiting") && unsure {

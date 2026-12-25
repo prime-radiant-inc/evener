@@ -103,6 +103,7 @@ func readyFar(r *Runner) {
 	if w := r.W; !w.stopped() && !w.Run(time.Minute, w.Far.attached) {
 		w.fault("unreachable", "the hub did not attach to the other machine within a minute of its start")
 	}
+	r.disturb(detached) // the clients learn a moment later that it is over
 	watchLink(r)
 }
 
