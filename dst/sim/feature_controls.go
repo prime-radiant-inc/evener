@@ -4,12 +4,16 @@ package sim
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
 // goalMark ends every goal of the plan. The number says how often the model
 // goes on before it calls the goal reached.
 const goalMark = "[goal "
+
+// judging begins the question whether a session gets nearer to its goal.
+const judging = "You evaluate whether an autonomous"
 
 // otherModel is offered besides sim-1 when a plan uses the controls. It
 // answers in the same way.
@@ -51,6 +55,12 @@ var _ = Register(&Feature{
 			}
 			return Step{Do: g.r.pick("shorten", "retry-turn", "stop-helper"), On: g.p.Clients[c].ID, Chat: g.open[c]}, true
 		}},
+		{8, func(g *generator, c int) (Step, bool) { // a session that is not needed now is shut down, and perhaps woken again
+			if g.open[c] == 0 {
+				return Step{}, false
+			}
+			return Step{Do: "end", On: g.p.Clients[c].ID, Chat: g.open[c]}, true
+		}},
 		{6, func(g *generator, c int) (Step, bool) {
 			if g.open[c] == 0 {
 				return Step{}, false
@@ -59,6 +69,7 @@ var _ = Register(&Feature{
 		}},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
+		"end":         func(r *Runner, c *Client, s Step) { r.organize(c, s, map[string]any{"do": "end"}) },
 		"goal":        func(r *Runner, c *Client, s Step) { r.control(c, map[string]any{"do": "goal", "objective": s.Text}) },
 		"model":       func(r *Runner, c *Client, s Step) { r.control(c, map[string]any{"do": "model", "model": s.Text}) },
 		"shorten":     func(r *Runner, c *Client, s Step) { r.control(c, map[string]any{"do": "compact"}) },
@@ -88,7 +99,7 @@ var _ = Register(&Feature{
 		},
 	},
 	Side: func(p *Provider, prompt string) (string, bool) {
-		if !strings.HasPrefix(prompt, "You evaluate whether an autonomous") {
+		if !strings.HasPrefix(prompt, judging) {
 			return "", false
 		}
 		status := []string{"progressing", "waiting", "stalled", "uncertain"}[mix(p.w.Seed^uint64(len(p.Calls)))%4]
@@ -110,7 +121,12 @@ var _ = Register(&Feature{
 					continue
 				}
 				if p.Goal != nil && p.Goal.Status == "active" && p.Status == "idle" {
-					r.W.fault("stuck", fmt.Sprintf("%s: goal %q of chat %d is active, but nothing works on it", id, p.Goal.Objective, chat.Slot))
+					what := fmt.Sprintf("%s: goal %q of chat %d is active, but nothing works on it", id, p.Goal.Objective, chat.Slot)
+					if r.diedSince(chat, 0) { // it goes on when somebody writes, docs/product/friction.md
+						r.W.known("R07", what)
+					} else {
+						r.W.fault("stuck", what)
+					}
 				}
 				if f := fresh[r.client(id)]; f != nil && f != p && !f.Loading && f.Error == "" {
 					if f.Model != p.Model {
@@ -134,6 +150,9 @@ var _ = Register(&Feature{
 					if kind == "goal" {
 						is, _, _ = strings.Cut(goalOf(p), " | ")
 					}
+					if is == "" && kind == "goal" && r.diedSince(chat, last.Asked) && r.goalEnded(chat, last.Asked) {
+						continue // a daemon that starts again does not load a goal that is over
+					}
 					if is != last.To {
 						r.W.fault("lost", fmt.Sprintf("the %s of chat %d was changed to %q, but it is %q", kind, chat.Slot, last.To, is))
 					}
@@ -142,6 +161,19 @@ var _ = Register(&Feature{
 		}
 	},
 })
+
+// diedSince reports whether a daemon of the conversation has ended.
+func (r *Runner) diedSince(chat *Chat, at int64) bool {
+	return slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == chat.ID && e.Why == "died" && e.At >= at })
+}
+
+// goalEnded reports whether the model may have ended the goal of the
+// conversation: by saying so, or as the judge of its progress.
+func (r *Runner) goalEnded(chat *Chat, at int64) bool {
+	return slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool {
+		return c.At >= at && (c.Session == chat.ID && c.Did == "goal" || c.Did == "judge")
+	})
+}
 
 // Change is one request that gives a conversation another goal or model.
 type Change struct {

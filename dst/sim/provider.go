@@ -277,6 +277,9 @@ func (p *Provider) thinks() time.Duration {
 // session.
 func (p *Provider) side(rw http.ResponseWriter, stream bool, c *Call, prompt string) {
 	c.Did = "side"
+	if strings.HasPrefix(prompt, judging) {
+		c.Did = "judge"
+	}
 	p.named++
 	time.Sleep(time.Duration(mix(p.w.Seed+uint64(p.named))%1500) * time.Millisecond)
 	text := fmt.Sprintf(`{"name":"Title %d"}`, p.named)
