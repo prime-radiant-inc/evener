@@ -270,6 +270,8 @@ function rootOf(page, name) {
 }
 const isNav = (el) => el.localName === "nav";
 const read = (page, name) => lines(rootOf(page, name), isNav);
+// How many parts of the page called `name` are folded.
+const folded = (page, name) => findAll(rootOf(page, name), "details", (el) => !el.open).length;
 
 // Opens the page called `name`, brings `more` times more of it on screen, and leaves it open. Answers with what is in
 // the way, or null.
@@ -344,7 +346,7 @@ export async function survey(page, of) {
     page.point(null);
     if (railOf(doc)?.contains(doc.activeElement)) doc.activeElement.blur();
     await s.rest();
-    const left = pagesShown(window).map((name) => ({ name, was: read(page, name) }));
+    const left = pagesShown(window).map((name) => ({ name, was: read(page, name), shut: folded(page, name) }));
     if (s.wants("page")) for (const { name, was } of left) s.regions[`page ${name}`] = was;
     if (s.stays) return s.end();
     if (left.some(({ name }) => name === "sessions")) await hideSessions(page);
@@ -371,12 +373,12 @@ export async function survey(page, of) {
       await realm.until(() => true);
     }
     await s.rest();
-    for (const { name, was } of left) {
+    for (const { name, was, shut } of left) {
       await bring(page, name);
       await s.rest();
       // What more of a page was brought on screen is folded again when the page is opened anew.
-      const folded = realm.visited?.name === name && realm.visited.more > 0;
-      found.push(...(folded ? outdated(was, s.regions[name]) : reopened(was, read(page, name), s.regions[name])));
+      const fewer = realm.visited?.name === name && realm.visited.more > 0;
+      found.push(...(fewer ? outdated(was, s.regions[name]) : reopened(was, read(page, name), s.regions[name], [shut, folded(page, name)])));
     }
     if (s.wants("corrected")) s.regions.corrected = found;
   } finally {
