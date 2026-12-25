@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go, real git in tests.
 
-**Spec:** docs/superpowers/specs/2026-12-24-worktree-location-and-cleanup-design.md, sections 1-3 (plus the scratch prompt line from section 6).
+**Spec:** docs/superpowers/specs/2026-12-24-worktree-location-and-cleanup-design.md, sections 1-3.
 
 ## Global Constraints
 
@@ -65,7 +65,6 @@
 - [ ] Replace the "only after verifying tip commits upstream" rule with section 2; keep upstream verification for deleting unmerged branches.
 - [ ] Extend the subagent line with its cleanup and "ignored files are disposable".
 - [ ] `isolation`: for subagents that write files.
-- [ ] Scratch line gated on `shell`: delete your own unneeded scratch, keep uploads and anything pointed to.
 - [ ] No new tests (copy is not an oracle). Run `-run 'Prompt|Skill|Def'`; commit.
 
 ### Task 4: Live eval (prepared, not run)

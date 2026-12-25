@@ -190,8 +190,9 @@ ends. The startup sweep removes leftovers with no live lock after 24 hours.
 upgrade starts with an empty scratch folder. Old directories are removed once by
 hand, after the sessions using them have ended.
 
-**Sessions clean their own scratch** when their work is done, keeping uploads and
-anything they pointed the user to. This is a prompt line, not code.
+**No prompt line about scratch yet.** The first wording had no measurable effect
+(cleared in 1 of 19 trials, against 0 of 18 without it), so the prompt says
+nothing about it until a wording shows a gain in paired trials.
 
 ## Checking it
 

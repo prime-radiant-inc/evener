@@ -86,10 +86,6 @@ Squash/rebase merge evidence may justify it; cleanup keeps `force_dirty=false` a
 honors live-work protections. Shared branches, remote branches and other sessions'
 work are outside this cleanup.
 
-When its work is done, a session also deletes the files it made in
-`$EVENER_SCRATCH_DIR` that no one needs, keeping user uploads and anything it
-pointed its human partner or caller to.
-
 These are model instructions. The automatic collectors (see *Delegate worktree
 isolation* below) are separate.
 
