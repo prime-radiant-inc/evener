@@ -421,6 +421,10 @@ for the background queue.
   An accepted message that an authoritative page of rows does not name, such as
   one filled by a long turn's tool calls, is settled by the daemon journal's
   answer. The store asks once until the outbox or the named messages change.
+  Notifications that arrive while a session read is out join the conversation
+  with its answer. A `history/updated` among them settles the stored row at once,
+  and the row [stays in memory](message-recovery.md#one-message-in-several-tabs)
+  until the conversation names the message.
   A row that left the queue stays drawn until the transcript names it or a later
   authoritative page of rows lists it as neither queued nor pending.
   A late read cannot discard a newer local commit. Reconnect reconciles
