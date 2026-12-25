@@ -190,11 +190,12 @@ func TestBrowserSignInSurvivesHubRestart(t *testing.T) {
 	stop()
 
 	report, stop = startPublicationHub(t, path, state, io.Discard)
-	defer stop()
 	if status, _ := browserGet(t, client, report.Running.LocalURL+"/api/debug/subscriptions", nil); status != http.StatusOK {
 		t.Fatalf("signed-in browser after a hub restart: status %d, want 200", status)
 	}
 	openBrowserSocket(t, report.Running.LocalURL, cookie)
+	// A running hub creates and removes files under its state root.
+	stop()
 
 	// The secret authorizes a browser. Nothing under the state root may hold it.
 	err = filepath.WalkDir(state, func(name string, entry fs.DirEntry, err error) error {
