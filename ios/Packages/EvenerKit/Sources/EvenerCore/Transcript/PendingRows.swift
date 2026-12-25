@@ -243,6 +243,16 @@ public struct PendingRows: Hashable, Sendable {
         let localIds = Set(pending.map(\.id))
         let locallyPromotedEntries = Set(pending.compactMap(\.promotedEntryId))
         var takenEntries = locallyPromotedEntries
+        // A steer this phone sent took these entries, and the session does not
+        // name it yet: until it does, their rows are the only ones with their
+        // words, on their way with the steer.
+        let named = Set(projected.map(\.clientMutationId))
+        var leaving: [String: PendingRow.State] = [:]
+        for steer in pending where !named.contains(steer.id) {
+            for entry in steer.takenEntryIds where !entry.isEmpty {
+                leaving[entry] = steer.hasTurn(statusType: statusType) ? .sending : .nextTurn
+            }
+        }
         let content = QueuedMessageInputs(projected, local: pending)
         let listed = queue.flatMap { $0.ids.count < $0.depth ? nil : Set($0.ids) }
         var own = pending
@@ -299,11 +309,12 @@ public struct PendingRows: Hashable, Sendable {
             let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
             let attachments = queue.map { $0.imageCount(at: index) + $0.fileCount(at: index) } ?? 0
             let id = "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)"
-            queuedRows.insert(id)
+            let leavingState = leaving[entryId]
+            if leavingState == nil { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
                     id: id,
-                    state: queueState,
+                    state: leavingState ?? queueState,
                     text: text,
                     attachmentCount: max(attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),

@@ -204,7 +204,10 @@ waiting messages is then one message with every word it brings.
 What the session says it holds under an id is the message, also on the client
 that sent it, whose own copy of a steer holds only the words typed with it. The
 own copy stands alone until the session names the message, and afterwards adds
-only what the session leaves out, such as the bytes of a photo.
+only what the session leaves out, such as the bytes of a photo. The steer's
+receipt already says which waiting messages it took. From then on each of them
+shows as on its way beside the own copy, with no queue actions, and all of them
+become the one message as soon as the session names the steer.
 
 While no daemon runs the session, the hub answers a read from the saved journal,
 so what waits stays on every screen until the next daemon takes it. When the
