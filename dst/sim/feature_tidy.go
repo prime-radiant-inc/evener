@@ -79,6 +79,16 @@ func (r *Runner) checkPlace(c *Chat) {
 		r.W.fault("refused", fmt.Sprintf("the hub does not say where chat %d stands", c.Slot))
 		return
 	}
+	// The hub does not sync these marks: a power cut may take the last ones.
+	taken := func(d *Decision) bool {
+		return d != nil && slices.ContainsFunc(r.cuts, func(x cut) bool {
+			since := time.Duration(x.at)*time.Microsecond - d.At
+			return x.host == "" && since >= 0 && since < time.Minute
+		})
+	}
+	if taken(archived) || taken(section) {
+		return
+	}
 	if archived != nil && (archived.Value == "true") != (at.Data.Place.Tier == "archived") {
 		r.W.fault("forgotten", fmt.Sprintf("chat %d was archived=%s by %s at %v, but it stands under %q", c.Slot, archived.Value, archived.Client, archived.At, at.Data.Place.Tier))
 	}

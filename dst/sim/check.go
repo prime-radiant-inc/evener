@@ -78,8 +78,19 @@ func (r *Runner) Check() {
 	r.checkTurndowns()
 	r.checkLogs()
 	r.gazes = nil // from here on the checks open and close things themselves
+	// A timer may wake a conversation while the clients are looked at, or a
+	// client may send what it kept: a phone tries again after half a minute.
+	found, asked := len(w.Problems), len(w.Provider.Calls)
 	shown, views := r.look()
-	// A timer may have woken a conversation while the clients were looked at.
+	for range 3 {
+		if len(w.Provider.Calls) == asked && w.Provider.active == 0 || w.stopped() {
+			break
+		}
+		w.Problems = w.Problems[:found]
+		r.settled()
+		found, asked = len(w.Problems), len(w.Provider.Calls)
+		shown, views = r.look()
+	}
 	records := map[int]*Record{}
 	for _, c := range r.chats() {
 		if c.File == "" || c.Gone == "deleted" {
@@ -260,7 +271,24 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 // that of a client that was never used. A phone shows no list beside an open
 // conversation.
 func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
-	said := map[string]bool{}
+	said, waited := map[string]bool{}, false
+	// The hub asks another machine for its titles only now and then, and the
+	// clients were looked at one after the other.
+	again := func(x *Client, same bool) string {
+		if !waited {
+			waited = true
+			r.W.Run(30*time.Second, nil)
+		}
+		f := slices.IndexFunc(r.W.Clients, func(c *Client) bool { return c.ID == freshOf(x) })
+		if f < 0 {
+			return ""
+		}
+		v, w := x.Look(), r.W.Clients[f].Look()
+		if v == nil || w == nil || len(v.Sessions) == 0 || len(w.Sessions) == 0 {
+			return ""
+		}
+		return diff(listLines(w.Sessions, same), listLines(v.Sessions, same))
+	}
 	for _, c := range r.chats() {
 		views := all[c.Slot]
 		for _, x := range r.W.Clients {
@@ -269,7 +297,11 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 				continue
 			}
 			same := r.versions.alike(r.W.Clients, x.ID, freshOf(x)) // an older program may know nothing of unread
-			if d := diff(listLines(f.Sessions, same), listLines(v.Sessions, same)); d != "" && !said[x.ID+d] {
+			d := diff(listLines(f.Sessions, same), listLines(v.Sessions, same))
+			if d != "" && slices.ContainsFunc(r.chats(), func(c *Chat) bool { return c.Host != "" }) {
+				d = again(x, same)
+			}
+			if d != "" && !said[x.ID+d] {
 				said[x.ID+d] = true
 				r.W.fault("disagree", fmt.Sprintf("session list of a fresh client and of %s: %s", x.ID, d))
 			}

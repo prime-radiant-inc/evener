@@ -102,6 +102,9 @@ func (r *Runner) turnedDown(x turndown) {
 	if c == nil || !c.Running() || !c.joined {
 		return
 	}
+	if r.vanished > 0 && r.W.Now()-r.vanished < 2*time.Minute { // the client may not know yet that its connection is gone
+		return
+	}
 	if r.versions != nil && r.versions.parted(c) { // it says that something must be updated first
 		return
 	}

@@ -256,7 +256,9 @@ func (r *Runner) checkWork(last bool) (open bool) {
 			there := func(m string) bool {
 				return slices.ContainsFunc(sessions[h.session].entries(), func(x Entry) bool { return slices.Contains(markersIn(x.Text), m) })
 			}
-			for _, d := range sessions[boss].sent(h.id, func(c SavedCall) bool { return c.Failed }) {
+			for _, d := range sessions[boss].sent(h.id, func(c SavedCall) bool {
+				return c.Failed && !strings.Contains(c.Text, "interrupted before recording output") // then nobody knows
+			}) {
 				if there(d) {
 					r.W.fault("disagree", fmt.Sprintf("message %s to %s was refused, but it is saved there", d, names[h.session]))
 				}
