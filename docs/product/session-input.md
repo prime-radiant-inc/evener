@@ -220,7 +220,9 @@ and one when a turn takes it. An accepted steer with no turn to join, a parked
 one included, reads on every client as delivering with the next turn, not as
 still being sent. So does an accepted start while no turn runs and a parked
 message or steer is ahead of it, and the user's next Send still goes out as a
-Send that runs first.
+Send that runs first. A client that opens or reconnects between the
+acceptance of an ordinary start and its turn, while older messages are parked,
+shows that start as going with the next turn too, until its turn begins.
 
 ## Messages from other sessions
 
