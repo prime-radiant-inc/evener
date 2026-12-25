@@ -133,9 +133,9 @@ A session's own daemon and the hub beside it send a read's answer after every
 update the answer contains and before every later one. A hub that forwards the
 read to [another machine's hub](remote-sessions.md) gets answers and updates by
 separate paths, so later updates can reach a client before the older answer.
-The web client and the Android app therefore keep what arrives during a read.
+The web client therefore keeps what arrives during a read.
 A `history/updated` of the answer's boot generation, epoch and incarnation with
-a greater `snapshot.length` is not in the answer. Once there is one, they fold
+a greater `snapshot.length` is not in the answer. Once there is one, it folds
 everything that arrived during the read onto the answer in order, except the
 updates the answer contains and text appended to a live row that began before
 the read. Rows merge by version, so a repeated row changes nothing. Without such
