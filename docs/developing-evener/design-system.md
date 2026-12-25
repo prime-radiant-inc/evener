@@ -13,8 +13,7 @@ working procedure.
   and the phone, and owns the shared OKLab mix. The web
   declares those colors as custom properties in `src/styles/tokens.css`, in
   both themes; `src/styles/token-contract.test.ts` fails when that file
-  drifts from the shared source. The phone aliases the same roles in
-  `mobile-native/src/design/tokens.ts`. Non-color tokens (space, radius,
+  drifts from the shared source. Non-color tokens (space, radius,
   type size, z-index, shadow, motion duration) are declared in `tokens.css`
   alone.
 - **Widgets:** `src/widgets/`, imported only through the barrel

@@ -111,7 +111,7 @@ func (e fakeTimeoutError) Error() string   { return e.msg }
 func (e fakeTimeoutError) Timeout() bool   { return true }
 func (e fakeTimeoutError) Temporary() bool { return true }
 
-func fuzzScenarioLocalDaemonDialErrorMapsTransportFailures(t *testing.T) {
+func TestLocalDaemonDialErrorMapsTransportFailures(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
@@ -136,7 +136,7 @@ func fuzzScenarioLocalDaemonDialErrorMapsTransportFailures(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalDaemonDialErrorPassesThroughApplicationErrors(t *testing.T) {
+func TestLocalDaemonDialErrorPassesThroughApplicationErrors(t *testing.T) {
 	// JSON-RPC application-level error: should not be touched, since the
 	// daemon is alive and signalling semantic failure.
 	app := appwire.InvalidParams("missing ref")
@@ -156,7 +156,7 @@ func fuzzScenarioLocalDaemonDialErrorPassesThroughApplicationErrors(t *testing.T
 	}
 }
 
-func fuzzScenarioLocalDaemonSubscribeReadErrorPreservesApplicationWireErrors(t *testing.T) {
+func TestLocalDaemonSubscribeReadErrorPreservesApplicationWireErrors(t *testing.T) {
 	app := appwire.InvalidParams("broken pipe is part of semantic error")
 	got := localDaemonSubscribeReadError(app)
 	var wire appwire.WireError
@@ -168,12 +168,12 @@ func fuzzScenarioLocalDaemonSubscribeReadErrorPreservesApplicationWireErrors(t *
 	}
 }
 
-func fuzzScenarioLocalDaemonSubscribeReadErrorMapsInternalTransportWireErrors(t *testing.T) {
+func TestLocalDaemonSubscribeReadErrorMapsInternalTransportWireErrors(t *testing.T) {
 	got := localDaemonSubscribeReadError(internalTransportFailure("read failed: i/o timeout"))
 	assertSessionUnavailable(t, got, "synthesized transport failure")
 }
 
-func fuzzScenarioLocalDaemonSubscribeReadErrorPreservesDeliveredInternalError(t *testing.T) {
+func TestLocalDaemonSubscribeReadErrorPreservesDeliveredInternalError(t *testing.T) {
 	delivered := appwire.InternalError("read failed: i/o timeout")
 	got := localDaemonSubscribeReadError(delivered)
 	var wire appwire.WireError
@@ -182,7 +182,7 @@ func fuzzScenarioLocalDaemonSubscribeReadErrorPreservesDeliveredInternalError(t 
 	}
 }
 
-func fuzzScenarioLocalDaemonCallErrorMapsRawTransportFailures(t *testing.T) {
+func TestLocalDaemonCallErrorMapsRawTransportFailures(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
@@ -199,7 +199,7 @@ func fuzzScenarioLocalDaemonCallErrorMapsRawTransportFailures(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalDaemonInitializeErrorPreservesApplicationWireErrors(t *testing.T) {
+func TestLocalDaemonInitializeErrorPreservesApplicationWireErrors(t *testing.T) {
 	app := appwire.InvalidParams("broken pipe is part of semantic error")
 	got := localDaemonInitializeError(app)
 	var wire appwire.WireError
@@ -211,12 +211,12 @@ func fuzzScenarioLocalDaemonInitializeErrorPreservesApplicationWireErrors(t *tes
 	}
 }
 
-func fuzzScenarioLocalDaemonInitializeErrorMapsInternalTransportWireErrors(t *testing.T) {
+func TestLocalDaemonInitializeErrorMapsInternalTransportWireErrors(t *testing.T) {
 	got := localDaemonInitializeError(internalTransportFailure("initialize failed: i/o timeout"))
 	assertSessionUnavailable(t, got, "synthesized transport failure")
 }
 
-func fuzzScenarioLocalDaemonInitializeErrorPreservesDeliveredInternalError(t *testing.T) {
+func TestLocalDaemonInitializeErrorPreservesDeliveredInternalError(t *testing.T) {
 	delivered := appwire.InternalError("initialize failed: i/o timeout")
 	got := localDaemonInitializeError(delivered)
 	var wire appwire.WireError
@@ -225,7 +225,7 @@ func fuzzScenarioLocalDaemonInitializeErrorPreservesDeliveredInternalError(t *te
 	}
 }
 
-func fuzzScenarioLocalDaemonCallErrorPreservesCallerCancellation(t *testing.T) {
+func TestLocalDaemonCallErrorPreservesCallerCancellation(t *testing.T) {
 	if got := localDaemonCallError(context.Canceled); !errors.Is(got, context.Canceled) {
 		t.Fatalf("context.Canceled remapped: %v", got)
 	}
@@ -234,13 +234,13 @@ func fuzzScenarioLocalDaemonCallErrorPreservesCallerCancellation(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalDaemonDialErrorIgnoresNil(t *testing.T) {
+func TestLocalDaemonDialErrorIgnoresNil(t *testing.T) {
 	if got := localDaemonDialError(nil); got != nil {
 		t.Fatalf("nil mapped to %v, want nil", got)
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceReadThreadMapsIOTimeoutToSessionUnavailable(t *testing.T) {
+func TestLocalDaemonSourceReadThreadMapsIOTimeoutToSessionUnavailable(t *testing.T) {
 	// A listener that accepts TCP but never speaks the HTTP upgrade. The
 	// dial will fail with i/o timeout once the caller's short deadline fires,
 	// surfacing as a net.Error.Timeout()==true wrapped in OpError.
@@ -296,7 +296,7 @@ func fuzzScenarioLocalDaemonSourceReadThreadMapsIOTimeoutToSessionUnavailable(t 
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceReadThreadMapsEOFDuringHandshake(t *testing.T) {
+func TestLocalDaemonSourceReadThreadMapsEOFDuringHandshake(t *testing.T) {
 	// Server accepts the websocket upgrade, then immediately drops the
 	// connection without responding to Initialize. The Initialize call
 	// surfaces an EOF/abnormal-close, which should map to SessionUnavailable.
@@ -319,7 +319,7 @@ func fuzzScenarioLocalDaemonSourceReadThreadMapsEOFDuringHandshake(t *testing.T)
 	assertSessionUnavailable(t, err, "ReadThread (EOF mid-handshake)")
 }
 
-func fuzzScenarioLocalDaemonSourceReadThreadReturnsCallerCtxCancellation(t *testing.T) {
+func TestLocalDaemonSourceReadThreadReturnsCallerCtxCancellation(t *testing.T) {
 	// Hang the upgrade indefinitely so the dial blocks until the caller
 	// cancels its context.
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +349,7 @@ func fuzzScenarioLocalDaemonSourceReadThreadReturnsCallerCtxCancellation(t *test
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceListsOnlyAppWireRendezvousThreads(t *testing.T) {
+func TestLocalDaemonSourceListsOnlyAppWireRendezvousThreads(t *testing.T) {
 	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {
 		return []rendezvous.Entry{
 			{
@@ -385,7 +385,7 @@ func fuzzScenarioLocalDaemonSourceListsOnlyAppWireRendezvousThreads(t *testing.T
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceThreadTimestampsUseStartedAtAndZeroForMissing(t *testing.T) {
+func TestLocalDaemonSourceThreadTimestampsUseStartedAtAndZeroForMissing(t *testing.T) {
 	startedAt := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {
 		return []rendezvous.Entry{
@@ -424,7 +424,7 @@ func fuzzScenarioLocalDaemonSourceThreadTimestampsUseStartedAtAndZeroForMissing(
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceReadsThreadOverAppWire(t *testing.T) {
+func TestLocalDaemonSourceReadsThreadOverAppWire(t *testing.T) {
 	app := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(app.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "th_1", SessionID: "sess_1", Evener: appwire.EvenerThread{Ref: "local:th_1"}}}, nil
@@ -443,7 +443,7 @@ func fuzzScenarioLocalDaemonSourceReadsThreadOverAppWire(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceJobsOverAppWire(t *testing.T) {
+func TestLocalDaemonSourceJobsOverAppWire(t *testing.T) {
 	app := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	var listParams appwire.JobsListParams
 	appserver.HandleTyped(app.Router(), appwire.MethodEvenerJobsList, func(_ context.Context, params appwire.JobsListParams) (appwire.JobsListResponse, error) {
@@ -507,7 +507,7 @@ func fuzzScenarioLocalDaemonSourceJobsOverAppWire(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceDrainUsesInputShapeDirectly(t *testing.T) {
+func TestLocalDaemonSourceDrainUsesInputShapeDirectly(t *testing.T) {
 	app := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	var drained appwire.TurnDrainAsSteerParams
 	appserver.HandleTyped(app.Router(), appwire.MethodTurnDrainAsSteer, func(_ context.Context, params appwire.TurnDrainAsSteerParams) (appwire.EmptyResponse, error) {
@@ -532,7 +532,7 @@ func fuzzScenarioLocalDaemonSourceDrainUsesInputShapeDirectly(t *testing.T) {
 // authoritative queue-state passthrough: ReadThread must surface the
 // daemon's Queue (depth + first-line-truncated preview) verbatim so the
 // hub/UIs render from wire data instead of mirroring locally.
-func fuzzScenarioLocalDaemonSourceReadThreadIncludesQueue(t *testing.T) {
+func TestLocalDaemonSourceReadThreadIncludesQueue(t *testing.T) {
 	wantQueue := appwire.QueueState{
 		Depth:   2,
 		Preview: []string{"first queued message", "second queued message"},
@@ -582,7 +582,7 @@ func harnessSupportRosterEntries() []LocalDaemonEntry {
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceListAdvertisesQueueAsHarnessSupport(t *testing.T) {
+func TestLocalDaemonSourceListAdvertisesQueueAsHarnessSupport(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", harnessSupportRosterEntries, nil)
 
 	resp, err := source.ListThreads(context.Background(), appwire.ThreadListParams{})
@@ -869,34 +869,6 @@ func TestLocalDaemonSourceListUsesProbedCapabilities(t *testing.T) {
 	}
 }
 
-// TestLocalDaemonSourceListCarriesAskPending guards the attach path (Task
-// 29's per-row ask marker): when the hub's entries() feed reports PendingAsk
-// on a LocalDaemonEntry, threadFromEntry must carry it through to
-// appwire.EvenerThread.AskPending, since that's the field clients read.
-func fuzzScenarioLocalDaemonSourceListCarriesAskPending(t *testing.T) {
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{
-			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/ask", ThreadID: "th_ask", SessionID: "sess_ask"}, Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
-			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/idle", ThreadID: "th_idle", SessionID: "sess_idle"}, Status: "idle", PendingAsk: false},
-		}
-	}, nil)
-
-	resp, err := source.ListThreads(context.Background(), appwire.ThreadListParams{})
-	if err != nil {
-		t.Fatalf("ListThreads: %v", err)
-	}
-	askByID := map[string]bool{}
-	for _, thread := range resp.Data {
-		askByID[thread.ID] = thread.Evener.AskPending
-	}
-	if !askByID["th_ask"] {
-		t.Fatalf("ask-pending thread must carry Evener.AskPending=true: %+v", resp.Data)
-	}
-	if askByID["th_idle"] {
-		t.Fatalf("non-ask-pending thread must carry Evener.AskPending=false: %+v", resp.Data)
-	}
-}
-
 func TestLocalDaemonSourceListCarriesRunningNonAgentJobs(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{
@@ -997,7 +969,7 @@ func TestThreadFromEntryCarriesStableRefAndLiveInstance(t *testing.T) {
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceSubscribeThreadRequestsSubscription(t *testing.T) {
+func TestLocalDaemonSourceSubscribeThreadRequestsSubscription(t *testing.T) {
 	gotSubscribe := make(chan bool, 1)
 	app := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(app.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
@@ -1028,7 +1000,7 @@ func fuzzScenarioLocalDaemonSourceSubscribeThreadRequestsSubscription(t *testing
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceSubscribeThreadMapsConnectionRefused(t *testing.T) {
+func TestLocalDaemonSourceSubscribeThreadMapsConnectionRefused(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -1059,7 +1031,7 @@ func fuzzScenarioLocalDaemonSourceSubscribeThreadMapsConnectionRefused(t *testin
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceSubscribeThreadPreservesInitializeWireError(t *testing.T) {
+func TestLocalDaemonSourceSubscribeThreadPreservesInitializeWireError(t *testing.T) {
 	app := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(app.Router(), appwire.MethodInitialize, func(_ context.Context, _ appwire.InitializeParams) (appwire.InitializeResponse, error) {
 		return appwire.InitializeResponse{}, appwire.InvalidParams("broken pipe is semantic here")
@@ -1079,7 +1051,7 @@ func fuzzScenarioLocalDaemonSourceSubscribeThreadPreservesInitializeWireError(t 
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceSubscribeThreadPreservesThreadReadWireError(t *testing.T) {
+func TestLocalDaemonSourceSubscribeThreadPreservesThreadReadWireError(t *testing.T) {
 	app := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(app.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		return appwire.ThreadReadResponse{}, appwire.InvalidParams("broken pipe is semantic here")
@@ -1099,7 +1071,7 @@ func fuzzScenarioLocalDaemonSourceSubscribeThreadPreservesThreadReadWireError(t 
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcomeUnknown(t *testing.T) {
+func TestLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcomeUnknown(t *testing.T) {
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -1143,7 +1115,7 @@ func fuzzScenarioLocalDaemonSourceStartTurnMapsDroppedTransportToMutationOutcome
 	}
 }
 
-func fuzzScenarioLocalDaemonSourceSendsHubTokenBearer(t *testing.T) {
+func TestLocalDaemonSourceSendsHubTokenBearer(t *testing.T) {
 	gotAuth := make(chan string, 1)
 	app := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(app.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {

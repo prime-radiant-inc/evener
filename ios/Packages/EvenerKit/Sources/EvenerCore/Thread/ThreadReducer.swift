@@ -64,6 +64,15 @@ extension ThreadSyncState {
                 $0.lastFrameAt = now
             }
 
+        case .pendingMutationsChanged(let params):
+            update { model in
+                let held = model.pendingMutations
+                model.pendingMutations = params.pendingMutations.map { pushed in
+                    pushed.keepingImageBytes(of: held.first { $0.clientMutationId == pushed.clientMutationId })
+                }
+                model.lastFrameAt = now
+            }
+
         case .statusChanged(let params):
             applyStatusChanged(params, now: now)
 
@@ -313,8 +322,11 @@ extension ThreadSyncState {
             // The running turn is the frame's; an idle frame ends it.
             model.runningTurnId = frameTurnId
             model.status = status
-            // No push refreshes the work-clock anchor, so it drops at rest.
-            model.activeTurnStartedAt = active ? model.activeTurnStartedAt : nil
+            // Absent (an older daemon's or a descendant's frame) means no
+            // update.
+            if let meters = params.meters { model.apply(meters) }
+            // The work-clock anchor belongs to a running turn.
+            if !active { model.activeTurnStartedAt = nil }
             // A usage-limit wait belongs to one running turn.
             model.quotaResumesAt = active && !replacedTurn ? heldResumesAt : nil
             model.quotaWaitStartedAt = active && !replacedTurn ? heldStamp : nil
@@ -432,5 +444,21 @@ extension ThreadSyncState {
             model.quotaResumesAt = nil
             model.quotaWaitStartedAt = nil
         }
+    }
+}
+
+extension PendingMutation {
+    /// A pushed set names its images without their bytes. Those a read brought
+    /// stay with the same item of the same message (`held`).
+    fileprivate func keepingImageBytes(of held: PendingMutation?) -> PendingMutation {
+        guard let held else { return self }
+        var kept = self
+        for (index, item) in input.enumerated() where item.type == InputItemTypeValue.image && item.data.isEmpty {
+            guard var own = held.input[safe: index] else { continue }
+            let data = own.data
+            own.data = Data()
+            if own == item { kept.input[index].data = data }
+        }
+        return kept
     }
 }

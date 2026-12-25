@@ -47,13 +47,9 @@ const (
 	foregroundShellColdReattach foregroundShellServeMode = "cold-reattach"
 )
 
-// The fixture shell and its deterministic child each publish their PID under
-// these names in the fixture working directory. They are shared with the Unix
-// cleanup regression, which derives the child's path from the shell's.
-const (
-	foregroundShellPIDFilename      = "shell.pid"
-	foregroundShellChildPIDFilename = "shell-child.pid"
-)
+// The fixture shell publishes its PID under this name in the fixture working
+// directory once it is running.
+const foregroundShellPIDFilename = "shell.pid"
 
 type serveShellNotificationSignals struct {
 	started       chan struct{}
@@ -157,30 +153,16 @@ func dialServeToolResultClient(ctx context.Context, t *testing.T, entry rendezvo
 	return client, watchServeShellNotifications(client, "shell_1")
 }
 
+// foregroundCleanupJoinDeadline bounds the fixture's own join during cleanup,
+// the backstop for a case that fails before its explicit shutdown.
+const foregroundCleanupJoinDeadline = 15 * time.Second
+
 // runServeForegroundShellPersistenceCase exercises one production Hub path
 // variant. The second scripted model request is only possible after the
 // tool-result round has been appended, and the transcript assertion proves the
 // durable record exists rather than relying on the live projection alone.
 func runServeForegroundShellPersistenceCase(t *testing.T, mode foregroundShellServeMode) {
 	t.Helper()
-	runServeForegroundShellPersistenceCaseWithCheckpoint(t, mode, nil)
-}
-
-// foregroundCleanupJoinDeadline bounds the fixture's own join during cleanup,
-// the backstop for a case that fails before its explicit shutdown.
-const foregroundCleanupJoinDeadline = 15 * time.Second
-
-// runServeForegroundShellPersistenceCaseWithCheckpoint is
-// runServeForegroundShellPersistenceCase with a test-only observation seam. The
-// checkpoint reports lifecycle facts — the fixture shell writing its PID before
-// it waits, the second provider request, and the serve join — and never performs
-// cleanup. A nil checkpoint is the wrapper's path; the outer cleanup regression
-// drives the failure checkpoints through a re-executed child instead.
-func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode foregroundShellServeMode, checkpoint func(stage, shellPIDPath string)) {
-	t.Helper()
-	if checkpoint == nil {
-		checkpoint = func(string, string) {}
-	}
 	workDir := t.TempDir()
 	stateDir := t.TempDir()
 	runDir := t.TempDir()
@@ -189,14 +171,10 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 		t.Fatalf("mkdir transcript directory: %v", err)
 	}
 
-	// The fixture shell publishes its own PID and its deterministic long-lived
-	// child's PID before it waits, so the seam and the outer regression can
-	// identify the exact processes a failing run must not outlive. The shell owns
-	// and reaps the child itself on both the gate-release (normal) path and the
-	// TERM path, so descendant reaping never depends on host init or a subreaper.
-	// The PID files are private to the working directory.
+	// The fixture shell publishes its own PID before it waits, so the case
+	// knows the tool is running before it releases the gate. The PID file is
+	// private to the working directory.
 	shellPIDPath := filepath.Join(workDir, foregroundShellPIDFilename)
-	shellChildPIDPath := filepath.Join(workDir, foregroundShellChildPIDFilename)
 	gatePath := filepath.Join(workDir, "shell-release")
 	// The loop also has a deadline: cleanup writes the gate file, but t.TempDir
 	// removes the workspace immediately afterwards, so a loop that misses that
@@ -204,12 +182,10 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 	// SECONDS: the fixture runs under /bin/sh, where SECONDS is unset. The bound
 	// is far beyond this test's 15s context.
 	shellCommand := fmt.Sprintf(
-		"sleep 600 & child=$!; "+
-			"trap 'kill \"$child\" 2>/dev/null; wait \"$child\" 2>/dev/null; exit 0' TERM; "+
-			"printf '%%s' \"$child\" > %s; printf '%%s' $$ > %s; "+
+		"printf '%%s' $$ > %s; "+
 			"i=0; while [ ! -f %s ] && [ \"$i\" -lt 6000 ]; do sleep 0.01; i=$((i+1)); done; "+
-			"kill \"$child\" 2>/dev/null; wait \"$child\" 2>/dev/null; printf shell-complete",
-		strconv.Quote(shellChildPIDPath), strconv.Quote(shellPIDPath), strconv.Quote(gatePath))
+			"printf shell-complete",
+		strconv.Quote(shellPIDPath), strconv.Quote(gatePath))
 	// The shell loop polls for this file. The explicit release below follows the
 	// earlier rendezvous and setup assertions, not the tool round: that write is
 	// what lets the round complete. If an earlier assertion fails, the loop would
@@ -265,7 +241,6 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 		cancelFixture()
 		select {
 		case serveErr = <-serveResult:
-			checkpoint("joined", shellPIDPath)
 		case <-time.After(foregroundCleanupJoinDeadline):
 			t.Errorf("foreground fixture's serve did not join within %s", foregroundCleanupJoinDeadline)
 		}
@@ -282,9 +257,6 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 		}, deps)
 	}()
 
-	// Emitted before the rendezvous: the serve-started failure case must cancel
-	// and join a serve that has not yet registered, the earliest failure point.
-	checkpoint("serve-started", shellPIDPath)
 	entry := waitForServeTestRendezvous(t, runDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -328,10 +300,6 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 	if _, ok := waitForFileContent(shellPIDPath, 10*time.Second); !ok {
 		t.Fatalf("foreground shell never wrote its PID file %s", shellPIDPath)
 	}
-	if _, ok := waitForFileContent(shellChildPIDPath, 10*time.Second); !ok {
-		t.Fatalf("foreground shell never wrote its child PID file %s", shellChildPIDPath)
-	}
-	checkpoint("shell-started", shellPIDPath)
 	if err := os.WriteFile(gatePath, []byte("release"), 0o600); err != nil {
 		t.Fatalf("release shell gate: %v", err)
 	}
@@ -341,7 +309,6 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 	case <-ctx.Done():
 		t.Fatalf("second provider request after foreground shell: %v", ctx.Err())
 	}
-	checkpoint("provider-waiting", shellPIDPath)
 	if mode == foregroundShellNoSubscriber {
 		// Reaching the second provider request proves the shell result crossed the
 		// full tool boundary with zero subscribers. Attach only after that proof,

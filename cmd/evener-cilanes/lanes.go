@@ -72,13 +72,12 @@ func otherRootPackage(dir, moduleDir string) bool {
 // evener-dev web-e2e-server; static-build's make build compiles the frontend
 // into the hub. The per-cell lanes mirror make test's TEST_SCOPE and
 // TEST_ROOT_PART and make test-race's RACE_SCOPE, RACE_ROOT_PART and
-// RACE_AGENT_PART. web-unit and native are matrix jobs whose cells split one
-// suite, so each runs or skips whole. make fuzz replays the seed corpus in
+// RACE_AGENT_PART. web-unit is a matrix job whose cells split one suite, so
+// it runs or skips whole. make fuzz replays the seed corpus in
 // every module.
 var catalog = []lane{
 	{job: "web-unit", typeScript: true, runsPackage: isPackage(gateBinary)},
 	{job: "web-browser", typeScript: true, runsPackage: isPackage(hubPackage, devBinaryPackage)},
-	{job: "native", typeScript: true},
 	{job: "api-package", typeScript: true},
 	{job: "static-build", typeScript: true, goSource: true},
 	{job: "lint-golangci", goSource: true},
@@ -88,6 +87,10 @@ var catalog = []lane{
 	{job: "race-root-parts", cell: "hub-2", runsPackage: isPackage(hubPackage)},
 	{job: "race-root-parts", cell: "hub-3", runsPackage: isPackage(hubPackage)},
 	{job: "race-root-parts", cell: "hub-4", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-5", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-6", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-7", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-8", runsPackage: isPackage(hubPackage)},
 	{job: "race-root-parts", cell: "cli", runsPackage: isPackage(cliPackage)},
 	{job: "race-root-parts", cell: "repo", runsPackage: isPackage(repoPackage)},
 	{job: "race-root-parts", cell: "index", runsPackage: isPackage(indexPackage)},
@@ -96,6 +99,9 @@ var catalog = []lane{
 	{job: "race-module-shards", cell: "agent-1", runsPackage: inModule("agent")},
 	{job: "race-module-shards", cell: "agent-2", runsPackage: inModule("agent")},
 	{job: "race-module-shards", cell: "agent-3", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "agent-4", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "agent-5", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "agent-6", runsPackage: inModule("agent")},
 	{job: "race-module-shards", cell: "agent-subpackages", runsPackage: inModule("agent")},
 	{job: "race-module-shards", cell: "nonagent", runsPackage: outsideModules(".", "agent")},
 	{job: "tests-parts", cell: "root-hub-1", runsPackage: isPackage(hubPackage)},
@@ -122,12 +128,10 @@ var matrixKeys = map[string]string{
 }
 
 // typeScriptTrees are the directories the TypeScript lanes build and test.
-// They share sources (the native app bundles frontend modules, and every
-// tree imports the AppWire package), so a change in one runs them all.
+// They share sources (the frontend imports the AppWire package), so a change in one runs them all.
 var typeScriptTrees = []string{
 	"cmd/evener-hub/frontend",
 	"appwire-client/typescript",
-	"mobile-native",
 }
 
 // everyLanePaths are files and directories that steer every lane: the Go

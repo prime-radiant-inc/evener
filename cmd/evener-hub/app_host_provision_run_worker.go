@@ -81,7 +81,7 @@ func (p *hubHostProvisioner) executeProvisionWork(ctx context.Context, work prov
 	state.finish()
 }
 
-var (
+const (
 	// provisionRPCTimeout bounds one ordinary read or write to a host.
 	provisionRPCTimeout = 60 * time.Second
 	// provisionPluginFetchTimeout bounds a marketplace or plugin fetch: the
