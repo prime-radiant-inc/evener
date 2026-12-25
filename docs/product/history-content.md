@@ -198,6 +198,10 @@ background. That works after an absence of any length. Where the hub or the
 session's daemon cannot name rows by position, the app pages up to them, with at
 most ten requests after one read, and the next read goes on where the pages
 ended. A request that fails shows nothing and is made again after the next read.
+While a gap is open, the Android app shows live updates at once but keeps asking
+from the last length up to which nothing was missing. A gap opens with a resync,
+an update that it cannot place, or a reconnect, and only a read that succeeds
+closes it.
 A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
