@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -21,7 +20,6 @@ func TestStatusChangeCarriesTheCapabilitiesForThatStatus(t *testing.T) {
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", "th_1")
 	wireRetrySafeCapabilities(srv)
-	srv.SetCancelFunc(context.CancelFunc(func() {}))
 
 	startExecution(srv, "th_1", "t_go")
 

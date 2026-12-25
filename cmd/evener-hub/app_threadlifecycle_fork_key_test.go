@@ -282,3 +282,40 @@ func withNewFormatIdentity(turn schema.Turn, turnID string) schema.Turn {
 	turn.TurnID = turnID
 	return turn
 }
+
+func TestParseSourceItemKeyTrimsSurroundingWhitespace(t *testing.T) {
+	key := transcriptindex.ItemKey("turn_2", appwire.ThreadItemPosition{Entry: 2, Item: 0})
+	entry, err := parseSourceItemKey("  " + key + "  ")
+	if err != nil || entry != 2 {
+		t.Fatalf("parseSourceItemKey(padded entry 2 key) = (%d, %v), want (2, nil)", entry, err)
+	}
+}
+
+func TestThreadForkRequiresTurnCapabilityOnlyForTurnScopedParams(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		params appwire.ThreadForkParams
+		want   bool
+	}{
+		{"whole-thread fork", appwire.ThreadForkParams{}, false},
+		{"whitespace-only fields", appwire.ThreadForkParams{SourceItemKey: " ", EditedInput: " ", Label: " "}, false},
+		{"source item key", appwire.ThreadForkParams{SourceItemKey: "1"}, true},
+		{"edited input", appwire.ThreadForkParams{EditedInput: "x"}, true},
+		{"label", appwire.ThreadForkParams{Label: "x"}, true},
+		{"deferred input", appwire.ThreadForkParams{DeferInput: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := threadForkRequiresTurnCapability(tc.params); got != tc.want {
+				t.Fatalf("threadForkRequiresTurnCapability = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLaunchSourceIDTrimsTheStartSourceAndIgnoresTheHarness(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{{"", ""}, {"evener", "evener"}, {" external ", "external"}} {
+		if got := launchSourceID(appwire.ThreadStartParams{Source: tc.source, Harness: "runtime"}); got != tc.want {
+			t.Errorf("launchSourceID(source %q) = %q, want %q", tc.source, got, tc.want)
+		}
+	}
+}

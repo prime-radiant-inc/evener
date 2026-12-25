@@ -165,8 +165,8 @@ func anyGitleaksPathMatches(t *testing.T, paths []string, target string) bool {
 }
 
 const (
-	mermaidGeneratedPath = "mobile-native/src/generated/mermaidPage.ts"
-	mermaidVendorCounts  = "p.keyCount,v=p.atlasCount;"
+	mermaidGeneratedPath = "ios/Packages/EvenerUI/Sources/EvenerDesign/Mermaid/mermaid.min.js"
+	mermaidVendorCounts  = "m.keyCount,v=m.atlasCount;"
 	wakeTrialLedgerPath  = "mobile-native/modules/evener-voice/core/WakeTrialLedger.swift"
 	wakeTrialFixturePath = "mobile-native/modules/evener-voice/tests/WakeTrialLedgerTests.swift"
 	wakeTrialStorageKey  = "evener.voice.wakeTrials.v1"
@@ -190,7 +190,7 @@ func TestGitleaksMermaidExceptionScope(t *testing.T) {
 				t.Fatal("vendor exception must require both the path and the individual match")
 			}
 			for _, path := range []string{
-				"mobile-native/src/MermaidDiagram.tsx",
+				"ios/Packages/EvenerUI/Sources/EvenerDesign/Mermaid/other.js",
 				"other/" + mermaidGeneratedPath,
 				mermaidGeneratedPath + ".backup",
 			} {
@@ -205,7 +205,7 @@ func TestGitleaksMermaidExceptionScope(t *testing.T) {
 				{mermaidVendorCounts, true},
 				{mermaidVendorCounts + "api_key=another_value;", false},
 				{"api_key=another_value;" + mermaidVendorCounts, false},
-				{"p.keyCount,v=someOtherValue;", false},
+				{"m.keyCount,v=someOtherValue;", false},
 			} {
 				if got := anyGitleaksPathMatches(t, allowlist.Regexes, tc.match); got != tc.allow {
 					t.Errorf("match %q: allow=%v, want %v", tc.match, got, tc.allow)
@@ -214,7 +214,7 @@ func TestGitleaksMermaidExceptionScope(t *testing.T) {
 			return
 		}
 	}
-	t.Fatal("no scoped generic-api-key exception for the generated Mermaid vendor expression")
+	t.Fatal("no scoped generic-api-key exception for the vendored Mermaid expression")
 }
 
 func TestGitleaksWakeTrialExceptionScope(t *testing.T) {
@@ -302,9 +302,9 @@ func TestGitleaksScopedSecretDetection(t *testing.T) {
 		findings int
 	}{
 		{"vendor-generated", mermaidGeneratedPath, mermaidVendorCounts, 0},
-		{"vendor-other-path", "mobile-native/src/vendor.ts", mermaidVendorCounts, 1},
+		{"vendor-other-path", "ios/Packages/EvenerUI/Sources/EvenerDesign/Mermaid/vendor.js", mermaidVendorCounts, 1},
 		{"credential-same-line", mermaidGeneratedPath, mermaidVendorCounts + credential, 1},
-		{"credential-other-path", "mobile-native/src/vendor.ts", mermaidVendorCounts + credential, 2},
+		{"credential-other-path", "ios/Packages/EvenerUI/Sources/EvenerDesign/Mermaid/vendor.js", mermaidVendorCounts + credential, 2},
 		{"wake-trial-key", wakeTrialLedgerPath, persistedWakeKey, 0},
 		{"wake-trial-key-other-path", "mobile-native/modules/evener-voice/core/VoiceCore.swift", persistedWakeKey, 1},
 		{"wake-trial-changed-key", wakeTrialLedgerPath, strings.ReplaceAll(persistedWakeKey, ".v1", ".v2"), 1},

@@ -243,22 +243,9 @@ const (
 	opEnvironment   remoteOp = "environment probe"
 	opHubEndpoint   remoteOp = "hub endpoint"
 	opLaunchCheck   remoteOp = "launch-check"
-	opHealth        remoteOp = "api/health"
-	opListenerProbe remoteOp = "lsof -ti"
 	opBinaryInstall remoteOp = "binary push or install"
 
 	opRelaunch        remoteOp = "relaunch hub"
-	opUserName        remoteOp = "user lookup"
-	opProcessFiles    remoteOp = "lsof -p"
-	opProcessAlive    remoteOp = "kill -s 0"
-	opProcessKill     remoteOp = "kill"
-	opProcessArgv     remoteOp = "process argv"
-	opProcessCmdline  remoteOp = "process cmdline"
-	opSystemdUnits    remoteOp = "systemctl list-units"
-	opSystemdRestart  remoteOp = "systemctl restart"
-	opSystemdStart    remoteOp = "systemctl start"
-	opLaunchdList     remoteOp = "launchctl list"
-	opLaunchdKick     remoteOp = "launchctl kickstart"
 	opInstallDirProbe remoteOp = "test -d"
 	opRunnableProbe   remoteOp = "test -x"
 	opPresenceProbe   remoteOp = "executable presence probe"
@@ -274,32 +261,10 @@ const (
 func classifyRemote(argv []string) remoteOp {
 	joined := strings.Join(argv, " ")
 	switch {
-	case strings.Contains(joined, "lsof -ti"):
-		return opListenerProbe
 	case strings.Contains(joined, `mv "$tmp"`) || strings.Contains(joined, "evener-install.XXXXXX"):
 		return opBinaryInstall
 	case strings.Contains(joined, "nohup"):
 		return opRelaunch
-	case strings.Contains(joined, "lsof -p"):
-		return opProcessFiles
-	case strings.Contains(joined, "kill -s 0"):
-		return opProcessAlive
-	case strings.Contains(joined, "kill -- "):
-		return opProcessKill
-	case strings.Contains(joined, "-ww -o "):
-		return opProcessArgv
-	case strings.Contains(joined, "/cmdline"):
-		return opProcessCmdline
-	case strings.Contains(joined, "systemctl restart"), strings.Contains(joined, "systemctl --user restart"):
-		return opSystemdRestart
-	case strings.Contains(joined, "systemctl start"), strings.Contains(joined, "systemctl --user start"):
-		return opSystemdStart
-	case strings.Contains(joined, "list-units"):
-		return opSystemdUnits
-	case strings.Contains(joined, "launchctl list"):
-		return opLaunchdList
-	case strings.Contains(joined, "launchctl kickstart"):
-		return opLaunchdKick
 	case strings.Contains(joined, "if test -x"):
 		return opRunnableProbe
 	case strings.Contains(joined, "if test -e "), strings.Contains(joined, "if command -v "):
@@ -316,8 +281,6 @@ func classifyRemote(argv []string) remoteOp {
 		return opCommandLookup
 	case strings.Contains(joined, "evener_resolve"):
 		return opResolveExec
-	case strings.HasSuffix(joined, "id -un"), strings.Contains(joined, "ps -o user="):
-		return opUserName
 	case strings.Contains(joined, "hub endpoint --json"):
 		return opHubEndpoint
 	case strings.HasSuffix(joined, "uname -s"):
@@ -330,8 +293,6 @@ func classifyRemote(argv []string) remoteOp {
 		return opUserID
 	case strings.Contains(joined, "launch-check"):
 		return opLaunchCheck
-	case strings.Contains(joined, "api/health"):
-		return opHealth
 	default:
 		return opUnknown
 	}
@@ -398,12 +359,6 @@ func cannedRun(overrides map[remoteOp][]byte) func(context.Context, []string, io
 			return []byte("1000\n"), nil
 		case opLaunchCheck:
 			return []byte(goodLaunchCheck), nil
-		case opHealth:
-			// A running hub matching the on-disk build, so Ensure attaches
-			// without deploying, restarting, or taking the first-attach
-			// bootstrap start. Tests that need "nothing answered" use their own
-			// runFn or a health override.
-			return []byte(`{"version":"dev","mobile_api_version":1,"hub_addr":"127.0.0.1:9180"}`), nil
 		default:
 			return nil, fmt.Errorf("unexpected remote command: %v", argv)
 		}
@@ -427,12 +382,13 @@ func writeStageBinary(_ context.Context, _, _, out string) error {
 
 // deployRunner answers the whole ensure sequence for a linux host whose evener is
 // installed at /opt/evener/bin/evener: preflight, deploy target resolution and
-// push, a systemd restart, and /api/health. launch answers successive
-// launch-check calls by index (the last answer repeats), and health answers
-// successive health probes.
-func deployRunner(t *testing.T, launch func(call int) ([]byte, error), health func(call int) ([]byte, error)) *fakeRunner {
+// push, and the hub endpoint and relaunch. launch answers successive launch-check
+// calls by index (the last answer repeats), and running describes the hub that
+// serves by the nth endpoint read after a relaunch: its build and start time, or
+// an error when none is running.
+func deployRunner(t *testing.T, launch func(call int) ([]byte, error), running func(call int) ([]byte, error)) *fakeRunner {
 	t.Helper()
-	return deployRunnerFor(t, "linux", "amd64", launch, health)
+	return deployRunnerFor(t, "linux", "amd64", launch, running)
 }
 
 // deployRunnerFor is deployRunner for a host on an explicit target: its uname
@@ -446,12 +402,12 @@ func deployRunner(t *testing.T, launch func(call int) ([]byte, error), health fu
 // host facts for another target can exist) skips: the test cannot be built here,
 // and running it against facts the controller could never read would test
 // nothing.
-func deployRunnerFor(t *testing.T, goos, goarch string, launch func(call int) ([]byte, error), health func(call int) ([]byte, error)) *fakeRunner {
-	fr, _ := deployRunnerForFixture(t, goos, goarch, launch, health)
+func deployRunnerFor(t *testing.T, goos, goarch string, launch func(call int) ([]byte, error), running func(call int) ([]byte, error)) *fakeRunner {
+	fr, _ := deployRunnerForFixture(t, goos, goarch, launch, running)
 	return fr
 }
 
-func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call int) ([]byte, error), health func(call int) ([]byte, error)) (*fakeRunner, *endpointFixture) {
+func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call int) ([]byte, error), running func(call int) ([]byte, error)) (*fakeRunner, *endpointFixture) {
 	t.Helper()
 	osName, ok := map[string]string{"linux": "Linux", "darwin": "Darwin"}[goos]
 	if !ok {
@@ -461,7 +417,7 @@ func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call 
 	if !ok {
 		t.Skipf("deployRunnerFor: preflight's mapArch cannot round-trip GOARCH %q, so no host facts for it exist and this test cannot run on this platform", goarch)
 	}
-	launchCalls, healthCalls := 0, 0
+	launchCalls, relaunchedReads := 0, 0
 	fr := &fakeRunner{
 		runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 			switch classifyRemote(argv) {
@@ -483,10 +439,6 @@ func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call 
 				return nil, nil // This fixture's installed executable is runnable.
 			case opResolveExec:
 				return []byte("/opt/evener/bin/evener\n"), nil
-			case opHealth:
-				out, err := health(healthCalls)
-				healthCalls++
-				return out, err
 			case opBinaryInstall:
 				if stdin != nil {
 					_, _ = io.ReadAll(stdin)
@@ -501,15 +453,15 @@ func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call 
 	fixture := modelEndpoint(t, fr, "", "")
 	initialStart := ""
 	fixture.observe = func(f *endpointFixture) {
-		if health == nil {
+		if running == nil {
 			if !f.started {
 				f.stopped = true
 			}
 			return
 		}
-		out, err := health(healthCalls)
+		out, err := running(relaunchedReads)
 		if f.started {
-			healthCalls++
+			relaunchedReads++
 		}
 		if err != nil {
 			f.stopped = true
@@ -521,7 +473,7 @@ func deployRunnerForFixture(t *testing.T, goos, goarch string, launch func(call 
 			Started string `json:"started_at"`
 		}
 		if err := json.Unmarshal(out, &state); err != nil {
-			t.Fatalf("fixture health state: %v", err)
+			t.Fatalf("fixture running state: %v", err)
 		}
 		f.stopped = false
 		f.version, f.sha = state.Version, state.SHA
@@ -652,10 +604,3 @@ func (m *Manager) setPendingStart(name, expectedVersion, expectedGitSHA string, 
 	replaced := m.pendingRestarts[name].replaced
 	m.pendingRestarts[name] = pendingRestartState{expectedVersion: expectedVersion, expectedGitSHA: expectedGitSHA, replaced: replaced, start: true, binding: binding}
 }
-
-// Answers the fake runners give a port probe; the production restart path no
-// longer issues one.
-const (
-	noListenerMarker      = "__sshconn_no_listener__"
-	listenerPresentMarker = "__sshconn_listener_present__"
-)

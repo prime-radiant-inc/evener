@@ -4,6 +4,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -76,14 +77,20 @@ func FuzzToolFailureRule(f *testing.F) {
 //
 // Its load-bearing property is attribution: a fork child's transcript opens
 // with a verbatim copy of its parent's prefix, and charging those failures to
-// the child is the bug fromEntryOrdinal exists to prevent. Raising that ordinal
-// may only ever lower the count — never raise it — and a name announced before
-// the cut must still resolve a result that lands after it.
+// the child is the bug fromEntryOrdinal exists to prevent. The count from any
+// ordinal must equal that of a model that looks back over the whole transcript
+// for each result's call, so a name announced before the cut still resolves a
+// result that lands after it.
 func FuzzFailureCounterAttribution(f *testing.F) {
 	f.Add([]byte{0, 1, 2, 3}, 0)
-	f.Add([]byte{1, 1, 1}, 2)
 	f.Add([]byte{}, 5)
-	f.Add([]byte{2, 2, 2, 2, 2}, 1)
+	// A call before the cut answered by a nameless error after it. The error
+	// counts when shell made the call and does not when communicate did.
+	f.Add([]byte{12, 14}, 2)
+	f.Add([]byte{0, 14}, 2)
+	// A result that carries its name settles the call, so the nameless error
+	// after it has no call left to resolve from.
+	f.Add([]byte{0, 1, 14}, 0)
 
 	f.Fuzz(func(t *testing.T, script []byte, from int) {
 		if len(script) > 512 {
@@ -96,36 +103,57 @@ func FuzzFailureCounterAttribution(f *testing.F) {
 
 		// Each byte becomes one turn: a call announcing a name, a result that
 		// carries its own name, or a result that omits it and must be resolved
-		// from the call seen earlier.
+		// from the call seen earlier. Four ids are shared by the whole script, so
+		// results often answer an earlier call.
+		callNames := append([]string{"communicate"}, ShellToolNames...)
 		turns := make([]schema.Turn, 0, len(script))
-		for i, b := range script {
-			id := string(rune('a' + i%26))
+		for _, b := range script {
+			id, rest := string(rune('a'+b/3%4)), int(b/12)
 			var part llm.ContentPart
 			switch b % 3 {
 			case 0:
 				part = llm.ContentPart{
 					Kind:     llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{ID: id, Name: ShellToolNames[int(b)%len(ShellToolNames)]},
+					ToolCall: &llm.ToolCallData{ID: id, Name: callNames[rest%len(callNames)]},
 				}
 			case 1:
 				part = llm.ContentPart{
-					Kind: llm.ContentToolResult,
-					ToolResult: &llm.ToolResultData{
-						ToolCallID: id,
-						Name:       "read",
-						IsError:    b%2 == 0,
-					},
+					Kind:       llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{ToolCallID: id, Name: "read", IsError: rest%2 == 1},
 				}
 			default:
 				part = llm.ContentPart{
 					Kind: llm.ContentToolResult,
 					ToolResult: &llm.ToolResultData{
 						ToolCallID: id,
+						IsError:    rest%2 == 1,
 						ToolState:  json.RawMessage(`{"exit_code":1}`),
 					},
 				}
 			}
 			turns = append(turns, schema.Turn{Message: llm.Message{Content: []llm.ContentPart{part}}})
+		}
+
+		// failed reports whether turn i holds a failure, looking back for the
+		// call that names a nameless result.
+		failed := func(i int) bool {
+			result := turns[i].Message.Content[0].ToolResult
+			if result == nil || !result.IsError {
+				return false
+			}
+			if result.Name != "" {
+				return true
+			}
+			for _, earlier := range slices.Backward(turns[:i]) {
+				part := earlier.Message.Content[0]
+				if part.ToolCall != nil && part.ToolCall.ID == result.ToolCallID {
+					return part.ToolCall.Name != "communicate"
+				}
+				if part.ToolResult != nil && part.ToolResult.ToolCallID == result.ToolCallID && part.ToolResult.Name != "" {
+					break
+				}
+			}
+			return true
 		}
 
 		count := func(fromOrdinal int) int {
@@ -143,15 +171,17 @@ func FuzzFailureCounterAttribution(f *testing.F) {
 			return c.Count()
 		}
 
-		all := count(0)
-		if got := count(1); got != all {
-			t.Fatalf("ordinal 0 counted %d but ordinal 1 counted %d; both mean \"inherited nothing\"", all, got)
-		}
-		if got := count(from); got > all {
-			t.Fatalf("starting at ordinal %d counted %d, more than counting everything (%d)", from, got, all)
-		}
-		if all > len(turns) {
-			t.Fatalf("counted %d failures across %d single-part turns", all, len(turns))
+		// Ordinals count from one, so zero and one both mean "inherited nothing".
+		for _, fromOrdinal := range []int{0, 1, from} {
+			want := 0
+			for i := range turns {
+				if i+1 >= fromOrdinal && failed(i) {
+					want++
+				}
+			}
+			if got := count(fromOrdinal); got != want {
+				t.Fatalf("starting at ordinal %d counted %d failures, want %d", fromOrdinal, got, want)
+			}
 		}
 
 		// A nil counter is a no-op rather than a panic: callers hold one only

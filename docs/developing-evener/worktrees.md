@@ -140,7 +140,10 @@ What this means day to day:
 ## Disposal and recovery: `remove`, `prune`, `unlock`, and `dispose`
 
 `remove` deletes one named worktree. Before it does, it checks that removal is safe:
-uncommitted changes block it unless you pass `force_dirty`; commits that were never merged
+uncommitted changes block it unless you pass `force_dirty`; commits checked out on a
+detached `HEAD` that no branch, tag or remote ref holds block it unless you pass `force`,
+because the worktree's record is the only thing holding them, even once the folder is gone (with
+`force`, the result's warning gives the `HEAD` to recover them from); commits that were never merged
 anywhere block *branch* deletion even with `delete_branch: true`, unless you also pass
 `force` (deleting the worktree and abandoning the branch — orphaned but not gone — are
 different levels of destructive). If you ask it to delete the branch too, it only does
@@ -175,6 +178,10 @@ never takes `force`; anything it declines to remove is `remove`'s job, or a deli
   then judges
   the lane by these same gates; a work-holding orphan is unlocked and reported
   kept.
+
+`prune` ends with `git worktree prune`, which drops the records of worktrees whose
+folders are gone. It skips that step, and says why, while such a record is the only
+thing holding commits from a detached `HEAD`. Put them on a branch and prune again.
 
 `dispose` retires one finished **delegate isolation lane** by its delegate id — the
 synchronous move a live session makes the moment it finishes a lane's work, rather
@@ -233,6 +240,9 @@ worktree isolation* below).
 
 Two safety rules worth knowing:
 
+- **The lane branch is judged along with `HEAD`.** A lane can have another commit
+  or branch checked out, so `dispose`, `prune`, close-time collection and the
+  residue sweeps delete a lane branch only when its own tip passes the same test.
 - **Dirty or unmerged worktrees are never silently destroyed.** Both `remove` (without
   `force`) and `prune` leave them alone and tell you why.
 - **A branch someone kept building on is never collected**, even if evener once tracked
