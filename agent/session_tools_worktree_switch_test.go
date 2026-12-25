@@ -918,6 +918,11 @@ func TestWorktreeExit_RestoringIntoManagedLaunchRootIdempotentRelockForeignWarns
 	if got := s2.currentEnv().WorkingDirectory(); got != launchPath {
 		t.Errorf("currentEnv WorkingDirectory = %q, want %q", got, launchPath)
 	}
+	// The session records the lane it landed in, so leaving or closing later
+	// treats that lane as its own.
+	if got := s2.Meta().WorktreePath; got != launchPath {
+		t.Errorf("Meta().WorktreePath = %q, want %q", got, launchPath)
+	}
 	// The foreign lock on the launch worktree is left untouched (co-occupy, not
 	// a forced takeover).
 	if got := sr.laneLockReason(t, launchPath); got != foreignReason {

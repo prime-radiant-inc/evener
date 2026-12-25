@@ -1,11 +1,11 @@
 import type { ItemModel, ThreadItem, ThreadModel, TranscriptDisplayConfigV1 } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig, markItemTextOmitted } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import { BodyHydrator } from "../../../stores/bodyHydrator";
+import { BODY_HYDRATOR_RETRY_MAX_MS, BodyHydrator } from "../../../stores/bodyHydrator";
 import type { VirtualListHandle } from "../../../widgets";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { TranscriptBody } from "./TranscriptBody";
@@ -224,6 +224,43 @@ test("opening an omitted disclosure hydrates immediately and shows the house ske
   });
   expect(await screen.findByText("HYDRATED OUTPUT")).toBeTruthy();
   expect(screen.queryByTestId("tool-body-hydrating")).toBeNull();
+});
+
+test("an open row in a resting conversation shows its body once the hub answers again", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  let failing = 3;
+  let reads = 0;
+  const fake = new FakeClient("ready");
+  const tool = outlinedItem({ id: "tool_1", type: "commandExecution", toolName: "shell", output: "" });
+  fake.on("evener/thread/history/items/fetch", () => {
+    reads += 1;
+    if (failing-- > 0) throw new Error("hub away");
+    return { items: [wireBody(tool, "HYDRATED OUTPUT")] };
+  });
+  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  onTestFinished(() => {
+    hydrator.close();
+    vi.useRealTimers();
+  });
+  render(
+    <TranscriptBody
+      model={threadOf([tool])}
+      config={preset("tools")}
+      surface="preview"
+      disclosureScope="scope"
+      hydrator={hydrator}
+    />,
+  );
+  fireEvent.click(screen.getByTestId("tool-row-trigger"));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByTestId("tool-body-hydrating")).toBeTruthy();
+
+  await act(() => vi.advanceTimersByTimeAsync(BODY_HYDRATOR_RETRY_MAX_MS));
+  expect(screen.queryByTestId("tool-body-hydrating")).toBeNull();
+  expect(screen.getByText("HYDRATED OUTPUT")).toBeTruthy();
+  const settled = reads;
+  await act(() => vi.advanceTimersByTimeAsync(10 * BODY_HYDRATOR_RETRY_MAX_MS));
+  expect(reads).toBe(settled);
 });
 
 test("pins an expanded disclosure for its whole open lifetime, not only while its body is omitted", async () => {

@@ -66,8 +66,6 @@ func TestDeploymentRecoveryRetainsUnverifiedContract(t *testing.T) {
 						restarts++
 						present, served, pin, started = true, disk, "requested-sha", "2026-01-02T00:00:00Z"
 						return nil, nil
-					case strings.Contains(command, "lsof -ti :9180"):
-						return []byte(noListenerMarker), nil
 					case strings.Contains(command, "if test -e"), strings.Contains(command, "if test -x"):
 						if absent {
 							return nil, absentExit

@@ -9,7 +9,7 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func checkFromWire(t *testing.T) {
+func TestFromWire(t *testing.T) {
 	appReplaySize := 42
 	in := appwire.LaunchConfigLayer{
 		Model:                       "openai/gpt-5",
@@ -72,7 +72,7 @@ func checkFromWire(t *testing.T) {
 	}
 }
 
-func checkToWire(t *testing.T) {
+func TestToWire(t *testing.T) {
 	in := Layer{Model: "openai/gpt-5", FastCheapModel: "openai/gpt-5-mini", OpenAIResponsesContinuation: "auto", MaxRounds: new(50)}
 	got := ToWire(in)
 	if got.Model != "openai/gpt-5" {
@@ -89,7 +89,7 @@ func checkToWire(t *testing.T) {
 	}
 }
 
-func checkToWirePreservesExplicitEmptyModelFallbacks(t *testing.T) {
+func TestToWirePreservesExplicitEmptyModelFallbacks(t *testing.T) {
 	got := ToWire(Layer{ModelFallbacks: &[]string{}})
 	if got.ModelFallbacks == nil || len(got.ModelFallbacks) != 0 {
 		t.Fatalf("ModelFallbacks = %#v, want explicit empty slice", got.ModelFallbacks)
@@ -133,7 +133,7 @@ func TestEnabledPluginsWireConversionPreservesPresenceAndCopies(t *testing.T) {
 	}
 }
 
-func checkWire_SystemPromptAndDebugFieldsRoundTrip(t *testing.T) {
+func TestWire_SystemPromptAndDebugFieldsRoundTrip(t *testing.T) {
 	verbose := true
 	nonInteractive := true
 	in := Layer{
@@ -167,7 +167,7 @@ func checkWire_SystemPromptAndDebugFieldsRoundTrip(t *testing.T) {
 // TestWire_SandboxRoundTrips: Sandbox (plain string) and SandboxNet (tri-state
 // *bool) survive FromWire∘ToWire for all three SandboxNet states — nil (unset),
 // explicit false, and explicit true must stay distinct across the wire.
-func checkWire_SandboxRoundTrips(t *testing.T) {
+func TestWire_SandboxRoundTrips(t *testing.T) {
 	for _, net := range []*bool{nil, new(false), new(true)} {
 		in := Layer{Sandbox: "restricted", SandboxNet: net}
 		got := FromWire(ToWire(in))
@@ -193,7 +193,7 @@ func boolPtrEq(a, b *bool) bool {
 	return *a == *b
 }
 
-func checkWireOmitsUnsetModelFallbacks(t *testing.T) {
+func TestWireOmitsUnsetModelFallbacks(t *testing.T) {
 	raw, err := json.Marshal(appwire.LaunchConfigLayer{})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -203,7 +203,7 @@ func checkWireOmitsUnsetModelFallbacks(t *testing.T) {
 	}
 }
 
-func checkResolvedToWire(t *testing.T) {
+func TestResolvedToWire(t *testing.T) {
 	r := Resolved{
 		Effective:   Layer{Model: "m"},
 		Layers:      map[LayerName]Layer{LayerGlobal: {Model: "m"}},
@@ -232,7 +232,7 @@ func checkResolvedToWire(t *testing.T) {
 // TestLaunchConfigLayer_ConfigPlumbingRoundtrip: ModelFallbacks survives the
 // wire (appwire.LaunchConfigLayer ⇄ launchconfig.Layer) and merges correctly
 // across layers (launch overrides global).
-func checkLaunchConfigLayer_ConfigPlumbingRoundtrip(t *testing.T) {
+func TestLaunchConfigLayer_ConfigPlumbingRoundtrip(t *testing.T) {
 	// Wire → internal.
 	wireLayer := appwire.LaunchConfigLayer{
 		ModelFallbacks: []string{"openai/gpt-5.4", "anthropic/claude-haiku-4-5"},
@@ -264,7 +264,7 @@ func jsonContains(raw []byte, needle string) bool {
 	return strings.Contains(string(raw), needle)
 }
 
-func checkToWire_WithSchemaAndMCPs(t *testing.T) {
+func TestToWire_WithSchemaAndMCPs(t *testing.T) {
 	in := Layer{
 		Model:  "m",
 		Schema: 2,
@@ -285,7 +285,7 @@ func checkToWire_WithSchemaAndMCPs(t *testing.T) {
 	}
 }
 
-func checkToWire_NonNilPtrToNilSliceClears(t *testing.T) {
+func TestToWire_NonNilPtrToNilSliceClears(t *testing.T) {
 	// A non-nil pointer to a nil slice is still the explicit-clear state:
 	// ToWire must surface it as a non-nil empty array on the wire.
 	mf := []string(nil)

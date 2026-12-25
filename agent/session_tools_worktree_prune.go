@@ -86,7 +86,7 @@ type laneSweepPolicy struct {
 	// disposableAt judges an entry that still has a live worktree (sweep 1): it
 	// runs any cleanliness/tip checks itself and returns (ok, reasonTag, err).
 	// A non-nil err is always a soft per-lane skip in BOTH policies.
-	disposableAt func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (ok bool, reason string, err error)
+	disposableAt func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (ok bool, headSHA, reason string, err error)
 	// disposableBranch judges a branch with no registered worktree (sweep 2).
 	disposableBranch func(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (ok bool, reason string, err error)
 	// abortOnError selects the mutation-failure contract: true → the sweep
@@ -135,19 +135,21 @@ func prunePolicy() laneSweepPolicy {
 	return laneSweepPolicy{
 		abortOnError:             true,
 		reclaimStrandedOwnMarker: true,
-		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, error) {
+		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, string, error) {
 			clean, offending, cErr := worktree.CleanTree(run, lanePath)
 			if cErr != nil {
-				return false, "status check failed: " + cErr.Error(), cErr
+				return false, "", "status check failed: " + cErr.Error(), cErr
 			}
 			if !clean {
-				return false, "dirty: " + strings.Join(offending, ", "), nil
+				return false, "", "dirty: " + strings.Join(offending, ", "), nil
 			}
 			tipOut, tErr := run("-C", lanePath, "rev-parse", "HEAD")
 			if tErr != nil {
-				return false, "rev-parse HEAD failed: " + tErr.Error(), tErr
+				return false, "", "rev-parse HEAD failed: " + tErr.Error(), tErr
 			}
-			return disposableOrMergeCheckFailure(run, strings.TrimSpace(tipOut), sc.BaseSHA, sc.MergeTarget)
+			head := strings.TrimSpace(tipOut)
+			ok, reason, dErr := disposableOrMergeCheckFailure(run, head, sc.BaseSHA, sc.MergeTarget)
+			return ok, head, reason, dErr
 		},
 		disposableBranch: disposableOrMergeCheckFailure,
 	}
@@ -300,7 +302,13 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 			}
 		}
 
-		disposable, reasonTag, dErr := policy.disposableAt(run, e.Path, sc)
+		disposable, headSHA, reasonTag, dErr := policy.disposableAt(run, e.Path, sc)
+		if dErr == nil && disposable {
+			ok, reason, bErr := judgeLaneBranch(run, sc.BranchOrName(), headSHA, sc.BaseSHA, sc.MergeTarget, policy.disposableBranch)
+			if bErr != nil || !ok {
+				disposable, reasonTag, dErr = ok, reason, bErr
+			}
+		}
 		// The unlock is the deliverable for a lane the release opened but this
 		// pass cannot collect — not disposable, or not provably disposable: the
 		// lane stays, visible to the merge and force paths that were the only
@@ -612,6 +620,35 @@ func (s *Session) collectLane(run worktree.GitRunner, metaDir, name, branch, pat
 	return nil
 }
 
+// laneBranchTip resolves the branch a lane's removal deletes, whose commits the
+// lane's HEAD need not reach: another commit or branch may be checked out.
+// exists is false when there is no such branch to delete.
+func laneBranchTip(run worktree.GitRunner, branch string) (tip string, exists bool, err error) {
+	out, err := run("rev-parse", "--verify", "refs/heads/"+branch)
+	if err != nil {
+		if gone, probeErr := branchGone(run, branch); probeErr == nil && gone {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("resolving branch %q: %w", branch, err)
+	}
+	return strings.TrimSpace(out), true, nil
+}
+
+// judgeLaneBranch applies judge to the branch a lane's removal deletes, whose
+// commits the lane's HEAD need not reach. headSHA is a tip the caller has
+// already found disposable. A branch confirmed absent, or still at headSHA,
+// passes without another judgment and with no reason.
+func judgeLaneBranch(run worktree.GitRunner, branch, headSHA, baseSHA, mergeTarget string, judge func(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, string, error)) (ok bool, reason string, err error) {
+	tip, exists, err := laneBranchTip(run, branch)
+	if err != nil {
+		return false, "branch check failed: " + err.Error(), err
+	}
+	if !exists || tip == headSHA {
+		return true, "", nil
+	}
+	return judge(run, tip, baseSHA, mergeTarget)
+}
+
 // disposableReason judges whether tip is disposable per spec §5's shared
 // unchanged/merged test: tip == baseSHA (unchanged), or merged into
 // mergeTarget's recorded tip (never HEAD). reason is "unchanged",
@@ -796,7 +833,8 @@ func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitR
 // entry is under the managed directory; a non-managed prunable entry (a
 // user's own sibling worktree, momentarily or permanently absent) makes this
 // deliberately not this tool's call to deregister, and the whole sweep is
-// skipped with a reason naming the entry.
+// skipped with a reason naming the entry. It is also skipped while a prunable
+// entry's detached HEAD holds commits nothing else does.
 func pruneGitRegistry(run worktree.GitRunner, projectDir string) (ran bool, skipReason string, err error) {
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
@@ -811,6 +849,15 @@ func pruneGitRegistry(run worktree.GitRunner, projectDir string) (ran bool, skip
 		}
 		if _, ok := relPathUnderManagedDir(canonicalOrClean(e.Path), projectDir); !ok {
 			return false, fmt.Sprintf("non-managed prunable entry: %s (%s)", e.Path, e.PrunableReason), nil
+		}
+		// With the folder gone, the registry record is all that holds a
+		// detached HEAD.
+		n, err := recordOnlyCommits(run, e)
+		if err != nil {
+			return false, fmt.Sprintf("cannot check the detached HEAD %s of %s: %v", e.Head, e.Path, err), nil
+		}
+		if n > 0 {
+			return false, fmt.Sprintf("%s holds %d commit(s) at %s that no branch holds; put them on a branch, then prune again", e.Path, n, e.Head), nil
 		}
 	}
 	if _, err := run("worktree", "prune"); err != nil {

@@ -47,3 +47,11 @@ func TestSyncParentDirToleratesFilesystemsThatCannotSyncDirectories(t *testing.T
 		t.Errorf("syncParentDir with EIO = %v, want it to wrap EIO", err)
 	}
 }
+
+// A directory that cannot be opened is a failure of the barrier, not a
+// filesystem that cannot sync directories.
+func TestSyncParentDirReportsDirectoryThatCannotBeOpened(t *testing.T) {
+	if err := syncParentDir(afero.NewMemMapFs(), "/missing/job.log"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("syncParentDir of a missing directory = %v, want os.ErrNotExist", err)
+	}
+}

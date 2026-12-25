@@ -21,6 +21,7 @@ type ManagerView struct {
 const (
 	MethodHubSessionToolsIdentify         = "evener/hub/session-tools/identify"
 	MethodHubSessionToolsInput            = "evener/hub/session-tools/input"
+	MethodHubSessionToolsPeer             = "evener/hub/session-tools/peer"
 	MethodRuntimeSessionBind              = "evener/runtime/session/bind"
 	MethodRuntimeSessionState             = "evener/runtime/session/state"
 	MethodRuntimeSessionInvoke            = "evener/runtime/session/invoke"

@@ -259,7 +259,7 @@ func TestSkillCompactionRestore_ReloadSelectionRoundTrip(t *testing.T) {
 // crash window between a winning fold's claim and its transcript receipt write:
 // the claim mutates the in-memory slot and handoff under one s.mu critical
 // section, a routine metadata save inside that window persists BOTH, and a
-// crash before commitTranscriptsLocked means no receipt ever reached the
+// crash before the compaction is recorded means no receipt ever reached the
 // transcript.
 //
 // The claim is atomic with its handoff, so this state is not a selection with

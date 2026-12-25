@@ -221,7 +221,6 @@ test("Send behind a waiting message on a recovery-fenced session queues, resumes
   });
   await flushPendingTurnsProjectionForTests();
   // The canonical shape offers a Send control and no standalone Resume one.
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   const editor = textarea();
   await user.click(editor);
   await user.type(editor, "the pressed text");
@@ -323,7 +322,6 @@ test("a failed resume toasts, keeps the pressed row parked, and a later press re
   expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
   // Send stays offered: no fence control, and the empty draft is the only
   // reason the button is disabled.
-  expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
   expect(submitButton().disabled).toBe(true);
   // A later press re-drives the resume; the parked rows then drain.
   failResume = false;

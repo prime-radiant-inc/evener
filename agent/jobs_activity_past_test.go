@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1053,6 +1054,27 @@ func writePastDelegates(t *testing.T, stateDir, rootSessionID string, descriptor
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// appendPastDelegateEvents adds events to a root's delegate journal.
+func appendPastDelegateEvents(t *testing.T, stateDir, rootSessionID string, events ...delegatestore.Event) {
+	t.Helper()
+	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl"))
+	if err != nil {
+		t.Fatalf("open delegate journal: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	existing, err := store.Load()
+	if err != nil {
+		t.Fatalf("load delegate journal: %v", err)
+	}
+	state, err := delegatestore.Fold(existing)
+	if err != nil {
+		t.Fatalf("fold delegate journal: %v", err)
+	}
+	if _, _, err := store.AppendBatch(state, events); err != nil {
+		t.Fatalf("append delegate events: %v", err)
 	}
 }
 
@@ -2387,6 +2409,163 @@ func TestLoadSessionJobActivityTree_PagesWithAnUnreadableDelegateJournal(t *test
 	}
 }
 
+// The journal commits a delegate before its child has a transcript, so a
+// process lost in between, or a full disk, leaves a created delegate with no
+// transcript file, or with one that has no complete header line. The file of a
+// child that ran can be lost later. That delegate owes only what the journal
+// queues, and its siblings and the roster stay readable. A transcript that has a
+// header and cannot be read is still an error: its attention is unknown, not
+// absent.
+func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
+	t.Parallel()
+	const (
+		rootID      = "attnabsentroot"
+		absentID    = "childattnabsent"
+		siblingID   = "childattnsibling"
+		absentRow   = "dlg_attnabsent"
+		siblingRow  = "dlg_attnsibling"
+		attentionID = "delegate:owed"
+	)
+	seed := func(t *testing.T) string {
+		t.Helper()
+		stateDir := t.TempDir()
+		writePastDelegates(t, stateDir, rootID,
+			pastStableDescriptor(rootID, absentID, "never started"),
+			pastStableDescriptor(rootID, siblingID, "sibling"))
+		writer, err := transcript.OpenWriter(transcriptPath(stateDir, siblingID))
+		if err != nil {
+			t.Fatalf("open sibling transcript: %v", err)
+		}
+		turn := schema.NewTurn(schema.TurnSteering, llm.User("report"))
+		turn.AttentionID = attentionID
+		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+			t.Fatalf("append sibling attention: %v", err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatalf("close sibling transcript: %v", err)
+		}
+		if err := os.Remove(transcriptPath(stateDir, absentID)); err != nil {
+			t.Fatalf("remove child transcript: %v", err)
+		}
+		return stateDir
+	}
+	load := func(t *testing.T, stateDir string) map[string]bool {
+		t.Helper()
+		status, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
+		if err != nil {
+			t.Fatalf("load delegate status: %v", err)
+		}
+		attention := make(map[string]bool, len(status))
+		for _, row := range status {
+			attention[row.DelegateID] = row.NeedsAttention
+		}
+		return attention
+	}
+
+	for name, content := range map[string][]byte{
+		"no transcript":                nil,
+		"empty transcript":             {},
+		"header cut short":             []byte(`{"kind":"header","format_vers`),
+		"blank line, header cut short": []byte("\n" + `{"kind":"header"`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := seed(t)
+			if content != nil {
+				if err := os.WriteFile(transcriptPath(stateDir, absentID), content, 0o600); err != nil {
+					t.Fatalf("write child transcript: %v", err)
+				}
+			}
+			got := load(t, stateDir)
+			want := map[string]bool{absentRow: false, siblingRow: true}
+			if !maps.Equal(got, want) {
+				t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+			}
+		})
+	}
+
+	for name, ran := range map[string]func(t *testing.T, stateDir string){
+		"transcript lost after a report": func(t *testing.T, stateDir string) {
+			appendPastDelegateEvents(t, stateDir, rootID,
+				delegateControllerRunStartedEvent(absentRow, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC()),
+				delegatestore.Event{
+					Kind:       delegatestore.EventDelegateRunFinished,
+					DelegateID: absentRow,
+					RunFinished: &delegatestore.RunFinished{
+						Generation:  1,
+						Outcome:     delegatestore.Outcome{Status: delegatestore.OutcomeCompleted, EndedAt: time.Unix(15, 0).UTC()},
+						Disposition: delegatestore.DispositionReported,
+						DeliveryID:  absentRow + "/delivery/1",
+						Packet:      &delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: json.RawMessage(`"done"`)},
+					},
+				})
+		},
+		"transcript lost after the child was saved": func(t *testing.T, stateDir string) {
+			savePastActivityMeta(t, stateDir, absentID, "saved")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := seed(t)
+			ran(t, stateDir)
+			got := load(t, stateDir)
+			want := map[string]bool{absentRow: false, siblingRow: true}
+			if !maps.Equal(got, want) {
+				t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+			}
+			status, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
+			if err != nil {
+				t.Fatalf("load delegate status: %v", err)
+			}
+			for _, row := range status {
+				if lost := row.DelegateID == absentRow; lost != (len(row.Diagnostics) > 0) {
+					t.Errorf("diagnostics of %s = %q, want some for the lost transcript alone", row.DelegateID, row.Diagnostics)
+				}
+			}
+		})
+	}
+
+	t.Run("damaged header before records", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		records, err := os.ReadFile(transcriptPath(stateDir, siblingID))
+		if err != nil {
+			t.Fatalf("read sibling transcript: %v", err)
+		}
+		_, entries, _ := strings.Cut(string(records), "\n")
+		if entries == "" {
+			t.Fatal("the sibling transcript holds no record behind its header")
+		}
+		damaged := `{"kind":"header","format_vers` + "\n" + entries
+		if err := os.WriteFile(transcriptPath(stateDir, absentID), []byte(damaged), 0o600); err != nil {
+			t.Fatalf("damage child transcript: %v", err)
+		}
+		if _, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID}); err == nil {
+			t.Fatal("a damaged transcript that holds records read as no attention owed")
+		}
+	})
+
+	t.Run("journal still queues attention", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		appendPastDelegateEvents(t, stateDir, rootID, attentionQueuedEvent(absentRow, attentionID, true))
+		if got := load(t, stateDir); !got[absentRow] {
+			t.Fatalf("needs attention by delegate = %v, want the queued row raised", got)
+		}
+	})
+
+	t.Run("unreadable transcript", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		if err := os.Mkdir(transcriptPath(stateDir, absentID), 0o755); err != nil {
+			t.Fatalf("block child transcript: %v", err)
+		}
+		if _, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID}); err == nil {
+			t.Fatal("an unreadable transcript read as no attention owed")
+		}
+	})
+}
+
 // The historical status must read pending attention from the journal, not from
 // the child transcript alone: a child delegate's transcript keeps a report's
 // rendered message after the journal resolved it, so the transcript read would
@@ -2419,22 +2598,7 @@ func TestLoadHistoricalStableActivityWithAttention_JournalResolutionWinsOverTran
 		if err := writer.Close(); err != nil {
 			t.Fatalf("close child transcript: %v", err)
 		}
-		store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl"))
-		if err != nil {
-			t.Fatalf("open journal: %v", err)
-		}
-		defer func() { _ = store.Close() }()
-		existing, err := store.Load()
-		if err != nil {
-			t.Fatalf("load journal: %v", err)
-		}
-		state, err := delegatestore.Fold(existing)
-		if err != nil {
-			t.Fatalf("fold journal: %v", err)
-		}
-		if _, _, err := store.AppendBatch(state, journal); err != nil {
-			t.Fatalf("seed journal: %v", err)
-		}
+		appendPastDelegateEvents(t, stateDir, rootID, journal...)
 		rows, _, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
 		if err != nil {
 			t.Fatalf("load historical activity: %v", err)
