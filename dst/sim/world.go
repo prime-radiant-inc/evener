@@ -43,12 +43,14 @@ type World struct {
 	Off      bool // the machine has no power
 	HubPort  int
 	Provider *Provider
-	Far      *Far // the second machine, in runs that have one
+	Far      *Far                                     // the second machine, in runs that have one
+	Asks     func(args []string) []string             // may change what a command that came through ssh is told
+	Says     func(command string, data []byte) []byte // and what it answers
 	Start    time.Time
 
 	Clients []*Client
 	Ran     []*Execution
-	OnAct   func(id string, taken bool, why string) // an action finished late
+	OnAct   func(id string, end ActEnd) // an action finished late
 	// OnAsk hears the requests of clients by method, OnTell the notifications they get.
 	OnAsk, OnTell map[string]func(c *Client, message []byte)
 	OnStill       func()         // called when nothing is left to do at an instant
@@ -63,6 +65,7 @@ type World struct {
 	backs    []*back                  // requests to take a waiting message back
 	first    map[string]int64         // when a mutation was asked for the first time
 	said     map[string]telling       // by recording, entry and version
+	misread  bool                     // an index of a record was damaged, and may say anything of an old entry
 	unnamed  map[string]bool          // notices that do not say what they are
 	Recorded map[string]Shown         // the model's words and calls that clients were told are recorded
 	Warned   map[string]time.Duration // what sessions warned people of, as templates, and when first
@@ -73,9 +76,11 @@ type World struct {
 	unsure   []ask                                  // reshaping requests of which nobody has heard the end
 	Requests map[string]request                     // what sessions asked permission for, by request
 	OnReply  func(from ask, result json.RawMessage) // hears of new, cleared and deleted conversations
+	Serves   func(ref string) string                // the session that now stands behind an address
+	OnTold   func(from ask, result json.RawMessage) // hears what an answer says about a Clear whose own answer is missing
 	busy     map[string]bool                        // conversations that run a turn, as last told to any client
-	began    map[string][]int64                     // when they became busy
 	heeded   []heeded
+	replies  []ask // replies to questions that the hub took
 	at       []alarm
 	burst    struct {
 		until time.Duration
@@ -135,7 +140,7 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 		c.Limit = 5 * time.Minute
 	}
 	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
-	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, unnamed: map[string]bool{}, said: map[string]telling{}, first: map[string]int64{}, began: map[string][]int64{},
+	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, unnamed: map[string]bool{}, said: map[string]telling{}, first: map[string]int64{},
 		Asked: map[string]int{}, Requests: map[string]request{}, Recorded: map[string]Shown{}, ended: map[string]bool{}, Warned: map[string]time.Duration{}, posed: map[string]*question{}, put: map[string]*question{},
 		OnAsk: map[string]func(*Client, []byte){}, OnTell: map[string]func(*Client, []byte){}}
 	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "home/work", "log"} {

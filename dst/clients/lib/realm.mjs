@@ -109,6 +109,8 @@ export class Realm {
     this.requests = new Map();
     // The method of every hub request still without an answer, by `<conn> <id>`, kept only while a survey waits.
     this.asked = null;
+    // When the hub last turned a request down because there were too many at once; the client asks again after a pause.
+    this.crowded = -Infinity;
     // What the pointer is over.
     this.pointed = null;
     this.serial = 0;
@@ -595,7 +597,11 @@ export function installBrowser(realm, { url, token, options, html, isPort }) {
           this.dispatchEvent(new Event("open"));
           return;
         case "message":
-          realm.asked?.delete(`${this._conn} ${JSON.parse(message.data).id}`);
+          if (realm.asked !== null) {
+            const { id, error } = JSON.parse(message.data);
+            realm.asked.delete(`${this._conn} ${id}`);
+            if (error?.data?.evenerErrorInfo === "connectionBackpressure") realm.crowded = realm.now;
+          }
           if (this.readyState === 1 || this.readyState === 2)
             this.dispatchEvent(new events.MessageEvent("message", { data: message.data, origin: new URL(this.url).origin }));
           return;
@@ -994,6 +1000,10 @@ export function installBrowser(realm, { url, token, options, html, isPort }) {
   Object.assign(window, shims);
   for (const alias of ["window", "self", "globalThis", "top", "parent", "frames"]) window[alias] = window;
   window.event = undefined;
+  const { hits } = realm.world;
+  window.dstHit = (place) => {
+    hits[place] = (hits[place] ?? 0) + 1;
+  };
   return window;
 }
 

@@ -2,9 +2,9 @@ diff --git a/agent/transcript/transcript.go b/agent/transcript/transcript.go
 index 88341f7953..443e9c67e9 100644
 --- a/agent/transcript/transcript.go
 +++ b/agent/transcript/transcript.go
-@@ -691,9 +691,6 @@ func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (r
- 	w.mu.Lock()
+@@ -709,9 +709,6 @@ func (w *Writer) appendBatch(turns []schema.Turn, place Placement, door Door) (r
  	defer w.mu.Unlock()
+ 	defer w.scheduleSyncLocked()
  	if w.closed.Load() {
 -		if door == DoorSynced {
 -			return nil, nil, ErrWriterClosed

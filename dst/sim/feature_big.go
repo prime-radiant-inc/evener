@@ -152,7 +152,7 @@ var _ = Register(&Feature{
 		}
 		for _, s := range r.Sent {
 			_, pictures := attachments(s.text)
-			if !saved[s.Marker] {
+			if !saved[s.Marker] || s.Mode == "edit" { // the words that go with a fork carry no pictures
 				continue
 			}
 			for _, c := range r.W.Clients {

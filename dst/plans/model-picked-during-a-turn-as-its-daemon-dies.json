@@ -1,0 +1,13 @@
+{
+ "name": "model-picked-during-a-turn-as-its-daemon-dies",
+ "seed": 1,
+ "guards": "^(forgotten|harness)",
+ "clients": [{"id": "ios-1", "kind": "ios"}],
+ "uses": ["choices"],
+ "steps": [
+  {"at": 200, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [run 8000] [say]"},
+  {"at": 3000, "do": "model", "on": "ios-1", "chat": 1, "text": "sim-2"},
+  {"at": 4000, "do": "kill", "on": "daemon", "chat": 1},
+  {"at": 20000, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [say]"}
+ ]
+}

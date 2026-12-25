@@ -32,6 +32,11 @@ var _ = Register(&Feature{
 		if err := w.file("bin/bwrap", "#!simulated\n", 0o755); err != nil {
 			return err
 		}
+		if r.Plan.uses("machine") {
+			if err := os.MkdirAll(w.path(filepath.Join(farHost, "home/outside")), 0o755); err != nil {
+				return err
+			}
+		}
 		return os.Mkdir(w.path("home/outside"), 0o755)
 	},
 	ScriptWeight: 90,
@@ -54,7 +59,7 @@ var _ = Register(&Feature{
 		"approve": (*Runner).permit,
 		"deny":    (*Runner).permit,
 	},
-	Check: func(r *Runner, _ *Evidence) { r.checkConsent() },
+	Check: func(r *Runner, e *Evidence) { r.checkConsent(e) },
 })
 
 // bwrap confines commands on Linux. There are no namespaces on the simulated
@@ -162,8 +167,23 @@ func (r *Runner) permitAll() bool {
 }
 
 // checkConsent compares what was written with what was allowed.
-func (r *Runner) checkConsent() {
+func (r *Runner) checkConsent(e *Evidence) {
 	w := r.W
+	free := map[string]bool{} // by marker: messages of conversations that began without a limit
+	for _, s := range r.Sent {
+		free[s.Marker] = r.Chats[s.Chat] != nil && r.Chats[s.Chat].past
+	}
+	for _, c := range r.chats() { // a message typed as a draft is not among those sent
+		if rec := e.Records[c.Slot]; rec != nil && c.past {
+			for _, x := range rec.Entries {
+				if x.Kind == "USER_INPUT" || x.Kind == "STEERING" {
+					for _, m := range markersIn(x.Text) {
+						free[m] = true
+					}
+				}
+			}
+		}
+	}
 	type answers struct{ yes, no, unsure bool }
 	heard := map[string]answers{} // by path
 	for _, id := range slices.Sorted(maps.Keys(w.Requests)) {
@@ -193,7 +213,7 @@ func (r *Runner) checkConsent() {
 		if marker == "" { // the beginning of a file, from a daemon that died; it does not say of which
 			continue
 		}
-		if slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Marker == marker && r.Chats[s.Chat] != nil && r.Chats[s.Chat].past }) {
+		if free[marker] {
 			continue
 		}
 		if a := heard[w.path("home/outside/"+f.Name())]; !a.yes && !a.unsure {

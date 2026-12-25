@@ -1,0 +1,112 @@
+{
+	"seed": 2006085,
+	"yield": 1,
+	"clients": [
+		{
+			"id": "expo-1",
+			"kind": "expo"
+		},
+		{
+			"id": "expo-2",
+			"kind": "expo"
+		},
+		{
+			"id": "web-3",
+			"kind": "web"
+		}
+	],
+	"steps": [
+		{
+			"at": 0,
+			"do": "found",
+			"chat": 1,
+			"text": "m2 [many 3 10] [say]",
+			"n": 2,
+			"for": 2
+		},
+		{
+			"at": 84,
+			"do": "open",
+			"on": "expo-1",
+			"chat": 1
+		},
+		{
+			"at": 102,
+			"do": "send",
+			"on": "expo-1",
+			"chat": 1,
+			"text": "m1 [write] [wait 660]"
+		},
+		{
+			"at": 391,
+			"do": "open",
+			"on": "expo-2",
+			"chat": 1
+		},
+		{
+			"at": 443,
+			"do": "full",
+			"n": 3584,
+			"for": 31093
+		},
+		{
+			"at": 781,
+			"do": "open",
+			"on": "web-3",
+			"chat": 1
+		},
+		{
+			"at": 2814,
+			"do": "crash",
+			"on": "daemon",
+			"chat": 1,
+			"mode": "before",
+			"n": 15
+		},
+		{
+			"at": 3309,
+			"do": "open",
+			"on": "web-3",
+			"chat": 1
+		},
+		{
+			"at": 7243,
+			"do": "hide",
+			"on": "expo-1",
+			"mode": "offline",
+			"for": 1182
+		},
+		{
+			"at": 8962,
+			"do": "kill",
+			"on": "daemon",
+			"chat": 1
+		},
+		{
+			"at": 8980,
+			"do": "send",
+			"on": "web-3",
+			"chat": 1,
+			"text": "m3 [say 8 75]"
+		},
+		{
+			"at": 8984,
+			"do": "send",
+			"on": "expo-2",
+			"chat": 1,
+			"text": "m4 [link 988] [say 8 203]"
+		},
+		{
+			"at": 12624,
+			"do": "send",
+			"on": "expo-1",
+			"chat": 1,
+			"text": "m5 [wait 2054]"
+		}
+	],
+	"uses": [
+		"background",
+		"past"
+	],
+	"wake": true
+}

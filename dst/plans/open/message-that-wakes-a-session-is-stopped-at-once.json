@@ -1,0 +1,36 @@
+{
+ "guards": "^(lost|repeated)",
+ "seed": 9025,
+ "lag": 1000,
+ "think": 200,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "uses": [
+  "script"
+ ],
+ "steps": [
+  {
+   "at": 100,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 30000,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  },
+  {
+   "at": 36000,
+   "do": "script",
+   "chat": 1,
+   "text": "start m2 [say]\nstop"
+  }
+ ]
+}

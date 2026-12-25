@@ -43,7 +43,8 @@ type finding struct {
 		Kind string `json:"kind"`
 		What string `json:"detail"`
 	} `json:"problems"`
-	Died string `json:"died"`
+	Died string      `json:"died"`
+	Hits map[int]int `json:"hits"`
 }
 
 func (f finding) seed() uint64 {
@@ -64,6 +65,22 @@ type verdict struct {
 	Doubtful int      `json:"doubtful,omitempty"` // failures that the current code shows too
 	Seconds  float64  `json:"seconds"`
 	BuildErr string   `json:"build_error,omitempty"`
+	Marks    []mark   `json:"marks,omitempty"` // what the patch changes, and whether it ran at all
+}
+
+// mark is a place that the undone fix changes. A missed case whose places
+// never ran is one that the simulator does not get to; when they ran, it got
+// there and did not notice, or something else had to happen as well.
+type mark struct {
+	Place string `json:"place"`
+	Runs  int    `json:"runs"`           // how many seeds came by
+	Times int    `json:"times"`          // and how often in all of them
+	Seed  uint64 `json:"seed,omitempty"` // the first of them
+}
+
+// ran reports whether any marked place ran.
+func (v verdict) ran() bool {
+	return slices.ContainsFunc(v.Marks, func(m mark) bool { return m.Runs > 0 })
 }
 
 func main() {
@@ -123,8 +140,14 @@ func (o *options) run() error {
 			fmt.Println(string(b))
 		}
 	}
-	found, broken := 0, 0
+	found, broken, missed, never := 0, 0, 0, 0
 	for _, v := range all {
+		if !v.Found && len(v.Marks) > 0 {
+			missed++
+			if !v.ran() {
+				never++
+			}
+		}
 		if v.Found {
 			found++
 		}
@@ -133,6 +156,9 @@ func (o *options) run() error {
 		}
 	}
 	fmt.Printf("%d of %d found; %d did not build\n", found, len(all), broken)
+	if missed > 0 {
+		fmt.Printf("of %d missed ones with marks, %d never ran what was undone\n", missed, never)
+	}
 	b, err := json.MarshalIndent(all, "", " ")
 	if err != nil {
 		return err
@@ -146,6 +172,7 @@ var goFile = regexp.MustCompile(`(?m)^(?:\+\+\+ b|--- a)/\S+\.go$`)
 type program struct {
 	name, dir, bin, err string
 	env                 []string
+	places              []string // what is marked in it
 }
 
 func (o *options) build(name, patch string) program {
@@ -167,7 +194,16 @@ func (o *options) build(name, patch string) program {
 		p.bin, _ = filepath.Abs(filepath.Join(p.dir, "dst"))
 		args = append(args, "-o", p.bin, "./cmd/evener")
 	}
-	if out, err := exec.CommandContext(context.Background(), "go", args...).CombinedOutput(); err != nil {
+	marked := slices.Insert(slices.Clone(args), 2, "-marks")
+	if err := exec.CommandContext(context.Background(), "go", marked...).Run(); err == nil {
+		b, err := os.ReadFile(filepath.Join(work, "marks.json"))
+		if err != nil {
+			return fail(err, nil)
+		}
+		if err := json.Unmarshal(b, &p.places); err != nil {
+			return fail(err, nil)
+		}
+	} else if out, err := exec.CommandContext(context.Background(), "go", args...).CombinedOutput(); err != nil {
 		return fail(err, out)
 	}
 	if _, err := os.Stat(filepath.Join(work, "src")); err == nil {
@@ -179,6 +215,9 @@ func (o *options) build(name, patch string) program {
 
 func (o *options) search(p program) verdict {
 	v := verdict{Case: p.name}
+	for _, place := range p.places {
+		v.Marks = append(v.Marks, mark{Place: place})
+	}
 	fail := func(err error) verdict {
 		v.BuildErr = err.Error()
 		return v
@@ -195,6 +234,14 @@ func (o *options) search(p program) verdict {
 		v.Seeds += len(got)
 		slices.SortFunc(got, func(a, b finding) int { return cmp.Compare(a.seed(), b.seed()) })
 		for _, f := range got {
+			for i, n := range f.Hits {
+				m := &v.Marks[i]
+				if m.Runs == 0 {
+					m.Seed = f.seed()
+				}
+				m.Runs++
+				m.Times += n
+			}
 			if !f.broken() {
 				continue
 			}

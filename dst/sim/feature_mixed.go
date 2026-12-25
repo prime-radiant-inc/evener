@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/dst/kernel"
 )
 
@@ -37,7 +38,10 @@ var _ = Register(&Feature{
 		if slices.Contains(g.p.Uses, "machine") && r.one(70) {
 			older(farHost, history[r.n(len(history)-len(hub)+1):])
 		}
-		if r.one(35) {
+		switch spoke := slices.Index(history, protocol); {
+		case slices.Contains(hub, protocol) && r.one(90): // it turns newer apps away, so most people have waited with theirs
+			older("app", history[r.n(spoke+1):])
+		case r.one(35):
 			older("app", history[r.n(len(history)):])
 		}
 		return ""
@@ -68,6 +72,7 @@ var _ = Register(&Feature{
 		}
 		r.versions = v
 		r.W.K.OnImage, r.W.K.Edit, r.W.K.Net.Pass = v.started, v.edit, v.pass
+		r.W.Asks, r.W.Says = v.ask, v.say
 		for _, p := range r.W.K.Procs() { // the second machine is up already
 			v.started(p)
 		}
@@ -107,7 +112,7 @@ func upgrade(r *Runner, c *Client, s Step) {
 	if r.versions == nil {
 		return
 	}
-	had := r.versions.installed[s.On]
+	had, refused := r.versions.installed[s.On], r.versions.farOlder()
 	r.versions.installed[s.On] = slices.DeleteFunc(strings.Fields(s.Text), func(n string) bool { return !slices.Contains(had, n) })
 	r.disturb("upgrade")
 	switch {
@@ -115,6 +120,9 @@ func upgrade(r *Runner, c *Client, s Step) {
 		r.Do(Step{Do: "reload", On: s.On, Mode: "close", For: s.For})
 	case s.On == farHost && r.W.Far != nil:
 		stopFarHub(r, nil, s)
+		if refused && !slices.Contains(r.versions.installed[farHost], protocol) { // the hub has given up on it, until somebody presses Connect
+			r.later("connect", s.For+3000, func() { r.call(appwire.MethodEvenerHostAttach, map[string]any{"host": farHost}, nil) })
+		}
 	case s.On != "hub":
 	case s.Mode == "restart":
 		r.Do(Step{Do: "restart", On: "hub"})
@@ -122,6 +130,18 @@ func upgrade(r *Runner, c *Client, s Step) {
 		r.stopHub(s, func(p *kernel.Proc) { r.W.K.Signal(p, syscall.SIGTERM) })
 	default:
 		r.stopHub(s, func(p *kernel.Proc) { r.W.K.Kill(p, "replaced by another version") })
+	}
+}
+
+// updateFar updates the second machine if the hub refuses it for its age.
+func (r *Runner) updateFar() {
+	w, v := r.W, r.versions
+	if v == nil || w.Far == nil || !v.farOlder() {
+		return
+	}
+	upgrade(r, nil, Step{Do: "upgrade", On: farHost, Mode: "term"})
+	if !w.Run(3*time.Minute, w.Far.attached) {
+		w.fault("unreachable", "the hub does not attach to the other machine though that was updated and somebody pressed Connect")
 	}
 }
 
@@ -137,14 +157,20 @@ func settleVersions(r *Runner) {
 	if old(w.Hub) {
 		return
 	}
+	r.updateFar()
 	v.installed["app"] = slices.DeleteFunc(slices.Clone(v.installed["app"]), func(n string) bool { return n == protocol })
-	for _, p := range w.K.First().Procs() {
+	for _, p := range w.K.Procs() {
 		if old(p) && slices.Contains(p.Argv, "serve") {
 			w.K.Kill(p, "force stop")
 		}
 	}
+	// Apps of different versions may show different things, so when one has been updated, the others are at last.
+	some := slices.ContainsFunc(w.Clients, func(c *Client) bool { _, own := v.installed[c.ID]; return own })
+	if some {
+		v.installed["app"] = nil
+	}
 	for _, c := range w.Clients {
-		if c.Running() && old(c.Proc) { // a web page asks to be loaded again, an app to be updated
+		if c.Running() && (old(c.Proc) || some && len(v.running[c.Proc]) > 0) { // a web page asks to be loaded again, an app to be updated
 			c.Stop(false)
 			delete(v.installed, c.ID)
 			_ = c.Start()

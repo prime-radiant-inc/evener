@@ -1,13 +1,13 @@
 diff --git a/agent/session_client_mutation.go b/agent/session_client_mutation.go
-index bf74ff6595..16630b41dc 100644
+index 4132aa2691..149cb63d99 100644
 --- a/agent/session_client_mutation.go
 +++ b/agent/session_client_mutation.go
-@@ -839,7 +839,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
- 		//
- 		// The start this process was launched for is admitted behind anything
- 		// (see resumedForMutation).
--		blockedByActive := snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) &&
-+		blockedByActive := snapshot.ActiveTurnID != "" &&
- 			(snapshot.ActiveTurnID != answerableTurnID || pendingStartOutsideActive(snapshot, snapshot.ActiveTurnID))
- 		blockedSecondReply := snapshot.ActiveTurnID == "" && answerPromptPending &&
- 			pendingStartOutsideActive(snapshot, "")
+@@ -809,7 +809,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
+ 		// exception. A question takes one reply, so a second one, from a client
+ 		// that has not seen the first, goes back instead of running as a message
+ 		// about a question nobody asks any more.
+-		if answersQuestion(params) && (startWaitsToRun(snapshot) || snapshot.ActiveTurnID != "" && !questionOpen) {
++		if (answersQuestion(params) || snapshot.ActiveTurnID != "" && snapshot.ActiveTurnID == s.recoveredTurnID) && (startWaitsToRun(snapshot) || snapshot.ActiveTurnID != "" && !questionOpen) {
+ 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
+ 			return nil
+ 		}

@@ -67,11 +67,6 @@ type Call struct {
 	heard   []chatMessage // the request, until it is answered
 }
 
-// puts reports whether a tool call with this id comes from the answer to c.
-func (c *Call) puts(id string) bool {
-	return strings.HasPrefix(id, fmt.Sprintf("call_%s_%d_%d_", c.Marker, c.Round, c.Try))
-}
-
 func newProvider(w *World) *Provider {
 	return &Provider{w: w, Models: []string{"sim-1"}, asked: map[string]int{}, rounds: map[string]int{}, balked: map[string]string{}, briefs: map[string]string{}}
 }
@@ -274,6 +269,9 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	turn := c.Session + "/" + c.Marker
+	if n := len(body.Messages); n > 0 && goal.MatchString(body.Messages[n-1].text()) {
+		delete(p.rounds, turn) // every turn of a goal begins with the first round
+	}
 	if folded { // the rounds before the summary are not in the request any more
 		c.Round = max(c.Round, p.rounds[turn])
 	}
@@ -331,23 +329,24 @@ func (p *Provider) side(rw http.ResponseWriter, stream bool, c *Call, prompt str
 		}
 	}
 	if stream {
-		s := sse(rw)
+		s := sse(rw, c.Model)
 		s.delta(map[string]any{"role": "assistant", "content": text})
 		s.finish("stop")
 	} else {
 		rw.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(rw, `{"id":"c","model":"sim-1","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, text)
+		fmt.Fprintf(rw, `{"id":"c","model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, c.Model, text)
 	}
 	c.Done = true
 }
 
 type stream struct {
-	rw http.ResponseWriter
+	rw    http.ResponseWriter
+	model string // the one that was asked for
 }
 
-func sse(rw http.ResponseWriter) stream {
+func sse(rw http.ResponseWriter, model string) stream {
 	rw.Header().Set("Content-Type", "text/event-stream")
-	return stream{rw}
+	return stream{rw, model}
 }
 
 func (s stream) send(v any) {
@@ -357,11 +356,11 @@ func (s stream) send(v any) {
 }
 
 func (s stream) delta(d map[string]any) {
-	s.send(map[string]any{"id": "c", "model": "sim-1", "choices": []any{map[string]any{"index": 0, "delta": d, "finish_reason": nil}}})
+	s.send(map[string]any{"id": "c", "model": s.model, "choices": []any{map[string]any{"index": 0, "delta": d, "finish_reason": nil}}})
 }
 
 func (s stream) finish(why string) {
-	s.send(map[string]any{"id": "c", "model": "sim-1", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": why}},
+	s.send(map[string]any{"id": "c", "model": s.model, "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": why}},
 		"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}})
 	fmt.Fprint(s.rw, "data: [DONE]\n\n")
 	s.rw.(http.Flusher).Flush()
@@ -429,7 +428,7 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 		}
 		d = directive{verb: "say"}
 	}
-	s := sse(rw)
+	s := sse(rw, c.Model)
 	mark := AnswerMark(c)
 	if model := modelVerb(d.verb); model != nil {
 		t := &Round{Call: c, P: p, Mark: mark, s: s, why: "stop"}

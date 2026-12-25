@@ -24,8 +24,8 @@ export function view(realm) {
   if (toasts.length > 0) out.toasts = toasts;
   const alerts = findAll(container, (el) => el.props.accessibilityRole === "alert").map(textOf);
   const preferences = phone.screen === null ? null : propsAbove(phone.screen, (p) => p.value?.offlineStorageUnavailable !== undefined)?.value;
-  const shortcuts = preferences?.snapshot?.keybindings; // its page says so, whichever page is in front
-  if (shortcuts?.draftError || shortcuts?.storageUnavailable || preferences?.offlineStorageUnavailable) alerts.push(shortcuts?.draftError ?? "shortcuts: storage unavailable");
+  const shortcuts = preferences?.snapshot?.keybindings; // its page says so, whichever page is in front, and heeds the read made without a connection only while there is none
+  if (shortcuts?.draftError || shortcuts?.storageUnavailable || (preferences?.offlineStorageUnavailable && !preferences.connected)) alerts.push(shortcuts?.draftError ?? "shortcuts: storage unavailable");
   if (alerts.length > 0) out.alerts = alerts;
   if (device.dialogs.length > 0) out.dialog = { title: device.dialogs.at(-1).title, buttons: device.dialogs.at(-1).buttons.map((b) => b.label) };
   const screen = conversationScreen(container);
