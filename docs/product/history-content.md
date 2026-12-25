@@ -959,7 +959,8 @@ later entry therefore follows that completion, and history never misses what a
 client was shown. Messages accepted during the stop wait in the mutation journal
 and run when it ends; an active goal continues after a turn that had completed.
 The session runs nothing meanwhile, so it reports a resting state, never
-`active`. Closing it records an owed completion if the disk allows. A transcript
+`active`. Closing it makes one last attempt to record an owed completion. A
+poisoned writer refuses that one, and the next restore ends the turn. A transcript
 that could not be created has nothing to retry and needs a restart. The retained
 tail after compaction is preserved verbatim — a byte-identical suffix of the
 pre-compaction history, not trimmed to a fit guarantee — so an occasional first
