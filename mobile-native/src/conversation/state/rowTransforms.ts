@@ -229,6 +229,36 @@ export function splitClusterAtAnchors(
 	return out;
 }
 
+// The history form of display turns. The overlay lays streams, previews and
+// running tools into the display and drops each once its recorded item lands;
+// a copy kept in history would outlive that, so a tool laid over a recorded
+// item gives way to that item and everything else live-only is left out.
+// Notices stay: a notice in history owns its row (pruneCoveredOverlay).
+function withoutLiveExecution(model: MobileConversation, turns: readonly TurnModel[]): TurnModel[] {
+	const live = (item: ItemModel): boolean => {
+		const kind = item.overlayKey === undefined ? undefined : model.overlay?.[item.overlayKey]?.kind;
+		return kind !== undefined && kind !== "notice";
+	};
+	if (!turns.some((turn) => turn.items.some(live))) return [...turns];
+	const recorded = new Map<string, ItemModel>();
+	const recordedTurns = new Set<string>();
+	for (const turn of model.history?.turns ?? []) {
+		recordedTurns.add(turn.id);
+		for (const item of turn.items) {
+			const identity = item.transcriptKey ?? item.id;
+			const held = recorded.get(identity);
+			if (held === undefined || (item.version ?? 0) > (held.version ?? 0)) recorded.set(identity, item);
+		}
+	}
+	return turns.flatMap((turn) => {
+		if (!turn.items.some(live)) return [turn];
+		const items = turn.items.flatMap((item) =>
+			live(item) ? (recorded.get(item.transcriptKey ?? item.id) ?? []) : [item],
+		);
+		return items.length === 0 && !recordedTurns.has(turn.id) ? [] : [{ ...turn, items }];
+	});
+}
+
 // loadOlder and rehydrate fold page/reread content into `turns` through
 // applyReadModel/mergeOlderItemPage/reconcileCrossTurnReissues, which read
 // and write model.history.turns — the versioned record every OTHER live
@@ -237,8 +267,9 @@ export function splitClusterAtAnchors(
 // or a rehydrate's retained history lives only in `turns`, and the next
 // such frame silently drops it (withDisplay derives `turns` from
 // model.history.turns, not from the caller's prior `turns`). Both callers
-// must therefore commit the SAME final turns array into both fields; this
-// is the one place that happens.
+// must therefore commit the same final turns into both fields, history's
+// without the overlay's live execution state; this is the one place that
+// happens.
 //
 // A model whose `.history` was never established (no read has gone
 // through applyReadModel/mergeOlderItemPage's own versioned branch yet —
@@ -255,7 +286,7 @@ export function splitClusterAtAnchors(
 // as an overlay notice, not yet implemented, on a real v6 one — see its
 // own comment).
 export function withSyncedHistoryTurns<M extends MobileConversation>(model: M, turns: readonly TurnModel[]): M {
-	const turnsArray = [...turns];
+	const turnsArray = withoutLiveExecution(model, turns);
 	if (model.history === undefined) {
 		return {
 			...model,

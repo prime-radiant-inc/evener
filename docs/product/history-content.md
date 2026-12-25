@@ -373,6 +373,16 @@ item the response covered and did not return is omitted.
 
 ## Live message handoff
 
+`history/updated` names every turn and item whose recorded entries changed, not
+a turn's whole item list. Clients merge the items by key and version, and an
+item the update does not name stays on screen. The Expo client keeps streams,
+previews and running tool state apart from the recorded items when it merges a
+reread or an older page, so each gives way once its recorded item arrives.
+
+When the Expo client holds a conversation from its start and a reread's window
+begins beyond the rows it holds, it takes the window's older cursor, so
+scrolling back loads the rows recorded in between.
+
 When a transcript entry replaces a live reply or communication preview, the
 daemon publishes that entry in `history/updated` before sending the round's
 `overlay/end`. Clients replace the preview by call ID or the stream by round

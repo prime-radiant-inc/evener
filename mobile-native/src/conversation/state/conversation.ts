@@ -729,51 +729,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// arriving in the window would need buffering. The web's
 	// applyHydrationResponseCut drops its buffer at the same point for the same
 	// reason.
-	//
-	// A turn a history/updated frame marks itemsView "full" carries its
-	// complete current item list in this frame's own `items` (turnId-matched) —
-	// never accumulated across frames (Go's Turn.ItemsView, appwire/types_turn.go).
-	// The shared reducer's mergeHistory deliberately never removes an item (an
-	// invariant reducer.history.test.ts pins for every OTHER caller), so a full
-	// turn's withdrawal of an item it omits is this store's own product
-	// decision (RoboRev round 18-20), applied after the reducer's own merge —
-	// to `turns` AND model.history.turns together (withSyncedHistoryTurns),
-	// or the next frame's withDisplay resurrects the withdrawn row from
-	// history.turns.
-	function withdrawOmittedFullTurns(turns: readonly TurnModel[], n: AnyNotification): readonly TurnModel[] {
-		if (n.method !== "history/updated") return turns;
-		const fullTurnIds = (n.params.turns ?? []).filter((turn) => turn.itemsView === "full").map((turn) => turn.id);
-		if (fullTurnIds.length === 0) return turns;
-		const suppliedByTurn = new Map<string, Set<string>>();
-		for (const id of fullTurnIds) suppliedByTurn.set(id, new Set());
-		for (const item of n.params.items ?? []) {
-			if (item.turnId === undefined) continue;
-			suppliedByTurn.get(item.turnId)?.add(item.transcriptKey ?? item.id);
-		}
-		let changed = false;
-		const result = turns.map((turn) => {
-			const supplied = suppliedByTurn.get(turn.id);
-			if (supplied === undefined) return turn;
-			const kept = turn.items.filter((item) => supplied.has(item.transcriptKey ?? item.id));
-			if (kept.length === turn.items.length) return turn;
-			changed = true;
-			return { ...turn, items: kept };
-		});
-		return changed ? result : turns;
-	}
 
 	// The package reducer over the conversation. The display rows are projected
 	// from the model it returns (applyNotification below), so the rows a frame
 	// produces and the rows a snapshot produces come from the one projector.
 	function applyThreadNotification(conversation: MobileConversation, n: AnyNotification): MobileConversation {
 		const next = applyNotification(conversation, n, Date.now());
-		// Only a frame the reducer actually folded into `turns` can withdraw or
-		// reconcile anything: an invalidated/discarded/ignored frame (the
-		// reducer's own generation/epoch/incarnation rules, reducer.ts's
-		// classifySignal) returns `turns` unchanged by reference, and a
-		// full-turn descriptor riding such a frame describes a merge that never
-		// happened.
-		if (next.turns === conversation.turns) return next;
+		if (n.method !== "history/updated" || next.turns === conversation.turns) return next;
 		// mergeHistory matches an item only within its OWN wire turn id — never
 		// across turns the way a page/rehydrate merge's turnsMatch does. A live
 		// history/updated frame that reissues a page-owned (or otherwise
@@ -782,9 +744,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 		// folds them; only history/updated can introduce this (every other
 		// method is scalar-only or overlay-only, per the reducer's own
 		// dispatch), so other methods skip the scan.
-		const reconciled =
-			n.method === "history/updated" ? reconcileCrossTurnReissues(conversation.turns, next.turns) : next.turns;
-		const turns = withdrawOmittedFullTurns(reconciled, n);
+		const turns = reconcileCrossTurnReissues(conversation.turns, next.turns);
 		return turns === next.turns ? next : withSyncedHistoryTurns({ ...next, turns: [...turns] }, turns);
 	}
 
@@ -2862,13 +2822,12 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						const projected = projectConversation(applied, undefined, get().displayConfig ?? undefined);
 						const { conversation: bounded, trimmed } = capAndTruncate(projected);
 						// #1919 follow-up: a row-changing frame can repopulate a
-						// compacted turn's entire payload (a completion's full view)
-						// with no applier pass left to bound it — the keep-window is
-						// the level-independent retention set (retentionWindowItems:
-						// the capped level rows plus the show-everything cap), so a
-						// coarse level never sheds a turn it merely hides; the active
-						// turn is exempted inside the helper (its payloads are the
-						// live working set).
+						// compacted turn's payload with no applier pass left to bound
+						// it — the keep-window is the level-independent retention set
+						// (retentionWindowItems: the capped level rows plus the
+						// show-everything cap), so a coarse level never sheds a turn it
+						// merely hides; the active turn is exempted inside the helper
+						// (its payloads are the live working set).
 						const conversation: MobileConversation = {
 							...bounded,
 							turns: boundRetainedTurns(
