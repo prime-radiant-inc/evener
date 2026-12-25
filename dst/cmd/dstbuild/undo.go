@@ -147,7 +147,7 @@ func inHost(names []string, src string) error {
 	}
 	var sums []string
 	for _, root := range []string{".", src} {
-		out, err := exec.CommandContext(context.Background(), "python3", "dst/clients/ios/kit/assemble.py", "--digest", "dst/clients/ios/kit", filepath.Join(root, "ios/Packages")).Output()
+		out, err := exec.CommandContext(context.Background(), "python3", "dst/clients/ios/kit/assemble.py", "--digest", "dst/clients/ios/kit", filepath.Join(root, "ios", "Packages")).Output()
 		if err != nil {
 			return fmt.Errorf("the sources of the iPhone host: %w", err)
 		}
