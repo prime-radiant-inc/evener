@@ -7,7 +7,7 @@
 
 import type { ThreadModel } from "@evener/appwire-client";
 import { olderFrontierOf, olderHistoryExhausted } from "@evener/appwire-client";
-import { clearedOutlineGap } from "./outlineTranscriptSync";
+import { hubOutlineGap } from "./outlineTranscriptSync";
 import { backgroundHolds, heldCountsAtStore } from "./threadOwners";
 
 /** The slice of the thread store this module reads and writes. */
@@ -109,7 +109,7 @@ export function clearLocalOpening(ref: string): void {
 export function olderTranscriptPageKey(ref: string): string | null | undefined {
   const model = store().getState().threads.get(ref);
   if (!model) return undefined;
-  const gap = clearedOutlineGap(ref, model);
+  const gap = hubOutlineGap(ref, model);
   if (gap) return JSON.stringify(["before", model.history?.incarnation, gap.before, model.olderCursor]);
   if (model.olderCursor) return JSON.stringify(["server", model.olderCursor]);
   if (olderHistoryExhausted(model)) return null;

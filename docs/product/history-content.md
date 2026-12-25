@@ -537,7 +537,14 @@ Reading a body never writes it back. Conversation has no time-based expiry.
 A quota denial can trigger early reclamation of whole cold sessions and a
 pause in optional writes.
 If an outline write hits quota, its repair waits for that cleanup pass. The
-live transcript remains usable while storage recovers.
+live transcript remains usable while storage recovers. Rows already released
+to the refused copy load from the hub, as after Clear. A pane reading its own
+older page adopts them once they reach past that page. If the hub cannot be
+reached, the pane still offers the older rows and loads them on reconnect.
+Repair repeats at growing intervals until a write lands, also for a session in
+the background. It replays the changes since the last committed cut, or
+replaces the outline if cleanup removed it. Local paging then resumes, and the
+shared tail continues from the oldest row on disk.
 
 `OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
 On reconnect, an intact in-memory history supplies the snapshot immediately.
