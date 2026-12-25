@@ -933,14 +933,15 @@ func (r *Runner) disturbed(c *Call) bool {
 			saving = max(saving, 3e5+s.When.For*1000)
 		}
 	}
+	// The request may have come to the model long after its daemon's end.
+	if at := c.from.Fell; !at.IsZero() && at.Sub(r.W.Start).Microseconds() <= c.Ended+saving {
+		return true
+	}
 	for _, d := range r.Ends {
-		from, until := c.At-underWay, d.At
-		if d.Why == "died" && d.chat != nil && !slices.ContainsFunc(d.chat.daemons, func(p *kernel.Proc) bool {
-			began := time.Unix(0, p.Start).Sub(r.W.Start).Microseconds()
-			return began >= d.At && began <= c.At
-		}) {
-			from = min(from, d.At) // no later daemon was there to ask
+		if d.Why == "died" { // that of another daemon takes nothing from this one
+			continue
 		}
+		from, until := c.At-underWay, d.At
 		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
 			if done := r.heededAt(d); done != math.MaxInt64 {

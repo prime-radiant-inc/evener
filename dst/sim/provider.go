@@ -4,6 +4,7 @@ package sim
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -65,6 +66,7 @@ type Call struct {
 	bare    bool          // answers with text instead of the communicate tool
 	form    bool          // the last answer has to fill in a form
 	heard   []chatMessage // the request, until it is answered
+	from    *kernel.Proc  // who asked
 }
 
 func newProvider(w *World) *Provider {
@@ -79,9 +81,15 @@ func (p *Provider) run(*kernel.Proc) int {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", p.models)
 	mux.HandleFunc("/v1/chat/completions", p.chat)
-	_ = http.Serve(l, mux)
+	s := http.Server{Handler: mux, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, asker{}, c.(*kernel.Conn).Peer())
+	}}
+	_ = s.Serve(l)
 	return 0
 }
+
+// asker names the process at the other end of a request's connection.
+type asker struct{}
 
 func (p *Provider) models(rw http.ResponseWriter, _ *http.Request) {
 	rw.Header().Set("Content-Type", "application/json")
@@ -214,6 +222,7 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 		defer func() { p.away-- }()
 	}
 	c := &Call{At: p.w.Now().Microseconds(), Session: r.Header.Get("session_id"), Model: body.Model, Effort: body.Effort}
+	c.from, _ = r.Context().Value(asker{}).(*kernel.Proc)
 	p.Calls = append(p.Calls, c)
 	defer func() { c.Ended = p.w.Now().Microseconds() }()
 	if len(body.Tools) == 0 {
