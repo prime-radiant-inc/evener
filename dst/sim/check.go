@@ -221,7 +221,11 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 			for _, x := range p.Pending {
 				unsure = unsure || x.State == "uncertain" && len(x.Controls) > 0
 			}
-			for _, x := range p.Pending {
+			gone := c.Daemon == nil || c.Daemon.Exited
+			for i, x := range p.Pending {
+				if x.State == "uncertain" && x.Text == "" && len(x.Images) == 0 && gone && i == len(p.Pending)-1 {
+					continue // docs/product/message-recovery.md: a Stop with nothing behind it stays while no daemon runs the session
+				}
 				if x.State == "uncertain" && r.versions.tellsServed(c) && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
 					w.fault("stuck", what)
@@ -229,7 +233,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if (x.State == "sending" || x.State == "waiting") && unsure {
 					continue // it waits for the person to decide about the one before
 				}
-				if (c.Daemon == nil || c.Daemon.Exited) && slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] }) {
+				if gone && slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] }) {
 					continue // it runs when the session is resumed
 				}
 				if (x.State == "queued" || x.State == "held") && parked {
