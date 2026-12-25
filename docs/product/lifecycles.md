@@ -201,6 +201,14 @@ same vocabulary without `running`.
 `completed` rolls up as success; `failed` and `exhausted` as failure;
 `cancelled` and `stopped` as neutral.
 
+A start is recorded before the delegate is built, so one that then fails ends its
+run `failed`. When the journal refuses that end, the run stays `running` and the
+daemon [retries](../../agent/delegate_create.go) with backoff until the journal
+takes it, or until a stop or close takes over the run; a restart settles it
+otherwise. The owner gets the failure as the run's report, once, however the run
+was settled. The error in the call that started the delegate describes the start
+and does not replace the report.
+
 ### Watch
 
 States: `armed`, `ended`, `unknown`. `armed -> ended`; `ended` is terminal.
