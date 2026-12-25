@@ -216,6 +216,22 @@ func (s *RemoteHubSource) ResumeThread(ctx context.Context, params appwire.Threa
 
 func (s *RemoteHubSource) ForkThread(ctx context.Context, params appwire.ThreadForkParams) (appwire.ThreadForkResponse, error) {
 	remote := params
+	if params.ClientMutationID != "" {
+		client, err := s.resolveClient(ctx)
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return appwire.ThreadForkResponse{}, cerr
+			}
+			// Not marked as not accepted: an earlier attempt under this ID may
+			// have reached the host, so the caller must keep the ID.
+			return appwire.ThreadForkResponse{}, s.mapConnectError(err)
+		}
+		if client.Features().ThreadForkIdempotency {
+			return remoteForwardMutation[appwire.ThreadForkResponse](ctx, s, appwire.MethodThreadFork, params.ClientMutationID, &remote, &remote.Ref)
+		}
+		// A hub that does not know the field may refuse the whole request over it.
+		remote.ClientMutationID = ""
+	}
 	return remoteForward[appwire.ThreadForkResponse](ctx, s, appwire.MethodThreadFork, &remote, &remote.Ref)
 }
 
