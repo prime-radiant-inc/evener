@@ -43,6 +43,7 @@ and should not be presented as reproduced production incidents.
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
 | [C15](#c15-session-actions-after-a-clear-elsewhere) | Medium | An action on Android can change the conversation that replaced the one on screen | S03, S05, S08 |
 | [C16](#c16-list-actions-after-a-forced-stop) | Low | After a forced stop, another client cannot rename the session from its list until it opens a session | S02, S03, S05 |
+| [C17](#c17-the-reason-a-session-cannot-start) | Medium | A message to a session that cannot start waits without a reason | S03, S11 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | A child whose saved metadata is damaged is closed instead of waiting for repair | S08, S12, S13 |
@@ -535,6 +536,27 @@ with the stop, [Rename](../../cmd/evener-hub/app_rename.go) asks it, and only a
 session's read calls `renewSessionConnection`.
 
 **Discuss.** Whether reading the list renews the connection as well.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
+
+### C17 The reason a session cannot start
+
+**Current behavior.** A message to a stopped session that cannot start, for
+example because one of its own files is damaged, stays an unsent one and is
+[offered again](message-recovery.md#while-a-stopped-session-cannot-start). The
+person can take it back, but nothing in the conversation says why it waits. Both
+phones show it as being sent, for as long as the cause lasts, and the browser as
+waiting for the hub, although the hub answers. Only the session list marks the
+session as failed.
+
+**Evidence.** The hub's refusal carries the reason. The browser keeps only which
+message was refused last (`transientRefusalPaces` in
+[threads.ts](../../cmd/evener-hub/frontend/src/stores/threads.ts)), and the
+phones keep the message as one that has not gone out.
+
+**Discuss.** Whether the waiting message names the reason, in the place where a
+refused message already shows one, while it goes on being offered.
 
 **When discussed.** Record the accepted behavior with its acceptance scenario
 here.
