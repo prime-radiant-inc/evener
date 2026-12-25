@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
@@ -63,6 +64,9 @@ func TestWithCommunicateOutputSchema(t *testing.T) {
 		def := findToolDef(q, "communicate")
 		if def == nil {
 			t.Fatal("communicate tool missing")
+		}
+		if !q.HasCommunicateOutputOverride() || p.HasCommunicateOutputOverride() {
+			t.Error("only the bound profile is marked as overridden")
 		}
 		params := def.Parameters
 		props := params["properties"].(map[string]any)
@@ -183,6 +187,9 @@ func TestWithCommunicateOutputSchema(t *testing.T) {
 		if len(q.toolDefs) != 1 || q.toolDefs[0].Name != "shell" {
 			t.Error("profile mutated unexpectedly")
 		}
+		if q.HasCommunicateOutputOverride() {
+			t.Error("a profile with no communicate tool must not be marked as overridden")
+		}
 	})
 
 	t.Run("communicate no parameters", func(t *testing.T) {
@@ -194,6 +201,9 @@ func TestWithCommunicateOutputSchema(t *testing.T) {
 		if q.toolDefs[0].Parameters != nil {
 			t.Error("parameters mutated unexpectedly")
 		}
+		if q.HasCommunicateOutputOverride() {
+			t.Error("nothing was bound, so the profile must not be marked as overridden")
+		}
 	})
 
 	t.Run("communicate no properties", func(t *testing.T) {
@@ -204,6 +214,9 @@ func TestWithCommunicateOutputSchema(t *testing.T) {
 		}
 		if q.toolDefs[0].Parameters["properties"] != nil {
 			t.Error("properties mutated unexpectedly")
+		}
+		if q.HasCommunicateOutputOverride() {
+			t.Error("nothing was bound, so the profile must not be marked as overridden")
 		}
 	})
 
@@ -269,6 +282,9 @@ func TestWithAllowedDecisions(t *testing.T) {
 		def := findToolDef(q, "communicate")
 		if def == nil {
 			t.Fatal("communicate tool missing")
+		}
+		if !q.HasCommunicateOutputOverride() || p.HasCommunicateOutputOverride() {
+			t.Error("only the profile bound to decisions is marked as overridden")
 		}
 		params := def.Parameters
 		props := params["properties"].(map[string]any)
@@ -387,6 +403,32 @@ func TestWithAllowedDecisions(t *testing.T) {
 		}
 	})
 
+	// Decisions need an output.properties map to land in. Without one the
+	// communicate definition is left exactly as it was and the profile is not
+	// marked as having bound a decision enum.
+	t.Run("a communicate tool with nowhere for a decision is left unbound", func(t *testing.T) {
+		for name, params := range map[string]map[string]any{
+			"no parameters":         nil,
+			"no properties":         {"type": "object"},
+			"no output":             {"properties": map[string]any{}},
+			"output not a map":      {"properties": map[string]any{"output": "scalar"}},
+			"output has no schema":  {"properties": map[string]any{"output": map[string]any{}}},
+			"output not an object":  {"properties": map[string]any{"output": []any{"x"}}},
+			"output properties nil": {"properties": map[string]any{"output": map[string]any{"properties": "bad"}}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				p := &Profile{toolDefs: []llm.ToolDefinition{{Name: "communicate", Parameters: params}}}
+				q := WithAllowedDecisions(p, []string{"approve", "reject"})
+				if q.HasCommunicateOutputOverride() {
+					t.Error("nothing was bound, so the profile must not be marked as overridden")
+				}
+				if !reflect.DeepEqual(q.toolDefs, p.toolDefs) {
+					t.Errorf("communicate changed: %#v, want %#v", q.toolDefs, p.toolDefs)
+				}
+			})
+		}
+	})
+
 	t.Run("marshal error in parameters", func(t *testing.T) {
 		p := &Profile{toolDefs: []llm.ToolDefinition{{Name: "communicate", Parameters: map[string]any{
 			"type":       "object",
@@ -449,8 +491,12 @@ func TestProfileGetters(t *testing.T) {
 		t.Errorf("ConfiguredCheapModel unconfigured = %q", got)
 	}
 
-	// CheapProvider with nil profile
 	var nilProfile *Profile
+	if got := nilProfile.ConfiguredCheapModel(); got != "" {
+		t.Errorf("ConfiguredCheapModel nil = %q", got)
+	}
+
+	// CheapProvider with nil profile
 	if got := nilProfile.CheapProvider(); got != "" {
 		t.Errorf("CheapProvider nil = %q", got)
 	}
@@ -470,9 +516,10 @@ func TestWithCheapModel(t *testing.T) {
 
 	t.Run("empty ref", func(t *testing.T) {
 		p := NewOpenAIProfile("gpt-5.5")
-		q := WithCheapModel(p, "")
-		if q.ConfiguredCheapModel() != p.ConfiguredCheapModel() {
-			t.Error("cheap model changed")
+		for _, ref := range []string{"", " "} {
+			if q := WithCheapModel(p, ref); q != p {
+				t.Errorf("WithCheapModel(%q) returned a new profile, want the same one", ref)
+			}
 		}
 	})
 
@@ -481,6 +528,30 @@ func TestWithCheapModel(t *testing.T) {
 		q := WithCheapModel(p, "  model  ")
 		if q.ConfiguredCheapModel() != "model" {
 			t.Errorf("ConfiguredCheapModel = %q, want model", q.ConfiguredCheapModel())
+		}
+		if q.CheapModel() != "model" {
+			t.Errorf("a configured cheap model wins over the curated one: %q", q.CheapModel())
+		}
+	})
+
+	t.Run("bare model stays on the main instance", func(t *testing.T) {
+		p := NewOpenAIProfile("gpt-5.5")
+		q := WithCheapModel(p, "cheap-model")
+		if q.CheapProvider() != p.ID() || q.ConfiguredCheapModel() != "cheap-model" || q.CheapModelRefString() != "cheap-model" {
+			t.Errorf("bare ref = %q/%q/%q", q.CheapProvider(), q.ConfiguredCheapModel(), q.CheapModelRefString())
+		}
+		if p.ConfiguredCheapModel() != "" {
+			t.Error("the original profile gained a cheap model")
+		}
+	})
+
+	t.Run("qualified ref splits on the first slash", func(t *testing.T) {
+		q := WithCheapModel(NewOpenAIProfile("gpt-5.5"), "other/deep/model")
+		if provider, model := q.CheapModelRef(); provider != "other" || model != "deep/model" {
+			t.Errorf("CheapModelRef = %q, %q; want other, deep/model", provider, model)
+		}
+		if q.CheapModelRefString() != "other/deep/model" {
+			t.Errorf("CheapModelRefString = %q, want other/deep/model", q.CheapModelRefString())
 		}
 	})
 }
@@ -539,6 +610,20 @@ func TestDeepCopyJSONMap(t *testing.T) {
 			t.Fatal("expected error for unmarshalable value")
 		}
 	})
+
+	t.Run("encoder failure reaches the caller", func(t *testing.T) {
+		withProfileJSON(t, failingMarshal(func(any) bool { return true }), nil)
+		if cp, err := deepCopyJSONMap(map[string]any{"a": "b"}); !errors.Is(err, errInjectedJSON) || cp != nil {
+			t.Fatalf("deepCopyJSONMap = %v, %v; want the encoder's error and no copy", cp, err)
+		}
+	})
+
+	t.Run("decoder failure reaches the caller", func(t *testing.T) {
+		withProfileJSON(t, nil, failingUnmarshal(func([]byte) bool { return true }))
+		if cp, err := deepCopyJSONMap(map[string]any{"a": "b"}); !errors.Is(err, errInjectedJSON) || cp != nil {
+			t.Fatalf("deepCopyJSONMap = %v, %v; want the decoder's error and no copy", cp, err)
+		}
+	})
 }
 
 func TestToStringSlice(t *testing.T) {
@@ -564,6 +649,120 @@ func TestToStringSlice(t *testing.T) {
 	}
 }
 
+var errInjectedJSON = errors.New("injected json fault")
+
+// withProfileJSON replaces the JSON encoder and decoder the schema decorators
+// copy tool definitions with, for the test's duration. A nil argument keeps
+// the real one. Tests that use it must not run in parallel.
+func withProfileJSON(t *testing.T, marshal func(any) ([]byte, error), unmarshal func([]byte, any) error) {
+	t.Helper()
+	oldMarshal, oldUnmarshal := profileJSONMarshal, profileJSONUnmarshal
+	t.Cleanup(func() { profileJSONMarshal, profileJSONUnmarshal = oldMarshal, oldUnmarshal })
+	if marshal != nil {
+		profileJSONMarshal = marshal
+	}
+	if unmarshal != nil {
+		profileJSONUnmarshal = unmarshal
+	}
+}
+
+// failingMarshal encodes for real and then reports errInjectedJSON for the
+// values fail accepts. The encoding is returned alongside the error, so a
+// caller that ignores the error carries on with good bytes and the fault shows
+// up as a changed result.
+func failingMarshal(fail func(any) bool) func(any) ([]byte, error) {
+	return func(v any) ([]byte, error) {
+		b, err := json.Marshal(v)
+		if err == nil && fail(v) {
+			err = errInjectedJSON
+		}
+		return b, err
+	}
+}
+
+// failingUnmarshal decodes for real and then reports errInjectedJSON for the
+// inputs fail accepts, leaving the decoded value in place for the same reason.
+func failingUnmarshal(fail func([]byte) bool) func([]byte, any) error {
+	return func(b []byte, v any) error {
+		if err := json.Unmarshal(b, v); err != nil {
+			return err
+		}
+		if fail(b) {
+			return errInjectedJSON
+		}
+		return nil
+	}
+}
+
+// communicateWithOutput is a communicate definition that has an output schema
+// to replace or decorate.
+func communicateWithOutput() llm.ToolDefinition {
+	return llm.ToolDefinition{Name: "communicate", Parameters: map[string]any{
+		"properties": map[string]any{"output": map[string]any{"properties": map[string]any{}}},
+	}}
+}
+
+// A failure in any of the four JSON copies replaceCommunicateOutputSchema makes
+// (the parameters out and back, the output schema out and back) reaches the
+// caller as an error instead of a definition with an unspliced or half-spliced
+// output schema. Each fault is injected at one copy only.
+func TestReplaceCommunicateOutputSchemaReportsEachCopyFailure(t *testing.T) {
+	outputSchema := map[string]any{"faultMarker": true}
+	isOutputSchema := func(v any) bool { m, _ := v.(map[string]any); return m["faultMarker"] != nil }
+	isOutputSchemaJSON := func(b []byte) bool { return strings.Contains(string(b), "faultMarker") }
+	for _, tc := range []struct {
+		name      string
+		marshal   func(any) ([]byte, error)
+		unmarshal func([]byte, any) error
+	}{
+		{"parameters encode", failingMarshal(func(v any) bool { return !isOutputSchema(v) }), nil},
+		{"parameters decode", nil, failingUnmarshal(func(b []byte) bool { return !isOutputSchemaJSON(b) })},
+		{"output schema encode", failingMarshal(isOutputSchema), nil},
+		{"output schema decode", nil, failingUnmarshal(isOutputSchemaJSON)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withProfileJSON(t, tc.marshal, tc.unmarshal)
+			td := communicateWithOutput()
+			got, applied, err := replaceCommunicateOutputSchema(td, outputSchema)
+			if !errors.Is(err, errInjectedJSON) || applied {
+				t.Fatalf("applied=%v err=%v; want the copy's error and no binding", applied, err)
+			}
+			if out := got.Parameters["properties"].(map[string]any)["output"].(map[string]any); out["faultMarker"] != nil {
+				t.Fatalf("the output schema was spliced despite the failure: %v", out)
+			}
+		})
+	}
+}
+
+// A decision enum is only bound when the parameters copied cleanly; a failed
+// copy leaves the communicate definition as it was and the profile unmarked.
+func TestWithAllowedDecisionsLeavesCommunicateAloneOnCopyFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		marshal   func(any) ([]byte, error)
+		unmarshal func([]byte, any) error
+	}{
+		{"encode", failingMarshal(func(any) bool { return true }), nil},
+		{"decode", nil, failingUnmarshal(func([]byte) bool { return true })},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewOpenAIProfile("gpt-5.5")
+			before, _ := json.Marshal(findToolDef(p, "communicate"))
+			withProfileJSON(t, tc.marshal, tc.unmarshal)
+			q := WithAllowedDecisions(p, []string{"ship", "hold"})
+			if q.HasCommunicateOutputOverride() {
+				t.Error("a failed copy must not mark the profile as overridden")
+			}
+			if _, bound := communicateOutputProperties(t, q)["decision"]; bound {
+				t.Error("a decision enum was bound despite the failed copy")
+			}
+			if after, _ := json.Marshal(findToolDef(q, "communicate")); !bytes.Equal(before, after) {
+				t.Errorf("communicate changed\n got=%s\nwant=%s", after, before)
+			}
+		})
+	}
+}
+
 // compileToolParameters compiles a tool parameter schema so a test can
 // validate argument maps against it, the same check a registry applies.
 func compileToolParameters(t *testing.T, params map[string]any) *jsonschema.Schema {
@@ -584,26 +783,29 @@ func compileToolParameters(t *testing.T, params map[string]any) *jsonschema.Sche
 	return schema
 }
 
-// The configured cheap model's window comes from its own registry row; with
-// no cheap model configured, or one the registry does not know, there is none.
+// The configured cheap model's window and input cap come from its own registry
+// row; with no cheap model configured, or one the registry has no row for,
+// there is none.
 func TestCheapContextWindowSize(t *testing.T) {
-	if got := NewOpenAIProfile("gpt-5.5").CheapContextWindowSize(); got != 0 {
+	r := fixtureRegistryWith(t, map[string]registry.Provider{"gw": gatewayProvider(map[string]registry.Model{
+		"tiny": {Caps: registry.Caps{ContextWindow: new(32_000), MaxInputTokens: new(30_000)}},
+	})})
+	main := mustResolve(t, r, "gw/glm-5")
+	if got := main.CheapContextWindowSize(); got != 0 {
 		t.Fatalf("no cheap model configured: window = %d, want 0", got)
 	}
-	if got := NewOpenAIProfile("gpt-5.5").CheapMaxInputTokens(); got != 0 {
+	if got := main.CheapMaxInputTokens(); got != 0 {
 		t.Fatalf("no cheap model configured: input cap = %d, want 0", got)
 	}
-	mini := NewOpenAIProfile("gpt-5-mini")
-	if got := WithCheapModel(NewOpenAIProfile("gpt-5.5"), "gpt-5-mini").CheapMaxInputTokens(); got != mini.MaxInputTokens() {
-		t.Fatalf("cheap model input cap = %d, want gpt-5-mini's %d", got, mini.MaxInputTokens())
+	cheap := WithCheapModel(main, "tiny")
+	if got := cheap.CheapContextWindowSize(); got != 32_000 {
+		t.Fatalf("cheap model window = %d, want the tiny row's 32000", got)
 	}
-	if mini.ContextWindowSize() <= 0 {
-		t.Skip("the embedded registry names no window for openai/gpt-5-mini")
+	if got := cheap.CheapMaxInputTokens(); got != 30_000 {
+		t.Fatalf("cheap model input cap = %d, want the tiny row's 30000", got)
 	}
-	if got := WithCheapModel(NewOpenAIProfile("gpt-5.5"), "gpt-5-mini").CheapContextWindowSize(); got != mini.ContextWindowSize() {
-		t.Fatalf("cheap model window = %d, want gpt-5-mini's %d", got, mini.ContextWindowSize())
-	}
-	if got := WithCheapModel(NewOpenAIProfile("gpt-5.5"), "no-such-model-anywhere").CheapContextWindowSize(); got != 0 {
+	unknown := WithCheapModel(main, "no-such-model-anywhere")
+	if got := unknown.CheapContextWindowSize(); got != 0 {
 		t.Fatalf("unknown cheap model: window = %d, want 0", got)
 	}
 }
