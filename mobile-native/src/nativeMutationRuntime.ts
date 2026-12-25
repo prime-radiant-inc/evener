@@ -639,6 +639,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			if (pruned.length > 0) this.#notifyStorageChange([lease.targetKey]);
 			if (!this.#isCurrentRead(lease)) return "stale";
 		} else {
+			await this.#dispatcher.settleUnansweredStops(response, () => this.storage.listOutbox(lease.targetKey));
 			const records = await this.storage.listOutbox(lease.targetKey);
 			if (!this.#isCurrentRead(lease)) return "stale";
 			for (const record of records) {
