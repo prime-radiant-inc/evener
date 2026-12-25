@@ -530,6 +530,7 @@ public final class ThreadStore {
                 identity: ReadIdentity(bootGeneration: checkpoint.bootGeneration, epoch: checkpoint.epoch, snapshot: checkpoint.snapshot),
                 appliedGeneration: 0, issuedGeneration: answer.requestGeneration, turns: checkpoint.turns)
             fields.history?.observedPages = checkpoint.observedPages ?? []
+            if let held = model { fields.keepWaitingInput(of: held) }
             state = ThreadSyncState(model: fields)
         }
         readLanded(read, answer)
@@ -657,6 +658,8 @@ public final class ThreadStore {
 
     private func replace(with fresh: ThreadSyncState) {
         issuedWithoutHistory = max(issuedWithoutHistory, fresh.model.history?.issuedGeneration ?? 0)
+        var fresh = fresh
+        if let held = state?.model { fresh.update { $0.keepWaitingInput(of: held) } }
         state = fresh
     }
 
