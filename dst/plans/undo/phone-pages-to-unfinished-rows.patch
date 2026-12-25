@@ -1,0 +1,11 @@
+--- a/mobile-native/src/conversation/services/conversation.ts
++++ b/mobile-native/src/conversation/services/conversation.ts
+@@ -862,7 +862,7 @@ export function createConversationService<ReadLease = unknown>(
+ 
+ 		async rowsAt(incarnation, positions) {
+ 			const threadRef = requireRef();
+-			if (client.initializeResult?.features?.historyOutlineV1 !== true) return null;
++			if (client.initializeResult?.features?.historyOutlineV1 !== undefined) return null;
+ 			try {
+ 				return await client.request("evener/thread/history/items/fetch", { ref: threadRef, incarnation, positions });
+ 			} catch (error) {
