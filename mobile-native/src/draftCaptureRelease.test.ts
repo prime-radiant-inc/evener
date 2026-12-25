@@ -64,6 +64,12 @@ function phone() {
 		get app() {
 			return app;
 		},
+		/** Another connection holds the draft database, so SQLite itself refuses. */
+		lockDrafts() {
+			const other = openSqliteSyncDouble(join(directory, "drafts.sqlite")).database;
+			other.exec("BEGIN EXCLUSIVE");
+			return { unlock: () => other.close() };
+		},
 		async relaunch() {
 			await kill();
 			app = launch();
@@ -242,6 +248,49 @@ describe("a send the app died on before the draft confirmed it", () => {
 		expect(reading.mock.calls.length).toBeGreaterThan(1);
 		expect(p.app.repository.read(session)).toEqual({ draft: "newer", unconfirmed: null });
 		expect(document.getSnapshot().record.draft).toBe("newer");
+	});
+
+	test.each([
+		["text that is no JSON", "UPDATE drafts SET composer = '{'"],
+		["a value of another shape", "UPDATE drafts SET released_recovery_ids = '5'"],
+		[
+			"images this app does not know",
+			'INSERT INTO draft_image_sets VALUES (\'hub\', \'session\', \'[{"id":"a","marker":1,"mediaType":"video/x"}]\', \'[]\')',
+		],
+		[
+			"an image whose bytes are gone",
+			'INSERT INTO draft_image_sets VALUES (\'hub\', \'session\', \'[{"id":"a","marker":1,"mediaType":"image/png"}]\', \'[]\')',
+		],
+	])("settles the message, and sends the next, when the draft holds %s", async (_damage, sql) => {
+		const p = phone();
+		await dieAfterAdmission(p);
+		p.app.drafts.database.exec(sql);
+		const damaged = p.app.drafts.database.prepare("SELECT * FROM drafts").all();
+		await admit(p, "m2", {});
+		const [first, second] = await rows(p);
+		const client = hub();
+		await settle(p, client, read("session", [first.clientMutationId]));
+		await vi.waitFor(async () => expect(await rows(p)).toEqual([]));
+		expect(client.calls.map(({ params }) => (params as { clientMutationId?: string }).clientMutationId)).toEqual([
+			second.clientMutationId,
+		]);
+		// What the app cannot understand it leaves as it was.
+		expect(p.app.drafts.database.prepare("SELECT * FROM drafts").all()).toEqual(damaged);
+	});
+
+	test("keeps the message while the draft database is locked, and settles both once it is free", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const p = phone();
+		await dieAfterAdmission(p);
+		const [row] = await rows(p);
+		const recorded = read("session", [row.clientMutationId]);
+		const other = p.lockDrafts();
+		await expect(settle(p, hub(), recorded)).rejects.toThrow();
+		expect(await rows(p)).toHaveLength(1);
+		other.unlock();
+		await settle(p, hub(), recorded);
+		expect(await rows(p)).toEqual([]);
+		expect(p.app.repository.read(session)).toEqual(cleared);
 	});
 
 	test("releases the draft as the session opens, before anything could be sent", async () => {
