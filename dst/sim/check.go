@@ -261,6 +261,18 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 			if d := diffRows(f.Rows, p.Rows); d != "" {
 				w.fault("disagree", fmt.Sprintf("chat %d in a fresh client and in %s (%d and %d rows): %s", c.Slot, id, len(f.Rows), len(p.Rows), d))
 			}
+			var there []string
+			for _, y := range slices.Concat(p.Rows, p.Pending) {
+				there = append(there, markersIn(y.Text)...)
+			}
+			there = append(there, markersIn(p.Draft.Text)...)
+			for _, y := range f.Pending {
+				for _, m := range markersIn(y.Text) {
+					if !slices.Contains(there, m) {
+						w.fault("hidden", fmt.Sprintf("message %s of chat %d waits (%s) in a fresh client, but %s does not show it", m, c.Slot, y.State, id))
+					}
+				}
+			}
 		}
 		r.survey(c, len(all) == 1)
 	}
