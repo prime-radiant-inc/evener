@@ -281,16 +281,19 @@ test("a note due while the session takes none shows no error and is saved when i
   await user.tab();
   const closed = { ...model, resumeRequired: true };
   act(() => threadsStore.setState({ threads: new Map([[model.ref, closed]]) }));
+  expect(screen.queryByTestId("shared-notes-unsaved")).toBeNull();
   await advance(10_000);
   // Closing and reopening the panel leaves the wait and its words alone.
   panel.unmount();
   render(<LivePanel sessionRef={model.ref} />);
   expect(screen.getByTestId("shared-notes-human").textContent).toBe("kept sentinel");
   expect(screen.queryByTestId("shared-notes-error")).toBeNull();
+  expect(screen.getByTestId("shared-notes-unsaved")).toBeTruthy();
   expect(seen).toHaveLength(0);
 
   act(() => threadsStore.setState({ threads: new Map([[model.ref, model]]) }));
   await flushIndexedDBUntil(() => screen.queryByTestId("shared-notes-saved") !== null);
+  expect(screen.queryByTestId("shared-notes-unsaved")).toBeNull();
   await advance(60_000);
   expect(seen).toHaveLength(1);
   expect(seen[0]).toMatchObject({ ref: model.ref, note: "kept sentinel" });
@@ -338,6 +341,11 @@ test("a panel closed and reopened while its note waits for the connection keeps 
   render(<LivePanel sessionRef={model.ref} />);
   expect(editor().value).toBe("kept sentinel");
   expect(screen.queryByTestId("shared-notes-error")).toBeNull();
+  expect(screen.getByTestId("shared-notes-unsaved")).toBeTruthy();
+  await user.click(editor());
+  expect(screen.queryByTestId("shared-notes-unsaved")).toBeNull();
+  await user.tab();
+  await advance(10_000);
   expect(seen).toHaveLength(0);
 
   act(() => fake.emitStateChange("ready"));
