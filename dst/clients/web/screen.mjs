@@ -271,7 +271,10 @@ function rootOf(page, name) {
 const isNav = (el) => el.localName === "nav";
 const read = (page, name) => lines(rootOf(page, name), isNav);
 // How many parts of the page called `name` are folded.
-const folded = (page, name) => findAll(rootOf(page, name), "details", (el) => !el.open).length;
+const folded = (page, name) => {
+  const root = rootOf(page, name);
+  return root === null ? 0 : findAll(root, "details", (el) => !el.open).length;
+};
 
 // Opens the page called `name`, brings `more` times more of it on screen, and leaves it open. Answers with what is in
 // the way, or null.
