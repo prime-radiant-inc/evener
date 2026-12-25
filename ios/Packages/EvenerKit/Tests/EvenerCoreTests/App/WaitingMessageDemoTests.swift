@@ -51,8 +51,12 @@ struct WaitingMessageDemoTests {
 
         try await scope.composer.remove(row)
 
-        try await settled("the queue empties") { scope.thread.model?.queue?.depth == 0 }
-        #expect(scope.transcript.pending.shown.allSatisfy { $0.text != row.text })
+        // The hub's queue and what became of its messages are two frames, and
+        // until the second one the message still waits.
+        try await settled("the message leaves the queue and the screen") {
+            scope.thread.model?.queue?.depth == 0
+                && scope.transcript.pending.shown.allSatisfy { $0.text != row.text }
+        }
     }
 
     @Test func editingAQueuedMessageBringsItBackToTheDraft() async throws {
