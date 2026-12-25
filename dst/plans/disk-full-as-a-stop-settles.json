@@ -1,0 +1,76 @@
+{
+ "name": "disk-full-as-a-stop-settles",
+ "guards": "^(stuck|lost|disagree|repeated|harness)",
+ "seed": 1171136,
+ "yield": 5,
+ "think": 20000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 59,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say 3 129]"
+  },
+  {
+   "at": 20666,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 20682,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [load job_watch] [timer 64] [timer 65] [delegate 1 250] [run 472] [say 2 174]"
+  },
+  {
+   "at": 21037,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m3 [say]"
+  },
+  {
+   "at": 21165,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m4 [say 2 161]",
+   "mode": "steer"
+  },
+  {
+   "at": 21185,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m5 [load job_watch] [timer 67] [timer 60] [broken 1] [say]",
+   "mode": "steer"
+  },
+  {
+   "at": 60833,
+   "do": "remove",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 60842,
+   "do": "full",
+   "n": 1025,
+   "for": 1807
+  }
+ ],
+ "uses": [
+  "settings",
+  "watch"
+ ],
+ "settings": "context_strategy = \"ooda\"\n",
+ "wake": true
+}
