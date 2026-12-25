@@ -315,7 +315,7 @@ crash-sim-guards: crash-sim-build
 ## most CRASH_SIM_LIMIT. Every failure replays from its seed.
 ## proves: For these seeds nothing was lost, repeated, out of order, stuck or
 ##   shown differently by two clients.
-## trigger: Nightly crash-simulator workflow; local search.
+## trigger: Crash-simulator workflow started by hand; local search.
 ## requires: The same as crash-sim-plans.
 ## fails-when: Any run ends with a problem.
 crash-sim: crash-sim-build

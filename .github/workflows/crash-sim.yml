@@ -93,8 +93,11 @@ jobs:
         run: sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim-plans CRASH_SIM_MISSED="$MISSED"
 
       # Whatever the plans showed: a plan that needs a new seed must not cost the search.
+      # It runs when somebody starts the workflow by hand. To search every night as
+      # well, make this condition the one of the step after it.
       - name: Search with new seeds
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        id: search
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
         env:
           SEED: ${{ inputs.seed || github.run_id }}
           MINUTES: ${{ inputs.minutes || '60' }}
@@ -110,7 +113,7 @@ jobs:
         run: sudo env "PATH=$PATH" "HOME=$HOME" "SWIFT_ROOT=$GITHUB_WORKSPACE/.build/swift" make crash-sim-guards CRASH_SIM_JOBS=4
 
       - name: Keep the results
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && steps.search.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crash-sim-${{ github.run_id }}-${{ github.run_attempt }}

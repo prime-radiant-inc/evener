@@ -141,7 +141,7 @@ or with the kind of `line` that a write holds, instead of counted disk writes, s
 still means the same after the code has changed. A plan with `guards` also fails when one of its steps came to nothing: a fault
 that struck nobody, a moment that never came (see below). `dst/plans/open` holds plans of
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
-seeds, as the nightly CI run does.
+seeds. CI does that only when somebody starts the workflow `Crash simulator` by hand.
 
 A plan can name, under `undo`, what takes its repair out again: a patch in `dst/plans/undo`
 or a case of `dst/recall`. `make crash-sim-guards` (`dstrecall -plans dst/plans`) builds the
