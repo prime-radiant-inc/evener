@@ -27,7 +27,7 @@ export async function toBoard(phone) {
 
 export async function open(phone, { session: ref }) {
   if (refOf(phone) === ref) return taken;
-  if (!(await toBoard(phone))) return refused("the session list cannot be reached");
+  if (!(await toBoard(phone))) return refused(`the session list cannot be reached from ${phone.route?.name}`);
   const row = () => (phone.screen === null ? null : find(phone.screen, (el) => isRow(el) && rowOf(el)?.row.ref === ref));
   if (row() !== null) await phone.press(row());
   else {

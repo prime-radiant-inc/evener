@@ -220,6 +220,8 @@ async function press(page, { testid, label }) {
 
 // ---- starting a session ----
 
+// How long a person waits for a form that says it is still working out its defaults, over a slow line.
+const SETTLING = 30_000;
 // Without a text it presses Start for what the form already holds.
 async function start(page, { text, images = [], host, cwd, model }) {
   const { document: doc, realm } = page;
@@ -241,7 +243,7 @@ async function start(page, { text, images = [], host, cwd, model }) {
   }
   // The form settles what the directory implies (access, default model) before a person reads and submits it.
   const resolving = () => find(doc, "[data-testid=spawn-effective-access]")?.getAttribute("data-state") === "pending";
-  await realm.until(() => !resolving(), PATIENCE);
+  await realm.until(() => !resolving(), SETTLING);
   if (model !== undefined || find(doc, "[data-testid=spawn-model-slot]")?.getAttribute("data-state") === "required") {
     const reason = await manage.chooseModel(page, find(doc, "[data-testid=spawn-model-trigger]"), model);
     if (reason !== null) return refused(reason);
