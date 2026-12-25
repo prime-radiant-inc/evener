@@ -1021,15 +1021,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 		const binding = captureBinding();
 		const service = boundService;
 		if (binding === null) {
-			// A resume that is still opening can still receive a frame that needs
-			// the canonical read (a newer-epoch resync invalidates the retained
-			// history). Its binding is not schedulable yet, but the need is real:
-			// remember it and drain it when the resume settles, or the store opens
-			// on invalidated history with nothing scheduled to repair it.
-			const current = storeGet?.();
-			if (current !== undefined && current.ref === ref && current.status === "opening") {
-				deferredRereadRef = ref;
-			}
+			deferReread(ref);
 			return;
 		}
 		if (service === null) return;
@@ -1048,6 +1040,15 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 	// The ref whose reread was requested while a resume was opening. Drained
 	// exactly once, when that resume commits.
 	let deferredRereadRef: string | null = null;
+
+	// A resume that is still opening can already need another canonical read: a
+	// newer-epoch resync invalidates the retained history, or storage that failed
+	// at the resume's read works again. Its binding is not schedulable yet, but
+	// the need is real, so it is remembered until the resume settles.
+	function deferReread(ref: string): void {
+		const current = storeGet?.();
+		if (current?.ref === ref && current.status === "opening") deferredRereadRef = ref;
+	}
 
 	// One frame about the open thread: a frame that owes the store a reread
 	// (frameOwesReread) requests the one shared reread first, then the
@@ -2940,7 +2941,11 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 
 			ensureLatest() {
 				const binding = captureBinding();
-				if (binding === null) return Promise.resolve();
+				if (binding === null) {
+					const { ref } = get();
+					if (ref !== null) deferReread(ref);
+					return Promise.resolve();
+				}
 				// Requested authority is not authority: drop `ready` now, and let only
 				// the accepted publication below restore it.
 				markLatest("reading");
