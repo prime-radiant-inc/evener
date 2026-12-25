@@ -293,7 +293,14 @@ export async function survey(phone, of, open) {
 }
 
 // The screen in front, without the messages and the composer, whose controls come and go with its focus.
-const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card");
+const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isJump(el, screen));
+// What came below while the reader stands above the end of the conversation counts for this phone alone.
+function isJump(el, screen) {
+  if (el.type !== "Pressable" || !/^\d+ new below\b/.test(labelOf(el))) return false;
+  const { scroller } = transcript(screen)?.props ?? {};
+  return scroller !== undefined && scroller.offset < scroller.end;
+}
+
 async function list(s) {
   const { phone } = s;
   if (s.wants("sessions")) await s.read("sessions", () => (phone.route?.name === "Sessions" ? phone.screen : null));
@@ -302,14 +309,14 @@ async function list(s) {
 async function session(s) {
   const { phone, regions } = s;
   const at = () => (phone.route?.name === "Conversation" ? phone.screen : null);
-  const isTranscript = (el) => el === transcript(at());
+  const isBeside = (el) => el === transcript(at()) || isJump(el, at());
   if (s.wants("session")) {
     // The composer shows its controls once it is touched.
     const field = find(at(), testId("composer-message"))?.props.input;
     const focused = field !== undefined && phone.device.focused === field;
     field?.focus();
     await phone.settled();
-    await s.read("session", at, isTranscript);
+    await s.read("session", at, isBeside);
     if (!focused) field?.blur();
     await phone.settled();
   }
