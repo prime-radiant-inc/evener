@@ -1291,26 +1291,6 @@ test("a message behind a lost Stop goes once its session can be read again", asy
 	await runtime.stop();
 });
 
-test("a message with no answer keeps its place when no daemon runs its session", async () => {
-	const { runtime, client, read, sent } = await loseStop();
-	client.on("turn/interrupt", appliedReceipt);
-	client.on("turn/start", () => {
-		throw new Error("connection lost");
-	});
-	await runtime.submit(request("send"));
-	await read(readResponse("ref-1", { status: "active" }));
-	await vi.waitFor(async () =>
-		expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "submitting", attempted: true }),
-	);
-	await runtime.submit(request("send"));
-	await read(savedRead());
-	await runtime.connectionReady();
-	expect(await runtime.storage.getOutbox("mutation-3")).toMatchObject({ state: "blockedUnknown" });
-	expect(await runtime.storage.getOutbox("mutation-4")).toMatchObject({ state: "submitting", attempted: false });
-	expect(sent("turn/start")).toEqual(["mutation-3"]);
-	await runtime.stop();
-});
-
 test.each([
 	["the live read failed", savedRead({ servedFrom: "saved-index", fallbackReason: "live-read-failed" })],
 	["the hub sends no serving facts", savedRead({})],
