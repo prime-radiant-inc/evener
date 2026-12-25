@@ -29,16 +29,20 @@ public final class QuestionStore {
 
     @ObservationIgnored private let source: any MutationThreadSource
     private(set) var missingBodies: [ThreadItemPosition] = []
-    @ObservationIgnored private let send: @MainActor (String) throws -> Void
+    @ObservationIgnored private let send: @MainActor (String) throws -> String?
     /// Keys whose answers this phone sent. They stay hidden even while the
     /// ask_user item is still the newest thing in the transcript, until the
-    /// reply's echo moves the resolution boundary past them.
+    /// reply's echo moves the resolution boundary past them, unless the
+    /// person takes the reply back before it leaves the phone.
     @ObservationIgnored private var sentKeys: Set<AskQuestion.ID> = []
+    /// The answers each sent reply carried, by the reply's message id.
+    @ObservationIgnored private var sentAnswers: [String: [AskQuestion.ID: AskAnswer]] = [:]
     @ObservationIgnored private var mintedBatches = 0
 
-    /// `send` writes the composed reply as the person's own message; the
-    /// composer's `sendText` is the production one.
-    public init(source: any MutationThreadSource, send: @escaping @MainActor (String) throws -> Void) {
+    /// `send` writes the composed reply as the person's own message and
+    /// returns that message's id; the composer's `sendText` is the production
+    /// one.
+    public init(source: any MutationThreadSource, send: @escaping @MainActor (String) throws -> String?) {
         self.source = source
         self.send = send
     }
@@ -128,8 +132,9 @@ public final class QuestionStore {
         guard let index = batches.firstIndex(where: { $0.id == batchID }), !batches[index].sending else { return .stale }
         guard let text = reply(for: batchID) else { return .notReady }
         batches[index].sending = true
+        let messageID: String?
         do {
-            try send(text)
+            messageID = try send(text)
         } catch {
             if let index = batches.firstIndex(where: { $0.id == batchID }) { batches[index].sending = false }
             return .failed
@@ -137,10 +142,21 @@ public final class QuestionStore {
         let batch = batches[index]
         let keys = Set(batch.questions.map(\.key))
         sentKeys.formUnion(keys)
+        if let messageID { sentAnswers[messageID] = answers.filter { keys.contains($0.key) } }
         answers = answers.filter { !keys.contains($0.key) }
         activeKey[batchID] = nil
         batches.remove(at: index)
         return .sent
+    }
+
+    /// Offers again, with the answers it gave, what a reply answered that the
+    /// person took back before it left the phone, as far as the session still
+    /// waits for it. A message that carried no answers changes nothing.
+    func takeBack(_ messageID: String) {
+        guard let given = sentAnswers.removeValue(forKey: messageID) else { return }
+        sentKeys.subtract(given.keys)
+        answers.merge(given) { _, taken in taken }
+        reconcile()
     }
 
     private func isSending(_ key: AskQuestion.ID) -> Bool {

@@ -151,7 +151,7 @@ export function sendQueueDecisionFor(
   const decision = sendQueueGate({
     statusType: target.status.type,
     capabilities: target.capabilities,
-    hasPendingSend: pendingSend,
+    pendingSend,
     connected: true,
     recovery: browserSendRecovery(recoveryFence(target, restartObligated, signals)),
     policy: hasForeignHarness(target)

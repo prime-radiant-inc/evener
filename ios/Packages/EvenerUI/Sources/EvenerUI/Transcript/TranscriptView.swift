@@ -102,7 +102,7 @@ private struct TranscriptWaiting: View {
             if !pending.isEmpty {
                 VStack(spacing: 12) {
                     ForEach(pending) {
-                        PendingBubble(pending: $0, model: scope.thread.model)
+                        PendingBubble(pending: $0, model: scope.thread.model, composer: scope.composer)
                     }
                 }
                 .padding(Metrics.pageMargin)

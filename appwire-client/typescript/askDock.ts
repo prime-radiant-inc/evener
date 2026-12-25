@@ -35,11 +35,15 @@ export interface AskDockRefState {
   // batch/question they point at; a missing entry means "show the first
   // question" (the dock's render-time default).
   active: Record<string, string>;
-  // Keys this client has permanently finished with after its own durable send
-  // commit. Excluding them from the live scan for this ref prevents the
-  // original ask_user item from resurfacing before the eventual resolving
-  // reply is reflected in the transcript.
+  // Keys this client has finished with after its own durable send commit, for
+  // good unless that message is taken back before it leaves the client.
+  // Excluding them from the live scan for this ref prevents the original
+  // ask_user item from resurfacing before the eventual resolving reply is
+  // reflected in the transcript.
   excludedKeys: Set<string>;
+  // The answers each accepted send carried, by the id its host knows the
+  // message by. takeBackAnswer reads it to undo exactly that send's exclusion.
+  sentAnswers: Record<string, Record<string, AskAnswerState>>;
   // True once the dock has auto-focused for the current pending set. The dock
   // is the transcript's trailing virtual row, so scrolling far away unmounts
   // it and scrolling back remounts it - a component-level edge (useRef) would
@@ -94,8 +98,10 @@ export interface AskDockThreads {
 }
 
 /** Submits one composed [answers] reply for a ref through the host's plain
- * send path; a rejection is the local enqueue failure sendBatch reports. */
-export type AskAnswerSender = (ref: string, text: string) => Promise<void>;
+ * send path; a rejection is the local enqueue failure sendBatch reports. A
+ * host whose person can take a waiting message back resolves to its id, the
+ * one takeBackAnswer names. */
+export type AskAnswerSender = (ref: string, text: string) => Promise<void> | Promise<string | undefined>;
 
 export interface AskDockPorts {
   /** Absent for a host that drives beginSend/finishSend around its own send
@@ -135,8 +141,14 @@ export interface AskDockStore extends FrameworkFreeStore<AskDockState> {
   beginSend(ref: string, batchId: string): boolean;
   /** Settle a frozen batch: accepted removes it and remembers its keys as
    * excluded; rejected thaws it, intact and retryable. A batch that is not
-   * sending is left alone. */
-  finishSend(ref: string, batchId: string, accepted: boolean): void;
+   * sending is left alone. `messageId` names the accepted message for
+   * takeBackAnswer. */
+  finishSend(ref: string, batchId: string, accepted: boolean, messageId?: string): void;
+  /** Offer again, with the answers it gave, what an accepted send answered,
+   * as far as those questions are still live. Only for a message that provably
+   * never left the client: any other may already have answered them. A message
+   * that carried no answers is a no-op. */
+  takeBackAnswer(messageId: string): void;
 }
 
 const EMPTY_REF_STATE: AskDockRefState = {
@@ -144,6 +156,7 @@ const EMPTY_REF_STATE: AskDockRefState = {
   answers: {},
   active: {},
   excludedKeys: new Set(),
+  sentAnswers: {},
   pendingGreeted: false,
   activationEpoch: 0,
 };
@@ -264,11 +277,16 @@ function withSending(refState: AskDockRefState, batchId: string): AskDockRefStat
 }
 
 // An accepted send drops the batch's live presence (no longer rendered or
-// sendable) but keeps its keys on record in excludedKeys forever (see
+// sendable) but keeps its keys on record in excludedKeys (see
 // AskDockRefState's own doc comment) - the ref entry itself is never deleted
-// once created, unlike a batch, because that permanent memory has to survive
+// once created, unlike a batch, because that memory has to survive
 // even once every batch is gone.
-function withSendFinished(refState: AskDockRefState, batchId: string, accepted: boolean): AskDockRefState | undefined {
+function withSendFinished(
+  refState: AskDockRefState,
+  batchId: string,
+  accepted: boolean,
+  messageId: string | undefined,
+): AskDockRefState | undefined {
   const batch = refState.batches.find((b) => b.id === batchId);
   if (!batch?.sending) return undefined;
   if (!accepted) return withBatchSending(refState, batch, false);
@@ -284,11 +302,13 @@ function withSendFinished(refState: AskDockRefState, batchId: string, accepted: 
   const excludedKeys = new Set(refState.excludedKeys);
   for (const key of removedKeys) excludedKeys.add(key);
   const batches = refState.batches.filter((b) => b !== batch);
+  const sent = Object.fromEntries(batch.questions.map((q) => [q.key, answerFor(refState, q.key)]));
   return {
     batches,
     answers,
     active,
     excludedKeys,
+    sentAnswers: messageId === undefined ? refState.sentAnswers : { ...refState.sentAnswers, [messageId]: sent },
     // An emptied pending set ends the greeting: the next question to arrive
     // is a fresh activation and auto-focuses again. The epoch does not move
     // here - the bump happens when the new set actually arrives.
@@ -298,7 +318,7 @@ function withSendFinished(refState: AskDockRefState, batchId: string, accepted: 
 }
 
 // withLiveQuestions folds one ref's current live question list into its
-// bookkeeping: drop anything this client has permanently excluded, reconcile
+// bookkeeping: drop anything this client has excluded, reconcile
 // batches against the rest (reconcileBatches.ts owns the prune/protect
 // rules), and prune any per-question answer draft whose key no longer belongs
 // to any batch (durably submitted or resolved by someone else; there is
@@ -360,6 +380,7 @@ function withLiveQuestions(
       answers,
       active,
       excludedKeys: refState.excludedKeys,
+      sentAnswers: refState.sentAnswers,
       // The greeting survives only while at least one greeted batch is still
       // pending; an emptied set and a full replacement both re-arm.
       pendingGreeted: retainsPendingBatch ? refState.pendingGreeted : false,
@@ -442,6 +463,9 @@ export function createAskDockStore({ send }: AskDockPorts = {}): AskDockStore {
     byRef: new Map(),
     mintedBatches: 0,
   }));
+  // Each ref's latest live list, excluded questions included: what a taken-back
+  // answer is offered again from, without waiting for the thread to change.
+  const lastLive = new Map<string, readonly AskQuestionRef[]>();
 
   // Applies one ref transition, copying and notifying only when it changed.
   const updateRef = (ref: string, change: (refState: AskDockRefState) => AskDockRefState | undefined): boolean => {
@@ -455,11 +479,32 @@ export function createAskDockStore({ send }: AskDockPorts = {}): AskDockStore {
   const beginSend = (ref: string, batchId: string): boolean =>
     updateRef(ref, (refState) => withSending(refState, batchId));
 
-  const finishSend = (ref: string, batchId: string, accepted: boolean): void => {
-    updateRef(ref, (refState) => withSendFinished(refState, batchId, accepted));
+  const finishSend = (ref: string, batchId: string, accepted: boolean, messageId?: string): void => {
+    updateRef(ref, (refState) => withSendFinished(refState, batchId, accepted, messageId));
+  };
+
+  const takeBackAnswer = (messageId: string): void => {
+    const s = store.getState();
+    for (const [ref, refState] of s.byRef) {
+      const { [messageId]: taken, ...sentAnswers } = refState.sentAnswers;
+      if (taken === undefined) continue;
+      const excludedKeys = new Set([...refState.excludedKeys].filter((key) => !(key in taken)));
+      const released = { ...refState, sentAnswers, excludedKeys };
+      const offered = withLiveQuestions(
+        { ...released, answers: { ...released.answers, ...taken } },
+        lastLive.get(ref) ?? [],
+        s.mintedBatches,
+      );
+      store.setState({
+        byRef: new Map(s.byRef).set(ref, offered?.refState ?? released),
+        mintedBatches: offered?.mintedBatches ?? s.mintedBatches,
+      });
+      return;
+    }
   };
 
   const reconcile = (ref: string, live: readonly AskQuestionRef[]): void => {
+    lastLive.set(ref, live);
     const s = store.getState();
     const next = withLiveQuestions(s.byRef.get(ref) ?? EMPTY_REF_STATE, live, s.mintedBatches);
     if (next === undefined) return;
@@ -504,8 +549,8 @@ export function createAskDockStore({ send }: AskDockPorts = {}): AskDockStore {
       );
       if (!beginSend(ref, batchId)) return { outcome: "stale" };
       try {
-        await send(ref, composedText);
-        finishSend(ref, batchId, true);
+        const messageId = await send(ref, composedText);
+        finishSend(ref, batchId, true, typeof messageId === "string" ? messageId : undefined);
         return { outcome: "sent" };
       } catch (err) {
         finishSend(ref, batchId, false);
@@ -521,6 +566,7 @@ export function createAskDockStore({ send }: AskDockPorts = {}): AskDockStore {
     reconcile,
     beginSend,
     finishSend,
+    takeBackAnswer,
     followThreads(threads) {
       // Fires on every change of the source, but only reconciles the refs
       // whose tracked ThreadModel reference changed (a same-reference no-op
@@ -531,11 +577,15 @@ export function createAskDockStore({ send }: AskDockPorts = {}): AskDockStore {
         for (const [ref, model] of state.threads) {
           const prior = previous.threads.get(ref);
           if (prior === model) continue;
-          const known =
+          // An answered question stays known while it is live: its answer can
+          // still be taken back.
+          const tracked =
             store
               .getState()
               .byRef.get(ref)
               ?.batches.flatMap((batch) => batch.questions) ?? [];
+          const trackedKeys = new Set(tracked.map((question) => question.key));
+          const known = [...tracked, ...(lastLive.get(ref) ?? []).filter((question) => !trackedKeys.has(question.key))];
           const live = liveAskQuestions(model);
           const missing = known.filter((question) => !live.some((current) => current.key === question.key));
           const retained = retainedQuestions(model, prior, missing);

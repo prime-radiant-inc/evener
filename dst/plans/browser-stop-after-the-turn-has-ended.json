@@ -1,7 +1,6 @@
 {
  "guards": "shows a Stop as failed",
  "seed": 77,
- "lag": 400,
  "clients": [
   {
    "id": "web-1",
@@ -24,10 +23,11 @@
    "text": "m2 [wait 700]"
   },
   {
-   "at": 9750,
+   "at": 9700,
    "do": "stop",
    "on": "web-1",
    "chat": 1
   }
- ]
+ ],
+ "slow": 200
 }

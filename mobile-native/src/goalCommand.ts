@@ -1,5 +1,7 @@
 import type { ConversationGoalActions } from "./conversation/services/conversation";
-import { composerCommand } from "./composerCommand";
+import { ActionNotSentError } from "./conversation/services/conversation";
+import { MutationNotSentError } from "./conversation/state/conversationMutation";
+import { CommandNotSentError, composerCommand } from "./composerCommand";
 import type { DraftDocument } from "./draftDocument";
 
 /** The web composer treats attached messages as messages, never commands. */
@@ -20,7 +22,15 @@ export async function submitGoalCommand(
 		await service.setGoal(objective);
 		return true;
 	};
-	if (clear) await document.submitText("/goal", apply);
-	else await document.submitBuiltinCommand(apply);
+	if (!clear) {
+		await document.submitBuiltinCommand(apply);
+		return true;
+	}
+	const outcome = await document.submitText("/goal", () =>
+		apply().catch((error: unknown) => {
+			throw error instanceof ActionNotSentError ? new MutationNotSentError() : error;
+		}),
+	);
+	if (outcome === "not-sent") throw new CommandNotSentError("The goal can't be changed right now");
 	return true;
 }

@@ -274,7 +274,7 @@ func (r *hubRelay) publishRelay(ctx context.Context, target relayStartTarget, cl
 		return nil, fail(err, nil)
 	}
 	if err := deletionFenceError(r.cfg, subscribeParams.Ref, threadID, ""); err != nil {
-		return nil, fail(err, err)
+		return nil, fail(err, nil)
 	}
 	appserver.MarkSlowRead(ctx, "subscribe", appwire.Ref{})
 	notifications, subscribeErr := source.SubscribeThread(relayCtx, subscribeParams)

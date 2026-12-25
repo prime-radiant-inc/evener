@@ -1094,7 +1094,7 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// the ones that still have accepted input to run.
 	goBackground(func() {
 		reapCrashedSessionJobs(roster.List(), sessionStillLive(roster), web.cfg.ReapSessionJobs)
-		restartCrashedWhileAway(leftEntries, bootDaemonGone, web.cfg.RestartCrashed)
+		restartCrashedWhileAway(leftEntries, web.cfg.RestartCrashed)
 	})
 	// The opt-in boot resume (#8290): resume the sessions whose daemons died
 	// with the previous hub instance, through the same automatic resume path a

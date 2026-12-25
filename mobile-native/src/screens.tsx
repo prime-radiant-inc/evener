@@ -228,6 +228,8 @@ import { haptic } from "./haptics";
 import { Button } from "./sheet/Grouped";
 
 const NO_QUESTIONS: AskQuestionRef[] = [];
+/** What the dock's fold and the composer under it belong to. */
+const dockBatchKey = (batch: AskBatch) => batch.id + questionsIdentity(batch.questions);
 const STEER_FAILED = { text: "Couldn't steer with this message now.", kind: "steer:failed" };
 /** The most of its room the Session's bottom bar may take (spec 8.1). */
 const BAR_MAX_SHARE = 0.8;
@@ -558,6 +560,13 @@ function ConversationScreenView({
 		reconcile();
 		return store.subscribe(reconcile);
 	}, [store, questionBatches]);
+	useEffect(
+		() =>
+			getNativeMutationRuntime().subscribeTakenBack((record) => {
+				if (record.draftCaptureToken !== undefined) questionBatches.takeBack(record.draftCaptureToken);
+			}),
+		[questionBatches],
+	);
 	// What the last composer action couldn't do, and why: a command refused
 	// before it left the phone, one whose outcome the screen couldn't confirm,
 	// or a message the draft couldn't take back.
@@ -2035,7 +2044,7 @@ function ConversationScreenView({
 	// Why the answers didn't go: the dock's own line, open or folded. Every
 	// other failure keeps the screen's error area.
 	const [answerError, setAnswerError] = useState<string | null>(null);
-	const dockBatch = questionBatch ? questionBatch.id + questionsIdentity(questionBatch.questions) : null;
+	const dockBatch = questionBatch ? dockBatchKey(questionBatch) : null;
 	const [dockFor, setDockFor] = useState(dockBatch);
 	if (dockFor !== dockBatch) {
 		setDockFor(dockBatch);
@@ -2296,7 +2305,8 @@ function ConversationScreenView({
 					const accepted = store.getState().lastAcceptedMutation;
 					if (!accepted || accepted === previous || accepted.kind !== "send") return false;
 				} else return false;
-				questionBatches.finish(batch.id, true);
+				// The outbox row carries this submission's token with the answers.
+				questionBatches.finish(batch.id, true, context.draftCaptureToken);
 				acceptedAnswers = true;
 				return true;
 			});
@@ -2614,6 +2624,7 @@ function ConversationScreenView({
 		!imageState.busy;
 	// While a question waits, Send answers it with your text (ruling 14).
 	const answering = questionBatch !== null;
+	const questionsLive = pendingQuestions(conversation ?? null).length > 0;
 	const sendEnabled = answering
 		? composerReady &&
 			!!draft.record.draft.trim() &&
@@ -2630,7 +2641,10 @@ function ConversationScreenView({
 				composerCommandAvailable(command.command, conversation)
 			: composerReady &&
 				(!!draft.record.draft.trim() || !!draft.record.images?.length || hasSelections) &&
-				action !== "none";
+				action !== "none" &&
+				// An answer on its way still shows its question, and nothing else
+				// goes to a connected session until it lands (liveSendKind).
+				!(connected && questionsLive);
 	const composerSendLabel =
 		answering || command === null
 			? sendLabel(action, answering, connected)
@@ -2734,14 +2748,14 @@ function ConversationScreenView({
 		if (result.message === null) {
 			questionDraft.setSelections(() => result.selections);
 			if (result.nextIndex !== undefined) questionDraft.setActiveIndex(result.nextIndex);
-			document.edit("");
+			document.clearAnswered();
 			setComposerBack(false);
 			return;
 		}
 		if (await sendAnswers(batch, result.selections)) {
 			// Only the text you typed is cleared: an edit made while the answer
 			// was on its way stays.
-			if (document.getSnapshot().record.draft === text) document.edit("");
+			if (document.getSnapshot().record.draft === text) document.clearAnswered();
 		}
 	}
 	// Whether a message can go out right now, and whether it sends, queues or
@@ -3294,8 +3308,18 @@ function ConversationScreenView({
 						);
 						return removed ? null : { text: "This message changed before it could be removed.", kind: "queue:changed" };
 					}
+					const batchesBefore = questionBatches.getSnapshot();
 					const result = await editQueuedMessageIntoDraft(runtime, targetKey, origin.clientMutationId, document);
 					if (result === "restored" || result === "already-restored") {
+						// Taking an answer back offers its question again, and the text
+						// under edit stays in the composer below it.
+						const [offered] = questionBatches.getSnapshot();
+						if (offered && questionBatches.getSnapshot() !== batchesBefore) {
+							setDockFor(dockBatchKey(offered));
+							setQuestionFolded(false);
+							setAnswerError(null);
+							setComposerBack(true);
+						}
 						focusComposerAt(document.getSnapshot().record.draft.length);
 						if (
 							stored.outbox.find((row) => row.clientMutationId === origin.clientMutationId)?.composerText === undefined

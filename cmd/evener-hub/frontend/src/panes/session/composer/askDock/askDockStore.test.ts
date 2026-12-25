@@ -2,6 +2,7 @@
 
 import type {
   AnyNotification,
+  AskBatch,
   Thread,
   ThreadHistoryItemsFetchResponse,
   ThreadReadResponse,
@@ -13,6 +14,7 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../../mutationReceiptTestUtils";
 import { resetConnectionStoreForTests } from "../../../../stores/connection";
+import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import {
   outlineHydratorFor,
   resetOutlineTranscriptSyncForTests,
@@ -21,9 +23,13 @@ import {
 } from "../../../../stores/outlineTranscriptSync";
 import {
   acquireBackgroundThread,
+  editQueuedMutation,
   putThreadModel,
   readMutationPersistence,
+  removeQueuedMutation,
   resetThreadsStoreForTests,
+  retryBlockedMutation,
+  setMutationStorageForTests,
   threadsStore,
 } from "../../../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../../../stores/transcriptCachePort";
@@ -587,6 +593,75 @@ describe("recommended default seeding", () => {
       ref: "ref_a",
       input: [{ type: "text", text: '[answers]\n1. [Design] → "Approve"' }],
     });
+  });
+});
+
+describe("an answer taken back from the outbox", () => {
+  // Answers the one live question while its session's messages wait: nothing
+  // leaves the outbox.
+  async function answerThatWaits() {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    vi.spyOn(storage, "nextDispatchable").mockResolvedValue(undefined);
+    const fake = connectReadyFakeClient();
+    // Retry acts only on a session whose read settles its messages.
+    fake.on("thread/read", () => {
+      const response = readResponse("ref_a");
+      return {
+        ...response,
+        thread: { ...response.thread, evener: { ...response.thread.evener, mutationStateAuthoritative: true } },
+      };
+    });
+    await threadsStore.getState().ensureThread("ref_a");
+    startTurn(fake, "ref_a", "turn_1");
+    ackAskUserCall(fake, "ref_a", "turn_1", "item_1", "call_1");
+    askDockStore.setAnswer("ref_a", "call_1:0", { kind: "option", labels: ["Yes"] });
+    const batches = () => askDockStore.getState().byRef.get("ref_a")?.batches ?? [];
+    expect(await askDockStore.sendBatch("ref_a", batches()[0]?.id ?? "")).toEqual({ outcome: "sent" });
+    expect(batches()).toEqual([]);
+    const row = async () => {
+      const [record] = (await readMutationPersistence("ref_a")).outbox.filter((r) => r.method === "turn/start");
+      if (!record) throw new Error("no waiting answer");
+      return record;
+    };
+    return { storage, batches, row };
+  }
+  const offered = (batches: AskBatch[]) => batches.flatMap((batch) => batch.questions.map((question) => question.key));
+
+  test.each([
+    ["Edit", editQueuedMutation],
+    ["Remove", removeQueuedMutation],
+  ])("%s offers the question again with its answer", async (_name, takeBack) => {
+    const { batches, row } = await answerThatWaits();
+    expect(await takeBack((await row()).clientMutationId, "ref_a")).toBeTruthy();
+    expect(offered(batches())).toEqual(["call_1:0"]);
+    expect(askDockStore.getState().byRef.get("ref_a")?.answers["call_1:0"]?.resolution).toEqual({
+      kind: "option",
+      labels: ["Yes"],
+    });
+  });
+
+  test("a Stop keeps it as the answer, and removing what its Retry queued offers the question again", async () => {
+    const { storage, batches, row } = await answerThatWaits();
+    await storage.cancelUnattempted("ref_a");
+    const held = await row();
+    expect(held.state).toBe("canceled");
+    expect(batches()).toEqual([]);
+    await retryBlockedMutation(held.clientMutationId);
+    const retried = await row();
+    expect(retried.clientMutationId).not.toBe(held.clientMutationId);
+    expect(batches()).toEqual([]);
+    expect(await removeQueuedMutation(retried.clientMutationId, "ref_a")).toBe(true);
+    expect(offered(batches())).toEqual(["call_1:0"]);
+  });
+
+  test("one that may have gone out stays the answer", async () => {
+    const { storage, batches, row } = await answerThatWaits();
+    const { clientMutationId } = await row();
+    await storage.markAttempted(clientMutationId);
+    await storage.markUnknown(clientMutationId, "blockedUnknown", { onlyAttempted: true });
+    expect(await removeQueuedMutation(clientMutationId, "ref_a")).toBe(true);
+    expect(batches()).toEqual([]);
   });
 });
 

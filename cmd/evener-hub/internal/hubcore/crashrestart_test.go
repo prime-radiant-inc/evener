@@ -10,15 +10,22 @@ func TestCrashRestartsStartAfreshOnlyWithProgress(t *testing.T) {
 	untilStopped := func(input ...string) (restarts int) {
 		t.Helper()
 		for {
-			again, ok := locks.NextCrashRestart(id, input)
+			died, ok := locks.NextCrashRestart(id, input)
 			if !ok {
 				return restarts
 			}
-			if again != (restarts > 0) {
-				t.Fatalf("restart %d: again = %v", restarts+1, again)
+			if died != (restarts > 0) {
+				t.Fatalf("restart %d: died = %v", restarts+1, died)
+			}
+			// Tries that fail, or wait after the daemon's death, start none.
+			for range 2 * maxCrashRestarts {
+				if died, ok := locks.NextCrashRestart(id, input); died || !ok {
+					t.Fatalf("restart %d: a failed try counted: died = %v, ok = %v", restarts+1, died, ok)
+				}
 			}
 			restarts++
 			locks.NoteSessionResumed(id, false)
+			locks.NoteCrashRestarted(id)
 		}
 	}
 	if got := untilStopped("m1", "m2"); got != maxCrashRestarts {

@@ -39,6 +39,9 @@ export interface FlushRuntime {
 	targetClient(hubId: string, targetRef: string): AppwireClientLike | undefined;
 	/** True when the target's registration is held by a client that is gone. */
 	hasStaleRegistration?(hubId: string, targetRef: string): boolean;
+	/** True when the target's last read established that no daemon runs its
+	 * session. */
+	runsNoDaemon?(hubId: string, targetRef: string): boolean;
 	registerTarget(hubId: string, targetRef: string, client: AppwireClientLike | null): () => void;
 	settleTarget(
 		hubId: string,
@@ -287,7 +290,12 @@ export class OutboxFlush {
 				this.retryLater(generation, [key]);
 			}
 		} catch {
-			// A malformed answer or a storage failure: let go.
+			// A malformed answer or a storage failure: nothing announces that
+			// either has passed, so what waits is looked at again after the backoff.
+			if (await this.unsettled(runtime, key, "retry").catch(() => true)) {
+				this.readFailures += 1;
+				this.retryLater(generation, [key]);
+			}
 		}
 		claim.settling = false;
 		if (settled) await this.releaseIfDone(runtime, key, claim, generation);
@@ -414,10 +422,16 @@ export class OutboxFlush {
 	}
 
 	/** Whether this target holds a message whose outcome the session still has
-	 * to tell. */
+	 * to tell. A Stop of a session no daemon runs has nothing to wait for: the
+	 * read its screen or the next connection makes finds a daemon that can
+	 * answer it. */
 	private async uncertain(runtime: FlushRuntime, key: string): Promise<boolean> {
 		const records = await runtime.storage.listOutbox(key);
-		return records.some((record) => record.state === "blockedUnknown");
+		const target = parseTargetKey(key);
+		const stopsRest = target !== null && runtime.runsNoDaemon?.(target.hubId, target.ref) === true;
+		return records.some(
+			(record) => record.state === "blockedUnknown" && !(stopsRest && record.method === "turn/interrupt"),
+		);
 	}
 
 	/** Whether a settle that answered this has to be repeated: it learned
