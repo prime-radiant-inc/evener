@@ -77,7 +77,8 @@ func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], unsettled map[
 // was not over: the round only reported progress, a Stop hook (stopHook tells
 // whether one is configured) had yet to decide on the answer, a question asked
 // beside it may never have been posted, or the turn failed or reopened after
-// the round.
+// the round. What a Stop hook decided is recorded with the completion alone, so
+// an answer it had allowed counts as undecided until then.
 func (r *recordedRound) answer(stopHook bool, canonicalName func(string) string) *schema.Turn {
 	if r.over {
 		return nil
@@ -237,16 +238,13 @@ func stopEndsTurn(snapshot clientMutationSnapshot, turnID string) bool {
 }
 
 // recordAnsweredTurnEnd records what the crash cut off after answer: the
-// round's missing tool results and the completion, which carries the time the
-// answer was given. It reports whether it recorded anything.
+// round's missing tool results, while they can still follow it, and the
+// completion, which carries the time the answer was given. It reports whether it
+// recorded anything.
 func (s *Session) recordAnsweredTurnEnd(turnID string, round *recordedRound, answer *schema.Turn) (recorded bool, err error) {
-	if len(round.unresolved) > 0 {
-		rec, err := s.recordInTurn(turnID, s.newToolResultsTurn(round.results(s.canonicalToolName)))
-		if !rec.Recorded {
-			return false, err
-		}
-		recorded = true
-		s.replaceToolResultStandIn(round.unresolved[0].ID, rec.Turn)
+	recorded, err = s.recordMissingResults(turnID, round)
+	if err != nil && !recorded {
+		return false, err
 	}
 	message := lastAgentText(answer.Message)
 	if answer.Communicate != nil {
@@ -271,26 +269,41 @@ func (s *Session) recordAnsweredTurnEnd(turnID string, round *recordedRound, ans
 // left without one. The marker comes first, so readers know that the call's run
 // had ended and the result only explains it. A crash in between leaves the
 // round as it was, and the next restore finds the same calls again.
-//
-// A result can only be recorded while it still follows its round in the model's
-// history. Behind any other turn, a reload would hand the provider a result
-// without its call, so such a round keeps the history repair's stand-in alone.
 func (s *Session) recordCutOffResults(turnID string) {
 	s.mu.Lock()
 	round := s.cutOffRounds[turnID]
 	delete(s.cutOffRounds, turnID)
-	follows := round != nil && s.toolResultStandInLocked(round.unresolved[0].ID, true) >= 0
 	s.mu.Unlock()
-	if !follows {
+	if round == nil {
 		return
 	}
-	rec, err := s.recordInTurn(turnID, s.newToolResultsTurn(round.results(s.canonicalToolName)))
-	if err != nil {
+	if _, err := s.recordMissingResults(turnID, round); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
 	}
-	if rec.Recorded {
-		s.replaceToolResultStandIn(round.unresolved[0].ID, rec.Turn)
+}
+
+// recordMissingResults records a result for every call of round that has none,
+// and reports whether it did.
+//
+// A result can only be recorded while it still follows its round in the model's
+// history. Behind any other turn, a reload would hand the provider a result
+// without its call, so such a round keeps the history repair's stand-in alone.
+func (s *Session) recordMissingResults(turnID string, round *recordedRound) (recorded bool, err error) {
+	if len(round.unresolved) == 0 {
+		return false, nil
 	}
+	callID := round.unresolved[0].ID
+	s.mu.Lock()
+	follows := s.toolResultStandInLocked(callID, true) >= 0
+	s.mu.Unlock()
+	if !follows {
+		return false, nil
+	}
+	rec, err := s.recordInTurn(turnID, s.newToolResultsTurn(round.results(s.canonicalToolName)))
+	if rec.Recorded {
+		s.replaceToolResultStandIn(callID, rec.Turn)
+	}
+	return rec.Recorded, err
 }
 
 // replaceToolResultStandIn puts a recorded tool-results turn where the history

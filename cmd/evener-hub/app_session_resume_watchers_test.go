@@ -168,9 +168,6 @@ func TestResumeReachesClientsThatOpenedTheStoppedSession(t *testing.T) {
 		"steer": request(appwire.MethodTurnSteer, func(f stoppedSessionFixture) any {
 			return appwire.TurnSteerParams{Ref: f.ref, ClientMutationID: "m1", ExpectedInstanceID: f.sessionID, Input: text}
 		}),
-		"steer that names only the thread": request(appwire.MethodTurnSteer, func(f stoppedSessionFixture) any {
-			return appwire.TurnSteerParams{ThreadID: f.sessionID, ClientMutationID: "m1", ExpectedInstanceID: f.sessionID, Input: text}
-		}),
 		"start": request(appwire.MethodTurnStart, func(f stoppedSessionFixture) any {
 			return appwire.TurnStartParams{Ref: f.ref, ClientMutationID: "m1", ExpectedInstanceID: f.sessionID, Input: text}
 		}),
@@ -274,6 +271,16 @@ func TestResumeOfAnUnwatchedSessionAddsNoViewer(t *testing.T) {
 // session is idle, so it asks its daemon for a turn that takes the words, as it
 // does for a later steer that finds it idle.
 func TestSteerToAStoppedSessionReachesItOnce(t *testing.T) {
+	t.Run("named by ref", func(t *testing.T) {
+		steerStoppedSession(t, func(f *retirementResumeFixture, params *appwire.TurnSteerParams) { params.Ref = f.ref })
+	})
+	t.Run("named by thread", func(t *testing.T) {
+		steerStoppedSession(t, func(f *retirementResumeFixture, params *appwire.TurnSteerParams) { params.ThreadID = f.sessionID })
+	})
+}
+
+func steerStoppedSession(t *testing.T, name func(*retirementResumeFixture, *appwire.TurnSteerParams)) {
+	t.Helper()
 	stateDir := filepath.Join(t.TempDir(), "projects", "steered-0000000000")
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -288,11 +295,13 @@ func TestSteerToAStoppedSessionReachesItOnce(t *testing.T) {
 	client := dialHubRPCInitialized(t, hub)
 	steer := func(id, words string, want appwire.MutationDisposition) {
 		t.Helper()
-		var response appwire.TurnSteerResponse
-		if err := client.Request(t.Context(), appwire.MethodTurnSteer, appwire.TurnSteerParams{
-			Ref: f.ref, ClientMutationID: id, ExpectedInstanceID: f.sessionID,
+		params := appwire.TurnSteerParams{
+			ClientMutationID: id, ExpectedInstanceID: f.sessionID,
 			Input: []appwire.InputItem{{Type: "text", Text: words}},
-		}, &response); err != nil {
+		}
+		name(f, &params)
+		var response appwire.TurnSteerResponse
+		if err := client.Request(t.Context(), appwire.MethodTurnSteer, params, &response); err != nil {
 			t.Fatalf("steer %s: %v", id, err)
 		}
 		if response.Receipt.ClientMutationID != id || response.Receipt.Disposition != want {

@@ -1,4 +1,5 @@
 import type { AppwireClientLike } from "./clientLike";
+import { isOutlineUnsupportedError, isStaleCursorError } from "./errors";
 import type { AnyNotification, ThreadReadParams, ThreadReadResponse, ThreadStatus } from "./types.gen";
 
 export type ThreadSubscriptionClient = Pick<
@@ -44,6 +45,13 @@ export function sameThreadStatus(left: ThreadStatus, right: ThreadStatus): boole
   const leftFlags = left.activeFlags ?? [];
   const rightFlags = right.activeFlags ?? [];
   return leftFlags.length === rightFlags.length && leftFlags.every((flag, index) => flag === rightFlags[index]);
+}
+
+/** Whether a failed acquisition refused only the transcript view or held
+ * snapshot its own read asked for. That says nothing about the thread, so a
+ * reader joined on it goes on to ask for itself; it shares any other failure. */
+function refusesOnlyAskedTranscript(error: unknown): boolean {
+  return isOutlineUnsupportedError(error) || isStaleCursorError(error);
 }
 
 interface Membership {
@@ -294,7 +302,11 @@ class ThreadSubscriptions {
       // skipped: this read issues its own subscribe rather than waiting out a
       // request nobody remains to answer for.
       if (held.transition && held.transitionEpoch !== held.retiredEpoch) {
-        await held.transition;
+        try {
+          await held.transition;
+        } catch (error) {
+          if (!refusesOnlyAskedTranscript(error)) throw error;
+        }
         return read(params, refresh);
       }
       if (!held.subscribed) return this.acquireWire(held, params);
@@ -355,7 +367,11 @@ class ThreadSubscriptions {
     // a reopened activity must neither wait on the departed request nor
     // inherit its failure.
     if (member.transition && member.transitionEpoch !== member.retiredEpoch) {
-      await member.transition;
+      try {
+        await member.transition;
+      } catch (error) {
+        if (!refusesOnlyAskedTranscript(error)) throw error;
+      }
       if (member.holders > 0) await this.ensure(member);
       return;
     }
@@ -381,7 +397,8 @@ class ThreadSubscriptions {
       // acquisition replaced it) settles into nothing — except that its
       // success still holds the wire subscription, which nobody else
       // recorded: remember it so the next empty release tears it down.
-      // A failure propagates: reads joined on this transition must see it.
+      // A failure propagates: reads joined on this transition must see it, and
+      // judge whether it answers them (refusesOnlyAskedTranscript).
       if (generation === this.generation && epoch === member.transitionEpoch) {
         member.subscribed = true;
         this.admitMetadata(member, result, generation, statusRevision, resyncRevision);

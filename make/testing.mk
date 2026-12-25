@@ -358,7 +358,7 @@ vet:
 # enforces the ratios (strict in CI, warn-only on a local run); a test named in
 # the map is enforced against its ceiling, while a test named nowhere keeps the
 # flat perTestCeilingSeconds and stays warn-only in every mode. Bare
-# invocation measures by running the suite itself. Companion to coverage-floor.
+# invocation measures by running the suite itself. Companion to coverage.
 ## Ratchet per-package test CPU time, with a wall-time backstop, against testing-budget.json.
 ## proves: A timing regression does not silently erode the suite's runtime
 ##   wins — fail at 1.5x the checked-in CPU budget, warn at 1.1x, fail at

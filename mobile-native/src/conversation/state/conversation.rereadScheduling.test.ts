@@ -9,6 +9,7 @@ import type { MobileTimelineItem } from "../../projectedRows";
 import { projectConversation } from "../../projectedRows";
 import { createConversationStore, MAX_ITEM_BYTES, TRUNCATION_MARKER } from "./conversation";
 import {
+	ALL_TRUE_CAPS,
 	FakeConversationService,
 	VALID_ASK_ARGS,
 	agentMessageItem,
@@ -686,7 +687,7 @@ describe("ConversationStore", () => {
 		// state that every timeline rebuild re-appends and every conversation
 		// transition clears, the lifetime main's live-owned rows gave it.
 		it("shows a warning that arrives with no active turn, and keeps it through rebuilds and transitions", async () => {
-			const store = await openProjectedThread(makeThread());
+			const { store, service } = await openProjectedThreadWith(makeThread(), true);
 			store.getState().applyNotification(warningFrame({ title: "Provider", message: "careful" }));
 			// Displayed at once: title as its own field, the message as detail.
 			expect(rows(store)).toEqual([
@@ -703,21 +704,26 @@ describe("ConversationStore", () => {
 					turns: [{ id: "t1", itemsView: "default", status: "running" }],
 				}),
 			);
+			expect(store.getState().conversation?.turns.map((turn) => turn.id)).toEqual(["t1"]);
 			expect(rows(store).some((row) => row.kind === "failure" && row.title === "Provider")).toBe(true);
 			// A resync reread publishes a snapshot that does not carry the
 			// warning (warnings are never persisted) — the notice survives that
 			// rebuild too, from the transient surface, not the transcript.
+			service.readProjectionResult = makeReadProjectionResult(makeThread({ name: "reread" }), ALL_TRUE_CAPS, {
+				length: 2,
+			});
 			store.getState().applyNotification(resyncFrame());
 			await Promise.resolve();
 			await Promise.resolve();
 			await Promise.resolve();
+			expect(store.getState().conversation?.name).toBe("reread");
 			expect(rows(store).some((row) => row.kind === "failure" && row.title === "Provider")).toBe(true);
 			// The conversation transition clears it: reopened, the conversation
 			// does not resurrect a notice from before it.
 			store.getState().reset();
-			const service = new FakeConversationService();
-			service.readProjectionResult = makeReadProjectionResult(makeThread());
-			await store.getState().openProjected(service, "ref-1");
+			const reopened = new FakeConversationService();
+			reopened.readProjectionResult = makeReadProjectionResult(makeThread());
+			await store.getState().openProjected(reopened, "ref-1");
 			expect(rows(store).filter((row) => row.kind === "failure")).toEqual([]);
 		});
 

@@ -43,6 +43,30 @@ func (s *RemoteHubSource) mutationCall(ctx context.Context, method string, clien
 	return s.translateOut(client, out)
 }
 
+// InvokePeer asks the host's hub for its sessions, or hands it a message for
+// one. Its refs stay in the host's namespace.
+func (s *RemoteHubSource) InvokePeer(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	var out appwire.SessionOperationResponse
+	id := ""
+	if request.Message != nil {
+		id = request.Message.ClientMutationID
+	}
+	client, err := s.resolveClient(ctx)
+	if err != nil {
+		if wire, ok := errors.AsType[appwire.WireError](err); ok {
+			return out, wire.NotAccepted(id)
+		}
+		return out, err
+	}
+	if err := s.requestOn(ctx, client, appwire.MethodHubSessionToolsPeer, request, &out); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return out, cerr
+		}
+		return out, s.remoteHubMutationCallError(id, err)
+	}
+	return out, nil
+}
+
 // remoteHubMutationCallError reports a lost mutation response as outcome
 // unknown with automatic replay. A delivered WireError is a semantic verdict,
 // regardless of whether its Data is typed or decoded JSON. Classify that
@@ -179,6 +203,22 @@ func (s *RemoteHubSource) ResumeThread(ctx context.Context, params appwire.Threa
 
 func (s *RemoteHubSource) ForkThread(ctx context.Context, params appwire.ThreadForkParams) (appwire.ThreadForkResponse, error) {
 	remote := params
+	if params.ClientMutationID != "" {
+		client, err := s.resolveClient(ctx)
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return appwire.ThreadForkResponse{}, cerr
+			}
+			// Not marked as not accepted: an earlier attempt under this ID may
+			// have reached the host, so the caller must keep the ID.
+			return appwire.ThreadForkResponse{}, s.mapConnectError(err)
+		}
+		if client.Features().ThreadForkIdempotency {
+			return remoteForwardMutation[appwire.ThreadForkResponse](ctx, s, appwire.MethodThreadFork, params.ClientMutationID, &remote, &remote.Ref)
+		}
+		// A hub that does not know the field may refuse the whole request over it.
+		remote.ClientMutationID = ""
+	}
 	return remoteForward[appwire.ThreadForkResponse](ctx, s, appwire.MethodThreadFork, &remote, &remote.Ref)
 }
 
@@ -189,7 +229,6 @@ func (s *RemoteHubSource) StartTurn(ctx context.Context, params appwire.TurnStar
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	var out appwire.TurnStartResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnStart, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnStartResponse{}, err
@@ -204,7 +243,6 @@ func (s *RemoteHubSource) SteerTurn(ctx context.Context, params appwire.TurnStee
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	var out appwire.TurnSteerResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnSteer, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnSteerResponse{}, err
@@ -219,7 +257,6 @@ func (s *RemoteHubSource) ResolveSandboxEscalation(ctx context.Context, params a
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	return s.call(ctx, appwire.MethodEvenerSandboxEscalationResolve, remote, nil)
 }
 
@@ -232,7 +269,6 @@ func (s *RemoteHubSource) StopDelegate(ctx context.Context, params appwire.Deleg
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	var out appwire.DelegateStopResponse
 	err = s.call(ctx, appwire.MethodEvenerDelegateStop, remote, &out)
 	return out, err
@@ -296,7 +332,6 @@ func (s *RemoteHubSource) InterruptTurn(ctx context.Context, params appwire.Turn
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
 	var out appwire.TurnInterruptResponse
 	if err := s.mutationCall(ctx, appwire.MethodTurnInterrupt, params.ClientMutationID, remote, &out); err != nil {
 		return appwire.TurnInterruptResponse{}, err

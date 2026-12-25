@@ -246,9 +246,9 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	web.crashRestarts = newCrashRestarter(web.cfg, sources)
 	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg), historyBytes: web.cfg.NavigationCacheBytes})
 	web.navigation.deleteSession = web.sessionDelete
-	server, hostAdmin, hostManage, notices, auth, pairings, schedules, mcpAuth := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
+	server, hostAdmin, hostManage, notices, auth, schedules, mcpAuth := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
 	web.appRPC = server
-	web.pairings = pairings
+	web.pairings = newDevicePairings(web.cfg, web.browserSessions.PairDevice)
 	web.voice = &voiceService{web: web}
 	web.schedules = schedules
 	web.mcpAuth = mcpAuth
@@ -285,6 +285,8 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	registerProjectDeleteHandler(web.appRPC, web)
 	registerSessionDeleteHandler(web.appRPC, web.sessionDelete)
 	registerSignInHandlers(web.appRPC, web.browserSessions)
+	registerMobilePairingHandler(web.appRPC, web.cfg, web.browserSessions)
+	registerDevicePairingHandlers(web.appRPC, web.pairings)
 	if deletionStoreErr == nil && recoveryStoreErr == nil {
 		_ = web.resumeProjectDeletions()
 	}

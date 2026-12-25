@@ -67,7 +67,7 @@ type verdict struct {
 
 func main() {
 	var o options
-	flag.StringVar(&o.cases, "cases", "", "directory with one folder per past bug")
+	flag.StringVar(&o.cases, "cases", "dst/recall", "directory with one folder per past bug")
 	flag.StringVar(&o.only, "only", "", "comma-separated names of the cases to run")
 	flag.StringVar(&o.clean, "clean", "", "simulator binary of the current code")
 	flag.StringVar(&o.out, "out", "", "directory for binaries and results")
@@ -92,7 +92,7 @@ func (o *options) run() error {
 	var names []string
 	for _, e := range entries {
 		dir := filepath.Join(o.cases, e.Name())
-		if _, err := os.Stat(filepath.Join(dir, "meta.json")); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, "undo.patch")); err != nil {
 			continue
 		}
 		if o.only != "" && !slices.Contains(strings.Split(o.only, ","), e.Name()) {

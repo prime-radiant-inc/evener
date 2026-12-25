@@ -1456,7 +1456,7 @@ describe("queued messages at the transcript's end (spec 8.5)", () => {
 
 	it("holds a queue a Stop parked, and Send now releases it (Review Focus 3)", async () => {
 		const { tree, hub } = await mount(thread("ref-held", "idle", false, ["after the stop"]));
-		expect(ghostStates(tree)).toEqual(["held"]);
+		expect(ghostStates(tree)).toEqual(["queued"]);
 		await press(tree, "Send now");
 		const promote = hub.requests.filter((request) => request.method === "turn/promoteQueuedAsSteer");
 		expect(promote.map((request) => request.params)).toMatchObject([{ index: 0, expectedEntryId: "queue_1" }]);

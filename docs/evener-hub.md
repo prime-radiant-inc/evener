@@ -30,9 +30,9 @@ That doesn't test your model provider. To set one up, see [Connect a model](conn
 
 ## Trust boundary
 
-Anyone signed in to the hub, or holding its token, can do anything the hub can, including running commands as you. There are no separate users or roles. A sign-in link works for whoever uses it first, so don't paste one into chats, tickets or logs.
+Anyone signed in to the hub, or holding its token, can do anything the hub can, including running commands as you. There are no separate users or roles. A sign-in link lets in whoever opens it, so don't paste one into chats, tickets or logs.
 
-The token is in `auth-token` in the state folder, normally `~/.local/state/evener/`. The **Pair a phone** code under **Settings → Clients** contains it too, so don't share or screenshot that code. Pairing by sound or by a ten-minute invitation is different: a device gets the token only after you approve it.
+The token is in `auth-token` in the state folder, normally `~/.local/state/evener/`. The **Pair a phone** code and the **This hub** link under **Settings → Clients** don't contain it, but they sign in whoever uses them, so don't share or screenshot them. Unused, they stop working after 30 days. Pairing by sound or by invitation is different: a device gets access only after you approve it.
 
 ## Reach it from another device
 
@@ -98,23 +98,27 @@ The hub's own options live in `~/.config/evener/hub.toml`, which you only need t
 
 To dictate prompts, open **Settings → Hub** and pick a provider and transcription model. Your audio goes to that provider and is billed to your account there.
 
-## Cut off a lost browser
+<a id="cut-off-a-lost-browser"></a>
 
-Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers**. **Sign out** disconnects its open pages and any app that shares its sign-in, and cancels unused sign-in links it made.
+## Cut off a lost browser, phone or other device
 
-Signing out doesn't stop anything that holds the hub's token. A lost device can sign straight back in with any of these:
+Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers and devices**. **Sign out** disconnects it and anything that shares its sign-in, and cancels unused sign-in links and pairing codes it made. A device you approved is listed even before it first connects, so you can sign that out too.
 
-- a phone pairing code, or the **This hub** link shown where **Pair a phone** is offered
-- a sign-in link from an older version of Evener, in its history or bookmarks (the address has no `/auth/code/` in it)
+Two phones that scan the same code share one sign-in. To give each its own, choose **New link** before the second one scans.
+
+Signing out doesn't stop anything that holds the hub's token. A lost device may have it from any of these:
+
+- pairing with an older version of Evener; such a phone isn't in the list
+- a sign-in link from an older version of Evener, in its history or bookmarks (the address has the contents of `auth-token` after `/auth/`)
 - an app installed from an older version of Evener
 
 If it may have one, [replace the token](#rotate-a-leaked-token-or-revoke-a-lost-device) instead.
 
 <a id="rotate-a-leaked-token-or-revoke-a-lost-device"></a>
 
-## Replace a leaked token or cut off a lost phone
+## Replace a leaked token
 
-Your phones and scripts share one token. Replacing it cuts them off and signs out every browser. Removing a profile from a phone, or canceling a pairing invitation, doesn't revoke it.
+Your scripts, and phones paired with an older version of Evener, share one token. Replacing it cuts them off and signs out every browser and paired device. Removing a profile from a phone doesn't revoke its access: [sign it out](#cut-off-a-lost-browser).
 
 1. Stop the hub through your service manager and make sure it stays stopped. Running sessions continue; replacing the token doesn't stop them.
 2. Move the old token out of the way. Use your `hub_state_root` if you've set one.

@@ -106,7 +106,7 @@ func tierEligible(entry LiveEntry, roots *RootIndex, runningSubagents map[string
 	}
 	// Archive suppression: only an explicit user archive decision clears
 	// attention — archive is a clearing verb (spec v5, round-4 A4/B7).
-	if d := decisionFor(decisions, decisionID(sessionID, entry.WorkspaceRef)); d != nil && *d {
+	if d := decisionFor(decisions, SessionDecisionID(decisions, sessionID, entry.WorkspaceRef)); d != nil && *d {
 		return false
 	}
 	// The owning source's project decision clears too: LiveSessionArchived

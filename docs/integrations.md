@@ -36,7 +36,7 @@ Use the hub's address, not a daemon's. You should see the protocol version, the 
 
 The hub accepts its auth cookie or `Authorization: Bearer …`, checked before `initialize`. Browser WebSocket APIs can't set the header, so sign the browser in with a link from `evener hub login-url` and use the cookie. Don't put the token in a WebSocket query parameter.
 
-Use `wss:` or an encrypted private network for remote connections. The token grants full hub access. After [rotating it](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device), replace your secret and reconnect. A paired device receives this same shared token; see [device pairing](device-pairing.md) and the [SDK README](../appwire-client/typescript/README.md).
+Use `wss:` or an encrypted private network for remote connections. The token grants full hub access. After [rotating it](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device), replace your secret and reconnect. A paired device sends its own secret as the bearer instead, and can be signed out alone; see [device pairing](device-pairing.md) and the [SDK README](../appwire-client/typescript/README.md).
 
 ## Connection lifecycle
 
@@ -68,7 +68,7 @@ A response and the completion of the work it starts are separate events. `turn/s
 
 `thread/read` with `subscribe: true` reads and subscribes. `replaceSubscription: true` removes other subscriptions on the connection, so use it only if you own them all. With several views, take `acquireThreadSubscription(client, ref)` leases, read through each lease and release it when the view closes. Releasing the last one unsubscribes when it can; failures are ignored, so the server can keep the membership until the connection closes.
 
-The SDK reconnects a dropped connection with backoff, but it doesn't replay your mutations or rebuild your view. Notifications can be lost: restore subscriptions, read again and discard results from the old connection. Handle a failed first connection yourself.
+The SDK reconnects a dropped connection with backoff, but it doesn't replay your mutations or rebuild your view. Notifications can be lost: restore subscriptions, read again and discard results from the old connection. An attempt that gets no answer is given up after the request timeout, for opening the socket and again for the handshake. Handle a failed first connection yourself.
 
 History reads are paged. Pass cursors back unchanged with the same selection, and start from a fresh latest read when the selection changes. `thread/list` returns `data` and `nextCursor`; no cursor means the end. Other collections have their own completeness fields, so an empty page alone proves nothing.
 

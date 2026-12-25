@@ -14,14 +14,14 @@
 
 import type { ItemModel } from "@evener/appwire-client";
 import { sessionActionError } from "@evener/appwire-client";
-import { Split } from "lucide-react";
+import Split from "lucide-react/icons/split";
 import { memo, type ReactNode, useState } from "react";
 import { workspaceStore } from "../../../../shell/workspace";
 import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
 import { ICON_STROKE } from "../../../../widgets/internal/iconStroke";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { writeDraft } from "../../composer/draft";
+import { readDraft, writeDraft } from "../../composer/draft";
 import { useBodyHydration } from "../bodyHydration";
 import { FileAttachmentList } from "../flow/FileAttachmentList";
 import { ImageGallery } from "../flow/ImageGallery";
@@ -76,7 +76,8 @@ function ForkFromHereButton({ sessionRef, transcriptKey, item }: ForkFromHereBut
       const resp = await threadsStore
         .getState()
         .forkFromTurn(sessionRef, { sourceItemKey: transcriptKey, deferInput: true });
-      writeDraft(resp.thread.evener.ref, resp.originalInput ?? "");
+      // Asked again, the hub answers with a fork that may already be in use.
+      if (readDraft(resp.thread.evener.ref) === "") writeDraft(resp.thread.evener.ref, resp.originalInput ?? "");
       workspaceStore.getState().openPane("session", { ref: resp.thread.evener.ref });
     } catch (err) {
       toasts.push("error", sessionActionError("Couldn't fork from here", err));

@@ -1,30 +1,28 @@
-import {
-  Activity,
-  Bookmark,
-  BookOpen,
-  Check,
-  ChevronsDownUp,
-  FileText,
-  Folder,
-  Globe,
-  Info,
-  Lightbulb,
-  Link,
-  ListChecks,
-  type LucideIcon,
-  MessageCircleQuestion,
-  Pencil,
-  ScrollText,
-  Search,
-  Send,
-  Shield,
-  Sparkles,
-  Terminal,
-  TriangleAlert,
-  User,
-  Wrench,
-  X,
-} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import Activity from "lucide-react/icons/activity";
+import BookOpen from "lucide-react/icons/book-open";
+import Bookmark from "lucide-react/icons/bookmark";
+import Check from "lucide-react/icons/check";
+import ChevronsDownUp from "lucide-react/icons/chevrons-down-up";
+import FileText from "lucide-react/icons/file-text";
+import Folder from "lucide-react/icons/folder";
+import Globe from "lucide-react/icons/globe";
+import Info from "lucide-react/icons/info";
+import Lightbulb from "lucide-react/icons/lightbulb";
+import Link from "lucide-react/icons/link";
+import ListChecks from "lucide-react/icons/list-checks";
+import MessageCircleQuestion from "lucide-react/icons/message-circle-question-mark";
+import Pencil from "lucide-react/icons/pencil";
+import ScrollText from "lucide-react/icons/scroll-text";
+import Search from "lucide-react/icons/search";
+import Send from "lucide-react/icons/send";
+import Shield from "lucide-react/icons/shield";
+import Sparkles from "lucide-react/icons/sparkles";
+import Terminal from "lucide-react/icons/terminal";
+import TriangleAlert from "lucide-react/icons/triangle-exclamation-point";
+import User from "lucide-react/icons/user";
+import Wrench from "lucide-react/icons/wrench";
+import X from "lucide-react/icons/x";
 import { ICON_STROKE } from "../internal/iconStroke";
 import { requireClass } from "../internal/requireClass";
 import styles from "./toolicon.module.css";

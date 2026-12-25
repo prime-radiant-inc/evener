@@ -44,8 +44,7 @@ const queuedGhost = (n: number): Ghost => ({
 });
 const heldGhost = (n: number): Ghost => ({
 	...queuedGhost(n),
-	state: "held",
-	caption: "Held · you stopped this turn",
+	caption: "Queued · sends with the next turn",
 	buttons: ["sendNow", "cancel"],
 });
 
@@ -85,7 +84,7 @@ function mountSheet(provided: QueueHost | undefined) {
 it("lists every queued message the session carries, not only the three the transcript shows", () => {
 	const tree = mountSheet(host());
 	const text = renderedText(tree);
-	expect(markers(tree, "ghost")).toEqual(["held", "held", "held", "held"]);
+	expect(markers(tree, "ghost")).toEqual(["queued", "queued", "queued", "queued"]);
 	for (const n of [1, 2, 3, 4]) expect(text).toContain(`message ${n}`);
 	expect(pressable(tree, "Steer all now")).toBeUndefined();
 });

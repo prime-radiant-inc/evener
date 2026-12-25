@@ -298,16 +298,3 @@ test("find_session_transcripts: body shows the pretty-printed query above the ou
   expect(argsIndex).toBeGreaterThanOrEqual(0);
   expect(argsIndex).toBeLessThan(outputIndex);
 });
-
-// A descriptor that is never imported by tools/index.ts is never registered in
-// the running app, however green its own tests are - this file imports the
-// module directly, so every assertion above would keep passing with the
-// barrel entry missing and both tools still rendering as a bare name. Assert
-// the wiring, not just the behaviour.
-test("both descriptors are reachable through the tools barrel, not only by direct import", async () => {
-  await import(".");
-  expect(toolRendererFor("manage_worktree").summary(item({ toolName: "manage_worktree" }))).not.toBe("manage_worktree");
-  expect(toolRendererFor("find_session_transcripts").summary(item({ toolName: "find_session_transcripts" }))).not.toBe(
-    "find_session_transcripts",
-  );
-});

@@ -1654,6 +1654,68 @@ describe("idempotent thread/start with clientMutationId", () => {
 		}
 	});
 
+	it("keeps the key of a start whose answer was lost when the host cannot be reached for the retry", async () => {
+		const { database, storage } = sqliteStorage();
+		try {
+			const sentIds: Array<string | undefined> = [];
+			const unreachable = new WireError("host unreachable", -32014, {
+				evenerErrorInfo: "sessionUnavailable",
+				mutationOutcome: "notAccepted",
+				retryDisposition: "none",
+			});
+			let failure: Error | null = unreachable;
+			const open = () => {
+				const store = createNewSessionStore("hub-a", storage);
+				store.getState().bind(
+					createNewSessionService(
+						capableClient(async (method, params) => {
+							if (method === "model/list") return { data: [model] };
+							if (method !== "thread/start") return { data: [] };
+							sentIds.push((params as { clientMutationId?: string }).clientMutationId);
+							if (failure) throw failure;
+							return { thread: { id: "t-ok", evener: { ref: "local:t-ok" } }, turn: {} };
+						}),
+					),
+				);
+				return store;
+			};
+			const store = open();
+			await store.getState().setCwd("/project");
+			store.getState().selectModel(model);
+			store.getState().setPrompt("run it once");
+
+			// No earlier press is in doubt: the refusal is final.
+			await store.getState().submit();
+			expect(store.getState().unconfirmedCreation).toBe(false);
+			expect(storage().read("hub-a")?.clientMutationId).toBeUndefined();
+
+			failure = new Error("socket closed");
+			await store.getState().submit();
+			const inDoubt = sentIds[1];
+			expect(inDoubt).toBeTruthy();
+			expect(inDoubt).not.toBe(sentIds[0]);
+
+			failure = unreachable;
+			await store.getState().submit();
+			expect(sentIds[2]).toBe(inDoubt);
+			expect(store.getState().unconfirmedCreation).toBe(true);
+			expect(store.getState().startMayRepeat()).toBe(false);
+
+			// The doubt outlives the app along with the key.
+			const reopened = open();
+			await reopened.getState().loadModels();
+			await reopened.getState().submit();
+			expect(sentIds[3]).toBe(inDoubt);
+			expect(storage().read("hub-a")?.clientMutationId).toBe(inDoubt);
+
+			failure = null;
+			expect(await reopened.getState().submit()).toMatchObject({ status: "created" });
+			expect(sentIds[4]).toBe(inDoubt);
+		} finally {
+			database.close();
+		}
+	});
+
 	it("keeps older hubs and older or unsettled remote hosts keyless with startMayRepeat === true after failure", async () => {
 		const { database, storage } = sqliteStorage();
 		try {
@@ -2053,6 +2115,28 @@ describe("a New session draft storage refused", () => {
 		device.works = true;
 		vi.advanceTimersByTime(30_000);
 		expect(store.getState()).toMatchObject({ storageLoaded: true, storageError: null, prompt: "saved before" });
+	});
+
+	it("takes no choice before it was read, so the read replaces none", async () => {
+		const { device, storage } = failingDrafts(saved);
+		device.works = false;
+		const store = createNewSessionStore("hub-a", storage);
+		const form = store.getState();
+		const choices = () => {
+			const { source, cwd, model, launchOverrides, manager } = store.getState();
+			return { source, cwd, model, launchOverrides, manager };
+		};
+		const before = choices();
+		await form.changeHost("remote", "Remote");
+		await form.setCwd("/other");
+		form.selectModel(null);
+		form.setLaunchOverrides({ maxRounds: 3 });
+		form.setManager(true);
+		expect(choices()).toEqual(before);
+		device.works = true;
+		vi.advanceTimersByTime(30_000);
+		store.getState().setLaunchOverrides({ maxRounds: 3 });
+		expect(store.getState()).toMatchObject({ cwd: "/repo", launchOverrides: { maxRounds: 3 } });
 	});
 
 	it("is not tried again once the hub is removed", () => {

@@ -362,21 +362,6 @@ func TestHubRPCThreadUnsubscribeDropsDownstreamSubscription(t *testing.T) {
 		t.Fatalf("subscriber count after unsubscribe = %d, want 0", got)
 	}
 
-	// The relay's notifications no longer reach this connection.
-	source.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: threadID,
-			Ref:      "codex:" + threadID,
-			Delta:    "after unsubscribe",
-		}),
-	}
-	select {
-	case got := <-client.Notifications():
-		t.Fatalf("notification delivered after unsubscribe: %+v", got)
-	case <-time.After(200 * time.Millisecond):
-	}
-
 	// Idempotent: unsubscribing again succeeds quietly.
 	if _, err := client.ThreadUnsubscribe(context.Background(), appwire.ThreadUnsubscribeParams{Ref: "codex:" + threadID}); err != nil {
 		t.Fatalf("second ThreadUnsubscribe: %v", err)
@@ -384,6 +369,8 @@ func TestHubRPCThreadUnsubscribeDropsDownstreamSubscription(t *testing.T) {
 	if got := web.appRPC.SubscriberCount("codex:" + threadID); got != 0 {
 		t.Fatalf("subscriber count after second unsubscribe = %d, want 0", got)
 	}
+
+	requireOffRelay(t, srv, web, source, client, "codex:"+threadID)
 }
 
 // The fallback branch: when no source resolves (an exited session removed
@@ -560,11 +547,9 @@ func TestHubRelayRecoveryDoesNotDuplicateSourceResync(t *testing.T) {
 	// Exactly one resync, and it is the source's authoritative one — not the
 	// relay's own ("codex:"+threadID).
 	expectRelayResync(t, client.Notifications(), threadID, "codex:canonical")
-	select {
-	case got := <-client.Notifications():
-		t.Fatalf("duplicate recovery resync delivered: method=%q params=%s", got.Method, got.Params)
-	case <-time.After(200 * time.Millisecond):
-	}
+	// A duplicate would have been sent before the frames that follow it.
+	notificationsB <- relayDeltaNotification(t, threadID, "after recovery")
+	expectRelayDelta(t, client.Notifications(), "after recovery")
 }
 
 // A non-atomic source whose thread's current ID differs from its stable ref
@@ -612,19 +597,7 @@ func TestHubRPCThreadUnsubscribeDropsStableRefRelay(t *testing.T) {
 		t.Fatalf("subscriber count after ref-only unsubscribe = %d, want 0", got)
 	}
 
-	source.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: "current",
-			Ref:      stableRef,
-			Delta:    "after unsubscribe",
-		}),
-	}
-	select {
-	case got := <-client.Notifications():
-		t.Fatalf("notification delivered after ref-only unsubscribe: %+v", got)
-	case <-time.After(200 * time.Millisecond):
-	}
+	requireOffRelay(t, srv, web, source, client, stableRef)
 }
 
 // A federated (non-atomic) source is addressed by its ref, so a thread/read that
@@ -672,19 +645,7 @@ func TestHubRPCThreadUnsubscribeDropsStableRefRelayWhenReadAlsoNamedThreadID(t *
 		t.Fatalf("subscriber count after ref-only unsubscribe = %d, want 0", got)
 	}
 
-	source.notifications <- appwire.Notification{
-		Method: appwire.NotifyOverlayDelta,
-		Params: testRawJSON(t, appwire.OverlayDeltaParams{
-			ThreadID: "current",
-			Ref:      stableRef,
-			Delta:    "after unsubscribe",
-		}),
-	}
-	select {
-	case got := <-client.Notifications():
-		t.Fatalf("notification delivered after ref-only unsubscribe: %+v", got)
-	case <-time.After(200 * time.Millisecond):
-	}
+	requireOffRelay(t, srv, web, source, client, stableRef)
 }
 
 // A relay's recovery must re-address the thread by the authoritative ref the read
@@ -1069,12 +1030,9 @@ func TestHubRelayGivesUpOnARunningTurnAfterRepeatedRedialFailures(t *testing.T) 
 	// same pair it already reported.
 	awaitRelaySubscribeCall(t, subscribeCalls)
 	results <- relaySubscribeResult{err: errors.New("local daemon unavailable: connection refused (4)")}
-	select {
-	case got := <-client.Notifications():
-		t.Fatalf("unexpected third notification after give-up: %+v", got)
-	case <-time.After(150 * time.Millisecond):
-	}
+	// The next retry wait starts only after the failure has been handled.
 	retryClock.expectWait(t, 800*time.Millisecond)
+	requireNothingDelivered(t, web.appRPC, client)
 }
 
 // TestHubRelayGivesUpAnchorsAtHistoryStartWhenNothingWasForwarded covers the
@@ -1208,11 +1166,7 @@ func TestHubRelayNoSyntheticFailureWithoutActiveTurn(t *testing.T) {
 		results <- relaySubscribeResult{err: fmt.Errorf("local daemon unavailable: connection refused (%d)", i+1)}
 		retryClock.releaseWait(t, delay)
 	}
-	select {
-	case got := <-client.Notifications():
-		t.Fatalf("unexpected notification with no active turn: %+v", got)
-	case <-time.After(150 * time.Millisecond):
-	}
+	requireNothingDelivered(t, web.appRPC, client)
 }
 
 func TestHubRPCThreadReadRecoveryBacksOffUnusableChannelsWithoutDroppingFirstNotification(t *testing.T) {

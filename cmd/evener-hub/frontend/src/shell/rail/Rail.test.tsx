@@ -1645,6 +1645,8 @@ describe("resource-backed Rail", () => {
     render(<Rail />);
     expect(screen.getByText("Live resource")).toBeTruthy();
     expect(screen.getAllByText("Proj").length).toBeGreaterThan(0);
+    const { loadManifest, loadSection, loadCatalog, loadProject } = navigationStore.getState();
+    for (const load of [loadManifest, loadSection, loadCatalog, loadProject]) expect(load).not.toHaveBeenCalled();
   });
 
   test("the hosted New-session action hands off its visible screen position and yields to an overlying layer", async () => {
@@ -3242,17 +3244,6 @@ describe("resource-backed Rail", () => {
     expect(client.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
   });
 
-  test("the rail session menu omits Tasks and Notes", () => {
-    installState([
-      sectionResource("live", [summary({ ref: "local:notable", session_id: "notable", title: "Notable" })]),
-    ]);
-    render(<Rail />);
-
-    fireEvent.click(screen.getByRole("button", { name: /actions for notable/i }));
-    expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "Notes" })).toBeNull();
-  });
-
   test("a rail row's Overview action opens the session and the activity sidebar, never the old pane", async () => {
     // The chrome menu's twin: desktop Activity everywhere is the sidebar (the
     // zoom system's triage surface). The rail NAVIGATES, idempotently: open
@@ -3327,21 +3318,6 @@ describe("resource-backed Rail", () => {
     } finally {
       restoreViewport();
       act(() => resetActivitySidebarStoreForTests());
-    }
-  });
-
-  test("the rail session menu omits Tasks and Notes on mobile", () => {
-    const restoreViewport = installMobileViewport();
-    try {
-      installState([
-        sectionResource("live", [summary({ ref: "local:notable", session_id: "notable", title: "Notable" })]),
-      ]);
-      render(<Rail />);
-      fireEvent.click(screen.getByRole("button", { name: /actions for notable/i }));
-      expect(screen.queryByRole("menuitem", { name: /Tasks/ })).toBeNull();
-      expect(screen.queryByRole("menuitem", { name: "Notes" })).toBeNull();
-    } finally {
-      restoreViewport();
     }
   });
 

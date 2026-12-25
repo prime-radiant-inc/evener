@@ -1583,11 +1583,13 @@ function installEntryPaneRoute(label: string, maxBytes?: number) {
   return { REF, entryCache, fake, item, page };
 }
 
+// Well past the pacer's first retry, so a retry nobody asked for has fired too.
+const RETRY_WINDOW_MS = 5_000;
+
 test.each([false, true])(
   "an entry-route pane's jump-to-live cancels only its demand, leaving a competing pane's retained demand to retry (withdraw survivor: %s)",
   async (withdrawSurvivor) => {
-    // A preceding test leaves fake timers installed; this test awaits real timers
-    // while the async entry-route page and its paced retry settle.
+    // The first page is read on real timers, which a preceding test may have faked.
     vi.useRealTimers();
     const { REF, entryCache, fake, page } = installEntryPaneRoute("cancel");
     let listCalls = 0;
@@ -1633,6 +1635,8 @@ test.each([false, true])(
         for (let i = 0; i < 50 && listCalls < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(listCalls).toBe(1);
+      // The page request is out, so only the paced retry is left to a timer.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       expect(b.result.current.transcript.loadingOlder).toBe(true);
       // Pane A's scroll intent (jump to live) abandons only A's demand.
       act(() => {
@@ -1646,14 +1650,13 @@ test.each([false, true])(
       // cancellation had also dropped B, no retry would ever be issued.
       await act(async () => {
         failFirst(new Error("temporary"));
-        if (withdrawSurvivor) await new Promise((resolve) => setTimeout(resolve, 1500));
-        else for (let i = 0; i < 100 && listCalls < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+        await vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS);
       });
       if (withdrawSurvivor) {
         expect(listCalls, "with B withdrawn, cancelled A must not own any retry").toBe(1);
         b = mountWorkspaceTranscript(REF, "pane-b", false, portB);
         await act(async () => {
-          for (let i = 0; i < 100 && listCalls < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+          await vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS);
         });
       }
       expect(listCalls, "B's retained demand must own the retry after A's scroll-intent cancellation").toBe(2);
@@ -1664,7 +1667,7 @@ test.each([false, true])(
             .flatMap((turn) => turn.items)
             .some((entry) => entry.position?.entry === 3);
           if (done) break;
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          await vi.advanceTimersByTimeAsync(1);
         }
       });
       expect(listCalls).toBe(2);
@@ -1717,6 +1720,8 @@ test.each([false, true])(
         for (let i = 0; i < 50 && listCalls < 1; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(listCalls).toBe(1);
+      // The page request is out, so only the paced retry is left to a timer.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       // The pane abandons its history demand; the Find consumer keeps its own.
       act(() => pane.result.current.cancelOlder());
       // A real reclamation: a durable ref deletion removes the entry
@@ -1733,14 +1738,13 @@ test.each([false, true])(
       // the pane's cancelled demand is not re-acquired.
       await act(async () => {
         failFirst(new Error("temporary"));
-        if (withdrawSurvivor) await new Promise((resolve) => setTimeout(resolve, 1500));
-        else for (let i = 0; i < 100 && listCalls < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+        await vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS);
       });
       if (withdrawSurvivor) {
         expect(listCalls, "with Find withdrawn after reclamation, cancelled pane must not own any retry").toBe(1);
         find = renderHook(() => useTranscript(REF, "find"));
         await act(async () => {
-          for (let i = 0; i < 100 && listCalls < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+          await vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS);
         });
       }
       expect(listCalls, "the Find consumer's demand must own the retry after the pane cancelled").toBe(2);
@@ -1751,7 +1755,7 @@ test.each([false, true])(
             .flatMap((turn) => turn.items)
             .some((entry) => entry.position?.entry === 3);
           if (done) break;
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          await vi.advanceTimersByTimeAsync(1);
         }
       });
       expect(listCalls).toBe(2);

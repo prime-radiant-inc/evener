@@ -5,10 +5,12 @@ import (
 	"testing"
 )
 
-// TestMarshalDelegateCreateResult_ProgressiveTruncation covers the
-// progressive field-dropping branches (lines 209-226) by using a maxChars
-// small enough to force each truncation step.
-func TestMarshalDelegateCreateResult_ProgressiveTruncation(t *testing.T) {
+// TestMarshalDelegateCreateResult_DropsOptionalFieldsInOrder pins the order a
+// result too long for its bound sheds optional fields: diagnostics first, the
+// delegate's identity never. Each bound fits the result exactly once the first
+// n fields are gone, so dropping another field, or dropping them in another
+// order, returns a different result.
+func TestMarshalDelegateCreateResult_DropsOptionalFieldsInOrder(t *testing.T) {
 	t.Parallel()
 	out := delegateCreateResult{
 		DelegateID:     "dlg_123",
@@ -20,123 +22,35 @@ func TestMarshalDelegateCreateResult_ProgressiveTruncation(t *testing.T) {
 		Worktree:       &delegateWorktreeReport{Branch: strings.Repeat("w", 100)},
 		Warnings:       []string{strings.Repeat("z", 100)},
 		StartError:     strings.Repeat("e", 100),
+		ArtifactsDir:   strings.Repeat("a", 100),
 	}
-
-	t.Run("fits without truncation", func(t *testing.T) {
-		got, err := marshalDelegateCreateResult(out, 10000)
+	const unbounded = 10000
+	remaining := out
+	for _, step := range []struct {
+		name string
+		drop func(*delegateCreateResult)
+	}{
+		{"nothing", func(*delegateCreateResult) {}},
+		{"start error", func(r *delegateCreateResult) { r.StartError = "" }},
+		{"warnings", func(r *delegateCreateResult) { r.Warnings = nil }},
+		{"worktree", func(r *delegateCreateResult) { r.Worktree = nil }},
+		{"artifacts dir", func(r *delegateCreateResult) { r.ArtifactsDir = "" }},
+		{"model", func(r *delegateCreateResult) { r.Model = "" }},
+		{"sandbox", func(r *delegateCreateResult) { r.Sandbox = nil }},
+	} {
+		step.drop(&remaining)
+		want, err := marshalDelegateCreateResult(remaining, unbounded)
 		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatalf("%s: marshal expected result: %v", step.name, err)
 		}
-		if !strings.Contains(got, "dlg_123") {
-			t.Fatalf("expected delegate id in output: %s", got)
-		}
-	})
-
-	t.Run("truncation drops StartError first", func(t *testing.T) {
-		// Use a maxChars just large enough to fit once StartError is dropped.
-		full, _ := marshalDelegateCreateResult(out, 10000)
-		withoutError := out
-		withoutError.StartError = ""
-		withoutErr, _ := marshalDelegateCreateResult(withoutError, 10000)
-		// Pick maxChars between the two sizes to force StartError to be dropped.
-		maxChars := (len(withoutErr) + len(full)) / 2
-		if maxChars >= len(full) {
-			maxChars = len(withoutErr) + 1
-		}
-		got, err := marshalDelegateCreateResult(out, maxChars)
+		got, err := marshalDelegateCreateResult(out, len(want))
 		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatalf("%s: %v", step.name, err)
 		}
-		if strings.Contains(got, strings.Repeat("e", 10)) {
-			t.Fatalf("expected StartError to be dropped: %s", got)
+		if got != want {
+			t.Fatalf("bound %d, after dropping %s:\n got %s\nwant %s", len(want), step.name, got, want)
 		}
-	})
-
-	t.Run("truncation drops Warnings second", func(t *testing.T) {
-		withoutError := out
-		withoutError.StartError = ""
-		withoutWarnings := withoutError
-		withoutWarnings.Warnings = nil
-		withoutWarn, _ := marshalDelegateCreateResult(withoutWarnings, 10000)
-		withErr, _ := marshalDelegateCreateResult(withoutError, 10000)
-		maxChars := (len(withoutWarn) + len(withErr)) / 2
-		if maxChars >= len(withErr) {
-			maxChars = len(withoutWarn) + 1
-		}
-		got, err := marshalDelegateCreateResult(out, maxChars)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if strings.Contains(got, strings.Repeat("z", 10)) {
-			t.Fatalf("expected Warnings to be dropped: %s", got)
-		}
-	})
-
-	t.Run("truncation drops Worktree third", func(t *testing.T) {
-		withoutError := out
-		withoutError.StartError = ""
-		withoutError.Warnings = nil
-		withoutWorktree := withoutError
-		withoutWorktree.Worktree = nil
-		withoutWT, _ := marshalDelegateCreateResult(withoutWorktree, 10000)
-		withWarn, _ := marshalDelegateCreateResult(withoutError, 10000)
-		maxChars := (len(withoutWT) + len(withWarn)) / 2
-		if maxChars >= len(withWarn) {
-			maxChars = len(withoutWT) + 1
-		}
-		got, err := marshalDelegateCreateResult(out, maxChars)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if strings.Contains(got, strings.Repeat("w", 10)) {
-			t.Fatalf("expected Worktree to be dropped: %s", got)
-		}
-	})
-
-	t.Run("truncation drops Model fourth", func(t *testing.T) {
-		withoutError := out
-		withoutError.StartError = ""
-		withoutError.Warnings = nil
-		withoutError.Worktree = nil
-		withoutModel := withoutError
-		withoutModel.Model = ""
-		withoutM, _ := marshalDelegateCreateResult(withoutModel, 10000)
-		withWT, _ := marshalDelegateCreateResult(withoutError, 10000)
-		maxChars := (len(withoutM) + len(withWT)) / 2
-		if maxChars >= len(withWT) {
-			maxChars = len(withoutM) + 1
-		}
-		got, err := marshalDelegateCreateResult(out, maxChars)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if strings.Contains(got, strings.Repeat("m", 10)) {
-			t.Fatalf("expected Model to be dropped: %s", got)
-		}
-	})
-
-	t.Run("truncation drops Sandbox last", func(t *testing.T) {
-		withoutError := out
-		withoutError.StartError = ""
-		withoutError.Warnings = nil
-		withoutError.Worktree = nil
-		withoutError.Model = ""
-		withoutSandbox := withoutError
-		withoutSandbox.Sandbox = nil
-		withoutSB, _ := marshalDelegateCreateResult(withoutSandbox, 10000)
-		withModel, _ := marshalDelegateCreateResult(withoutError, 10000)
-		maxChars := (len(withoutSB) + len(withModel)) / 2
-		if maxChars >= len(withModel) {
-			maxChars = len(withoutSB) + 1
-		}
-		got, err := marshalDelegateCreateResult(out, maxChars)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if strings.Contains(got, strings.Repeat("s", 10)) {
-			t.Fatalf("expected Sandbox to be dropped: %s", got)
-		}
-	})
+	}
 }
 
 // TestResultToolName covers the resultToolName helper.

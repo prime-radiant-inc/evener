@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +54,7 @@ func captureSkipReport(t *testing.T, fn func()) string {
 // correctly left out of the index, but the absence on its own points nowhere
 // near the cause. Rebuild must name the path and the validation that rejected
 // it, while still indexing everything valid around it.
-func fuzzScenarioPastIndex_RebuildNamesSkippedEntries(t *testing.T) {
+func TestPastIndex_RebuildNamesSkippedEntries(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 
@@ -101,7 +100,7 @@ func fuzzScenarioPastIndex_RebuildNamesSkippedEntries(t *testing.T) {
 // A projects root full of pre-identifier directories must announce itself once,
 // not on every rebuild tick — and when a new unindexable entry appears, only
 // that one is reported, so it is not buried under the standing set.
-func fuzzScenarioPastIndex_RebuildReportsOnlyNewlySkippedEntries(t *testing.T) {
+func TestPastIndex_RebuildReportsOnlyNewlySkippedEntries(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	standing := filepath.Join(projects, "legacy16hexname")
@@ -135,7 +134,7 @@ func fuzzScenarioPastIndex_RebuildReportsOnlyNewlySkippedEntries(t *testing.T) {
 
 // Real projects roots hold hundreds of pre-identifier directories, so the
 // report names a bounded sample and counts the rest.
-func fuzzScenarioPastIndex_RebuildCapsSkipReport(t *testing.T) {
+func TestPastIndex_RebuildCapsSkipReport(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	const strays = maxReportedSkips + 3
@@ -158,7 +157,7 @@ func fuzzScenarioPastIndex_RebuildCapsSkipReport(t *testing.T) {
 }
 
 // A rebuild over a clean projects root says nothing.
-func fuzzScenarioPastIndex_RebuildSilentWhenNothingSkipped(t *testing.T) {
+func TestPastIndex_RebuildSilentWhenNothingSkipped(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	proj := hubtest.ProjectDir(t, projects, "clean")
@@ -181,7 +180,7 @@ func fuzzScenarioPastIndex_RebuildSilentWhenNothingSkipped(t *testing.T) {
 // pre-identifier directories. That refusal must not count against coverage:
 // no rescan could ever index it, so holding the sweep's digest gate open over
 // it would re-scan an idle tree every tick, which is the cost #6424 removed.
-func fuzzScenarioPastIndex_StrayProjectDirectoryDoesNotBlockCoverage(t *testing.T) {
+func TestPastIndex_StrayProjectDirectoryDoesNotBlockCoverage(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	const stray = "legacy16hexname"
@@ -216,7 +215,7 @@ func fuzzScenarioPastIndex_StrayProjectDirectoryDoesNotBlockCoverage(t *testing.
 // produced the index reached every project. A scan that swaps in with every
 // session listed covered the tree, and it has to say so, or the gate never
 // closes and every idle tick pays a full scan.
-func fuzzScenarioPastIndex_CompleteRebuildCoversTheTree(t *testing.T) {
+func TestPastIndex_CompleteRebuildCoversTheTree(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	projA := hubtest.ProjectDir(t, projects, "alpha")
@@ -247,7 +246,7 @@ func fuzzScenarioPastIndex_CompleteRebuildCoversTheTree(t *testing.T) {
 // whatever the scan that never landed would have brought it. It must not
 // report the tree covered, or the sweep records a digest for an index that is
 // short of the tree and never scans again.
-func fuzzScenarioPastIndex_SupersededRebuildDoesNotCoverTheTree(t *testing.T) {
+func TestPastIndex_SupersededRebuildDoesNotCoverTheTree(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
 	proj := hubtest.ProjectDir(t, projects, "alpha")
@@ -289,10 +288,7 @@ func fuzzScenarioPastIndex_SupersededRebuildDoesNotCoverTheTree(t *testing.T) {
 // (foldSessionDirStamp folds an unreadable marker), but the index is short of
 // the tree until a scan manages to list it, so the rebuild that could not must
 // not report the tree covered.
-func fuzzScenarioPastIndex_UnlistableProjectDoesNotCoverTheTree(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
-	}
+func TestPastIndex_UnlistableProjectDoesNotCoverTheTree(t *testing.T) {
 	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
