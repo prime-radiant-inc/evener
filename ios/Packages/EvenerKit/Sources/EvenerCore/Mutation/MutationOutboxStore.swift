@@ -598,6 +598,25 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// Puts the target's requests of unknown outcome back in their place in
+    /// the line, for a session no daemon runs. One a later Stop followed is
+    /// held instead: that Stop is over, so nothing would end the turn the
+    /// request starts. Whether any goes out again.
+    func reopenUnanswered(_ targetRef: String) throws -> Bool {
+        try commit { snapshot in
+            let stopEpoch = snapshot.targets[targetRef]?.stopEpoch ?? 0
+            var reopened = false
+            for index in snapshot.outbox.indices {
+                let row = snapshot.outbox[index]
+                guard row.targetRef == targetRef, row.state == .blockedUnknown else { continue }
+                let held = stopEpoch > row.stopEpochAtEnqueue
+                snapshot.outbox[index].state = held ? .canceled : .submitting
+                if !held { reopened = true }
+            }
+            return reopened
+        }
+    }
+
     /// Retires accepted turn-verb copies a complete, authoritative read no
     /// longer lists. The daemon stops listing a start or queue once its turn
     /// is incorporated, so absence is proof. Only copies accepted no later
