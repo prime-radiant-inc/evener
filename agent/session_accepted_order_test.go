@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -51,6 +52,24 @@ func newOrderTestSession(t *testing.T, dir string, first func(llm.Request) llm.R
 	return sess
 }
 
+// restoreOrderTestSession opens the session a dead daemon left in dir.
+func restoreOrderTestSession(t *testing.T, dir, id string, first func(llm.Request) llm.Response) *Session {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatalf("load the session: %v", err)
+	}
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", answers(first)...))
+	restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta,
+		RestoreSessionConfig{StateDir: dir, testOnly: sharingHostProbe(testConfig{})})
+	if err != nil {
+		t.Fatalf("restore the session: %v", err)
+	}
+	t.Cleanup(restored.Close)
+	return restored
+}
+
 func startMutation(t *testing.T, sess *Session, text string) {
 	t.Helper()
 	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -89,24 +108,13 @@ func TestAcceptedMessagesRunInTheOrderTheyWereAccepted(t *testing.T) {
 		queueOneMutation(t, crashed, "cm-before", "before")
 		crashed.Close()
 
-		meta, err := schema.LoadSessionMeta(dir, crashed.ID())
-		if err != nil {
-			t.Fatalf("load the session: %v", err)
-		}
 		var restored *Session
-		client := llm.NewClient()
-		client.Register(newFakeAdapter("openai", answers(func(llm.Request) llm.Response {
+		restored = restoreOrderTestSession(t, dir, crashed.ID(), func(llm.Request) llm.Response {
 			startMutation(t, restored, "start")
 			queueOneMutation(t, restored, "cm-after", "after")
 			queueOneMutation(t, restored, "cm-last", "last")
 			return agenttest.FinalResponse("done")
-		})...))
-		restored, err = RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta,
-			RestoreSessionConfig{StateDir: dir, testOnly: sharingHostProbe(testConfig{})})
-		if err != nil {
-			t.Fatalf("restore the session: %v", err)
-		}
-		t.Cleanup(restored.Close)
+		})
 
 		runServeProbes(t, restored)
 		assertRanInOrder(t, restored, "running", "before", "start", "after", "last")
@@ -295,18 +303,7 @@ func TestLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
 		image := t.TempDir()
 		copyCrashImage(t, dir, image)
 		crashed.Close()
-		meta, err := schema.LoadSessionMeta(image, crashed.ID())
-		if err != nil {
-			t.Fatalf("load the session: %v", err)
-		}
-		client := llm.NewClient()
-		client.Register(newFakeAdapter("openai", answers(nil)...))
-		restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(image), meta,
-			RestoreSessionConfig{StateDir: image, testOnly: sharingHostProbe(testConfig{})})
-		if err != nil {
-			t.Fatalf("restore the session: %v", err)
-		}
-		t.Cleanup(restored.Close)
+		restored := restoreOrderTestSession(t, image, crashed.ID(), nil)
 
 		runServeProbes(t, restored)
 		assertTurnsSaid(t, restored, []string{"steer"}, []string{"after"})
@@ -409,6 +406,158 @@ func TestLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
 		runServeProbes(t, sess)
 		assertTurnsSaid(t, sess, []string{"queued"}, []string{"steer"})
 	})
+}
+
+// A start that waits is a message that waits: steering the queue takes it along
+// in its place, unless it has a turn of its own to open.
+func TestDrainKeepsWaitingStartsInTheOrderTheyWereAccepted(t *testing.T) {
+	t.Parallel()
+	const all = "before\n\nstart\n\nbetween\n\nsteer"
+	sendAll := func(t *testing.T, sess *Session) {
+		t.Helper()
+		queueOneMutation(t, sess, "cm-before", "before")
+		startMutation(t, sess, "start")
+		queueOneMutation(t, sess, "cm-between", "between")
+		receipt := drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "steer")
+		if want := []string{"cm-before", "cm-start", "cm-between"}; !slices.Equal(receipt.ConsumedClientMutationIDs, want) {
+			t.Errorf("the drain reports %q as taken, want %q", receipt.ConsumedClientMutationIDs, want)
+		}
+	}
+
+	t.Run("after the last model call of the turn that runs", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			sendAll(t, sess)
+			return agenttest.FinalResponse("done")
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"running"}, []string{all})
+		said := messagesByTurn(t, sess)[1][0]
+		if want := []string{"client:cm-before", "client:cm-between", "client:cm-drain", "client:cm-start"}; !slices.Equal(said.ConversationInputIDs, want) {
+			t.Fatalf("the steered words name the messages %q, want %q", said.ConversationInputIDs, want)
+		}
+	})
+
+	t.Run("into the turn that runs", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			sendAll(t, sess)
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call-1", Name: "missing_tool", Arguments: []byte(`{}`)})
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"running", all})
+	})
+
+	t.Run("a start with nothing ahead of it", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		startMutation(t, sess, "start")
+		queueOneMutation(t, sess, "cm-after", "after")
+		drainMutation(t, sess, sess.clientMutations.snapshot().QueueRevision, "steer")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"start", "after\n\nsteer"})
+	})
+
+	t.Run("a start no turn runs ahead of", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		sendAll(t, sess)
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{all})
+	})
+
+	t.Run("the reply to a question", func(t *testing.T) {
+		t.Parallel()
+		reply := sysmsg.AnswersMarker + "\nyes"
+		sess := newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(askUserCall("ask1", askUserArgsValid()))
+		})
+		asked := false
+		sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
+			if asked {
+				return
+			}
+			asked = true
+			if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "cm-reply",
+				Input:            []appwire.InputItem{{Type: "text", Text: reply}},
+			}); err != nil {
+				t.Errorf("answer: %v", err)
+			}
+			queueOneMutation(t, s, "cm-after", "after")
+			drainMutation(t, s, s.clientMutations.snapshot().QueueRevision, "steer")
+		}
+		startMutation(t, sess, "asks")
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"asks"}, []string{reply, "after\n\nsteer"})
+	})
+}
+
+// A start a drain took along is settled like the queued messages beside it. The
+// client that sent it learns so after the daemon is gone, and its words run once.
+func TestAStartTakenByADrainIsSettledForItsClientAfterARestart(t *testing.T) {
+	t.Parallel()
+	taken := []string{"cm-queued", "cm-start"}
+	assertSettled := func(t *testing.T, receipts []appwire.MutationReceipt) {
+		t.Helper()
+		if len(receipts) != len(taken) {
+			t.Fatalf("receipts = %+v, want one for each of %q", receipts, taken)
+		}
+		for i, receipt := range receipts {
+			if receipt.ClientMutationID != taken[i] || receipt.Disposition != appwire.MutationDispositionApplied ||
+				receipt.ProjectionState != appwire.MutationProjectionRemoved || receipt.TurnID != "" {
+				t.Errorf("receipt = %+v, want %q applied and removed, with no turn of its own", receipt, taken[i])
+			}
+		}
+	}
+
+	for name, ran := range map[string]bool{"before the steered words ran": false, "after the steered words ran": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir, image := t.TempDir(), t.TempDir()
+			crashed := newOrderTestSession(t, dir, nil)
+			queueOneMutation(t, crashed, "cm-queued", "queued")
+			startMutation(t, crashed, "start")
+			drainMutation(t, crashed, crashed.clientMutations.snapshot().QueueRevision, "steer")
+			if ran {
+				runServeProbes(t, crashed)
+			}
+			copyCrashImage(t, dir, image)
+			crashed.Close()
+
+			saved, err := ReadPersistedClientMutationStatus(image, crashed.ID(), taken)
+			if err != nil {
+				t.Fatalf("read the receipts with no daemon: %v", err)
+			}
+			assertSettled(t, saved)
+
+			restored := restoreOrderTestSession(t, image, crashed.ID(), nil)
+			assertSettled(t, restored.ClientMutationStatus(taken))
+			again, err := restored.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "cm-start",
+				Input:            []appwire.InputItem{{Type: "text", Text: "start"}},
+			})
+			if err != nil {
+				t.Fatalf("send the start again: %v", err)
+			}
+			if again.Receipt.Disposition != appwire.MutationDispositionReplayed || again.Receipt.ProjectionState != appwire.MutationProjectionRemoved {
+				t.Errorf("the start sent again is answered %+v, want replayed and removed", again.Receipt)
+			}
+
+			runServeProbes(t, restored)
+			assertTurnsSaid(t, restored, []string{"queued\n\nstart\n\nsteer"})
+			assertSettled(t, restored.ClientMutationStatus(taken))
+		})
+	}
 }
 
 func TestHeadlessLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
