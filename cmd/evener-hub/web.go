@@ -75,17 +75,20 @@ type WebServer struct {
 	// cached launch model list landed with a different list, so clients can
 	// update a picker that is already showing the old one.
 	launchModelsChanged func()
-	// launchRefreshes tracks request-triggered launch-model refreshes so the
-	// shutdown path can await them; otherwise their `evener launch-check` child
-	// outlives the hub. launchRefreshesClosed, guarded by launchRefreshMu, is
-	// the gate that keeps a still-open AppWire request from Adding while that
-	// group is Waited on.
-	launchRefreshes       sync.WaitGroup
-	launchRefreshMu       sync.Mutex
-	launchRefreshesClosed bool
-	// lifetime is the hub run's context. Background work a request triggers —
-	// the launch-model refresh — hangs off it rather than off the request, so
-	// shutdown cancels it instead of leaving the child to outlive the hub.
+	// background tracks the work goBackground starts so the shutdown path can
+	// await it; otherwise a child it runs outlives the hub. backgroundClosed,
+	// guarded by backgroundMu, is the gate that keeps a still-open AppWire
+	// request or a late roster announcement from Adding while that group is
+	// Waited on.
+	background       sync.WaitGroup
+	backgroundMu     sync.Mutex
+	backgroundClosed bool
+	// crashRestarts starts sessions whose daemon crashed again.
+	crashRestarts *crashRestarter
+	// lifetime is the hub run's context. Background work a request or the
+	// roster triggers — the launch-model refresh, a crashed session's restart —
+	// hangs off it rather than off the request, so shutdown cancels it instead
+	// of leaving the child to outlive the hub.
 	// runMain overrides the Background default; a WebServer built elsewhere
 	// (tests) keeps it.
 	lifetime   context.Context
@@ -178,6 +181,10 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.RemoteHostRegistry == nil {
 		cfg.RemoteHostRegistry = hostRegistryFromConfig(cfg)
 	}
+	var web *WebServer
+	cfg.RestartCrashed = func(gone hubcore.LiveEntry) {
+		web.goBackground(func() { web.crashRestarts.restart(web.lifetime, gone) })
+	}
 	sources := newHubSourceRegistry(cfg)
 	// One resume-lock registry backs both the REST send path (lockForSession)
 	// and the RPC auto-resume path (hubThreadResume via cfg), so a resume
@@ -203,7 +210,7 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.ProjectMapCache == nil {
 		cfg.ProjectMapCache = hubcore.NewProjectMapCache()
 	}
-	web := &WebServer{
+	web = &WebServer{
 		cfg:                       cfg,
 		sources:                   sources,
 		startedAt:                 hubProcessStartedAt,
@@ -233,6 +240,7 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if web.cfg.LaunchModels == nil {
 		web.cfg.LaunchModels = web.fetchLaunchModels
 	}
+	web.crashRestarts = newCrashRestarter(web.cfg, sources)
 	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg), historyBytes: web.cfg.NavigationCacheBytes})
 	web.navigation.deleteSession = web.sessionDelete
 	server, hostAdmin, hostManage, notices, auth, schedules, mcpAuth := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
@@ -280,6 +288,29 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 		_ = web.resumeProjectDeletions()
 	}
 	return web
+}
+
+// goBackground runs fn in the server's background group, and reports false once
+// waitBackground has closed it.
+func (s *WebServer) goBackground(fn func()) bool {
+	s.backgroundMu.Lock()
+	defer s.backgroundMu.Unlock()
+	if s.backgroundClosed {
+		return false
+	}
+	s.background.Go(fn)
+	return true
+}
+
+// waitBackground closes the gate and blocks until all background work has
+// returned. Closing under the same lock goBackground takes is what makes the
+// wait safe: once closed is visible, no later caller can Add, so the group is
+// never mutated while Waited on.
+func (s *WebServer) waitBackground() {
+	s.backgroundMu.Lock()
+	s.backgroundClosed = true
+	s.backgroundMu.Unlock()
+	s.background.Wait()
 }
 
 // lockForSession returns (creating if necessary) the per-session mutex for

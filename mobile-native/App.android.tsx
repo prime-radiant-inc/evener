@@ -58,6 +58,7 @@ import { ReaderScreen } from "./src/reader/ReaderScreen";
 import { replaceAnimation } from "./src/session/titleSwipe";
 import { TasksSheet } from "./src/TasksSheet";
 import { ErrorMessage, useColors } from "./src/ui";
+import { useStorageRetry } from "./src/useStorageRetry";
 import { VoiceProvider } from "./src/voice/VoiceProvider";
 
 const Stack = createNativeStackNavigator<Routes>();
@@ -103,7 +104,7 @@ function Navigation() {
 	const [saveError, setSaveError] = useState<string | null>(null);
 	// In-app alerts follow what is on screen (spec 13.3).
 	const reportRoutes = useReportRoutes();
-	useEffect(() => {
+	const saveLocation = () => {
 		if (!state || loading) return;
 		const route = routeToSave(state);
 		if (!route) return;
@@ -113,7 +114,9 @@ function Navigation() {
 		} catch {
 			setSaveError("This screen could not be saved for reopening after restart.");
 		}
-	}, [state, activeProfile?.id, loading]);
+	};
+	useEffect(saveLocation, [state, activeProfile?.id, loading]);
+	useStorageRetry(saveError === null ? "working" : "refused", activeProfile?.id, saveLocation);
 	const colors = useColors();
 	const { width, height } = useWindowDimensions();
 	const duoWide = isDuoInner(width, height);

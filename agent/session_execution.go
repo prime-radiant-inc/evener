@@ -417,7 +417,7 @@ func (s *Session) closeAbandonedExecutions(failed func(error)) bool {
 	s.mu.Lock()
 	var abandoned []string
 	for turnID := range s.openPendingExecutions {
-		if !pending[turnID] && !(s.execution.running && s.execution.turnID == turnID) {
+		if !pending[turnID] && (!s.execution.running || s.execution.turnID != turnID) {
 			abandoned = append(abandoned, turnID)
 		}
 	}

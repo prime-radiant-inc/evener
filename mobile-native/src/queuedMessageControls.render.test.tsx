@@ -46,6 +46,8 @@ import { press } from "./conversationScreenTestUtils";
 const harness = vi.hoisted(() => ({
 	connection: {} as Record<string, unknown>,
 	kvFailure: "" as "" | "read" | "write",
+	/** Writes of the session identity that `kvFailure` refused. */
+	kvWrites: 0,
 	rpcFailure: "" as string,
 	reopenKV: () => {},
 	manipulate: vi.fn(),
@@ -150,14 +152,16 @@ vi.mock("expo-sqlite/kv-store", async () => {
 		Storage: {
 			getItemSync: (key: string) => {
 				if (key.startsWith("queued-message-identity:") && harness.kvFailure === "read")
-					throw new Error("KV read failed");
+					throw new Error("Error code 14: unable to open database file");
 				return (
 					(db.prepare("SELECT value FROM kv WHERE key=?").get(key) as { value: string } | undefined)?.value ?? null
 				);
 			},
 			setItemSync: (key: string, value: string) => {
-				if (key.startsWith("queued-message-identity:") && harness.kvFailure === "write")
-					throw new Error("KV write failed");
+				if (key.startsWith("queued-message-identity:") && harness.kvFailure === "write") {
+					harness.kvWrites += 1;
+					throw new Error("Error code 13: database or disk is full");
+				}
 				db.prepare("INSERT OR REPLACE INTO kv VALUES (?,?)").run(key, value);
 			},
 			removeItemSync: (key: string) => {
@@ -230,6 +234,7 @@ afterEach(async () => {
 	harness.kvFailure = "";
 	harness.rpcFailure = "";
 	await getNativeMutationRuntime().stop();
+	vi.useRealTimers();
 });
 afterAll(() => {
 	for (const handle of sqlite.handles) handle.close();
@@ -1285,6 +1290,36 @@ it("failed identity write is not durable success, Retry repairs offline recreati
 		if (ghost) await host?.act(ghost, "edit");
 	});
 	expect(f.document.getSnapshot().record.composer?.recoveryIds).toEqual([source.clientMutationId]);
+});
+
+it("saves the session identity again by itself, and its failure leaves the screen", async () => {
+	vi.useFakeTimers();
+	const wait = (ms: number) =>
+		act(async () => {
+			await vi.advanceTimersByTimeAsync(ms);
+		});
+	harness.kvFailure = "write";
+	const f = await mount();
+	const key = `queued-message-identity:v1:${f.targetKey}`;
+	expect(pressable(f.tree, "Retry")).toBeDefined();
+	for (const pause of [1000, 2000, 4000]) {
+		const writes = harness.kvWrites;
+		await wait(pause - 1);
+		expect(harness.kvWrites).toBe(writes);
+		await wait(1);
+		expect(harness.kvWrites).toBe(writes + 1);
+	}
+	harness.kvFailure = "";
+	await wait(8000);
+	expect(pressable(f.tree, "Retry")).toBeUndefined();
+	expect(JSON.parse(Storage.getItemSync(key) as string)).toEqual({ threadId: f.thread.id, instanceId: "instance" });
+
+	// A record that makes no sense is no storage failure: it waits for Retry.
+	await f.offline();
+	Storage.setItemSync(key, JSON.stringify({ threadId: 7 }));
+	const tree = await f.recreateOffline();
+	await wait(120_000);
+	expect(pressable(tree, "Retry")).toBeDefined();
 });
 
 it("actual screen preserves mentions through Edit ordinary typing and Send", async () => {
