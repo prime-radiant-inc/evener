@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -308,9 +307,6 @@ func TestPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe(t *testing.T
 // deletion, so Find must not evict a valid cached row for it — it returns the
 // row the index still holds instead of reporting a false miss.
 func TestPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
-	}
 	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
@@ -618,9 +614,6 @@ func TestPastIndex_MissingGlobBaseIsDeterminate(t *testing.T) {
 // inaccessible projects root makes filepath.Glob return no matches with no
 // error, which must not read as an authoritative absence.
 func TestPastIndex_UnreadableGlobRootIsIndeterminate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
-	}
 	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	projects := filepath.Join(root, "projects")
@@ -1692,9 +1685,6 @@ func TestPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 // or Find would fold a session Rebuild keeps dropping — flapping the index
 // and firing onRootChange every 60s cycle on unchanged disk.
 func TestPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("os.Chmod on a directory is a no-op on Windows; the permission gate cannot be exercised")
-	}
 	testperm.RequireUnreadablePathEnforced(t)
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
