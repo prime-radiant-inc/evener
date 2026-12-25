@@ -233,12 +233,14 @@ public final class MutationOutboxStore {
         }
     }
 
-    /// Moves the target's provisional messages, never sent, to recovery
-    /// with `kind` and the hub's `reason`: no read will ever bind them.
-    func refuseProvisional(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
+    /// Moves what the target's outbox still means to send or settle to
+    /// recovery with `kind` and the hub's `reason`: no read will ever open the
+    /// target for it. What went out with no answer may have been delivered. A
+    /// message a Stop held stays, since it already waits for the person.
+    func refuseUnsettled(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
         try commit { snapshot in
             let refused = snapshot.outbox.filter {
-                $0.targetRef == targetRef && $0.provisional == true && $0.state == .submitting
+                $0.targetRef == targetRef && ($0.state == .submitting || $0.state == .blockedUnknown)
             }
             guard !refused.isEmpty else { return }
             let ids = Set(refused.map(\.clientMutationId))
@@ -248,6 +250,7 @@ public final class MutationOutboxStore {
                 row.provisional = nil
                 row.recoveryKind = kind
                 row.recoveryReason = reason
+                row.deliveryUncertain = row.attempted
                 return row
             }
         }
