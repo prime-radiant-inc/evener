@@ -193,6 +193,9 @@ type Session struct {
 	// delegate mid-turn with a background shell has the same count — so the
 	// row states the hold and uses the count only to phrase it.
 	drainHeld atomic.Bool
+	// jobTreeDraining is set while a job-tree drain of this session runs and
+	// notify wakes it.
+	jobTreeDraining atomic.Bool
 	// subagentTallyForTest overrides SubagentTally's answer when set. A fresh
 	// session with no subagents reports the same empty tally as any other, so
 	// a cross-package test that needs to tell two sessions' tally seams apart

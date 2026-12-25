@@ -311,10 +311,8 @@ func (c *delegateTreeController) finalizationRecoveryHolds(delegateID string) bo
 // so the wake runs on its own goroutine.
 //
 // A job-tree drain also waits for a delegate while it finalizes (see
-// subagentActive), and the release may be the last thing it waits for: the
-// result it announced can have been handled already. So a release that leaves
-// no attention owed wakes every running drain. A delegate with attention owed
-// still has work for a drain to wait for, and driving it raises its own wakes.
+// subagentActive), and the release can be the last thing it waits for. Only a
+// session above the delegate waits for it, so only those drains are woken.
 func (c *delegateTreeController) releaseFinalizationLocked(live *delegateLiveState) {
 	finalizing := live.finalizing
 	if finalizing == nil {
@@ -326,27 +324,13 @@ func (c *delegateTreeController) releaseFinalizationLocked(live *delegateLiveSta
 		if root := c.rootRuntime; root != nil {
 			go root.notify()
 		}
-		return
 	}
-	for _, wake := range c.drainWakes {
-		wake()
-	}
-}
-
-// addDrainWake registers wake as the wake of s's running job-tree drain and
-// returns the func that removes it. wake runs under c.mu, so it must neither
-// block nor re-enter the controller.
-func (c *delegateTreeController) addDrainWake(s *Session, wake func()) (remove func()) {
-	if c == nil {
-		return func() {}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.drainWakes[s] = wake
-	return func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		delete(c.drainWakes, s)
+	for aggregate := c.durable[finalizing.delegateID]; aggregate != nil; {
+		ownerID := aggregate.Descriptor.ParentDelegateID
+		if owner, _ := c.deliveryReceiverLocked(ownerID).(*Session); owner != nil && owner.jobTreeDraining.Load() {
+			go owner.notify()
+		}
+		aggregate = c.durable[ownerID]
 	}
 }
 

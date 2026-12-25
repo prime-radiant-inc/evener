@@ -3,7 +3,9 @@ package agent
 import (
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -27,64 +29,104 @@ func (c silentRecheckClock) NewTicker(d time.Duration) clock.Ticker {
 	return ticker
 }
 
-// releaseHolds holds every finished generation between its announcement and
-// its release until the drain of the session that owns the delegate has parked
-// with no wake pending. From there only the release can move that drain.
-type releaseHolds struct {
-	mu      sync.Mutex
-	byOwner map[*Session]*releaseHold
-	// woken holds the owners whose drain was parked when a release came.
-	woken   map[*Session]bool
-	stopped chan struct{}
+// heldReleaseTree is a one-shot run whose finished delegates have announced
+// their result and wait for the test to release them. Its tests run in a
+// synctest bubble.
+type heldReleaseTree struct {
+	adapter *messagingAdapter
+	root    *Session
+	// quietRow leaves a finished delegate's delegate an attention row that a
+	// stop quieted: it stays queued, and nothing drives the delegate for it.
+	quietRow bool
+	// beforeScan and parked observe the drains of sessions with a live shell.
+	beforeScan func()
+	parked     atomic.Int32
+	mu         sync.Mutex
+	held       []chan struct{}
 }
 
-type releaseHold struct {
-	parkedOnce bool
-	parked     chan struct{}
+func newHeldReleaseTree(t *testing.T, markers ...string) *heldReleaseTree {
+	t.Helper()
+	tree := &heldReleaseTree{adapter: newMessagingAdapter(markers...), beforeScan: func() {}}
+	env := newHeldJobEnvironment(t.TempDir())
+	stopped := make(chan struct{})
+	tree.root = newMessagingRootIn(t, tree.adapter, env, func(cfg *SessionConfig) {
+		cfg.TurnEndsProcess = true
+		cfg.clock = silentRecheckClock{clock.Real()}
+		cfg.testOnly.subagentBeforeGenerationReleased = func(a *subagent, lease delegateLease) {
+			if tree.quietRow && a.stableDescriptor.ParentDelegateID != "" {
+				c := a.sess.delegateController
+				c.mu.Lock()
+				_, err := c.appendLocked(
+					attentionQueuedEvent(lease.delegateID, "quiet", true),
+					attentionHeldEvent(lease.delegateID, "quiet", lease.generation),
+				)
+				c.mu.Unlock()
+				if err != nil {
+					t.Errorf("queue the quiet row: %v", err)
+				}
+			}
+			letGo := make(chan struct{})
+			tree.mu.Lock()
+			tree.held = append(tree.held, letGo)
+			tree.mu.Unlock()
+			select {
+			case <-letGo:
+			case <-stopped:
+			}
+		}
+		cfg.testOnly.jobTreeDrainBeforeOutstanding = func(s *Session) {
+			if s.jobManager.hasRunningDrainJob() {
+				tree.beforeScan()
+			}
+		}
+		cfg.testOnly.jobTreeDrainParked = func(s *Session) {
+			if s.jobManager.hasRunningDrainJob() {
+				tree.parked.Add(1)
+			}
+		}
+	})
+	t.Cleanup(func() {
+		env.releaseJob()
+		close(stopped)
+	})
+	return tree
 }
 
-func (h *releaseHolds) hold(a *subagent, _ delegateLease) {
-	c := a.sess.delegateController
-	c.mu.Lock()
-	owner, _ := c.deliveryReceiverLocked(c.durable[a.sess.owningDelegateID].Descriptor.ParentDelegateID).(*Session)
-	c.mu.Unlock()
-	hold := &releaseHold{parked: make(chan struct{})}
+// start runs the root's turn and waits until every delegate is blocked.
+func (h *heldReleaseTree) start(t *testing.T) {
+	t.Helper()
+	if _, err := h.root.ProcessInput(t.Context(), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	synctest.Wait()
+}
+
+// release lets go every finished delegate that waits, waits until everything is
+// blocked again, and returns how many it let go.
+func (h *heldReleaseTree) release() int {
 	h.mu.Lock()
-	h.byOwner[owner] = hold
+	held := h.held
+	h.held = nil
 	h.mu.Unlock()
-	// The owner's drain may have parked before this hold existed.
-	owner.notify()
-	select {
-	case <-hold.parked:
-	case <-h.stopped:
+	for _, letGo := range held {
+		close(letGo)
 	}
+	synctest.Wait()
+	return len(held)
 }
 
-func (h *releaseHolds) drainParked(s *Session) {
-	h.mu.Lock()
-	hold := h.byOwner[s]
-	if hold == nil {
-		h.mu.Unlock()
-		return
-	}
-	if !hold.parkedOnce {
-		// The announcement's wake may still be pending. One more wake merges
-		// with it, so the next park has none.
-		hold.parkedOnce = true
-		h.mu.Unlock()
-		s.notify()
-		return
-	}
-	delete(h.byOwner, s)
-	h.woken[s] = true
-	h.mu.Unlock()
-	close(hold.parked)
+func startShellResponse(llm.Request) llm.Response {
+	args, _ := json.Marshal(map[string]any{"command": idleShellCommand, "mode": "background"})
+	return agenttest.ToolCallResponse(llm.ToolCallData{ID: "shell", Name: "shell", Arguments: args, Type: "function"})
 }
 
-func (h *releaseHolds) wokenDrains() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.woken)
+func reportResponse(llm.Request) llm.Response {
+	return agenttest.CommunicateResponse(true, "report")
+}
+
+func startDelegate(marker string) func(llm.Request) llm.Response {
+	return func(llm.Request) llm.Response { return delegateToolResponse(marker, marker+": work") }
 }
 
 // A drain waits for a delegate until the delegate's finished generation is
@@ -92,53 +134,88 @@ func (h *releaseHolds) wokenDrains() int {
 // must wake it, whether it is the root's drain or a delegate's own.
 func TestDelegateReleaseWakesParkedDrains(t *testing.T) {
 	t.Parallel()
-	holds := &releaseHolds{
-		byOwner: make(map[*Session]*releaseHold),
-		woken:   make(map[*Session]bool),
-		stopped: make(chan struct{}),
-	}
-	steps := []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(llm.ToolCallData{
-			ID:        "spawn-grandchild",
-			Name:      "delegate",
-			Arguments: json.RawMessage(`{"prompt":"grandchild task"}`),
-			Type:      "function",
+	for name, quietRow := range map[string]bool{"nothing owed": false, "a quiet row": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				tree := newHeldReleaseTree(t, "HOLDER", "WORKER")
+				tree.quietRow = quietRow
+				tree.adapter.script("root", startDelegate("HOLDER"), reportResponse)
+				tree.adapter.script("HOLDER", startDelegate("WORKER"), reportResponse)
+				tree.start(t)
+				drained := make(chan error, 1)
+				go func() {
+					_, err := tree.root.DrainJobTree(t.Context())
+					drained <- err
+				}()
+				synctest.Wait()
+				released := 0
+				for n := tree.release(); n != 0; n = tree.release() {
+					released += n
+				}
+				select {
+				case err := <-drained:
+					if err != nil {
+						t.Fatalf("DrainJobTree: %v", err)
+					}
+				default:
+					t.Fatalf("the root's drain is still parked after %d releases, and no delegate is left to release", released)
+				}
+			})
 		})
-	}}
-	for range 8 {
-		steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 	}
-	root := newSession(t, withDir(t.TempDir()), withClock(silentRecheckClock{clock.Real()}), withConfig(SessionConfig{
-		StateDir:         t.TempDir(),
-		MaxSubagentDepth: 2,
-		testOnly: testConfig{
-			skipGitSnapshot:                  true,
-			minimalSystemPrompt:              true,
-			noSyncJobStore:                   true,
-			subagentBeforeGenerationReleased: holds.hold,
-			jobTreeDrainParked:               holds.drainParked,
-		},
-	}), withSteps(steps...))
-	t.Cleanup(func() { close(holds.stopped) })
+}
 
-	allowance := 1
-	if result := root.createDelegate(t.Context(), delegateArgs{Task: "delegate once", DelegationAllowance: &allowance}); result.Err != nil {
-		t.Fatalf("createDelegate: %v", result.Err)
-	}
-	drained := make(chan error, 1)
-	go func() {
-		_, err := root.DrainJobTree(t.Context())
-		drained <- err
-	}()
-	select {
-	case err := <-drained:
-		if err != nil {
-			t.Fatalf("DrainJobTree: %v", err)
+// A model hears about its background job only once the job has outlasted a
+// whole park of the drain. The release of a delegate the drain does not wait
+// for must leave that park alone.
+func TestDelegateReleaseLeavesUnrelatedDrainsParked(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tree := newHeldReleaseTree(t, "HOLDER", "SIBLING")
+		tree.adapter.script("root", startDelegate("HOLDER"), startDelegate("SIBLING"), reportResponse)
+		tree.adapter.script("HOLDER", startShellResponse, reportResponse)
+		tree.start(t)
+		calls, parked := len(tree.adapter.requestsFor("HOLDER")), tree.parked.Load()
+		if parked != 1 {
+			t.Fatalf("the holder's drain parked %d times before the release, want once", parked)
 		}
-	case <-time.After(stallHandshakeTimeout): // TRIPWIRE: scripted delegates finish in milliseconds; only a drain nothing wakes reaches this bound.
-		t.Fatalf("a parked drain was never woken; %d drain(s) had parked before a release", holds.wokenDrains())
-	}
-	if got := holds.wokenDrains(); got != 2 {
-		t.Fatalf("drains parked before a release = %d, want the root's and the delegate's own", got)
-	}
+		if n := tree.release(); n != 1 {
+			t.Fatalf("%d delegates were released, want only the sibling", n)
+		}
+		if got := len(tree.adapter.requestsFor("HOLDER")); got != calls {
+			t.Errorf("the sibling's release cost the holder %d model calls, want none", got-calls)
+		}
+		if got := tree.parked.Load(); got != parked {
+			t.Errorf("the sibling's release woke the holder's drain %d times, want none", got-parked)
+		}
+	})
+}
+
+// A release can land inside a pass of the drain that waits for it, after the
+// pass took its wake and before it looked at the tree. The pass then finds only
+// the background job, and the pending wake ends the next park at once. The job
+// has not outlasted a whole park, so the model must not hear about it.
+func TestDelegateReleaseDoesNotCutTheBackgroundJobsPark(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tree := newHeldReleaseTree(t, "HOLDER", "WORKER")
+		tree.adapter.script("root", startDelegate("HOLDER"), reportResponse)
+		tree.adapter.script("HOLDER", startDelegate("WORKER"), startShellResponse, reportResponse)
+		tree.start(t)
+		calls := len(tree.adapter.requestsFor("HOLDER"))
+
+		released := make(chan int, 1)
+		tree.beforeScan = sync.OnceFunc(func() { released <- tree.release() })
+		for _, holder := range tree.root.subagents.sessions() {
+			holder.notify()
+		}
+		if n := <-released; n != 1 {
+			t.Fatalf("%d delegates were released inside the pass, want only the worker", n)
+		}
+		synctest.Wait()
+		if got := len(tree.adapter.requestsFor("HOLDER")); got != calls {
+			t.Fatalf("the worker's release cost the holder %d model calls, want none", got-calls)
+		}
+	})
 }

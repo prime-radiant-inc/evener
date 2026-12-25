@@ -92,9 +92,6 @@ type delegateTreeController struct {
 	activityAdmission  uint64
 	live               map[string]*delegateLiveState
 	rootRuntime        *Session
-	// drainWakes holds the wake of each job-tree drain now running in the
-	// tree, by the session it drains. Guarded by mu; see addDrainWake.
-	drainWakes map[*Session]func()
 	// holdSequences is the source-side order of the pieces of the hold a row
 	// reports (drainHeld, running count, oldest start). Bumped under mu when a
 	// delegate's sampled hold changes, so a receiver can apply the highest
@@ -506,7 +503,6 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		activityAdmissions:  make(map[string]uint64),
 		live:                make(map[string]*delegateLiveState),
 		rootRuntime:         cfg.rootRuntime,
-		drainWakes:          make(map[*Session]func()),
 		rootSessionID:       cfg.rootSessionID,
 		stateDir:            cfg.stateDir,
 		worktreeRoot:        cfg.worktreeRoot,
