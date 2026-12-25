@@ -392,9 +392,10 @@ tab keeps showing the message as on its way until it has it.
   message returns with the tab's next history.
 - The copy ends as soon as the tab's own history names the message, on its own or
   as part of the message that steered or drained it. It also ends with a read of
-  the session that the tab asked for after the word arrived: a message that still
-  waits is then in the session's own queue. A page without any rows, or saved
-  history that stands in for a live read that failed, does not end it.
+  the session that the tab asked for after it learned that the row was gone, from
+  the word or by finding it gone: a message that still waits is then in the
+  session's own queue. A page without any rows, or saved history that stands in
+  for a live read that failed, does not end it.
 - The copy ends with its conversation, when a Clear replaces it or the tab leaves
   the session. It is in memory only: a reloaded tab reads the session anew.
 

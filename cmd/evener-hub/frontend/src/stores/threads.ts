@@ -3901,6 +3901,8 @@ export async function editQueuedMutation(
   if (recovery) {
     noteHandledMutation(clientMutationId);
     noteUnsentMessage(record);
+    // The message waits no longer, so the other tabs drop its row too.
+    runtime.outbox.announceCrossTabWork(targetRef);
   }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
