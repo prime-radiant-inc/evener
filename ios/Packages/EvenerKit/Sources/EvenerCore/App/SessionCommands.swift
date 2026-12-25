@@ -175,7 +175,12 @@ extension SessionScope {
 
     public func compact() async throws {
         guard supports(.compact) else { throw ComposerSubmitError.unavailable }
-        _ = try await context.session.call(.threadCompactStart, ThreadCompactStartParams(ref: ref))
+        do {
+            _ = try await context.session.call(.threadCompactStart, ThreadCompactStartParams(ref: ref))
+        } catch HubConnectionError.timedOut {
+            // The answer comes when the compaction ends, however long that
+            // takes. The thread's status shows it running and over.
+        }
         thread.requestRead()
     }
 

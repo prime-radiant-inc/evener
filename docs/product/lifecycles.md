@@ -361,6 +361,9 @@ leaves is dropped alone. A failure that no request is left to hear is published
 as a session warning.
 
 While it runs, the thread is `active` for every client, which offers Stop.
+A client that gets no answer within its request's time takes the request for
+accepted and shows no failure: the status tells that the compaction runs and
+when it is over. A refusal, or a connection lost before the answer, is shown.
 Messages and Clear are taken all the same: a message starts its turn at once,
 and the entries it adds stay behind the summary. Automatic compaction in such a
 turn keeps its own rules: of two that finish, the later one folds again on what
