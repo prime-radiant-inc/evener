@@ -4,6 +4,8 @@
 // on (re)subscribe). Every function here is pure: given the same inputs,
 // produces the same (possibly reference-equal, for no-op cases) output.
 
+import { compareBootGeneration } from "./bootGeneration";
+import { historyFallback } from "./historyServing";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
 import { sameJsonValue } from "./plainObject";
 import {
@@ -369,6 +371,45 @@ const THREAD_SCALAR_ONLY_METHODS: ReadonlySet<string> = new Set([
  * treats a frame leaving `turns` untouched as a gap errs toward refetching. */
 export function notificationTouchesTranscript(method: string): boolean {
   return !THREAD_SCALAR_ONLY_METHODS.has(method);
+}
+
+/**
+ * Which of the notifications delivered between a read's request and its answer
+ * to fold onto that answer, in order. A source sends its answer after every
+ * update the answer contains and before every later one, but a hub that
+ * forwards the read to another hub can deliver later updates first. A
+ * history/updated of the same record with a greater length proves it.
+ *
+ * The buffer then runs from before the answer's cut to after it, so folding it
+ * whole ends at the newest state. Only two kinds must stay out from before the
+ * proof: updates the answer contains, and text appended to an overlay item that
+ * began before the buffer, which the answer can already show.
+ *
+ * Without the proof nothing is kept. A saved-history answer orders nothing
+ * against live updates.
+ */
+export function notificationsPastRead(
+  read: Pick<ThreadModel, "history" | "servingFacts">,
+  buffered: readonly AnyNotification[],
+): AnyNotification[] {
+  const { history } = read;
+  if (!history || historyFallback(read.servingFacts)) return [];
+  const proof = buffered.findIndex(
+    (n) =>
+      n.method === "history/updated" &&
+      n.params.snapshot.incarnation === history.incarnation &&
+      n.params.epoch === history.epoch &&
+      compareBootGeneration(history.bootGeneration, n.params.bootGeneration) === "apply" &&
+      n.params.snapshot.length > history.length,
+  );
+  if (proof === -1) return [];
+  const begun = new Set<string>();
+  return buffered.filter((n, index) => {
+    if (n.method === "overlay/upserted") begun.add(n.params.item.key);
+    if (index >= proof) return true;
+    if (n.method === "overlay/delta") return begun.has(n.params.key);
+    return n.method !== "history/updated";
+  });
 }
 
 // A pushed set names its images without their bytes. Those a read brought stay

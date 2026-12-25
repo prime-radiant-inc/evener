@@ -22,12 +22,13 @@ import { reconnectDelay } from "./hubConnection";
 import type { NativeMutationPersistenceRead, NativeMutationStorageListener } from "./nativeMutationRuntime";
 
 // The runtime surface the recovery projection needs: the landed scoped
-// persistence read plus the storage-change subscription and the one recovery
-// write. NativeMutationRuntime satisfies this structurally; the narrower
+// persistence read plus the storage-change subscription, the one recovery write
+// and whether storage accepts one. NativeMutationRuntime satisfies this structurally; the narrower
 // interface is what lets tests prove the contract without a full runtime.
 export interface NativeMutationRecoveryRuntime extends NativeMutationPersistenceRead {
 	subscribeStorage(listener: NativeMutationStorageListener): () => void;
 	discardRecovery(clientMutationId: string, targetRef: string): Promise<boolean>;
+	acceptsWrites(): boolean;
 }
 
 export interface NativeMutationRecoveryProjection {

@@ -77,7 +77,9 @@ answer or partner action. A final reply clears either pause and rests `idle`; a
 quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park)
 keeps an awaiting-answer pause. `WireState` may raise a resting state to
 `active` when the session owns work that can start its next turn without user
-input. A session stopped by a transcript it cannot write stays at rest: its
+input, or owes an idle delegate news it can pass on now. What a Stop holds back
+does not count, nor does a delegate that already works: its own state shows
+that. A session stopped by a transcript it cannot write stays at rest: its
 waiting work starts only once the stop ends.
 
 ### Thread status
@@ -199,6 +201,16 @@ Stopping a delegate ends the jobs at and below it, each with the outcome it had.
 The jobs of every other delegate keep running, and a job whose process this
 daemon still has is never `runtime_lost`.
 
+A restart settles the delegates that were at work when the daemon died, and with
+them their running jobs, at every depth. A job ends once, in the journal of the
+session that ran it; the copy in the parent's journal takes that end over, at the
+next restart if this one could not write it. A journal that cannot be read holds
+up only the copies of its own jobs: the conversation warns once and works on, and
+the next restart tries again. A delegate that was at work is not
+woken for this. It learns what became of its jobs when somebody next writes to it
+or other news wakes it. See [a delegate's lost
+jobs](../../agent/delegate_lost_commands_test.go).
+
 `completed` is the only success. `command_exited_nonzero`, `command_killed`,
 `failed`, and `exhausted` roll up as failure. `cancelled` and `stopped` roll up
 as neutral. The rollup is `JobOutcome`, shared by the activity tree and the
@@ -260,12 +272,19 @@ same vocabulary without `running`.
 `cancelled` and `stopped` as neutral.
 
 A start is recorded before the delegate is built, so one that then fails ends its
-run `failed`. When the journal refuses that end, the run stays `running` and the
-daemon [retries](../../agent/delegate_create.go) with backoff until the journal
-takes it, or until a stop or close takes over the run; a restart settles it
-otherwise. The owner gets the failure as the run's report, once, however the run
-was settled. The error in the call that started the delegate describes the start
-and does not replace the report.
+run `failed`. The owner gets that failure as the run's report, once; the error in
+the call that started the delegate describes the start and does not replace the
+report. A stop that settles the run first ends it `stopped`, and the owner's
+report says so.
+
+An end the journal refuses is written once the journal takes writes again,
+whoever owes it. Until then the run stays `running`, or stopping, and the daemon
+retries with backoff: a finished run and a failed launch
+[keep their outcome](../../agent/subagents.go), a failed start
+[its failure](../../agent/delegate_create.go), and a stop
+[goes on](../../agent/delegate_tree_stop.go) to its completion. A stop takes the
+end of the runs it covers over from their own retries, and a close takes over
+from both. A restart settles what a lost process left open.
 
 ### Watch
 
@@ -373,13 +392,19 @@ the hub or the line between them goes away, and it keeps the daemon from
 retiring. It ends when it is done, when it fails, or with Stop, Clear or the
 close of the session; one that is stopped leaves the history as it was.
 
-A session has at most one. Every later request joins the one that runs, and all
-of them are answered when it ends, with its outcome. A request whose client
-leaves is dropped alone. A failure that no request is left to hear is published
-as a session warning.
+A session has at most one, and every later request joins the one that runs. A
+request is answered with the outcome when the compaction ends within 25 seconds
+of that request's arrival. After that it is answered as accepted, which says
+only that the compaction goes on: the answer comes before a client gives up on
+its request, which it does after 30 seconds. A request whose client leaves is
+dropped alone. A failure is published once as a session warning when any request
+was answered as accepted or left before it; requests still waiting are answered
+with it all the same. When every request was answered with the failure, there is
+no warning. A compaction that Stop, Clear or the close ended publishes none.
 
 While it runs, the thread is `active` for every client, which offers Stop.
-A client that gets no answer within its request's time takes the request for
+A client does not call the compaction finished on an answer without an error,
+and one that gets no answer within its request's time takes the request for
 accepted and shows no failure: the status tells that the compaction runs and
 when it is over. A refusal, or a connection lost before the answer, is shown.
 Messages and Clear are taken all the same: a message starts its turn at once,
@@ -476,8 +501,8 @@ check.
 | Session metadata — [metadata file](../../agent/schema/snapshot.go) | Every save reaches the disk before it replaces the file, and its directory entry with it, so a power cut leaves the last save or the one before it, whole. A save over a file that cannot be read is refused and leaves it as it is, and a running session warns and works on. A damaged file is not rebuilt from other records: they do not hold every choice it did, the sandbox among them. A session that no daemon holds open stays closed until its metadata file is restored. | [Power loss and damaged files](../../agent/schema/snapshot_power_loss_test.go) |
 | Task list — [saved list](../../agent/task/task_store.go) of the session that owns it | A save is on disk, with its directory entry, before the change counts as made. A list that cannot be decoded all the same is unknown, not empty: the task tool and the Tasks panel report the damage, and nothing changes the file until a person repairs or removes it. The session goes on without the list, but its daemon does not retire, and a delegate with a committed plan does not restore without its own. | [Power loss](../../agent/task/task_store_power_loss_test.go), [unreadable list](../../agent/task/task_store_publication_regression_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
-| Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts and puts each on disk, with its directory entry, before it answers; where the disk refuses to confirm the entry the receipt stands, and the next save confirms it; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Power loss](../../agent/session_client_mutation_persist_test.go), [response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
-| Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. Attention a fork or aside copied with its source's history stays the source's to answer: restore never starts a turn for it in the copy, whose model reads it with the next turn the copy runs. Attention for a delegate that cannot be restored [goes to the root conversation](../../agent/delegate_attention_escalation.go) under the same identity: at once when the settings no longer hold the delegate's account or switch its model off, since only a person can change that, and after repeated tries for any other failure. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [attention in a copy](../../agent/fork_attention_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go), [removed account](../../agent/delegate_removed_account_test.go) |
+| Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts and puts each on disk, with its directory entry, before it answers; where the disk refuses to confirm the entry the receipt stands, and the next save confirms it; a command that ends without its effect holds no queued message: taking a message back stands, any other command lets go of its messages, and they run without waiting for its retry; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Power loss](../../agent/session_client_mutation_persist_test.go), [response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
+| Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. Attention a fork or aside copied with its source's history stays the source's to answer: restore never starts a turn for it in the copy, whose model reads it with the next turn the copy runs. Attention for a delegate that cannot be restored [goes to the root conversation](../../agent/delegate_attention_escalation.go) under the same identity: at once when the settings no longer hold the delegate's account or switch its model off, since only a person can change that, and after repeated tries for any other failure. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [news for an idle delegate](../../agent/delegate_owed_news_test.go), [attention in a copy](../../agent/fork_attention_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go), [removed account](../../agent/delegate_removed_account_test.go) |
 | Job and delegate journals — [`jobstore.Store`](../../agent/internal/jobstore/store.go) and [`delegatestore.Store`](../../agent/internal/delegatestore/store.go) | An append the disk refuses is taken back out of the file. When the disk refuses that too, the store remembers where the durable records end, and the next append or retirement check takes the append back before it goes on, so work resumes as soon as the disk does, without a restart. Until then each of these fails with the disk's error, and job reads answer from the durable records alone. The store cuts only the bytes its own append left, never another writer's records. The job journal also cuts zero bytes at its end, which a power cut can leave in place of an append; damage before a record stays as it is. | [Job journal](../../agent/internal/jobstore/store_refused_rollback_test.go), [zero bytes at the end](../../agent/internal/jobstore/zero_tail_test.go), [delegate journal](../../agent/internal/delegatestore/store_refused_rollback_test.go) |
 | Watches — [durable sends and settlement retries](../../agent/watch_send_settlement.go) | The job manager retains unsettled delivery obligations independently of `armed`/`ended`. Failed clear persistence leaves the watch live and retryable; partial teardown retains unapplied frames. | [Teardown persistence failures](../../agent/watch_teardown_persist_failure_test.go) |
 | Unreadable delegate files — [root delegate controller](../../agent/delegate_storage.go) | Unreadable files set aside only their own delegate, and nothing rewrites them. Deliveries and watch frames for it stay pending at their source, a clean end of the root settles nothing on its behalf, and its worktree lane is kept. | [Restore, end and return](../../agent/delegate_storage_test.go) |

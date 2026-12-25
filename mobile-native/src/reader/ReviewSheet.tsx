@@ -10,6 +10,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useConnection } from "../ConnectionProvider";
 import { radius } from "../design/tokens";
+import { mutationFailure, MutationNotKeptError } from "../conversation/state/conversationMutation";
+import { usePhoneStorageNotice } from "../usePhoneStorageNotice";
 import { getNativeMutationRuntime, subscribeNativeIdentities } from "../nativeMutationRuntime";
 import type { Routes } from "../screens";
 import { owningSessionRef, returnToSession } from "../session/returnToSession";
@@ -40,7 +42,8 @@ export function ReviewSheet({ route, navigation }: NativeStackScreenProps<Routes
 	const [verdict, setVerdict] = useState<Verdict | null>(null);
 	const [note, setNote] = useState("");
 	const [sending, setSending] = useState(false);
-	const [failure, setFailure] = useState<string | null>(null);
+	const [failure, setFailure] = useState<Error | null>(null);
+	usePhoneStorageNotice(failure, hubId, () => setFailure(null));
 	const sheet = useSheet({ dirty: verdict !== null || note.trim() !== "", discardTitle: "Discard this review?" });
 	const { palette } = useColors();
 	const scale = useTextScale();
@@ -112,7 +115,7 @@ export function ReviewSheet({ route, navigation }: NativeStackScreenProps<Routes
 				now.resumeOwed,
 			);
 		} catch (error) {
-			setFailure(error instanceof Error ? error.message : String(error));
+			setFailure(mutationFailure(error));
 			setSending(false);
 			return;
 		}
@@ -243,7 +246,7 @@ export function ReviewSheet({ route, navigation }: NativeStackScreenProps<Routes
 						allowFontScaling={allowFontScaling}
 						style={{ ...small, color: palette.dangerInk }}
 					>
-						{`Couldn't send this: ${failure}`}
+						{failure instanceof MutationNotKeptError ? failure.message : `Couldn't send this: ${failure.message}`}
 					</Text>
 				) : null}
 				{comments.length === 0 ? (

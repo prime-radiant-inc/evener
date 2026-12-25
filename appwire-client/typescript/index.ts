@@ -675,6 +675,7 @@ export {
   applyOverlayEndForTranscriptHandoff,
   notificationPreservesConversation,
   notificationRoutingKey,
+  notificationsPastRead,
   notificationTargetsThread,
   notificationTouchesTranscript,
   pendingProjectionKey,
@@ -735,6 +736,7 @@ export { approvalWaiting, attentionNeedsYou, attentionState, normalizeWireState 
 export { isActionUnavailable, isThreadNotFound } from "./sessionErrors";
 export type { SessionHost } from "./sessionFacts";
 export { accessFacts, hostIdOf, loadedPluginNames, sessionHosts, sessionToolNames } from "./sessionFacts";
+export { isStandInTitle, sessionTitle } from "./sessionTitle";
 export type { SettingsHubGeneration } from "./settingsHubGeneration";
 export { createSettingsHubGeneration } from "./settingsHubGeneration";
 export { canReadSharedNotes, canWriteSharedNotes } from "./sharedNotesAvailability";
@@ -1108,6 +1110,7 @@ export {
   readWindowBounds,
   refuseOlderCursor,
   withDisplay,
+  withHeldWaitingInput,
   withOlderFrontier,
   withoutEphemeralFlushRows,
 } from "./transcriptHistory";

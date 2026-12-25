@@ -1,5 +1,5 @@
 {
- "name": "helper-without-an-account-wakes-its-parent-for-ever",
+ "name": "news-for-a-helper-without-an-account-is-kept-back",
  "seed": 2630048,
  "clients": [
   {
@@ -47,16 +47,11 @@
    "on": "expo-1",
    "chat": 1,
    "text": "m30 [say 5 172]"
-  },
-  {
-   "at": 19531,
-   "do": "stop",
-   "on": "expo-1",
-   "chat": 1
   }
  ],
  "uses": [
   "accounts"
  ],
- "guards": "^restless"
+ "guards": "^(restless|stuck: nobody was told)",
+ "undo": "removed-account-hands-over.patch"
 }

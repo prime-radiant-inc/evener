@@ -623,6 +623,27 @@ func (c *delegateTreeController) retryFailedStart(lease delegateLease) (delegate
 	return plans, err == nil
 }
 
+// discardStartOnceSettled has discard run once lease's failed start is settled,
+// by a retry or by a stop. A stop that has settled it already keeps the child as
+// the stopped delegate's own, since the next start may be using it.
+func (c *delegateTreeController) discardStartOnceSettled(lease delegateLease, discard func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, live, err := c.exactLeaseLocked(lease); err == nil {
+		live.discardStart = discard
+	}
+}
+
+// discardStartRuntime forgets the runtime of a failed start that its delegate
+// kept, so the delegate's next start restores one of its own.
+func (c *delegateTreeController) discardStartRuntime(delegateID string, runtime *Session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.clearResidentRuntimeIfExactLocked(delegateID, runtime) {
+		c.evidenceVersion++
+	}
+}
+
 // finishStoppedStartLocked closes the generation a covering stop is ending, and
 // reports which of its two outcomes happened. Both return
 // errDelegateTargetBusy -- the caller's contract for "this lease is no longer
@@ -944,6 +965,17 @@ func (c *delegateTreeController) releaseGenerationLocked(lease delegateLease) co
 	live.finalizationRecoveryRequired = false
 	live.recoveryRunnerPending = false
 	live.failedStart = nil
+	if discard := live.discardStart; discard != nil {
+		live.discardStart = nil
+		// A close takes the child down itself and leaves the lane to the sweep.
+		if !c.closing {
+			generationCancel := cancel
+			cancel = func() {
+				generationCancel()
+				discard()
+			}
+		}
+	}
 	live.intent = ""
 	live.quietSequence = 0
 	live.quietNotified = false

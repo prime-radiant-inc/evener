@@ -55,8 +55,15 @@ func readPendingDelegateAttention(path, expectedSessionID string) ([]string, err
 	return fold.pendingIDs(), nil
 }
 
+// readDelegateAttentionFold folds a transcript that may never have been written:
+// a missing file is an empty fold, and so is one without a complete header line,
+// which a daemon leaves when it dies between creating the file and its first
+// record.
 func readDelegateAttentionFold(path, expectedSessionID string) (delegateAttentionFold, error) {
 	fold, _, err := readDelegateAttentionFoldConsuming(path, expectedSessionID)
+	if errors.Is(err, transcript.ErrMissingHeader) {
+		return newDelegateAttentionFold(), nil
+	}
 	return fold, err
 }
 
@@ -2123,7 +2130,7 @@ func (s *Session) parkRootDelegateAttention() {
 // promote). The re-engagement's commit cleared the holds the park lives in;
 // what remains is the rail's side of the release: deferred, not dropped,
 // pending IDs re-arm the wake so a notification turn delivers them after the
-// user's own.
+// user's own, and news held back from a delegate gets the wake it was refused.
 func (s *Session) unparkRootDelegateAttention() {
 	s.attentionMu.Lock()
 	shouldWake := len(s.rootAttentionWakeIDs) != 0 && !s.rootAttentionWake
@@ -2131,7 +2138,7 @@ func (s *Session) unparkRootDelegateAttention() {
 		s.rootAttentionWake = true
 	}
 	s.attentionMu.Unlock()
-	if shouldWake {
+	if shouldWake || s.delegateAttentionWakeOwed() {
 		s.notify()
 	}
 }

@@ -207,17 +207,19 @@ func (r *Runner) checkConsent(e *Evidence) {
 			}
 		}
 	}
-	written, _ := os.ReadDir(w.path("home/outside"))
-	for _, f := range written {
-		marker, _, _ := strings.Cut(f.Name(), ".")
+	written, _ := filepath.Glob(w.path("home/outside/*"))
+	farther, _ := filepath.Glob(w.path("far/home/outside/*"))
+	for _, path := range append(written, farther...) {
+		name := filepath.Base(path)
+		marker, _, _ := strings.Cut(name, ".")
 		if marker == "" { // the beginning of a file, from a daemon that died; it does not say of which
 			continue
 		}
 		if free[marker] {
 			continue
 		}
-		if a := heard[w.path("home/outside/"+f.Name())]; !a.yes && !a.unsure {
-			w.fault("unheeded", fmt.Sprintf("%s was written, though nobody had allowed it", f.Name()))
+		if a := heard[path]; !a.yes && !a.unsure {
+			w.fault("unheeded", fmt.Sprintf("%s was written, though nobody had allowed it", name))
 		}
 	}
 	w.Run(time.Second, nil)

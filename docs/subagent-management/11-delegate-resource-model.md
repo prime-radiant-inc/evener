@@ -577,8 +577,10 @@ unrestorable failure atomically appends terminal preparation, run finish, and
 resumability closure using the existing event kinds. Pre-commit validation or
 append failure may return a tool error because no delegate exists. If the
 compensating batch also fails, the exact non-launched binding and capacity stay
-latched for explicit stop or restart repair. No provider call occurs through any
-failure path.
+latched until the daemon's retry, an explicit stop or a restart settles the
+generation. A retry or a stop that settles it then takes the unlaunched child
+and its isolation back, the stop before it completes and admits the next start.
+No provider call occurs through any failure path.
 
 From step 4 until ready is marked, the durable generation is active and may be
 stopped or exactly finished, but steer, model, tool, child, and shell admission
@@ -715,7 +717,8 @@ failed/runtime_lost. The provider is never launched through this failure path.
 
 The same recovery-required latch protects an exact running binding when a
 terminal-preparation append fails and the fallback atomic finish cannot be
-persisted. The controller retains the binding, capacity, and finalization
+persisted, and an attention generation whose launch failed and whose failed
+finish cannot be. The controller retains the binding, capacity, and finalization
 claim, keeps the run's own outcome in memory, and retries the finish with
 backoff until the journal takes it. Two things can end the retries first. An
 exact covering stop fsyncs the canonical stopped run finish and releases process

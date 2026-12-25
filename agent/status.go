@@ -600,6 +600,7 @@ func delegateStatusInfo(now time.Time, rootID string, row delegateSnapshot, boun
 		DurationMS:          appwire.ClonePointer(timing.DurationMS),
 		DelegationAllowance: descriptor.DelegationAllowance,
 		ParentWatchGranted:  descriptor.ParentWatchGranted,
+		Diagnostics:         row.diagnostics,
 	}
 	if row.lastOutcome != nil {
 		out.Outcome = string(row.lastOutcome.Status)

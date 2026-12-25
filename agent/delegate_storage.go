@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -357,7 +358,12 @@ func (s *Session) repairRecoveredDelegateShells(delegateID string, descriptor de
 	if plan == nil {
 		return nil
 	}
-	return executeDelegateShellRepair(*plan, c.now())
+	warnings, err := c.repairShells(*plan)
+	if err != nil {
+		return err
+	}
+	s.publishDrainWarnings(context.Background(), false, warnings)
+	return nil
 }
 
 // resumeRecoveredDelegate returns the delegate, and the delegates that could

@@ -1,4 +1,4 @@
-import { canWriteSharedNotes, sessionHosts } from "@evener/appwire-client";
+import { canWriteSharedNotes, sessionHosts, sessionTitle } from "@evener/appwire-client";
 import { isValidTranscriptRef, qualifySessionRef } from "@evener/appwire-client";
 import { reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
 import type { FileReference } from "@evener/appwire-client/docContent";
@@ -77,7 +77,7 @@ import { ImageAttachments } from "./ImageAttachments";
 import { projectNativeMutationRecovery, RecoveryFailure, useRecoveryPanel } from "./MutationRecoveryPanel";
 import { useNativePreferences } from "./NativePreferencesProvider";
 import { useComposerDraft } from "./session/useComposerDraft";
-import { NATIVE_MUTATION_HOST_UNAVAILABLE } from "./nativeMutationHost";
+import { mutationFailure, MutationNotKeptError, NOT_KEPT_ON_PHONE } from "./conversation/state/conversationMutation";
 import { getNativeMutationRuntime, nativeMutationTargetKey, subscribeNativeIdentities } from "./nativeMutationRuntime";
 import { readerPositions } from "./nativeReaderPosition";
 import { MessageDocuments } from "./reader/DocumentChip";
@@ -200,7 +200,7 @@ import { SessionNotice } from "./session/SessionNotice";
 import { useSessionRestart } from "./session/sessionRestart";
 import { canDeleteSavedSession, canOpenModelSheet, latestForkPoint, modelChipLabel } from "./session/sessionFacts";
 import { type ChipKind, contextChips, SHUT_DOWN } from "./session/sessionState";
-import { NotesController, notesBarPreview, type SaveOutcome } from "./session/sessionNotes";
+import { NotesController, notesBarPreview, readOnlyNote, type SaveOutcome } from "./session/sessionNotes";
 import { hasFinishedSubagentRow } from "./session/subagentLine";
 import { LiveSessionTitle } from "./session/LiveSessionTitle";
 import { useActivityPoll } from "./board/useActivityPoll";
@@ -222,6 +222,7 @@ import { refreshLoadedArchivedLists } from "./archivedLists";
 import { SymbolView } from "expo-symbols";
 import { isSqliteStorageFailure } from "./sqliteSync";
 import { Copy, ErrorMessage, styles, useColors, useTextScale } from "./ui";
+import { usePhoneStorageNotice } from "./usePhoneStorageNotice";
 import { useStorageRetry } from "./useStorageRetry";
 import { useDisplayChoices } from "./display/displayContext";
 import { haptic } from "./haptics";
@@ -573,7 +574,13 @@ function ConversationScreenView({
 	const [actionError, setActionError] = useState<{
 		reason: "not-sent" | "refused" | "unconfirmed" | "not-restored";
 		message: string;
+		cause?: unknown;
 	} | null>(null);
+	const actionNotKept = actionError?.cause instanceof MutationNotKeptError ? actionError.cause : null;
+	usePhoneStorageNotice(snapshot.failedSubmission?.notKept ?? actionNotKept, store, () => {
+		store.getState().dismissNotKept();
+		setActionError((current) => (current?.cause instanceof MutationNotKeptError ? null : current));
+	});
 	const [commandPending, setCommandPending] = useState(false);
 	const commandBusy = useRef(false);
 	const projectLookup = useRef<AbortController | null>(null);
@@ -1067,7 +1074,7 @@ function ConversationScreenView({
 				navigation.navigate("SessionDeletion", {
 					hubId: route.params.hubId,
 					ref: route.params.ref,
-					title: current.name || route.params.title,
+					title: sessionTitle(current.name, route.params.title) ?? route.params.title,
 				});
 				return;
 			}
@@ -1504,10 +1511,10 @@ function ConversationScreenView({
 		canShutDown,
 		canStop,
 	]);
-	const currentName = snapshot.conversation?.name;
+	const currentTitle = sessionTitle(snapshot.conversation?.name, fleetRow?.title, route.params.title);
 	useEffect(() => {
-		if (currentName && currentName !== route.params.title) navigation.setParams({ title: currentName });
-	}, [navigation, currentName, route.params.title]);
+		if (currentTitle && currentTitle !== route.params.title) navigation.setParams({ title: currentTitle });
+	}, [navigation, currentTitle, route.params.title]);
 	// The conversation's rows are already level-correct: the store projected
 	// them at displayConfig (D24-6's seam routing), so the presentation layer
 	// only reshapes (member unrolling, attachment adjacency) and computes the
@@ -2138,12 +2145,15 @@ function ConversationScreenView({
 							} catch (error) {
 								// Admission only writes on the phone: nothing left it, so this
 								// is safe to try again, not a send to confirm.
-								throw new CommandNotSentError(NATIVE_MUTATION_HOST_UNAVAILABLE, { cause: error });
+								throw new CommandNotSentError(NOT_KEPT_ON_PHONE, { cause: error });
 							}
 						},
 						stop: async () => {
 							const outcome = await stop();
-							if (outcome === "notKept") throw new CommandNotSentError(NATIVE_MUTATION_HOST_UNAVAILABLE);
+							if (outcome === "notKept")
+								throw new CommandNotSentError(NOT_KEPT_ON_PHONE, {
+									cause: store.getState().failedSubmission?.notKept,
+								});
 							if (outcome === "notStopped") throw new CommandNotSentError(STOP_NOT_TRIED);
 						},
 						// As Steer all now waits (canSteerAll): it would take that message too.
@@ -2224,7 +2234,11 @@ function ConversationScreenView({
 			if (!currentBinding()) return;
 			setActionError(
 				error instanceof CommandArgumentError
-					? { reason: error instanceof CommandNotSentError ? "not-sent" : "refused", message: error.message }
+					? {
+							reason: error instanceof CommandNotSentError ? "not-sent" : "refused",
+							message: error.message,
+							cause: error.cause,
+						}
 					: {
 							reason: "unconfirmed",
 							message: "Could not confirm the command. Check the session before trying again.",
@@ -2378,6 +2392,18 @@ function ConversationScreenView({
 		notes.sync();
 	}, [conversation?.humanNote, notes]);
 	const writable = conversation ? canWriteSharedNotes(conversation) : false;
+	// The notes bar and the Session sheet's row name what the Notes sheet would
+	// show: words still unsaved count as your note while the session can't take
+	// them. The snapshot is a string, so typing in the editor renders nothing here.
+	const savedNote = conversation?.humanNote ?? "";
+	const shownNote = useSyncExternalStore(notes.subscribe, () =>
+		writable ? savedNote : readOnlyNote(notes.getSnapshot(), savedNote).text,
+	);
+	const notedConversation = useMemo(
+		() =>
+			conversation && conversation.humanNote !== shownNote ? { ...conversation, humanNote: shownNote } : conversation,
+		[conversation, shownNote],
+	);
 	// A note kept on this phone because its save failed sends once the
 	// session is open, connected, in front and still takes notes; otherwise
 	// it stays on this phone. The controller is watched, not
@@ -2474,9 +2500,9 @@ function ConversationScreenView({
 		() =>
 			// Provided while the screen lives, with or without controls, so a
 			// connection blip never closes an open sheet or loses its input.
-			conversation
+			notedConversation
 				? {
-						session: conversation,
+						session: notedConversation,
 						messageRef: () => currentIdentity.current,
 						controls,
 						host,
@@ -2489,7 +2515,7 @@ function ConversationScreenView({
 						toast: toaster.show,
 					}
 				: undefined,
-		[conversation, controls, host, modelLabel, runMs, ready, toaster.show],
+		[notedConversation, controls, host, modelLabel, runMs, ready, toaster.show],
 	);
 	useProvideSheetHost(sessionInfoHosts, sheetKey(route.params.hubId, route.params.ref), sessionInfoHost);
 	// The model sheet's host (ruling 37).
@@ -2559,7 +2585,7 @@ function ConversationScreenView({
 	useEffect(() => {
 		if (controls && catalogOwed && service?.canAddressThread()) void controls.loadModels();
 	}, [controls, catalogOwed, service, restartSettled]);
-	const notesPreview = conversation ? notesBarPreview(conversation) : null;
+	const notesPreview = notedConversation ? notesBarPreview(notedConversation) : null;
 	const [stopping, setStopping] = useState(false);
 	const stopBusy = useRef(false);
 	// What became of the stop, for a typed /interrupt: "stopping" when one is
@@ -3140,6 +3166,10 @@ function ConversationScreenView({
 	// uses fresh exact-source proof, never absence from an outbox projection.
 	const [editedRecoveryFailure, setEditedRecoveryFailure] = useState<unknown>(null);
 	const [editedRecoveryAttempt, retryEditedRecovery] = useState(0);
+	// It sends nothing: it only finishes moving saved work into the draft.
+	useStorageRetry(isSqliteStorageFailure(editedRecoveryFailure) ? "refused" : "working", document, () =>
+		retryEditedRecovery((value) => value + 1),
+	);
 	const recoveryWork = JSON.stringify({
 		sources: recovery.snapshot?.recovery
 			.filter((row) => row.recoveryKind === "editing")
@@ -3335,7 +3365,7 @@ function ConversationScreenView({
 						kind: "queue:not-restored",
 					};
 				} catch (error) {
-					return { text: errorText(error), kind: "queue:storage-failed" };
+					return { text: errorText(mutationFailure(error)), kind: "queue:storage-failed" };
 				}
 			}
 			// The phone's own message: Discard or Cancel drops it from the
@@ -3745,7 +3775,7 @@ function ConversationScreenView({
 		>
 			{sessionMenuOpen ? (
 				<SessionMenu
-					title={conversation?.name || route.params.title}
+					title={currentTitle ?? route.params.title}
 					hubName={activeProfile?.name ?? "Hub"}
 					menu={menuFacts}
 					deletionAvailable={deletionAvailable}

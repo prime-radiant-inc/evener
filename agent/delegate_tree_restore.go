@@ -62,6 +62,9 @@ type delegateShellRepairPlan struct {
 	terminalWatchJobIDs []string
 	unnotifiedTerminal  []shellNotificationIdentity
 	suppressOwnerNotify bool
+	// ownerRests leaves everything but the end of a running command to the
+	// opening of the delegate, which tells it.
+	ownerRests bool
 }
 
 type delegateReconcileRequirements struct {
@@ -320,7 +323,10 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	for id := range c.durable {
 		allIDs = append(allIDs, id)
 	}
-	slices.Sort(allIDs)
+	// A parent's journal copies its delegates' commands, so theirs come first.
+	slices.SortFunc(allIDs, func(a, b string) int {
+		return compareDelegateLeafFirst(c.delegateDepthLocked(a), a, c.delegateDepthLocked(b), b)
+	})
 	for _, id := range allIDs {
 		if plan := c.shellRepairPlanLocked(id, evidence.shells[id]); plan != nil {
 			plans.shellRepairs = append(plans.shellRepairs, *plan)
@@ -480,6 +486,13 @@ func (c *delegateTreeController) shellRepairPlanLocked(id string, evidence shell
 	if !known {
 		return nil
 	}
+	// A delegate that lost its run rests until somebody needs it, and news
+	// would wake it. Its commands get their end; opening it tells it of them.
+	latest := c.durable[id].LatestOutcome
+	ownerRests := !covered && latest != nil && latest.Reason == delegateRuntimeLost
+	if ownerRests {
+		shell = shellRuntimeLossEvidence{runningJobIDs: shell.runningJobIDs}
+	}
 	// A plan must have work to do. A pending notification alone outside a
 	// stop is not work: the notification stays pending by design and only a
 	// terminal watch that is still active needs clearing. Planning an empty
@@ -497,6 +510,7 @@ func (c *delegateTreeController) shellRepairPlanLocked(id string, evidence shell
 		terminalWatchJobIDs: append([]string(nil), shell.terminalWatchJobIDs...),
 		unnotifiedTerminal:  append([]shellNotificationIdentity(nil), shell.unnotifiedTerminal...),
 		suppressOwnerNotify: covered,
+		ownerRests:          ownerRests,
 	}
 }
 
@@ -1164,6 +1178,9 @@ func (c *delegateTreeController) executeDelegateAttentionCleanup(plan delegateAt
 	return err
 }
 
+// delegateRuntimeLost is the outcome reason of a run whose daemon died.
+const delegateRuntimeLost = "runtime_lost"
+
 func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (delegateMutationPlans, error) {
 	plans := delegateMutationPlans{}
 	remaining := c.reconcileOrder[:0]
@@ -1186,7 +1203,7 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 				Kind:    delegatestore.PacketTerminalError,
 				Message: json.RawMessage(`"delegate runtime was lost before the generation settled"`),
 			}
-			terminal, finish := terminalFinishBatch(lease, delegatestore.OutcomeFailed, "runtime_lost", endedAt, packet)
+			terminal, finish := terminalFinishBatch(lease, delegatestore.OutcomeFailed, delegateRuntimeLost, endedAt, packet)
 			events = []delegatestore.Event{terminal, finish}
 			if inlineOnly {
 				events = append(events, delegatestore.Event{

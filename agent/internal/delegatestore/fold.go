@@ -527,8 +527,6 @@ func applyRunFinished(state State, event Event) error {
 		}
 	}
 	aggregate.CurrentRunOpen = false
-	aggregate.EveryInputRefused = payload.Outcome.Reason == ReasonInputPersistFailed &&
-		(payload.Generation == 1 || aggregate.EveryInputRefused)
 	aggregate.LatestActivityAt = payload.Outcome.EndedAt
 	// The generation settled: retire its intent with the outcome, so the
 	// frame field and the read field agree on a settled row.

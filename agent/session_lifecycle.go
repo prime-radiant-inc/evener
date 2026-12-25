@@ -581,9 +581,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// question silently turned the needs-you signal off. Refusing here leaves the
 	// wake source's own durable queue (jobstore notifications, the goal engine,
 	// the watch outbox) untouched, so it redelivers once the boundary drains
-	// after the user's reply. A reply whose turn fails drains nothing, so the
-	// refused wake is kept (notifyWakeRefused) and sent again behind the
-	// failure. EntryUserInput is always accepted — it is how the
+	// after the user's reply. A reply whose turn fails, or which a hook stops,
+	// drains nothing, so the refused wake is kept (notifyWakeRefused) and sent
+	// again behind it. EntryUserInput is always accepted — it is how the
 	// reply resolves awaiting (spec §5.2); the steering carrier enters as
 	// queued user input for the same reason a queued message does: the
 	// steering it carries is the user speaking, not an autonomous wake, so it
@@ -1035,6 +1035,14 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 
 		canDriveGoal := !awaiting && !awaitingAnswer && !hookStoppedInput && !steeringParked
 
+		// News for a delegate takes no turn of this session, so it goes out here
+		// rather than through a notification input: that one waits behind a goal
+		// for as long as the goal keeps this input going, and its wake may have
+		// been turned away already. A notification input passed it on itself.
+		if ranKind != EntryNotification && action != runNotification && !awaiting && !hookStoppedInput && !steeringParked && s.delegateAttentionWakeOwed() {
+			s.drivePendingDelegateAttention()
+		}
+
 		// Goal continuation gate (priority 4, strictly below user input): runs in
 		// its NORMAL tail position so the just-finished continuation folds its
 		// progress signal (armGoalContinuation → RecordContinuation → the
@@ -1148,6 +1156,10 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				Turns:  turns,
 			})
 		}
+		// A turn a hook stopped drains nothing, like a failed one.
+		if !awaiting && !steeringParked {
+			s.resendRefusedNotificationWake()
+		}
 		return strings.Join(outputs, "\n"), nil
 	}
 }
@@ -1176,7 +1188,7 @@ func (s *Session) takeRefusedNotificationWake() bool {
 // starts keeps none, so a provider that fails every request is not asked in a
 // loop.
 func (s *Session) resendRefusedNotificationWake() {
-	if s.takeRefusedNotificationWake() && (s.peekNotifications() > 0 || s.pendingRootDelegateAttention()) {
+	if s.takeRefusedNotificationWake() && s.notificationWakeOwed() {
 		s.notify()
 	}
 }

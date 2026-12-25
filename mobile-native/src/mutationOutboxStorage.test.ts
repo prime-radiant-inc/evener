@@ -91,6 +91,15 @@ function noteIntent(note: string, targetRef = TARGET): MutationIntent {
 	};
 }
 
+test("asking whether storage accepts a write follows the engine and saves nothing", async () => {
+	expect(storage.acceptsWrites()).toBe(true);
+	database.exec("PRAGMA query_only = ON");
+	expect(storage.acceptsWrites()).toBe(false);
+	database.exec("PRAGMA query_only = OFF");
+	expect(storage.acceptsWrites()).toBe(true);
+	expect(await storage.listRetainedConsumed()).toEqual([]);
+});
+
 // Oracle: "reload restores the complete persisted intent" (mutationOutbox.test.ts:105).
 test("enqueueIntent persists a submitting record with the full intent", async () => {
 	const persisted = await storage.enqueueIntent(intent("survive reload"));

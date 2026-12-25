@@ -233,9 +233,6 @@ type Aggregate struct {
 	// readers must treat zero as "unknown", never as "just now".
 	PendingStopAt      time.Time `json:"pending_stop_at,omitzero"`
 	ProjectionRevision uint64    `json:"projection_revision"`
-	// EveryInputRefused is set while every ended generation had its input
-	// refused. Like ResolvedAttention it is in-memory only.
-	EveryInputRefused bool `json:"-"`
 }
 
 // Outcome is how a run ended. Reason is a code (runtime_lost, cancelled…);

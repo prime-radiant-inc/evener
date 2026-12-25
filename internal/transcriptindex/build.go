@@ -790,11 +790,11 @@ func (x *Index) findTurn(ctx context.Context, id string) (uint64, bool, error) {
 			if int(record.ID.Len) != len(id) {
 				continue
 			}
-			name, err := x.strings.get(record.ID)
+			name, err := x.strings.text(record.ID)
 			if err != nil {
 				return 0, false, err
 			}
-			if string(name) == id {
+			if name == id {
 				return slot - 1, true, nil
 			}
 		}
@@ -948,6 +948,13 @@ func (b *builder) appendItems(slot uint64, entry *schema.Turn, c contributor, se
 	return nil
 }
 
+// keepsOwnCallID reports whether the record of item, as its entry opens it,
+// holds the item's own call id. Any other record holds none, or the id of a
+// communicate message that a later entry added to it.
+func keepsOwnCallID(item appwire.ThreadItem) bool {
+	return apptranscript.MergesByCallID(item) || item.Type == "agentMessage" && item.Observation != nil && item.CallID != ""
+}
+
 // appendItemWithContext appends the record of an item the entry c opens at
 // part. Only deferred communicate results need Context (communicateContext).
 // outlineItem is what the record's stored outline is encoded from: item
@@ -967,7 +974,7 @@ func (b *builder) appendItemWithContext(item, outlineItem appwire.ThreadItem, pa
 	if b.entryReplayOrdinal {
 		b.replayOrdinals[b.entryReplayTurn]++
 	}
-	if apptranscript.MergesByCallID(item) || item.Type == "agentMessage" && item.Observation != nil && item.CallID != "" {
+	if keepsOwnCallID(item) {
 		var err error
 		if record.Call, err = b.x.strings.putString(item.CallID); err != nil {
 			return 0, err
@@ -1116,11 +1123,7 @@ func (b *builder) linkCommunicationEvidence(slot uint64, id string, c contributo
 // A visible assistant row can carry several echoing calls. Its Call field is
 // only the first, so match the recorded contributors rather than that shortcut.
 func (b *builder) communicationMatches(record itemRecord, id string) (bool, error) {
-	data, err := b.x.strings.get(record.Middle)
-	if err != nil {
-		return false, err
-	}
-	contributors, err := decodeContributors(data)
+	contributors, err := b.x.middle(record)
 	if err != nil {
 		return false, err
 	}
@@ -1338,11 +1341,11 @@ func (b *builder) addContributor(slot uint64, c contributor, version uint64, com
 		return b.logUpdate(updatedItem, slot, c.Offset)
 	}
 	if record.Completer.Length > 0 {
-		middle, err := b.x.strings.get(record.Middle)
+		middle, err := b.x.middle(record)
 		if err != nil {
 			return err
 		}
-		if record.Middle, err = b.x.strings.put(append(middle, encodeContributors([]contributor{record.Completer})...)); err != nil {
+		if record.Middle, err = b.x.strings.put(encodeContributors(append(middle, record.Completer))); err != nil {
 			return err
 		}
 	}

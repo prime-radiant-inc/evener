@@ -3,9 +3,12 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -591,28 +594,78 @@ func (jm *jobManager) recoverForwardedTerminalEvents() error {
 		}); err != nil {
 			return err
 		}
-		finishedAt := jm.recoveredEventTime(rec)
-		if err := forward(jobstore.Event{
-			Kind:                   jobstore.EventJobFinished,
-			TS:                     finishedAt,
-			JobID:                  rec.JobID,
-			Status:                 rec.Status,
-			Reason:                 rec.Reason,
-			ExhaustionBudget:       rec.ExhaustionBudget,
-			ExhaustionLimit:        rec.ExhaustionLimit,
-			ExitCode:               rec.ExitCode,
-			EndedAt:                rec.EndedAt,
-			OutputBytes:            rec.OutputBytes,
-			StructuredResult:       rec.StructuredResult,
-			StructuredResultValid:  rec.StructuredResultValid,
-			StructuredResultReason: rec.StructuredResultReason,
-			TerminalGen:            rec.TerminalGen,
-			Provenance:             provenance.Clone(rec.Provenance),
-		}); err != nil {
+		if err := forward(recordedEnd(rec, jm.now())); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// recordedEnd is the job_finished event that gives a copy of rec the end rec
+// has. now dates an end that carries no time of its own.
+func recordedEnd(rec *jobstore.JobRecord, now time.Time) jobstore.Event {
+	if rec.EndedAt != nil {
+		now = *rec.EndedAt
+	}
+	return jobstore.Event{
+		Kind:                   jobstore.EventJobFinished,
+		TS:                     now,
+		JobID:                  rec.JobID,
+		Status:                 rec.Status,
+		Reason:                 rec.Reason,
+		ExhaustionBudget:       rec.ExhaustionBudget,
+		ExhaustionLimit:        rec.ExhaustionLimit,
+		ExitCode:               rec.ExitCode,
+		EndedAt:                rec.EndedAt,
+		OutputBytes:            rec.OutputBytes,
+		StructuredResult:       rec.StructuredResult,
+		StructuredResultValid:  rec.StructuredResultValid,
+		StructuredResultReason: rec.StructuredResultReason,
+		TerminalGen:            rec.TerminalGen,
+		Provenance:             provenance.Clone(rec.Provenance),
+	}
+}
+
+// unreadJobOwnersError names the job owners whose journals could not be read.
+// The work that needed them went on without what they record.
+type unreadJobOwnersError struct{ error }
+
+func (e unreadJobOwnersError) warning() events.WarningData {
+	return warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", e.error)
+}
+
+// endsRecordedByOwners returns the end of each copied job whose owner's journal
+// records one. The owners' session directories lie beside dir, the one the
+// copies are in. It only reads the journals: an owner at work has its own open.
+// One that cannot be read does not keep back the ends the others record: its
+// error is an unreadJobOwnersError.
+func endsRecordedByOwners(dir string, copies map[string]*jobstore.JobRecord, now time.Time) (map[string]jobstore.Event, error) {
+	owned := make(map[string]map[string]bool)
+	for jobID, rec := range copies {
+		if owned[rec.OwnerSessionID] == nil {
+			owned[rec.OwnerSessionID] = make(map[string]bool)
+		}
+		owned[rec.OwnerSessionID][jobID] = true
+	}
+	ends := make(map[string]jobstore.Event)
+	var unread []error
+	for _, ownerID := range slices.Sorted(maps.Keys(owned)) {
+		jobIDs := owned[ownerID]
+		recorded, _, err := jobstore.ReadEventsWhere(filepath.Join(filepath.Dir(dir), ownerID, "jobs.jsonl"), func(event *jobstore.Event) bool { return jobIDs[event.JobID] })
+		if err != nil {
+			unread = append(unread, err)
+			continue
+		}
+		for jobID, rec := range jobstore.Fold(recorded) {
+			if rec.Status.IsTerminal() && rec.TerminalGen != "" {
+				ends[jobID] = recordedEnd(rec, now)
+			}
+		}
+	}
+	if len(unread) != 0 {
+		return ends, unreadJobOwnersError{errors.Join(unread...)}
+	}
+	return ends, nil
 }
 
 func (jm *jobManager) recoverForwardedPendingNotifications() error {

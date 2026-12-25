@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import "../session/testing/editorGeometry";
-import type { SignInEntry, ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
-import { WireError } from "@evener/appwire-client";
+import type { HostRequestParams, SignInEntry, ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
+import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -9,7 +9,6 @@ import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import * as pageReload from "../../shell/pageReload";
-import { computeTextDigest } from "../../stores/attachmentHydration";
 import { connectionStore } from "../../stores/connection";
 import { requestResult } from "../../stores/idbConnection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -30,6 +29,7 @@ import {
   promptField,
   readyClient,
   renderSpawn,
+  routedDiscoveryDefault,
   seedSources,
   selectedHost,
   settled,
@@ -514,6 +514,202 @@ test("a machine that is away does not lose its place in the saved form", async (
   expect(draft().fields.getState().prompt).toBe("for the build machine");
 });
 
+const REMOTE_DIR = "/srv/project";
+
+async function seedBuildbox(state: "online" | "offline" | "removed"): Promise<void> {
+  await act(async () =>
+    seedSources(
+      HOSTS.filter((host) => host.id !== "buildbox" || state !== "removed").map((host) =>
+        host.id === "buildbox" && state === "offline"
+          ? { ...host, online: false, threadStartIdempotency: false }
+          : host,
+      ),
+    ),
+  );
+}
+
+/** A client whose hub does not have REMOTE_DIR, and whose first start ends as
+ * `firstStart` says. */
+function buildboxClient(firstStart: () => Promise<ThreadStartResponse>, configure?: (fake: FakeClient) => void) {
+  let presses = 0;
+  return capableClient((fake) => {
+    fake.on("evener/path/validate", ({ path }) => ({ path: "", valid: path !== REMOTE_DIR }));
+    fake.on("thread/start", () => {
+      presses += 1;
+      return presses === 1 ? firstStart() : startResponse("buildbox:found");
+    });
+    configure?.(fake);
+  });
+}
+
+async function startOnBuildbox(client: FakeClient, defaultModel?: string): Promise<void> {
+  const user = setupUser();
+  await seedBuildbox("online");
+  await openForm(client);
+  await chooseHost("buildbox");
+  await setWorkingDir(user, REMOTE_DIR);
+  type("run it once");
+  if (defaultModel) await waitFor(() => expectResolvedDefaultModel(defaultModel));
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+  expect(starts(client)[0]).toMatchObject({ source: "buildbox", cwd: REMOTE_DIR });
+  expect(starts(client)[0]?.clientMutationId).toBeTruthy();
+}
+
+async function expectStartHeld(client: FakeClient): Promise<void> {
+  const sent = starts(client).length;
+  expect(screen.getByTestId<HTMLButtonElement>("spawn-submit").disabled).toBe(true);
+  await act(async () => fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true }));
+  await settled();
+  expect(starts(client)).toHaveLength(sent);
+}
+
+const timedOut = () => Promise.reject(new RequestTimeoutError("no answer"));
+
+test("an unanswered start keeps its machine and folder while the machine is away, and repeats on its return", async () => {
+  let resolves: () => Promise<unknown> = async () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5", modelFallbacks: ["openai/gpt-5"] },
+    layers: {},
+    provenance: {},
+  });
+  const client = buildboxClient(timedOut, (fake) =>
+    fake.on("evener/host/request", (params) => {
+      const { method } = params as HostRequestParams;
+      return method === "evener/launch/resolve" ? resolves() : routedDiscoveryDefault(method);
+    }),
+  );
+  await startOnBuildbox(client, "claude-sonnet-4-5");
+  expect(starts(client)[0]?.launchOverrides?.modelFallbacks).toEqual(["openai/gpt-5"]);
+
+  await seedBuildbox("offline");
+  expect(selectedHost()).toContain("buildbox");
+  expectWorkingDir(REMOTE_DIR);
+  await expectStartHeld(client);
+
+  // The defaults the first request was filled in with have not loaded again.
+  resolves = () => new Promise(() => {});
+  await seedBuildbox("online");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(2));
+  expect(starts(client)[1]).toEqual(starts(client)[0]);
+});
+
+test("a machine that leaves before the answer is lost keeps its start", async () => {
+  const answer = deferred<ThreadStartResponse>();
+  const client = buildboxClient(() => answer.promise);
+  await startOnBuildbox(client);
+  await seedBuildbox("offline");
+  await act(async () => answer.reject(new RequestTimeoutError("no answer")));
+  await expectStartHeld(client);
+  await seedBuildbox("online");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(2));
+  expect(starts(client)[1]).toEqual(starts(client)[0]);
+});
+
+test("a reopened form waits for the machine of its unanswered start", async () => {
+  const dying = buildboxClient(never);
+  await startOnBuildbox(dying);
+
+  let away = true;
+  const answered: string[] = [];
+  const next = capableClient((fake) => {
+    fake.on("evener/path/validate", ({ path }) => ({ path: "", valid: path !== REMOTE_DIR }));
+    fake.on("evener/host/request", (params) => {
+      if (away) throw new WireError("host unreachable", -32014, { evenerErrorInfo: "sessionUnavailable" });
+      const { method } = params as HostRequestParams;
+      answered.push(method);
+      return routedDiscoveryDefault(method);
+    });
+  });
+  cleanup();
+  await seedBuildbox("offline");
+  await reload(next);
+  expect(selectedHost()).toContain("buildbox");
+  expectWorkingDir(REMOTE_DIR);
+  await expectStartHeld(next);
+
+  away = false;
+  await seedBuildbox("online");
+  expect(answered).toEqual(expect.arrayContaining(["evener/harnesses/list", "evener/instance/list"]));
+  await pressStart();
+  await waitFor(() => expect(starts(next)).toHaveLength(1));
+  expect(starts(next)[0]).toEqual(starts(dying)[0]);
+});
+
+test("a reopened form reads its machine's harnesses again when the machine is back", async () => {
+  const dying = buildboxClient(never);
+  await seedBuildbox("online");
+  await openForm(dying);
+  await chooseHost("buildbox");
+  act(() => draft().fields.setState({ harness: "external", harnessChosen: true }));
+  type("run it once");
+  await pressStart();
+  await waitFor(() => expect(starts(dying)).toHaveLength(1));
+
+  let away = true;
+  const next = capableClient((fake) =>
+    fake.on("evener/host/request", (params) => {
+      if (away) throw new WireError("host unreachable", -32014, { evenerErrorInfo: "sessionUnavailable" });
+      return routedDiscoveryDefault((params as HostRequestParams).method);
+    }),
+  );
+  cleanup();
+  await seedBuildbox("offline");
+  await reload(next);
+  await expectStartHeld(next);
+  away = false;
+  await seedBuildbox("online");
+  await pressStart();
+  await waitFor(() => expect(starts(next)).toHaveLength(1));
+  expect(starts(next)[0]).toEqual(starts(dying)[0]);
+});
+
+test.each(["offline", "removed"] as const)(
+  "choosing another machine while the one of an unanswered start is %s is a new start",
+  async (state) => {
+    const client = buildboxClient(timedOut);
+    await startOnBuildbox(client);
+    await seedBuildbox(state);
+    await expectStartHeld(client);
+    await chooseHost("Local");
+    await pressStart();
+    await waitFor(() => expect(starts(client)).toHaveLength(2));
+    const [first, second] = starts(client);
+    expect(second?.source).toBeUndefined();
+    expect(second?.clientMutationId).toBeTruthy();
+    expect(second?.clientMutationId).not.toBe(first?.clientMutationId);
+  },
+);
+
+test("choosing another folder after an unanswered start is a new start", async () => {
+  const user = setupUser();
+  const client = buildboxClient(timedOut);
+  await startOnBuildbox(client);
+  await seedBuildbox("offline");
+  await seedBuildbox("online");
+  await setWorkingDir(user, "/srv/other");
+  type("run it once");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(2));
+  const [first, second] = starts(client);
+  expect(second).toMatchObject({ source: "buildbox", cwd: "/srv/other" });
+  expect(second?.clientMutationId).toBeTruthy();
+  expect(second?.clientMutationId).not.toBe(first?.clientMutationId);
+});
+
+test("a start the machine refused does not hold the form to that machine", async () => {
+  const client = buildboxClient(() =>
+    Promise.reject(new WireError("refused", -32000, { mutationOutcome: "notAccepted", retryDisposition: "none" })),
+  );
+  await startOnBuildbox(client);
+  await seedBuildbox("offline");
+  expect(selectedHost()).not.toContain("buildbox");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(2));
+  expect(starts(client)[1]?.source).toBeUndefined();
+});
+
 test("a link's text does not cost the message that was saved for its folder", async () => {
   const client = capableClient();
   await openForm(client);
@@ -780,70 +976,4 @@ test("a reopened tab takes the id another tab started the same form under", asyn
   await pressStart();
   await waitFor(() => expect(starts(client)).toHaveLength(1));
   expect(starts(client)[0]).toEqual(starts(starting)[0]);
-});
-
-test("a record that still holds the settings opens with them and is written back without them", async () => {
-  const dying = advancedClient((fake) => fake.on("thread/start", never));
-  await openForm(dying);
-  type("saved by the version before");
-  await enterLaunchSetting("env", `ZED=${ENV_SECRET}`);
-  await enterLaunchSetting("env", "ABLE=2");
-  await enterLaunchSetting("mcps", `docs=run --key ${SERVER_SECRET}`);
-  await pressStart();
-  await waitFor(() => expect(starts(dying)).toHaveLength(1));
-  const { advancedOverrides, advancedValues, pendingStart } = draft().fields.getState();
-  const [record] = savedDrafts();
-  if (!record || !pendingStart) throw new Error("the form was not saved");
-  const fields = { ...record.fields, advancedOverrides, advancedValues };
-  // That version's digest took the variables in the order they were entered.
-  const form = computeTextDigest(
-    JSON.stringify([
-      record.cwd,
-      fields.source,
-      fields.prompt,
-      fields.skillNames,
-      fields.commandNames,
-      [],
-      [],
-      fields.harness,
-      fields.harnessOptionChoices,
-      fields.model,
-      fields.sessionInstances,
-      fields.reasoningEffort,
-      fields.accessMode,
-      fields.manager,
-      fields.advancedOverrides,
-      fields.pluginSelection,
-    ]),
-  );
-  const { omittedForm: _omitted, ...before } = record;
-  const old = { ...before, fields, pendingStart: { ...record.pendingStart, form, launch: pendingStart.launch } };
-  cleanup();
-  localStorage.setItem(`evener.spawn.draft.v1.${record.id}`, JSON.stringify(old));
-  const elsewhere = { ...old, id: "elsewhere", cwd: "/tmp/elsewhere", editedAt: 1 };
-  localStorage.setItem("evener.spawn.draft.v1.elsewhere", JSON.stringify(elsewhere));
-  expect(await rawStorage()).toContain(ENV_SECRET);
-
-  const upgraded = advancedClient((fake) => fake.on("thread/start", never));
-  await reload(upgraded);
-  await expectNothingSecretKept();
-  expect(savedDrafts()).toHaveLength(2);
-  expect(draft().fields.getState().advancedOverrides).toEqual(advancedOverrides);
-  expect(notKeptNotice()).toBeNull();
-
-  await pressStart();
-  await waitFor(() => expect(starts(upgraded)).toHaveLength(1));
-  expect(starts(upgraded)[0]).toEqual(starts(dying)[0]);
-  await expectNothingSecretKept();
-
-  // The page after that has to be given them again, in any order.
-  const next = advancedClient();
-  await reload(next);
-  expect(notKeptNotice()).not.toBeNull();
-  await enterLaunchSetting("env", "ABLE=2");
-  await enterLaunchSetting("env", `ZED=${ENV_SECRET}`);
-  await enterLaunchSetting("mcps", `docs=run --key ${SERVER_SECRET}`);
-  await pressStart();
-  await waitFor(() => expect(starts(next)).toHaveLength(1));
-  expect(starts(next)[0]).toEqual(starts(dying)[0]);
 });
