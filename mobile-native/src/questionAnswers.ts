@@ -189,9 +189,6 @@ export function questionsIdentity(questions: AskQuestionRef[]): string {
 	return identity;
 }
 
-/** Whether a message starts as every reply composeQuestionAnswers writes. */
-export const isComposedAnswer = (text: string) => text.startsWith(composeAskAnswers([]));
-
 export function composeQuestionAnswers(questions: AskQuestionRef[], selections: QuestionSelections): string | null {
 	if (!questions.length) return null;
 	for (const question of questions) {

@@ -29,13 +29,7 @@ export class QuestionBatches {
 			this.store.beginSend(REF, expected.id)
 		);
 	}
-	/** `messageId` names the accepted message, for takeBack. */
-	finish(id: string, accepted: boolean, messageId?: string) {
-		this.store.finishSend(REF, id, accepted, messageId);
-	}
-	/** Offer again what a message answered that provably did not reach the
-	 * session: taken back before it left the phone, or refused for good. A message that carried no answers changes nothing. */
-	takeBack(messageId: string) {
-		this.store.takeBackAnswer(messageId);
+	finish(id: string, accepted: boolean) {
+		this.store.finishSend(REF, id, accepted);
 	}
 }

@@ -325,28 +325,6 @@ export class DraftDocument {
 		}
 	}
 
-	/** Clear text that answered a question. A taken-back message it was edited
-	 * from is spent with it, so its recovery is not offered again. */
-	clearAnswered() {
-		const owned = this.snapshot.record.composer?.recoveryIds ?? [];
-		this.edit("");
-		const record = this.snapshot.record;
-		const spent = owned.filter((id) => releasedIds(record).includes(id));
-		if (!spent.length) return;
-		try {
-			this.persist(
-				{
-					...record,
-					completedCommandRecoveryIds: [...new Set([...(record.completedCommandRecoveryIds ?? []), ...spent])],
-					releasedRecoveryIds: releasedIds(record).filter((id) => !spent.includes(id)),
-				},
-				true,
-			);
-		} catch {
-			/* The snapshot retains the settled ids and its error. */
-		}
-	}
-
 	replaceDraft(text: string) {
 		if (!this.snapshot.loaded || this.retired || this.snapshot.submitting || this.snapshot.record.unconfirmed !== null)
 			return;

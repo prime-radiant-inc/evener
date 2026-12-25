@@ -69,20 +69,14 @@ reads every named ask's canonical content before answering.
 ## An answer that is taken back
 
 A client stops offering a question once its answer is in the outbox, before
-the session has it. In the browser and on Android, Edit or Remove on an answer
+the session has it. In the browser, Edit or Remove on an answer
 that provably never left the client offers the question again on the same
 screen, with the choices it carried, while the session still waits for it.
-After Edit on Android the text stays in the composer below the question, and
-Send answers with it. The browser hides its composer while a question waits and
-keeps the text in the draft.
-
-A taken-back answer in the Android composer is the whole reply. Send replaces
-every choice in the dock with that text, however the person changed it. Text
-typed there otherwise answers only the question in front, beside the choices for
-the others.
+The browser hides its composer while a question waits and keeps the text in the
+draft.
 
 An answer that the hub refuses for good offers its question again in the same
-way on the web, Android and iPhone. The refusal is final when the daemon
+way on the web and the iPhone. The refusal is final when the daemon
 recorded it, or when the refused attempt is the only one the answer ever had.
 The live list of pending questions decides here too: a question that somebody
 answered on another device does not return.
@@ -100,8 +94,6 @@ answered on another device does not return.
   answer when its row goes away: it may already have settled the question.
 - An answer a Stop holds is still the person's to send, so its question returns
   only when the held row is taken back. The browser's Retry keeps it the answer.
-- While Android still shows a question whose answer went out, Send waits: a
-  connected session takes no other message until the answer lands.
 
 ## Fenced answers and complete pending-call reads
 

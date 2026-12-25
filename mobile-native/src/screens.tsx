@@ -73,12 +73,7 @@ import { canComposeFor, conversationControls, queueActionRefusal } from "./conve
 import { submitGoalCommand } from "./goalCommand";
 import type { HubRoutes } from "./hub/hubSheetContext";
 import { ImageAttachments } from "./ImageAttachments";
-import {
-	projectNativeMutationRecovery,
-	recoveredComposerText,
-	RecoveryFailure,
-	useRecoveryPanel,
-} from "./MutationRecoveryPanel";
+import { projectNativeMutationRecovery, RecoveryFailure, useRecoveryPanel } from "./MutationRecoveryPanel";
 import { useNativePreferences } from "./NativePreferencesProvider";
 import { useComposerDraft } from "./session/useComposerDraft";
 import { NATIVE_MUTATION_HOST_UNAVAILABLE } from "./nativeMutationHost";
@@ -96,7 +91,12 @@ import {
 	reconcileEditedResends,
 	removeQueuedMessageWithDraftCapture,
 } from "./queuedMessageControls";
-import { composeQuestionAnswers, isComposedAnswer, pendingQuestions, questionsIdentity } from "./questionAnswers";
+import {
+	composeQuestionAnswers,
+	pendingQuestions,
+	type QuestionSelections,
+	questionsIdentity,
+} from "./questionAnswers";
 import { BarFrame } from "./design/BarFrame";
 import { navBarGlassOptions, reservedUnderGlass, useSystemGlass } from "./design/systemGlass";
 import { listContentMinHeight, underBar, useBarHeight } from "./design/underBar";
@@ -224,8 +224,6 @@ import { haptic } from "./haptics";
 import { Button } from "./sheet/Grouped";
 
 const NO_QUESTIONS: AskQuestionRef[] = [];
-/** What the dock's fold and the composer under it belong to. */
-const dockBatchKey = (batch: AskBatch) => batch.id + questionsIdentity(batch.questions);
 const STEER_FAILED = { text: "Couldn't steer with this message now.", kind: "steer:failed" };
 /** The most of its room the Session's bottom bar may take (spec 8.1). */
 const BAR_MAX_SHARE = 0.8;
@@ -683,12 +681,6 @@ function ConversationScreenView({
 		targetRef: route.params.ref,
 	});
 	const recoveryAvailable = recovery.snapshot !== null;
-	useEffect(() => {
-		if (!recoveryAvailable) return;
-		return getNativeMutationRuntime().subscribeTakenBack((record) => {
-			if (record.draftCaptureToken !== undefined) questionBatches.takeBack(record.draftCaptureToken);
-		});
-	}, [recoveryAvailable, questionBatches]);
 	const identityKey = `queued-message-identity:v1:${recovery.targetKey}`;
 	const [identityAttempt, retryIdentity] = useState(0);
 	const [savedIdentity, setSavedIdentity] = useState<{
@@ -2035,7 +2027,7 @@ function ConversationScreenView({
 	// Why the answers didn't go: the dock's own line, open or folded. Every
 	// other failure keeps the screen's error area.
 	const [answerError, setAnswerError] = useState<string | null>(null);
-	const dockBatch = questionBatch ? dockBatchKey(questionBatch) : null;
+	const dockBatch = questionBatch ? questionBatch.id + questionsIdentity(questionBatch.questions) : null;
 	const [dockFor, setDockFor] = useState(dockBatch);
 	if (dockFor !== dockBatch) {
 		setDockFor(dockBatch);
@@ -2253,11 +2245,12 @@ function ConversationScreenView({
 			);
 		else replace();
 	}
-	// Sends `text`, the whole reply to a batch, as one message, and says
-	// whether the hub took it.
-	async function sendAnswers(batch: AskBatch, text: string | null): Promise<boolean> {
+	// Sends a batch's answers as one message, and says whether the hub took
+	// them.
+	async function sendAnswers(batch: AskBatch, selections: QuestionSelections): Promise<boolean> {
 		const current = store.getState();
 		questionBatches.reconcile(pendingQuestions(current.conversation));
+		const text = composeQuestionAnswers(batch.questions, selections);
 		// Offline, the answers wait in the phone's outbox as a message would
 		// (spec 8.5), fenced to the instance this phone last read.
 		const offline = !connectionReady.current;
@@ -2295,8 +2288,7 @@ function ConversationScreenView({
 					const accepted = store.getState().lastAcceptedMutation;
 					if (!accepted || accepted === previous || accepted.kind !== "send") return false;
 				} else return false;
-				// The outbox row carries this submission's token with the answers.
-				questionBatches.finish(batch.id, true, context.draftCaptureToken);
+				questionBatches.finish(batch.id, true);
 				acceptedAnswers = true;
 				return true;
 			});
@@ -2606,7 +2598,6 @@ function ConversationScreenView({
 		!imageState.busy;
 	// While a question waits, Send answers it with your text (ruling 14).
 	const answering = questionBatch !== null;
-	const questionsLive = pendingQuestions(conversation ?? null).length > 0;
 	const sendEnabled = answering
 		? composerReady &&
 			!!draft.record.draft.trim() &&
@@ -2623,10 +2614,7 @@ function ConversationScreenView({
 				composerCommandAvailable(command.command, conversation)
 			: composerReady &&
 				(!!draft.record.draft.trim() || !!draft.record.images?.length || hasSelections) &&
-				action !== "none" &&
-				// An answer on its way still shows its question, and nothing else
-				// goes to a connected session until it lands (liveSendKind).
-				!(connected && questionsLive);
+				action !== "none";
 	const composerSendLabel =
 		answering || command === null
 			? sendLabel(action, answering, connected)
@@ -2719,18 +2707,6 @@ function ConversationScreenView({
 			// As Send's: the draft stays, and its ghost says what happened.
 		}
 	}
-	// Whether the composer holds an answer you took back. Its text is the whole
-	// reply, however you changed it: its own first line says so, or the message
-	// it came from does.
-	function holdsTakenBackAnswer(text: string) {
-		const sources = document.getSnapshot().record.composer?.recoveryIds ?? [];
-		return (
-			isComposedAnswer(text) ||
-			!!recovery.snapshot?.recovery.some(
-				(row) => sources.includes(row.clientMutationId) && isComposedAnswer(recoveredComposerText(row)),
-			)
-		);
-	}
 	// Your text as the free answer to the question the dock is on. When that
 	// completes the ask, every answer goes out as one message; otherwise the
 	// dock returns at the next unanswered question and the composer steps
@@ -2738,22 +2714,18 @@ function ConversationScreenView({
 	async function answerWithComposer(batch: AskBatch) {
 		if (!questionDraft.loaded) return;
 		const text = document.getSnapshot().record.draft;
-		let reply = text;
-		if (!holdsTakenBackAnswer(text)) {
-			const result = answerWithText(batch.questions, questionDraft.selections, questionDraft.activeIndex, text);
-			if (result.message === null) {
-				questionDraft.setSelections(() => result.selections);
-				if (result.nextIndex !== undefined) questionDraft.setActiveIndex(result.nextIndex);
-				document.clearAnswered();
-				setComposerBack(false);
-				return;
-			}
-			reply = result.message;
+		const result = answerWithText(batch.questions, questionDraft.selections, questionDraft.activeIndex, text);
+		if (result.message === null) {
+			questionDraft.setSelections(() => result.selections);
+			if (result.nextIndex !== undefined) questionDraft.setActiveIndex(result.nextIndex);
+			document.edit("");
+			setComposerBack(false);
+			return;
 		}
-		if (await sendAnswers(batch, reply)) {
+		if (await sendAnswers(batch, result.selections)) {
 			// Only the text you typed is cleared: an edit made while the answer
 			// was on its way stays.
-			if (document.getSnapshot().record.draft === text) document.clearAnswered();
+			if (document.getSnapshot().record.draft === text) document.edit("");
 		}
 	}
 	// Whether a message can go out right now, and whether it sends, queues or
@@ -3305,18 +3277,8 @@ function ConversationScreenView({
 						);
 						return removed ? null : { text: "This message changed before it could be removed.", kind: "queue:changed" };
 					}
-					const batchesBefore = questionBatches.getSnapshot();
 					const result = await editQueuedMessageIntoDraft(runtime, targetKey, origin.clientMutationId, document);
 					if (result === "restored" || result === "already-restored") {
-						// Taking an answer back offers its question again, and the text
-						// under edit stays in the composer below it.
-						const [offered] = questionBatches.getSnapshot();
-						if (offered && questionBatches.getSnapshot() !== batchesBefore) {
-							setDockFor(dockBatchKey(offered));
-							setQuestionFolded(false);
-							setAnswerError(null);
-							setComposerBack(true);
-						}
 						focusComposerAt(document.getSnapshot().record.draft.length);
 						if (
 							stored.outbox.find((row) => row.clientMutationId === origin.clientMutationId)?.composerText === undefined
@@ -4156,7 +4118,7 @@ function ConversationScreenView({
 										requestAnimationFrame(() => composerInput.current?.focus());
 									}}
 									onSend={(selections) => {
-										void sendAnswers(questionBatch, composeQuestionAnswers(questionBatch.questions, selections));
+										void sendAnswers(questionBatch, selections);
 									}}
 									error={answerError}
 									composerFocus={composerFocus}
