@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,6 +48,22 @@ func TestDiscoverPluginHooks(t *testing.T) {
 		manifestHooks, _ := json.Marshal("nonexistent.json")
 		if _, _, _, err := discoverPluginHooksDiag(t.TempDir(), manifestHooks, "p", nil); err == nil {
 			t.Fatal("err = nil, want a read error for a missing hooks file")
+		}
+	})
+
+	t.Run("unterminated hooks path errors", func(t *testing.T) {
+		if _, _, _, err := discoverPluginHooksDiag(t.TempDir(), json.RawMessage(`"unterminated`), "p", nil); err == nil {
+			t.Fatal("err = nil, want a parse error for a malformed hooks path")
+		}
+	})
+
+	t.Run("default hooks path that is a directory errors", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "hooks", "hooks.json"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := discoverPluginHooksDiag(dir, nil, "p", nil); err == nil {
+			t.Fatal("err = nil, want a read error for a hooks.json directory")
 		}
 	})
 }
@@ -110,6 +127,83 @@ func TestDiscoverPluginCommands_FileOverride(t *testing.T) {
 	if _, ok := commands["p:solo"]; !ok {
 		t.Fatalf("commands = %v, want p:solo from the file override", commands)
 	}
+}
+
+// A commands override that is not JSON fails discovery, like the agents one.
+func TestDiscoverPluginCommands_MalformedOverrideErrors(t *testing.T) {
+	if _, _, err := discoverPluginCommands(t.TempDir(), json.RawMessage(`{bad`), "p", nil); err == nil {
+		t.Fatal("err = nil, want a commands-override parse error")
+	}
+}
+
+// An override that names a missing directory, or is not a path at all, adds
+// nothing and leaves the default directory's components in place.
+func TestDiscoverPluginComponents_UnusableOverrideKeepsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	writeAgentFile(t, dir, "agents", "helper.md", "---\nname: helper\ndescription: d\n---\nx\n")
+	writeAgentFile(t, dir, "commands", "hello.md", "hello\n")
+	for _, override := range []string{`"missing-dir"`, `["missing-dir"]`, `7`, `{"dir": "x"}`, `[7]`} {
+		t.Run(override, func(t *testing.T) {
+			agents, skipped, err := discoverPluginAgents(dir, json.RawMessage(override), "p", nil)
+			if err != nil || len(agents) != 1 || len(skipped) != 0 {
+				t.Fatalf("agents = %v, skipped = %v, err = %v, want only the default dir's agent", agents, skipped, err)
+			}
+			commands, skipped, err := discoverPluginCommands(dir, json.RawMessage(override), "p", nil)
+			if err != nil || len(commands) != 1 || len(skipped) != 0 {
+				t.Fatalf("commands = %v, skipped = %v, err = %v, want only the default dir's command", commands, skipped, err)
+			}
+		})
+	}
+}
+
+// Only Markdown files directly inside a component directory are components.
+func TestDiscoverPluginComponents_IgnoresSubdirectoriesAndOtherFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, kind := range []string{"agents", "commands"} {
+		writeAgentFile(t, dir, filepath.Join(kind, "nested"), "inner.md", "---\nname: inner\ndescription: d\n---\nx\n")
+		writeAgentFile(t, dir, filepath.Join(kind, "directory.md"), "inner.md", "---\nname: inner\ndescription: d\n---\nx\n")
+		writeAgentFile(t, dir, kind, "notes.txt", "---\nname: notes\ndescription: d\n---\nx\n")
+	}
+	if agents, skipped, err := discoverPluginAgents(dir, nil, "p", nil); err != nil || len(agents) != 0 || len(skipped) != 0 {
+		t.Fatalf("agents = %v, skipped = %v, err = %v, want nothing", agents, skipped, err)
+	}
+	if commands, skipped, err := discoverPluginCommands(dir, nil, "p", nil); err != nil || len(commands) != 0 || len(skipped) != 0 {
+		t.Fatalf("commands = %v, skipped = %v, err = %v, want nothing", commands, skipped, err)
+	}
+}
+
+// A stat or directory-read failure other than "not found" is an error, not an
+// empty component set.
+func TestDiscoverPluginComponents_FilesystemFaultsPropagate(t *testing.T) {
+	fault := errors.New("scripted filesystem fault")
+	dir := t.TempDir()
+	writeAgentFile(t, dir, "agents", "helper.md", "---\nname: helper\ndescription: d\n---\nx\n")
+	writeAgentFile(t, dir, "commands", "hello.md", "hello\n")
+
+	t.Run("stat fault", func(t *testing.T) {
+		stubForTest(t, &pluginStat, func(string) (os.FileInfo, error) { return nil, fault })
+		if files, err := componentMarkdownFilesWithReadSet([]string{"component"}, nil); err == nil {
+			t.Fatalf("componentMarkdownFilesWithReadSet = %v, want the stat fault", files)
+		}
+		if _, _, err := discoverPluginAgents(dir, json.RawMessage(`"component"`), "p", nil); err == nil {
+			t.Fatal("agent discovery swallowed the stat fault")
+		}
+		if _, _, err := discoverPluginCommands(dir, json.RawMessage(`"component"`), "p", nil); err == nil {
+			t.Fatal("command discovery swallowed the stat fault")
+		}
+	})
+	t.Run("directory read fault", func(t *testing.T) {
+		stubForTest(t, &pluginReadDir, func(string) ([]os.DirEntry, error) { return nil, fault })
+		if files, err := componentMarkdownFilesWithReadSet([]string{dir}, nil); err == nil {
+			t.Fatalf("componentMarkdownFilesWithReadSet = %v, want the directory read fault", files)
+		}
+		if _, _, err := discoverPluginAgents(dir, nil, "p", nil); err == nil {
+			t.Fatal("agent discovery swallowed the directory read fault")
+		}
+		if _, _, err := discoverPluginCommands(dir, nil, "p", nil); err == nil {
+			t.Fatal("command discovery swallowed the directory read fault")
+		}
+	})
 }
 
 func writeAgentFile(t *testing.T, pluginDir, sub, name, content string) {

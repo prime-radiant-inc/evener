@@ -392,8 +392,9 @@ public final class ConversationRefresher {
         }
         if let failure = store.readFailure,
            failure.permanent || failure.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue {
-            // The hub will not serve this history until something changes:
-            // like the conversation, wait for the row to move, not a timer.
+            // A saved copy nobody has open is not worth polling a history the
+            // hub refuses: it waits for the row to move, not a timer. A store
+            // that is open or held retries by itself.
             unreadable[ref] = mark
             return .failed
         }
@@ -406,7 +407,7 @@ public final class ConversationRefresher {
         }
         // A view that began reading meanwhile saves its own copy.
         if savedByView(ref) || Task.isCancelled { return .skipped }
-        if record.title.isEmpty { record.title = title }
+        record.title = SessionTitle.best(record.title, title)
         record.boardMark = mark
         guard await cache.schedule(record, for: access).value else {
             readFailed(ref)
@@ -489,7 +490,7 @@ public final class ConversationRefresher {
         // replace the copy; the hold saves again once a live read lands.
         guard !savedByView(ref), store.model?.servingFacts?.isHistoryFallback != true,
               var record = store.conversationCheckpoint else { return nil }
-        if record.title.isEmpty, let title = bands().flatMap({ Self.row(ref, in: $0) })?.title { record.title = title }
+        record.title = SessionTitle.best(record.title, bands().flatMap { Self.row(ref, in: $0) }?.title)
         guard record != hold.lastSaved else { return hold.write }
         hold.lastSaved = record
         let scheduled = cache.schedule(record, for: access)

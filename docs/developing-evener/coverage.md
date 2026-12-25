@@ -33,13 +33,11 @@ functions `make test` runs. The `+fuzz` column adds the committed fuzz seeds,
 replayed under `-tags evenerfuzz`. The rapid family is env-gated and part of
 neither.
 
-Read both before concluding a package is under-tested. Several packages keep
-whole families of behavioural checks in `fuzzScenario*` functions that only a
-native *program* fuzz target calls, such as `FuzzAppSourceProgram`. The
-gate's `-run '^(Test|Example)'` filter (`GATE_TEST_RUN` in
+Read both before concluding a package is under-tested. The gate's
+`-run '^(Test|Example)'` filter (`GATE_TEST_RUN` in
 `scripts/lib/gate-surface-lib.sh`, generated from `internal/devtool/gatesurface`)
-excludes every `FuzzXxx` name, so the `tests` column cannot see that work. The
-test you were about to write may already exist there.
+excludes every `FuzzXxx` name, so the `tests` column cannot see a check that only
+a fuzz target makes.
 
 A fuzz target that replays a fixed matrix of production calls and discards the
 results (`_ = f(x)`) earns lines only as EXECUTED: its oracle is a panic or a

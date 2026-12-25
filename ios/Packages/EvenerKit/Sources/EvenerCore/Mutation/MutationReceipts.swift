@@ -25,15 +25,18 @@ enum MutationFailureDisposition: Equatable {
     /// its target until an authoritative read, and stop.
     case blockUnknown
 
-    static func classify(_ error: any Error, wireId: String) -> MutationFailureDisposition {
+    static func classify(_ error: any Error, wireId: String, isClear: Bool = false) -> MutationFailureDisposition {
         let wireError = error as? WireCallError
         let data = wireError?.errorData
         let namedId = data.flatMap { $0.clientMutationId.isEmpty ? nil : $0.clientMutationId }
         guard namedId == wireId, let data else {
             // A refusal that names no mutation can still be final: the hub
             // refused the request's shape before running any of it, so an
-            // identical retry can only get the same answer.
-            if namedId == nil, let wireError, refusedBeforeRunning(wireError) {
+            // identical retry can only get the same answer. A Clear the hub
+            // finds unavailable is final too: what keeps it out, such as a
+            // question to the person, can need the messages behind it.
+            if namedId == nil, let wireError,
+               refusedBeforeRunning(wireError) || (isClear && refusedAsUnavailable(wireError)) {
                 return .recover(.rejected, reason: rejectionReason(wireError, data))
             }
             return .keepAndStop
@@ -59,6 +62,16 @@ enum MutationFailureDisposition: Equatable {
     /// it (errors.ts refusedBeforeRunning).
     static func refusedBeforeRunning(_ error: WireCallError) -> Bool {
         error.code == JSONRPCCode.invalidParams || error.code == JSONRPCCode.invalidRequest
+    }
+
+    /// The hub refused the request because the session does not offer the
+    /// action now, as a hub does that names neither the mutation nor its
+    /// outcome (errors.ts refusedAsUnavailable). Final only for a Clear, whose
+    /// availability the hub checks before it does anything; it withholds a
+    /// note save from a closing session too, and that one passes.
+    static func refusedAsUnavailable(_ error: WireCallError) -> Bool {
+        error.code == JSONRPCCode.unavailable && error.evenerErrorInfo == ErrorInfo.actionUnavailable.rawValue
+            && error.mutationOutcome == nil
     }
 
     /// What to keep for a refused control: the hub's own sentence, else its

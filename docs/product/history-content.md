@@ -140,13 +140,24 @@ present. Full delegate, job, and watch history stays on the
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
 A stored outline belongs to the projection that produced it, so a projection
 bump that changes a stored outline rebuilds the index from the journal
-and transcript instead of serving the older row.
+and transcript instead of serving the older row. The whole index is derived:
+a read that meets damaged records, through any view, has it thrown away and
+rebuilt. A live session's read waits for the rebuild and answers; a hub's read
+of a saved session answers `transcriptIndexRebuilding` while its background
+repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
 full window.
+The hub returns that refusal even when the first read could not route the
+session and only a roster refresh found its owner. For a subscribing read, any
+other error that owner answers with, such as an index it is rebuilding, reaches
+the client too, which then reads the full view or retries and keeps its
+subscription. A read without a subscription falls back to saved history on
+those errors. Saved history also answers when that owner disappears before the
+retry or no daemon serves the session.
 
 ## Manager bounded transcript reads
 
@@ -489,6 +500,43 @@ Keeping both paths carries two response contracts and two merge policies;
 remove that compatibility path only when legacy methods and their clients are
 retired together.
 
+## Older pages after a re-read
+
+A client holds an unbroken run of rows down from the live end and one cursor
+for what is older. A latest-window read that merges into held rows returns a
+cursor of its own, for the rows below its window. One rule decides which of
+the two continues
+([`olderFrontier.ts`](../../appwire-client/typescript/olderFrontier.ts)):
+
+- The held cursor, or the held end of history, continues while held rows reach
+  further back than the window and the window's first row is one of them. It
+  points below everything held, so nothing is loaded twice.
+- The read's cursor continues when the window reaches at least as far back,
+  or when a hub refused the held cursor. A hub names cursors for its own run,
+  so a restart refuses every earlier one. A cursor counts as good until it is
+  refused.
+- The read's cursor also continues when the window has older history but its
+  first row is not held: rows may be missing between the two. The held rows
+  stay on screen, and the client sets their own cursor or end of history
+  aside. Once a page reaches the newest row below the gap, the one set aside
+  continues again. Gaps nest, newest first. Paging by position, for a saved
+  view or for trimmed rows, starts above the newest gap.
+
+A refused page re-reads the latest window and asks again in the same scroll
+with the read's cursor. A second refusal ends the attempt; the next scroll
+starts over. A `deltaOnly` answer carries no cursor, so the browser's outline
+read after a refusal names no `heldSnapshot`. If the record grew past what the
+browser holds, that window cannot tell which rows outside it changed: a second
+read names the held snapshot and brings the changes, and the demand that is left
+renews the cursor. The rows held below the window stay on screen, also in the
+browser cache. When the thread
+advertises `pageBefore`, the request also names the oldest of them as `before`,
+which moves the cursor past them. Any other hub pages down through them, and
+each row merges into the copy already held.
+
+When a page or a read comes from the saved index as a fallback, the live cursor
+is kept for the live view's return.
+
 ## Browser transcript cache
 
 The browser caches recorded history by session, turn and item. The
@@ -683,7 +731,9 @@ its version is current. It never writes into the thread model: callers layer
 resident bodies over outline items. Pins keep a body resident for a viewport,
 an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
-leaves the outline row readable and retries on the next demand. Fetched bodies
+leaves the outline row readable. An open disclosure
+[keeps asking](browser-data-flows.md#from-recorded-history-to-pixels);
+other rows ask again on their next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees. Outline capture compares the accepted model with the
 previous accepted model, skipping shared turns and item arrays and queueing
@@ -900,10 +950,18 @@ line is a record every reader finds. There is no per-outcome rule set and no
 poisoned-transcript dead end: the writer settles every rollback outcome
 itself, and reopening the transcript rebuilds the writer from the complete
 records the file still holds, truncating a torn tail a crash may have left. A
+record whose sync waits for the writer's interval is synced when the interval
+ends, although nothing follows it: a tool that runs for minutes does not leave
+the answer before it exposed to a power loss. A disk that refuses that sync is
+reported once and asked again, at a growing distance, until the debt is settled.
+A compaction is one write: its markers, the copies of the turns it keeps and its
+steering are recorded together or not at all. One that a crash cut off inside a
+line is not recorded: readers leave its complete lines out too, and the next
+resume takes them out of the file and goes on from before the compaction, so
+every message it would have kept is still there. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
-history; the fold's replay tail and merged-back turns are re-appended only
-after their marker lands. A served session fails closed — one diagnostic,
+history. A served session fails closed — one diagnostic,
 every later input refused — only when the transcript can no longer record what
 it announces (a COMMUNICATE message or a turn completion was not recorded);
 ordinary append failures keep the session running with a warning. The retained

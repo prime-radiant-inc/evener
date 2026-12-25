@@ -2,14 +2,13 @@
 // js-toolchain-pins-check.mjs fails when the JavaScript toolchain packages the
 // npm trees share are not pinned to one exact version.
 //
-// The frontend, mobile-native and appwire-client/typescript trees compile,
+// The frontend and appwire-client/typescript trees compile,
 // format and test the same shared client sources, so a caret range or a
 // different minor in one tree means the same file is checked by two toolchains.
 // For each package in SHARED_TOOLCHAIN, every tree that declares it must use an
 // exact version (no ^, ~ or other range) and all trees must agree. React and
-// react-dom are exact in every tree but may differ between trees: the web app
-// and the native app each run their own renderer (react-native ships one built
-// for a single React version), and the shared client is framework-free. A biome.jsonc
+// react-dom are exact in every tree but may differ between trees: each app
+// runs its own renderer, and the shared client is framework-free. A biome.jsonc
 // $schema URL must name the same Biome version as its tree's pin. Packages that
 // only one tree uses (vite, expo, mermaid, ...) are outside this policy.
 //
@@ -19,7 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const TREES = ["cmd/evener-hub/frontend", "mobile-native", "appwire-client/typescript", "docs-site"];
+const TREES = ["cmd/evener-hub/frontend", "appwire-client/typescript", "docs-site"];
 const SHARED_TOOLCHAIN = [
 	"@biomejs/biome",
 	"@types/react",

@@ -184,6 +184,13 @@ func TestRemoteHubSourceItemCandidatesFromReadPaginates(t *testing.T) {
 	}
 }
 
+// remoteWithoutBefore is the answer of a remote hub that cannot page by a bare
+// boundary, which leaves a complete retained window to answer its own
+// continuations.
+func remoteWithoutBefore() scriptedReply {
+	return scriptedReply{wireErr: &appwire.WireError{Code: appwire.CodeInvalidParams, Message: "refused"}}
+}
+
 // completeItemPageHandler answers every turns/list with the same complete
 // three-item page, and fails a request that names a continuation cursor: a
 // complete page's continuation never reaches the remote.
@@ -220,9 +227,9 @@ func completePageDroppedBoundaryCursor(t *testing.T, source *RemoteHubSource) st
 	return cursor
 }
 
-// assertCompletePageContinuationServedLocally continues cursor and asserts it
-// serves the dropped oldest item, is exhausted, and added no remote call.
-func assertCompletePageContinuationServedLocally(t *testing.T, source *RemoteHubSource, cursor string, calls func() []remoteCall) {
+// assertCompletePageContinuation continues cursor and asserts it serves the
+// dropped oldest item and is exhausted.
+func assertCompletePageContinuation(t *testing.T, source *RemoteHubSource, cursor string) {
 	t.Helper()
 	continuation, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
 		Ref:       "host:t1",
@@ -237,9 +244,6 @@ func assertCompletePageContinuationServedLocally(t *testing.T, source *RemoteHub
 	}
 	if !continuation.Exhausted || continuation.Candidates.OlderCursor != "" {
 		t.Fatalf("continuation = %+v, want exhaustion after the retained page", continuation)
-	}
-	if sent := wireCalls(calls()); len(sent) != 1 || sent[0].method != appwire.MethodThreadTurnsList {
-		t.Fatalf("wire calls = %+v, want the first page's turns/list only", sent)
 	}
 }
 
@@ -305,19 +309,17 @@ func TestRemoteHubSourceOutlineContinuationIgnoresRetainedCompletePage(t *testin
 
 // A remote page the hub returned in full can still be continued: the hub's size
 // packer mints a cursor from the returned identity when it drops the oldest
-// selected items, and that continuation must be served from the retained page
-// instead of failing as stale.
-func TestRemoteHubSourceCompletePageContinuationServedLocally(t *testing.T) {
-	source, calls := newScriptedRemote(t, "host", completeItemPageHandler(t))
+// selected items, and that continuation must be answered instead of failing as
+// stale.
+func TestRemoteHubSourceCompletePageContinuationIsAnswered(t *testing.T) {
+	source, _ := newScriptedRemote(t, "host", completeItemPageHandler(t))
 	cursor := completePageDroppedBoundaryCursor(t, source)
-	assertCompletePageContinuationServedLocally(t, source, cursor, calls)
+	assertCompletePageContinuation(t, source, cursor)
 }
 
-// A complete page is answered from the retained window alone, so its
+// A complete page can be answered from the retained window alone, so its
 // continuation keeps working after the host detaches: the page was already read
-// and nothing about serving it needs a connection. Resolving a client first
-// turned a retained page into SessionUnavailable the moment the SSH channel
-// dropped (#8069).
+// and nothing about serving it needs a connection.
 func TestRemoteHubSourceCompletePageContinuationServedWhileDetached(t *testing.T) {
 	client, calls := newScriptedClient(t, completeItemPageHandler(t))
 	attached := true
@@ -334,7 +336,10 @@ func TestRemoteHubSourceCompletePageContinuationServedWhileDetached(t *testing.T
 
 	cursor := completePageDroppedBoundaryCursor(t, source)
 	attached = false
-	assertCompletePageContinuationServedLocally(t, source, cursor, calls)
+	assertCompletePageContinuation(t, source, cursor)
+	if sent := wireCalls(calls()); len(sent) != 1 || sent[0].method != appwire.MethodThreadTurnsList {
+		t.Fatalf("wire calls = %+v, want the first page's turns/list only", sent)
+	}
 }
 
 // A fresh read of a thread whose transcript did not shrink must reuse the
@@ -530,6 +535,9 @@ func TestRemoteHubSourceCompleteContinuationAnswersEarlierBoundaries(t *testing.
 		if err := json.Unmarshal(params, &remote); err != nil {
 			t.Errorf("decode turns params: %v", err)
 		}
+		if remote.Before != nil {
+			return remoteWithoutBefore()
+		}
 		switch remote.Cursor {
 		case "":
 			return scriptedReply{result: itemPageWithKeyedEntries(page1Cursor, 10, 11, 12)}
@@ -677,6 +685,9 @@ func TestRemoteHubSourceRecordsUnobservedForwardSpanWithoutRotating(t *testing.T
 		if err := json.Unmarshal(params, &remote); err != nil {
 			t.Errorf("decode turns params: %v", err)
 		}
+		if remote.Before != nil {
+			return remoteWithoutBefore()
+		}
 		if remote.Cursor == "" {
 			return scriptedReply{result: itemPageWithKeyedEntries("", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)}
 		}
@@ -789,6 +800,9 @@ func TestRemoteHubSourceKeepsTailCursorsLiveAfterPiecewiseSpanFill(t *testing.T)
 		if err := json.Unmarshal(params, &remote); err != nil {
 			t.Errorf("decode turns params: %v", err)
 			return scriptedReply{result: appwire.ThreadTurnsListResponse{}}
+		}
+		if remote.Before != nil {
+			return remoteWithoutBefore()
 		}
 		switch remote.Cursor {
 		case "":
@@ -1791,10 +1805,13 @@ func TestRemoteHubSourceAcceptsSparseRemoteContinuationPage(t *testing.T) {
 		{Entry: 2, Item: 1},
 		{Entry: 3, Item: 0},
 	}
-	source, calls := newScriptedRemote(t, "host", func(_ string, params json.RawMessage) scriptedReply {
+	source, _ := newScriptedRemote(t, "host", func(_ string, params json.RawMessage) scriptedReply {
 		var remote appwire.ThreadTurnsListParams
 		if err := json.Unmarshal(params, &remote); err != nil {
 			t.Errorf("decode turns params: %v", err)
+		}
+		if remote.Before != nil {
+			return remoteWithoutBefore()
 		}
 		switch remote.Cursor {
 		case "":
@@ -1882,15 +1899,11 @@ func TestRemoteHubSourceAcceptsSparseRemoteContinuationPage(t *testing.T) {
 		t.Fatalf("third page candidates = %+v, want %+v", third.Candidates.Candidates, page3Positions)
 	}
 
-	callsBeforeReplay := len(calls())
 	replayed, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
 		Ref: "host:t1", ItemsView: "fragment", Cursor: second.Candidates.OlderCursor,
 	})
 	if err != nil {
 		t.Fatalf("replay cursor after exhausted sparse continuation: %v", err)
-	}
-	if len(calls()) != callsBeforeReplay {
-		t.Fatalf("replay made %d remote calls, want 0 from complete retained window", len(calls())-callsBeforeReplay)
 	}
 	if !replayed.Exhausted || len(replayed.Candidates.Candidates) != len(page3Positions) ||
 		replayed.Candidates.Candidates[0].Position != page3Positions[0] ||
@@ -2474,5 +2487,174 @@ func TestRemoteHubSourceCursorlessBeforeWithoutRetainedWindow(t *testing.T) {
 	}
 	if page.Identity.ThreadRef == "" || page.Identity.Incarnation == "" || page.Identity.ProjectionVersion == 0 {
 		t.Fatalf("identity = %+v, want a complete controller-owned identity", page.Identity)
+	}
+}
+
+// remoteTranscript scripts a remote hub that pages one transcript by cursor or
+// by a bare boundary, so a test can change recorded items between two reads.
+type remoteTranscript struct {
+	mu       sync.Mutex
+	items    []appwire.ThreadItem
+	turn     appwire.Turn
+	noBefore bool
+}
+
+func (r *remoteTranscript) settle(entry uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.turn.Status = appwire.TurnStatusCompleted
+	r.turn.Version = 20
+	for index := range r.items {
+		if r.items[index].Position.Entry == entry {
+			r.items[index].Status = appwire.TurnStatusCompleted
+			r.items[index].Output = "result"
+			r.items[index].Version = 20
+		}
+	}
+}
+
+func (r *remoteTranscript) answer(t *testing.T) func(string, json.RawMessage) scriptedReply {
+	t.Helper()
+	return func(_ string, raw json.RawMessage) scriptedReply {
+		var params appwire.ThreadTurnsListParams
+		if err := json.Unmarshal(raw, &params); err != nil {
+			t.Errorf("decode turns params: %v", err)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if params.Before != nil && r.noBefore {
+			return remoteWithoutBefore()
+		}
+		end := len(r.items)
+		before := params.Before
+		if params.Cursor != "" {
+			position, err := appitempaging.DecodeCursor(params.Cursor, remoteCursorIdentity())
+			if err != nil {
+				t.Errorf("decode remote cursor: %v", err)
+			}
+			before = &position
+		}
+		if before != nil {
+			for end > 0 && appitempaging.ComparePosition(*r.items[end-1].Position, *before) >= 0 {
+				end--
+			}
+		}
+		start := max(0, end-params.ItemLimit)
+		turn := r.turn
+		turn.Items = append([]appwire.ThreadItem(nil), r.items[start:end]...)
+		page := appwire.ThreadTurnsListResponse{Data: []appwire.Turn{turn}}
+		if start > 0 {
+			page.NextCursor = remoteItemCursor(t, r.items[start].Position.Entry)
+		}
+		return scriptedReply{result: page}
+	}
+}
+
+func newRunningRemoteTranscript() *remoteTranscript {
+	transcript := &remoteTranscript{turn: appwire.Turn{ID: "turn-1", Status: appwire.TurnStatusInProgress, Version: 6}}
+	for entry := uint64(1); entry <= 6; entry++ {
+		transcript.items = append(transcript.items, appwire.ThreadItem{
+			Type: "commandExecution", ID: fmt.Sprintf("item-%d", entry), TranscriptKey: fmt.Sprintf("key-%d", entry),
+			Position: &appwire.ThreadItemPosition{Entry: entry}, Version: entry, Status: appwire.TurnStatusInProgress,
+		})
+	}
+	return transcript
+}
+
+func requireItemPage(t *testing.T, source *RemoteHubSource, cursor string, limit int) ItemCandidateResult {
+	t.Helper()
+	page, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
+		Ref: "host:t1", ItemsView: "fragment", Cursor: cursor, ItemLimit: limit,
+	})
+	if err != nil {
+		t.Fatalf("item page: %v", err)
+	}
+	return page
+}
+
+func requireSettledEntry(t *testing.T, page ItemCandidateResult, entry uint64) {
+	t.Helper()
+	candidate, ok := remoteCandidateAt(page.Candidates.Candidates, appwire.ThreadItemPosition{Entry: entry})
+	if !ok {
+		t.Fatalf("page %+v lacks entry %d", page.Candidates.Candidates, entry)
+	}
+	if candidate.Item.Status != appwire.TurnStatusCompleted || candidate.Item.Output != "result" || candidate.Item.Version != 20 {
+		t.Errorf("entry %d item = %+v, want the item as recorded now", entry, candidate.Item)
+	}
+	if candidate.Turn.Status != appwire.TurnStatusCompleted || candidate.Turn.Version != 20 {
+		t.Errorf("entry %d turn = %+v, want the turn as recorded now", entry, candidate.Turn)
+	}
+}
+
+// One viewer's walk to the oldest page must not freeze that history for the
+// next viewer: an item recorded as running then is read again once it settles,
+// under the cursor minted before.
+func TestRemoteHubSourceCompleteWindowContinuationReadsSettledItems(t *testing.T) {
+	transcript := newRunningRemoteTranscript()
+	source, _ := newScriptedRemote(t, "host", transcript.answer(t))
+	first := requireItemPage(t, source, "", 2)
+	oldest := requireItemPage(t, source, first.Candidates.OlderCursor, 10)
+	if !oldest.Exhausted {
+		t.Fatalf("oldest page = %+v, want exhaustion", oldest)
+	}
+
+	transcript.settle(2)
+
+	again := requireItemPage(t, source, first.Candidates.OlderCursor, 10)
+	if again.Identity != first.Identity {
+		t.Fatalf("identity = %+v, want the retained %+v", again.Identity, first.Identity)
+	}
+	requireSettledEntry(t, again, 2)
+
+	// A smaller page under the same cursor continues to the oldest item.
+	partial := requireItemPage(t, source, first.Candidates.OlderCursor, 2)
+	if partial.Exhausted {
+		t.Fatalf("partial page = %+v, want a continuation", partial)
+	}
+	requireSettledEntry(t, requireItemPage(t, source, partial.Candidates.OlderCursor, 2), 2)
+}
+
+// The window answers alone only while its host is away or cannot take a bare
+// boundary, and then with the newest copy it observed, not the first.
+func TestRemoteHubSourceRetainedWindowKeepsNewestObservation(t *testing.T) {
+	for _, name := range []string{"detached", "peer without before"} {
+		t.Run(name, func(t *testing.T) {
+			transcript := newRunningRemoteTranscript()
+			client, _ := newScriptedClient(t, transcript.answer(t))
+			attached := true
+			source := NewRemoteHubSource("host", nil, nil)
+			source.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return client, attached })
+			first := requireItemPage(t, source, "", 10)
+			cursor, err := appitempaging.EncodeCursor(first.Identity, appwire.ThreadItemPosition{Entry: 5})
+			if err != nil {
+				t.Fatalf("encode cursor: %v", err)
+			}
+			transcript.settle(2)
+			requireItemPage(t, source, "", 10)
+			if name == "detached" {
+				attached = false
+			} else {
+				transcript.mu.Lock()
+				transcript.noBefore = true
+				transcript.mu.Unlock()
+			}
+			requireSettledEntry(t, requireItemPage(t, source, cursor, 10), 2)
+
+			// A read that began before the item settled can arrive after it.
+			late := newRunningRemoteTranscript()
+			turn := late.turn
+			turn.Items = late.items
+			if _, err := source.ItemCandidatesFromRead(context.Background(), appwire.ThreadReadParams{Ref: "host:t1"},
+				appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: []appwire.Turn{turn}}}); err != nil {
+				t.Fatalf("late read: %v", err)
+			}
+			page := requireItemPage(t, source, cursor, 10)
+			requireSettledEntry(t, page, 2)
+			for _, candidate := range page.Candidates.Candidates {
+				if candidate.Turn.Status != appwire.TurnStatusCompleted {
+					t.Errorf("entry %d turn = %+v, want the newest observed turn", candidate.Position.Entry, candidate.Turn)
+				}
+			}
+		})
 	}
 }

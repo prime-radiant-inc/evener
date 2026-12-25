@@ -266,6 +266,79 @@ func TestGc_ReportsAMarketplacesReadFailureWhilePreservingTheCache(t *testing.T)
 	}
 }
 
+// Gc never scans the published cache, so a cache path that is not a directory
+// is not its to repair or remove: the bytes, identity and mode at that path
+// are what they were.
+func TestGc_LeavesANonDirectoryAtTheCachePathUntouched(t *testing.T) {
+	m := NewManager(t.TempDir())
+	if err := os.WriteFile(m.cacheDir(), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache := snapshotMigrationTree(t, m.cacheDir())
+
+	removed, err := m.Gc(context.Background())
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("Gc = %v, %v; want nothing removed and no error", removed, err)
+	}
+	assertMigrationTree(t, cache)
+}
+
+// A registry that cannot be read stops the sweep before it removes anything:
+// the clone a corrupt bookkeeping file would have called a leftover is kept.
+func TestGc_ARegistryItCannotReadStopsTheSweepBeforeRemovingAnything(t *testing.T) {
+	m := NewManager(t.TempDir())
+	clone := m.marketplaceDir("acme")
+	if err := os.MkdirAll(clone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.saveMarketplaces(Marketplaces{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.registryPath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := m.Gc(context.Background())
+	if err == nil {
+		t.Fatal("Gc reported success over a registry it could not read")
+	}
+	if len(removed) != 0 {
+		t.Fatalf("Gc removed %v before failing", removed)
+	}
+	if _, err := os.Stat(clone); err != nil {
+		t.Fatalf("the leftover clone was removed despite the unreadable registry: %v", err)
+	}
+}
+
+// A leftover clone Gc cannot remove is an error, the clone stays, and it is not
+// reported as removed.
+func TestGc_ReportsALeftoverCloneItCannotRemove(t *testing.T) {
+	requireUnwritableDirEnforced(t)
+	m := NewManager(t.TempDir())
+	clone := m.marketplaceDir("acme")
+	if err := os.MkdirAll(clone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.saveMarketplaces(Marketplaces{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(m.marketplacesDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(m.marketplacesDir(), 0o700) })
+
+	removed, err := m.Gc(context.Background())
+	if err == nil {
+		t.Fatal("Gc reported success though the leftover clone could not be removed")
+	}
+	if len(removed) != 0 {
+		t.Fatalf("Gc reported %v removed", removed)
+	}
+	if _, err := os.Stat(clone); err != nil {
+		t.Fatalf("the clone is gone: %v", err)
+	}
+}
+
 // The store's marketplaces directory can be a symlink, and a record can name
 // the physical path. Ownership has to compare in the same resolved form, or a
 // registered marketplace's live clone is swept as residue and the next refresh

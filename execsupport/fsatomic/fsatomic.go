@@ -131,7 +131,8 @@ func SyncDir(dir string) error {
 
 // SyncUnsupported reports whether a file or directory Sync failed because the
 // filesystem cannot sync it at all: the operation is not implemented (ENOSYS),
-// not supported (ENOTSUP), or rejected outright (EINVAL, which some
+// not supported (ENOTSUP), unknown to the driver (ENOTTY, reported for a full
+// sync on exFAT under macOS), or rejected outright (EINVAL, which some
 // filesystems answer a directory sync with). The atomic-rename idiom tolerates
 // exactly these failures: failing the whole store because the filesystem has
 // no sync would turn a durability nicety into a hard outage. Every other sync
@@ -139,5 +140,6 @@ func SyncDir(dir string) error {
 func SyncUnsupported(err error) bool {
 	return errors.Is(err, syscall.ENOSYS) ||
 		errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.ENOTTY) ||
 		errors.Is(err, syscall.EINVAL)
 }
