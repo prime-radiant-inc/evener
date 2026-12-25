@@ -168,7 +168,14 @@ func (r *Runner) checkFallbacks() {
 	if !strings.Contains(r.Plan.Settings, "model_fallbacks") {
 		return
 	}
+	past := map[string]bool{} // a session keeps the list that it was started with
+	for _, c := range r.chats() {
+		past[c.ID] = c.past
+	}
 	for i, x := range r.W.Provider.Calls {
+		if past[x.Session] {
+			continue
+		}
 		if x.Did != "balk" || x.Done || x.Model == "sim-3" || r.disturbed(x) || r.deleted(x.Session) { // the last of the list may have nobody behind it
 			continue
 		}

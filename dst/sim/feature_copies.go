@@ -229,7 +229,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 		if s.typed != nil || s.params != "" {
 			first = markerOf(s.Text)
 		}
-		r.Chats[s.N] = &Chat{Slot: s.N, First: first, ID: m.Thread.ID, File: r.recordOf(m.Thread.ID), From: source, copying: s, Born: asked, Host: source.Host}
+		r.Chats[s.N] = &Chat{Slot: s.N, First: first, ID: m.Thread.ID, File: r.recordOf(m.Thread.ID), From: source, copying: s, Born: asked, Host: source.Host, Cut: source.Cut, past: source.past}
 		if s.typed != nil {
 			r.Sent = append(r.Sent, s.typed)
 		}
