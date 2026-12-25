@@ -203,7 +203,8 @@ struct WaitingEntry: Identifiable, Hashable {
 
     enum State: Hashable {
         case queued
-        /// In the queue of a session a Stop put at rest.
+        /// In the queue of a session at rest: it goes with the next turn. Whether
+        /// a Stop left it there is not known here.
         case parked
         /// It went out and no read could confirm what became of it.
         case uncertain
@@ -361,7 +362,7 @@ private struct WaitingRow: View {
         case .queued:
             Text("Queued · sends when this turn ends", comment: "Under a queued message.")
         case .parked:
-            Text("Held · you stopped this turn", comment: "Under a queued message a Stop left waiting.")
+            Text("Queued · sends with the next turn", comment: "Under a queued message while the session rests.")
         case .uncertain:
             Text("Sent · not confirmed yet", comment: "Under a message that went out with no answer back.")
         case .heldByStop(let canSend):

@@ -6,7 +6,8 @@ recovery. Text remains byte-identical; evidence is never concatenated into it.
 After a daemon died, recovery runs an accepted message again unless the
 transcript already holds its final answer: that message is settled and its
 [turn finished](lifecycles.md#turn) instead of answered a second time. Input
-accepted after the answer keeps its own turn.
+accepted after the answer keeps its own turn. A disk that refuses to save the
+settlement of a turn that ended does not reopen it either.
 
 The iPhone conversation composer keeps selected slash references in the draft
 text beside the exact UTF-16 locations and kinds selected by the user. An
@@ -336,6 +337,16 @@ the next attach, which is a restart away. The probe asks the same questions the
 wake's claim asks — a claimable queue head, or user steering that is neither
 parked nor held and has a carrier turn to claim — so a Stop's parking still
 holds, and an idle iteration that finds nothing runs no turn.
+
+A disk that refuses a claimed message does not lose it, whether the transcript
+refuses its entry or the journal its claim. The message goes back where it was
+claimed from and stays visible there. It is tried once more at once, and after
+that the probe and the wakes leave accepted messages alone until the session's
+[one wait for the disk](../../agent/session_disk_wait.go) ends. That wait grows
+from a quarter of a second to five seconds until the transcript takes an entry.
+The message then runs once, ahead of those accepted after it, without a client
+or a restart. A steer the disk refused is parked instead and waits for the next
+wake.
 
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection

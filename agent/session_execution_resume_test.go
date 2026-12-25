@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -601,6 +602,20 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
 			delivered: map[string]bool{"c1": true}, state: SessionIdle,
 		},
+		"after the completion, its message never settled": {
+			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedKind(schema.TurnCompletion),
+			delivered: map[string]bool{"c1": true}, state: SessionIdle,
+			send: func(t *testing.T, s *Session) {
+				acceptStart(t, s, "cm-answered")
+				store := s.clientMutations
+				store.faults.BeforeEffectSnapshotRename = func() error {
+					if store.state.PendingExecutions["cm-answered"].ExecutionState == "incorporated" {
+						return syscall.ENOSPC
+					}
+					return nil
+				}
+			},
+		},
 		"the answer to a queued message": {
 			round: toolRound(sayCall("c1", "the answer", end)), cut: recordedMessage("c1"),
 			delivered: map[string]bool{"c1": true}, state: SessionIdle,
@@ -652,7 +667,7 @@ func TestResumeFinishesATurnWhoseAnswerIsRecorded(t *testing.T) {
 			} else {
 				acceptStart(t, s, "cm-answered")
 			}
-			if err := runAcceptedInput(s); err != nil {
+			if err := runAcceptedInput(s); err != nil && !errors.Is(err, syscall.ENOSPC) {
 				t.Fatal(err)
 			}
 			id := s.ID()

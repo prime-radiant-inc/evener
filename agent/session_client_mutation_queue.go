@@ -297,7 +297,7 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 	// and until it is claimed queued input and pending steering are
 	// themselves retirement evidence (retirementInputBlockers). Input that is
 	// present here is claimed under the lease below, which re-decides it.
-	if !s.hasPendingUserInputToRun() {
+	if s.inputWaitsForDisk() || !s.hasPendingUserInputToRun() {
 		return "", false, nil
 	}
 	release, admissionErr := s.beginRetirementMutation("turn")
@@ -1847,11 +1847,15 @@ func reconcileClientMutationsWithTranscript(snapshot *clientMutationSnapshot, in
 	return nil
 }
 
+// markClaimedUserTranscriptIncorporated records in the store that the
+// transcript holds a claimed message. The transcript is what makes it so, so
+// the mark holds whether or not the disk saves it: errClientMutationUnsaved
+// leaves the message incorporated and the session saving it later.
 func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string) error {
 	if clientMutationID == "" {
 		return nil
 	}
-	return s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err := s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
@@ -1871,6 +1875,10 @@ func (s *Session) markClaimedUserTranscriptIncorporated(clientMutationID string)
 		snapshot.PendingExecutions[clientMutationID] = pending
 		return nil
 	})
+	if errors.Is(err, errClientMutationUnsaved) {
+		s.waitForDisk()
+	}
+	return err
 }
 
 func (s *Session) clientMutationUserTranscriptIncorporated(clientMutationID, stableTurnID string) bool {
@@ -2179,6 +2187,10 @@ func (s *Session) completeClientMutationTurn(clientMutationID string) error {
 // ended by a Stop must leave the queue head parked (wms7's ruling), while a
 // turn ended by a bare host cancellation may still drain it, and by the time
 // the drain loop asks, the fence this call just finalized is already gone.
+//
+// The turn is over whatever the disk says: a refused save does not make it run
+// again. The error is then errClientMutationUnsaved, and the session keeps
+// trying to save the settlement.
 func (s *Session) completeClientMutationTurnWithState(clientMutationID, executionState string) (stopFinalized bool, err error) {
 	returned := false
 	// For the fence this completion may finalize; sampled outside the mutate.
@@ -2188,7 +2200,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 	// serializer must never wait on it.
 	claimedRecorded := s.claimedQueuedRecordedInTranscript()
 	fenceFinalized := false
-	err = s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+	err = s.clientMutations.mutateSettled(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
 		if !ok {
 			return nil
@@ -2267,7 +2279,9 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		}
 		return nil
 	})
-	if err != nil {
+	if errors.Is(err, errClientMutationUnsaved) {
+		s.waitForDisk()
+	} else if err != nil {
 		return false, err
 	}
 	if fenceFinalized {
@@ -2285,7 +2299,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		s.reflectDurableInputQueue()
 		s.wakeForPendingQueuedInput()
 	}
-	return stopFinalized, nil
+	return stopFinalized, err
 }
 
 // returnClaimedQueuedMutation puts a claimed queue entry back the way

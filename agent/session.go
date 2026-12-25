@@ -795,6 +795,8 @@ type Session struct {
 	// failedClosed is set when a served session fails closed
 	// (session_fail_closed.go).
 	failedClosed failClosedState
+	// disk is the wait for a disk that refused a write (session_disk_wait.go).
+	disk diskWait
 	// transcriptCreateErr is why the session's transcript could not be
 	// created, nil when it was (or none was wanted). Set once at construction.
 	transcriptCreateErr error
@@ -4216,6 +4218,9 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 		// The writer refuses everything from here: a served session stops.
 		_ = s.failClosed(errTranscriptRefusesRecords())
 	}
+	if door == transcript.DoorSynced && rec.Recorded && err == nil {
+		s.diskTookEntry()
+	}
 	s.mu.Lock()
 	s.noteRecordedLocked(rec)
 	s.mu.Unlock()
@@ -4379,6 +4384,13 @@ func (s *Session) surfaceTranscriptWarningsOn(bound context.Context, warn func(e
 func (s *Session) closeAttachedTranscript() error {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
+	// The last chance to record how a stopped turn ended: resume would call a
+	// turn left open interrupted. A poisoned writer refuses this too, and leaves
+	// that turn to the next restore.
+	_ = s.recordOwedCompletionLocked()
+	if s.clientMutations != nil {
+		_ = s.clientMutations.saveUnsaved()
+	}
 	return s.attachedTranscript().Close()
 }
 
