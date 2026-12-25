@@ -232,12 +232,42 @@ describe("messages on their way", () => {
 		for (const ghost of list) expect(ghost.caption).not.toBe("");
 	});
 
-	it("says a steer a Stop left behind waits for the next turn, not for a step", () => {
-		const caption = (status: string, state: PendingTurnEntry["state"]) =>
-			ghosts(session(status), [pending({ method: "steer", state })], null, [], true)[0]?.caption;
-		const nextTurn = caption("notLoaded", "held");
-		expect(caption("active", "accepted")).not.toBe(nextTurn);
-		expect(caption("idle", "accepted")).toBe(nextTurn);
+	it("shows what the session holds, whichever client sent it, with nothing to press", () => {
+		const others = (state: PendingTurnEntry["state"], method: PendingTurnEntry["method"]) =>
+			pending({ id: `${method}-${state}`, method, state, source: "authoritative", fromThisClient: false });
+		const list = ghosts(
+			session("active"),
+			[
+				others("accepted", "steer"),
+				others("claimed", "steer"),
+				others("accepted", "send"),
+				others("submitting", "send"),
+			],
+			null,
+			[],
+			true,
+		);
+		expect(list.map((ghost) => [ghost.key, ghost.state])).toEqual([
+			["pending:steer-accepted", "steering"],
+			["pending:steer-claimed", "steering"],
+			["pending:send-accepted", "sending"],
+		]);
+		expect(list.flatMap((ghost) => [...ghost.buttons, ...ghost.menu])).toEqual([]);
+		// It is with the session already, so this phone's connection says
+		// nothing about it.
+		expect(ghosts(session("active"), [others("accepted", "send")], null, [], false)[0]?.caption).toBe(list[2]?.caption);
+	});
+
+	it("says the next turn takes a steer with no turn to join, as one a Stop parked", () => {
+		for (const fromThisClient of [true, false]) {
+			const steer = pending({ method: "steer", state: "accepted", source: "authoritative", fromThisClient });
+			const [parked] = ghosts(session("idle"), [steer], null, [], true);
+			const [resumes] = ghosts(session("notLoaded"), [{ ...steer, state: "held" }], null, [], true);
+			const [joins] = ghosts(session("active"), [steer], null, [], true);
+			expect(parked?.state).toBe("steering");
+			expect(parked?.caption).toBe(resumes?.caption);
+			expect(parked?.caption).not.toBe(joins?.caption);
+		}
 	});
 
 	it("names the ACP steering boundary while leaving native steering copy untouched", () => {
@@ -517,7 +547,7 @@ describe("the phone's own outbox (phase 6)", () => {
 		]);
 	});
 
-	it("leaves out another client's rows, and holds a message a Stop kept on the phone", () => {
+	it("leaves out what another client has yet to hand over, and holds a message a Stop kept on the phone", () => {
 		const list = ghosts(
 			session("idle"),
 			[pending({ id: "a", fromThisClient: false }), pending({ id: "b", state: "canceled", text: "held back" })],
