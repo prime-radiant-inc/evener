@@ -1936,50 +1936,75 @@ func TestProjectDeleteDoesNotScrubProjectRowsWhenPastIndexNoLongerHasTheSessions
 	}
 }
 
-// TestProjectDeleteDoesNotBroadcastWhenNothingRemoved covers the no-op path:
-// every session in the target project gets skipped, so neither the artifact
-// index nor any decision row changes.
+// TestProjectDeleteDoesNotBroadcastWhenNothingRemoved covers a deletion that
+// skips every session, before or after it commits its deletion record: nothing
+// left the tree, so no client is told to read it again.
 func TestProjectDeleteDoesNotBroadcastWhenNothingRemoved(t *testing.T) {
-	root := t.TempDir()
-	projectDir := filepath.Join(root, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stateDir := filepath.Join(root, "projects", "project-delete-0123456789")
-	project, err := identifier.ResolveProject(projectDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeSession(t, stateDir, webTestSessionID, project.CanonicalPath)
-	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
-	if _, err := past.Rebuild(); err != nil {
-		t.Fatal(err)
-	}
-	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()})
-	defer hub.Close()
-	past.SetOnRootChange(func() { web.navigation.Invalidate(navigationChangeHint{}) })
-	client := dialHubRPCInitialized(t, hub)
+	for _, tc := range []struct {
+		name string
+		skip func(*testing.T)
+	}{
+		{"session becomes live", func(t *testing.T) {
+			checks := 0
+			old := projectSessionLive
+			projectSessionLive = func(*hubcore.Roster, string) bool {
+				checks++
+				return checks > 1
+			}
+			t.Cleanup(func() { projectSessionLive = old })
+		}},
+		{"files cannot be removed", func(t *testing.T) {
+			oldFile, oldDir := removeProjectSessionFile, removeProjectSessionDir
+			refuse := func(string) error { return errors.New("injected removal failure") }
+			removeProjectSessionFile, removeProjectSessionDir = refuse, refuse
+			t.Cleanup(func() { removeProjectSessionFile, removeProjectSessionDir = oldFile, oldDir })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			projectDir := filepath.Join(root, "project")
+			if err := os.MkdirAll(projectDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			project, err := identifier.ResolveProject(projectDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeSession(t, filepath.Join(root, "projects", "project-delete-0123456789"), webTestSessionID, project.CanonicalPath)
+			past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
+			if _, err := past.Rebuild(); err != nil {
+				t.Fatal(err)
+			}
+			inputs := &hubcore.InputsVersion{}
+			web := NewWebServer(testWebConfig(t, hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries(), Inputs: inputs}))
+			if _, err := web.navigation.Refresh(t.Context(), navigationChangeHint{}); err != nil {
+				t.Fatal(err)
+			}
+			web.navigation.DrainPublications()
+			// Navigation has not read this session yet, so any refresh the deletion
+			// makes has a change to publish.
+			writeSession(t, filepath.Join(root, "projects", "unread-0123456789"), projectDeleteCanonicalSessionIDs[1], t.TempDir())
+			if _, err := past.Rebuild(); err != nil {
+				t.Fatal(err)
+			}
+			past.SetOnRootChange(func() { web.navigation.Invalidate(navigationChangeHint{}) })
+			sequence, version := web.navigation.Capability().Sequence, inputs.Load()
+			tc.skip(t)
 
-	// Force the project's one session to be skipped (becomes live mid-request)
-	// rather than actually removed — same technique as
-	// TestProjectDeleteSkipsSessionThatBecomesLive.
-	checks := 0
-	oldProjectSessionLive := projectSessionLive
-	projectSessionLive = func(*hubcore.Roster, string) bool {
-		checks++
-		return checks > 1
-	}
-	t.Cleanup(func() { projectSessionLive = oldProjectSessionLive })
-
-	got, err := appwiretest.ProjectDelete(context.Background(), client, appwire.ProjectDeleteParams{
-		Key:        project.ID,
-		WorkingDir: project.CanonicalPath,
-	})
-	if err != nil {
-		t.Fatalf("project delete: %v", err)
-	}
-	if got.Deleted == nil || len(got.Deleted) != 0 {
-		t.Fatalf("skipped deletion must return an empty deleted array, got %#v", got.Deleted)
+			got, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{Key: project.ID, WorkingDir: project.CanonicalPath})
+			if err != nil {
+				t.Fatalf("project delete: %v", err)
+			}
+			if got.Deleted == nil || len(got.Deleted) != 0 || len(got.Skipped) != 1 {
+				t.Fatalf("deleted=%#v skipped=%+v, want an empty array and one skip", got.Deleted, got.Skipped)
+			}
+			if web.navigation.invalidationPending() || inputs.Load() != version {
+				t.Fatalf("a deletion that removed nothing marked navigation stale (inputs version %d -> %d)", version, inputs.Load())
+			}
+			if sent := web.navigation.DrainPublications(); len(sent) != 0 || len(got.Navigation.Targets) != 0 || web.navigation.Capability().Sequence != sequence {
+				t.Fatalf("a deletion that removed nothing published %+v and answered %+v", sent, got.Navigation)
+			}
+		})
 	}
 }
 

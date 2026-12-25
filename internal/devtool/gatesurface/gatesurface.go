@@ -19,7 +19,7 @@ import (
 // from the regular deterministic gate. Native Fuzz* targets are already
 // excluded by -run; these names cover rapid/sequence fuzz tests and
 // structured-generator reachability proofs that remain under make fuzz.
-var FuzzTestSkip = `(SeqFuzz|SchemaFuzz|Structured.*Reach|LifecycleAdapter|ToolArgsAdapter|SeqAdapter|TurnPagingEquivalenceSanity|WireTypeRegistryCoverage|LineWindowExtractorsSanity|WriteListRoundTrip|LaunchConfigThreeStateRoundTrip|DifferentialSanity|StreamVsNonStreamSanity|FuzzBuildEnforces)`
+var FuzzTestSkip = `(SeqFuzz|SchemaFuzz|Structured.*Reach|LifecycleAdapter|ToolArgsAdapter|SeqAdapter|TurnPagingEquivalenceSanity|WireTypeRegistryCoverage|LineWindowExtractorsSanity|WriteListRoundTrip|DifferentialSanity|StreamVsNonStreamSanity|FuzzBuildEnforces)`
 
 // TestRun is the regex for which tests the gate runs. The gate runs ordinary
 // Test/Example functions only; without this filter `go test` also executes

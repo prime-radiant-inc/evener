@@ -228,7 +228,8 @@ func TestHubRPCThreadActionsRouteToDaemon(t *testing.T) {
 	goalObjective := ""
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.Ref != "local:th_1" {
-			t.Fatalf("read ref=%q", params.Ref)
+			t.Errorf("read ref=%q", params.Ref)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{Thread: appwire.Thread{
 			ID:        "th_1",
@@ -251,28 +252,32 @@ func TestHubRPCThreadActionsRouteToDaemon(t *testing.T) {
 	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadCompactStart, func(_ context.Context, params appwire.ThreadCompactStartParams) (appwire.EmptyResponse, error) {
 		if params.Ref != "local:th_1" {
-			t.Fatalf("compact ref=%q", params.Ref)
+			t.Errorf("compact ref=%q", params.Ref)
+			return appwire.EmptyResponse{}, errCallbackCheckFailed
 		}
 		compactCalled = true
 		return appwire.EmptyResponse{}, nil
 	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadModelSet, func(_ context.Context, params appwire.ThreadModelSetParams) (appwire.EmptyResponse, error) {
 		if params.Ref != "local:th_1" {
-			t.Fatalf("model ref=%q", params.Ref)
+			t.Errorf("model ref=%q", params.Ref)
+			return appwire.EmptyResponse{}, errCallbackCheckFailed
 		}
 		modelCalled = params.ModelProvider + "/" + params.Model
 		return appwire.EmptyResponse{}, nil
 	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadShutdown, func(_ context.Context, params appwire.ThreadShutdownParams) (appwire.EmptyResponse, error) {
 		if params.Ref != "local:th_1" {
-			t.Fatalf("shutdown ref=%q", params.Ref)
+			t.Errorf("shutdown ref=%q", params.Ref)
+			return appwire.EmptyResponse{}, errCallbackCheckFailed
 		}
 		shutdownCalled = true
 		return appwire.EmptyResponse{}, nil
 	})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodGoalSet, func(_ context.Context, params appwire.GoalSetParams) (appwire.GoalSetResponse, error) {
 		if params.Ref != "local:th_1" {
-			t.Fatalf("goal ref=%q", params.Ref)
+			t.Errorf("goal ref=%q", params.Ref)
+			return appwire.GoalSetResponse{}, errCallbackCheckFailed
 		}
 		goalObjective = params.Objective
 		return appwire.GoalSetResponse{Started: true}, nil
@@ -529,7 +534,8 @@ func TestHubRPCThreadCompactStartResumesPastThread(t *testing.T) {
 	compactCalled := false
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadCompactStart, func(_ context.Context, params appwire.ThreadCompactStartParams) (appwire.EmptyResponse, error) {
 		if params.Ref != "local:"+sessionID {
-			t.Fatalf("compact ref=%q", params.Ref)
+			t.Errorf("compact ref=%q", params.Ref)
+			return appwire.EmptyResponse{}, errCallbackCheckFailed
 		}
 		compactCalled = true
 		return appwire.EmptyResponse{}, nil
@@ -601,7 +607,8 @@ func TestHubRPCThreadModelSetResumesPastThread(t *testing.T) {
 	sets := make(chan appwire.ThreadModelSetParams, 1)
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadModelSet, func(_ context.Context, params appwire.ThreadModelSetParams) (appwire.EmptyResponse, error) {
 		if params.Ref != "local:"+sessionID {
-			t.Fatalf("model ref=%q", params.Ref)
+			t.Errorf("model ref=%q", params.Ref)
+			return appwire.EmptyResponse{}, errCallbackCheckFailed
 		}
 		sets <- params
 		return appwire.EmptyResponse{}, nil
@@ -614,7 +621,8 @@ func TestHubRPCThreadModelSetResumesPastThread(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != sessionID || req.StateDir != stateDir || req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			launched <- req
 			entry := rendezvous.Entry{
@@ -679,7 +687,8 @@ func TestHubRPCThreadVisionModelSetResumesPastThread(t *testing.T) {
 	visionModelCalled := ""
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadVisionModelSet, func(_ context.Context, params appwire.ThreadVisionModelSetParams) (appwire.EmptyResponse, error) {
 		if params.Ref != "local:"+sessionID {
-			t.Fatalf("vision model ref=%q", params.Ref)
+			t.Errorf("vision model ref=%q", params.Ref)
+			return appwire.EmptyResponse{}, errCallbackCheckFailed
 		}
 		visionModelCalled = params.VisionModel
 		return appwire.EmptyResponse{}, nil
@@ -692,7 +701,8 @@ func TestHubRPCThreadVisionModelSetResumesPastThread(t *testing.T) {
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != sessionID || req.StateDir != stateDir || req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			resumeCalls++
 			entry := rendezvous.Entry{
@@ -731,7 +741,8 @@ func TestHubRPCUnsupportedThreadActionReturnsStructuredUnavailable(t *testing.T)
 	shutdownCalled := false
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.Ref != "local:th_1" {
-			t.Fatalf("read ref=%q", params.Ref)
+			t.Errorf("read ref=%q", params.Ref)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{Thread: appwire.Thread{
 			ID:        "th_1",

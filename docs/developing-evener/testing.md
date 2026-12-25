@@ -1615,23 +1615,6 @@ A test that does not execute is worse than a missing test: it reports the covera
 without providing it, and the suite stays green either way. Several shapes in
 this repo produce one, and none announces itself.
 
-**Registered `check*` functions.** `internal/launchconfig` drives its behavioral
-contracts through a fuzz entry point that replays one check selected by the fuzz
-input, `FuzzLaunchConfigBehaviorProgram`. A `check*(t *testing.T)` function in
-that package runs **only** if it appears in the target's `checks :=
-[]func(*testing.T){…}` seed table. Write one, forget the table entry, and `go
-test` passes without ever calling it.
-
-The reachability proxy is `golangci-lint run ./path/to/pkg/`, whose `unused`
-linter reports the unregistered check as a dead function:
-
-```
-api_log_test.go:33:6: func checkMerge_APILog is unused (unused)
-```
-
-`go vet` does **not** catch this. Run the linter after adding a check, and state
-which table each new check is registered in when handing work off.
-
 **A shell test that redirects `TMPDIR`.** macOS `mktemp -t` resolves against the
 per-user temp path (`confstr(_CS_DARWIN_USER_TEMP_DIR)`) and ignores `TMPDIR`, so a
 test that sets `TMPDIR=$scratch` to observe a script's temp handling observes
