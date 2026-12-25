@@ -286,6 +286,9 @@ export default defineConfig({
     // src/testSetup.ts), so a one-CPU container must still get two.
     maxWorkers: Math.max(2, Math.min(os.availableParallelism(), 12)),
     setupFiles: ["./src/testSetup.ts"],
+    // Vitest skips stylesheets. ProseMirror reads its editor's computed
+    // white-space and warns when it collapses, so that one is loaded.
+    css: { include: [/skilleditor\.module\.css/] },
     // A handful of shell suites must import the real pane modules from inside
     // beforeAll rather than statically: those modules transitively pull in
     // stores/prefs, whose createStore initializer reads localStorage at module

@@ -157,7 +157,7 @@ beforeEach(() => {
   localStorage.clear();
   window.history.pushState({}, "", "/");
   // Keep viewport tests isolated from direct matchMedia assignments.
-  // @ts-expect-error jsdom baseline has no matchMedia.
+  // @ts-expect-error each test starts without matchMedia.
   delete window.matchMedia;
 });
 afterEach(() => {

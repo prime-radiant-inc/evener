@@ -136,7 +136,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  // @ts-expect-error jsdom has no matchMedia by default
+  // @ts-expect-error no test's viewport outlives it
   delete window.matchMedia;
   resetThreadsStoreForTests();
   vi.restoreAllMocks();
