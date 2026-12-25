@@ -47,11 +47,8 @@ func TestRootIndexAgreesWithTreeOnForkOriginalWithSeveralChildren(t *testing.T) 
 	if _, ok := attention["01KIDB"]; !ok {
 		t.Error("attention must keep the continuation")
 	}
-	tree := buildTreeResolved(metas, live, nil)
-	for _, n := range tree.NeedsYou {
-		if n.ID == "01ORIG" {
-			t.Error("the tree's needs-you tier must skip the nested fork original")
-		}
+	if tier := buildTreeResolved(metas, live, nil).NeedsYou; len(tier) != 1 || tier[0].ID != "01KIDB" {
+		t.Errorf("needs-you tier = %+v, want only the continuation", tier)
 	}
 }
 
