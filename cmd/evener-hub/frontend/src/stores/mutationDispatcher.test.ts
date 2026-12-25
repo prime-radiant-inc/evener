@@ -1853,7 +1853,8 @@ describe("MutationDispatcher", () => {
       client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId, "replayed") }));
       const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
 
-      await dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true });
+      // The copy is unresolved, so the caller keeps its claim to another ask.
+      await expect(dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true })).rejects.toThrow();
 
       expect(client.calls).toEqual([]);
       expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();
@@ -1871,7 +1872,8 @@ describe("MutationDispatcher", () => {
       client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId, "replayed") }));
       const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
 
-      await dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true });
+      // The copy is unresolved, so the caller keeps its claim to another ask.
+      await expect(dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true })).rejects.toThrow();
 
       expect(queueCalls(client)).toEqual([]);
       expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();

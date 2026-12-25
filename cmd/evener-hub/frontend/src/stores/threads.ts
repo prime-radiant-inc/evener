@@ -7991,7 +7991,7 @@ async function handleReady(
 // read that asks, so the ref keeps its claim to one until a replay succeeds.
 // Discovery scans and resyncs retry it, at a distance that widens with each
 // failure: a hub can refuse the same copy for as long as it waits.
-const failedAcceptedCopyReplays = new Map<string, { statusOnly: boolean; failures: number; retryAt: number }>();
+const failedAcceptedCopyReplays = new Map<string, { failures: number; retryAt: number }>();
 
 function runAcceptedCopyReplay(runtime: MutationRuntime, ref: string, statusOnly: boolean): void {
   runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly }).then(
@@ -8003,7 +8003,7 @@ function runAcceptedCopyReplay(runtime: MutationRuntime, ref: string, statusOnly
       const failures = (failedAcceptedCopyReplays.get(ref)?.failures ?? 0) + 1;
       // The first retry takes the next opportunity, later ones wait up to a minute.
       const delay = Math.min(2_000 * (2 ** (failures - 1) - 1), 60_000);
-      failedAcceptedCopyReplays.set(ref, { statusOnly, failures, retryAt: performance.now() + delay });
+      failedAcceptedCopyReplays.set(ref, { failures, retryAt: performance.now() + delay });
     },
   );
 }
@@ -8011,10 +8011,9 @@ function runAcceptedCopyReplay(runtime: MutationRuntime, ref: string, statusOnly
 function retryFailedAcceptedCopyReplay(runtime: MutationRuntime, ref: string, authoritative: boolean): void {
   const failed = failedAcceptedCopyReplays.get(ref);
   if (!failed || performance.now() < failed.retryAt) return;
-  // Only a live read proves a payload replay safe; a status ask always is.
-  if (!authoritative && !failed.statusOnly) return;
   // The attempt in flight owns the claim until it answers.
   failed.retryAt = Number.POSITIVE_INFINITY;
+  // Only a live read proves a payload replay safe; a status ask always is.
   runAcceptedCopyReplay(runtime, ref, !authoritative);
 }
 

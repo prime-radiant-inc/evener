@@ -81,8 +81,11 @@ its durable queue can drain even if messages arrived during that read or
 another session is still recovering. Recovery of previously accepted copies
 still waits for the connection-wide check. An accepted copy's check that fails
 while the connection stays up is asked again on the next recovery scan or
-resync, at first at once and then up to a minute apart; an answered check is not
-repeated by later resyncs.
+resync, at first at once and then up to a minute apart, also after the session
+has ended. A saved session's copy is only asked about, never sent again; a hub
+that cannot answer such a question leaves the check to be repeated. For a live
+session the first resync after each reconnect repeats an answered check, and
+later resyncs do not.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
