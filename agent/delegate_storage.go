@@ -572,11 +572,8 @@ func (s *Session) resumeRecoveredDelegate(delegateID string) error {
 	deliveries := c.replayDeliveriesForOwnerLocked(delegateID)
 	c.mu.Unlock()
 	failed = errors.Join(failed, s.executeDelegateMutationPlans(delegateMutationPlans{deliveries: deliveries}))
-	if err := c.deliverColdWatchSends(returned); err != nil {
-		s.emit(warningDataFromError("deliver watch news to a delegate whose files can be read again", err))
-	}
-	if err := c.deliverColdWatchSendsFrom(delegateID); err != nil {
-		s.emit(warningDataFromError("deliver watch news of a delegate whose files can be read again", err))
+	if err := c.deliverColdWatchSends(); err != nil {
+		s.emit(warningDataFromError("deliver watch news to or of a delegate whose files can be read again", err))
 	}
 	return failed
 }
