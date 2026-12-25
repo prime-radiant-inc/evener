@@ -355,11 +355,13 @@ type delegateLiveState struct {
 	// quiescent run's first stated line still lands the moment its call starts.
 	intentPublishedAt time.Time
 	recoveryRequired  bool
-	// finalizationRecoveryRequired prevents a failed runner finalizer from
-	// retrying around the stop-only external-state recovery path.
+	// finalizationRecoveryRequired holds a generation whose finish the journal
+	// did not take. The runner's own paced retry settles it, or a stop closes
+	// it; nothing else may finish it.
 	finalizationRecoveryRequired bool
 	// recoveryRunnerPending fences stop recovery until the exact runner that
-	// encountered a finalization failure has completed all retained-runtime writes.
+	// encountered a finalization failure has completed all retained-runtime writes,
+	// and again for the length of each retry.
 	recoveryRunnerPending bool
 	activityAt            time.Time
 	// activityReports counts the activity reports that advanced activityAt, so a
