@@ -111,20 +111,35 @@ func (r *Runner) adopt(c *Client, ref string) *Chat {
 	return nil
 }
 
-// forkOf is the fork that a record belongs to: the newest one of that client
-// whose session is not known. One that the person did not wait for may appear
-// after a later one was asked for; the copy tells which message it ends before.
+// forkOf is the fork that a record belongs to, of those of that client whose
+// session is not known. One that the person did not wait for may appear after a
+// later one was asked for; the copy tells which message it ends before.
 func (r *Runner) forkOf(client, file string) *Chat {
 	rec, err := ReadRecord(file)
 	if err != nil {
 		return nil
 	}
+	var best *Chat
+	least := 0
 	for _, x := range slices.Backward(r.chats()) {
-		if x.From != 0 && x.ID == "" && x.By == client && rec.before(x.Until) == len(rec.Entries) {
-			return x
+		if x.From == 0 || x.ID != "" || x.By != client || rec.before(x.Until) != len(rec.Entries) {
+			continue
+		}
+		missing := 0 // messages between the end of the copy and the one that the fork replaces
+		if from := r.Chats[x.From]; from.File != "" {
+			if older, err := ReadRecord(from.File); err == nil {
+				for _, e := range older.Entries[:older.before(x.Until)] {
+					if e.Kind == "USER_INPUT" && len(markersIn(e.Text)) > 0 && rec.before(markersIn(e.Text)[0]) == len(rec.Entries) {
+						missing++
+					}
+				}
+			}
+		}
+		if best == nil || missing < least {
+			best, least = x, missing
 		}
 	}
-	return nil
+	return best
 }
 
 // own is what a conversation has added to the record. A fork begins with a
