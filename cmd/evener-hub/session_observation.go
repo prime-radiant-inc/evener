@@ -273,7 +273,9 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 		defer close(updates)
 		defer cleanup()
 		var notificationSeq uint64
-		var lastStatus []byte
+		// What the watcher was last told about the session's status, by a
+		// snapshot or by a frame.
+		lastStatus := statusInSnapshot(read)
 		send := func(u appwire.SessionWatchUpdate) bool {
 			select {
 			case updates <- u:
@@ -375,6 +377,7 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 					if !send(appwire.SessionWatchUpdate{Snapshot: fresh, Metadata: meta}) {
 						return
 					}
+					lastStatus = statusInSnapshot(*fresh)
 					switch disposition {
 					case observationReplaced:
 						// The runtime ends the old watch from this replacement cut,
@@ -450,8 +453,7 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 					// delivery wakes one.
 					if decoded {
 						repeatable := status.Meters != nil && status.EndedTurnID == ""
-						status.Meters, status.EndedTurnID = nil, ""
-						said, _ := json.Marshal(status)
+						said := statusToldToWatcher(status)
 						if repeatable && bytes.Equal(said, lastStatus) {
 							continue
 						}
@@ -484,6 +486,27 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 		}
 	}()
 	return updates, nil
+}
+
+// statusToldToWatcher is the part of a status that is news to a watcher: not
+// the figures, nor the target and the action set that go with every status.
+func statusToldToWatcher(status appwire.ThreadStatusChangedParams) []byte {
+	status.ThreadID, status.Ref = "", ""
+	status.Capabilities, status.Meters, status.EndedTurnID = nil, nil, ""
+	told, _ := json.Marshal(status)
+	return told
+}
+
+// statusInSnapshot is statusToldToWatcher of the status a read reports.
+func statusInSnapshot(read appwire.ThreadReadResponse) []byte {
+	thread := read.Thread.Evener
+	return statusToldToWatcher(appwire.ThreadStatusChangedParams{
+		Status:          read.Thread.Status,
+		FailedToolCalls: thread.FailedToolCalls,
+		AskPending:      &thread.AskPending,
+		AwaitingAnswer:  &thread.AwaitingAnswer,
+		ActiveTurnID:    thread.ActiveTurnID,
+	})
 }
 
 func watchRoster(ctx context.Context, broker *attentionBroker, view appwire.ManagerView) (<-chan appwire.SessionWatchUpdate, error) {

@@ -22,7 +22,8 @@ import (
 // the test moves. The samples no event of the test asks for stay unanswered.
 type meteredSession struct {
 	daemonserver.ThreadEnvelopeSource
-	used int
+	used     int
+	question *appwire.PendingQuestion
 }
 
 func (s *meteredSession) ContextStatus() (daemonserver.ContextMetrics, float64) {
@@ -33,24 +34,43 @@ func (*meteredSession) WorkMetrics() (int64, *appwire.EvenerUsage, int64) { retu
 
 func (*meteredSession) SessionMeta() schema.SessionMeta { return schema.SessionMeta{} }
 
-// A watcher of a session's status hears its transitions. The daemon's repeat of
-// a resting status, which carries figures that moved with no turn running, is
-// not one.
-func TestStatusWatchIgnoresARestingStatusRepeatedForItsFigures(t *testing.T) {
+func (s *meteredSession) PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState) {
+	return s.question, nil
+}
+
+func (*meteredSession) AwaitingAnswerState() (bool, string) { return false, "" }
+
+// meteredWatch is a watch on a real daemon that serves a meteredSession.
+type meteredWatch struct {
+	daemon  *daemonserver.Server
+	session *meteredSession
+	// broadcast sends a frame from the hub to those who follow the session.
+	broadcast func(method string, params any)
+	// next answers what the watcher hears next.
+	next func() appwire.SessionWatchUpdate
+}
+
+const (
+	meteredWatchRef      = "local:manager-workspace"
+	meteredWatchInstance = "manager-instance"
+)
+
+func watchMeteredSession(t *testing.T, session *meteredSession, selected ...string) meteredWatch {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	const ref, instance = "local:manager-workspace", "manager-instance"
+	t.Cleanup(cancel)
+	const ref, instance = meteredWatchRef, meteredWatchInstance
 	daemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "test-token"})
-	defer daemon.Close()
+	t.Cleanup(func() { daemon.Close() })
 	identity, err := daemonserver.PrepareAppIdentityForRef("local", instance, ref, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	daemon.ReplaceAppIdentity(identity.WithBootGeneration("7@manager"), nil)
-	session := &meteredSession{used: 100}
 	daemon.SetThreadEnvelopeSource(session)
+	daemon.RefreshPendingAsk()
 	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", ThreadID: instance, SessionID: instance, WorkspaceRef: ref, InstanceID: instance, HubToken: "test-token"}
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: instance, Manager: true}}
@@ -63,7 +83,7 @@ func TestStatusWatchIgnoresARestingStatusRepeatedForItsFigures(t *testing.T) {
 	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, owner.Read)
 	binding := &boundSessionOperations{owner: owner, local: source, binding: appwire.SessionBinding{Ref: ref, InstanceID: instance, HubID: "hub-test", BindingID: "binding"}}
-	updates, err := binding.Watch(ctx, appwire.SessionWatchRequest{Ref: ref, Events: []string{"status"}})
+	updates, err := binding.Watch(ctx, appwire.SessionWatchRequest{Ref: ref, Events: selected})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,19 +100,38 @@ func TestStatusWatchIgnoresARestingStatusRepeatedForItsFigures(t *testing.T) {
 		}
 		return appwire.SessionWatchUpdate{}
 	}
-	if initial := next(); initial.Snapshot == nil {
-		t.Fatalf("initial = %+v, want a snapshot", initial)
+	return meteredWatch{daemon: daemon, session: session, next: next, broadcast: func(method string, params any) { server.Broadcast(ref, method, params) }}
+}
+
+// nextSnapshot is the next reading the watcher gets, which must say whether a
+// question waits.
+func (w meteredWatch) nextSnapshot(t *testing.T, askPending bool) {
+	t.Helper()
+	update := w.next()
+	if update.Snapshot == nil {
+		t.Fatalf("update = %+v, want a snapshot", update)
 	}
+	if update.Snapshot.Thread.Evener.AskPending != askPending {
+		t.Fatalf("the snapshot says a question waits: %t, want %t", update.Snapshot.Thread.Evener.AskPending, askPending)
+	}
+}
 
-	daemon.SetProcessingTurn("t_one")
-	session.used = 200
-	daemon.SetProcessing(false)
-	session.used = 50
-	daemonserver.BridgeEvent(daemon, events.SessionEvent{Kind: events.EventContextCompaction, SessionID: instance, Data: events.ContextCompactionData{}}, nil)
-	daemon.SetProcessingTurn("t_two")
+// moveFiguresAtRest compacts the session, which moves its context use to used.
+func (w meteredWatch) moveFiguresAtRest(used int) {
+	w.session.used = used
+	daemonserver.BridgeEvent(w.daemon, events.SessionEvent{Kind: events.EventContextCompaction, SessionID: meteredWatchInstance, Data: events.ContextCompactionData{}}, nil)
+}
 
-	for _, want := range []string{appwire.ThreadStatusActive, appwire.ThreadStatusIdle, appwire.ThreadStatusActive} {
-		update := next()
+// answerQuestion takes the question back without a status of its own.
+func (w meteredWatch) answerQuestion() {
+	w.session.question = nil
+	w.daemon.RefreshPendingAsk()
+}
+
+func (w meteredWatch) assertHears(t *testing.T, statuses ...string) {
+	t.Helper()
+	for _, want := range statuses {
+		update := w.next()
 		var status appwire.ThreadStatusChangedParams
 		if update.Event != "status" || update.Notification == nil {
 			t.Fatalf("update = %+v, want a status", update)
@@ -104,4 +143,58 @@ func TestStatusWatchIgnoresARestingStatusRepeatedForItsFigures(t *testing.T) {
 			t.Fatalf("the watcher heard %q, want %q", status.Status.Type, want)
 		}
 	}
+}
+
+// A watcher of a session's status hears its transitions. The daemon's repeat of
+// a resting status, which carries figures that moved with no turn running, is
+// not one.
+func TestStatusWatchIgnoresARestingStatusRepeatedForItsFigures(t *testing.T) {
+	watch := watchMeteredSession(t, &meteredSession{used: 100}, "status")
+	watch.nextSnapshot(t, false)
+
+	watch.daemon.SetProcessingTurn("t_one")
+	watch.session.used = 200
+	watch.daemon.SetProcessing(false)
+	watch.moveFiguresAtRest(50)
+	watch.daemon.SetProcessingTurn("t_two")
+
+	watch.assertHears(t, appwire.ThreadStatusActive, appwire.ThreadStatusIdle, appwire.ThreadStatusActive)
+}
+
+// A snapshot tells the watcher the status and the question that waits, so a
+// repeat of them for the figures is no news, whether it follows the watch's
+// first snapshot or one read again after a gap.
+func TestWatchIgnoresARepeatOfWhatItsSnapshotSaid(t *testing.T) {
+	question := &appwire.PendingQuestion{Question: "Which one?", Count: 1}
+
+	t.Run("the first snapshot", func(t *testing.T) {
+		watch := watchMeteredSession(t, &meteredSession{used: 100, question: question}, "status", "question")
+		watch.nextSnapshot(t, true)
+
+		watch.moveFiguresAtRest(50)
+		watch.answerQuestion()
+		watch.daemon.SetProcessingTurn("t_one")
+
+		watch.assertHears(t, appwire.ThreadStatusActive)
+	})
+
+	t.Run("a snapshot read again", func(t *testing.T) {
+		watch := watchMeteredSession(t, &meteredSession{used: 100}, "status", "question")
+		watch.nextSnapshot(t, false)
+
+		// No frame announces this question, as when the hub lost one.
+		watch.session.question = question
+		watch.daemon.RefreshPendingAsk()
+		watch.broadcast(appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{Ref: meteredWatchRef, ThreadID: meteredWatchInstance})
+		if update := watch.next(); update.Notification == nil || update.Notification.Method != appwire.NotifyEvenerThreadResync {
+			t.Fatalf("update = %+v, want the resync", update)
+		}
+		watch.nextSnapshot(t, true)
+
+		watch.moveFiguresAtRest(50)
+		watch.answerQuestion()
+		watch.daemon.SetProcessingTurn("t_one")
+
+		watch.assertHears(t, appwire.ThreadStatusActive)
+	})
 }
