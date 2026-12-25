@@ -641,8 +641,8 @@ public final class MutationRuntime {
         return released
     }
 
-    /// Discards a message a Stop held or whose delivery is unknown. Removing a
-    /// parked head lets the next message go.
+    /// Discards a message that has not gone out, that a Stop held, or whose
+    /// delivery is unknown. Removing the head lets the next message go.
     @discardableResult
     public func discardUndelivered(_ clientMutationId: String, on ref: String) throws -> Bool {
         let discarded = try store.discardUndelivered(clientMutationId, targetRef: ref)
