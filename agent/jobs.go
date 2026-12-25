@@ -89,8 +89,14 @@ type jobManager struct {
 	// notification enqueue.
 	// Guarded by jm.mu, like running, which includes runs still finalizing.
 	noticesInFlight int
-	watches         map[watchKey]*watchConfig
-	terminalFlush   map[*watchConfig]bool
+	// timerHolds counts this session's own armed timers, plus every tick between
+	// its fire and the enqueue of its notice. A fired one-shot is therefore
+	// either held here or visible as a queued notification, never neither.
+	// Written under jm.mu; read without it, because the delegate controller
+	// reads it under its own mutex and jm.mu can be held across a journal write.
+	timerHolds    atomic.Int32
+	watches       map[watchKey]*watchConfig
+	terminalFlush map[*watchConfig]bool
 	// hubRosterReplacement serializes roster setup through failure cleanup.
 	// Initialized under jm.mu, acquired without holding jm.mu or Session.mu.
 	hubRosterReplacement chan struct{}

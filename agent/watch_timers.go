@@ -236,6 +236,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 	emitting := len(notifications) > 0
 	if emitting {
 		jm.noticesInFlight++
+		jm.timerHolds.Add(1)
 	}
 	jm.mu.Unlock()
 
@@ -251,6 +252,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 	jm.enqueueWatchNotifications(notifications)
 	jm.recordWatchSendsAndKick(deliveries)
 	if emitting {
+		jm.timerHolds.Add(-1)
 		jm.noteNoticeEmission(-1)
 	}
 	return dec.keepAlive
@@ -276,7 +278,7 @@ func (jm *jobManager) endFiredOneShot(cfg *watchConfig) bool {
 
 // markOneShotFiredPendingEnd records that a one-shot has spent its single fire
 // and still owes a durable end, so the next tick retries the teardown without
-// delivering again.
+// delivering again. It can never fire again, so it stops holding the runtime.
 func (jm *jobManager) markOneShotFiredPendingEnd(cfg *watchConfig) {
 	if cfg == nil {
 		return
@@ -284,4 +286,55 @@ func (jm *jobManager) markOneShotFiredPendingEnd(cfg *watchConfig) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	cfg.firedPendingEnd = true
+	jm.endTimerHoldLocked(cfg)
+}
+
+// holdRuntimeForTimerLocked counts a newly installed timer as work of this
+// runtime. Timers watch only their own session, so every timer here is the
+// session's own; no other watch holds a runtime. The caller holds jm.mu.
+func (jm *jobManager) holdRuntimeForTimerLocked(cfg *watchConfig) {
+	if !cfg.timer || cfg.holdsRuntime {
+		return
+	}
+	cfg.holdsRuntime = true
+	jm.timerHolds.Add(1)
+}
+
+// endTimerHoldLocked ends cfg's hold, once. The caller holds jm.mu.
+func (jm *jobManager) endTimerHoldLocked(cfg *watchConfig) {
+	if !cfg.holdsRuntime {
+		return
+	}
+	cfg.holdsRuntime = false
+	jm.timerHolds.Add(-1)
+}
+
+// holdsRuntimeForOwnTimer reports whether releasing this runtime would lose a
+// timer the session armed for itself. A resting session's timer fires only
+// while its runtime is resident.
+func (s *Session) holdsRuntimeForOwnTimer() bool {
+	return s.jobManager != nil && s.jobManager.timerHolds.Load() > 0
+}
+
+// endOwnTimers clears every timer this session armed for itself. A Stop of a
+// delegate calls it: a timer keeps the runtime resident and would otherwise
+// wake the stopped delegate again.
+func (s *Session) endOwnTimers() {
+	if s == nil || s.jobManager == nil {
+		return
+	}
+	jm := s.jobManager
+	jm.mu.Lock()
+	var ids []string
+	for _, cfg := range jm.watches {
+		if cfg.timer {
+			ids = append(ids, cfg.watchID)
+		}
+	}
+	jm.mu.Unlock()
+	for _, id := range ids {
+		if _, err := jm.clearWatchByID(id); err != nil {
+			s.emit(warningDataFromError("end timer of stopped delegate", err))
+		}
+	}
 }
