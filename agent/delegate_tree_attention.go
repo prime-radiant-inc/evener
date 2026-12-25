@@ -1014,8 +1014,9 @@ func (c *delegateTreeController) delegateAttentionRefusalLocked(delegateID strin
 // attention work: a wake it may commit, or attention it must escalate because
 // a permanently closed ancestor fences the wake off forever. Attention parked
 // under a transient ancestor stop, or under an ancestor chain its restore
-// cannot make resident yet, is pending, not runnable. Attention of a barred
-// delegate is neither.
+// cannot make resident yet, is pending, not runnable. So is attention behind a
+// delivery the delegate has not taken yet: no run starts before it, and taking
+// it wakes the root. Attention of a barred delegate is neither.
 func (c *delegateTreeController) hasRunnableDelegateAttention() bool {
 	if c == nil {
 		return false
@@ -1031,7 +1032,7 @@ func (c *delegateTreeController) hasRunnableDelegateAttention() bool {
 		if _, closedAncestorID := c.attentionWakeAncestorGateLocked(delegateID); closedAncestorID != "" {
 			return true
 		}
-		if c.coldRestoreDriveCandidateLocked(delegateID) {
+		if c.coldRestoreDriveCandidateLocked(delegateID) && !c.hasDeliveryWorkForOwnerLocked(delegateID) {
 			return true
 		}
 	}

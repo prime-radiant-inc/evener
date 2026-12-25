@@ -319,15 +319,29 @@ from both. A restart settles what a lost process left open.
 
 A run that fails [bars its delegate](../../agent/delegate_run_bar.go) from the
 runs the daemon starts by itself, so a failure does not repeat on its own. The
-owner gets the failure as the run's report, news for the delegate stays owed to
-it, and its owner rests meanwhile. The next message to the delegate ends the
-bar, and so does a restart; the release of the idle runtime does not. When only
-the disk ended the run, nobody has to resume anything: the daemon keeps the
-runtime and tries the delegate's files with backoff, and once they take writes
-the delegate runs for what it is owed, a report that the disk refused it
-included. News that such a run already showed the model stays owed as well,
-because what the model made of it was not recorded. When the disk keeps cutting
-the runs short, they start further apart, up to a minute.
+owner gets the failure as the run's report, once; the failure of a turn that the
+owner starts for the delegate's own notifications reaches it the same way,
+although that turn is no run. News for the delegate stays owed to it, and its
+owner rests meanwhile. The next run of the delegate ends the bar, and so does a
+restart; a message whose start fails does not, nor does the release of the idle
+runtime. News queued for the delegate after the failure is a new reason to run:
+it ends the bar, once for each piece, and when that run fails too, the owner
+gets a new report and the bar is back. News that the delegate was owed when it
+failed, and what the failure itself brings about, such as the end of a shell it
+stops, wait for the next run.
+
+When the disk is what ended the run, nobody has to resume anything, and news
+does not end the bar: the daemon keeps the runtime and tries the delegate's
+files with backoff, and once they take writes the delegate runs for what it is
+owed, a report that the disk refused it included. News that such a run already
+showed the model stays owed as well, because what the model made of it was not
+recorded. When the disk keeps cutting the runs short, they start further apart,
+up to a minute. A run that ended for another reason is not the disk's, whatever
+the disk refused besides.
+
+A report the disk refuses an idle delegate is tried again with backoff until the
+disk takes it. The delegate starts no run before that, and its owner rests
+meanwhile.
 
 ### Watch
 

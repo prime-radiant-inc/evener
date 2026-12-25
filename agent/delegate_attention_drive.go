@@ -103,7 +103,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	// startBlockedLocked is the shared drive-guard predicate delegate_send reads
 	// through takeSendDriveGuard, so the two busy lists cannot drift. The
 	// attention-only extras are layered on top.
-	blocked := sub.startBlockedLocked() || sub.closed || sub.fatalRunGated || s.childCommittedSendStart(sub.sess.id)
+	blocked := sub.startBlockedLocked() || sub.closed || sub.fatalRunGatedLocked() || s.childCommittedSendStart(sub.sess.id)
 	// Only the strand-shaped holds name a predicate in the refusal warning
 	// (#6330): a busy run, a concurrent drive claim or a disposal gate is
 	// presenting or about to present the attention itself, and a closed child
@@ -113,7 +113,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 	// no turn for a report — and the fatal-run gate.
 	refusal := ""
 	switch {
-	case sub.fatalRunGated:
+	case sub.fatalRunGatedLocked():
 		refusal = delegateAttentionRefusedFatalRunGated
 	case sub.finalizing:
 		refusal = delegateAttentionRefusedStartBlocked
@@ -270,6 +270,7 @@ func (s *Session) launchAcceptedDelegateAttention(sub *subagent, started delegat
 	runCtx, runCancel := context.WithCancel(started.ctx)
 	runCtx = context.WithValue(runCtx, delegateRunLeaseContextKey{}, started.lease)
 	runCtx = context.WithValue(runCtx, delegateAttentionRunContextKey{}, struct{}{})
+	s.delegateController.liftDelegateRunBar(started.lease.delegateID, s.delegateController.delegateRunBar(started.lease.delegateID))
 	sub.mu.Lock()
 	sub.fatalRunGated = false
 	resetSubagentForRunLocked(sub, runCancel, started.startedAt)
@@ -448,12 +449,6 @@ func (s *Session) drivePendingDelegateAttention() bool {
 	s.delegateAttentionWarningResolved(delegateAttentionRestoreLabel, delegateID)
 	if hook := s.cfg.testOnly.afterDelegateAttentionRestore; hook != nil {
 		hook(delegateID, sub)
-	}
-	// A report put aside for the delegate refuses the start, and while the
-	// delegate owes attention no other turn of it runs to take the report. The
-	// drive itself cannot: a delivery may wake it under its own lock.
-	if sub.sess.hasPendingDelegateDeliveries() && !sub.sess.turnInFlight() {
-		sub.sess.flushDelegateDeliveriesAtBoundary()
 	}
 	owner.driveDelegateAttention(sub)
 	if s.delegateController.hasPendingDelegateAttention() {

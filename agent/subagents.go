@@ -122,7 +122,8 @@ type subagent struct {
 	driving          bool                      // a drive-down notification turn (§3), or a committed delegate start not yet handed to its run, is in flight on this idle child
 	driveCancel      context.CancelFunc        // cancels the drive turn in flight; nil when none is
 	driveStopped     bool                      // a Stop (stopDrive) cancelled the drive turn in flight
-	fatalRunGated    bool                      // terminal run error freezes automatic drives; delegateRunBar says until when
+	fatalRunGated    bool                      // terminal run error freezes automatic drives, for a stable delegate until runBar is lifted
+	runBar           *delegateRunBar           // the bar behind fatalRunGated; nil for an ephemeral child and while the failed run still stops its owned work
 	diskCuts         int                       // consecutive runs that only the disk ended
 	finalizing       bool                      // the run accepts no input while owned work drains and terminal state/notify ownership are handed off
 	// disposeGated freezes a quiescent, retained TERMINAL child while a dispose op
@@ -2189,7 +2190,7 @@ var driveRedriveMinInterval = 1 * time.Second
 // drive, or gated against one. The caller holds a.mu; the nil-session term
 // short-circuits before the committed-send check reads the session id.
 func (a *subagent) notificationDriveBlockedLocked(s *Session) bool {
-	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
+	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGatedLocked() || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
 }
 
 // driveSubagentNotificationTurn returns true when it launches a drive turn
@@ -2345,6 +2346,9 @@ func (s *Session) driveSubagentNotificationTurn(sub *subagent) bool {
 			if cleanupErr := sub.gateFatalRun(err); cleanupErr != nil {
 				childSess.emit(warningDataFromError("delegate owned-work cleanup incomplete", cleanupErr))
 			}
+			if stableDelegateChild(childSess) {
+				s.reportFailedNotificationTurn(sub, err)
+			}
 		}
 	}()
 	return true
@@ -2389,7 +2393,7 @@ func (a *subagent) gateFatalRun(err error) error {
 	}
 	byDisk := stoppedByDisk(err)
 	a.mu.Lock()
-	a.fatalRunGated = true
+	a.fatalRunGated, a.runBar = true, nil
 	if byDisk {
 		a.diskCuts++
 	} else {
@@ -2397,22 +2401,27 @@ func (a *subagent) gateFatalRun(err error) error {
 	}
 	diskCuts := a.diskCuts
 	a.mu.Unlock()
+	if a.sess == nil {
+		return nil
+	}
+	// The gate refuses every turn a timer could start, so an armed one would
+	// hold the runtime without ever waking the delegate.
+	a.sess.endOwnTimers()
+	// A failed child turn must not leave owned managed work alive. Preserve the
+	// retained run's error/state even if stopping races with a job-manager error.
+	_, cleanupErr := a.sess.stopDelegateSubtreeAndWait(a.sess)
+	// The bar comes last: the news that the stopped work leaves is a consequence
+	// of the failure, not a new reason to run.
 	if stableDelegateChild(a.sess) {
 		bar := a.sess.delegateController.barDelegateRuns(a.sess.owningDelegateID, byDisk)
+		a.mu.Lock()
+		a.runBar = bar
+		a.mu.Unlock()
 		if byDisk {
 			a.awaitDisk(bar, backoffDelay(diskCuts-1, jobNotificationRetryInitialDelay, diskRunRetryMaxDelay))
 		}
 	}
-	// A failed child turn must not leave owned managed work alive. Preserve the
-	// retained run's error/state even if stopping races with a job-manager error.
-	if a.sess != nil {
-		// The gate refuses every turn a timer could start, so an armed one would
-		// hold the runtime without ever waking the delegate.
-		a.sess.endOwnTimers()
-		_, cleanupErr := a.sess.stopDelegateSubtreeAndWait(a.sess)
-		return cleanupErr
-	}
-	return nil
+	return cleanupErr
 }
 
 func (a *subagent) gateFatalRunError(err error) error {
@@ -2620,7 +2629,7 @@ func (a *subagent) fatalRunGatedSnapshot() bool {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.fatalRunGated
+	return a.fatalRunGatedLocked()
 }
 
 func (s *Session) childFatalRunGated(childSessionID string) bool {

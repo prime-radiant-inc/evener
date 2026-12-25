@@ -236,6 +236,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	}
 	now := s.sclock().Now()
 	stableDescriptor := cloneDelegateStartDescriptor(descriptor)
+	bar := s.delegateController.delegateRunBar(started.lease.delegateID)
 	sub := &subagent{
 		id:               descriptor.ChildSessionID,
 		sess:             child,
@@ -246,7 +247,8 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		startedAt:        now,
 		endedAt:          &now,
 		stableDescriptor: &stableDescriptor,
-		fatalRunGated:    s.delegateController.delegateRunsBarred(started.lease.delegateID, nil),
+		fatalRunGated:    bar != nil,
+		runBar:           bar,
 	}
 	// The parent-drive notify edge installed here fires from inside the
 	// restore, so a test-side disarm cannot fence it in the window before the

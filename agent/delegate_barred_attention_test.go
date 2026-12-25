@@ -3,6 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -13,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -69,9 +73,17 @@ func (m barredHelperModel) Stream(context.Context, llm.Request) (llm.Stream, err
 // news. full is whether the helper's disk is full when it starts to work.
 func newBarredHelper(t *testing.T, full bool, answer func(h *barredHelper, call int) (llm.Response, error)) *barredHelper {
 	t.Helper()
+	return newBarredHelperWithRounds(t, 0, full, answer)
+}
+
+// newBarredHelperWithRounds is newBarredHelper for a helper whose runs end
+// after rounds rounds of tool calls; 0 sets no limit.
+func newBarredHelperWithRounds(t *testing.T, rounds int, full bool, answer func(h *barredHelper, call int) (llm.Response, error)) *barredHelper {
+	t.Helper()
 	fixture := newConfiguredOwedNewsFixture(t, func(d *delegatestore.Descriptor) {
-		d.ToolNameCeiling = append(d.ToolNameCeiling, "delegate")
+		d.ToolNameCeiling = append(d.ToolNameCeiling, "delegate", "shell")
 		d.DelegationAllowance = 1
+		d.Config.MaxToolRoundsPerInput = rounds
 	})
 	h := &barredHelper{owedNewsRoot: &owedNewsRoot{fixture: fixture}, clock: agenttest.NewFakeClock(), nested: make(chan struct{}), fail: make(chan struct{}), reported: make(chan struct{})}
 	h.answer = func(call int) (llm.Response, error) { return answer(h, call) }
@@ -111,6 +123,21 @@ func newBarredHelper(t *testing.T, full bool, answer func(h *barredHelper, call 
 		return h.calls.Load() != 0 && h.helperRests()
 	})
 	return h
+}
+
+// delegateNestedWork is the helper's call that starts its own helper.
+func delegateNestedWork() llm.Response {
+	return agenttest.ToolCallResponse(llm.ToolCallData{ID: "nested", Name: "delegate", Type: "function", Arguments: json.RawMessage(`{"prompt":"` + nestedWork + `","delegation_allowance":0}`)})
+}
+
+// owedReports counts the reports of helpers that no owner took yet.
+func (h *barredHelper) owedReports() (owed int) {
+	h.delegateController.mu.Lock()
+	defer h.delegateController.mu.Unlock()
+	for _, aggregate := range h.delegateController.durable {
+		owed += len(aggregate.PendingDeliveries)
+	}
+	return owed
 }
 
 func (h *barredHelper) helperRests() bool {
@@ -161,7 +188,18 @@ func answerHelper(*barredHelper, int) (llm.Response, error) {
 	return agenttest.FinalResponse("the helper read it"), nil
 }
 
+// requireRest lets d go by and requires that nothing happens and the news stays
+// owed.
 func (h *barredHelper) requireRest(t *testing.T, d time.Duration) {
+	t.Helper()
+	h.requireQuiet(t, d)
+	if !h.owesNews() {
+		t.Fatal("the news the helper never dealt with is gone")
+	}
+}
+
+// requireQuiet lets d go by and requires that nothing happens.
+func (h *barredHelper) requireQuiet(t *testing.T, d time.Duration) {
 	t.Helper()
 	asked, calls := h.asked.Load(), h.calls.Load()
 	if turns := h.pass(t, d); turns != 0 || h.asked.Load() != asked || h.calls.Load() != calls {
@@ -170,9 +208,30 @@ func (h *barredHelper) requireRest(t *testing.T, d time.Duration) {
 	if state := h.WireState(); state != string(SessionIdle) {
 		t.Fatalf("the conversation is %q, want idle", state)
 	}
-	if !h.owesNews() {
-		t.Fatal("the news the helper never dealt with is gone")
+}
+
+// settle lets time go by until done holds and the conversation rests.
+func (h *barredHelper) settle(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	testwait.UntilSeen(t, what, func() (bool, string) {
+		h.serveWakes(t)
+		state := h.WireState()
+		if h.helperRests() && state == string(SessionIdle) && done() {
+			return true, ""
+		}
+		h.clock.Advance(jobNotificationRetryInitialDelay)
+		return false, fmt.Sprintf("conversation %s in %d calls, helper asked %d times, owes news: %t, reports owed: %d", state, h.calls.Load(), h.asked.Load(), h.owesNews(), h.owedReports())
+	})
+}
+
+// residentHelper is the helper's runtime.
+func (h *barredHelper) residentHelper(t *testing.T) *subagent {
+	t.Helper()
+	sub := h.subagents.get(h.fixture.childID)
+	if sub == nil {
+		t.Fatal("the helper's runtime is gone")
 	}
+	return sub
 }
 
 // A run that failed for its own sake bars its helper until someone resumes it,
@@ -240,7 +299,7 @@ func TestHelperStoppedByAFullDiskGetsTheReportTheDiskRefused(t *testing.T) {
 	h := newBarredHelper(t, false, func(h *barredHelper, call int) (llm.Response, error) {
 		switch call {
 		case 0:
-			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "nested", Name: "delegate", Type: "function", Arguments: json.RawMessage(`{"prompt":"` + nestedWork + `","delegation_allowance":0}`)}), nil
+			return delegateNestedWork(), nil
 		case 1:
 			<-h.nested
 			close(h.fail)
@@ -249,23 +308,269 @@ func TestHelperStoppedByAFullDiskGetsTheReportTheDiskRefused(t *testing.T) {
 		}
 		return answerHelper(h, call)
 	})
-	owedReports := func() (owed int) {
-		h.delegateController.mu.Lock()
-		defer h.delegateController.mu.Unlock()
-		for _, aggregate := range h.delegateController.durable {
-			owed += len(aggregate.PendingDeliveries)
-		}
-		return owed
-	}
 	h.requireRest(t, time.Minute)
-	if owedReports() == 0 {
+	if h.owedReports() == 0 {
 		t.Fatal("the full disk refused no report")
 	}
 
 	h.full.Store(false)
-	h.pass(t, time.Minute)
-	if h.owesNews() || owedReports() != 0 {
-		t.Fatalf("with room on the disk the helper still owes its news: %t; reports still owed: %d", h.owesNews(), owedReports())
+	h.settle(t, "the helper to deal with everything it is owed", func() bool { return !h.owesNews() && h.owedReports() == 0 })
+}
+
+// A helper stopped by the disk whose runtime is released for want of room, and
+// restored before the disk was looked at again, goes on all the same.
+func TestHelperStoppedByAFullDiskGoesOnInARestoredRuntime(t *testing.T) {
+	t.Parallel()
+	h := newBarredHelper(t, false, func(h *barredHelper, call int) (llm.Response, error) {
+		if call == 0 {
+			h.full.Store(true)
+		}
+		return answerHelper(h, call)
+	})
+	h.requireRest(t, 20*time.Second)
+	stopped := h.residentHelper(t)
+	h.full.Store(false)
+	h.delegateController.mu.Lock()
+	h.delegateController.maxRetainedTerminal = 1
+	h.delegateController.mu.Unlock()
+	if err := h.reclaimDelegateRuntimeCapacity(1); err != nil {
+		t.Fatal(err)
 	}
-	h.requireIdle(t)
+	if _, _, err := h.restoreColdDelegateAttentionRuntime(h.fixture.delegateID); err != nil {
+		t.Fatal(err)
+	}
+	restored := h.residentHelper(t)
+	if restored == stopped || !restored.fatalRunGatedSnapshot() {
+		t.Fatal("no new runtime took over the bar")
+	}
+	h.settle(t, "the helper to deal with its news", func() bool { return h.asked.Load() == 2 && !h.owesNews() })
+	if h.subagents.get(h.fixture.childID) != restored {
+		t.Fatal("the helper went on only after the restored runtime was released as well")
+	}
+}
+
+// A message whose start the disk refuses changes nothing about the helper it was
+// meant for: one the disk stopped goes on once the disk has room, and one that
+// failed for its own sake waits for a message that gets through.
+func TestHelperStaysBarredBehindAMessageTheDiskRefused(t *testing.T) {
+	t.Parallel()
+	for name, byDisk := range map[string]bool{"stopped by the disk": true, "failed for its own sake": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBarredHelper(t, false, func(h *barredHelper, call int) (llm.Response, error) {
+				if call == 0 && byDisk {
+					h.full.Store(true)
+				} else if call == 0 {
+					return refuseHelper(h, call)
+				}
+				return answerHelper(h, call)
+			})
+			h.full.Store(true)
+			if outcome := (delegateRuntime{owner: h.Session}).send(tripwireCtx(t), h.fixture.delegateID, "go on", 0); outcome.result.Err == nil {
+				t.Fatal("the full disk took the message")
+			}
+			h.settle(t, "the refused message to be over", func() bool { return h.owedReports() == 0 })
+			h.requireRest(t, time.Minute)
+
+			h.full.Store(false)
+			if !byDisk {
+				h.requireRest(t, time.Minute)
+				sendAndAcknowledge(t, h.Session, h.fixture.delegateID, "go on")
+			}
+			h.settle(t, "the helper to deal with its news", func() bool { return !h.owesNews() })
+			h.requireQuiet(t, time.Minute)
+			if h.asked.Load() != 2 {
+				t.Fatalf("the helper was asked %d times, want the cut call and one that settles its news", h.asked.Load())
+			}
+		})
+	}
+}
+
+// News that reaches a helper after its run failed is a new reason to run. Each
+// piece starts it once; when that run fails as well, the conversation is told
+// and the helper is barred again.
+func TestNewsAfterAFailedRunResumesTheHelperOnce(t *testing.T) {
+	t.Parallel()
+	h := newBarredHelper(t, false, func(h *barredHelper, call int) (llm.Response, error) {
+		if call < 2 {
+			return refuseHelper(h, call)
+		}
+		return answerHelper(h, call)
+	})
+	calls := h.calls.Load()
+	armStableSupervisionAttention(t, h.residentHelper(t), "watch:later/1", "LATER_NEWS: one")
+	h.settle(t, "the conversation to hear that the next run failed too", func() bool { return h.asked.Load() == 2 && h.calls.Load() == calls+1 })
+	h.requireRest(t, 20*time.Second)
+
+	armStableSupervisionAttention(t, h.residentHelper(t), "watch:later/2", "LATER_NEWS: two")
+	h.settle(t, "the helper to deal with all its news in one run", func() bool { return h.asked.Load() == 3 && h.calls.Load() == calls+2 && !h.owesNews() })
+	h.requireQuiet(t, time.Minute)
+}
+
+// The report of a helper's own helper is such news.
+func TestAReportAfterAFailedRunResumesTheHelper(t *testing.T) {
+	t.Parallel()
+	h := newBarredHelper(t, false, func(h *barredHelper, call int) (llm.Response, error) {
+		switch call {
+		case 0:
+			return delegateNestedWork(), nil
+		case 1:
+			<-h.nested
+			return refuseHelper(h, call)
+		}
+		return answerHelper(h, call)
+	})
+	h.requireQuiet(t, time.Minute)
+	calls := h.calls.Load()
+
+	close(h.fail)
+	h.settle(t, "the helper to deal with the report in one run", func() bool {
+		return h.asked.Load() == 3 && h.calls.Load() == calls+1 && !h.owesNews() && h.owedReports() == 0
+	})
+	h.requireQuiet(t, time.Minute)
+}
+
+// What a run was owed when it failed, and what its failure itself brings about,
+// is no new reason to run.
+func TestNewsFromBeforeTheFailureKeepsTheHelperBarred(t *testing.T) {
+	t.Parallel()
+	for _, shell := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a shell the failure stops=%t", shell), func(t *testing.T) {
+			t.Parallel()
+			h := newBarredHelper(t, false, func(h *barredHelper, call int) (llm.Response, error) {
+				if call == 0 && shell {
+					h.subagents.get(h.fixture.childID).sess.env = newHeldJobEnvironment(t.TempDir())
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "shell", Name: "shell", Type: "function", Arguments: json.RawMessage(`{"command":"exec tail -f /dev/null","mode":"background"}`)}), nil
+				}
+				if !shell {
+					armStableSupervisionAttention(t, h.subagents.get(h.fixture.childID), "watch:meanwhile/1", "MEANWHILE_NEWS")
+				}
+				return refuseHelper(h, call)
+			})
+			h.delegateController.mu.Lock()
+			late := slices.ContainsFunc(h.delegateController.durable[h.fixture.delegateID].PendingAttention, func(row delegatestore.PendingAttention) bool {
+				return row.AttentionID != "watch:owed-news/1"
+			})
+			h.delegateController.mu.Unlock()
+			if !late {
+				t.Fatal("the run left the helper no news besides the first")
+			}
+			asked := h.asked.Load()
+			h.requireRest(t, time.Minute)
+			if h.asked.Load() != asked {
+				t.Fatal("the failure repeated by itself")
+			}
+		})
+	}
+}
+
+// A turn the conversation starts for a helper's own notifications is no run
+// with a report. Its failure reaches the conversation all the same, once.
+func TestConversationHearsOfAFailedNotificationTurnOnce(t *testing.T) {
+	t.Parallel()
+	for name, byDisk := range map[string]bool{"stopped by the disk": true, "failed for its own sake": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBarredHelper(t, false, func(h *barredHelper, call int) (llm.Response, error) {
+				if call == 1 && byDisk {
+					h.full.Store(true)
+				} else if call == 1 {
+					return refuseHelper(h, call)
+				}
+				return answerHelper(h, call)
+			})
+			h.requireIdle(t)
+			calls := h.calls.Load()
+			sub := h.residentHelper(t)
+			enqueueCompletedJobNotification(t, sub.sess, "job_finished")
+			sub.sess.notify()
+			h.settle(t, "the conversation to hear that the notification turn failed", func() bool { return h.asked.Load() == 2 && h.calls.Load() == calls+1 })
+			h.requireQuiet(t, 5*time.Second)
+
+			h.full.Store(false)
+			h.pass(t, 5*time.Second)
+			enqueueCompletedJobNotification(t, sub.sess, "job_finished_later")
+			sub.sess.notify()
+			if !byDisk {
+				sendAndAcknowledge(t, h.Session, h.fixture.delegateID, "go on")
+			}
+			testwait.Until(t, "the helper to work again", func() bool { return h.asked.Load() > 2 && h.helperRests() })
+		})
+	}
+}
+
+// A full disk that refuses a healthy helper the report of its own helper leaves
+// the conversation at rest too, whether or not other news waits for the helper.
+// With room on the disk the helper gets everything.
+func TestConversationRestsWhileAFullDiskRefusesAHelpersReport(t *testing.T) {
+	t.Parallel()
+	for _, moreNews := range []bool{false, true} {
+		t.Run(fmt.Sprintf("more news=%t", moreNews), func(t *testing.T) {
+			t.Parallel()
+			// A run that is out of calls ends and leaves its own helper at work.
+			h := newBarredHelperWithRounds(t, 1, false, func(h *barredHelper, call int) (llm.Response, error) {
+				if call == 0 {
+					return delegateNestedWork(), nil
+				}
+				return answerHelper(h, call)
+			})
+			<-h.nested
+			asked := h.asked.Load()
+			sub := h.residentHelper(t)
+			// A check whether the helper's worktree can go turns the news away.
+			sub.mu.Lock()
+			sub.disposeGated = moreNews
+			sub.mu.Unlock()
+			if moreNews {
+				armStableSupervisionAttention(t, sub, "watch:later/1", "LATER_NEWS")
+			}
+			h.full.Store(true)
+			close(h.fail)
+			testwait.Until(t, "the disk to refuse the report", func() bool { return h.owedReports() != 0 && sub.sess.hasPendingDelegateDeliveries() })
+			sub.mu.Lock()
+			sub.disposeGated = false
+			sub.mu.Unlock()
+			calls := h.calls.Load()
+			h.pass(t, 10*time.Second)
+			// A wake may meet the report between two tries, but not each of them.
+			if turns := h.pass(t, 2*time.Minute); turns > 3 {
+				t.Fatalf("in two minutes the conversation began %d turns for a report the disk refuses", turns)
+			}
+			h.requireIdle(t)
+			if h.owedReports() == 0 {
+				t.Fatal("the full disk took the report")
+			}
+			if h.calls.Load() != calls || h.asked.Load() != asked {
+				t.Fatal("somebody asked the model although the helper could not take the report")
+			}
+
+			h.full.Store(false)
+			h.settle(t, "the helper to deal with everything it is owed", func() bool { return h.asked.Load() > asked && h.owedReports() == 0 && !h.owesNews() })
+			h.requireQuiet(t, time.Minute)
+		})
+	}
+}
+
+// A run is the disk's to resume only if the disk is what ended it, not if the
+// disk refused something besides.
+func TestStoppedByDiskNamesWhatEndedTheRun(t *testing.T) {
+	t.Parallel()
+	refused := fmt.Errorf("record the reply: %w", refusedEntryError{error: syscall.ENOSPC})
+	for name, tc := range map[string]struct {
+		err  error
+		disk bool
+	}{
+		"no failure":                         {err: nil},
+		"a refused entry":                    {err: refused, disk: true},
+		"a refused entry, then the cleanup":  {err: errors.Join(refused, errors.New("stop owned work")), disk: true},
+		"a poisoned transcript":              {err: fmt.Errorf("append: %w", transcript.ErrWriterPoisoned), disk: true},
+		"a refused settlement":               {err: errors.Join(nil, syscall.EDQUOT), disk: true},
+		"a cancel, then a refused entry":     {err: errors.Join(context.Canceled, refused)},
+		"a missing report, then the refusal": {err: fmt.Errorf("settle: %w", errors.Join(errBareTextWithoutResultTool, refused))},
+		"the provider, then a refused entry": {err: errors.Join(fmt.Errorf("provider error: %w", llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil)), refused)},
+	} {
+		if got := stoppedByDisk(tc.err); got != tc.disk {
+			t.Errorf("%s: stopped by the disk = %t, want %t", name, got, tc.disk)
+		}
+	}
 }

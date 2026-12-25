@@ -591,11 +591,15 @@ func (c *delegateTreeController) appendLocked(events ...delegatestore.Event) ([]
 			return nil, err
 		}
 	}
+	newlyOwed := c.newlyOwedLocked(events)
 	appended, next, err := c.store.AppendBatch(c.durable, events)
 	if err != nil {
 		return nil, err
 	}
 	c.durable = next
+	for _, delegateID := range newlyOwed {
+		c.resumeForNewsLocked(delegateID)
+	}
 	for _, event := range appended {
 		c.stopHistory.apply(event)
 		if event.RunStarted != nil {

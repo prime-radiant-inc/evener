@@ -1741,11 +1741,16 @@ the only thing that finishes or reports it. A drive turn that fails for any
 reason other than a stop sets the child's fatal-run gate and stops the work it
 owns. The gate is read before an automatic drive reserves or launches anything
 (`driveDelegateAttention`), so the drive's own retries stay refused while it is
-set. Only a run that actually launches for the child clears it: an explicit
+set. A run that actually launches for the child clears it: an explicit
 send or an accepted attention start (`launchAcceptedDelegateAttention`), which
 the post-restart owed-attention bootstrap also reaches without the drive gate
-(`admitOwedDelegateAttentionStarts`). A failed drive is therefore visible on
-the delegate without being settled as its result.
+(`admitOwedDelegateAttentionStarts`). The gate also ends with the bar behind it
+([`delegateRunBar`](../../agent/delegate_run_bar.go)): with news queued for the
+delegate after the failure, or, when the disk ended the turn, once the disk
+takes the delegate's records again. The owner gets the failure as an attention
+row of its own, rendered as a failed run's report. A failed drive is therefore
+known to the owner and visible on the delegate without being settled as its
+result.
 
 Attention does not use a public delegate actor, because an idle resource has no
 active generation lease to authenticate. The controller instead verifies that

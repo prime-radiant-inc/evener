@@ -447,6 +447,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	runCtx, runCancel := context.WithCancel(started.ctx)
 	runCtx = context.WithValue(runCtx, delegateRunLeaseContextKey{}, started.lease)
 	runCtx = context.WithValue(runCtx, delegatePreseededInputContextKey{}, delegatePreseededInput{sessionID: sub.sess.id, input: message})
+	s.delegateController.liftDelegateRunBar(delegateID, s.delegateController.delegateRunBar(delegateID))
 	sub.mu.Lock()
 	sub.fatalRunGated = false
 	resetSubagentForRunLocked(sub, runCancel, started.startedAt)

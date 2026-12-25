@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -1385,9 +1386,9 @@ func (s *Session) turnInFlight() bool {
 
 // enqueueDelegateDeliveryLocked appends plan to this session's pending
 // delivery queue and applies the pipeline's single wake/backoff rule: a wake
-// when no pump is running and no retry is armed, otherwise a paced retry. The
-// caller holds delegateDeliveryMu and notifies after unlocking when it returns
-// true.
+// when no pump is running and no retry is armed, otherwise a paced retry. A
+// session that takes its deliveries itself needs only the retry. The caller
+// holds delegateDeliveryMu and notifies after unlocking when it returns true.
 func (s *Session) enqueueDelegateDeliveryLocked(plan delegateDeliveryPlan) (shouldWake bool) {
 	// A plan parked on its own receiver while that receiver runs a turn takes
 	// the hold its deferred acceptance would take, so the receiver's next
@@ -1397,7 +1398,7 @@ func (s *Session) enqueueDelegateDeliveryLocked(plan delegateDeliveryPlan) (shou
 		holdDeferredDeliveryClaim(plan)
 	}
 	s.pendingDelegateDeliveries = append(s.pendingDelegateDeliveries, plan)
-	if s.delegateDeliveryPumping {
+	if s.delegateDeliveryPumping || s.takesDeliveriesItself() {
 		s.scheduleDelegateDeliveryRetryLocked()
 		return false
 	}
@@ -1406,6 +1407,13 @@ func (s *Session) enqueueDelegateDeliveryLocked(plan delegateDeliveryPlan) (shou
 	}
 	s.delegateDeliveryWake = true
 	return true
+}
+
+// takesDeliveriesItself reports whether s is a delegate at rest, whose paced
+// retry takes the deliveries without a turn: a delivery that waits refuses the
+// start of the delegate's next run, so no turn may ever come to take it.
+func (s *Session) takesDeliveriesItself() bool {
+	return stableDelegateChild(s) && !s.turnInFlight()
 }
 
 // enqueueDelegateDelivery is enqueueDelegateDeliveryLocked for callers outside
@@ -1442,14 +1450,30 @@ func (s *Session) scheduleDelegateDeliveryRetryLocked() {
 			return
 		}
 		pending := len(s.pendingDelegateDeliveries) != 0
+		s.delegateDeliveryRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		if s.delegateDeliveryPumping {
+			// The pass that armed this retry is not over and would turn another
+			// one away.
+			s.scheduleDelegateDeliveryRetryLocked()
+			s.delegateDeliveryMu.Unlock()
+			return
+		}
 		shouldWake := pending && !s.delegateDeliveryWake
 		if shouldWake {
 			s.delegateDeliveryWake = true
 		}
-		s.delegateDeliveryRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
 		s.delegateDeliveryMu.Unlock()
-		if shouldWake {
+		if !shouldWake {
+			return
+		}
+		if !s.takesDeliveriesItself() {
 			s.notify()
+			return
+		}
+		// A delivery refused again is queued for the next retry; its first
+		// refusal was reported.
+		if err := s.flushPendingDelegateDeliveries(); err != nil {
+			slog.Debug("delegate delivery refused again", "session", s.ID(), "error", err.Error())
 		}
 	})
 }
