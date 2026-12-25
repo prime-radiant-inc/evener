@@ -32,7 +32,21 @@ type PastEntry struct {
 	row      PastRow
 	StateDir string            // the project's state-dir root (parent of `sessions/`)
 	promptID [sha256.Size]byte // distinguish prompt tails even when a publisher skips its turn
+	derived  *schema.SessionMeta
 }
+
+// NewDerivedPastEntry builds the entry of a session whose own metadata file
+// cannot be read, from metadata another record proves. It serves the read that
+// made it: it is never indexed, and nothing acts on the session through it.
+func NewDerivedPastEntry(meta schema.SessionMeta, stateDir string) PastEntry {
+	entry := NewPastEntryFromMeta(meta, stateDir)
+	entry.derived = &meta
+	return entry
+}
+
+// Derived reports an entry whose metadata was not read from the session's own
+// file, so what it leaves empty is unknown rather than unset.
+func (e PastEntry) Derived() bool { return e.derived != nil }
 
 // NewPastEntryFromMeta builds an entry from a session's full metadata. A caller
 // that already holds a meta the index has not folded (a session found by an
@@ -2390,6 +2404,20 @@ func (i *PastIndex) findCached(sessionID string) (PastEntry, bool) {
 	defer i.mu.RUnlock()
 	e, ok := i.byID[sessionID]
 	return e, ok
+}
+
+// StateDirs returns the project state directories the indexed sessions live in,
+// without listing any directory.
+func (i *PastIndex) StateDirs() []string {
+	seen := map[string]bool{}
+	var dirs []string
+	for _, entry := range i.All() {
+		if !seen[entry.StateDir] {
+			seen[entry.StateDir] = true
+			dirs = append(dirs, entry.StateDir)
+		}
+	}
+	return dirs
 }
 
 // globBaseDir returns the directory portion of pattern before its first
