@@ -642,7 +642,16 @@ func TestSeatbeltLiveGoTestTelemetryDenialIsTheOnlyStderr(t *testing.T) {
 		t.Skip("live seatbelt test: go not found on PATH")
 	}
 
-	rp, cwd := liveResolve(t, ModeRestricted, true)
+	// The confined `go` execs its own GOROOT tools (vet, compile, link), which a
+	// restricted sandbox can read only when GOROOT sits under a default read root.
+	// A toolchain installed under the developer's home (~/.local/go, ~/sdk/go1.x)
+	// is outside them, and `go test` then dies with `go: no such tool "vet"`: a
+	// fact about where Go is installed, not about the telemetry residual. Grant
+	// GOROOT read-only, as a developer would for a toolchain in a custom location,
+	// so the run is the same wherever the host keeps Go.
+	rp, cwd := liveResolve(t, ModeRestricted, true, func(p *SandboxPolicy) {
+		p.ExtraReadRoots = append(p.ExtraReadRoots, goRootReadRoot(t, goBin))
+	})
 	if rp.CacheStrategy != CacheSessionPrivate {
 		t.Fatalf("restricted mode must resolve CacheSessionPrivate, got %v", rp.CacheStrategy)
 	}
@@ -677,6 +686,21 @@ func TestSeatbeltLiveGoTestTelemetryDenialIsTheOnlyStderr(t *testing.T) {
 			t.Errorf("go test stderr must contain only the known telemetry-denial line, got unexpected line:\n%s\nfull stderr:\n%s", line, stderr.String())
 		}
 	}
+}
+
+// goRootReadRoot returns the GOROOT that goBin reports, the directory holding
+// the toolchain's compile/link/vet tools.
+func goRootReadRoot(t *testing.T, goBin string) string {
+	t.Helper()
+	out, err := exec.Command(goBin, "env", "GOROOT").Output() //nolint:gosec // goBin comes from exec.LookPath
+	if err != nil {
+		t.Fatalf("go env GOROOT: %v", err)
+	}
+	goroot := strings.TrimSpace(string(out))
+	if goroot == "" {
+		t.Fatal("go env GOROOT reported no GOROOT")
+	}
+	return goroot
 }
 
 // writeFile writes content to path, failing the test on error.
