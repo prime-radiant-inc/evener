@@ -71,6 +71,11 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err := guardRemoveDirty(run, target, forceDirty); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
+	if !force {
+		if err := guardRemoveUnreferencedCommits(run, target); err != nil {
+			return WorktreeRemoveResult{}, err
+		}
+	}
 	removeWarning, err := s.restoreFromRemovedWorktree(run, rt, porcelain, currentlyInside, unlockAtRestore)
 	if err != nil {
 		return WorktreeRemoveResult{}, err
@@ -289,6 +294,20 @@ func guardRemoveDirty(run worktree.GitRunner, target string, forceDirty bool) er
 		if !clean {
 			return fmt.Errorf("manage_worktree remove: %s has uncommitted changes (use force_dirty to remove anyway):\n%s", target, strings.Join(offending, "\n"))
 		}
+	}
+	return nil
+}
+
+// guardRemoveUnreferencedCommits refuses to remove a lane whose HEAD holds
+// commits no branch, tag or remote ref does: the folder's HEAD is their only
+// record.
+func guardRemoveUnreferencedCommits(run worktree.GitRunner, target string) error {
+	out, err := run("-C", target, "rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes")
+	if err != nil {
+		return fmt.Errorf("manage_worktree remove: checking for commits held only by HEAD: %w", err)
+	}
+	if n := strings.TrimSpace(out); n != "0" {
+		return fmt.Errorf("manage_worktree remove: %s has %s commit(s) checked out that no branch holds; put them on a branch or pass force to discard them", target, n)
 	}
 	return nil
 }

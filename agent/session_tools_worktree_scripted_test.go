@@ -548,6 +548,8 @@ func (g *scriptedWorktreeGit) runAtPath(args []string) (string, error) {
 		return g.porcelainStatus(path)
 	case len(args) == 5 && args[2] == "rev-list" && args[3] == "--count":
 		return "", scriptedUnmodeledVerdict(args)
+	case len(args) == 9 && args[2] == "rev-list" && args[4] == "HEAD" && args[5] == "--not" && branch != "":
+		return "0\n", nil // an attached HEAD holds nothing its branch does not
 	default:
 		return "", fmt.Errorf("scripted git: unsupported -C argv %q", args)
 	}
