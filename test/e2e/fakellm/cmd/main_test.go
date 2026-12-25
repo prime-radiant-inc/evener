@@ -18,7 +18,7 @@ import (
 // The driver's two documented modes are promises about ONE session's rounds:
 // --rounds N ends a turn after N of them, and --background-job-until answers
 // this session's first round with a background job and its second by going
-// idle. scripts/e2e-webui-turn-controls.sh hands the operator a repeatable
+// idle. scripts/e2e/e2e-webui-turn-controls.sh hands the operator a repeatable
 // spawn call, so two sessions against one fake is the ordinary case, not an
 // exotic one. These tests drive two of them.
 
@@ -247,7 +247,7 @@ func TestRoundsAreCountedPerSession(t *testing.T) {
 
 // TestConcurrentRoundLinesNameTheirSession: rounds are counted per session, so
 // sessions genuinely overlap and the log interleaves them. fakellm.log is the
-// only view scripts/e2e-webui-turn-controls.sh gives an operator of what
+// only view scripts/e2e/e2e-webui-turn-controls.sh gives an operator of what
 // reached the model, and two `round 1` lines back to back with nothing between
 // them and their sessions is not a view of anything.
 //

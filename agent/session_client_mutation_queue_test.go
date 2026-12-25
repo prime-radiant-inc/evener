@@ -751,7 +751,7 @@ func TestClientMutation_SteerPublicPathUsesDurableAuthority(t *testing.T) {
 	}
 }
 
-func TestClientMutation_DrainRejectsStaleQueueRevisionDurably(t *testing.T) {
+func TestClientMutation_DrainOfAMovedQueueTakesWhatWaits(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
 	setTestClientMutationActiveTurn(t, sess, "turn-1")
@@ -759,17 +759,19 @@ func TestClientMutation_DrainRejectsStaleQueueRevisionDurably(t *testing.T) {
 		t.Fatalf("Enqueue: %v", err)
 	}
 
-	_, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
-		ClientMutationID:      "drain-stale",
+	// The client saw the queue before the message reached it.
+	if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "drain-moved",
 		ExpectedQueueRevision: 0,
-	})
-	assertClientMutationConflict(t, err)
-	snapshot := sess.clientMutations.snapshot()
-	if len(snapshot.InputQueue) != 1 || snapshot.QueueRevision != 1 {
-		t.Fatalf("stale drain changed queue: depth=%d revision=%d", len(snapshot.InputQueue), snapshot.QueueRevision)
+	}); err != nil {
+		t.Fatalf("drain: %v", err)
 	}
-	if snapshot.Journal["drain-stale"].OperationState != clientMutationOperationRejected {
-		t.Fatalf("stale drain state = %q, want rejected", snapshot.Journal["drain-stale"].OperationState)
+	snapshot := sess.clientMutations.snapshot()
+	if len(snapshot.InputQueue) != 0 || snapshot.QueueRevision != 2 {
+		t.Fatalf("queue after the drain: depth=%d revision=%d, want 0 and 2", len(snapshot.InputQueue), snapshot.QueueRevision)
+	}
+	if input := snapshot.PendingExecutions["drain-moved"].Input; len(input) != 1 || input[0].Text != "queued" {
+		t.Fatalf("steering input = %#v, want the queued message", input)
 	}
 }
 
@@ -993,13 +995,18 @@ func TestClientMutation_PromoteRejectsShiftedEntryDurably(t *testing.T) {
 		t.Fatalf("CancelQueued: %v", err)
 	}
 
-	_, err := sess.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
+	promoted, err := sess.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
 		Index:            0,
 		ClientMutationID: "promote-stale",
 		ExpectedEntryID:  staleID,
 	})
-	assertClientMutationConflict(t, err)
+	if err != nil || promoted.Receipt.TurnID != "" {
+		t.Fatalf("promote of a message that is gone = %+v %v, want nothing to do", promoted.Receipt, err)
+	}
 	snapshot := sess.clientMutations.snapshot()
+	if len(snapshot.SteeringOrder) != 0 {
+		t.Fatalf("steering = %v, want none", snapshot.SteeringOrder)
+	}
 	if len(snapshot.InputQueue) != 1 || queuedInputFromClientMutation(snapshot.InputQueue[0]).Text != "bravo" {
 		t.Fatalf("shifted promote changed queue: %#v", snapshot.InputQueue)
 	}
@@ -1125,13 +1132,17 @@ func TestClientMutation_PromoteSerializerSpansValidationAndEffect(t *testing.T) 
 	if !checkedSerializer {
 		t.Fatal("effect-commit serializer seam was not reached")
 	}
-	_, secondErr := sess.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
+	if _, err := sess.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
 		Index:            0,
 		ClientMutationID: "promote-second",
 		ExpectedEntryID:  firstID,
-	})
-	assertClientMutationConflict(t, secondErr)
+	}); err != nil {
+		t.Fatalf("second promote: %v", err)
+	}
 	snapshot := sess.clientMutations.snapshot()
+	if !slices.Equal(snapshot.SteeringOrder, []string{"promote-first"}) {
+		t.Fatalf("steering = %v, want the message steered once", snapshot.SteeringOrder)
+	}
 	if len(snapshot.InputQueue) != 1 || queuedInputFromClientMutation(snapshot.InputQueue[0]).Text != "bravo" {
 		t.Fatalf("serialized promotes changed shifted entry: %#v", snapshot.InputQueue)
 	}
@@ -1846,7 +1857,7 @@ func TestClientMutation_QueueRecoveryUsesFullTranscriptIdentityAfterCompaction(t
 	}
 }
 
-func TestClientMutation_QueueRestoreFencesPreRestartRevision(t *testing.T) {
+func TestClientMutation_DrainFromBeforeARestartTakesTheQueue(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newQueuePersistTestSession(t, dir)
@@ -1864,13 +1875,15 @@ func TestClientMutation_QueueRestoreFencesPreRestartRevision(t *testing.T) {
 		t.Fatalf("restored queue revision = %d, want %d", snapshot.QueueRevision, preRestartRevision+1)
 	}
 	setTestClientMutationActiveTurn(t, restored, "turn-1")
-	_, err := restored.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
-		ClientMutationID:      "stale-pre-restart-drain",
+	drained, err := restored.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "pre-restart-drain",
 		ExpectedQueueRevision: preRestartRevision,
 	})
-	assertClientMutationConflict(t, err)
-	if got := restored.QueueTexts(); len(got) != 1 || got[0] != "accepted" {
-		t.Fatalf("stale pre-restart drain changed queue: %#v", got)
+	if err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if got := restored.QueueTexts(); len(got) != 0 || len(drained.Receipt.ConsumedClientMutationIDs) != 1 {
+		t.Fatalf("queue after the drain = %#v, receipt = %+v, want the waiting message steered", got, drained.Receipt)
 	}
 }
 
@@ -3025,10 +3038,10 @@ func TestClientMutationFileRejectionLeavesNoUploads(t *testing.T) {
 	}
 	_, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "cm-rejected-file",
-		Input:            fileInputMutation("never runs", "rejected.csv", []byte("rejected"), "1"),
+		Input:            fileInputMutation("[answers]\n1. never runs", "rejected.csv", []byte("rejected"), "1"),
 	})
 	if err == nil {
-		t.Fatal("a start while a turn is active was accepted")
+		t.Fatal("a reply behind a waiting start was accepted")
 	}
 	if entries := uploadsEntries(t, s); len(entries) != 0 {
 		t.Fatalf("rejected mutation left %d entries in uploads (want 0): %v", len(entries), entries)

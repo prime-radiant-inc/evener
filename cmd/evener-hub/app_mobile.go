@@ -16,18 +16,14 @@ import (
 
 var mobileHostnameProfile = idna.New(idna.MapForLookup(), idna.StrictDomainName(false), idna.CheckHyphens(false))
 
-func registerMobilePairingHandler(server *appserver.Server, cfg hubcore.WebConfig) {
-	appserver.HandleTyped(server.Router(), appwire.MethodEvenerMobilePairing, func(_ context.Context, params appwire.MobilePairingParams) (appwire.MobilePairingResponse, error) {
-		return mobilePairing(cfg, params)
+func registerMobilePairingHandler(server *appserver.Server, cfg hubcore.WebConfig, sessions *hubedge.BrowserSessions) {
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerMobilePairing, func(ctx context.Context, params appwire.MobilePairingParams) (appwire.MobilePairingResponse, error) {
+		base, ok := mobilePairingOrigin(cfg, params.Origin)
+		if !ok {
+			return appwire.MobilePairingResponse{}, appwire.Conflict("mobile pairing requires a reachable non-loopback Hub origin")
+		}
+		return appwire.MobilePairingResponse{AuthURL: hubedge.AuthURLFor(base, sessions.CreateDeviceSecret(ctx))}, nil
 	})
-}
-
-func mobilePairing(cfg hubcore.WebConfig, params appwire.MobilePairingParams) (appwire.MobilePairingResponse, error) {
-	base, ok := mobilePairingOrigin(cfg, params.Origin)
-	if !ok {
-		return appwire.MobilePairingResponse{}, appwire.Conflict("mobile pairing requires a reachable non-loopback Hub origin")
-	}
-	return appwire.MobilePairingResponse{AuthURL: hubedge.AuthURLFor(base, cfg.AuthToken)}, nil
 }
 
 // safeMobileOrigin accepts HTTP(S) destinations supported by the mobile app.

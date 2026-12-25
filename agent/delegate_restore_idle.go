@@ -96,6 +96,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			return nil, false, err
 		}
 	}
+	inherited := s.configSnapshot().spawn
 	restoreCfg := RestoreSessionConfig{
 		MemoryStateRoot:         s.cfg.MemoryStateRoot,
 		DisableMemory:           s.cfg.DisableMemory || descriptor.Config.DisableMemory,
@@ -138,9 +139,9 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			parentItemID:                  descriptor.OriginItemID,
 			parentDelegateID:              started.lease.delegateID,
 			forwardJobEvent:               s.jobManager.forwardEvent,
-			descendantEvent:               s.cfg.spawn.descendantEvent,
-			descendantRecorded:            s.cfg.spawn.descendantRecorded,
-			descendantPublication:         s.cfg.spawn.descendantPublication,
+			descendantEvent:               inherited.descendantEvent,
+			descendantRecorded:            inherited.descendantRecorded,
+			descendantPublication:         inherited.descendantPublication,
 			treeCounter:                   s.cfg.spawn.treeCounter,
 			driveCounter:                  s.cfg.spawn.driveCounter,
 			parentSteer:                   s.steerWithProvenance,

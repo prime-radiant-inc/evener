@@ -25,9 +25,7 @@ import (
 // What must hold: nothing runs a turn to carry that context. thread/start
 // issues turn/start for the opening prompt right after the spawn
 // (app_threadlifecycle.go), so a turn started for the daemon's own context can
-// hold the session's turn identity and refuse it with "turn is already active"
-// -- leaving the UI on the spawn screen while the session runs with only the
-// daemon's turn in it. The context still has to reach the model, riding the
+// hold the session's turn identity and keep that prompt waiting. The context still has to reach the model, riding the
 // user's first turn the way steering is meant to.
 func TestE2E_StartingASessionThatHasDaemonStartupContext(t *testing.T) {
 	stack, provider := startE2EHubStack(t)

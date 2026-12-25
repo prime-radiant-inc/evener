@@ -2167,7 +2167,7 @@ test("an update's escaped markup reads back as written, in one notification", ()
 
 describe("a message from another session", () => {
   const frame = (attrs: string, body = "Touching a &lt;job-notification>?") =>
-    `<session-notification ${attrs}>\n${body}\n</session-notification>`;
+    `<agent-peer-message ${attrs}>\n${body}\n</agent-peer-message>`;
 
   test("names and links the sender, and decodes the message", () => {
     const fragments = steeringNotificationFragments(
@@ -2194,7 +2194,7 @@ describe("a message from another session", () => {
   });
 
   test("a truncated frame is a remnant, never prose", () => {
-    const fragment = steeringNotificationFragments('<session-notification from="local:sender">\ncut')?.[0];
+    const fragment = steeringNotificationFragments('<agent-peer-message from="local:sender">\ncut')?.[0];
     if (fragment?.kind !== "text") throw new Error("want text");
     expect(isNotificationRemnant(fragment.text)).toBe(true);
   });

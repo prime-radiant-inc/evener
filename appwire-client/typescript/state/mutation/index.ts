@@ -35,7 +35,7 @@ export type {
   MutationVisibilityTarget,
 } from "./outbox";
 export { isClientReady, MutationOutbox } from "./outbox";
-export type { PendingMethod, PendingTurnEntry, PendingTurnState } from "./pendingEntries";
+export type { PendingMethod, PendingSend, PendingTurnEntry, PendingTurnState } from "./pendingEntries";
 export {
   commandMarkers,
   deliveredSourceIds,
@@ -97,7 +97,12 @@ export type {
   QueuedMessageStorage,
   WebQueuedMessageStorage,
 } from "./queuedMessages";
-export { canEditQueuedMessage, canRemoveQueuedMessage, matchesQueuedMessageSnapshot } from "./queuedMessages";
+export {
+  canEditQueuedMessage,
+  canRemoveQueuedMessage,
+  matchesQueuedMessageSnapshot,
+  neverLeftClient,
+} from "./queuedMessages";
 export type {
   ClientIdentity,
   ClientIdentityStorage,

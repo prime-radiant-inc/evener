@@ -557,21 +557,6 @@ test("a mixed image and PDF batch uses one monotonic counter", async () => {
   expect(result.current.items.every((item) => !item.pending)).toBe(true);
 });
 
-test("an oversized image is rejected before decode, naming the file", () => {
-  const editor = makeFakeEditor("", 0);
-  const { result } = renderHook(() => useAttachments(editor));
-  const onRejected = vi.fn();
-
-  act(() => {
-    result.current.ingestFiles([makeFile("big.png", "image/png", MAX_SOURCE_BYTES + 1)], onRejected);
-  });
-
-  expect(result.current.items).toHaveLength(0);
-  expect(onRejected).toHaveBeenCalledTimes(1);
-  expect(onRejected.mock.calls[0]?.[0]).toContain("big.png");
-  expect(encodeSpy).not.toHaveBeenCalled();
-});
-
 test("a mixed accept+reject batch combines all rejections into one onRejected call while still accepting the good files", async () => {
   const editor = makeFakeEditor("", 0);
   const { result } = renderHook(() => useAttachments(editor));
@@ -1274,13 +1259,13 @@ test("a 10 MB JPEG passes pre-decode admission and settles with image/jpeg media
   ]);
 });
 
-test("a 26 MB JPEG fails pre-decode admission with zero staged markers", () => {
+test("an image one byte over the source limit fails pre-decode admission with zero staged markers", () => {
   const editor = makeFakeEditor("keep ", 5);
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
 
   act(() => {
-    result.current.ingestFiles([makeFile("huge.jpg", "image/jpeg", 26 * 1024 * 1024)], onRejected);
+    result.current.ingestFiles([makeSizedFile("huge.jpg", "image/jpeg", MAX_SOURCE_BYTES + 1)], onRejected);
   });
 
   expect(editor.getText()).toBe("keep ");

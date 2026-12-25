@@ -1834,6 +1834,61 @@ struct LaunchStoreTests {
         await hub.shutDown()
     }
 
+    @Test func anUnreachableHostLeavesAnUnansweredStartInDoubt() async throws {
+        let hub = try LaunchHub(features: idempotentHub, auto: quietRun)
+        await hub.connect()
+        let persistence = InMemoryPersistence()
+        let key = "launch.draft.\(hub.session.hub.id.uuidString.lowercased())"
+        let unreachable = #"{"evenerErrorInfo":"sessionUnavailable","mutationOutcome":"notAccepted","retryDisposition":"none"}"#
+        let store = makeStore(hub, persistence: persistence)
+        let run = try await running(store, hub)
+        await store.setCwd("/project", refresh: false)
+        store.setPrompt("run it once")
+
+        // No earlier press is in doubt: the refusal is final.
+        var starting = Task { await store.start() }
+        var start = try await hub.request("thread/start")
+        let refused = try startParams(start).clientMutationId
+        hub.fail(start, data: unreachable)
+        #expect(await starting.value == .failed)
+        #expect(!store.unconfirmedCreation)
+
+        starting = Task { await store.start() }
+        start = try await hub.request("thread/start")
+        let inDoubt = try startParams(start).clientMutationId
+        #expect(!inDoubt.isEmpty)
+        #expect(inDoubt != refused)
+        hub.fail(start)
+        #expect(await starting.value == .failed)
+
+        starting = Task { await store.start() }
+        start = try await hub.request("thread/start")
+        #expect(try startParams(start).clientMutationId == inDoubt)
+        hub.fail(start, data: unreachable)
+        #expect(await starting.value == .failed)
+        #expect(store.unconfirmedCreation)
+        #expect(!store.startMayRepeat)
+        run.cancel()
+
+        // The doubt outlives the app along with the key.
+        let reopened = makeStore(hub, persistence: persistence)
+        let rerun = try await running(reopened, hub)
+        starting = Task { await reopened.start() }
+        start = try await hub.request("thread/start")
+        #expect(try startParams(start).clientMutationId == inDoubt)
+        hub.fail(start, data: unreachable)
+        #expect(await starting.value == .failed)
+        #expect(try persistence.load(SavedLaunchDraft.self, forKey: key)?.clientMutationId == inDoubt)
+
+        starting = Task { await reopened.start() }
+        start = try await hub.request("thread/start")
+        #expect(try startParams(start).clientMutationId == inDoubt)
+        hub.reply(start, startedThread("local:t"))
+        #expect(createdRef(await starting.value) == "local:t")
+        rerun.cancel()
+        await hub.shutDown()
+    }
+
     @Test func anEditVoidsTheKeyEvenWhenTheDraftIsPutBackAsItWasSent() async throws {
         let hub = try LaunchHub(features: idempotentHub, auto: quietRun)
         await hub.connect()

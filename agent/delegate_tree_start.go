@@ -952,7 +952,7 @@ func (c *delegateTreeController) beginRuntimeBoundary(lease delegateLease) error
 }
 
 func (c *delegateTreeController) startInputFailureBatch(lease delegateLease, failure delegateFinish) (delegatestore.Event, delegatestore.Event) {
-	failure = normalizeDelegateStartFailure(failure, "input_persist_failed", "input persistence failed", c.now())
+	failure = normalizeDelegateStartFailure(failure, delegatestore.ReasonInputPersistFailed, "input persistence failed", c.now())
 	return terminalFinishBatch(lease, failure.outcome, failure.reason, failure.endedAt, *failure.packet)
 }
 

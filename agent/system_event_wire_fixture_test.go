@@ -208,7 +208,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		Items:                    cases,
 		FailedTurn:               systemEventWireFailedTurn(t),
 		FailedTurnWithOtherError: systemEventWireFailedTurnWithOtherError(t),
-	}, "the mobile-native tests that read it")
+	}, "the AppWire package, frontend and iPhone tests that read it")
 }
 
 // systemEventWireFailedTurn is a user message and the TurnFailure entry
