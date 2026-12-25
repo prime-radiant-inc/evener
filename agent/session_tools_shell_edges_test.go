@@ -56,9 +56,9 @@ func TestShellToolResultLimitIsRaisedToTheJSONMinimum(t *testing.T) {
 
 	low := tool.NewRegistry()
 	if err := low.Register(tool.RegisteredTool{
-		Tool:  llm.Tool{Definition: tool.DefShell()},
-		Limit: schema.ToolOutputLimit{MaxChars: 1},
-		Exec:  func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "", nil },
+		Definition: tool.DefShell(),
+		Limit:      schema.ToolOutputLimit{MaxChars: 1},
+		Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "", nil },
 	}); err != nil {
 		t.Fatal(err)
 	}

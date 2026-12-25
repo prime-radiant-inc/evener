@@ -11,7 +11,7 @@ import (
 // which fails with sentinel.
 func registrarFailingFor(name string, sentinel error) func(*tool.Registry, tool.RegisteredTool) error {
 	return func(reg *tool.Registry, registered tool.RegisteredTool) error {
-		if registered.Tool.Definition.Name == name {
+		if registered.Definition.Name == name {
 			return sentinel
 		}
 		return reg.Register(registered)

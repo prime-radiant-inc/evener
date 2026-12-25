@@ -45,10 +45,11 @@ func newToolRoundSession(t *testing.T, steps ...func(llm.Request) llm.Response) 
 func registerRoundTool(t *testing.T, s *Session, name string, readOnly bool, exec func(context.Context) (any, error)) {
 	t.Helper()
 	err := s.reg.Register(tool.RegisteredTool{
-		Tool: llm.Tool{Definition: llm.ToolDefinition{
+		Definition: llm.ToolDefinition{
 			Name: name, Description: "scripted round tool",
 			Parameters: map[string]any{"type": "object", "additionalProperties": false},
-		}, ReadOnly: readOnly},
+		},
+		ReadOnly:   readOnly,
 		OmitIntent: true,
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
 			return exec(ctx)

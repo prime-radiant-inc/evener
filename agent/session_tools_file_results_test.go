@@ -99,6 +99,9 @@ func TestReadFileRejectsMalformedMediaPayloads(t *testing.T) {
 	}
 }
 
+// A PDF is not something llm.RasterMediaType can decode, so the registry
+// exempts application/pdf from raster decoding and nothing past the
+// environment looks at the bytes again.
 func TestReadFilePassesDocumentBytesThroughUndecoded(t *testing.T) {
 	h := newFileToolHarness(t)
 	doc := validPDFFixture(t)

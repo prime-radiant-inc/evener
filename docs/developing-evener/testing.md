@@ -1624,9 +1624,8 @@ downstream, `tool.dispatchedResult` exempts `application/pdf` from raster decodi
 entirely, so nothing past the environment looks at the bytes again. That
 exemption is deliberate (a PDF is not something `llm.RasterMediaType` can decode)
 and is stated as a contract next to the fixture, in
-`session_tools_core_exact_fuzz_test.go`. That file is `//go:build evenerfuzz`, so
-`make fuzz-seeds` reads it and `make test` does not; several untagged tests hold
-the same rule.
+`TestReadFilePassesDocumentBytesThroughUndecoded`
+(`session_tools_file_results_test.go`).
 
 So a document test named `*.pdf` cannot be byte-sensitive, whatever you put in it.
 The only oracle that reads the content is the same path with an extension that

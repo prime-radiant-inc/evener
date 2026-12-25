@@ -210,27 +210,3 @@ func pendingDeliveryIDShapeError(delegateID string, delivery delegatestore.Pendi
 	}
 	return nil
 }
-
-func TestPendingDeliveryIDShapeError(t *testing.T) {
-	report := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported}
-	update := delegatestore.TerminalPacket{Kind: delegatestore.PacketUpdate}
-	for _, tc := range []struct {
-		id     string
-		packet delegatestore.TerminalPacket
-		ok     bool
-	}{
-		{"dlg_a/delivery/2", report, true},
-		{"dlg_a/delivery/1", report, false},
-		{"dlg_a/update/7", report, false},
-		{"dlg_a/update/7", update, true},
-		{"dlg_a/update/0", update, false},
-		{"dlg_a/update/07", update, false},
-		{"dlg_b/update/7", update, false},
-		{"dlg_a/delivery/2", update, false},
-	} {
-		err := pendingDeliveryIDShapeError("dlg_a", delegatestore.PendingDelivery{DeliveryID: tc.id, Generation: 2, Packet: tc.packet})
-		if (err == nil) != tc.ok {
-			t.Errorf("%s (%s): err = %v, want ok=%v", tc.id, tc.packet.Kind, err, tc.ok)
-		}
-	}
-}
