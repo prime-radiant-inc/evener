@@ -23,10 +23,18 @@
    "text": "m2 [delegate 1 3000] [say]"
   },
   {
-   "at": 6550,
+   "at": 3500,
    "do": "full",
    "n": 0,
-   "for": 3000
+   "for": 3000,
+   "when": {
+    "on": "daemon",
+    "op": 0,
+    "from": "called",
+    "skip": 1,
+    "for": 2500,
+    "limit": 20000
+   }
   }
  ]
 }

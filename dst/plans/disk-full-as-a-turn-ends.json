@@ -24,6 +24,19 @@
    "text": "m1 [run 2000] [say]"
   },
   {
+   "at": 60,
+   "do": "full",
+   "n": 0,
+   "for": 4000,
+   "when": {
+    "on": "daemon",
+    "op": 0,
+    "from": "called",
+    "for": 1500,
+    "limit": 20000
+   }
+  },
+  {
    "at": 1200,
    "do": "open",
    "on": "web-2",
@@ -34,12 +47,6 @@
    "do": "open",
    "on": "expo-1",
    "chat": 1
-  },
-  {
-   "at": 2500,
-   "do": "full",
-   "n": 0,
-   "for": 4000
   },
   {
    "at": 20000,

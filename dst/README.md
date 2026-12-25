@@ -183,6 +183,8 @@ A step can wait for a moment: `Step.When` holds a process inside its n-th write
 and carries the step out there. That is how races are aimed at. With `at` it
 waits for a point in the life of a process instead (`spawned`, `listens`,
 `called`, `dying`, `dead`, see `sim/lives.go`), and nothing is held.
+Either way the step looks for its moment from its own `at` on: one that came
+earlier does not count, so put `at` before it.
 `"when":{"owed":2}` waits until two helpers are owed the end of something they
 started, which is what a daemon has to make good after a restart.
 
