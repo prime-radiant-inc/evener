@@ -512,3 +512,39 @@ func TestEveryReaderOfAnEndedClearedConversationHearsOfItsNewName(t *testing.T) 
 		})
 	}
 }
+
+// A session that a later clear replaced answers for itself alone. Its new name
+// reaches the readers of that session and no reader of the conversation, who
+// have another session open.
+func TestTheNewNameOfAReplacedSessionIsNoNewsOfItsConversation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg, sources, stateDir := clearedConversationFixture(t)
+	current := identifier.MustNewSessionID()
+	clearAgain(t, cfg, stateDir, current, 1)
+	hub := httptest.NewServer(http.HandlerFunc(newHubAppServer(testWebConfig(t, cfg), sources).ServeWebSocket))
+	t.Cleanup(hub.Close)
+	conversation, replaced := localAppRef(coldPreClearThreadID), localAppRef(coldReplacementThreadID)
+	readers := map[string]*appwire.Client{conversation: dialHubRPCInitialized(t, hub), replaced: dialHubRPCInitialized(t, hub)}
+	for ref, reader := range readers {
+		if _, err := reader.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renamer := dialHubRPCInitialized(t, hub)
+	// The conversation is renamed last, so the first change its reader hears of
+	// shows whether the other one reached it.
+	for _, rename := range []appwire.ThreadNameSetParams{{Ref: replaced, Name: "before"}, {Ref: conversation, Name: "now"}} {
+		if err := renamer.Request(ctx, appwire.MethodEvenerThreadNameSet, rename, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []appwire.ThreadNameChangedParams{
+		{ThreadID: current, Ref: conversation, Name: "now", Source: "user"},
+		{ThreadID: coldReplacementThreadID, Ref: replaced, Name: "before", Source: "user"},
+	} {
+		if got := awaitThreadNameChanged(ctx, t, want.Ref, readers[want.Ref]); got != want {
+			t.Errorf("the reader of %s first heard of %+v, want %+v", want.Ref, got, want)
+		}
+	}
+}
