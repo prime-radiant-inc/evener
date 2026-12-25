@@ -341,8 +341,8 @@ func TestDrainAsSteerReleasesTheParkedSteer(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
-	queueOneMutation(t, sess, "queued-behind", "and then this")
 	runningStartTurn(t, sess, "running-turn", "do the thing")
+	queueOneMutation(t, sess, "queued-behind", "and then this")
 	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "steer-mid-round",
 		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},
@@ -379,8 +379,8 @@ func TestPromoteQueuedAsSteerReleasesTheParkedSteer(t *testing.T) {
 	defer sess.Close()
 	serveSession(t, sess)
 
-	queueOneMutation(t, sess, "queued-behind", "and then this")
 	runningStartTurn(t, sess, "running-turn", "do the thing")
+	queueOneMutation(t, sess, "queued-behind", "and then this")
 	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "steer-mid-round",
 		Input:            []appwire.InputItem{{Type: "text", Text: "actually do it this way"}},

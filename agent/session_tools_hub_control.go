@@ -64,6 +64,11 @@ func managerParametersSchema(t reflect.Type) map[string]any {
 			if !f.IsExported() || key == "" || key == "-" || key == "managerProof" || key == "threadId" || key == "includeChildren" && t == reflect.TypeFor[appwire.SessionDeleteParams]() {
 				continue
 			}
+			if key == "clientMutationId" && t == reflect.TypeFor[appwire.ThreadForkParams]() {
+				// Optional and refused by hubs that do not announce it, which a
+				// model has no way to know.
+				continue
+			}
 			property := managerParametersSchema(f.Type)
 			if key == "kind" && t == reflect.TypeFor[appwire.ArchiveParams]() {
 				property["const"] = "session"
