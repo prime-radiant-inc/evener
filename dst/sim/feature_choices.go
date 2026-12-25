@@ -203,6 +203,9 @@ func (r *Runner) checkFallbacks() {
 		if x.Did != "balk" || x.Done || x.Model == "sim-3" || r.disturbed(x) || r.deleted(x.Session) || r.setUpBefore(x.Session) { // the last of the list may have nobody behind it
 			continue
 		}
+		if r.W.Far != nil && strings.HasPrefix(r.recordOf(x.Session), r.W.Far.Root+"/") { // that machine has its own settings, and they name no others
+			continue
+		}
 		if !slices.ContainsFunc(r.W.Provider.Calls[i+1:], func(y *Call) bool {
 			return y.Session == x.Session && y.Marker == x.Marker && y.Round == x.Round && y.Model != x.Model
 		}) {
