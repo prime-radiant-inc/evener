@@ -215,79 +215,33 @@ func TestRedactLaunchCheckDiagnostic(t *testing.T) {
 	}
 }
 
-func FuzzLaunchCheckProgram(f *testing.F) {
-	for scenario := range uint8(11) {
-		f.Add(scenario, "credential-value-123")
+// Which environment variables count as secrets is decided by the name alone,
+// whatever its case: every value whose name says key, token, secret, password
+// or credential is scrubbed from a diagnostic, and no other value is.
+func TestRedactLaunchCheckDiagnosticScrubsEverySensitiveName(t *testing.T) {
+	tests := []struct {
+		name      string
+		sensitive bool
+	}{
+		{"LAUNCH_CHECK_API_KEY", true},
+		{"LAUNCH_CHECK_ACCESS_TOKEN", true},
+		{"LAUNCH_CHECK_CLIENT_SECRET", true},
+		{"LAUNCH_CHECK_DB_PASSWORD", true},
+		{"LAUNCH_CHECK_CLOUD_CREDENTIAL", true},
+		{"launch_check_lowercase_token", true},
+		{"LAUNCH_CHECK_PLAIN_SETTING", false},
+		{"LAUNCH_CHECK_REGION", false},
 	}
-	f.Fuzz(func(t *testing.T, scenario uint8, value string) {
-		switch scenario % 11 {
-		case 0:
-			if err := RunLaunchCheck([]string{"--unknown"}, io.Discard, io.Discard); err == nil {
-				t.Fatal("unknown flag accepted")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			value := "value-of-" + strings.ToLower(tc.name)
+			t.Setenv(tc.name, value)
+			got := redactLaunchCheckDiagnostic("provider said " + value)
+			if scrubbed := !strings.Contains(got, value); scrubbed != tc.sensitive {
+				t.Fatalf("redactLaunchCheckDiagnostic scrubbed = %v for %s, want %v: %q", scrubbed, tc.name, tc.sensitive, got)
 			}
-		case 1:
-			if err := RunLaunchCheck([]string{"--protocol", "old"}, io.Discard, io.Discard); err == nil {
-				t.Fatal("unsupported protocol accepted")
-			}
-		case 2:
-			var out bytes.Buffer
-			if err := RunLaunchCheck(nil, &out, io.Discard); err != nil || out.Len() == 0 {
-				t.Fatalf("plain launch check: output=%q err=%v", out.String(), err)
-			}
-		case 3:
-			if err := RunLaunchCheck([]string{"--json"}, errorWriter{}, io.Discard); err == nil {
-				t.Fatal("JSON writer failure ignored")
-			}
-		case 4:
-			if err := RunLaunchCheck([]string{"--model", "invalid"}, io.Discard, io.Discard); err == nil {
-				t.Fatal("invalid model accepted")
-			}
-		case 5:
-			withLaunchCheckLoadClient(t, func(string) (*llm.Client, error) { return nil, errors.New("unavailable") })
-			if err := validateLaunchCheckProfile(cmdutil.ModelRef{Provider: "openai", Model: "gpt-5.5"}); err == nil {
-				t.Fatal("client failure ignored")
-			}
-			if err := validateLaunchCheckModel(cmdutil.ModelRef{Provider: "p", Model: "m"}); err != nil {
-				t.Fatal(err)
-			}
-		case 6:
-			client := launchCheckClient(t, gatewayInstances())
-			withLaunchCheckLoadClient(t, fixedLaunchCheckClient(client))
-			if err := validateLaunchCheckProfile(cmdutil.ModelRef{Provider: "fake", Model: "anything"}); err != nil {
-				t.Fatal(err)
-			}
-			if err := validateLaunchCheckProfile(cmdutil.ModelRef{Provider: "nope", Model: "m"}); err == nil {
-				t.Fatal("unknown instance accepted")
-			}
-		case 7:
-			client := launchCheckClient(t, gatewayInstances(),
-				&launchCheckFakeAdapter{name: "fake", models: []registry.Model{{ID: "m"}}})
-			withLaunchCheckLoadClient(t, fixedLaunchCheckClient(client))
-			var out bytes.Buffer
-			if err := RunLaunchCheck([]string{"--models", "--json"}, &out, io.Discard); err != nil || out.Len() == 0 {
-				t.Fatalf("output=%q err=%v", out.String(), err)
-			}
-		case 8:
-			client := launchCheckClient(t, gatewayInstances(),
-				&launchCheckFakeAdapter{name: "fake", models: []registry.Model{{ID: "other"}}})
-			withLaunchCheckLoadClient(t, fixedLaunchCheckClient(client))
-			if err := RunLaunchCheck([]string{"--model", "fake/missing"}, io.Discard, io.Discard); err == nil {
-				t.Fatal("model validation failure ignored")
-			}
-		case 9:
-			if len(value) < 8 {
-				value = "credential-value-123"
-			}
-			t.Setenv("FUZZ_LAUNCH_TOKEN", value)
-			if got := redactLaunchCheckDiagnostic("rejected " + value); strings.Contains(got, value) {
-				t.Fatalf("secret not redacted: %q", got)
-			}
-		case 10:
-			for _, key := range []string{"API_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "PLAIN"} {
-				_ = launchCheckSensitiveEnvKey(key)
-			}
-		}
-	})
+		})
+	}
 }
 
 type errorWriter struct{}

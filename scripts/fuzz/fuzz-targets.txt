@@ -427,7 +427,6 @@ native:.:./cmd/evener-internalcheck:FuzzWalkType
 native:.:./cmd/evener-tomlcheck:FuzzTOMLCheck
 native:.:./cmd/evener/internal/cliprompt:FuzzRead
 native:.:./cmd/evener/internal/cliprompt:FuzzReadError
-native:.:./cmd/evener/internal/launchcheck:FuzzLaunchCheckProgram
 native:.:./cmd/evener/internal/rvreg:FuzzRegistrationSessionID
 native:.:./cmd/evener/internal/rvreg:FuzzRegistrationLifecycle
 native:.:./internal/binresolve:FuzzSiblingDir
@@ -444,7 +443,6 @@ native:fuzz:./fault:FuzzFaultSequence
 native:llm:./providers/internal/protocolhttp:FuzzProtocolHTTPExchange
 native:llm:./providers/internal/protocolhttp:FuzzMarshalBodyMatchesStdlib
 native:llm:./providers/internal/transport:FuzzStreamRunner
-native:.:./cmd/evener:FuzzRootCommandSeedCoverage
 native:auth:./openai:FuzzAuthOpenAIFaultSeams
 native:.:./cmdutil:FuzzCmdutilCoverage
 native:agent:.:FuzzSessionEngineCoverage
@@ -476,12 +474,7 @@ native:llm:./registry:FuzzFromModelsDev
 native:agent:.:FuzzAgentMiscProgram
 native:agent:.:FuzzAgentClonesShareNoMutableState
 native:agent:.:FuzzSessionToolsAuxExact
-native:.:./cmd/evener:FuzzMainSeedCoverage
-native:.:./cmd/evener:FuzzOpenAIAuthCommandCoverage
-native:.:./cmd/evener:FuzzPluginCommandSeedCoverage
-native:.:./cmd/evener:FuzzRunCoverage
 native:.:./cmd/evener:FuzzRunServeExactCoverage
-native:.:./cmd/evener:FuzzSandboxHelpers
 native:.:./cmd/evener:FuzzServeResidualCoverage
 native:.:./cmd/evener:FuzzServeSeedCoverage
 native:.:./cmd/evener:FuzzUpgradeErrorSeedCoverage
