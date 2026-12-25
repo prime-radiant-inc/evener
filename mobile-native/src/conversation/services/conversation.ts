@@ -41,6 +41,7 @@ import {
 	acquireThreadSubscription,
 	hydrateThread,
 	isStaleCursorError,
+	RequestTimeoutError,
 	supportsForkIdempotency,
 	UnansweredForks,
 } from "@evener/appwire-client";
@@ -893,7 +894,13 @@ export function createConversationService<ReadLease = unknown>(
 		async compact() {
 			requireCap("compact", "compact");
 			const threadRef = requireRef();
-			await client.request("thread/compact/start", { ref: threadRef });
+			try {
+				await client.request("thread/compact/start", { ref: threadRef });
+			} catch (error) {
+				// The answer comes when the compaction ends, however long that
+				// takes. The thread's status shows it running and over.
+				if (!(error instanceof RequestTimeoutError)) throw error;
+			}
 		},
 
 		async clear() {

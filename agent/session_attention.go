@@ -2108,9 +2108,9 @@ func (s *Session) resetRootAttentionRetryLocked() {
 // paced retry cancelled; until the user re-engages, nothing on this rail may
 // wake the session. Pending IDs are never dropped — they stay cached for
 // unparkRootDelegateAttention to re-arm.
-// The stable-delegate drive rail is deliberately outside this park: its
-// wakes stand down at the notification admission gate, so they cost a no-op
-// cycle, never a turn.
+// The stable-delegate drive rail stands outside this park: a single wake of it
+// stands down at the notification admission gate, and its paced retry does not
+// wake while the hold stands.
 func (s *Session) parkRootDelegateAttention() {
 	s.attentionMu.Lock()
 	s.rootAttentionWake = false
@@ -2219,8 +2219,11 @@ func (s *Session) scheduleDelegateAttentionRetry() {
 		}
 		s.attentionMu.Unlock()
 
+		// A wake no turn may take is still an input: the session reports it to
+		// every client and saves it. Under a Stop's hold the retry only keeps
+		// its pace, and the first one after the release wakes.
 		runnable := s.delegateController != nil && s.delegateController.hasRunnableDelegateAttention()
-		if runnable {
+		if runnable && !s.rootAttentionRailParked() {
 			s.notify()
 		}
 		pending := s.delegateController != nil && s.delegateController.hasPendingDelegateAttention()
@@ -2292,6 +2295,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
+	divergence := s.fork.divergence
 	s.mu.Unlock()
 	if !ready || writer == nil || sessionID == "" || stateDir == "" {
 		s.attentionMu.Unlock()
@@ -2311,7 +2315,11 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 		s.attentionMu.Unlock()
 		return err
 	}
-	ids := fold.pendingIDs()
+	// Attention recorded before the divergence is owed by the session this one
+	// was copied from, which owns the delegates and jobs behind it. Here it is
+	// only history: the next turn reads and consumes it, and it starts none.
+	inherited := inheritedAttentionIDs(entries, divergence)
+	ids := slices.DeleteFunc(fold.pendingIDs(), func(id string) bool { return inherited[id] })
 	// A pending attention's model-visible turn can be missing from the
 	// resumed history: attention turns carry no fold-publication rewrite
 	// (they are deliberately excluded from the pair log — their durability
@@ -2341,6 +2349,18 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 		s.notify()
 	}
 	return nil
+}
+
+// inheritedAttentionIDs is the attention recorded in the prefix a fork or aside
+// copied from its source. divergenceTurn is schema.SessionMeta.DivergenceTurn.
+func inheritedAttentionIDs(entries *transcript.Entries, divergenceTurn int) map[string]bool {
+	ids := make(map[string]bool)
+	for i := range steeringOriginBoundary(divergenceTurn, entries.Len()) {
+		if id := entries.At(i).Turn.AttentionID; id != "" {
+			ids[id] = true
+		}
+	}
+	return ids
 }
 
 // foldDelegateAttentionEntries is the entries form of

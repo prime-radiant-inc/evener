@@ -4,9 +4,10 @@ import * as events from "../lib/events.mjs";
 import { draft, send } from "./compose.mjs";
 import * as manage from "./manage.mjs";
 import { button, editorText, enabled, find, findAll, labelOf, Page, propsAbove } from "./page.mjs";
-import { closed, composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
+import { closed, composerIn, composerOf, ended, menu, openPane, paneOf, PATIENCE, refused, routeRef, taken } from "./reach.mjs";
 import * as sessions from "./sessions.mjs";
 import { addressed, hideOverview, hideSessions, pagesShown, survey, visit } from "./screen.mjs";
+import { pendingRow } from "./view.mjs";
 
 export async function act(realm, action) {
   const page = new Page(realm);
@@ -29,6 +30,7 @@ export async function act(realm, action) {
 const PAGE = "[data-testid=activity-sidebar], [data-testid=rail]";
 const ACTIONS = {
   start,
+  form: async (page) => ended(await toForm(page)),
   open,
   leave,
   send,
@@ -39,11 +41,12 @@ const ACTIONS = {
   "remove-pending": (page, { key }) => pendingAction(page, key, /^(Remove from queue|Dismiss)$/),
   "retry-pending": (page, { key }) => pendingAction(page, key, "Retry"),
   "steer-pending": (page, { key }) => pendingAction(page, key, "Steer now"),
-  clear: (page) => send(page, { text: "/clear" }),
-  compact: (page) => send(page, { text: "/compact" }),
+  clear: (page) => command(page, "/clear"),
+  compact: (page) => command(page, "/compact"),
   ...manage.ACTIONS,
   ...sessions.ACTIONS,
   "load-older": loadOlder,
+  latest,
   press,
   visit: async (page, { page: name, more }) => {
     if (/^(overview|session) /.test(name) && !pagesShown(page.window).includes(name)) await uncover(page);
@@ -52,7 +55,17 @@ const ACTIONS = {
   notes,
   survey: async (page, { of }) => ended(await survey(page, of)),
 };
-const IN_SESSION = new Set(["send", "draft", "stop", "answer", "edit-pending", "remove-pending", "retry-pending", "steer-pending", "clear", "load-older", "notes", "compact", ...manage.IN_SESSION, ...sessions.IN_SESSION]);
+const IN_SESSION = new Set(["send", "draft", "stop", "answer", "edit-pending", "remove-pending", "retry-pending", "steer-pending", "clear", "load-older", "latest", "notes", "compact", ...manage.IN_SESSION, ...sessions.IN_SESSION]);
+
+// A person puts aside what stands in the composer while they type a command there.
+async function command(page, text) {
+  const form = composerIn(openPane(page));
+  const editor = form === null ? null : find(form, "[role=textbox]");
+  const held = editor === null ? "" : editorText(editor);
+  const result = await send(page, { text });
+  if (held !== "") await draft(page, { text: held });
+  return result;
+}
 
 // ---- moving around ----
 
@@ -162,6 +175,7 @@ async function loadOlder(page) {
 // list of labels, or { text } for a free answer.
 async function answer(page, { answers }) {
   const pane = openPane(page);
+  if (pane !== null && find(pane, "[data-ask-batch]") === null) await latest(page);
   const batch = pane === null ? null : find(pane, "[data-ask-batch]");
   if (batch === null) return refused("no question is pending");
   const { questions } = propsAbove(batch, (p) => p.batch?.questions !== undefined).batch;
@@ -201,9 +215,9 @@ async function answer(page, { answers }) {
 
 async function pendingAction(page, key, label, then) {
   const pane = openPane(page);
-  const stack = pane === null ? null : find(pane, "[data-testid=pending-row-stack]");
-  const row = stack === null ? null : [...stack.children].find((li) => propsAbove(li, (p) => p.item !== undefined && p.provisional !== undefined)?.item.id === key);
-  if (!row) return refused("no such pending row");
+  if (pane !== null && pendingRow(pane, key) === null) await latest(page);
+  const row = pane === null ? null : pendingRow(pane, key);
+  if (row === null) return refused("no such pending row");
   const control = button(row, label);
   if (control === null) return refused("the row does not offer it");
   if (!enabled(control)) return refused("the control is disabled");
@@ -211,12 +225,27 @@ async function pendingAction(page, key, label, then) {
   return then === undefined ? taken : then();
 }
 
-// Any other visible control, by test id or accessible name.
-async function press(page, { testid, label, banner }) {
-  // A message that waits has a Retry of its own.
-  const root = banner === true ? find(page.document, "[role=status][data-reason]") : page.document;
-  if (root === null) return refused("no banner");
-  const el = testid === undefined ? button(root, label) : find(page.document, `[data-testid="${testid}"]`);
+// Goes back to the end of the conversation with the button that a reader who left it is offered. It stops first at a
+// turn that failed or an agent that waits.
+async function latest(page) {
+  const offer = () => {
+    const pane = openPane(page);
+    return pane === null ? null : find(pane, "[data-testid=new-content-pill]");
+  };
+  for (let presses = 0; offer() !== null; presses++) {
+    if (presses === 5) return refused("the end does not come");
+    const kind = offer().getAttribute("data-kind");
+    await page.click(offer());
+    await page.realm.until(() => offer()?.getAttribute("data-kind") !== kind, 1000);
+  }
+  return taken;
+}
+
+// Any other visible control, by test id or accessible name. With `strip` it is the one in the status strip over the page,
+// whose words a form or a message may have on a control of its own.
+async function press(page, { testid, label, strip }) {
+  const root = strip ? find(page.document, "[role=status][data-reason]") : page.document;
+  const el = root === null ? null : testid === undefined ? button(root, label) : find(root, `[data-testid="${testid}"]`);
   if (el === null) return refused("no such control");
   if (!enabled(el)) return refused("the control is disabled");
   await page.click(el);
@@ -227,23 +256,35 @@ async function press(page, { testid, label, banner }) {
 
 // How long a person waits for a form that says it is still working out its defaults, over a slow line.
 const SETTLING = 30_000;
+
+const cardOf = (doc) => find(doc, "[data-testid=spawn-prompt-card]");
+
+// Opens the new-session form, and answers why it cannot.
+async function toForm(page) {
+  const { document: doc, realm } = page;
+  if (cardOf(doc) !== null) return null;
+  if (!(await page.click(button(doc, /^new session$/i)))) return "no New session control";
+  return (await realm.until(() => cardOf(doc) !== null, PATIENCE)) ? null : "the new-session form did not appear";
+}
+
 // Without a text it presses Start for what the form already holds.
 async function start(page, { text, images = [], host, cwd, model }) {
   const { document: doc, realm } = page;
-  const card = () => find(doc, "[data-testid=spawn-prompt-card]");
   // The form of a session that is still starting closes when the answer comes, whatever was typed into it since.
+  const card = () => find(doc, "[data-testid=spawn-prompt-card]");
   const starting = () => card() !== null && propsAbove(card(), (p) => p.draft?.fields !== undefined && p.draft?.busyRef !== undefined)?.draft.busyRef.current === true;
   if (starting() && (text === undefined || !(await realm.until(() => !starting(), SETTLING)))) return refused("abandoned");
-  if (card() === null) {
-    if (!(await page.click(button(doc, /^new session$/i)))) return refused("no New session control");
-    if (!(await realm.until(() => card() !== null, PATIENCE))) return refused("the new-session form did not appear");
-    // It opens with what an earlier start left there, and nobody types over that unseen.
-    if (text !== undefined && !["", text].includes(editorText(find(card(), "[role=textbox]")))) return refused("the form holds an earlier message");
-  }
+  const opened = card() === null;
+  const closed = await toForm(page);
+  if (closed !== null) return refused(closed);
+  // It opens with what an earlier start left there, and nobody types over that unseen.
+  if (opened && text !== undefined && !["", text].includes(editorText(find(card(), "[role=textbox]")))) return refused("the form holds an earlier message");
   if (host !== undefined) {
     const reason = await chooseHost(page, host);
     if (reason !== null) return refused(reason);
   }
+  const machine = () => find(doc, "[data-testid=spawn-host-summary]")?.textContent;
+  const chosen = machine();
   if (cwd !== undefined) {
     const shown = find(doc, "[data-testid=spawn-cwd-value]")?.getAttribute("title") ?? "";
     if (shown !== cwd) {
@@ -258,16 +299,18 @@ async function start(page, { text, images = [], host, cwd, model }) {
     const reason = await manage.chooseModel(page, find(doc, "[data-testid=spawn-model-trigger]"), model);
     if (reason !== null) return refused(reason);
   }
-  if (card() === null) return refused("the new-session form went away");
+  if (cardOf(doc) === null) return refused("the new-session form went away");
   if (images.length > 0) {
     const input = doc.querySelector("[data-pane-scaffold=spawn] input[type=file]");
     if (input === null) return refused("no attachment control");
     await page.files(input, images);
   }
-  if (text !== undefined && !(await page.type(find(card(), "[role=textbox]"), text))) return refused("the prompt is read-only");
+  if (text !== undefined && !(await page.type(find(cardOf(doc), "[role=textbox]"), text))) return refused("the prompt is read-only");
   const submit = () => find(doc, "[data-testid=spawn-submit]");
   await realm.until(() => submit() === null || enabled(submit()), PATIENCE);
   if (submit() === null || !enabled(submit())) return refused(find(doc, "[data-testid=spawn-start-reason]")?.textContent ?? "Start is disabled");
+  // The form turns to the hub's own machine when the chosen one goes offline. Nobody presses Start for that unseen.
+  if (host !== undefined && machine() !== chosen) return refused("the form has turned to another machine");
   await page.click(submit());
   return taken;
 }

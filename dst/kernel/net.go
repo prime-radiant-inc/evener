@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"simrt"
 	"sort"
 	"strconv"
@@ -238,7 +239,10 @@ func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, 
 	} else if p.On != m && n.Between != nil {
 		link = n.Between
 	}
-	for again := time.Second; link.Down || m.Off; again *= 2 { // the handshake is sent again, as TCP does
+	// On a socket file the operating system connects at once, even to a program
+	// that answers nothing. Elsewhere the handshake is sent again, as TCP does.
+	file := filepath.IsAbs(port)
+	for again := time.Second; link.Down && !file || m.Off; again *= 2 {
 		select {
 		case <-time.After(again):
 		case <-ctx.Done():

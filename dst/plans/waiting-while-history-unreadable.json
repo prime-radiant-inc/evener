@@ -1,0 +1,73 @@
+{
+ "name": "waiting-while-history-unreadable",
+ "guards": "^(refused|stuck|lost|disagree|harness)",
+ "seed": 1202,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 50,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [say]"
+  },
+  {
+   "at": 3000,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 9000,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 1
+  },
+  {
+   "at": 9500,
+   "do": "hide",
+   "on": "ios-1",
+   "mode": "offline",
+   "for": 8000
+  },
+  {
+   "at": 10000,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [wait 40000]"
+  },
+  {
+   "at": 13000,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m3 [wait 2500] [say]"
+  },
+  {
+   "at": 14000,
+   "do": "badfile",
+   "text": ".jsonl.index-",
+   "mode": "read",
+   "for": 14000
+  },
+  {
+   "at": 50000,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1
+  }
+ ],
+ "uses": [
+  "disk"
+ ]
+}

@@ -1,9 +1,7 @@
 {
  "name": "helper-start-fails-on-a-full-disk",
  "guards": "^(stuck|lost|repeated|disagree|harness)",
- "seed": 1009517,
- "yield": 5,
- "lag": 800,
+ "seed": 1140018,
  "clients": [
   {
    "id": "ios-1",
@@ -12,50 +10,35 @@
  ],
  "steps": [
   {
-   "at": 81,
+   "at": 174,
    "do": "start",
    "on": "ios-1",
    "chat": 1,
-   "text": "m1 [fail 238]"
+   "text": "m1 [say]"
   },
   {
-   "at": 2238,
+   "at": 2000,
    "do": "send",
    "on": "ios-1",
    "chat": 1,
-   "text": "m2 [crew 1001 2 10 593]"
+   "text": "m2 [crew 1001 2 0 500] [say]"
   },
   {
-   "at": 2806,
-   "do": "send",
-   "on": "ios-1",
+   "at": 2000,
+   "do": "full",
    "chat": 1,
-   "text": "m3 [say]"
-  },
-  {
-   "at": 2894,
-   "do": "send",
-   "on": "ios-1",
-   "chat": 1,
-   "text": "m4 [say]",
+   "n": 1,
+   "for": 20000,
    "when": {
     "on": "daemon",
-    "op": 16,
-    "file": "mutations/",
-    "for": 782,
-    "locks": 62,
-    "limit": 5000
+    "op": 1,
+    "file": "delegates.jsonl",
+    "after": true,
+    "limit": 20000
    }
-  },
-  {
-   "at": 3052,
-   "do": "full",
-   "n": 3897,
-   "for": 47425
   }
  ],
  "uses": [
-  "halt",
-  "turns"
+  "tree"
  ]
 }

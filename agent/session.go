@@ -839,15 +839,7 @@ type Session struct {
 	// transcriptRecorded is the recorded-entry hook installed on every writer
 	// the session attaches; guarded by mu. See SetTranscriptRecordedFunc.
 	transcriptRecorded func(transcript.Record)
-	// holdTranscriptPublications, while set, stops recordTranscriptLocked
-	// from publishing each recorded entry's length: the fold publication
-	// transaction holds every publication while it may still take its own
-	// lines back out (#1158), then publishes the one settled boundary — the
-	// published-length handoff is monotone, so an intermediate length that
-	// vanished with a retract must never reach it. Guarded by attentionMu,
-	// the door every write it gates runs under.
-	holdTranscriptPublications bool
-	transcriptFrontier         transcriptFrontierBinding
+	transcriptFrontier transcriptFrontierBinding
 	// executionFrontierMu is a leaf: the append hook never acquires Session.mu
 	// or emits while holding it. Sampling takes mu before this leaf.
 	executionFrontierMu sync.Mutex
@@ -4273,7 +4265,7 @@ func (s *Session) recordedUsage(u llm.Usage) llm.Usage {
 }
 
 // recordTranscriptLocked is the one door every session write to its transcript
-// goes through, with attentionMu held: it stamps the entry with the session's
+// but a compaction's (recordCommitLocked) goes through, with attentionMu held: it stamps the entry with the session's
 // configured model, holds a write through any door but the synced one made
 // before the writer is attached (see holdTurnUntilTranscriptReady; the synced
 // door refuses one instead), and otherwise appends through door with the given
@@ -4321,10 +4313,42 @@ func (s *Session) appendTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	s.mu.Lock()
 	s.noteRecordedLocked(rec)
 	s.mu.Unlock()
-	if rec.Recorded && !s.holdTranscriptPublications {
+	if rec.Recorded {
 		s.publishTranscriptLocked(rec.Offset + rec.Length)
 	}
 	return rec, err
+}
+
+// recordCommitLocked records a compaction's turns through the transcript's
+// commit door: all of them or none. The caller holds attentionMu and publishes
+// the recorded length.
+func (s *Session) recordCommitLocked(turns []transcript.Placed) error {
+	ready := make([]transcript.Placed, 0, len(turns))
+	for _, placed := range turns {
+		placed.Turn = s.withEntryModel(placed.Turn)
+		placed.Turn.Usage = s.recordedUsage(placed.Turn.Usage)
+		if !s.holdTurnUntilTranscriptReady(placed.Turn) {
+			ready = append(ready, placed)
+		}
+	}
+	if len(ready) == 0 {
+		return nil
+	}
+	if err := s.recordOwedResultsLocked(); err != nil {
+		return err
+	}
+	writer := s.attachedTranscript()
+	records, err := writer.RecordCommit(ready)
+	if err != nil && writer.Poisoned() {
+		// The writer refuses everything from here: a served session stops.
+		_ = s.failClosed(errTranscriptRefusesRecords())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range records {
+		s.noteRecordedLocked(rec)
+	}
+	return err
 }
 
 // withEntryModel stamps t with the model the session is configured with, so
@@ -4378,9 +4402,9 @@ func (s *Session) writeTranscriptDurableLocked(t schema.Turn) error {
 // the turn is recorded or not recorded exactly as through the durable door,
 // but a recorded turn is not fsynced on its own. It is the per-round door —
 // the assistant turn — because a turn with many tool rounds would otherwise
-// pay one fsync per round. The debt is settled by the next append that passes
-// the interval, a synced write (the turn's completion, a delivered message, a
-// terminal job result), or Close. A power crash can drop what the interval
+// pay one fsync per round. The debt is settled by the end of the interval, an
+// earlier synced write (the turn's completion, a delivered message, a terminal
+// job result), or Close. A power crash can drop what the interval
 // still covers; a process crash drops nothing handed to the OS.
 //
 // A turn whose loss a reader would see needs the durable or synced door

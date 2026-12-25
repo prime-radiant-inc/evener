@@ -130,8 +130,11 @@ places to `DIR/marks.json`; `-results` then has their counts under `hits`, by po
 
 `dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
 them, and CI does so on pull requests; every one must end without a problem. When a
-defect is fixed, add its plan here, with times instead of counted disk writes, so that
-it still means the same after the code has changed. `dst/plans/open` holds plans of
+defect is fixed, add its plan here, with times or named moments (`when` with a `file`),
+or with the kind of `line` that a write holds, instead of counted disk writes, so that it
+still means the same after the code has changed. A plan with `guards` also fails when one of its steps came to nothing: a fault
+that struck nobody, a moment that never came. `undo` names the case in
+`dst/recall` whose patch brings the defect back, if there is one. `dst/plans/open` holds plans of
 findings that somebody still works on; neither `make` nor CI runs them. `make crash-sim` searches with new
 seeds, as the nightly CI run does.
 
@@ -202,6 +205,7 @@ Everything between two programs passes through it.
 - `{"do":"upgrade","on":"hub","text":"outline"}` installs another program, which lacks what `text`
   names. Daemons that run go on as they were. `mode` says how the old hub ends, `for` how long it takes.
 - The novelty `protocol` changes the number of the protocol, so both ends must have it or neither.
+  A second machine that is too old for the hub is refused, until somebody updates it and presses Connect.
 
 The feature `past` puts conversations on the disk that older versions saved, before anything of this
 version has run there. The step is `found`:
@@ -212,6 +216,11 @@ version has run there. The step is `found`:
   ended (`endDone`, `endAsked`, `endCalled`, `endTorn`).
 - `mode` is any of `fold` (an old checkpoint), `jobs` (a job that ran, a helper of a retired kind),
   `steer` (a reminder no turn had taken) and `pin` (pinned in an index of the old form).
+
+The feature `copies` makes a second conversation of one: `{"do":"fork","chat":1,"n":2,"mode":"edit 0","text":"m5 [say]"}`.
+`n` is the number that the copy gets. `mode` is `aside` (all of it), or `edit k` or `defer k` (what comes before the
+k-th last message, which is then written anew, or not). `for` says after how long the person asks again if nothing
+has come of it. Such a request must not make another copy.
 
 ## Rules for checks
 

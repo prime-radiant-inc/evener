@@ -1,0 +1,6 @@
+{"guards": "^stuck", "seed": 1, "clients": [{"id": "ios-1", "kind": "ios"}], "uses": ["settings", "tree"], "settings": "context_strategy = \"session-log\"\n", "steps": [
+  {"at": 100, "do": "start", "on": "ios-1", "chat": 1, "text": "m1 [say]"},
+  {"at": 2000, "do": "send", "on": "ios-1", "chat": 1, "text": "m2 [crew 1001 3 14 336]"},
+  {"at": 2000, "do": "kill", "on": "daemon", "chat": 1, "when": {"on": "daemon", "op": 0, "owed": 1, "for": 0, "limit": 60000}},
+  {"at": 2160, "do": "send", "on": "ios-1", "chat": 1, "text": "m3 [ask]"}
+]}

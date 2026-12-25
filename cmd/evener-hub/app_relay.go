@@ -3,11 +3,13 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -218,24 +220,45 @@ func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 	if threadID == "" {
 		return
 	}
-	source, err := sourceForThread(r.sources, ref, threadID)
-	if err != nil {
-		return // best-effort: an unresolvable source means nothing to signal
+	broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
+		ThreadID: threadID,
+		Ref:      ref,
+	})
+}
+
+// resyncUnfencedSession tells the clients that have a session or one of its
+// delegates open that no daemon of another protocol holds it any longer. They
+// read it while it was fenced, and what they read withholds every action until
+// they read again.
+func (r *hubRelay) resyncUnfencedSession(was hubcore.LiveEntry) {
+	resync := func(ref, threadID string) {
+		broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: threadID, Ref: ref})
 	}
-	// A client subscribed under the identity its own read named: the session,
-	// or the ref of a conversation the session took over.
-	sessionKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID})
-	if err != nil {
+	resync(hubcore.LiveRowRef(was), was.SessionID)
+	stateDir := was.StateDir
+	if stateDir == "" && r.cfg.Past != nil {
+		if saved, ok := r.cfg.Past.Find(was.SessionID); ok {
+			stateDir = saved.StateDir
+		}
+	}
+	if stateDir == "" {
 		return
 	}
-	keys := []string{sessionKey}
-	if refKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref}); err == nil && refKey != sessionKey {
-		keys = append(keys, refKey)
+	delegates, err := agent.SessionOwnedDelegateIDs(r.server.Lifetime(), stateDir, was.SessionID)
+	if err != nil {
+		r.log.Warn(fmt.Sprintf("readers of the delegates of %s are not told that its daemon is gone: %v", was.SessionID, err))
 	}
-	for _, key := range keys {
-		r.server.Broadcast(key, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
-			ThreadID: threadID,
-			Ref:      ref,
-		})
+	for _, id := range delegates {
+		resync(localAppRef(id), id)
+	}
+}
+
+// broadcastLocalThread tells every client that has a local session open. A
+// client is subscribed under the identity its own read named: the session, or
+// the ref of a conversation the session took over.
+func broadcastLocalThread(server *appserver.Server, ref, threadID, method string, params any) {
+	server.Broadcast(ref, method, params)
+	if session := localAppRef(threadID); session != ref {
+		server.Broadcast(session, method, params)
 	}
 }

@@ -119,7 +119,7 @@ func (r *Runner) switchOff(lazy bool) {
 	w.Off = true
 	r.cuts = append(r.cuts, cut{"", w.Now().Microseconds()})
 	w.K.First().PowerOff(lazy, w.elsewhere)
-	r.files.startOver(w.K.First())
+	r.tookBack(w.K.First())
 }
 
 func (r *Runner) switchOn() {

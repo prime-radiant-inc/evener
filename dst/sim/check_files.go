@@ -81,10 +81,28 @@ func (l *ledger) dropped(left []string) {
 // to the page cache (transcript.Writer.SyncInterval).
 const unsynced = time.Second
 
-// startOver reads the files of a machine again after a power cut: it took back
-// records that nobody had synced, among them the newest that clients knew.
-func (l *ledger) startOver(m *kernel.Machine) {
+// tookBack notes a power cut: the disk of the machine took back records that
+// nobody had synced. A daemon that died before syncs nothing any more, so for
+// its conversation the time counts from its death.
+func (r *Runner) tookBack(m *kernel.Machine) {
+	l := &r.files
 	maps.DeleteFunc(l.w.Recorded, func(_ string, s Shown) bool { return l.w.Now()-s.At < unsynced })
+	for _, c := range r.chats() {
+		if c.ID == "" || !strings.HasPrefix(c.File, m.Root+"/") {
+			continue
+		}
+		var died time.Duration
+		for _, d := range r.Ends {
+			if d.Session == c.ID && d.Why == "died" {
+				died = time.Duration(d.At) * time.Microsecond
+			}
+		}
+		if died == 0 {
+			continue
+		}
+		r.Ends = append(r.Ends, End{c.ID, died.Microseconds(), "unsynced", c})
+		maps.DeleteFunc(l.w.Recorded, func(_ string, s Shown) bool { return s.In == c.ID && (died-s.At).Abs() < unsynced })
+	}
 	for path, b := range l.books {
 		if strings.HasPrefix(path, m.Root) {
 			b.size, b.lines = 0, nil

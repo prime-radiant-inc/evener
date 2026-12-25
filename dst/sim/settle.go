@@ -65,12 +65,14 @@ func (r *Runner) answerAll() bool {
 func (r *Runner) Settle() {
 	w := r.W
 	w.K.Trace.Note("plan", "settle", "")
+	r.settling = true
 	r.heal()
+	r.checkDues()
 	for _, p := range w.K.Procs() {
 		p.CrashNever()
 		p.FailAt(nil)
 	}
-	for w.Hub.Ending {
+	for w.Hub.Ending || w.Hub == r.leaving && !w.Hub.Exited {
 		w.Run(100*time.Millisecond, nil)
 	}
 	if w.Hub.Exited {
@@ -127,15 +129,11 @@ func (r *Runner) Settle() {
 	if r.Plan.Seed%4 == 0 {
 		r.listen(2 * time.Minute)
 	}
+	r.undone()
 }
 
-// placeUnsaved is what the Android app says when it could not save which screen
-// is open.
-const placeUnsaved = "This screen could not be saved for reopening after restart."
-
 // reopenPhones closes and opens the Android apps that keep a message to
-// themselves after their storage works again, which is case C05, or that go on
-// complaining. Those that recovered by themselves stay as they are.
+// themselves after their storage works again, or that go on complaining. Those that recovered by themselves stay as they are.
 func (r *Runner) reopenPhones() {
 	again := false
 	for _, c := range r.W.Clients {
@@ -155,17 +153,10 @@ func (r *Runner) reopenPhones() {
 		}
 		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.State == "sending" || x.State == "waiting" })
 		if stuck {
-			r.W.known("C05", c.ID+" keeps a message to itself since its storage failed")
+			r.W.fault("stuck", c.ID+" keeps a message to itself since its storage failed")
 		}
 		if len(v.Alerts) > 0 {
-			says := strings.Join(v.Alerts, "; ")
-			if v.Alerts[0] == placeUnsaved && len(v.Alerts) == 1 {
-				r.W.known("an Android phone that could not save which screen is open does not try again until somebody opens another", c.ID+": "+says)
-			} else if len(v.Alerts) == 1 && strings.HasPrefix(says, "Error code ") {
-				r.W.known("an Android phone that could not keep a Stop to send it says so until somebody presses something else", c.ID+": "+says)
-			} else {
-				r.W.fault("stuck", c.ID+" goes on warning about its storage after that works again: "+says)
-			}
+			r.W.fault("stuck", c.ID+" goes on warning about its storage after that works again: "+strings.Join(v.Alerts, "; "))
 		} else if !stuck {
 			continue
 		}
@@ -207,7 +198,7 @@ func (r *Runner) retryFirst() {
 		if v := c.Look(); v != nil && !v.Connected && !c.joined && v.Phase == "closed" {
 			r.W.known("C01", c.ID+" was started while the hub was away and waits for Retry")
 			for range 12 { // the button shows up after a while
-				taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry", "banner": true})
+				taken, _ := r.act(c, map[string]any{"do": "press", "label": "Retry", "strip": true})
 				r.W.Run(2*time.Second, nil)
 				if taken {
 					break
@@ -257,13 +248,22 @@ func (r *Runner) lookAtForms() {
 }
 
 // wake sends one more message to every conversation whose daemon died, which
-// starts it again and must finish what it had accepted.
+// starts it again and must finish what it had accepted. The address of a cleared
+// one belongs to its successor.
 func (r *Runner) wake() {
 	for _, chat := range r.chats() {
-		if chat.ID == "" || chat.Daemon == nil || !chat.Daemon.Exited {
+		if chat.ID == "" || chat.Gone != "" || chat.Daemon == nil || !chat.Daemon.Exited {
 			continue
 		}
-		r.oneMore(chat, 900+chat.Slot)
+		taken := r.oneMore(chat, 900+chat.Slot)
+		for again := 0; !taken && again < 2 && !r.W.stopped(); again++ { // what the box still held went first
+			r.W.Run(10*time.Second, nil)
+			taken = r.oneMore(chat, 900+chat.Slot)
+		}
+		if !taken {
+			x := r.Sent[len(r.Sent)-1]
+			r.W.fault("refused", fmt.Sprintf("%s takes no message for chat %d though all is quiet: %s", x.Client, chat.Slot, x.Why))
+		}
 	}
 }
 
@@ -280,8 +280,18 @@ func (r *Runner) oneMore(chat *Chat, n int) bool {
 	return r.Sent[len(r.Sent)-1].Taken
 }
 
+// endless tells whether a goal was set that no work achieves. The daemon gives
+// it up when its judge says so, which with a slow model takes long.
+func (r *Runner) endless() bool {
+	return slices.ContainsFunc(r.Plan.Steps, func(s Step) bool { return s.Do == "goal" && strings.Contains(s.Text, "[achieve 0]") })
+}
+
 func (r *Runner) settled() {
-	if !r.quiet(20*time.Second, 5*time.Minute) && !r.W.stopped() {
+	limit := 5 * time.Minute
+	if r.endless() {
+		limit = time.Hour
+	}
+	if !r.quiet(20*time.Second, limit) && !r.W.stopped() {
 		r.W.fault("busy", "still working 5 minutes after the last disturbance")
 	}
 	r.files.look()
@@ -330,12 +340,33 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 	}
 	r.W.Run(3*time.Second, nil)
 	for _, c := range r.W.Clients {
-		first := c.Look()
+		end := r.atEnd(c, chat)
 		v := r.scrollUp(c, chat)
-		if first != nil && first.Open != nil && v != nil && v.Open != nil { // what waits is at the end, and a page draws only what is on its screen
-			v.Open.Pending, v.Open.Questions = first.Open.Pending, first.Open.Questions
+		if end != nil && end.Open != nil && v != nil && v.Open != nil {
+			v.Open.Pending, v.Open.Questions = end.Open.Pending, end.Open.Questions
 		}
 		out[c.ID] = v
 	}
 	return out
+}
+
+// atEnd returns what a client shows at the end of the conversation. What waits
+// is there, and a web page draws only what is on its screen.
+func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
+	if c.Host.Kind == "web" {
+		if taken, why := r.act(c, map[string]any{"do": "latest"}); !taken {
+			r.W.fault("stuck", fmt.Sprintf("%s cannot go to the end of chat %d: %s", c.ID, chat.Slot, why))
+		}
+	}
+	v := c.Look()
+	if v == nil || v.Open == nil || c.Host.Kind == "ios" { // the iPhone says how many more wait, and sends them with the ones it shows
+		return v
+	}
+	v.Open.Pending = slices.DeleteFunc(slices.Clone(v.Open.Pending), func(x Row) bool {
+		if x.Unseen {
+			r.W.fault("hidden", fmt.Sprintf("%s keeps the message %q in chat %d as %s, but does not show it at the end", c.ID, x.Text, chat.Slot, x.State))
+		}
+		return x.Unseen
+	})
+	return v
 }

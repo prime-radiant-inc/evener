@@ -123,7 +123,9 @@ func (r *Runner) checkLists(c *Chat) {
 				add(h.ID, h.Terminal)
 			}
 			for _, i := range x.Page.Issues {
-				r.W.known("list", what+": "+i.Code)
+				if len(r.spoils) == 0 { // a list has to say so when the disk has lost a part of it
+					r.W.fault("incomplete", fmt.Sprintf("the list of the %s of chat %d leaves something out: %s", what, c.Slot, i.Code))
+				}
 			}
 			if cursor = x.Page.Next; cursor == "" {
 				return shown, true
@@ -180,12 +182,7 @@ func (r *Runner) checkLists(c *Chat) {
 	// The tree of all work leaves out what is old, but invents nothing.
 	var tree any
 	if !r.ask("evener/jobs/list", map[string]any{"ref": r.refOf(c)}, &tree) {
-		what := fmt.Sprintf("the hub does not show the tree of the work of chat %d", c.Slot)
-		if slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool { return strings.Contains(x.Message, "unusable after failed rollback") }) {
-			r.W.known(gaveUp, what)
-		} else {
-			r.W.fault("refused", what)
-		}
+		r.W.fault("refused", fmt.Sprintf("the hub does not show the tree of the work of chat %d", c.Slot))
 		return
 	}
 	shown := map[string]bool{}

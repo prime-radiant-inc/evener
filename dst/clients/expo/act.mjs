@@ -22,6 +22,7 @@ export async function act(realm, action) {
 
 const ACTIONS = {
   start,
+  form: async (phone) => ended(await toForm(phone)),
   open,
   leave,
   send: (phone, action) => (action.mode === "steer" ? steer(phone, action) : send(phone, action)),
@@ -32,7 +33,7 @@ const ACTIONS = {
   "remove-pending": (phone, { key }) => ghostAction(phone, key, ["Cancel", "Remove", "Discard", "Cancel message"]),
   "retry-pending": (phone, { key }) => ghostAction(phone, key, ["Check", "Send now"]),
   "steer-pending": (phone, { key }) => ghostAction(phone, key, ["Steer now"]),
-  clear: (phone) => send(phone, { text: "/clear" }),
+  clear,
   ...manage.ACTIONS,
   ...sessions.ACTIONS,
   "load-older": loadOlder,
@@ -63,7 +64,8 @@ async function steer(phone, { text, images }) {
   const before = new Set(ghosts(phone).map((g) => g.key));
   const result = await send(phone, { text, images });
   if (!result.taken) return result;
-  const fresh = () => ghosts(phone).find((g) => !before.has(g.key) && g.buttons.includes("steerNow"));
+  // An earlier message may get another key when the hub takes it, so the text decides too.
+  const fresh = () => ghosts(phone).find((g) => !before.has(g.key) && (text === undefined || g.text.trim() === text.trim()) && g.buttons.includes("steerNow"));
   if (!(await phone.until(() => fresh() !== undefined, PATIENCE))) return refused("the queued message offered no Steer");
   return ghostAction(phone, fresh().key, ["Steer now"]);
 }
@@ -88,6 +90,15 @@ async function loadOlder(phone) {
   phone.device.event(() => list.props.scroller.drag(0));
   await phone.settled();
   return taken;
+}
+
+// Clear is a command that one types. A person who can't send it takes it out of the composer again.
+async function clear(phone) {
+  const screen = session(phone);
+  const text = screen === null ? "" : (pane(screen, phone.realm).draft?.text ?? "");
+  const result = await send(phone, { text: "/clear" });
+  if ((!result.taken || text !== "") && session(phone) !== null) await draft(phone, { text });
+  return result;
 }
 
 // ---- questions ----
@@ -218,24 +229,30 @@ const STARTING = 30_000;
 
 const prompt = (phone) => (phone.screen === null ? null : find(phone.screen, testId("session-prompt")));
 
+// Opens the new-session form, and answers why it cannot.
+async function toForm(phone) {
+  if (prompt(phone) !== null) return null;
+  if (!(await toBoard(phone)) || phone.route === null) return "the session list is not on screen";
+  // The Board that was only just opened still connects.
+  const plus = () => find(phone.screen, testId("new-session"));
+  await phone.until(() => plus() !== null && enabled(plus()), PATIENCE);
+  const control = plus();
+  if (control === null || !enabled(control)) return control === null ? "no New session control" : "New session is disabled";
+  await phone.press(control);
+  return (await phone.until(() => prompt(phone) !== null, PATIENCE)) ? null : "the new-session form did not appear";
+}
+
 // Without a text it presses Start for what the form already holds.
 async function start(phone, { text, images = [], host, cwd, model }) {
   // A form that is starting a session already is not free for another one until that has opened or was turned down,
   // and pressing Start again there does nothing.
   const starting = () => prompt(phone) !== null && button(phone.screen, "Starting…") !== null;
   if (starting() && (text === undefined || !(await phone.until(() => !starting(), STARTING)))) return refused("abandoned");
-  if (prompt(phone) === null) {
-    if (!(await toBoard(phone)) || phone.route === null) return refused("the session list is not on screen");
-    // The Board that was only just opened still connects.
-    const plus = () => find(phone.screen, testId("new-session"));
-    await phone.until(() => plus() !== null && enabled(plus()), PATIENCE);
-    const control = plus();
-    if (control === null || !enabled(control)) return refused(control === null ? "no New session control" : "New session is disabled");
-    await phone.press(control);
-    if (!(await phone.until(() => prompt(phone) !== null, PATIENCE))) return refused("the new-session form did not appear");
-    // It opens with what an earlier start left there, and nobody types over that unseen.
-    if (text !== undefined && !["", text].includes(prompt(phone).props.value ?? "")) return refused("the form holds an earlier message");
-  }
+  const opens = prompt(phone) === null;
+  const closed = await toForm(phone);
+  if (closed !== null) return refused(closed);
+  // It opens with what an earlier start left there, and nobody types over that unseen.
+  if (opens && text !== undefined && !["", text].includes(prompt(phone).props.value ?? "")) return refused("the form holds an earlier message");
   if (host !== undefined) {
     const reason = await chooseHost(phone, host);
     if (reason !== null) return refused(reason);

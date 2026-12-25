@@ -52,7 +52,7 @@ func (w *World) AddFar() error {
 			return err
 		}
 	}
-	for _, name := range []string{"bin/ssh", "far/bin/evener", "far/bin/provider", "far/bin/sh", "far/bin/bash", "far/bin/sshd", "far/bin/login"} {
+	for _, name := range []string{"bin/ssh", "far/bin/evener", "far/bin/provider", "far/bin/sh", "far/bin/bash", "far/bin/sshd", "far/bin/login", "far/bin/bwrap"} {
 		if err := w.file(name, "#!simulated\n", 0o755); err != nil {
 			return err
 		}

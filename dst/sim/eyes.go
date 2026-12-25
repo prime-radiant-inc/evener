@@ -185,9 +185,7 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 		add("message " + m[0]) // it is back in the box
 	}
 	r.causeOf(c, g, "the older part of chat "+g.ref, v.Open.OlderError)
-	if c.failedTurn() == "" || !r.turnFailed(g.ref) {
-		r.causeOf(c, g, "chat "+g.ref, v.Open.Error)
-	}
+	r.causeOf(c, g, "chat "+g.ref, v.Open.Error)
 	above := map[string]bool{} // what a client that shows only the end of a conversation may have let go of
 	if v.Open.HasOlder {
 		for _, what := range g.order {
@@ -242,17 +240,6 @@ func saysTwice(text string) (mark string, twice bool) {
 		}
 	}
 	return "", false
-}
-
-// turnFailed says whether the model's last answer in this conversation was a
-// refusal that ended the turn.
-func (r *Runner) turnFailed(ref string) bool {
-	for _, x := range slices.Backward(r.W.Provider.Calls) {
-		if !x.Side && strings.HasSuffix(ref, ":"+x.Session) {
-			return x.failed
-		}
-	}
-	return false
 }
 
 // causeOf looks for the reason of an error that has just come up on a screen.

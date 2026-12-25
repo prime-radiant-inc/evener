@@ -50,7 +50,7 @@ func (r *Runner) call(method string, params map[string]any, done func(outcome st
 // the other, without waiting for answers. It hands on how each of them ended.
 func (r *Runner) talk(demands []demand, heard func(i int, x reply)) {
 	w := r.W
-	if r.peer == nil || r.peer.Proc.Exited {
+	if r.peer == nil || r.peer.Proc.Exited || r.versions != nil && r.versions.parted(r.peer) {
 		p, err := w.K.Start(kernel.Spec{Label: "peer", Exe: "client", Argv: []string{"client", "peer"}, Env: w.env()})
 		if err != nil {
 			w.fault("harness", fmt.Sprintf("peer: %v", err))

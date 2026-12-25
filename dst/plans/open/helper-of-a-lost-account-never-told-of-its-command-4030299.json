@@ -1,0 +1,64 @@
+{
+ "seed": 4030299,
+ "yield": 1000,
+ "lag": 800,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 12209,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m4 [crew 1001 4 14 3910 4]"
+  },
+  {
+   "at": 12209,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 2,
+   "when": {
+    "on": "daemon",
+    "op": 0,
+    "owed": 1,
+    "limit": 12000
+   }
+  },
+  {
+   "at": 12209,
+   "do": "account",
+   "on": "hub"
+  },
+  {
+   "at": 12534,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m5 [say 4 124]",
+   "hasty": true
+  },
+  {
+   "at": 12554,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 2,
+   "text": "m6 [ask]"
+  }
+ ],
+ "uses": [
+  "accounts",
+  "list",
+  "manage",
+  "settings"
+ ],
+ "settings": "context_strategy = \"compact\"\n",
+ "wake": true
+}
