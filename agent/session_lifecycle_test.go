@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1322,15 +1321,15 @@ func TestSession_QueueMutationWaitsForQueuePublicationSlot(t *testing.T) {
 	defer sess.Close()
 
 	sess.queueEventsMu.Lock()
-	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		close(started) // goroutine has started; Enqueue is about to try the mutex
 		done <- sess.Enqueue(context.Background(), "queued while publisher busy")
 	}()
 
-	<-started         // goroutine has started
-	runtime.Gosched() // yield so the goroutine can advance into Enqueue and block on queueEventsMu
+	if !awaitParkedOnAMutexIn(t, "agent.(*Session).Enqueue") {
+		sess.queueEventsMu.Unlock()
+		return
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("Enqueue completed while queue publication slot was held: %v", err)

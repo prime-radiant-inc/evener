@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -921,27 +922,87 @@ func TestCodeFSOpUnknownEncodingRefused(t *testing.T) {
 	}
 }
 
+// gatedWriteEnv holds the first gated write open until releaseWrite and records
+// every read of a gated path that begins while its write is still running. The
+// record holds however long such a read takes to finish.
 type gatedWriteEnv struct {
 	*execenv.LocalExecutionEnvironment
+	gated        []string
 	once         sync.Once
 	writeStarted chan struct{}
 	releaseWrite chan struct{}
+
+	mu       sync.Mutex
+	written  map[string]bool
+	overtook []string
+}
+
+func newGatedWriteEnv(root string, gated ...string) *gatedWriteEnv {
+	return &gatedWriteEnv{
+		LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(root),
+		gated:                     gated,
+		writeStarted:              make(chan struct{}),
+		releaseWrite:              make(chan struct{}),
+		written:                   map[string]bool{},
+	}
+}
+
+// gate runs before a write of path; the returned func marks it finished.
+func (e *gatedWriteEnv) gate(path string) func() {
+	if !slices.Contains(e.gated, filepath.Base(path)) {
+		return func() {}
+	}
+	e.once.Do(func() { close(e.writeStarted) })
+	<-e.releaseWrite
+	return func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.written[filepath.Base(path)] = true
+	}
+}
+
+func (e *gatedWriteEnv) noteRead(path string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if base := filepath.Base(path); slices.Contains(e.gated, base) && !e.written[base] {
+		e.overtook = append(e.overtook, base)
+	}
+}
+
+// requireNoOvertakingRead fails the test if a read began before the write it
+// arrived behind had finished.
+func (e *gatedWriteEnv) requireNoOvertakingRead(t *testing.T) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.overtook) != 0 {
+		t.Fatalf("reads of %v began before the earlier write finished", e.overtook)
+	}
 }
 
 func (e *gatedWriteEnv) WriteFile(path, content string) (string, error) {
-	if filepath.Base(path) == "ordered.txt" {
-		e.once.Do(func() { close(e.writeStarted) })
-		<-e.releaseWrite
-	}
+	defer e.gate(path)()
 	return e.LocalExecutionEnvironment.WriteFile(path, content)
 }
 
 func (e *gatedWriteEnv) WriteNodeFile(path string, data []byte, perm os.FileMode, explicitPerm, exclusive bool) error {
-	if filepath.Base(path) == "w.txt" || filepath.Base(path) == "w2.txt" {
-		e.once.Do(func() { close(e.writeStarted) })
-		<-e.releaseWrite
-	}
+	defer e.gate(path)()
 	return e.LocalExecutionEnvironment.WriteNodeFile(path, data, perm, explicitPerm, exclusive)
+}
+
+func (e *gatedWriteEnv) StatPath(path string) (execenv.DirEntry, error) {
+	e.noteRead(path)
+	return e.LocalExecutionEnvironment.StatPath(path)
+}
+
+func (e *gatedWriteEnv) ReadNodeFileCtx(ctx context.Context, path string) ([]byte, error) {
+	e.noteRead(path)
+	return e.LocalExecutionEnvironment.ReadNodeFileCtx(ctx, path)
+}
+
+func (e *gatedWriteEnv) ReadFileRichCtx(ctx context.Context, path string, offsetLine, limitLines *int) (string, execenv.ReadFileMeta, error) {
+	e.noteRead(path)
+	return e.LocalExecutionEnvironment.ReadFileRichCtx(ctx, path, offsetLine, limitLines)
 }
 
 // TestCodeFSOpOrderedBehindPriorWrite pins arrival-ordered read/write
@@ -952,11 +1013,7 @@ func (e *gatedWriteEnv) WriteNodeFile(path string, data []byte, perm os.FileMode
 func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	env := &gatedWriteEnv{
-		LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(root),
-		writeStarted:              make(chan struct{}),
-		releaseWrite:              make(chan struct{}),
-	}
+	env := newGatedWriteEnv(root, "ordered.txt")
 
 	readResult := make(chan codemodewire.HostResponsePayload, 1)
 	write2Result := make(chan codemodewire.HostResponsePayload, 1)
@@ -1003,6 +1060,9 @@ func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 
 				go func() {
 					<-env.writeStarted
+					// Host calls run in their own goroutines and nothing reports
+					// that a read is waiting its turn, so the write stays open
+					// for a window in which an unordered read would begin.
 					time.Sleep(40 * time.Millisecond)
 					close(env.releaseWrite)
 				}()
@@ -1044,6 +1104,7 @@ func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("run_code failed: %s", res.Output)
 	}
+	env.requireNoOvertakingRead(t)
 	hr := <-readResult
 	if !hr.OK {
 		t.Fatalf("hc_read failed: %+v", hr.Error)
@@ -1076,11 +1137,7 @@ func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 func TestCodeFSOpWriteOrdersBehindFollowingReads(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	env := &gatedWriteEnv{
-		LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(root),
-		writeStarted:              make(chan struct{}),
-		releaseWrite:              make(chan struct{}),
-	}
+	env := newGatedWriteEnv(root, "w.txt", "w2.txt")
 
 	readRaced := make(chan string, 2)
 	fsReadRes := make(chan codemodewire.HostResponsePayload, 1)
@@ -1122,6 +1179,9 @@ func TestCodeFSOpWriteOrdersBehindFollowingReads(t *testing.T) {
 
 				go func() {
 					<-env.writeStarted
+					// Host calls run in their own goroutines and nothing reports
+					// that a read is waiting its turn, so the write stays open
+					// for a window in which an unordered read would begin.
 					time.Sleep(40 * time.Millisecond)
 					close(env.releaseWrite)
 				}()
@@ -1174,6 +1234,7 @@ func TestCodeFSOpWriteOrdersBehindFollowingReads(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("run_code failed: %s", res.Output)
 	}
+	env.requireNoOvertakingRead(t)
 	select {
 	case msg := <-readRaced:
 		t.Fatal(msg)
