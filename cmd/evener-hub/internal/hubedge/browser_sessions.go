@@ -268,20 +268,20 @@ func (b *BrowserSessions) List(ctx context.Context) ([]appwire.SignInEntry, erro
 		if s.expired(now) || s.unused() && s.Name == "" {
 			continue
 		}
-		if s.unused() {
-			s.LastUsedAt = s.CreatedAt
-		}
 		if len(b.open[id]) > 0 { // a page's socket stays open for days without a new request
 			s.LastUsedAt = now
 		}
-		entries = append(entries, appwire.SignInEntry{
-			ID:         id,
-			Name:       s.Name,
-			UserAgent:  s.UserAgent,
-			CreatedAt:  s.CreatedAt.UnixMilli(),
-			LastUsedAt: s.LastUsedAt.UnixMilli(),
-			Current:    id == current,
-		})
+		entry := appwire.SignInEntry{
+			ID:        id,
+			Name:      s.Name,
+			UserAgent: s.UserAgent,
+			CreatedAt: s.CreatedAt.UnixMilli(),
+			Current:   id == current,
+		}
+		if !s.unused() {
+			entry.LastUsedAt = s.LastUsedAt.UnixMilli()
+		}
+		entries = append(entries, entry)
 	}
 	slices.SortFunc(entries, func(x, y appwire.SignInEntry) int {
 		if x.Current != y.Current {

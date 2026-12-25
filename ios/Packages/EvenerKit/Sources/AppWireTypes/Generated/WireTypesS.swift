@@ -6535,9 +6535,11 @@ public struct SignInEntry: Codable, Hashable, Sendable {
     public var name: String
     /// UserAgent is what the client called itself when it signed in.
     public var userAgent: String
-    /// CreatedAt is Unix milliseconds.
+    /// CreatedAt is Unix milliseconds: when the client signed in or, until an
+    /// approved device first connects, when it was approved.
     public var createdAt: Int
-    /// LastUsedAt is Unix milliseconds, recorded at most once a day.
+    /// LastUsedAt is Unix milliseconds, recorded at most once a day. It is zero for
+    /// an approved device that has not connected yet.
     public var lastUsedAt: Int
     /// Current marks the sign-in this connection was opened with.
     public var current: Bool

@@ -9,9 +9,11 @@ type SignInEntry struct {
 	Name string `json:"name,omitempty"`
 	// UserAgent is what the client called itself when it signed in.
 	UserAgent string `json:"userAgent"`
-	// CreatedAt is Unix milliseconds.
+	// CreatedAt is Unix milliseconds: when the client signed in or, until an
+	// approved device first connects, when it was approved.
 	CreatedAt int64 `json:"createdAt"`
-	// LastUsedAt is Unix milliseconds, recorded at most once a day.
+	// LastUsedAt is Unix milliseconds, recorded at most once a day. It is zero for
+	// an approved device that has not connected yet.
 	LastUsedAt int64 `json:"lastUsedAt"`
 	// Current marks the sign-in this connection was opened with.
 	Current bool `json:"current,omitempty"`

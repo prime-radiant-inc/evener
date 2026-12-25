@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
 import * as pageReload from "../../../shell/pageReload";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
+import { DATE_WITH_YEAR } from "./hubStamp";
 import { alertReasons, statusReasons } from "./reasonTestUtils";
 import { describeUserAgent, SignInsCard } from "./signIns";
 
@@ -67,6 +68,22 @@ test("shows a device under the name its user approved, unchanged", async () => {
   renderCard();
   await waitFor(() => row("device"));
   expect(within(row("device")).getByText(name)).toBeTruthy();
+});
+
+test("shows dates for a paired device only once it has connected", async () => {
+  const approved = Date.UTC(2026, 5, 15, 12);
+  const connected = Date.UTC(2026, 6, 20, 12);
+  const device = { name: "Kitchen Linux box", userAgent: "", createdAt: approved };
+  signIns = [here, { ...device, id: "waiting", lastUsedAt: 0 }, { ...device, id: "connected", lastUsedAt: connected }];
+  renderCard();
+  await waitFor(() => row("waiting"));
+  for (const date of [approved, connected]) {
+    expect(row("connected").textContent).toContain(DATE_WITH_YEAR.format(date));
+  }
+  for (const date of [approved, 0]) {
+    expect(row("waiting").textContent).not.toContain(DATE_WITH_YEAR.format(date));
+  }
+  expect(within(row("waiting")).getByRole("button")).toBeTruthy();
 });
 
 test("signs another browser out only after a confirmation, then reads the list again", async () => {

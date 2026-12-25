@@ -175,8 +175,8 @@ func TestPairDevice_KeepsItsApprovedNameAndEndsWhenItNeverConnects(t *testing.T)
 			t.Fatal(err)
 		}
 		for _, entry := range listThroughGuard(t, sessions, nil) {
-			if entry.Name == "" || entry.LastUsedAt != entry.CreatedAt {
-				t.Errorf("approved device that has not connected: %+v, want its name and no later use", entry)
+			if entry.Name == "" || entry.LastUsedAt != 0 {
+				t.Errorf("approved device that has not connected: %+v, want its name and no last use", entry)
 			}
 		}
 		time.Sleep(29 * 24 * time.Hour)

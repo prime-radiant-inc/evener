@@ -100,7 +100,7 @@ To dictate prompts, open **Settings → Hub** and pick a provider and transcript
 
 ## Cut off a lost browser, phone or other device
 
-Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers and devices**. **Sign out** disconnects it and anything that shares its sign-in, and cancels unused sign-in links and pairing codes it made.
+Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers and devices**. **Sign out** disconnects it and anything that shares its sign-in, and cancels unused sign-in links and pairing codes it made. A device you approved is listed even before it first connects, so you can sign that out too.
 
 Two phones that scan the same code share one sign-in. To give each its own, choose **New link** before the second one scans.
 

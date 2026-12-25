@@ -98,7 +98,11 @@ export function SignInsCard() {
                     aria-current={entry.current ? "true" : undefined}
                     label={name}
                     chips={entry.current ? <Chip>This browser</Chip> : undefined}
-                    meta={`Last used ${DATE_WITH_YEAR.format(entry.lastUsedAt)} · Signed in ${DATE_WITH_YEAR.format(entry.createdAt)}`}
+                    meta={
+                      entry.lastUsedAt === 0
+                        ? "Not connected yet"
+                        : `Last used ${DATE_WITH_YEAR.format(entry.lastUsedAt)} · Signed in ${DATE_WITH_YEAR.format(entry.createdAt)}`
+                    }
                     action={
                       <Button
                         size="sm"

@@ -184,15 +184,33 @@ function shownLink(): string {
   return link;
 }
 
+function qrModules(root: Element) {
+  return Array.from(root.querySelectorAll("path"), (path) => path.getAttribute("d"));
+}
+
+async function shownCode() {
+  const code = await screen.findByRole("img", { name: "Pairing QR code" });
+  await waitFor(() => expect(code.querySelector("svg")).not.toBeNull());
+  return qrModules(code);
+}
+
 test("gives the phone that scans the code a different sign-in from the copied link", async () => {
   countedLinks();
   renderClientsSection();
-  const code = await screen.findByRole("img", { name: "Pairing QR code" });
-  await waitFor(() => expect(code.querySelector("svg")).not.toBeNull());
+  const code = await shownCode();
   const { QRCodeSVG } = await import("qrcode.react");
-  const modules = (root: Element) => Array.from(root.querySelectorAll("path"), (path) => path.getAttribute("d"));
   const linkCode = render(<QRCodeSVG value={shownLink()} includeMargin level="M" />);
-  expect(modules(code)).not.toEqual(modules(linkCode.container));
+  expect(code).not.toEqual(qrModules(linkCode.container));
+});
+
+test("replaces both the code and the copied link for the next device", async () => {
+  countedLinks();
+  renderClientsSection();
+  const code = await shownCode();
+  const link = shownLink();
+  fireEvent.click(screen.getByRole("button", { name: "New link" }));
+  await waitFor(() => expect(shownLink()).not.toEqual(link));
+  expect(await shownCode()).not.toEqual(code);
 });
 
 function installableEvent(outcome: "accepted" | "dismissed" = "accepted") {

@@ -5732,11 +5732,13 @@ export interface SignInEntry {
    */
   userAgent: string;
   /**
-   * CreatedAt is Unix milliseconds.
+   * CreatedAt is Unix milliseconds: when the client signed in or, until an
+   * approved device first connects, when it was approved.
    */
   createdAt: number;
   /**
-   * LastUsedAt is Unix milliseconds, recorded at most once a day.
+   * LastUsedAt is Unix milliseconds, recorded at most once a day. It is zero for
+   * an approved device that has not connected yet.
    */
   lastUsedAt: number;
   /**
