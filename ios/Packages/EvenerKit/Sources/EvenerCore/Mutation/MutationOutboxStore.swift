@@ -623,18 +623,35 @@ public final class MutationOutboxStore {
         }
     }
 
-    /// Discards the person's own message that a Stop held or whose delivery
-    /// could not be confirmed. A submitting row is still owed to the hub and
-    /// is never discarded.
+    /// Discards the person's own message that has not gone out, that a Stop
+    /// held, or whose delivery could not be confirmed. A row that is out and
+    /// may still be answered is never discarded.
     @discardableResult
     public func discardUndelivered(_ clientMutationId: String, targetRef: String) throws -> Bool {
         try commit { snapshot in
             let before = snapshot.outbox.count
             snapshot.outbox.removeAll {
-                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
-                    && ($0.state == .blockedUnknown || $0.state == .canceled)
+                $0.clientMutationId == clientMutationId && $0.targetRef == targetRef && $0.isDiscardable
             }
             return snapshot.outbox.count != before
+        }
+    }
+
+    /// The person's own message still waiting to be sent, settled or shown.
+    public func waitingInput(_ clientMutationId: String, targetRef: String) -> MutationRecord? {
+        (snapshot.outbox + snapshot.accepted).first {
+            $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
+                && $0.state != .canceled && $0.displayInput != nil
+        }
+    }
+
+    /// Drops what `waitingInput` finds, whatever its delivery.
+    func withdraw(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        guard waitingInput(clientMutationId, targetRef: targetRef) != nil else { return false }
+        return try commit { snapshot in
+            snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
+            snapshot.accepted.removeAll { $0.clientMutationId == clientMutationId }
+            return true
         }
     }
 

@@ -645,6 +645,11 @@ public final class ComposerStore {
     /// with its attachments restaged, and drops the refused row.
     public func restoreRefused(_ clientMutationId: String) throws {
         guard let record = runtime.store.recovery(clientMutationId), record.targetRef == ref else { return }
+        try restore(record)
+        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
+    }
+
+    private func restore(_ record: MutationRecord) throws {
         guard record.canRestoreDraft else { throw WaitingMessageError.unavailable }
         let input = record.displayInput ?? []
         var restored: [ComposerAttachment] = []
@@ -692,7 +697,6 @@ public final class ComposerStore {
                 )
             }
         }
-        try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
     }
 
     // MARK: Waiting messages
@@ -728,19 +732,25 @@ public final class ComposerStore {
 
     // Ported from mobile-native/src/session/ghosts.ts (queueGhosts,
     // whatCanActNow, ghostActionTarget) and the queued-message handlers of
-    // mobile-native/src/screens.tsx (queuedGhostAction). Left out: edit and
-    // remove of a message still in this phone's own outbox, which the
-    // mutation runtime does not offer yet.
+    // mobile-native/src/screens.tsx (queuedGhostAction). Left out: edit of a
+    // message in this phone's own outbox that has not gone out, and edit and
+    // remove of one that is on its way.
 
     /// What `row` can be asked to do now. A queued message's actions go to
     /// the session's daemon, so none are on offer while the hub is away or the
     /// session is shut down, and none for an entry the hub gave no id or that
-    /// has left the queue. This phone's own message can only be dropped, and
-    /// only once its delivery is unknown.
+    /// has left the queue. This phone's own message can only be dropped, while
+    /// it has not gone out or once its delivery is unknown; while the hub cannot
+    /// read the session's history, it can always be taken back.
     public func actions(for row: PendingRow) -> Set<WaitingMessageAction> {
         switch row.origin {
-        case .pending:
-            return row.state == .uncertain ? [.remove] : []
+        case .pending(let clientMutationId):
+            if runtime.historyUnreadable(ref),
+               let record = runtime.store.waitingInput(clientMutationId, targetRef: ref) {
+                return record.canRestoreDraft ? [.edit, .remove] : [.remove]
+            }
+            // The row can be older than what the phone knows of its message.
+            return runtime.store.outbox(clientMutationId)?.isDiscardable == true ? [.remove] : []
         case .queue:
             guard runtime.isConnected, let thread = source.thread, !shutDownStatuses.contains(thread.status.type),
                 let entry = liveEntry(of: row, in: thread)
@@ -824,13 +834,14 @@ public final class ComposerStore {
     }
 
     /// Takes a queued message out of the queue, or drops this phone's own
-    /// message whose delivery is unknown.
+    /// message that has not gone out or whose delivery is unknown.
     public func remove(_ row: PendingRow) async throws {
         guard actions(for: row).contains(.remove) else { throw WaitingMessageError.unavailable }
         switch row.origin {
         case .pending(let clientMutationId):
             let removed = try takeBack(clientMutationId) {
-                try runtime.discardUndelivered(clientMutationId, on: ref)
+                try runtime.withdraw(clientMutationId, on: ref)
+                    || runtime.discardUndelivered(clientMutationId, on: ref)
             }
             guard removed else { throw WaitingMessageError.unavailable }
         case .queue:
@@ -850,7 +861,21 @@ public final class ComposerStore {
     /// draft before the message leaves, so a removal that fails never loses
     /// it; it then throws `movedButStillQueued`.
     public func edit(_ row: PendingRow) async throws {
-        guard actions(for: row).contains(.edit), let thread = source.thread,
+        guard actions(for: row).contains(.edit) else { throw WaitingMessageError.unavailable }
+        if case .pending(let clientMutationId) = row.origin {
+            guard var record = runtime.store.waitingInput(clientMutationId, targetRef: ref) else {
+                throw WaitingMessageError.unavailable
+            }
+            record.deliveryUncertain = record.attempted || record.state != .submitting
+            try restore(record)
+            do {
+                try takeBack(clientMutationId) { try runtime.withdraw(clientMutationId, on: ref) }
+            } catch {
+                throw WaitingMessageError.movedButStillQueued
+            }
+            return
+        }
+        guard let thread = source.thread,
             let entry = liveEntry(of: row, in: thread),
             let editable = editableDraft(at: entry.index, in: thread)
         else { throw WaitingMessageError.unavailable }
