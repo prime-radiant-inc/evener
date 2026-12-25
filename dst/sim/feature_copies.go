@@ -215,7 +215,7 @@ func (r *Runner) replied(from ask, result json.RawMessage) {
 				left = append(left, c.ID)
 			}
 		}
-		r.files.dropped(m.Deleted, left)
+		r.files.dropped(left)
 	case "thread/shutdown":
 		if source != nil {
 			r.Ends = append(r.Ends, End{source.ID, from.at, "ended", source})

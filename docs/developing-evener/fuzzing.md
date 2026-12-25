@@ -55,7 +55,7 @@ between iterations.
 
 ## Coverage
 
-`make coverage-floor` is the "how much is exercised" number; run it before
+`make coverage` is the "how much is exercised" number; run it before
 concluding a package is under-tested. For what it measures and why a
 default-gate `-cover` run answers neither "how much is covered" nor "how well
 is this tested", see [A Coverage Number Is Two Tracks, Not
@@ -339,7 +339,7 @@ them: `make fuzz`'s fixed-seed rapid replay loop (`scripts/fuzz/run-fuzz.sh`'s
 `TestJobstoreSeqFuzz` and must never read that test's now-default skip as the
 oracle failing to catch the mutation.
 
-For how this family's exclusion interacts with the coverage-floor number —
+For how this family's exclusion interacts with the coverage number —
 why a default-gate `-cover` run cannot see it, and why that's neither "how
 much is covered" nor "how well is this tested" — see [A Coverage Number Is
 Two Tracks, Not One](coverage.md#a-coverage-number-is-two-tracks-not-one) in

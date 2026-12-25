@@ -31,6 +31,7 @@ type Submission struct {
 	Why    string `json:"why,omitempty"` // why the client refused it
 	// Withdrawn is set when the user took the message back or replaced it.
 	Withdrawn string `json:"withdrawn,omitempty"`
+	leaving   bool   // it was asked back, whether or not anybody heard how that ended
 	starting  bool   // the first message of a new session
 	again     bool   // it came back to the box and was sent anew
 	text      string // as planned
@@ -725,6 +726,9 @@ func (r *Runner) pending(c *Client, s Step) {
 	if s.Do == "edit" {
 		action, how = map[string]any{"do": "edit-pending", "key": row.Key}, "edited"
 		attach(action, s.Text)
+	}
+	for _, x := range r.Sent {
+		x.leaving = x.leaving || x.Marker == was
 	}
 	done := func(taken bool, _ string) {
 		delete(r.editing, c)

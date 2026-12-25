@@ -1990,7 +1990,7 @@ describe("the checkpointed draft editor", () => {
 
     // The stale unreadable classification survives for discard to keep
     // naming the record it classified.
-    expect(() => store.getState().discardDraft()).not.toThrow(/unavailable/);
+    expect(() => store.getState().discardDraft()).not.toThrow();
 
     // Once loading succeeds again, the refresh reveals the replacement's
     // uncertainty and settles it in the same read (the hub's unchanged
@@ -2097,7 +2097,7 @@ describe("the checkpointed draft editor", () => {
     store.reset();
     expect(store.getState().storageUnavailable).toBe(true);
     expect(store.getState().draftUnreadable).toBe(true);
-    expect(() => store.getState().discardDraft()).not.toThrow(/unavailable/);
+    expect(() => store.getState().discardDraft()).not.toThrow();
     expect(drafts.stored()).toBeNull();
     expect(store.getState().draftUnreadable).toBe(false);
     expect(store.getState().storageUnavailable).toBe(false);

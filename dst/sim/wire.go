@@ -192,16 +192,22 @@ var goalState = regexp.MustCompile(`"goal":\{"objective":"(g[0-9]+) [^"]*","stat
 
 // Shown is something that a client was told is recorded.
 type Shown struct {
-	By   string
-	At   time.Duration
-	Text string // the whole message, which names the conversation
+	By string
+	In string // the conversation
+	At time.Duration
 }
 
 // recorded notes what a client was told is part of a conversation's record.
 func (w *World) recorded(c *Client, data []byte) {
+	var thread struct {
+		Params struct {
+			ID string `json:"threadId"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(data, &thread)
 	for _, m := range said.FindAll(data, -1) {
 		if _, ok := w.Recorded[string(m)]; !ok {
-			w.Recorded[string(m)] = Shown{c.ID, w.Now(), string(data)}
+			w.Recorded[string(m)] = Shown{c.ID, thread.Params.ID, w.Now()}
 		}
 	}
 }

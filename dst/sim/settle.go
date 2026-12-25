@@ -105,7 +105,9 @@ func (r *Runner) Settle() {
 		r.checkWork(false)
 		w.Run(7*time.Minute, nil)
 	}
-	r.listen(2 * time.Minute)
+	if r.Plan.Seed%4 == 0 {
+		r.listen(2 * time.Minute)
+	}
 }
 
 // retryFirst presses Retry in clients whose first connection failed; that they

@@ -1,0 +1,13 @@
+diff --git a/agent/session_client_mutation_queue.go b/agent/session_client_mutation_queue.go
+index a18163aacb..6bfbf4cf62 100644
+--- a/agent/session_client_mutation_queue.go
++++ b/agent/session_client_mutation_queue.go
+@@ -2022,7 +2022,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
+ 		// incorporation records, so the execution is promoted and settles through
+ 		// the same path an incorporated one takes -- no second append, no second
+ 		// run, and the active turn is cleared below.
+-		if pending.ExecutionState == "claimed" && pending.Method == clientMutationMethodQueue {
++		if false && pending.ExecutionState == "claimed" && pending.Method == clientMutationMethodQueue {
+ 			if claimedRecorded[clientMutationID] {
+ 				pending.ExecutionState = "incorporated"
+ 				snapshot.PendingExecutions[clientMutationID] = pending

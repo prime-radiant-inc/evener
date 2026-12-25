@@ -1,8 +1,8 @@
 // Package sessionlog provides a structured, append-only log of session actions.
 // It is the shared substrate beneath the session-namer (which records advisory
 // entries) and the session-log family of context strategies (which build
-// compaction checkpoints from logged actions). It depends only on the standard
-// library so both consumers can share it without a package cycle.
+// compaction checkpoints from logged actions). Its only Evener dependency is the
+// leaf runetrim package, so both consumers can share it without a package cycle.
 package sessionlog
 
 import (
@@ -16,6 +16,8 @@ import (
 	"sync"
 
 	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
 // maxRecordBytes is the largest single JSONL record Append will write, and the
@@ -251,7 +253,9 @@ func (l *SessionLog) EntriesRange(start, end int) []SessionLogEntry {
 }
 
 // String returns a human-readable rendering of the log for injection into
-// context, excluding advisory entries.
+// context, excluding advisory entries. Each entry renders as exactly one line:
+// its fields are model-written, so a line break in one is flattened rather
+// than starting a line of its own in the text the log is injected into.
 func (l *SessionLog) String() string {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -272,9 +276,9 @@ func (l *SessionLog) String() string {
 		// Format: "Turn 47 [edit_file] success: Modified auth middleware..."
 		fmt.Fprintf(&sb, "Turn %d [%s] %s: %s",
 			entry.Turn,
-			entry.Action,
-			entry.Outcome,
-			entry.Summary)
+			runetrim.OneLine(entry.Action),
+			runetrim.OneLine(entry.Outcome),
+			runetrim.OneLine(entry.Summary))
 		wrote = true
 	}
 

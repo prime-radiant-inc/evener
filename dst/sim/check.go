@@ -428,7 +428,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 			w.fault("hidden", fmt.Sprintf("message %s of %s waits in the journal of chat %d, but no client shows it", s.Marker, s.Client, s.Chat))
 		} else if c := r.client(s.Client); s.starting && s.Taken && saved[s.Marker] == 0 && kept[s.Marker] == "" && c.Host.Kind == "web" && c.Boot != s.boot {
 			w.known("C02", fmt.Sprintf("message %s was lost with the page of %s, which was starting a session with it", s.Marker, s.Client))
-		} else if s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && kept[s.Marker] == "" {
+		} else if s.Taken && s.Withdrawn == "" && !s.leaving && saved[s.Marker] == 0 && kept[s.Marker] == "" {
 			w.fault("lost", fmt.Sprintf("message %s, taken by %s for chat %d, is neither saved nor shown", s.Marker, s.Client, s.Chat))
 		}
 		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) {

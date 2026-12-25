@@ -1,0 +1,12 @@
+diff --git a/agent/internal/sessionlog/sessionlog.go b/agent/internal/sessionlog/sessionlog.go
+index 6547266378..1057df9385 100644
+--- a/agent/internal/sessionlog/sessionlog.go
++++ b/agent/internal/sessionlog/sessionlog.go
+@@ -180,6 +180,7 @@ func marshalEntry(entry SessionLogEntry, marshal func(any) ([]byte, error)) ([]b
+ }
+ 
+ func encodeRecord(data []byte, tornTail bool) []byte {
++	tornTail = false
+ 	record := make([]byte, 0, len(data)+2)
+ 	if tornTail {
+ 		// Terminate the torn tail so the new record starts on its own line.

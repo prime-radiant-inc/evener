@@ -12,7 +12,7 @@ import (
 // daemonFiles and hubFiles are parts of the paths of what these save.
 var (
 	daemonFiles = []string{
-		"transcript.jsonl", "mutations/", ".meta.json", "jobs.jsonl", "delegates.jsonl", ".log.jsonl", "tasks/",
+		"transcript.jsonl$", "mutations/", ".meta.json", "jobs.jsonl", "delegates.jsonl", ".log.jsonl", "tasks/",
 		".jsonl.index-", ".boot-generation", ".attention",
 	}
 	hubFiles   = []string{"creations/", ".meta.json", ".jsonl.index-", "index.db", "/run/", "hostops/"}

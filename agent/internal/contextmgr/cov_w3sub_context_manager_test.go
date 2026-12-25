@@ -14,7 +14,7 @@ import (
 
 // w3subCommunicateTurn builds an assistant turn carrying a single communicate
 // tool call with an explicit end_turn flag and message, so the summarizer's
-// per-turn extraction can be driven through its Agent Message / Agent Status /
+// per-turn extraction can be driven through its Agent Reply / Agent Status /
 // empty-message arms deterministically.
 func w3subCommunicateTurn(endTurn bool, message string) schema.Turn {
 	raw, _ := json.Marshal(map[string]any{"message": message, "end_turn": endTurn})

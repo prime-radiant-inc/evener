@@ -1076,7 +1076,7 @@ extension WireNotification where Params == ThreadVisionModelChangedParams {
 }
 
 extension WireNotification where Params == WarningParams {
-    /// Non-fatal diagnostic. Also used for cancelled turns and relay-attach failures.
+    /// Non-fatal diagnostic. Also used for cancelled turns.
     public static var warning: WireNotification<WarningParams> { WireNotification<WarningParams>("warning") }
 }
 

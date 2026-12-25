@@ -123,7 +123,7 @@ func TestHubProberDelegateUsesDescendantSessionsNotDetailedJobs(t *testing.T) {
 	}
 }
 
-func fuzzScenarioStatusProber_Success(t *testing.T) {
+func TestStatusProber_Success(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{sessionID: "01SESS001", state: appwire.ThreadStatusIdle})
 	got := prober.Probe(entry)
 	if !got.OK {
@@ -137,14 +137,14 @@ func fuzzScenarioStatusProber_Success(t *testing.T) {
 	}
 }
 
-func fuzzScenarioStatusProber_NetworkFailure(t *testing.T) {
+func TestStatusProber_NetworkFailure(t *testing.T) {
 	p := &StatusProber{Timeout: 100 * time.Millisecond}
 	if p.Probe(rendezvous.Entry{Endpoint: "ws://127.0.0.1:1/rpc"}).OK { // port 1 not listening
 		t.Fatal("expected ok=false on closed port")
 	}
 }
 
-func fuzzScenarioStatusProber_BadJSON(t *testing.T) {
+func TestStatusProber_BadJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -160,7 +160,7 @@ func fuzzScenarioStatusProber_BadJSON(t *testing.T) {
 	}
 }
 
-func fuzzScenarioStatusProberSendsHubTokenBearer(t *testing.T) {
+func TestStatusProberSendsHubTokenBearer(t *testing.T) {
 	const token = "secret-token"
 	srv := server.NewServer(server.ServerConfig{HubToken: token})
 	setAppIdentity(t, srv, "local", "01SESS001")
@@ -187,7 +187,7 @@ func fuzzScenarioStatusProberSendsHubTokenBearer(t *testing.T) {
 	}
 }
 
-func fuzzScenarioStatusProber_NonOKStatus(t *testing.T) {
+func TestStatusProber_NonOKStatus(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
 	p := &StatusProber{Timeout: 100 * time.Millisecond, client: srv.Client()}
@@ -197,7 +197,7 @@ func fuzzScenarioStatusProber_NonOKStatus(t *testing.T) {
 	}
 }
 
-func fuzzScenarioStatusProber_DecodesPendingAsk(t *testing.T) {
+func TestStatusProber_DecodesPendingAsk(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "01A", state: appwire.ThreadStatusAwaiting,
 		source: wireProbeEnvelopeSource{askPending: true},
@@ -211,7 +211,7 @@ func fuzzScenarioStatusProber_DecodesPendingAsk(t *testing.T) {
 // The probe keeps the blocked cards themselves, in the order the daemon raised
 // them, beside the flag: a row names the oldest card's action and target, and
 // the hub's own list rows hand the cards on to a controller hub.
-func fuzzScenarioStatusProber_DecodesPendingEscalation(t *testing.T) {
+func TestStatusProber_DecodesPendingEscalation(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "01A", state: appwire.ThreadStatusActive,
 		source: wireProbeEnvelopeSource{escalations: []appwire.SandboxEscalationRequested{
@@ -232,14 +232,14 @@ func fuzzScenarioStatusProber_DecodesPendingEscalation(t *testing.T) {
 	}
 }
 
-func fuzzScenarioStatusProber_AbsentPendingAskDecodesFalse(t *testing.T) {
+func TestStatusProber_AbsentPendingAskDecodesFalse(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{sessionID: "01A", state: appwire.ThreadStatusActive})
 	if prober.Probe(entry).PendingAsk {
 		t.Fatal("absent AppWire ask state must project false")
 	}
 }
 
-func fuzzScenarioStatusProber_DecodesRunningSubagentIDs(t *testing.T) {
+func TestStatusProber_DecodesRunningSubagentIDs(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "parent", state: appwire.ThreadStatusIdle,
 		descendants: map[string]string{"child-b": appwire.ThreadStatusActive, "child-a": appwire.ThreadStatusActive},
@@ -254,9 +254,7 @@ func fuzzScenarioStatusProber_DecodesRunningSubagentIDs(t *testing.T) {
 	}
 }
 
-func TestProbeRunningSubagent(t *testing.T) { fuzzScenarioStatusProber_DecodesRunningSubagentIDs(t) }
-
-func fuzzScenarioStatusProber_DecodesRunningSubagentStates(t *testing.T) {
+func TestStatusProber_DecodesRunningSubagentStates(t *testing.T) {
 	prober, entry := startProbeDaemon(t, probeDaemonConfig{
 		sessionID: "parent", state: appwire.ThreadStatusIdle,
 		descendants: map[string]string{"child-a": appwire.ThreadStatusIdle, "child-b": appwire.ThreadStatusAwaiting},
@@ -272,10 +270,6 @@ func fuzzScenarioStatusProber_DecodesRunningSubagentStates(t *testing.T) {
 	if !reflect.DeepEqual(result.RunningSubagentStates, wantStates) {
 		t.Fatalf("running subagent states = %v, want %v", result.RunningSubagentStates, wantStates)
 	}
-}
-
-func TestProbeRunningSubagentStates(t *testing.T) {
-	fuzzScenarioStatusProber_DecodesRunningSubagentStates(t)
 }
 
 // A listed child thread now carries its own watches; the prober must record them

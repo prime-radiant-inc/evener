@@ -1,0 +1,111 @@
+package agent
+
+import (
+	"errors"
+	"testing"
+
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
+
+// restoreSideEffectFaultPoints are the steps that settle a resumed session's
+// jobs, watches and notifications. A resume runs them inline, or a caller that
+// deferred them runs them later through runDeferredRestoreSideEffects.
+var restoreSideEffectFaultPoints = []string{
+	"reconcile_lost_jobs",
+	"recover_terminal",
+	"watch_end_notices",
+	"retry_watch_sends",
+	"arm_notifications",
+	"recover_notifications",
+}
+
+func failInitAt(want string, err error) func(string) error {
+	return func(point string) error {
+		if point == want {
+			return err
+		}
+		return nil
+	}
+}
+
+// restoreWithInitFault resumes a session that has no transcript yet.
+func restoreWithInitFault(t *testing.T, deferSideEffects bool, fault func(string) error) (*Session, error) {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	meta := schema.SessionMeta{
+		ID:        "01JSESSIONINITFAULT000000001",
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    (SessionConfig{MaxSubagentDepth: 1}).toSnapshot(),
+	}
+	sess, err := RestoreSessionFromMetaWithConfig(client, NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{
+			StateDir:                t.TempDir(),
+			deferRestoreSideEffects: deferSideEffects,
+			testOnly:                testConfig{skipGitSnapshot: true, noSyncJobStore: true, sessionInitFault: fault},
+		})
+	if sess != nil {
+		t.Cleanup(sess.Close)
+	}
+	return sess, err
+}
+
+// A failed start step stops the session from starting: a session missing its
+// job manager, agents, plugins or tools is never handed to the caller.
+func TestNewSession_StartStepFailureIsReturned(t *testing.T) {
+	t.Parallel()
+	for _, point := range []string{"new_job_manager", "builtin_agents", "init_plugins", "register_core_tools"} {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			injected := errors.New("injected " + point)
+			client := llm.NewClient()
+			client.Register(&fakeAdapter{name: "openai"})
+			sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+				MaxSubagentDepth: 1,
+				testOnly:         testConfig{skipGitSnapshot: true, sessionInitFault: failInitAt(point, injected)},
+			})
+			if sess != nil {
+				t.Cleanup(sess.Close)
+			}
+			if !errors.Is(err, injected) || sess != nil {
+				t.Fatalf("NewSession = (%p, %v), want no session and the injected fault", sess, err)
+			}
+		})
+	}
+}
+
+// A resume that cannot create its transcript, or cannot settle its jobs and
+// notifications, fails closed instead of running untracked.
+func TestRestoreSession_StepFailureIsReturned(t *testing.T) {
+	t.Parallel()
+	for _, point := range append([]string{"restore_new_transcript"}, restoreSideEffectFaultPoints...) {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			injected := errors.New("injected " + point)
+			sess, err := restoreWithInitFault(t, false, failInitAt(point, injected))
+			if !errors.Is(err, injected) || sess != nil {
+				t.Fatalf("restore = (%p, %v), want no session and the injected fault", sess, err)
+			}
+		})
+	}
+}
+
+func TestRunDeferredRestoreSideEffects_StepFailureIsReturned(t *testing.T) {
+	t.Parallel()
+	for _, point := range restoreSideEffectFaultPoints {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			injected := errors.New("injected " + point)
+			sess, err := restoreWithInitFault(t, true, failInitAt(point, injected))
+			if err != nil {
+				t.Fatalf("restore with deferred side effects: %v", err)
+			}
+			if err := sess.runDeferredRestoreSideEffects(); !errors.Is(err, injected) {
+				t.Fatalf("deferred side effects = %v, want the injected fault", err)
+			}
+		})
+	}
+}

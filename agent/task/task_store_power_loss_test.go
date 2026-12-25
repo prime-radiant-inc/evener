@@ -57,7 +57,7 @@ func TestReplacingADamagedTaskListKeepsTheDamagedFile(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fs := afero.NewMemMapFs()
-			path := filepath.Join("/state", "tasks", "session.json")
+			path := filepath.FromSlash("/state/tasks/session.json")
 			if err := afero.WriteFile(fs, path, damaged, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +103,7 @@ func TestAnIntactTaskListIsNeverReplaced(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fs := afero.NewMemMapFs()
-			path := filepath.Join("/state", "tasks", "session.json")
+			path := filepath.FromSlash("/state/tasks/session.json")
 			if err := afero.WriteFile(fs, path, []byte(saved), 0o644); err != nil {
 				t.Fatal(err)
 			}

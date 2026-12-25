@@ -257,11 +257,11 @@ func TestBuildSummarizePrompt_RendersUserAndSteering(t *testing.T) {
 		{Kind: schema.TurnSteering, Message: llm.User("be careful with deletes")},
 	}
 	out := buildSummarizePrompt(turns)
-	if !strings.Contains(out, "User: ") {
-		t.Error("prompt missing the User: line")
+	if readHelperPromptLayout(out).count("User") != 1 {
+		t.Error("prompt missing the User entry")
 	}
-	if !strings.Contains(out, "System: be careful with deletes") {
-		t.Error("prompt missing the steering System: line")
+	if !strings.Contains(out, helperEntry("System", "be careful with deletes")) {
+		t.Error("prompt missing the steering System entry")
 	}
 	if !strings.Contains(out, "...") {
 		t.Error("long user text was not truncated")

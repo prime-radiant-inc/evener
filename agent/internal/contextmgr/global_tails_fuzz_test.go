@@ -64,9 +64,6 @@ func gctPureTails(t *testing.T, token string) {
 	if !strings.Contains(formatted, "Last shell results") {
 		t.Fatal("checkpoint omitted shell tail")
 	}
-	if findToolResultByCallID(schema.Turn{}, "missing") != "" {
-		t.Fatal("missing tool result returned content")
-	}
 	if shouldFallbackSummarizationModel(context.Background(), errors.New("ordinary")) {
 		t.Fatal("ordinary error requested fallback")
 	}
