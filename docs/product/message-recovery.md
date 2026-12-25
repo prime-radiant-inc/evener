@@ -944,7 +944,7 @@ message as not confirmed, not as refused:
   text back. What is sent then is a new message.
 - A message whose only attempt was refused was not sent, and its row says so with
   the reason, also when the message was parked while that attempt was out. An
-  attempt that a busy hub or an absent machine turned away does not count.
+  attempt that a busy hub turned away does not count.
 - A refused Stop keeps its reason, because pressing Stop again runs nothing twice.
 
 The recovery row keeps this in the state it already has: `blockedUnknown` when an
