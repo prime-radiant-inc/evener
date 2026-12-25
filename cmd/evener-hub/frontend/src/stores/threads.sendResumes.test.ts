@@ -181,6 +181,36 @@ test("a second send while the Send-resumes drive is in flight parks and rides th
   expect(parked.filter((record) => record.method === "turn/start")).toHaveLength(2);
 });
 
+// A message written behind a waiting one goes out as a queued message. Nothing
+// else would bring the session back, so it resumes it as a Send does.
+test("a queued message on a Send-resumes ref parks and drives the resume", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  const ref = "local:queue-fenced";
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "notLoaded" },
+      evener: {
+        ref,
+        capabilities: { ...CAPABILITIES, send: false },
+        mutationStateAuthoritative: false,
+        resumeRequired: true,
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  await threadsStore.getState().ensureThread(ref);
+  const resumeRequested = nextHandledRequest(fake, "thread/resume", () => new Promise<never>(() => {}));
+  await threadsStore.getState().queue(ref, "behind the waiting one");
+  await resumeRequested;
+  expect(fake.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
+  expect((await storage.listOutbox(ref)).map((record) => record.method)).toEqual(["turn/queue"]);
+  // The session's first read still refreshes the projection, which would start
+  // the storage runtime again after the reset.
+  await flushPendingTurnsProjectionForTests();
+});
+
 // The parked rows keep their FIFO order when the resume drains them: the ref's
 // sequence allocations are re-used in the order they were made, so the first
 // pressed message is the first turn/start on the wire.

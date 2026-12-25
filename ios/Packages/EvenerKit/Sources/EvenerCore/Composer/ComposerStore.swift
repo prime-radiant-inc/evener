@@ -606,7 +606,7 @@ public final class ComposerStore {
     }
 
     private func verb(for decision: SendQueueDecision) throws -> ComposerVerb {
-        guard let verb = ComposerVerb(decision) else { throw ComposerSubmitError.unavailable }
+        guard let verb = ComposerVerb(decision, recovery: recovery) else { throw ComposerSubmitError.unavailable }
         return verb
     }
 

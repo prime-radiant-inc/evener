@@ -1766,6 +1766,9 @@ func (w *WebServer) navigationSubagentParent(ctx context.Context, ref string) (p
 			}
 		}
 	}
+	if entry, ok := derivedEntryForRead(ctx, w.cfg, appwire.ThreadReadParams{ThreadID: id}); ok {
+		return entry.Row().ParentSessionID, "subagent", nil
+	}
 	return "", "", nil
 }
 

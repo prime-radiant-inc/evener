@@ -18,6 +18,11 @@ func localHTMLDisplay(ctx context.Context, cfg hubcore.WebConfig, p appwire.HTML
 	}
 	root := sessionStateDir(ctx, cfg, p.SessionID)
 	if root == "" {
+		if entry, ok := derivedEntryForFollowUp(ctx, cfg, appwire.ThreadReadParams{ThreadID: p.SessionID}); ok {
+			root = entry.StateDir
+		}
+	}
+	if root == "" {
 		return zero, appwire.ResourceNotFound("session unavailable")
 	}
 	d, source, err := htmlapps.ReadRecorded(ctx, root, p.SessionID, p.DisplayID)
