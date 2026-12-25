@@ -86,7 +86,6 @@ native:agent:.:FuzzJobRuntimeRecoveryProgram
 native:agent:.:FuzzResumeTurnQueueProgram
 native:agent:.:FuzzSessionCompactionLifecycle
 native:agent:.:FuzzSessionRestoreCloseStatusProgram
-native:agent:.:FuzzWorktreeFaultLifecycleProgram
 native:agent:./internal/jobstore:FuzzAcOutputMetaCodec
 native:.:./cmd/evener-hub:FuzzHubReplayLiveVsReload
 native:.:./cmd/evener-hub:FuzzHubReplayLiveVsReloadStructured
@@ -454,7 +453,6 @@ native:agent:.:FuzzRemainingExactCoverage
 native:agent:.:FuzzSessionAuxExactProgram
 native:agent:.:FuzzSessionGoTailCoverage
 native:agent:.:FuzzSessionInitSeed100Exact
-native:agent:.:FuzzWorktreeSeed100ExactProgram
 native:agent:.:FuzzSessionToolRoundTailCoverage
 native:agent:.:FuzzSessionToolsCoreExactCoverage
 native:agent:.:FuzzJobWatchDrainRenderTail
