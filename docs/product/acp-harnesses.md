@@ -403,8 +403,9 @@ text only. They pass a leading slash through: `/goal inspect the project` is a
 prompt for the harness. Use the session menu for Evener actions. If a draft
 already contains an attachment, it stays visible until you remove it; then you
 can send the text. Active input offers Queue and Steer: a queued message opens
-the next turn after the harness finishes its current one, and steering rides
-that boundary in the same prompt. A fresh start, queue, steer, drain or promote
+the next turn after the harness finishes its current one, and a steer goes in at
+the same boundary: in the prompt of the message queued before it, or in one of
+its own ahead of the messages queued after it. A fresh start, queue, steer, drain or promote
 releases any Stop holds; Stop parks both the queue and pending steering until
 then. Native goals, jobs, and actions outside the harness's observed surface
 are outside this contract, and an opted-in root gains the MCP tools and
