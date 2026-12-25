@@ -1399,15 +1399,14 @@ func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadP
 	return o.readCore(ctx, params, capture, false)
 }
 
-// delegateOwnerPID names the daemon that lists the local thread of a read as a
+// delegateServer names the daemon that has listed the local thread of a read as a
 // delegate it serves, or 0.
-func delegateOwnerPID(cfg hubcore.WebConfig, params appwire.ThreadReadParams) int {
+func delegateServer(cfg hubcore.WebConfig, params appwire.ThreadReadParams) int {
 	childID, local := localPastThreadID(params)
 	if !local || cfg.Roster == nil {
 		return 0
 	}
-	entry, _ := cfg.Roster.SubagentOwner(childID)
-	return entry.PID
+	return cfg.Roster.SubagentServer(childID)
 }
 
 func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture, directSnapshot bool) (appwire.ThreadReadResponse, error) {
@@ -1447,7 +1446,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			}
 		}
 	}
-	owner := delegateOwnerPID(cfg, params)
+	server := delegateServer(cfg, params)
 	savedRead := func(savedParams appwire.ThreadReadParams, liveErr error) (appwire.ThreadReadResponse, bool, error) {
 		response, ok, err := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, liveErr), func(options *transcriptWindowPackOptions) {
 			o.retainCanonicalWindowOptions(options)
@@ -1457,7 +1456,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// listing in between told everybody but this client. A daemon that the
 		// read already knew says nothing new: its refusal must not make the
 		// client read again for ever.
-		if now := delegateOwnerPID(cfg, params); ok && err == nil && params.Subscribe && now != 0 && now != owner {
+		if now := delegateServer(cfg, params); ok && err == nil && params.Subscribe && now != 0 && now != server {
 			childID, _ := localPastThreadID(params)
 			ref := localAppRef(childID)
 			appserver.LeadSubscription(ctx, ref, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{ThreadID: childID, Ref: ref})
