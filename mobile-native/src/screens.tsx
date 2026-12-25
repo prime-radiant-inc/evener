@@ -44,6 +44,7 @@ import {
 	delegateTiming,
 	errorText,
 	formatQuoteBlock,
+	harnessFailedTitle,
 	hasForeignHarness,
 	latestTurnId,
 	mergeDraftText,
@@ -2050,9 +2051,9 @@ function ConversationScreenView({
 	const reconnectHarness = conversation != null && needsHarnessReconnect(conversation);
 	// A failed harness generation serves a read-only transcript and names the
 	// reason in the envelope's failure title; the bar explains it in the
-	// composer's place because no input can reach that generation.
-	const harnessFailed =
-		conversation != null && conversation.status.type === "systemError" && !!conversation.failureTitle;
+	// composer's place because no input can reach that generation. A native
+	// session's failed turn is explained by its transcript instead.
+	const harnessFailure = conversation ? harnessFailedTitle(conversation) : undefined;
 	// Each diagnostic source keys its own details, so a report that replaces
 	// another in the reconnect bar mounts fresh with its disclosure closed.
 	const savedHarnessFailure = conversation?.harnessFailure ? (
@@ -4240,9 +4241,9 @@ function ConversationScreenView({
 									savedHarnessFailure
 								)}
 							</>
-						) : harnessFailed ? (
+						) : harnessFailure ? (
 							<>
-								<SessionNotice kind="harnessFailed" busy={false} text={conversation.failureTitle} />
+								<SessionNotice kind="harnessFailed" busy={false} text={harnessFailure} />
 								{savedHarnessFailure}
 							</>
 						) : null}

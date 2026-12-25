@@ -361,6 +361,23 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(field(tree)).toBeUndefined();
 	});
 
+	// A native session resting on an ordinary failed turn carries the same
+	// envelope title. Its transcript shows that failure, and no harness failed.
+	it.each([undefined, "evener"])("a native session's failed turn is not a harness failure (%s)", async (runtime) => {
+		const ref = "ref-native-failed-turn";
+		const served = thread(ref, "idle");
+		if (runtime !== undefined) served.evener.harness = runtime;
+		Object.assign(served, { status: { type: "systemError" } });
+		Object.assign(served.evener, {
+			capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+			failure: { title: "FAILURE-TITLE-MARKER" },
+		});
+		const { tree } = await mount(served);
+		await settle();
+		expect(field(tree)).toBeUndefined();
+		expect(markers(tree, "session-notice")).toEqual([]);
+	});
+
 	it("shows a failed harness generation's diagnostic", async () => {
 		const ref = "ref-acp-harness-failed-diagnostic";
 		const served = thread(ref, "idle");
