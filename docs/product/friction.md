@@ -66,6 +66,7 @@ and should not be presented as reproduced production incidents.
 | [H13](#h13-wind-down-for-an-incompatible-session-daemon) | Medium | A fenced session's active work can only be moved by an immediate kill | S08 |
 | [H14](#h14-the-rest-of-an-item-on-another-hub-after-a-clear) | Low | An assistant cannot load the rest of a long item from a cleared conversation on another host | S07, S10 |
 | [H15](#h15-empty-list-until-a-host-attaches-again) | Low | After a hub restart another machine's sessions are missing from the list for some seconds | S02, S06, S07 |
+| [H16](#h16-a-connection-for-every-page-read-from-an-older-daemon) | Low | Reading a busy session of an older daemon opens a connection for every page | S07, S08 |
 | [T01](#t01-tool-call-parking) | High | Repeated failure parks an operation even after the dependency heals | S14 |
 | [T02](#t02-mcp-initial-discovery-recovery) | High (resolved) | An initially unavailable MCP server contributes no tools until the session redials it at a round boundary | S18, S19 |
 | [T04](#t04-read-only-directory-symlinks) | Medium (deferred) | A derived read-only delegate cannot browse an allowed target through a symlink | S12, S14 |
@@ -1254,6 +1255,32 @@ sessions follow, in the place where they stood.
 
 **When discussed.** Record what the list shows between the start of the hub and
 the first answer of the host, and how that differs from a host that stays away.
+
+### H16 A connection for every page read from an older daemon
+
+**Current behavior.** The hub opens a new connection to a session's daemon for
+every call that a read makes, and closes it afterwards. A daemon that cannot
+answer a window in one response makes the hub walk its older pages, one call
+each. Several pages open on a busy session then cost many short connections, and
+the daemon projects its transcript again for each of them. The content is right;
+the cost is processor time and memory churn on the machine that runs the session.
+
+**Evidence.** `withClientCallMapper` in
+[local_daemon.go](../../cmd/evener-hub/internal/appsource/local_daemon.go) dials,
+initializes and closes around each call; `localDaemonHiddenHistory` in
+[source.go](../../cmd/evener-hub/internal/appsource/source.go) makes one
+`ListTurns` call per page, each after the one before. In a simulated run with an
+older daemon and 58 background jobs that finished within seconds, about 175 reads
+by clients became 978 connections to one daemon, up to 413 of them within one
+simulated second.
+
+**Discuss.** Whether the calls of one page walk share a connection: they follow
+one another, so nothing in the walk itself needs more than one. Whether reads of
+the same session that arrive together also share one answer needs its own look,
+because each reader names the history it already holds.
+
+**When discussed.** Record the accepted behavior with its acceptance scenario
+here.
 
 ## Agent capabilities and terminal workflow
 
