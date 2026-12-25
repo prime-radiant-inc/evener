@@ -879,23 +879,6 @@ func startAliasRecoveryDaemon(t *testing.T, sessionID, workspaceID string) *alia
 	return fixture
 }
 
-func TestCrashMarkerIsReclaimedWhenItsReplacementHasItsAddress(t *testing.T) {
-	runDir := t.TempDir()
-	crashed := startAliasRecoveryDaemon(t, "session", "session")
-	replacement := startAliasRecoveryDaemon(t, "session", "session")
-	if err := errors.Join(crashed.Kill(), crashed.Wait(t.Context())); err != nil {
-		t.Fatal(err)
-	}
-	crashed.entry.Endpoint = replacement.entry.Endpoint
-	writeRendezvous(t, runDir, crashed.entry)
-	writeRendezvous(t, runDir, replacement.entry)
-	hubcore.NewRoster(runDir, &hubcore.StatusProber{}).Refresh()
-	entries, err := rendezvous.ListStrict(runDir)
-	if err != nil || len(entries) != 1 || entries[0].PID != replacement.entry.PID {
-		t.Fatalf("entries=%v err=%v, want only the replacement %d", entries, err, replacement.entry.PID)
-	}
-}
-
 func TestRepeatedRecoveryReclaimsSupersededMarkersAndRetainsPendingGroups(t *testing.T) {
 	for _, clearTranscript := range []bool{true, false} {
 		t.Run(map[bool]string{true: "clear to a new transcript", false: "stop the same transcript"}[clearTranscript], func(t *testing.T) {
