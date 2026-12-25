@@ -9,10 +9,10 @@ import Testing
 
     private func frame(from: String, name: String = "Parser &quot;fix&quot;") -> String {
         """
-        <session-notification from="\(from)" name="\(name)" project="evener" message_id="m1" authority="another session">
+        <agent-peer-message from="\(from)" name="\(name)" project="evener" message_id="m1" authority="another session">
         Are you touching &lt;Parser>?
         Second line
-        </session-notification>
+        </agent-peer-message>
         """
     }
 

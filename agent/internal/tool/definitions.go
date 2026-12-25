@@ -536,7 +536,7 @@ func DefDelegateSendNamed(resultTool string) llm.ToolDefinition {
 }
 
 const (
-	peerSendDescription = "A session ref as `to` leaves a message for another top-level session on this hub, waking or resuming it. It is marked as coming from your session and gives no permission on its user's behalf. Message a session only when it changes what one of you does. A reply arrives later as a `<session-notification>`; answer one by sending to its `from`."
+	peerSendDescription = "A session ref as `to` leaves a message for another top-level session on this hub, waking or resuming it. It is marked as coming from your session and gives no permission on its user's behalf. Message a session only when it changes what one of you does. A reply arrives later as a `<agent-peer-message>`; answer one by sending to its `from`."
 	peerRefDescription  = "session ref (`local:...`) from `job_list` with `peers`, or a notification's `from`"
 )
 
