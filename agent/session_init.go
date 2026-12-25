@@ -1941,6 +1941,10 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// maintains the invariant, restore included.
 	s.setAskPendingLocked(restoredAskPending)
 	s.applyAwaitingAnswerLocked(awaitingAnswer, awaitingAnswerTurnID)
+	s.hookStoppedInput = restoreCfg.spawn.parentSessionID == "" && endsWithStoppedPrompt(transcriptEntries)
+	// The wake for news that the stopped prompt holds back was turned away. It goes
+	// out again behind the next input, also when the turn of that input fails.
+	s.notifyWakeRefused = s.hookStoppedInput
 	s.mu.Unlock()
 	s.emitSessionStartEnvelope(events.SessionStartData{
 		Profile:           profile.ID(),

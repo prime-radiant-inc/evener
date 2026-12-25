@@ -799,7 +799,18 @@ describe("cached outline open", () => {
           await repair.promise;
           return responseFixture({
             snapshot: { incarnation: INCARNATION, length: keys.length + 1 },
-            response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items: [edited] } },
+            ...(params.heldSnapshot
+              ? {
+                  response: {
+                    requestGeneration: params.requestGeneration,
+                    deltaOnly: true,
+                    changes: { items: [edited] },
+                  },
+                }
+              : {
+                  response: { requestGeneration: params.requestGeneration },
+                  turns: turnsFromRows(keys.map((_, entry) => (entry === 2 ? edited : outlineRow(entry)))),
+                }),
           });
         });
       }

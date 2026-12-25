@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 	apilog "primeradiant.com/evener/llm/apilog"
 )
@@ -91,7 +92,7 @@ type APILogger struct {
 
 // NewAPILogger opens one private canonical API-log file for durable appends.
 func NewAPILogger(path string) (*APILogger, error) {
-	if err := ensurePrivateAPILogDirectory(filepath.Dir(path)); err != nil {
+	if err := fsatomic.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	f, err := openPrivateAPILogFile(path)
@@ -119,7 +120,7 @@ func NewSessionOwnershipAPILogger(stateDir string) (*APILogger, error) {
 
 func newSessionAPILogger(stateDir string, discardRecords bool) (*APILogger, error) {
 	sessionsDir := filepath.Join(stateDir, "sessions")
-	if err := ensurePrivateAPILogDirectory(sessionsDir); err != nil {
+	if err := fsatomic.MkdirAll(sessionsDir, 0o700); err != nil {
 		return nil, err
 	}
 	return &APILogger{
@@ -224,15 +225,6 @@ func (l *APILogger) ReleaseSession(sessionID string) error {
 	syncErr := l.syncFileLocked(f)
 	closeErr := apiLogFileClose(f)
 	return errors.Join(syncErr, closeErr)
-}
-
-func ensurePrivateAPILogDirectory(path string) error {
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	return os.MkdirAll(path, 0o700)
 }
 
 func recoverCanonicalAPILogTail(file *os.File, maxLineBytes int) error {

@@ -175,7 +175,8 @@ func (s *Session) ensureUploadsDir() (uploadsDir string, createdScratch bool, er
 
 // openPrivateUploadsRoot creates uploads/ 0700 beneath scratchDir when absent,
 // refuses any symlink at scratchDir or uploads/, tightens its mode through the
-// opened root, and returns a directory-fd-confined os.Root for uploads/.
+// opened root, and returns a directory-fd-confined os.Root for uploads/. A new
+// uploads/ has its name on the disk before anything is staged in it.
 func openPrivateUploadsRoot(scratchDir string) (*os.Root, error) {
 	scratchInfo, err := os.Lstat(scratchDir)
 	if err != nil {
@@ -191,7 +192,7 @@ func openPrivateUploadsRoot(scratchDir string) (*os.Root, error) {
 	defer func() { _ = scratchRoot.Close() }()
 	info, err := scratchRoot.Lstat(uploadsSubdir)
 	if errors.Is(err, os.ErrNotExist) {
-		if mkErr := scratchRoot.Mkdir(uploadsSubdir, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+		if mkErr := fsatomic.MkdirAllFS(scratchRoot, uploadsSubdir, 0o700); mkErr != nil {
 			return nil, mkErr
 		}
 		info, err = scratchRoot.Lstat(uploadsSubdir)

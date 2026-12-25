@@ -40,9 +40,9 @@ func (p *gatedCompactionProvider) Stream(context.Context, llm.Request) (llm.Stre
 	return nil, llm.ErrStreamUnsupported
 }
 
-// Every client of a daemon sees a compaction whose own client left, may stop or
-// clear it, and sees the thread rest once it is over.
-func TestRunServeCompactionGoesOnWithoutItsClient(t *testing.T) {
+// Every client of a daemon sees a compaction whose request is answered, may stop
+// or clear it, and sees the thread rest once it is over.
+func TestRunServeCompactionGoesOnAfterItsAnswer(t *testing.T) {
 	stop := func(t *testing.T, call func(string, any) error, instance string) {
 		if err := call(appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{
 			Ref: "local:" + instance, ClientMutationID: "stop", ExpectedInstanceID: instance,
@@ -93,25 +93,21 @@ func TestRunServeCompactionGoesOnWithoutItsClient(t *testing.T) {
 				})
 				model.armed.Store(true)
 
-				client, leave := context.WithCancel(ctx)
-				defer leave()
-				left := make(chan error, 1)
-				go func() {
-					left <- call(client, appwire.MethodThreadCompactStart, appwire.ThreadCompactStartParams{Ref: "local:" + sess.ID()})
-				}()
-				select {
-				case <-model.entered:
-				case err := <-left:
-					t.Errorf("the compaction asked for no summary: %v", err)
+				if err := call(ctx, appwire.MethodThreadCompactStart, appwire.ThreadCompactStartParams{Ref: "local:" + sess.ID()}); err != nil {
+					t.Errorf("compact: %v", err)
 					return http.ErrServerClosed
 				}
-				leave()
-				<-left
+				select {
+				case <-model.entered:
+				case <-ctx.Done():
+					t.Error("the compaction asked for no summary")
+					return http.ErrServerClosed
+				}
 
 				thread := readServerThread(t, state.srv.Server).Thread
 				caps := thread.Evener.Capabilities
 				if thread.Status.Type != appwire.ThreadStatusActive || !caps.Interrupt || !caps.Clear || !caps.Send {
-					t.Errorf("a client that comes back reads status %q, interrupt %t, clear %t, send %t; want a running thread that can be stopped, cleared and written to",
+					t.Errorf("a client reads status %q, interrupt %t, clear %t, send %t; want a running thread that can be stopped, cleared and written to",
 						thread.Status.Type, caps.Interrupt, caps.Clear, caps.Send)
 				}
 				end(t, func(method string, params any) error { return call(ctx, method, params) }, sess.ID())

@@ -585,6 +585,44 @@ struct DemoHubTests {
         #expect(Set(status.receipts.map(\.clientMutationId)) == ["steer-1", "drain-b"])
     }
 
+    @Test func everyChangeOfTheQueueAlsoSendsTheInputsThatStillWait() async throws {
+        let h = try await DemoHarness()
+        let row = try #require(try await h.client.rows("live").first {
+            $0.state == "active" && !$0.approvalPending && $0.subagents == nil
+        })
+        let thread = try await h.client.history(row.ref).thread
+        func queue(_ id: String) async throws -> String {
+            let answer = try await h.client.call(.turnQueue, TurnQueueParams(
+                ref: thread.evener.ref, clientMutationId: id, expectedInstanceId: thread.id,
+                input: [InputItem(type: "text", text: id),
+                        InputItem(type: "image", mediaType: "image/png", data: Data([1]), name: "a.png")]))
+            return try #require(answer.receipt.queueEntryIds.first)
+        }
+        _ = try await h.client.call(.turnCancelQueued, TurnCancelQueuedParams(
+            ref: thread.evener.ref, index: 0, clientMutationId: "cancel", expectedInstanceId: thread.id,
+            expectedEntryId: try await queue("removed")))
+        _ = try await h.client.call(.turnPromoteQueuedAsSteer, TurnPromoteQueuedAsSteerParams(
+            ref: thread.evener.ref, index: 0, clientMutationId: "promote", expectedInstanceId: thread.id,
+            expectedEntryId: try await queue("steered")))
+        _ = try await queue("drained")
+        let revision = try await h.client.history(row.ref).thread.evener.queue.revision
+        _ = try await h.client.call(.turnDrainAsSteer, TurnDrainAsSteerParams(
+            ref: thread.evener.ref, clientMutationId: "drain", expectedInstanceId: thread.id,
+            expectedQueueRevision: revision))
+        _ = try await queue("run")
+        h.clock.advance(by: .seconds(120))
+
+        let sent = try await h.client.collect(thread: thread.id) {
+            try $0.params(as: .historyUpdated)?.items.contains { $0.clientMutationId == "run" } ?? false
+        }
+        let queues = try sent.compactMap { try $0.params(as: .threadQueueChanged) }.filter { $0.threadId == thread.id }
+        let waiting = try sent.compactMap { try $0.params(as: .threadPendingMutationsChanged) }
+            .filter { $0.threadId == thread.id }.map(\.pendingMutations)
+        #expect(queues.map(\.queue.clientMutationIds) == [["removed"], [], ["steered"], [], ["drained"], [], ["run"], []])
+        #expect(waiting.map { $0.map(\.clientMutationId) } == queues.map(\.queue.clientMutationIds))
+        #expect(waiting.joined().flatMap(\.input).allSatisfy { $0.data.isEmpty })
+    }
+
     @Test func theOverviewsWritesTakeEffect() async throws {
         let h = try await DemoHarness()
         let row = try #require(try await h.client.rows("live").first { $0.subagents != nil && $0.state == "active" })
