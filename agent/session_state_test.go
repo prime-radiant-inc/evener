@@ -1,13 +1,19 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -218,5 +224,129 @@ func TestMeta_VisionModelSurvivesRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"vision_model":"anthropic/claude-haiku-4-5"`) {
 		t.Fatalf("meta JSON missing vision_model: %s", data)
+	}
+}
+
+// Queued input or a pending notification means the session still has work of
+// its own, even while it rests idle.
+func TestAutonomyInFlightCountsQueuedInputAndPendingNotifications(t *testing.T) {
+	t.Parallel()
+	if (&Session{state: SessionIdle}).autonomyInFlight() {
+		t.Fatal("an idle session with nothing pending reported work in flight")
+	}
+	notified := &Session{state: SessionIdle}
+	notified.enqueueJobNotification(jobNotification{JobID: "pending"})
+	if !notified.autonomyInFlight() {
+		t.Fatal("a pending notification was not reported as work in flight")
+	}
+	queued := &Session{state: SessionIdle, inputQueue: []queuedInput{{}}}
+	if !queued.autonomyInFlight() {
+		t.Fatal("queued input was not reported as work in flight")
+	}
+}
+
+func TestCumulativeUsageSnapshotCarriesCacheReads(t *testing.T) {
+	t.Parallel()
+	cache := 3
+	got := cumulativeUsageSnapshot(llm.Usage{InputTokens: 10, OutputTokens: 4, TotalTokens: 14, CacheReadTokens: &cache})
+	want := schema.CumulativeUsage{InputTokens: 10, OutputTokens: 4, CacheReadTokens: 3, TotalTokens: 14}
+	if got != want {
+		t.Fatalf("snapshot = %+v, want %+v", got, want)
+	}
+	if got := cumulativeUsageSnapshot(llm.Usage{InputTokens: 10}); got.CacheReadTokens != 0 {
+		t.Fatalf("cache reads without a reported count = %d, want 0", got.CacheReadTokens)
+	}
+}
+
+// A session without a context manager reports no context pressure.
+func TestContextPressureIsZeroWithoutAContextManager(t *testing.T) {
+	t.Parallel()
+	if got := (&Session{}).contextPressure(); got != 0 {
+		t.Fatalf("context pressure = %v, want 0", got)
+	}
+}
+
+// Once a session is closing, no state change reopens it.
+func TestSetStateIfOpenLockedLeavesAClosingSessionAlone(t *testing.T) {
+	t.Parallel()
+	closing := &Session{closing: true, state: SessionIdle}
+	closing.setStateIfOpenLocked(SessionProcessing)
+	if closing.state != SessionIdle {
+		t.Fatalf("state = %q, want a closing session left idle", closing.state)
+	}
+	open := &Session{state: SessionIdle}
+	open.setStateIfOpenLocked(SessionProcessing)
+	if open.state != SessionProcessing {
+		t.Fatalf("state = %q, want an open session moved to processing", open.state)
+	}
+}
+
+// A turn's wall-clock is added to the session's work time once, and a clock that
+// reads before the turn started adds nothing.
+func TestAccumulateWorkLockedClampsNegativeDurations(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(20, 0)
+	skewed := &Session{turnStartedAt: now.Add(time.Second)}
+	if got := skewed.accumulateWorkLocked(now); got != 0 || skewed.workMillis != 0 {
+		t.Fatalf("skewed turn added %d ms (total %d), want 0", got, skewed.workMillis)
+	}
+	timed := &Session{turnStartedAt: now.Add(-1500 * time.Millisecond)}
+	if got := timed.accumulateWorkLocked(now); got != 1500 || timed.workMillis != 1500 {
+		t.Fatalf("timed turn added %d ms (total %d), want 1500", got, timed.workMillis)
+	}
+	if got := timed.accumulateWorkLocked(now); got != 0 {
+		t.Fatalf("the same turn counted twice: %d ms", got)
+	}
+}
+
+// A closing session aborts every guarded step with context.Canceled.
+func TestClosingGuardsReportCancellation(t *testing.T) {
+	t.Parallel()
+	closing := &Session{closing: true}
+	if err := closing.abortIfClosing(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("abortIfClosing = %v, want context.Canceled", err)
+	}
+	if err := closing.errIfClosing(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("errIfClosing = %v, want context.Canceled", err)
+	}
+	open := &Session{}
+	if err := open.abortIfClosing(context.Background()); err != nil {
+		t.Fatalf("abortIfClosing on an open session = %v", err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := open.abortIfClosing(cancelled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("abortIfClosing with a cancelled context = %v, want context.Canceled", err)
+	}
+	if err := open.errIfClosing(); err != nil {
+		t.Fatalf("errIfClosing on an open session = %v", err)
+	}
+}
+
+// A metadata save that fails during autosave surfaces as one warning event
+// instead of being dropped.
+func TestMaybeAutoSave_FailureEmitsWarning(t *testing.T) {
+	t.Parallel()
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	profile := NewOpenAIProfile("gpt-5")
+	s := &Session{
+		id:         "autosave",
+		stateDir:   blocker,
+		profile:    profile,
+		contextMgr: contextmgr.NewManager(profile, nil, newAuxCaller(nil)),
+		clock:      agenttest.NewFakeClock(),
+		events:     make(chan events.SessionEvent, 1),
+	}
+	s.maybeAutoSave()
+	select {
+	case ev := <-s.events:
+		if ev.Kind != events.EventWarning {
+			t.Fatalf("event kind = %v, want warning", ev.Kind)
+		}
+	default:
+		t.Fatal("failed autosave emitted no warning")
 	}
 }

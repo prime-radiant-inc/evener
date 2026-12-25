@@ -193,6 +193,9 @@ type Session struct {
 	// delegate mid-turn with a background shell has the same count — so the
 	// row states the hold and uses the count only to phrase it.
 	drainHeld atomic.Bool
+	// jobTreeDraining is set while a job-tree drain of this session runs and
+	// notify wakes it.
+	jobTreeDraining atomic.Bool
 	// subagentTallyForTest overrides SubagentTally's answer when set. A fresh
 	// session with no subagents reports the same empty tally as any other, so
 	// a cross-package test that needs to tell two sessions' tally seams apart
@@ -778,17 +781,10 @@ type Session struct {
 	// recoveredTurnID is the ActiveTurnID the durable client-mutation snapshot
 	// named when this process restored the session, and only when the pending
 	// execution that owns it is a client turn/start. That start is the user
-	// turn a dead process left mid-flight, which restore reclaims and re-runs;
-	// a follow-up turn/start behind it is the user speaking again, so
-	// AcceptClientMutationStart admits it once the inherited turn is actually
-	// running (see recoveredTurnRunning).
-	//
-	// A queue-origin turn (a queued message that was mid-run at the crash)
-	// deliberately leaves this empty even though it also leaves ActiveTurnID
-	// set: no follow-up is admitted behind it. The claim path prefers starts,
-	// so a follow-up start admitted behind an inherited queue turn would wait
-	// for a claim that can never come. It stays refused, which is the pre-fix
-	// behaviour.
+	// turn a dead process left mid-flight, which restore reclaims and re-runs.
+	// The claim path runs it before every start accepted behind it, also when
+	// its id carries no place in the accepted order, and gives its claim back
+	// once when its run fails before its message is recorded.
 	//
 	// It is a per-process fact and is deliberately never persisted. A turn id
 	// is never reused, so the field needs no clearing: once the inherited turn
@@ -831,18 +827,16 @@ type Session struct {
 	// executionStarted is called with each execution's TurnID before its
 	// first entry is recorded; guarded by mu. See SetExecutionStartedFunc.
 	executionStarted func(turnID string)
+	// compactionRunning learns when a requested compaction starts and ends;
+	// guarded by mu. See SetCompactionRunningFunc.
+	compactionRunning func(running bool)
+	// requestedCompaction is the compaction a client asked for, until it is
+	// over; guarded by mu.
+	requestedCompaction *requestedCompaction
 	// transcriptRecorded is the recorded-entry hook installed on every writer
 	// the session attaches; guarded by mu. See SetTranscriptRecordedFunc.
 	transcriptRecorded func(transcript.Record)
-	// holdTranscriptPublications, while set, stops recordTranscriptLocked
-	// from publishing each recorded entry's length: the fold publication
-	// transaction holds every publication while it may still take its own
-	// lines back out (#1158), then publishes the one settled boundary — the
-	// published-length handoff is monotone, so an intermediate length that
-	// vanished with a retract must never reach it. Guarded by attentionMu,
-	// the door every write it gates runs under.
-	holdTranscriptPublications bool
-	transcriptFrontier         transcriptFrontierBinding
+	transcriptFrontier transcriptFrontierBinding
 	// executionFrontierMu is a leaf: the append hook never acquires Session.mu
 	// or emits while holding it. Sampling takes mu before this leaf.
 	executionFrontierMu sync.Mutex
@@ -2302,6 +2296,15 @@ func (s *Session) CostFor(ref string) *registry.Cost {
 		return nil
 	}
 	return res.Caps.Cost
+}
+
+// configSnapshot returns a copy of the config taken under s.mu, for a caller that
+// needs the whole value: copying it reads the settings that may change while a
+// turn runs. The caller must not hold s.mu.
+func (s *Session) configSnapshot() SessionConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
 }
 
 // SetReasoningEffort updates the reasoning effort used for future LLM calls.
@@ -4144,12 +4147,12 @@ func (s *Session) recordedUsage(u llm.Usage) llm.Usage {
 }
 
 // recordTranscriptLocked is the one door every session write to its transcript
-// goes through, with attentionMu held: it stamps the entry with the session's
-// configured model, holds a write through any door but the synced one made
-// before the writer is attached (see holdTurnUntilTranscriptReady; the synced
-// door refuses one instead), and otherwise appends through door with the given
-// placement, reporting whether the entry was recorded. A held turn reports not
-// recorded, with no error.
+// but a compaction's (recordCommitLocked) goes through, with attentionMu held:
+// it stamps the entry with the session's configured model, holds a write
+// through any door but the synced one made before the writer is attached (see
+// holdTurnUntilTranscriptReady; the synced door refuses one instead), and
+// otherwise appends through door with the given placement, reporting whether
+// the entry was recorded. A held turn reports not recorded, with no error.
 func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, place transcript.Placement) (transcript.Record, error) {
 	t = s.withEntryModel(t)
 	t.Usage = s.recordedUsage(t.Usage)
@@ -4172,10 +4175,39 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	s.mu.Lock()
 	s.noteRecordedLocked(rec)
 	s.mu.Unlock()
-	if rec.Recorded && !s.holdTranscriptPublications {
+	if rec.Recorded {
 		s.publishTranscriptLocked(rec.Offset + rec.Length)
 	}
 	return rec, err
+}
+
+// recordCommitLocked records a compaction's turns through the transcript's
+// commit door: all of them or none. The caller holds attentionMu and publishes
+// the recorded length.
+func (s *Session) recordCommitLocked(turns []transcript.Placed) error {
+	ready := make([]transcript.Placed, 0, len(turns))
+	for _, placed := range turns {
+		placed.Turn = s.withEntryModel(placed.Turn)
+		placed.Turn.Usage = s.recordedUsage(placed.Turn.Usage)
+		if !s.holdTurnUntilTranscriptReady(placed.Turn) {
+			ready = append(ready, placed)
+		}
+	}
+	if len(ready) == 0 {
+		return nil
+	}
+	writer := s.attachedTranscript()
+	records, err := writer.RecordCommit(ready)
+	if err != nil && writer.Poisoned() {
+		// The writer refuses everything from here: a served session stops.
+		_ = s.failClosed(errTranscriptRefusesRecords())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range records {
+		s.noteRecordedLocked(rec)
+	}
+	return err
 }
 
 // withEntryModel stamps t with the model the session is configured with, so
@@ -4229,9 +4261,9 @@ func (s *Session) writeTranscriptDurableLocked(t schema.Turn) error {
 // the turn is recorded or not recorded exactly as through the durable door,
 // but a recorded turn is not fsynced on its own. It is the per-round door —
 // the assistant turn — because a turn with many tool rounds would otherwise
-// pay one fsync per round. The debt is settled by the next append that passes
-// the interval, a synced write (the turn's completion, a delivered message, a
-// terminal job result), or Close. A power crash can drop what the interval
+// pay one fsync per round. The debt is settled by the end of the interval, an
+// earlier synced write (the turn's completion, a delivered message, a terminal
+// job result), or Close. A power crash can drop what the interval
 // still covers; a process crash drops nothing handed to the OS.
 //
 // A turn whose loss a reader would see needs the durable or synced door

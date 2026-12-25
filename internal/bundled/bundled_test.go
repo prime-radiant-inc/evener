@@ -11,25 +11,19 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func FuzzAssets(f *testing.F) {
-	for _, seed := range []uint8{0, 1, 2} {
-		f.Add(seed)
+func TestEmbeddedAssetRootsAreNonEmpty(t *testing.T) {
+	for name, root := range map[string]func() fs.FS{
+		"agents":  Agents,
+		"skills":  Skills,
+		"plugins": Plugins,
+	} {
+		t.Run(name, func(t *testing.T) {
+			entries, err := fs.ReadDir(root(), ".")
+			if err != nil || len(entries) == 0 {
+				t.Fatalf("embedded assets unavailable: entries=%d err=%v", len(entries), err)
+			}
+		})
 	}
-	f.Fuzz(func(t *testing.T, which uint8) {
-		var filesystem fs.FS
-		switch which % 3 {
-		case 0:
-			filesystem = Agents()
-		case 1:
-			filesystem = Skills()
-		default:
-			filesystem = Plugins()
-		}
-		entries, err := fs.ReadDir(filesystem, ".")
-		if err != nil || len(entries) == 0 {
-			t.Fatalf("embedded assets unavailable: entries=%d err=%v", len(entries), err)
-		}
-	})
 }
 
 func TestMustSubPanics(t *testing.T) {

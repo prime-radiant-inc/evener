@@ -3,9 +3,13 @@ package hubcore
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
@@ -231,6 +235,56 @@ func TestRebuildContextCancelsTheMirrorWrite(t *testing.T) {
 	if n := mirrorRowCount(t, dbPath); n != 3 {
 		t.Fatalf("uncanceled rebuild left %d mirror rows, want 3", n)
 	}
+}
+
+// TestCanceledMirrorWriteLeavesNoConnection pins what a hub's shutdown relies
+// on: a mirror write whose lifetime ends returns with its connection closed, so
+// no write-ahead log is left behind it.
+func TestCanceledMirrorWriteLeavesNoConnection(t *testing.T) {
+	idx, dbPath := oneSearchableSession(t)
+	initLockedDriver()
+	synctest.Test(t, func(t *testing.T) {
+		var db *sql.DB
+		idx.openDB = func(_, dataSourceName string) (_ *sql.DB, err error) {
+			db, err = sql.Open(lockedDriverName, dataSourceName)
+			return db, err
+		}
+		var began atomic.Bool
+		letGo := make(chan struct{})
+		lockedTxRollback = func() {
+			began.Store(true)
+			<-letGo
+		}
+		defer func() { lockedTxRollback = nil }()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var early bool
+		err := idx.writeFTSTx(ctx, func(*sql.Tx) error {
+			cancel()
+			// A rollback that the end of ctx starts by itself is held from here
+			// until the write has returned. The write's own rollback is not.
+			synctest.Wait()
+			if early = began.Load(); !early {
+				close(letGo)
+			}
+			return ctx.Err()
+		})
+		open := db.Stats().OpenConnections
+		_, walErr := os.Stat(dbPath + "-wal")
+		if early {
+			close(letGo)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("writeFTSTx = %v, want the canceled lifetime", err)
+		}
+		if open != 0 {
+			t.Errorf("%d connections open after the write returned, want none", open)
+		}
+		if !errors.Is(walErr, fs.ErrNotExist) {
+			t.Errorf("stat write-ahead log after the write returned: %v, want no such file", walErr)
+		}
+	})
 }
 
 // TestSearchInThePublishGapLeavesTheMirrorToTheWriter pins the gap between a

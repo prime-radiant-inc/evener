@@ -4,7 +4,7 @@ import type {
   ThreadStartParams,
   ThreadStartResponse,
 } from "@evener/appwire-client";
-import { RequestTimeoutError, WireError } from "@evener/appwire-client";
+import { ClientNotReadyError, RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -1492,6 +1492,60 @@ test("clears pendingStart on notAccepted and blocked failures, and omits clientM
   await waitFor(() => expect(olderFake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
   const legacyParams = olderFake.calls.find((c) => c.method === "thread/start")?.params as Record<string, unknown>;
   expect("clientMutationId" in legacyParams).toBe(false);
+});
+
+// A hub that cannot reach the host refuses a start without knowing what an
+// earlier, unanswered press of it did there.
+const HOST_UNREACHABLE = new WireError("host unreachable", -32014, {
+  evenerErrorInfo: "sessionUnavailable",
+  mutationOutcome: "notAccepted",
+  retryDisposition: "none",
+});
+
+async function startIdsAcross(failures: readonly Error[]): Promise<(string | undefined)[]> {
+  const user = setupUser();
+  let attempts = 0;
+  const fake = capableClient((f) => {
+    f.on("thread/start", () => {
+      const failure = failures[attempts];
+      attempts += 1;
+      if (failure) throw failure;
+      return startResponse("local:started");
+    });
+  });
+  window.history.pushState({}, "", "/new?dir=/tmp/unreachable-host");
+  renderSpawn(fake);
+  await settled();
+  await fillPrompt(user, "run it once");
+  for (let press = 1; press <= failures.length + 1; press += 1) {
+    await waitFor(expectStartUsable);
+    await user.click(screen.getByTestId("spawn-submit"));
+    await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(press));
+  }
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Astarted"));
+  return fake.calls
+    .filter((c) => c.method === "thread/start")
+    .map((c) => (c.params as ThreadStartParams).clientMutationId);
+}
+
+test("an unreachable host's refusal keeps the key of a start whose answer was lost", async () => {
+  const ids = await startIdsAcross([
+    new Error("AppwireClient: socket closed (code 1006)"),
+    HOST_UNREACHABLE,
+    new ClientNotReadyError("not ready"),
+    HOST_UNREACHABLE,
+  ]);
+  expect(ids[0]).toBeTruthy();
+  expect(new Set(ids).size).toBe(1);
+});
+
+test.each([
+  ["the first press", [HOST_UNREACHABLE]],
+  ["a press after one that never left", [new ClientNotReadyError("not ready"), HOST_UNREACHABLE]],
+])("an unreachable host's refusal of %s is final", async (_label, failures) => {
+  const ids = await startIdsAcross(failures);
+  expect(ids.at(-1)).toBeTruthy();
+  expect(ids.at(-1)).not.toBe(ids.at(-2));
 });
 
 test("keys capable remote hosts across retries while keeping older and unsettled remote hosts keyless", async () => {

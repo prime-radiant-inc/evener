@@ -104,7 +104,7 @@ export function connectionSettingsFields({
       value: (
         <Input
           id={`${idPrefix}-apikeyenv`}
-          placeholder="e.g. PORTKEY_KEY"
+          placeholder="e.g. PORTKEY_API_KEY"
           value={apiKeyEnv}
           disabled={disabled}
           fill

@@ -262,9 +262,10 @@ func TestSubstituteHookVariables(t *testing.T) {
 		ToolInput:  map[string]any{"file": "test.go", "content": "hello"},
 		ToolResult: "file written successfully",
 		UserPrompt: "write a test",
+		Message:    "disk is full",
 	}
 
-	prompt := "Tool: $TOOL_NAME, Input: $TOOL_INPUT, Result: $TOOL_RESULT, Prompt: $USER_PROMPT"
+	prompt := "Tool: $TOOL_NAME, Input: $TOOL_INPUT, Result: $TOOL_RESULT, Prompt: $USER_PROMPT, Message: $MESSAGE"
 	result := substituteHookVariables(prompt, input)
 
 	if !strings.Contains(result, "Tool: Write") {
@@ -278,6 +279,9 @@ func TestSubstituteHookVariables(t *testing.T) {
 	}
 	if !strings.Contains(result, "Prompt: write a test") {
 		t.Errorf("expected USER_PROMPT substitution, got %q", result)
+	}
+	if !strings.Contains(result, "Message: disk is full") {
+		t.Errorf("expected MESSAGE substitution, got %q", result)
 	}
 }
 

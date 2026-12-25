@@ -1554,11 +1554,27 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 	jm.mu.Unlock()
 
 	localRecs := make(map[string]*jobstore.JobRecord, len(recs))
+	copies := make(map[string]*jobstore.JobRecord)
 	for jobID, rec := range recs {
 		if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
+			copies[jobID] = rec
 			continue
 		}
 		localRecs[jobID] = rec
+	}
+	// The owner forwards an end once, when it has one. A copy that missed it
+	// takes it from the owner's journal, whether or not the owner opens again.
+	// The delegate tree has read the journals of its own delegates by now. One
+	// that cannot be read belongs to a delegate the tree no longer knows: its
+	// copies stay as they are for the next restore.
+	ends, err := endsRecordedByOwners(jm.dir, copies, jm.now())
+	if err != nil && jm.emit != nil {
+		jm.emit(events.EventWarning, warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
+	}
+	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
+		if err := jm.forwardEvent(ends[jobID]); err != nil {
+			return err
+		}
 	}
 
 	for _, finished := range jobstore.Reconcile(localRecs, live, jm.now()) {

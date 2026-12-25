@@ -579,9 +579,8 @@ func scriptedRemoteThreadT1With(caps appwire.ThreadCapabilities) func(string, js
 
 // A remote item page the remote hub returned in full can still be too large for
 // the controller's soft result limit. The hub's size packer then drops the
-// oldest selected items and mints a continuation cursor; that cursor must be
-// served from the retained page rather than failing as stale, and the remote
-// hub must not be asked for a page it already said does not exist.
+// oldest selected items and mints a continuation cursor; that cursor must
+// continue to the dropped items rather than failing as stale.
 func TestHubRPCThreadReadPagesSizeTruncatedCompleteRemotePage(t *testing.T) {
 	largeText := strings.Repeat("x", 700*1024)
 	completePage := appwire.ThreadTurnsListResponse{Data: []appwire.Turn{{
@@ -591,7 +590,7 @@ func TestHubRPCThreadReadPagesSizeTruncatedCompleteRemotePage(t *testing.T) {
 			{Type: "text", ID: "item-1", TranscriptKey: "key-1", Position: &appwire.ThreadItemPosition{Entry: 1}, Text: largeText},
 		},
 	}}}
-	client, recorded := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
@@ -636,11 +635,6 @@ func TestHubRPCThreadReadPagesSizeTruncatedCompleteRemotePage(t *testing.T) {
 	}
 	if len(turns.Data) != 1 || len(turns.Data[0].Items) != 1 || turns.Data[0].Items[0].ID != "item-0" {
 		t.Fatalf("continuation page = %+v, want the dropped oldest item", turns.Data)
-	}
-	for _, call := range recorded() {
-		if call.method == appwire.MethodThreadTurnsList {
-			t.Fatalf("complete remote page was continued remotely: %+v", call)
-		}
 	}
 }
 

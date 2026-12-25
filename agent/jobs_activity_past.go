@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -779,7 +780,7 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 		// The delegate journal scan above is itself ctx-aware, but a root
 		// can have many stable delegates, and an eligible one costs a
 		// transcript file read (delegateTranscriptPathFromRef +
-		// readExistingDelegateAttentionFold) — checking ctx only before the
+		// readPendingDelegateAttention) — checking ctx only before the
 		// scan started would let this loop keep doing that work well after
 		// a caller has given up.
 		if err := ctx.Err(); err != nil {
@@ -809,11 +810,16 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
-				fold, err := readExistingDelegateAttentionFold(transcriptPath, childSessionID)
+				attentionIDs, err := readPendingDelegateAttention(transcriptPath, childSessionID)
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
-				for _, attentionID := range fold.pendingIDs() {
+				// A missing transcript costs its own delegate what only it
+				// recorded, and nothing else of the conversation.
+				if _, err := os.Stat(transcriptPath); errors.Is(err, os.ErrNotExist) {
+					row.diagnostics = append(row.diagnostics, "the delegate's transcript is missing: attention recorded only there is not shown")
+				}
+				for _, attentionID := range attentionIDs {
 					if _, resolved := aggregate.ResolvedAttention[attentionID]; resolved {
 						continue
 					}

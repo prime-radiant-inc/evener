@@ -499,3 +499,30 @@ func TestEnsureManifestFallback_SkillsFieldNotHonored(t *testing.T) {
 		t.Errorf("entry's custom skills path must NOT be honored (documented v1 gap), got: %+v", inst.Skills)
 	}
 }
+
+// A manifest that cannot be written leaves the install failed rather than the
+// plugin half-made: the staged directory is gone, or its directory
+// refuses the write.
+func TestEnsureManifestFallback_FailsWhereTheManifestCannotBeWritten(t *testing.T) {
+	cp := CatalogPlugin{Name: "widget"}
+	t.Run("staged directory is not there", func(t *testing.T) {
+		if _, err := ensureManifestFallback(filepath.Join(t.TempDir(), "gone"), true, cp); err == nil {
+			t.Fatal("a manifest was synthesized into a directory that is not there")
+		}
+	})
+	t.Run("manifest directory is read-only", func(t *testing.T) {
+		requireUnwritableDirEnforced(t)
+		dir := t.TempDir()
+		manifestDir := filepath.Join(dir, ".claude-plugin")
+		if err := os.MkdirAll(manifestDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(manifestDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(manifestDir, 0o700) })
+		if _, err := ensureManifestFallback(dir, true, cp); err == nil {
+			t.Fatal("a manifest was synthesized into a read-only directory")
+		}
+	})
+}

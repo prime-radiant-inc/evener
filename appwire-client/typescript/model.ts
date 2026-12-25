@@ -433,6 +433,20 @@ export function comparePositions(left: ThreadItemPosition | undefined, right: Th
  * `"unknown"` and `"none"` are sentinels the source never returns. */
 export type OlderFrontier = "unknown" | "none" | (string & {});
 
+/** Rows a read found missing between its window and older rows already held.
+ * olderCursor continues above the gap; the run of rows below it keeps its own
+ * continuation here. */
+export interface OlderGap {
+  /** The newest and the oldest row of the run held below the gap. */
+  to: ThreadItemPosition;
+  from: ThreadItemPosition;
+  /** What continues below `from`; "unknown" when nothing usable does. */
+  olderCursor: string | undefined;
+  olderFrontier: OlderFrontier;
+  /** The next gap further down. */
+  below: OlderGap | undefined;
+}
+
 export function hasForeignHarness(thread: Pick<ThreadModel, "harness">): boolean {
   return !!thread.harness && thread.harness !== "evener";
 }
@@ -440,6 +454,18 @@ export function hasForeignHarness(thread: Pick<ThreadModel, "harness">): boolean
 /** A saved foreign thread must reconnect before either client may submit a prompt. */
 export function needsHarnessReconnect(thread: Pick<ThreadModel, "harness" | "resumeRequired">): boolean {
   return hasForeignHarness(thread) && thread.resumeRequired === true;
+}
+
+/**
+ * Why a foreign thread's harness generation can take no more input, or
+ * undefined while none has failed. A native session resting on a failed turn
+ * carries a failure title too, but its transcript already shows that failure.
+ */
+export function harnessFailedTitle(
+  thread: Pick<ThreadModel, "harness" | "status" | "failureTitle">,
+): string | undefined {
+  if (!hasForeignHarness(thread) || thread.status.type !== "systemError") return undefined;
+  return thread.failureTitle || undefined;
 }
 
 export interface ThreadModel {
@@ -466,12 +492,13 @@ export interface ThreadModel {
   status: ThreadStatus;
   /** Foreign runtime on the owning host. Native sessions omit it. */
   harness?: string;
-  // The envelope failure's title (EvenerThread.Failure.Title): the sanitized
-  // explanation an owner whose harness generation failed serves alongside a
-  // read-only transcript — a restore failure or a mid-flight vendor exit. No
-  // transcript row carries it, so the panes read it from the model. Snapshot-
-  // authoritative like the harness identity: a fresh read without it clears
-  // a held title.
+  // The envelope failure's title (EvenerThread.Failure.Title). On a foreign
+  // thread it explains a failed harness generation (a restore failure or a
+  // mid-flight vendor exit), which no transcript row carries. On a native
+  // session it is the headline of the failed turn the session rests on, or of
+  // the usage limit a working one waits out. harnessFailedTitle tells them
+  // apart. Snapshot-authoritative like the harness identity: a fresh read
+  // without it clears a held title.
   failureTitle?: string;
   // The thread's last harness failure (EvenerThread.harnessFailure and its
   // hub-rendered harnessFailureText), kept together because the clients render
@@ -584,6 +611,12 @@ export interface ThreadModel {
    * field, treating an absent value as `"unknown"` (olderFrontierOf).
    */
   olderFrontier?: OlderFrontier;
+  /** The oldest row held without a gap up to the live end, when olderCursor
+   * stands above it: a hub that pages from a position is asked from here, so
+   * no held row is loaded again (olderPageBefore). Never saved. */
+  olderRebase?: ThreadItemPosition;
+  /** The gap olderCursor pages into, while one is open. Never saved. */
+  olderGap?: OlderGap;
   lastFrameAt: number; // liveness input
   // The in-flight model-call retry, when one is pending (evener/thread/modelRetry).
   // Liveness input, and deliberately NOT a lastFrameAt restamp: the model has
@@ -687,6 +720,11 @@ export interface ThreadModel {
   // response carries no state (the push is the authority). No human
   // add-URL affordance exists.
   sessionUrls: SessionURL[];
+  // The figures a turn moves: these context fields, usage, cost, workMillis and
+  // activeTurnStartedAt. Hydration sets them, and every thread/status/changed
+  // that carries meters replaces them together, so an open client shows after a
+  // turn what a fresh read returns. A frame without the block (an older daemon)
+  // leaves them alone.
   contextUsed: number;
   contextWindow: number;
   contextPressure: number;
@@ -704,7 +742,7 @@ export interface ThreadModel {
   // Usage is null (not a zero-valued object) when the daemon has no token
   // data at all (an old daemon or a source-backed thread that omits the field) -
   // EvenerThread.Usage uses nil to signal "no token data" rather than rendering
-  // ↑0 ↓0. No live push.
+  // ↑0 ↓0.
   usage: EvenerUsage | null;
   // Cost is the session-level estimated dollar total (wire: EvenerThread.Cost) -
   // the "~$X.XX" string EstimateCost derives SERVER-SIDE from the cumulative
@@ -712,9 +750,7 @@ export interface ThreadModel {
   // wire), the session-scope sibling of TurnModel.cost. undefined/null (never
   // "") when the daemon omits it: no token data, or an uncataloged model - an
   // honest "unknown" the status row renders as NO cost chip, never a
-  // misleading "~$0.00". Snapshot-only like usage/workMillis: hydrateThread
-  // sets it and the reducer's ...model spread preserves it; no live push, so
-  // it refreshes on the next thread/read (e.g. a reconnect re-hydrate).
+  // misleading "~$0.00".
   cost?: string | null;
   // failedToolCalls is how many of this session's tool calls failed, counted
   // SERVER-SIDE over the whole transcript (wire: EvenerThread.FailedToolCalls).
@@ -733,7 +769,7 @@ export interface ThreadModel {
   // a source-backed thread that omits the field). A real 0 means the whole
   // session was counted and nothing failed. Consumers must render BOTH as
   // nothing: absent is unknown, and zero is not news.
-  // Snapshot-only like usage/cost/workMillis; no live push.
+  // thread/status/changed refreshes it.
   failedToolCalls?: number;
   // The session's sandbox mode and network setting (wire EvenerThread.access,
   // S15), for the Session sheet's Access section. Undefined when the daemon or
@@ -743,7 +779,7 @@ export interface ThreadModel {
   workMillis: number;
   // activeTurnStartedAt is undefined when no turn is active (an ISO string,
   // like every other timestamp on this model, converted from the wire's
-  // epoch-ms EvenerThread.ActiveTurnStartedAt). No live push.
+  // epoch-ms EvenerThread.ActiveTurnStartedAt).
   activeTurnStartedAt?: string;
   // lastTurnEndedAt is when the session's last turn ended (S4), an ISO string
   // converted from the wire's epoch-ms EvenerThread.LastTurnEndedAt; undefined
