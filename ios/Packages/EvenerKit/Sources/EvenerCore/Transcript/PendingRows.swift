@@ -47,9 +47,12 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     public var clientMutationId: String?
     /// Whether this client sent it and still keeps its own copy.
     public var sentHere = false
+    /// Whether it never left the phone because the hub could not read the
+    /// session's history. It goes once a read lands.
+    public var awaitsHistory = false
 
     /// Whether the person can do anything about it.
-    var hasDecision: Bool { state != .sending && state != .nextTurn }
+    var hasDecision: Bool { awaitsHistory || (state != .sending && state != .nextTurn) }
 
     public func images(sessionRoute: String?) -> [AttachmentImage] {
         let images = attachmentItems.filter {
@@ -334,7 +337,7 @@ public struct PendingRows: Hashable, Sendable {
         for input in inputs where !queuedInputs.contains(input.id) {
             let state: PendingRow.State =
                 switch input.delivery {
-                case .sending: .sending
+                case .sending, .awaitingHistory: .sending
                 case .queued: queueState
                 case .accepted:
                     input.hasTurn(statusType: statusType) && !startsBehindParked.contains(input.id)
@@ -347,7 +350,8 @@ public struct PendingRows: Hashable, Sendable {
                 PendingRow(
                     id: id, state: state, text: input.text, attachmentCount: input.attachmentCount,
                     attachmentItems: input.attachmentItems, origin: .pending(clientMutationId: input.id),
-                    clientMutationId: input.id, sentHere: localIds.contains(input.id)))
+                    clientMutationId: input.id, sentHere: localIds.contains(input.id),
+                    awaitsHistory: input.delivery == .awaitingHistory))
         }
         // A steer of the queue alone shows nothing beside the messages it took.
         var shownEntries = Set(fromQueue.filter { !queuedInputs.contains($0.input.id) }.map(\.entry))
