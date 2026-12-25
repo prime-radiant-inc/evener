@@ -18,10 +18,13 @@ import { threadsStore } from "../../stores/threads";
 const INVALID_PARAMS = -32602;
 
 /** Sends every waiting mark that is not already out on this client. A deleted
- * session's mark is dropped, and so is one the hub's row already covers: an
- * unread set after it is the newer word. A mark whose call failed waits for
- * the next call here. As on the phone (hubSeen.ts), a mark the hub refuses for
- * good is dropped. */
+ * session's mark is dropped, and so is one the row held here already covers,
+ * unless it was made to clear an unread at that time. The held row can be
+ * missing, or older than this connection: a mark that reached the hub but lost
+ * its answer goes again before the row is read again, and the repeat clears an
+ * unread set in between. A mark whose call failed waits for the next call
+ * here. As on the phone (hubSeen.ts), a mark the hub refuses for good is
+ * dropped. */
 function sendWaitingMarks(client: AppwireClientLike): void {
   for (const [ref, mark] of sessionReadProgress.waitingMarks()) {
     if (mark.sentOn === client) continue;
