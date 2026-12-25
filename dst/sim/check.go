@@ -846,7 +846,7 @@ func (r *Runner) cutInTurn(c *Call) bool {
 			return false
 		}
 		if e.at < c.At {
-			return e.at >= c.At-underWay // the answer found nobody
+			return e.at >= c.Begun-underWay // the answer found nobody
 		}
 		if c.Done && e.at > c.Ended+(unsynced+tenth).Microseconds() {
 			return false
@@ -857,8 +857,8 @@ func (r *Runner) cutInTurn(c *Call) bool {
 	})
 }
 
-// underWay is how long a request outlives the daemon that sent it, in
-// microseconds. The next daemon needs longer than that to start.
+// underWay is how long a request takes to begin to arrive, in microseconds:
+// so long it outlives the daemon that sent it. The next daemon needs longer than that to start.
 const underWay = 1e4
 
 // tenth of a second is what a daemon may need to write an answer down.
@@ -928,7 +928,7 @@ func (r *Runner) disturbed(c *Call) bool {
 		}
 	}
 	for _, d := range r.Ends {
-		from, until := c.At-underWay, d.At
+		from, until := c.Begun-underWay, d.At
 		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
 			if done := r.heededAt(d); done != math.MaxInt64 {
