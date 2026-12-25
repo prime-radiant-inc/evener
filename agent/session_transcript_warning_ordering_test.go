@@ -23,9 +23,7 @@ import (
 // Mirrors cov_mcp_warning_flush_test.go's TestMCPWarningFlush_NewSession
 // (same fault-injection-then-drain-then-assert-order shape), forcing the
 // transcript.NewWriter failure via the sessionInitFault("new_transcript")
-// test seam that session_init_seed100_exact_fuzz_test.go's fuzzSessionInitFaultBoundaries
-// already exercises for a plain error-propagation check; this test instead
-// asserts the WARNING's position on the stream.
+// test seam, and asserts the WARNING's position on the stream.
 func TestTranscriptCreateFailedWarningRidesAfterSessionStart(t *testing.T) {
 	t.Parallel()
 	client := llm.NewClient()

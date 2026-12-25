@@ -20,11 +20,10 @@ import (
 // session-unavailable error — a live in-flight error or an unknown ref is
 // returned unchanged so we never resurrect a session to mask a real fault.
 //
-// afterResume, when non-nil, runs between the resume and the retry. A mutation
-// whose change is published only as a live notification needs it: the
-// auto-resume starts a daemon but no relay, so without re-attaching one the
-// retry's thread/*/changed frame is emitted into nothing and a subscribed
-// client keeps its pre-resume value until some other read or reconnect.
+// afterResume, when non-nil, runs between the resume and the retry. The resume
+// tells subscribed clients to re-read but attaches no relay, so a mutation
+// whose own change frame must reach them attaches one here, before the retry
+// emits it.
 func withSessionResume[R any](
 	ctx context.Context,
 	cfg hubcore.WebConfig,
@@ -296,14 +295,14 @@ func removeURLWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 }
 
 // threadActionAttempt resolves the owning source for ref, gates on the named
-// thread action, and runs call.
-func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry, ref, action string, call func(appsource.Source) (R, error)) (R, error) {
+// thread action, and runs call. A refusal names clientMutationID when it is set.
+func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry, ref, clientMutationID, action string, call func(appsource.Source) (R, error)) (R, error) {
 	source, err := sourceForThread(sources, ref, "")
 	if err != nil {
 		var zero R
 		return zero, err
 	}
-	if err := ensureThreadActionAvailable(ctx, source, ref, "", action); err != nil {
+	if err := ensureThreadActionAvailable(ctx, source, ref, clientMutationID, action); err != nil {
 		var zero R
 		return zero, err
 	}
@@ -315,6 +314,6 @@ func threadActionAttempt[R any](ctx context.Context, sources *appsource.Registry
 // relays above.
 func relayWithResume[R any](ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, ref, clientMutationID, action string, call func(appsource.Source) (R, error)) (R, error) {
 	return withSessionResume(ctx, cfg, sources, ref, clientMutationID, nil, func() (R, error) {
-		return threadActionAttempt(ctx, sources, ref, action, call)
+		return threadActionAttempt(ctx, sources, ref, clientMutationID, action, call)
 	})
 }

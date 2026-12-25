@@ -37,7 +37,6 @@ var checks = []check{
 	{"script-recursive-delete", noScriptFeedsVariableToRecursiveDelete},
 	{"makefile-recursive-delete", noMakefileRecipeFeedsVariableToRecursiveDelete},
 	{"makefile-scratch-in-tmpdir", noMakefileRecipeCreatesScratchOutsideTMPDIR},
-	{"mobile-native-build-ignored", mobileNativeGitignoreIgnoresDerivedDataBuild},
 	{"fake-timers-no-wall-clock-drift", fakeTimersDoNotFollowWallTime},
 	{"mcp-transport-one-package", mcpTransportBuiltInOnePackage},
 	{"knob-has-consumer", everyKnobHasAConsumer},

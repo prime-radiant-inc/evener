@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
@@ -516,6 +517,13 @@ func TestManagerAdmissionRealToolRead(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no runtime socket")
 	}
+	// The hub learns of the closed socket on its own read loop. A read it sends
+	// before then goes to the dead connection and fails as a retryable loss, so
+	// the disconnected part starts once the hub has dropped the connection.
+	testwait.Until(t, "the hub to drop the closed daemon connection", func() bool {
+		_, known := source.SessionToolsSupported(parsed)
+		return !known
+	})
 	if _, err = session.ProcessInput(ctx, "capture disconnected request", nil); err != nil {
 		t.Fatal(err)
 	}

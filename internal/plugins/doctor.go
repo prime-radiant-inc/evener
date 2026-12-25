@@ -19,12 +19,8 @@ type doctorTempFile interface {
 }
 
 var (
-	doctorStat         = os.Stat
-	doctorReadDir      = os.ReadDir
 	doctorCreateTemp   = func(dir, pattern string) (doctorTempFile, error) { return os.CreateTemp(dir, pattern) }
-	doctorRemove       = os.Remove
 	doctorGitAvailable = gitAvailable
-	doctorAcquireLock  = acquireExistingLock
 )
 
 // Doctor finding levels.
@@ -164,7 +160,7 @@ func (m *Manager) Doctor() ([]DoctorFinding, error) {
 // inPlace says the entry is used where it lies (usedInPlace), so an upgrade
 // can never change it.
 func (m *Manager) doctorEntry(key string, e InstallEntry, inPlace bool) []DoctorFinding {
-	info, err := doctorStat(e.InstallPath)
+	info, err := os.Stat(e.InstallPath)
 	if err != nil {
 		return []DoctorFinding{{
 			Level: LevelFail, Category: catRegistry, Check: checkInstallPathInaccessible,
@@ -254,11 +250,11 @@ func usedInPlace(src Source, marketplace MarketplaceRef) bool {
 func (m *Manager) doctorOrphanCacheDirs() []DoctorFinding {
 	// A store with no cache directory has no orphans to report and no writer
 	// to wait for, so it is answered without going near the lock at all.
-	if _, err := doctorStat(m.cacheDir()); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(m.cacheDir()); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 
-	release, err := m.acquireStoreLock(context.Background(), doctorAcquireLock, m.lockPath(), doctorOrphanLockWait)
+	release, err := m.acquireStoreLock(context.Background(), acquireExistingLock, m.lockPath(), doctorOrphanLockWait)
 	if err != nil {
 		return []DoctorFinding{{
 			Level: LevelWarn, Category: catRegistry, Check: checkOrphanScanSkipped,
@@ -277,7 +273,7 @@ func (m *Manager) doctorOrphanCacheDirs() []DoctorFinding {
 	}
 	referenced := referencedInstallPaths(reg)
 
-	marketplaceEnts, err := doctorReadDir(m.cacheDir())
+	marketplaceEnts, err := os.ReadDir(m.cacheDir())
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -296,7 +292,7 @@ func (m *Manager) doctorOrphanCacheDirs() []DoctorFinding {
 		// Stop there so companion directories are never mistaken for revisions.
 		if depth >= 3 {
 			for _, flavor := range []string{".claude-plugin", ".codex-plugin"} {
-				manifest, err := doctorStat(filepath.Join(path, flavor, "plugin.json"))
+				manifest, err := os.Stat(filepath.Join(path, flavor, "plugin.json"))
 				if err == nil && !manifest.IsDir() {
 					if !referenced[filepath.Clean(path)] {
 						findings = append(findings, DoctorFinding{
@@ -308,7 +304,7 @@ func (m *Manager) doctorOrphanCacheDirs() []DoctorFinding {
 				}
 			}
 		}
-		entries, err := doctorReadDir(path)
+		entries, err := os.ReadDir(path)
 		if err != nil {
 			return
 		}
@@ -356,7 +352,7 @@ func (m *Manager) doctorMarketplace(name string, ref MarketplaceRef) DoctorFindi
 		fixIt = fmt.Sprintf("the referenced directory is gone or invalid; run `evener plugin marketplace remove %s` and re-add it with a valid path", name)
 	}
 
-	info, err := doctorStat(ref.InstallLocation)
+	info, err := os.Stat(ref.InstallLocation)
 	if err != nil || !info.IsDir() {
 		return DoctorFinding{
 			Level: LevelFail, Category: catMarketplace, Check: checkMarketplaceMissing,
@@ -449,7 +445,7 @@ func (m *Manager) checkStoreWritable() (exists bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	info, statErr := doctorStat(root)
+	info, statErr := os.Stat(root)
 	if statErr != nil {
 		if errors.Is(statErr, fs.ErrNotExist) {
 			return false, nil
@@ -466,10 +462,10 @@ func (m *Manager) checkStoreWritable() (exists bool, err error) {
 	}
 	name := f.Name()
 	if cerr := f.Close(); cerr != nil {
-		_ = doctorRemove(name)
+		_ = os.Remove(name)
 		return true, cerr
 	}
-	return true, doctorRemove(name)
+	return true, os.Remove(name)
 }
 
 // RenderDoctorFindings renders findings as a human-readable report: an

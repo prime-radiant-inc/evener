@@ -129,6 +129,11 @@ type EvenerThread struct {
 	// value (Depth==0, Preview==nil) means "no queued messages".
 	Queue            QueueState        `json:"queue"`
 	PendingMutations []PendingMutation `json:"pendingMutations,omitempty"`
+	// WaitingInputUnknown says that this answer could not tell which accepted
+	// input still waits: no daemon answered for it, and its saved record could
+	// not be read or may be out of date. Queue and PendingMutations are then
+	// empty for want of an answer, and a client keeps the waiting input it shows.
+	WaitingInputUnknown bool `json:"waitingInputUnknown,omitempty"`
 	// MutationStateAuthoritative identifies a daemon snapshot that can settle
 	// uncertain sends. Saved transcript data cannot prove a mutation absent.
 	MutationStateAuthoritative bool `json:"mutationStateAuthoritative,omitempty"`

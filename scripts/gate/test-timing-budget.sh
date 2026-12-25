@@ -24,9 +24,12 @@
 #   - Per-package budget: fail at 1.5x the checked-in CPU budget (packages),
 #     warn at 1.1x, and fail at 2.5x the wall budget (wallPackages); a row with
 #     no CPU (web) fails at 1.5x and warns at 1.1x of its wall budget. Fail
-#     limits scale by the run's median ratio when that is above 1, the CPU
-#     median for the CPU limit and the wall median for the wall limits and the
-#     named per-test ceilings below: a uniformly slow runner is not a regression.
+#     limits scale by how slow the runner was: the median ratio of the other
+#     packages it measured whole, of those budgeted above the 2s floor, when there
+#     are at least three and the median is above 1. The CPU median scales the CPU
+#     limit, the wall median the wall limits and the named per-test ceilings
+#     below. A uniformly slow runner is not a regression, and a slow runner
+#     excuses only what it measured itself.
 #   - Per-test ceiling, SEGMENTED BY TEST CLASS (testing-budget.json's
 #     perTestCeiling; ruling, 2026-10-13, issue #4601):
 #       * A test named in a class — or a subtest of one (Name/sub) — is compared
@@ -105,20 +108,20 @@
 #   scripts/gate/test-timing-budget.sh --web-dir DIR    # override the frontend directory
 #   scripts/gate/test-timing-budget.sh --no-web         # skip the frontend measurement
 #   scripts/gate/test-timing-budget.sh --strict         # force CI's fail-on-1.5x policy
-#   scripts/gate/test-timing-budget.sh --local          # force the warn-only policy
 #   scripts/gate/test-timing-budget.sh --measured FILE  # skip go test/vitest entirely
 #                                                   # and compare FILE's already-
 #                                                   # measured "SUM\t<pkg>\t<secs>" /
 #                                                   # "CPU\t<pkg>\t<secs>" /
 #                                                   # "TEST\t<pkg>\t<name>\t<secs>" /
-#                                                   # "PKG\t<pkg>" rows — how a
-#                                                   # caller drives
+#                                                   # "PKG\t<pkg>" rows, one FILE
+#                                                   # per machine that measured (repeat
+#                                                   # the flag) — how a caller drives
 #                                                   # the comparison contract with
 #                                                   # fixture durations, exactly like
 #                                                   # the web coverage row's reuse of the vitest report
 #
 # --check's exit policy: CI is strict (a $CI-set environment, or --strict);
-# everywhere else is warn-only (--local, or --check with $CI unset). Strict fails
+# everywhere else is warn-only (--check with $CI unset). Strict fails
 # on a per-package ratio over 1.5x, on a blessed-class per-test ceiling breach,
 # and on a broken measurement; an unclassified test over the flat ceiling warns
 # in every mode (see above, #4601). Warn-only prints the identical
@@ -150,8 +153,8 @@ web=true
 modules_overridden=0
 check=false
 bless=false
-strict_override=""
-measured_override=""
+strict=$([ -n "${CI:-}" ] && echo true || echo false)
+measured_files=()
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -161,9 +164,8 @@ while [ $# -gt 0 ]; do
 		--no-web) web=false; shift ;;
 		--check) check=true; shift ;;
 		--bless) bless=true; shift ;;
-		--strict) strict_override=1; shift ;;
-		--local) strict_override=0; shift ;;
-		--measured) measured_override="$2"; shift 2 ;;
+		--strict) strict=true; shift ;;
+		--measured) measured_files+=("$2"); shift 2 ;;
 		-h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "${BASH_SOURCE[0]}"; exit 0 ;;
 		*) echo "unknown flag: $1" >&2; exit 2 ;;
 	esac
@@ -171,7 +173,7 @@ done
 
 # --measured skips the producers, so nothing vouches for the packages a bless
 # would record; a rebaseline has to come from a real measurement.
-if [ -n "$measured_override" ] && $bless; then
+if [ "${#measured_files[@]}" -gt 0 ] && $bless; then
 	echo "test-timing-budget: --measured skips the measurement, so there is no package completeness to bless from; run a real measurement to rebaseline" >&2
 	exit 2
 fi
@@ -184,12 +186,6 @@ fi
 # The row contract (go_test_json_to_tsv / vitest_json_to_tsv) is shared with
 # run-module-tests.sh, the gate's single measured producer (issue #144).
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/timing-tsv-lib.sh"
-
-if [ -n "$strict_override" ]; then
-	strict=$([ "$strict_override" = "1" ] && echo true || echo false)
-else
-	strict=$([ -n "${CI:-}" ] && echo true || echo false)
-fi
 
 run_failed=0
 cleanup() { [ "$run_failed" -eq 0 ] && scratch_rm; }
@@ -220,10 +216,14 @@ module_short_flag() {
 
 go_measure_failed=0
 module_missing=0
-if [ -n "$measured_override" ]; then
-	[ -f "$measured_override" ] || { echo "test-timing-budget: --measured file not found: $measured_override" >&2; run_failed=1; exit 1; }
-	cp "$measured_override" "$measured"
+replay=false
+if [ "${#measured_files[@]}" -gt 0 ]; then
+	replay=true
+	for file in "${measured_files[@]}"; do
+		[ -f "$file" ] || { echo "test-timing-budget: --measured file not found: $file" >&2; run_failed=1; exit 1; }
+	done
 else
+	measured_files=("$measured")
 	for m in $modules; do
 		if [ ! -f "$repo_root/$m/go.mod" ]; then
 			echo "test-timing-budget: no module at $m, skipping" >&2
@@ -333,7 +333,7 @@ fi
 # — see the metric-marker logic in timing-compare below. It is computed here,
 # after the module loop, because that loop is what records a skipped module.
 bless_full=false
-if [ -z "$measured_override" ] && [ "$modules_overridden" -eq 0 ] && [ "$module_missing" -eq 0 ] && $web && [ -d "$web_dir" ]; then
+if ! $replay && [ "$modules_overridden" -eq 0 ] && [ "$module_missing" -eq 0 ] && $web && [ -d "$web_dir" ]; then
 	bless_full=true
 fi
 
@@ -343,7 +343,8 @@ fi
 # warn, the global no-baseline-yet warn, and the bless rewrite. It can be
 # exercised entirely through --budget/--modules/measured.tsv, with no go test or
 # vitest run involved — the fixture IS the input this step reads.
-compare=(timing-compare --measured "$measured" --budget "$budget_file")
+compare=(timing-compare --budget "$budget_file")
+for file in "${measured_files[@]}"; do compare+=(--measured "$file"); done
 $bless && compare+=(--bless)
 $check && compare+=(--check)
 $strict && compare+=(--strict)

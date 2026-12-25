@@ -9,6 +9,9 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
         case sending
         /// The hub accepted it into the session's queue.
         case queued
+        /// The session has it and no turn has taken it: a steer waits for a
+        /// turn to join.
+        case accepted
         /// It went out and no answer came back, so whether the hub has it is
         /// unknown until the thread is read again.
         case uncertain
@@ -30,6 +33,19 @@ public struct PendingInput: Hashable, Sendable, Identifiable {
         /// Starts or waits for a turn of its own (the reference's send and
         /// queue entries), rather than changing the turn underway.
         public var startsTurn: Bool { self == .send || self == .queue }
+
+        /// The verb a wire method carries, or nil for one that brings no
+        /// message.
+        init?(method: String) {
+            switch method {
+            case "turn/start": self = .send
+            case "turn/queue": self = .queue
+            case "turn/steer": self = .steer
+            case "turn/drainAsSteer": self = .drain
+            case "turn/promoteQueuedAsSteer": self = .promote
+            default: return nil
+            }
+        }
     }
 
     /// The input's client mutation id, which the recorded item will carry.

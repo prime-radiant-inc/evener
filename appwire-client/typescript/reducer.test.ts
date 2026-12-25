@@ -31,7 +31,14 @@ import {
   hydrateThread,
   mergeOlderItemPage,
 } from "./transcriptHistory";
-import type { AnyNotification, EvenerDelegateInfo, ThreadReadResponse, Turn } from "./types.gen";
+import type {
+  AnyNotification,
+  EvenerDelegateInfo,
+  PendingMutation,
+  ThreadMeters,
+  ThreadReadResponse,
+  Turn,
+} from "./types.gen";
 import { NOTIFICATION_NAMES } from "./types.gen";
 import { RAW_WARNING_FRAME_MAX_CHARS } from "./warningFold";
 import { WarningCodeContextBudget } from "./warnings";
@@ -2624,7 +2631,7 @@ test("a job notification for another thread leaves the model untouched", () => {
   ).toBe(model);
 });
 
-test("capabilities/goal/context*/usage/workMillis/activeTurnStartedAt survive live notifications untouched - no wire push exists for any of them", () => {
+test("goal/context*/usage/workMillis/activeTurnStartedAt survive a status change that carries none of them", () => {
   let model = testHydrate({
     evener: {
       ref: "ref_t",
@@ -2667,15 +2674,63 @@ test("capabilities/goal/context*/usage/workMillis/activeTurnStartedAt survive li
   expect(model.activeTurnStartedAt).toBe(before.activeTurnStartedAt);
 });
 
-// The work-clock anchor (activeTurnStartedAt) is the sole snapshot-only evener
-// field with a rest-state exception to "survives untouched": it has no live
-// push to refresh it, so a cold hydrate mid-turn (server/appwire_read_handlers.go
-// sets evener.activeTurnId, agent stamps ActiveTurnStartedAt) leaves a live anchor
-// that would keep clocking now-minus-anchor forever once the turn ends. The
-// reducer clears it on the two transitions it already handles — thread/status/
-// changed to any non-active status, and turn/completed — so the model never
-// carries a live anchor while at rest. StatusRow.tsx:130 feeds it to
-// totalWorkMillis unconditionally, so a stale anchor is a ticking idle clock.
+// The figures a turn moves ride thread/status/changed as one block, the same a
+// read carries: a client that was open through the turn ends with the model a
+// client that reads now gets.
+test("a status change's meters give an open client the figures a read returns", () => {
+  const evener = { ref: "ref_t", capabilities: CAPABILITIES, queue: { revision: 0 } };
+  const before: ThreadMeters = {
+    contextUsed: 500,
+    contextWindow: 100_000,
+    contextPressure: 0.005,
+    contextAssumed: true,
+    compactionThreshold: 80_000,
+    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    cost: "~$0.01",
+    workMillis: 10,
+  };
+  const figures = (model: ThreadModel) => ({
+    contextUsed: model.contextUsed,
+    contextWindow: model.contextWindow,
+    contextPressure: model.contextPressure,
+    contextAssumed: model.contextAssumed,
+    compactionThreshold: model.compactionThreshold,
+    usage: model.usage,
+    cost: model.cost,
+    workMillis: model.workMillis,
+    activeTurnStartedAt: model.activeTurnStartedAt,
+  });
+  const told: [string, ThreadMeters][] = [
+    ["active", { ...before, activeTurnStartedAt: 1_700_000_000_000 }],
+    [
+      "idle",
+      {
+        contextUsed: 900,
+        contextWindow: 200_000,
+        contextPressure: 0.0045,
+        usage: { inputTokens: 7, outputTokens: 5, totalTokens: 12 },
+        cost: "~$0.07",
+        workMillis: 40,
+      },
+    ],
+    // A block without a figure says a read has none either.
+    ["idle", {}],
+  ];
+  let model = testHydrate({ evener: { ...evener, ...before } });
+  for (const [type, meters] of told) {
+    model = applyNotification(
+      model,
+      { method: "thread/status/changed", params: { threadId: "thr_t", ref: "ref_t", status: { type }, meters } },
+      2000,
+    );
+    expect(figures(model)).toEqual(figures(testHydrate({ status: { type }, evener: { ...evener, ...meters } })));
+  }
+});
+
+// The work-clock anchor (activeTurnStartedAt) belongs to a running turn, so a
+// status that ends the turn clears it even when the frame carries no figures.
+// StatusRow.tsx feeds it to totalWorkMillis unconditionally, so a stale anchor
+// is a ticking idle clock.
 test("thread/status/changed to a non-active status clears the live work-clock anchor", () => {
   // Wire shapes: hydrate evener.activeTurnStartedAt is epoch-ms (reducer.ts:266
   // epochMsToISO); ThreadStatusChangedParams is {threadId, ref?, status} with
@@ -4718,6 +4773,7 @@ test("notes/urls pushes for a different thread are ignored (same object returned
 // refetches when a transcript-shaped frame leaves `turns` untouched.
 const SCALAR_ONLY_NOTIFICATIONS = [
   "thread/queueChanged",
+  "thread/pending-mutations/changed",
   "thread/conversation-provenance/changed",
   "thread/status/changed",
   "thread/model/changed",
@@ -4806,6 +4862,69 @@ test("conversation provenance updates liveness without changing transcript autho
       2000,
     ),
   ).toBe(model);
+});
+
+test("a pending-mutations frame leaves the open thread with the set a read returns", () => {
+  const steer: PendingMutation = {
+    clientMutationId: "steer",
+    method: "turn/steer",
+    input: [{ type: "text", text: "also this" }],
+    executionState: "accepted",
+    projectionState: "pending",
+  };
+  const target = { threadId: "thr_t", ref: "ref_t" };
+  const open = testHydrate({});
+  const told = applyNotification(
+    open,
+    { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations: [steer] } },
+    2000,
+  );
+  expect(told.pendingMutations).toEqual(testHydrate({ evener: { pendingMutations: [steer] } }).pendingMutations);
+  expect(told.turns).toBe(open.turns);
+  expect(told.lastFrameAt).toBe(2000);
+
+  const taken = applyNotification(
+    told,
+    { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations: [] } },
+    3000,
+  );
+  expect(taken.pendingMutations).toEqual(open.pendingMutations);
+
+  const other = { threadId: "thr_other", ref: "ref_other", pendingMutations: [steer] };
+  expect(applyNotification(open, { method: "thread/pending-mutations/changed", params: other }, 2000)).toBe(open);
+});
+
+test("a client that read a waiting image keeps its bytes over the frames that leave them out", () => {
+  const target = { threadId: "thr_t", ref: "ref_t" };
+  const mutation = (id: string, input: PendingMutation["input"]): PendingMutation => ({
+    clientMutationId: id,
+    method: "turn/queue",
+    input,
+    executionState: "accepted",
+    projectionState: "pending",
+  });
+  const text = { type: "text", text: "look" };
+  const photo = { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "1" } };
+  const read = [mutation("photo", [text, { ...photo, data: "cG5n" }])];
+  const frame = (model: ThreadModel, pendingMutations: PendingMutation[], now: number) =>
+    applyNotification(
+      model,
+      { method: "thread/pending-mutations/changed", params: { ...target, pendingMutations } },
+      now,
+    );
+  const later = mutation("later", [text, photo]);
+
+  const first = frame(
+    testHydrate({ evener: { pendingMutations: read } }),
+    [mutation("photo", [text, photo]), later],
+    2,
+  );
+  const second = frame(first, [{ ...mutation("photo", [text, photo]), executionState: "claimed" }, later], 3);
+
+  // Another message's image, and another image of this one, get no bytes.
+  expect(second.pendingMutations).toEqual([{ ...read[0], executionState: "claimed" }, later]);
+  const replaced = [mutation("photo", [text, { ...photo, name: "other.png" }])];
+  expect(frame(second, replaced, 4).pendingMutations).toEqual(replaced);
 });
 
 test("a method with no reducer case is transcript-shaped", () => {

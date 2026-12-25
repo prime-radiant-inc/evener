@@ -15,7 +15,7 @@ Managed worktrees sit under Evener's session state directory, outside the projec
 | `adopt` | `path` | Brings an eligible existing checkout under management. `switch` to enter it. |
 | `exit` | | Returns to the previous checkout and leaves the worktree as it is. |
 | `list` | `limit` (1 to 15), `offset` | Branch, lock owner, age, uncommitted state, commits ahead, merge status. Follow `next_offset` for more. |
-| `remove` | `name`, `delete_branch`, `force`, `force_dirty` | Refuses uncommitted changes unless `force_dirty`. With `delete_branch`, keeps an unmerged branch unless `force`. |
+| `remove` | `name`, `delete_branch`, `force`, `force_dirty` | Refuses uncommitted changes unless `force_dirty`, and commits on a detached `HEAD` that no branch holds unless `force`. With `delete_branch`, keeps an unmerged branch unless `force`. |
 | `prune` | `orphaned_delegate_days` | Removes every managed worktree that is unlocked, idle, clean, and either untouched or merged, and says why it kept the rest. |
 | `unlock` | `id` (`dlg_...`) | Releases your own delegate's lock. The delegate stays resumable and its files stay. |
 | `dispose` | `id`, `force`, `force_dirty` | Retires a finished delegate's worktree: unlocks it, removes it, deletes the branch. |

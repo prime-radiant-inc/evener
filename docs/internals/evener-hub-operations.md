@@ -24,8 +24,7 @@ moves to a Unix socket when the daemon next restarts. Remote hosts are reached
 through their own hub, which dials its daemons by these same rules.
 
 When `EVENER_HUB_TOKEN` is unset, a direct `evener serve` mints a per-daemon
-token the same way; a non-loopback `--addr` requires an explicit token and
-refuses to start without one. The hub serves a strict content security policy. When you expose it
+token the same way, whatever its `--addr`. The hub serves a strict content security policy. When you expose it
 further, put it behind an SSH tunnel, VPN or private-network firewall, or an
 authenticated reverse proxy — the token is a bearer capability, not a per-user
 login system.
@@ -268,6 +267,15 @@ staged on disk:
   `hub.lock` flock and listener are released by the exec and re-acquired by
   the new process. A root-owned installation without a writable lock file is
   restarted with the final digest check alone.
+- From an installation until the hub restarts, the running hub starts new and
+  resumed sessions with the new binary: it fixes only the path of the binary at
+  its own start, not the file behind it. Within one AppWire protocol version
+  those sessions work under the old hub. Across a change of the protocol version
+  the new binary refuses the hub's launch check, so the hub can start and resume
+  no session until it restarts; running sessions go on. A message to a stopped
+  session then stays on the client that sent it, shown as being sent or waiting
+  without the reason, and is delivered once by itself after the restart. A new
+  session is refused with the reason and its text stays in the form.
 - **Review `<offer>` instead** appears as a collapsed disclosure when a staged
   update is waiting for restart, letting you inspect or install the channel
   offer instead of restarting into the staged binary.
