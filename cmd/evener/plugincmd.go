@@ -41,7 +41,6 @@ type pluginLaunchResolver interface {
 }
 
 var newPluginManager = func() pluginManager { return plugins.NewManager("") }
-var parsePluginMarketplaceSource = parseMarketplaceSourceArg
 
 func runPlugin(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	// Saying how the command works reaches nothing under the config root, so
@@ -125,7 +124,7 @@ func runPluginMarketplace(args []string, stdout, stderr io.Writer) error {
 		if strings.HasPrefix(*gitRef, "refs/") {
 			return errors.New("--ref takes a branch or tag name, not a fully qualified ref")
 		}
-		src, err := parsePluginMarketplaceSource(srcArg)
+		src, err := parseMarketplaceSourceArg(srcArg)
 		if err != nil {
 			return err
 		}
