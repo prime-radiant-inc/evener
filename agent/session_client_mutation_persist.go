@@ -63,6 +63,9 @@ func loadClientMutationSnapshotFS(fs afero.Fs, stateDir, sessionID string) (clie
 		snapshot.HumanNote = &cleaned
 	}
 	forgetRunningTurnNoOneOwns(&snapshot)
+	if err := settleDeadQueueReservations(&snapshot, sessionID); err != nil {
+		return clientMutationSnapshot{}, err
+	}
 	return snapshot, nil
 }
 

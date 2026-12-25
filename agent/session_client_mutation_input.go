@@ -141,8 +141,10 @@ func applyDrainAsSteerInput(
 	response *appwire.TurnDrainAsSteerResponse,
 	consumed *[]string,
 ) error {
-	entries, remaining, foundAll := takeClientMutationQueueEntries(snapshot.InputQueue, record.StableQueueEntryIDs)
-	if !foundAll {
+	// A reserved message can have run while the drain's process was dead. The
+	// drain still carries what is left: the other messages and the typed text.
+	entries, remaining := takeClientMutationQueueEntries(snapshot.InputQueue, record.StableQueueEntryIDs)
+	if len(entries) == 0 && len(params.Input) == 0 {
 		rejectClientMutation(record, appwire.Conflict("reserved queue entries are no longer available"))
 		return nil
 	}

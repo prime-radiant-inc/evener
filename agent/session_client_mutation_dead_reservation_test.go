@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -16,8 +17,8 @@ type queueTransform struct {
 	send   func(*Session) error
 }
 
-// queueHeadTransforms returns one transform per method that reserves entries,
-// all naming the queue head headID at queue revision revision.
+// queueHeadTransforms returns one transform per method whose reservation a
+// restart releases, all naming the queue head headID at queue revision revision.
 func queueHeadTransforms(headID string, revision uint64) []queueTransform {
 	return []queueTransform{
 		{method: clientMutationMethodDrain, id: "drain", send: func(s *Session) error {
@@ -35,13 +36,6 @@ func queueHeadTransforms(headID string, revision uint64) []queueTransform {
 			})
 			return err
 		}},
-		{method: clientMutationMethodCancel, id: "cancel", send: func(s *Session) error {
-			_, err := s.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{
-				ClientMutationID: "cancel",
-				ExpectedEntryID:  headID,
-			})
-			return err
-		}},
 	}
 }
 
@@ -50,20 +44,13 @@ func queueHeadTransforms(headID string, revision uint64) []queueTransform {
 // messages "first" and "second" waiting.
 func forEachDeadQueueReservation(t *testing.T, check func(t *testing.T, s *Session, transform queueTransform, headID string)) {
 	t.Helper()
-	for i, method := range []string{clientMutationMethodDrain, clientMutationMethodPromote, clientMutationMethodCancel} {
+	for i, method := range []string{clientMutationMethodDrain, clientMutationMethodPromote} {
 		t.Run(method, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			dying := newQueuePersistTestSession(t, dir)
 			defer dying.Close()
-			for _, text := range []string{"first", "second"} {
-				if _, err := dying.AcceptClientMutationQueue(appwire.TurnQueueParams{
-					ClientMutationID: text,
-					Input:            []appwire.InputItem{{Type: "text", Text: text}},
-				}); err != nil {
-					t.Fatalf("queue %s: %v", text, err)
-				}
-			}
+			queueFirstAndSecond(t, dying)
 			before := dying.clientMutations.snapshot()
 			headID := before.InputQueue[0].ID
 			transform := queueHeadTransforms(headID, before.QueueRevision)[i]
@@ -80,6 +67,18 @@ func forEachDeadQueueReservation(t *testing.T, check func(t *testing.T, s *Sessi
 			}
 			check(t, restored, transform, headID)
 		})
+	}
+}
+
+func queueFirstAndSecond(t *testing.T, s *Session) {
+	t.Helper()
+	for _, text := range []string{"first", "second"} {
+		if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+			ClientMutationID: text,
+			Input:            []appwire.InputItem{{Type: "text", Text: text}},
+		}); err != nil {
+			t.Fatalf("queue %s: %v", text, err)
+		}
 	}
 }
 
@@ -134,13 +133,23 @@ func TestDeadProcessQueueReservationLetsMessageRun(t *testing.T) {
 			t.Fatalf("claimed message = %q, want first", popped.ClientMutationID)
 		}
 
-		// The message is running, so a late retry can no longer have it.
+		// The message is running, so a late retry can no longer have it. A drain
+		// still has the other message and its typed text to carry.
+		wantSteers := 0
 		for range 2 {
-			requireNotAccepted(t, transform.send(s))
+			err := transform.send(s)
+			if transform.method == clientMutationMethodPromote {
+				requireNotAccepted(t, err)
+				continue
+			}
+			if err != nil {
+				t.Fatalf("retry of a drain with a message left: %v", err)
+			}
+			wantSteers = 1
 		}
 		snapshot := s.clientMutations.snapshot()
-		if len(snapshot.SteeringOrder) != 0 {
-			t.Fatalf("steering = %v, want none from a refused retry", snapshot.SteeringOrder)
+		if len(snapshot.SteeringOrder) != wantSteers {
+			t.Fatalf("steering = %v, want %d", snapshot.SteeringOrder, wantSteers)
 		}
 		if got := waitingMessageCount(s, "first"); got != 0 {
 			t.Fatalf("running message still waits in %d places", got)
@@ -149,6 +158,108 @@ func TestDeadProcessQueueReservationLetsMessageRun(t *testing.T) {
 			t.Fatalf("other message waits in %d places, want 1", got)
 		}
 	})
+}
+
+// A drain whose messages have all left the queue still carries its typed text;
+// one without any has nothing left to do.
+func TestDeadProcessDrainRunsItsTypedTextWithoutMessages(t *testing.T) {
+	t.Parallel()
+	forEachDeadQueueReservation(t, func(t *testing.T, s *Session, transform queueTransform, _ string) {
+		cancelWaitingMessages(t, s)
+		err := transform.send(s)
+		if transform.method == clientMutationMethodPromote {
+			requireNotAccepted(t, err)
+			return
+		}
+		if err != nil {
+			t.Fatalf("retry of a drain with typed text: %v", err)
+		}
+		snapshot := s.clientMutations.snapshot()
+		if len(snapshot.SteeringOrder) != 1 {
+			t.Fatalf("steering = %v, want the typed text", snapshot.SteeringOrder)
+		}
+		input := snapshot.PendingExecutions[snapshot.SteeringOrder[0]].Input
+		if len(input) != 1 || input[0].Text != "steer" {
+			t.Fatalf("steered input = %+v, want only the typed text", input)
+		}
+	})
+}
+
+func cancelWaitingMessages(t *testing.T, s *Session) {
+	t.Helper()
+	for _, entry := range s.clientMutations.snapshot().InputQueue {
+		if _, err := s.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{
+			ClientMutationID: "cancel-" + entry.ClientMutationID,
+			ExpectedEntryID:  entry.ID,
+		}); err != nil {
+			t.Fatalf("cancel %s: %v", entry.ClientMutationID, err)
+		}
+	}
+}
+
+// A request nobody retries owes the session nothing, so it must not keep an
+// idle daemon running, also not after another restart.
+func TestDeadProcessQueueReservationDoesNotBlockRetirement(t *testing.T) {
+	t.Parallel()
+	forEachDeadQueueReservation(t, func(t *testing.T, s *Session, transform queueTransform, _ string) {
+		cancelWaitingMessages(t, s)
+		again := restoreQueuePersistTestSession(t, s.stateDir, s.ID())
+		defer again.Close()
+		for name, sess := range map[string]*Session{"restored": s, "restored again": again} {
+			if record := sess.clientMutations.snapshot().Journal[transform.id]; record.OperationState != clientMutationOperationInFlight {
+				t.Fatalf("%s: record = %+v, want the request still open for a retry", name, record)
+			}
+			if blockers := sess.retirementInputBlockers(); len(blockers) != 0 {
+				t.Errorf("%s: retirement blockers = %+v, want none", name, blockers)
+			}
+		}
+	})
+}
+
+// A person removed the message, so a restart completes the removal whether or
+// not a retry comes.
+func TestDeadProcessCancelRemovesItsMessage(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dying := newQueuePersistTestSession(t, dir)
+	defer dying.Close()
+	queueFirstAndSecond(t, dying)
+	cancel := appwire.TurnCancelQueuedParams{
+		ClientMutationID: "cancel",
+		ExpectedEntryID:  dying.clientMutations.snapshot().InputQueue[0].ID,
+	}
+	failNextReservation(dying)
+	if _, err := dying.AcceptClientMutationCancelQueued(cancel); err == nil {
+		t.Fatal("the cancel outlived its process")
+	}
+
+	queue, _, err := ReadPersistedClientMutationProjection(t.Context(), dir, dying.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(queue.ClientMutationIDs, []string{"second"}) {
+		t.Fatalf("queue of the stopped session = %+v, want only the other message", queue)
+	}
+
+	// Nothing has been written yet, so each restart finds the same files.
+	restoreQueuePersistTestSession(t, dir, dying.ID()).Close()
+	restored := restoreQueuePersistTestSession(t, dir, dying.ID())
+	defer restored.Close()
+	if got := waitingMessageCount(restored, "first"); got != 0 {
+		t.Fatalf("removed message waits in %d places", got)
+	}
+	for range 2 {
+		response, err := restored.AcceptClientMutationCancelQueued(cancel)
+		if err != nil {
+			t.Fatalf("late retry: %v", err)
+		}
+		if response.Receipt.Disposition != appwire.MutationDispositionReplayed || response.RemovedText != "first" {
+			t.Fatalf("late retry = %+v, want the removal replayed", response)
+		}
+	}
+	if popped := restored.popQueueHead(); popped.ClientMutationID != "second" {
+		t.Fatalf("claimed message = %q, want second", popped.ClientMutationID)
+	}
 }
 
 func TestDeadProcessQueueReservationRetryBeforeMessageRuns(t *testing.T) {
@@ -169,12 +280,8 @@ func TestDeadProcessQueueReservationRetryBeforeMessageRuns(t *testing.T) {
 				t.Fatalf("retry: %v", err)
 			}
 		}
-		want := 1
-		if transform.method == clientMutationMethodCancel {
-			want = 0
-		}
-		if got := waitingMessageCount(s, "first"); got != want {
-			t.Fatalf("reserved message waits in %d places, want %d", got, want)
+		if got := waitingMessageCount(s, "first"); got != 1 {
+			t.Fatalf("reserved message waits in %d places, want 1", got)
 		}
 		if got := waitingMessageCount(s, "second"); got != 1 {
 			t.Fatalf("other message waits in %d places, want 1", got)
