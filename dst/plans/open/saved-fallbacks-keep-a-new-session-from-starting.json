@@ -1,0 +1,42 @@
+{
+	"name": "saved-fallbacks-keep-a-new-session-from-starting",
+	"seed": 3169814,
+	"clients": [
+		{
+			"id": "web-2",
+			"kind": "web"
+		},
+		{
+			"id": "web-3",
+			"kind": "web"
+		}
+	],
+	"steps": [
+		{
+			"at": 18616,
+			"do": "start",
+			"on": "web-2",
+			"chat": 2,
+			"text": "m3 [say]"
+		},
+		{
+			"at": 21896,
+			"do": "model",
+			"on": "web-2",
+			"chat": 2,
+			"text": "sim-4"
+		},
+		{
+			"at": 26833,
+			"do": "start",
+			"on": "web-3",
+			"chat": 3,
+			"text": "m6 [say]"
+		}
+	],
+	"uses": [
+		"choices",
+		"eyes"
+	],
+	"settings": "model_fallbacks = [\"spare/sim-2\", \"spare/sim-3\"]\n"
+}
