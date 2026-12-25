@@ -66,6 +66,7 @@ extension ThreadSyncState {
 
         case .pendingMutationsChanged(let params):
             update { model in
+                model.startsDue = model.dueStarts(in: params.pendingMutations)
                 let held = model.pendingMutations
                 model.pendingMutations = params.pendingMutations.map { pushed in
                     pushed.keepingImageBytes(of: held.first { $0.clientMutationId == pushed.clientMutationId })
@@ -321,6 +322,9 @@ extension ThreadSyncState {
             model.modelRetry = endedWaitChip ? nil : heldChip
             // The running turn is the frame's; an idle frame ends it.
             model.runningTurnId = frameTurnId
+            // A turn that begins takes the start that was due, and a Stop of
+            // it can park the ones behind it.
+            if active, model.status.type != ThreadStatusValue.active { model.startsDue = [] }
             model.status = status
             // Absent (an older daemon's or a descendant's frame) means no
             // update.

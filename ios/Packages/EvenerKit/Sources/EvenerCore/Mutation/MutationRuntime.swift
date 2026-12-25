@@ -505,7 +505,7 @@ public final class MutationRuntime {
         guard store.awaitsBinding(targetRef) else { return }
         let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
         let target = MutationTarget(thread)
-        var pendingSend = hasPendingSend(to: targetRef, countingProvisional: false)
+        var pendingSend = hasPendingSend(to: targetRef, on: thread, countingProvisional: false)
         try store.bindProvisional(targetRef) { record in
             var bound = target
             if let shown = record.instanceId, shown != target.expectedInstanceId {
@@ -817,20 +817,22 @@ public final class MutationRuntime {
 
     /// Whether this phone has input of its own on its way to `ref` that opens
     /// a turn on a session that reads idle (ownPendingSend): the next message
-    /// then queues behind it. A turn/start counts until the session shows it.
+    /// then queues behind it. A turn/start counts until the session shows it,
+    /// unless `thread` shows it waiting behind something a Stop parked.
     /// Any other input counts while it waits in the outbox, which sends it
     /// first; once accepted, the session orders it, and a plain Send may
     /// still have to run ahead of what a Stop parked there. A provisional
     /// message counts: whatever its verb becomes, it was pressed first.
-    public func hasPendingSend(to ref: String) -> Bool {
-        hasPendingSend(to: ref, countingProvisional: true)
+    public func hasPendingSend(to ref: String, on thread: ThreadModel?) -> Bool {
+        hasPendingSend(to: ref, on: thread, countingProvisional: true)
     }
 
-    private func hasPendingSend(to ref: String, countingProvisional: Bool) -> Bool {
-        store.outbox(for: ref).contains {
+    private func hasPendingSend(to ref: String, on thread: ThreadModel?, countingProvisional: Bool) -> Bool {
+        let behindParked = thread?.startsBehindParked ?? []
+        return store.outbox(for: ref).contains {
             $0.payload.isPendingTurn && $0.state != .canceled && (countingProvisional || $0.provisional != true)
         } || store.accepted(for: ref).contains {
-            if case .start = $0.payload { true } else { false }
+            if case .start = $0.payload { !behindParked.contains($0.clientMutationId) } else { false }
         }
     }
 
