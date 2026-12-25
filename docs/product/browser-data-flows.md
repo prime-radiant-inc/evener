@@ -213,6 +213,9 @@ for the background queue.
    starts a latest-page request without a snapshot. A late hit can fill a
    still-empty pane while the request is pending. It cannot change the
    request, authorize a send or overwrite the answer.
+   The read that follows a refused older cursor names no snapshot either, so its
+   window brings a new cursor; it merges into the rows held in memory and in the
+   cache. See [older pages](history-content.md#older-pages-after-a-re-read).
    The [IndexedDB adapter](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts)
    uses read-only transactions for both foreground and background lookups.
    They can overlap other readers but still wait for earlier writers. A blocked

@@ -549,7 +549,12 @@ the two continues, on the web and in the Expo app
 
 A refused page re-reads the latest window and asks again in the same scroll
 with the read's cursor. A second refusal ends the attempt; the next scroll
-starts over. The rows held below the window stay on screen. When the thread
+starts over. A `deltaOnly` answer carries no cursor, so the browser's outline
+read after a refusal names no `heldSnapshot`. If the record grew past what the
+browser holds, that window cannot tell which rows outside it changed: a second
+read names the held snapshot and brings the changes, and the demand that is left
+renews the cursor. The rows held below the window stay on screen, also in the
+browser cache. When the thread
 advertises `pageBefore`, the request also names the oldest of them as `before`,
 which moves the cursor past them. Any other hub pages down through them, and
 each row merges into the copy already held.

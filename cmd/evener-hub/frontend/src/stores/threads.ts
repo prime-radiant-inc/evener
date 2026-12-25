@@ -4182,7 +4182,9 @@ interface ThreadHydration {
 // history failure on the entry repository. A watched read asks for turns only
 // when a watcher wants them (lean watches omit them until an expanded card
 // asks), has no signal, and records a history failure on the watched model.
-type HydrationRead = { kind: "thread"; signal?: AbortSignal } | { kind: "watched"; includeTurns: boolean };
+type HydrationRead =
+  | { kind: "thread"; signal?: AbortSignal; renewsOlderCursor?: boolean }
+  | { kind: "watched"; includeTurns: boolean };
 
 // The source identity a successful read, a live frame or a confirmed-absence
 // failure establishes reaches this tab's activity store for the ref: the store
@@ -4303,6 +4305,18 @@ async function readThreadHydration(
   const releaseLease = () => lease.release();
   signal?.addEventListener("abort", releaseLease, { once: true });
   let held = discardHeldHistory || unconfirmedPreview ? undefined : heldSnapshotFor(pending.baseModel);
+  // A hub answers an outline read that names what the client holds with the
+  // changes alone, which carry no older cursor. The read that follows a refused
+  // cursor names nothing, and so brings a window with a cursor of this hub. A
+  // legacy full view always carries both.
+  let renewsOlderCursor =
+    tracked &&
+    read.renewsOlderCursor === true &&
+    held !== undefined &&
+    invalidated === undefined &&
+    outlineProtocolEnabled(client) &&
+    !outlineReadsDisabled(ref);
+  if (renewsOlderCursor) held = undefined;
   let poisonedOutline = false;
   let choosingBase = true;
   let waitingForAnswer = true;
@@ -4365,14 +4379,14 @@ async function readThreadHydration(
   let displayedPreview: ThreadModel | undefined;
   if (outlineProtocolEnabled(client) && includeTurns) {
     const repair = pausedOutlineSession(ref);
-    if (repair) {
+    if (repair && !renewsOlderCursor) {
       // Replay the failed batch from the last committed cut the display still holds.
       held =
         repair.cacheWritten && held?.incarnation === repair.incarnation && held.length >= repair.cacheSnapshotLength
           ? { incarnation: repair.incarnation, length: repair.cacheSnapshotLength }
           : undefined;
     }
-    if (repair || held) {
+    if (repair || held || renewsOlderCursor) {
       cachedOpen = outlineWriteFence(ref);
     } else if (!outlineReadsDisabled(ref) && !outlineWritesSuppressed(ref)) {
       const entry = tracked ? previewEntries.get(ref) : undefined;
@@ -4526,6 +4540,22 @@ async function readThreadHydration(
     if (lease !== ownerLease) lease.release();
     settleOpening();
   }
+  // A window of a record that grew cannot tell which held rows outside it
+  // changed. The changes come first, over the rows on screen; the cursor stays
+  // refused, so the demand that is left asks for it again.
+  const heldHistory = pending.baseModel?.history;
+  if (
+    renewsOlderCursor &&
+    heldHistory !== undefined &&
+    !historyFallback(response) &&
+    readDisposition(heldHistory, response) === "merge" &&
+    (response.snapshot?.length ?? 0) > heldHistory.length
+  ) {
+    if (!canIssue()) throw new Error("Thread hydration attempt was retired");
+    renewsOlderCursor = false;
+    params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, heldSnapshotFor(pending.baseModel));
+    response = await readThreadForgettingConfirmed(ref, ownerLease, params);
+  }
   // A delta that no longer answers the history this client holds is a stale
   // reply, not a page. Re-read without a held snapshot so the session is
   // resynchronized instead of staying behind the source.
@@ -4595,6 +4625,7 @@ async function readThreadHydration(
       model: cutModel,
       response,
       heldSnapshotLength,
+      renewsOlderCursor: renewsOlderCursor && !discardHeldHistory,
       ...(openedOutline?.fence === undefined ? {} : { fence: openedOutline.fence }),
       ...(cachedOpen === undefined ? {} : { pendingOpen: cachedOpen.catch(() => undefined) }),
       ...(openedOutline?.session === undefined
@@ -7652,6 +7683,8 @@ interface TrackedRefreshOptions {
   reportFailure?: boolean;
   beforePublish?: () => void;
   reopenOnlyClientMutationId?: string;
+  /** The hub refused the held older cursor, so the read must bring a new one. */
+  renewsOlderCursor?: boolean;
   intent?: HydrationIntent;
   /** False when the caller already holds a wider completion registration. */
   registerCompletion?: boolean;
@@ -7708,7 +7741,13 @@ async function refreshTrackedThreadNow(
   options: TrackedRefreshOptions = {},
   signal?: AbortSignal,
 ): Promise<number | undefined> {
-  const { reportFailure = false, beforePublish, reopenOnlyClientMutationId, intent = "foreground" } = options;
+  const {
+    reportFailure = false,
+    beforePublish,
+    reopenOnlyClientMutationId,
+    renewsOlderCursor,
+    intent = "foreground",
+  } = options;
   const registerCompletion = options.registerCompletion ?? true;
   // Returns the tracked-hydration attempt this refresh began, or undefined
   // when it never began one (an unowned ref, or an in-flight non-targeted
@@ -7730,7 +7769,11 @@ async function refreshTrackedThreadNow(
   // `epoch`, so publishThreadHydration re-decides exactly the same thing one
   // frame later, and returning null from there reconciles nothing either. The
   // gate lives in one place.
-  const hydration = readThreadHydration(client, ref, Date.now(), pending, { kind: "thread", signal }).then((result) => {
+  const hydration = readThreadHydration(client, ref, Date.now(), pending, {
+    kind: "thread",
+    signal,
+    renewsOlderCursor,
+  }).then((result) => {
     if (signal?.aborted) return null;
     // Evaluated synchronously immediately before publication, with no await in
     // between: a canceled read never reaches putThreadModel, the
@@ -9062,8 +9105,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (!capturedCursor && !gap) return;
       const savedPageRequest = savedFallbackPageParams(model, ref, gap?.before);
       const local = localOutlineSession(ref);
-      // The durable range has its own edge; only a memory-held one is rebased.
-      const rebase = !local && model.capabilities?.pageBefore ? olderPageBefore(model) : undefined;
+      // A renewed cursor stands above the held rows. Rows held in memory end at
+      // the model's edge, and a durable range at its own.
+      const held = local && model.olderRebase ? local.oldest : local ? undefined : olderPageBefore(model);
+      const rebase = model.capabilities?.pageBefore ? held : undefined;
       const publish = (next: ThreadModel) => {
         advanceOlderPageGeneration(ref, capturedPageGeneration);
         putThreadModel(ref, next);
@@ -9077,9 +9122,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // A memory-only page can be older than the latest authoritative read.
       // If the model rejects it, ask for the range again under that read.
       if (!local && capturedCursor && !gap && !savedPageRequest && !rebase) {
-        const held = takePrefetchedOlderPage(ref, capturedCursor);
-        if (held) {
-          const merged = mergeOlderItemPage(model, held);
+        const prefetched = takePrefetchedOlderPage(ref, capturedCursor);
+        if (prefetched) {
+          const merged = mergeOlderItemPage(model, prefetched);
           if (merged !== model) {
             publish(merged);
             return;
@@ -9096,7 +9141,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           const refused = threadsStore.getState().threads.get(ref);
           if (refused && capturedCursor && !savedPageRequest) putThreadModel(ref, refuseOlderCursor(refused));
           if (afterRefusal) return;
-          await refreshTrackedThread(client, capturedEpoch, capturedRef, true);
+          await refreshTrackedThread(client, capturedEpoch, capturedRef, true, { renewsOlderCursor: true });
           // The demand goes on from the read's cursor, if the read brought one.
           const reread = threadsStore.getState().threads.get(ref);
           if (reread?.olderCursor && olderFrontierOf(reread) !== "unknown")
