@@ -76,6 +76,7 @@ import {
   oldestConnectedPosition,
   pruneBackgroundHistoryBodies,
   readDisposition,
+  refreshHeldRows,
   refuseOlderCursor,
   resolvePendingEscalation,
   retireThreadSubscriptions,
@@ -96,6 +97,7 @@ import {
   DIRECT_FALLBACK_METHODS,
   type MutationDiscoveryReason,
   MutationDispatcher,
+  neverLeftClient,
   notificationMutationIdentities,
   type PendingMessageFile,
   type PendingMessageImage,
@@ -146,6 +148,7 @@ import {
 import { acknowledgeHumanNote, resetHumanNoteDrafts } from "./humanNoteDrafts";
 import { KeyedWaiters } from "./keyedWaiters";
 import {
+  effectiveWireId,
   type MutationAttachment,
   type MutationCommit,
   type MutationIntent,
@@ -463,6 +466,7 @@ export interface ThreadsStoreState {
   // request. It is gated: a non-empty selection requires the target's
   // advertised capabilities.skillInput to be true, and a refusal throws
   // before anything durable is written (composerMutationIntent's own gate).
+  // onEnqueued hears the id of the outbox row that holds the message, if one does.
   send(
     ref: string,
     text: string,
@@ -471,6 +475,7 @@ export interface ThreadsStoreState {
     commandNames?: readonly string[],
     mentions?: readonly ComposerMention[],
     compositionOwnerId?: string,
+    onEnqueued?: (clientMutationId: string) => void,
   ): Promise<void>;
   // Re-issues the failed turn's continuation. `expectedTurnId` is the failure
   // the rendered action belonged to: activation rechecks the canonical latest
@@ -1903,6 +1908,33 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 type MutationPersistenceListener = (targetRefs: string[], committed?: MutationCommit) => void;
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
 
+// What became of a message that provably did not reach its session: the person
+// took it back, the hub refused it for good, or, with `requeuedAs`, the person
+// put it in line again under a new id. It is named by the id it goes out under.
+interface UnsentMessageChange {
+  clientMutationId: string;
+  requeuedAs?: string;
+}
+type UnsentMessageListener = (change: UnsentMessageChange) => void;
+const unsentMessageListeners = new Set<UnsentMessageListener>();
+
+export function subscribeUnsentMessages(listener: UnsentMessageListener): () => void {
+  unsentMessageListeners.add(listener);
+  return () => unsentMessageListeners.delete(listener);
+}
+
+function publishUnsentMessage(change: UnsentMessageChange): void {
+  for (const listener of unsentMessageListeners) listener(change);
+}
+
+function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void {
+  if (!neverLeftClient(record)) return;
+  publishUnsentMessage({
+    clientMutationId: record.clientMutationId,
+    ...(requeuedAs === undefined ? {} : { requeuedAs }),
+  });
+}
+
 function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
   return runtime?.active === true && mutationRuntime === runtime;
 }
@@ -2525,6 +2557,9 @@ function getMutationRuntime(): MutationRuntime | null {
     onTransientRefusal: (record) => {
       if (!isCurrentMutationRuntime(runtime)) return;
       markTransientMutationRefusal(runtime, record);
+    },
+    onRefused: (record) => {
+      if (isCurrentMutationRuntime(runtime)) publishUnsentMessage({ clientMutationId: effectiveWireId(record) });
     },
     onClearResponse: applyClearResponse,
     onHumanNoteReconciled: (record) => {
@@ -3651,6 +3686,7 @@ export async function retryBlockedMutation(
     // registration trackOutboxWrite just took, so unreadable storage cannot
     // strand the guard on a row that no longer exists.
     noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record, minted.clientMutationId);
     notifyMutationPersistence([record.targetRef]);
   }
   // Shared storage can become blocked after this tab's authoritative snapshot.
@@ -3734,7 +3770,10 @@ export async function editQueuedMutation(
   const { record, stopEpoch } = await capture;
   if (!record || !canEditQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return undefined;
   const recovery = await runtime.storage.editQueuedMessage(record, { stopEpoch });
-  if (recovery) noteHandledMutation(clientMutationId);
+  if (recovery) {
+    noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record);
+  }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
   return recovery;
@@ -3747,7 +3786,10 @@ export async function removeQueuedMutation(clientMutationId: string, targetRef: 
   const { record, stopEpoch } = await capture;
   if (!record || !canRemoveQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return false;
   const removed = await runtime.storage.removeQueuedMessage(record, { stopEpoch });
-  if (removed) noteHandledMutation(clientMutationId);
+  if (removed) {
+    noteHandledMutation(clientMutationId);
+    noteUnsentMessage(record);
+  }
   noteMutationStateChange(targetRef);
   notifyMutationPersistence([targetRef]);
   return removed;
@@ -4561,6 +4603,7 @@ async function readThreadHydration(
     (poisonedOutline ||
       refreshDiscardsBase ||
       (previewIncarnation !== undefined && previewIncarnation === response.snapshot?.incarnation));
+  if (pending.baseModel) pending.baseModel = withHeldBackRows(pending.baseModel, ref, pending);
   const base = pending.baseModel ?? (preserveFallback ? timedOutPreview : undefined);
   const model =
     (!discardHeldHistory || preserveFallback) && (!paintedPreview || response.deltaOnly) && base?.history !== undefined
@@ -4847,7 +4890,9 @@ function captureComposerStopBarrier(ref: string): Promise<number> | undefined {
   return captured;
 }
 
-async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<void> {
+// Resolves to the id of the durable row it wrote; a send that went out directly
+// has none.
+async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined> {
   // The recovery fence is enforced at the shared admission every durable
   // action funnels through (enqueueMutationIntent's central check), so the
   // alternate send paths - the palette's slash fallthrough, the ask dock's
@@ -4869,8 +4914,9 @@ async function sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<
   // the composer already marked owns the marker, so this call does not end it.
   const release = markInputSubmission(intent.targetRef);
   try {
-    await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
+    const record = await enqueueMutationIntent(intent, undefined, "enqueue", stopBarrier);
     if (sendResumesModel(intent.targetRef)) void resumeFencedForSend(intent.targetRef);
+    return record?.clientMutationId;
   } finally {
     release();
   }
@@ -5905,6 +5951,26 @@ function applyHydrationResponseCut(pending: PendingThreadHydration, ref: string,
   pending.routing = pendingHydrationRouting(ref, model);
 }
 
+// An answer of whole rows names only its window, so an update held back for it
+// is the only word on a held row outside that window. An outline answer names
+// every change since the held snapshot, or replaces the window.
+function withHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
+  if (outlineProtocolEnabled(pending.client) && !outlineReadsDisabled(ref)) return model;
+  return refreshHeldRows(
+    model,
+    pending.notifications.map((update) => update.notification),
+  );
+}
+
+// The page's own model takes the rows of a read that ends without an answer. An
+// offscreen conversation keeps no bodies, as with a live update.
+function shownWithHeldBackRows(model: ThreadModel, ref: string, pending: PendingThreadHydration): ThreadModel {
+  const refreshed = withHeldBackRows(model, ref, pending);
+  return refreshed !== model && isEntryTranscriptBackgroundOnly(ref)
+    ? normalizeBackgroundHistoryBodies(ref, refreshed)
+    : refreshed;
+}
+
 function releasePendingHydrationBytes(ref: string, pending: PendingThreadHydration): void {
   if (pending.backgroundBytes <= 0) return;
   residencyIfCreated?.releasePending(ref, pending.backgroundBytes);
@@ -6182,10 +6248,11 @@ function beginThreadHydration(
   const attempt = (trackedHydrationAttempts.get(ref) ?? 0) + 1;
   trackedHydrationAttempts.set(ref, attempt);
   const previousPending = pendingThreadHydrations.get(ref);
+  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingThreadHydrations);
   const readSequence = (threadReadSequences.get(ref) ?? 0) + 1;
   threadReadSequences.set(ref, readSequence);
-  const { baseModel, requestGeneration } = issuedGenerationFor(model);
+  const { baseModel, requestGeneration } = issuedGenerationFor(held);
   if (baseModel && baseModel !== model) putThreadModel(ref, baseModel);
   const pending = {
     client,
@@ -6211,6 +6278,7 @@ function beginWatchedHydration(
   includeTurns: boolean,
 ): PendingThreadHydration {
   const previousPending = pendingWatchedHydrations.get(ref);
+  const held = model && previousPending ? shownWithHeldBackRows(model, ref, previousPending) : model;
   if (previousPending) retirePendingHydration(ref, previousPending, pendingWatchedHydrations);
   // Only a history-requesting read orders the repair-status sequence: a
   // lean watch the hub can answer without touching the transcript index
@@ -6226,7 +6294,7 @@ function beginWatchedHydration(
   } else {
     readSequence = threadReadSequences.get(ref) ?? 0;
   }
-  const { baseModel, requestGeneration } = issuedGenerationFor(model);
+  const { baseModel, requestGeneration } = issuedGenerationFor(held);
   if (baseModel && baseModel !== model) putWatchedThreadModel(ref, baseModel);
   const pending = {
     client,
@@ -6665,6 +6733,7 @@ async function publishAndReconcileThreadHydration(
           published.status.type === "restartRequired" ||
           published.status.type === "notLoaded"
         ) {
+          await runtime.dispatcher.settleUnansweredStops(hydration.response, () => runtime.storage.listOutbox(ref));
           for (const record of await runtime.storage.listOutbox(ref)) {
             if (!current()) return;
             if (record.state === "submitting")
@@ -7051,7 +7120,6 @@ function handleNotification(n: AnyNotification): void {
       }
     }
   }
-  const { threads, frameTimes, watchedThreads } = threadsStore.getState();
   if (route) {
     const refs = "ref" in route ? [route.ref] : [...(currentRefsByThreadId.get(route.threadId) ?? [])];
     for (const ref of refs) {
@@ -7092,6 +7160,9 @@ function handleNotification(n: AnyNotification): void {
     collectPendingRefs(pendingWatchedHydrations, n, refs, acceptedPendingRefs);
     if (refs.size > 0) pendingWatchedRefs = refs;
   }
+  // Read after the frame was offered to the pending reads: one that cannot hold
+  // it publishes what it held.
+  const { threads, frameTimes, watchedThreads } = threadsStore.getState();
   const {
     updated: threadUpdates,
     changedRefs: changedThreads,
@@ -7518,6 +7589,11 @@ function scheduleOwnedHydrationRetry(kind: HydrationOwnerKind, ref: string, pend
   // must be able to see that no attempt is in flight for this ref. A newer
   // attempt already owns the entry, so leave that one — and its retry — alone.
   if (pendingHydrations.get(ref) !== pending) return;
+  // The retry may answer with whole rows, which name no older change.
+  const { threads, watchedThreads } = threadsStore.getState();
+  const shown = (kind === "watched" ? watchedThreads : threads).get(ref);
+  const kept = shown && shownWithHeldBackRows(shown, ref, pending);
+  if (kept && kept !== shown) (kind === "watched" ? putWatchedThreadModel : putThreadModel)(ref, kept);
   retirePendingHydration(ref, pending, pendingHydrations);
   // A durably deleted target is terminal (see the `deletedRefs` field doc):
   // retire the lifecycle — cancelling its retry and settling any owner — and
@@ -9105,9 +9181,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     }
   },
 
-  async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId) {
+  async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId, onEnqueued) {
     const stopBarrier = captureComposerStopBarrier(ref);
-    await sendMutationIntent(
+    const clientMutationId = await sendMutationIntent(
       await composerMutationIntent(
         ref,
         "send",
@@ -9116,6 +9192,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       ),
       stopBarrier,
     );
+    if (clientMutationId !== undefined) onEnqueued?.(clientMutationId);
   },
 
   async continueTurn(ref, expectedTurnId) {

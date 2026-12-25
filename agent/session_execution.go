@@ -103,6 +103,7 @@ func (s *Session) beginExecution(name string) {
 	s.attachedTranscript().BeginExecution(turnID, reopen)
 	if reopen {
 		_ = s.recordTranscriptOnlyAt(schema.Turn{Kind: schema.TurnReopen}, transcript.PlaceSession)
+		s.recordCutOffResults(turnID)
 	}
 }
 
@@ -320,13 +321,30 @@ func descendantRecordedHook(fn func(sessionID string, rec transcript.Record), se
 // closeCrashedExecutions ends every execution a crash left open in entries: one
 // that had given its final answer is finished, completed, and the rest record
 // an interrupted completion, except the turns pending client work will run
-// again: recovery reclaims those, and they reopen. It runs once at restore,
-// after the writer is attached, and reports whether it recorded anything.
+// again: recovery reclaims those, they reopen, and the results their last round
+// misses are recorded then. It runs once at restore, after the writer is
+// attached, and reports whether it recorded anything.
 func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry]) bool {
 	executions := transcript.ExecutionTurns(entries)
-	recorded := s.finishAnsweredExecutions(entries, executions)
+	recoverable := s.turnsPendingWork()
+	for turnID, open := range executions {
+		if open {
+			recoverable[turnID] = true
+		}
+	}
+	rounds := lastRecordedRounds(entries, recoverable)
+	recorded := s.finishAnsweredExecutions(rounds, executions)
 	pending := s.turnsPendingWork()
 	s.mu.Lock()
+	for turnID, round := range rounds {
+		if !pending[turnID] || len(round.unresolved) == 0 {
+			continue
+		}
+		if s.cutOffRounds == nil {
+			s.cutOffRounds = map[string]*recordedRound{}
+		}
+		s.cutOffRounds[turnID] = round
+	}
 	for turnID, open := range executions {
 		s.noteRecordedExecutionLocked(turnID)
 		if open && pending[turnID] {

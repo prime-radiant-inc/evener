@@ -93,6 +93,9 @@ you. Clients normalize `closed` to `ended` and `systemError` to `errored`.
 `idle` and `systemError` are resting; `systemError` is a failed rest, which is
 why resting is a declared fact rather than a class comparison.
 
+A thread is `active` with no running turn while its session compacts at a
+client's request. See [requested compaction](#requested-compaction).
+
 ### Turn
 
 States: `inProgress`, `completed`, `failed`, `interrupted`. The three latter
@@ -101,12 +104,36 @@ client-mutation turn under the same ID with a recorded reopen marker; the
 [execution owner](../../agent/session_execution.go) retains that protocol rather
 than applying the declared graph as a blanket journal-write guard.
 
+A daemon that dies during a tool call leaves the turn and the call `inProgress`
+in history. The next run of the session settles the call there as `interrupted`,
+for every client and every later read. A restore completes the turn it abandons;
+a turn that recovery reclaims records its reopen, and either record ends the
+calls the turn was still awaiting, however many rounds follow. The transcript
+[index](../../internal/transcriptindex/build.go) and
+[whole-file reader](../../internal/apptranscript/logical_turn.go) derive this
+from the recorded entries, so older transcripts read the same way. A legacy
+entry names no turn, and a daemon that writes such entries may still be running
+the call, so history leaves a legacy call without a result `inProgress`.
+
+The [model](../../agent/history_repair.go) hears the same: its request answers
+the call with an error saying that the output was never recorded and that the
+call may not have finished. A reclaimed turn
+[records that result](../../agent/session_execution_answered.go) behind its
+reopen, once for each call its last round left without one, and a message
+already delivered gets its delivery result instead. A final answer among them
+does not count as the turn's accepted reply: the turn goes on, and only its
+completion names that reply. The recorded result is
+readable in the call's body and leaves the call `interrupted`. When other input
+already follows the round, the result stays in the model's request alone, because
+a result recorded there would no longer follow its call.
+
 A turn whose final answer is recorded is over even if the daemon died before it
 recorded the end. [Restore](../../agent/session_execution_answered.go) records
 the missing tool results and a `completed` completion dated to the answer, and
-does not call the model for that turn again. If a later turn already follows
-that answer, only the completion is recorded, because tool results must stand
-right behind their calls. A message that only reported progress does not end the
+does not call the model for that turn again. A call cut off beside the answer
+then reads `failed`, with a result that says its outcome is unknown. If a later
+turn already follows that answer, only the completion is recorded, because tool
+results must stand right behind their calls. A message that only reported progress does not end the
 turn, and neither does an answer a configured Stop hook had not yet decided on:
 those turns are reclaimed. The hook's decision is saved only with the
 completion, so an answer it had already allowed also runs again if the daemon
@@ -124,6 +151,14 @@ that nobody saw the job end; an end that was seen replaces it.
 Stopping a delegate ends the jobs at and below it, each with the outcome it had.
 The jobs of every other delegate keep running, and a job whose process this
 daemon still has is never `runtime_lost`.
+
+A restart settles the delegates that were at work when the daemon died, and with
+them their running jobs, at every depth. A job ends once, in the journal of the
+session that ran it; the copy in the parent's journal takes that end over, at the
+next restart if this one could not write it. A delegate that was at work is not
+woken for this. It learns what became of its jobs when somebody next writes to it
+or other news wakes it. See [a delegate's lost
+jobs](../../agent/delegate_lost_commands_test.go).
 
 `completed` is the only success. `command_exited_nonzero`, `command_killed`,
 `failed`, and `exhausted` roll up as failure. `cancelled` and `stopped` roll up
@@ -256,13 +291,42 @@ owner; a presentation classifier is not another transaction owner.
 | Plugin display classification (web) | `failed` (broken), `ended` (disabled), `idle` (installed and enabled) | [`PluginRow.tsx`](../../cmd/evener-hub/frontend/src/panes/plugins/PluginRow.tsx), not plugin installation or removal authority |
 | MCP OAuth credential | Record state `ok`, `refresh_pending`, `reauth_required`; visible state `unsigned`, `signed_in`, `needs_auth`, `reauth_required`, `refreshing`; pending required scopes and denied scope sets | [`agent/mcpauth`](../../agent/mcpauth) token store and `TokenManager`; hub and CLI login services, daemon and probe readers |
 | Workspace, pane lifetime, user interface reading demand | Client runtime records | [`shell/workspace.ts`](../../cmd/evener-hub/frontend/src/shell/workspace.ts), [`shell/paneLifetime.ts`](../../cmd/evener-hub/frontend/src/shell/paneLifetime.ts) |
-| Composer outbox and pending send | Outbox `submitting`, `blockedUnknown`, `canceled`, `superseded`; pending turn also `accepted`, `claimed`; recovery `rejected`, `orphaned`, `editing` | Shared [`state/mutation`](../../appwire-client/typescript/state/mutation); web [IndexedDB storage](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts) and [thread store](../../cmd/evener-hub/frontend/src/stores/threads.ts); the iPhone app keeps its own [outbox store](../../ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationOutboxStore.swift) |
+| Composer outbox and pending send | Outbox `submitting`, `blockedUnknown`, `canceled`, `superseded`; pending turn also `accepted`, `claimed`, `held`; recovery `rejected`, `orphaned`, `editing` | Shared [`state/mutation`](../../appwire-client/typescript/state/mutation); web [IndexedDB storage](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts) and [thread store](../../cmd/evener-hub/frontend/src/stores/threads.ts); the iPhone app keeps its own [outbox store](../../ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationOutboxStore.swift) |
 
 `superseded` retires dispatch of a predecessor, not its evidence: its identity
 and attempt evidence remain available to settle a late receipt or refusal.
 The [record types](../../appwire-client/typescript/state/mutation/records.ts)
 separate local outbox state, accepted copies and recovery kind from the daemon's
-mutation admission and transcript projection.
+mutation admission and transcript projection. `held` is input a session accepted
+and [shut down before running](message-recovery.md#input-a-stopped-session-still-holds).
+
+### Requested compaction
+
+A compaction a client asks for (`thread/compact/start`) is work of the session,
+not of the request. Once the daemon has begun it, it goes on when the client,
+the hub or the line between them goes away, and it keeps the daemon from
+retiring. It ends when it is done, when it fails, or with Stop, Clear or the
+close of the session; one that is stopped leaves the history as it was.
+
+A session has at most one, and every later request joins the one that runs. A
+request is answered with the outcome when the compaction ends within 25 seconds
+of that request's arrival. After that it is answered as accepted, which says
+only that the compaction goes on: the answer comes before a client gives up on
+its request, which it does after 30 seconds. A request whose client leaves is
+dropped alone. A failure is published once as a session warning when any request
+was answered as accepted or left before it; requests still waiting are answered
+with it all the same. When every request was answered with the failure, there is
+no warning. A compaction that Stop, Clear or the close ended publishes none.
+
+While it runs, the thread is `active` for every client, which offers Stop.
+Messages and Clear are taken all the same: a message starts its turn at once,
+and the entries it adds stay behind the summary. Automatic compaction in such a
+turn keeps its own rules: of two that finish, the later one folds again on what
+the first left. A pending question refuses a new request (see
+[session questions](session-questions.md#compaction-and-recovery)).
+
+The [session](../../agent/session_compaction_request.go) owns the work, and the
+[server](../../server/server.go) publishes the status.
 
 ### MCP OAuth
 
@@ -345,7 +409,7 @@ check.
 
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
-| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [owed completion](../../agent/session_fail_closed_test.go) |
+| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts the calls its last round was awaiting, and then the results they miss. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go) |
 | Session metadata — [metadata file](../../agent/schema/snapshot.go) | Every save reaches the disk before it replaces the file, and its directory entry with it, so a power cut leaves the last save or the one before it, whole. A save over a file that cannot be read is refused and leaves it as it is, and a running session warns and works on. A damaged file is not rebuilt from other records: they do not hold every choice it did, the sandbox among them. A session that no daemon holds open stays closed until its metadata file is restored. | [Power loss and damaged files](../../agent/schema/snapshot_power_loss_test.go) |
 | Task list — [saved list](../../agent/task/task_store.go) of the session that owns it | A save is on disk, with its directory entry, before the change counts as made. A list that cannot be decoded all the same is unknown, not empty: the task tool and the Tasks panel report the damage, and nothing changes the file until a person repairs or removes it. The session goes on without the list, but its daemon does not retire, and a delegate with a committed plan does not restore without its own. | [Power loss](../../agent/task/task_store_power_loss_test.go), [unreadable list](../../agent/task/task_store_publication_regression_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
