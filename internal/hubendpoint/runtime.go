@@ -31,6 +31,10 @@ type Record struct {
 	PublicURL           string    `json:"public_url,omitempty"`
 	Version             string    `json:"version,omitempty"`
 	BackendGitSHA       string    `json:"backend_git_sha,omitempty"`
+
+	// OverSocket is set by a command that verified this instance over its
+	// owner-local socket, which confines later connections to that socket.
+	OverSocket bool `json:"-"`
 }
 
 func validateRecord(record Record, root string) error {
@@ -125,6 +129,15 @@ func Read(stateRoot string) (Record, error) {
 	return record, nil
 }
 
+// Withdraw removes a record left by a hub that no longer runs, so readers see
+// a hub that is starting. The caller owns hub.lock.
+func Withdraw(stateRoot string) error {
+	if err := os.Remove(filepath.Join(stateRoot, recordName)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // Publish atomically replaces stale metadata while the caller owns hub.lock.
 // The returned cleanup must be invoked before releasing the lock.
 func Publish(stateRoot string, record Record) (func() error, error) {
@@ -163,12 +176,12 @@ func Publish(stateRoot string, record Record) (func() error, error) {
 		if !os.SameFile(now, published) {
 			return nil
 		}
-		current, err := Read(stateRoot)
+		err = checkPublished(record)
+		if errors.Is(err, ErrIdentityMismatch) {
+			return nil
+		}
 		if err != nil {
 			return err
-		}
-		if current.BootID != record.BootID || !current.StartedAt.Equal(record.StartedAt) {
-			return nil
 		}
 		return os.Remove(path)
 	}, nil

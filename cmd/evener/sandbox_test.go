@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -399,4 +400,170 @@ func TestLaunchProvisioningFailureLeavesNoScratch(t *testing.T) {
 		err := runServeWithDeps(append(args, "--sandbox", "restricted"), deps)
 		assertNoScratch(t, err, provisioned)
 	})
+}
+
+// Flag values are trimmed and case-folded before they are parsed, so padding
+// or capitals around a mode neither fail nor change the decision.
+func TestConfigureSandboxToleratesPaddingAndCase(t *testing.T) {
+	cfg := agent.SessionConfig{}
+	if err := cmdutil.ConfigureSandbox(&cfg, " Restricted ", " OFF "); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sandbox != "restricted" || cfg.SandboxNet == nil || *cfg.SandboxNet {
+		t.Fatalf("carrier = Sandbox %q, SandboxNet %v; want restricted with the network off", cfg.Sandbox, cfg.SandboxNet)
+	}
+
+	off := agent.SessionConfig{}
+	if err := cmdutil.ConfigureSandbox(&off, "  ", ""); err != nil {
+		t.Fatalf("a blank mode is off: %v", err)
+	}
+	if off.Sandbox != "" || off.SandboxNet != nil {
+		t.Fatalf("a blank mode set the carrier: Sandbox %q, SandboxNet %v", off.Sandbox, off.SandboxNet)
+	}
+}
+
+// Off never asks the host what it can enforce, and an enforced mode builds both
+// the in-process policy and the kernel wrapper from the facts it was given.
+func TestProvisionSandboxProbesTheHostOnlyToEnforce(t *testing.T) {
+	probes := 0
+	home := t.TempDir()
+	old := probeSandboxHost
+	probeSandboxHost = func() sandbox.HostFacts {
+		probes++
+		return sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/bin/true", BwrapCapable: true}
+	}
+	t.Cleanup(func() { probeSandboxHost = old })
+
+	offEnv := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(offEnv.Cleanup)
+	if err := provisionSandbox(offEnv, &agent.SessionConfig{}, offEnv.WorkingDirectory()); err != nil {
+		t.Fatalf("off provisioning: %v", err)
+	}
+	if probes != 0 {
+		t.Fatalf("off mode probed the host %d times", probes)
+	}
+	if offEnv.Sandbox != nil || offEnv.Wrapper != nil {
+		t.Fatalf("off mode sandboxed the environment: Sandbox %v, Wrapper %v", offEnv.Sandbox, offEnv.Wrapper)
+	}
+
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(env.Cleanup)
+	net := true
+	cfg := agent.SessionConfig{Sandbox: "read-only", SandboxNet: &net}
+	if err := provisionSandbox(env, &cfg, env.WorkingDirectory()); err != nil {
+		t.Fatalf("read-only provisioning: %v", err)
+	}
+	if probes != 1 {
+		t.Fatalf("read-only mode probed the host %d times, want 1", probes)
+	}
+	if env.Sandbox == nil || !env.Sandbox.Enforced() || env.Wrapper == nil {
+		t.Fatalf("read-only mode did not enforce: Sandbox %v, Wrapper %v", env.Sandbox, env.Wrapper)
+	}
+}
+
+// A mode the host cannot enforce refuses to start the session, and a persisted
+// mode that names nothing is an error rather than a silent downgrade to off.
+func TestProvisionSandboxWithHostRefusesWhatItCannotEnforce(t *testing.T) {
+	cwd := t.TempDir()
+	net := false
+
+	env := execenv.NewLocalExecutionEnvironment(cwd)
+	t.Cleanup(env.Cleanup)
+	err := cmdutil.ProvisionSandboxWithHost(env, &agent.SessionConfig{Sandbox: "restricted", SandboxNet: &net}, cwd, sandbox.HostFacts{OS: "linux"})
+	if !errors.As(err, new(*sandbox.RefusalError)) {
+		t.Fatalf("restricted on a host without a backend: error = %v, want a refusal", err)
+	}
+	if env.Sandbox != nil || env.Wrapper != nil {
+		t.Fatalf("a refused provisioning left the environment sandboxed: Sandbox %v, Wrapper %v", env.Sandbox, env.Wrapper)
+	}
+	if scratch := env.SessionScratchDir(); scratch != "" {
+		t.Fatalf("a refused provisioning minted scratch %q", scratch)
+	}
+
+	bad := execenv.NewLocalExecutionEnvironment(cwd)
+	t.Cleanup(bad.Cleanup)
+	if err := cmdutil.ProvisionSandboxWithHost(bad, &agent.SessionConfig{Sandbox: "bogus"}, cwd, sandbox.HostFacts{}); err == nil {
+		t.Fatal("a persisted mode that names no sandbox was accepted")
+	}
+
+	empty := execenv.NewLocalExecutionEnvironment(cwd)
+	t.Cleanup(empty.Cleanup)
+	if err := cmdutil.ProvisionSandboxWithHost(empty, &agent.SessionConfig{}, cwd, sandbox.HostFacts{}); err != nil {
+		t.Fatalf("an empty persisted mode is off: %v", err)
+	}
+	if empty.Sandbox != nil {
+		t.Fatalf("an empty persisted mode sandboxed the environment: %v", empty.Sandbox)
+	}
+}
+
+// The startup line is read from what the environment enforces: nothing for an
+// environment that is not sandboxed, and a line that changes with the mode for
+// one that is.
+func TestSandboxEnforcementLineFollowsTheEnforcedPolicy(t *testing.T) {
+	if line := sandboxEnforcementLine(nil); line != "" {
+		t.Fatalf("a missing environment has the line %q", line)
+	}
+	if line := sandboxEnforcementLine(execenv.NewLocalExecutionEnvironment(t.TempDir())); line != "" {
+		t.Fatalf("an unsandboxed environment has the line %q", line)
+	}
+
+	lineFor := func(mode sandbox.Mode) string {
+		home := t.TempDir()
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		net := true
+		rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: mode, Network: &net},
+			sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/bin/true", BwrapCapable: true}, env.WorkingDirectory())
+		if err != nil {
+			t.Fatalf("Resolve(%v): %v", mode, err)
+		}
+		env.Sandbox = &rp
+		return sandboxEnforcementLine(env)
+	}
+	readOnly, restricted := lineFor(sandbox.ModeReadOnly), lineFor(sandbox.ModeRestricted)
+	if readOnly == "" || restricted == "" {
+		t.Fatalf("an enforced environment has no line: read-only %q, restricted %q", readOnly, restricted)
+	}
+	if readOnly == restricted {
+		t.Fatalf("read-only and restricted environments announce the same line %q", readOnly)
+	}
+}
+
+// A cleared session's carrier follows what its environment enforces, and a
+// missing or unsandboxed environment clears it.
+func TestReconcileClearSandboxClearsTheCarrierWithoutEnforcement(t *testing.T) {
+	net := true
+	carrier := func() agent.SessionConfig {
+		return agent.SessionConfig{Sandbox: "restricted", SandboxNet: &net}
+	}
+
+	nilEnv := carrier()
+	reconcileClearSandbox(&nilEnv, nil)
+	if nilEnv.Sandbox != "" || nilEnv.SandboxNet != nil {
+		t.Errorf("a missing environment left the carrier: Sandbox %q, SandboxNet %v", nilEnv.Sandbox, nilEnv.SandboxNet)
+	}
+
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	off := sandbox.ResolvedPolicy{}
+	env.Sandbox = &off
+	resolvedOff := carrier()
+	reconcileClearSandbox(&resolvedOff, env)
+	if resolvedOff.Sandbox != "" || resolvedOff.SandboxNet != nil {
+		t.Errorf("an environment resolved to off left the carrier: Sandbox %q, SandboxNet %v", resolvedOff.Sandbox, resolvedOff.SandboxNet)
+	}
+}
+
+// The production host probe describes this host: the facts the sandbox
+// resolves a mode against name the operating system and home it runs on.
+func TestDefaultSandboxHostProbeDescribesThisHost(t *testing.T) {
+	facts := probeSandboxHost()
+	if facts.OS != runtime.GOOS {
+		t.Errorf("probed OS = %q, want %q", facts.OS, runtime.GOOS)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.Home != home {
+		t.Errorf("probed home = %q, want %q", facts.Home, home)
+	}
 }

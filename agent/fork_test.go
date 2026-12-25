@@ -1294,3 +1294,98 @@ func TestCrossProviderForkRegeneratesProviderPromptOnRestore(t *testing.T) {
 		t.Fatalf("restored child meta LaunchSystemPrompt did not persist regenerated prompt")
 	}
 }
+
+// faultForkWriter wraps the real child transcript writer and fails one chosen
+// Record call (recordFailAt, zero-based; -1 for none) or the Close.
+type faultForkWriter struct {
+	forkTranscriptWriter
+	recordFailAt int
+	records      int
+	closeErr     error
+}
+
+func (w *faultForkWriter) Record(turn schema.Turn, opts transcript.RecordOptions) (transcript.Record, error) {
+	n := w.records
+	w.records++
+	if n == w.recordFailAt {
+		return transcript.Record{}, errInjectedForkFault
+	}
+	return w.forkTranscriptWriter.Record(turn, opts)
+}
+
+func (w *faultForkWriter) Close() error {
+	err := w.forkTranscriptWriter.Close()
+	if w.closeErr != nil {
+		return w.closeErr
+	}
+	return err
+}
+
+var errInjectedForkFault = errors.New("injected fork fault")
+
+// A fork that fails while writing the child (a prefix or edited-turn append,
+// the writer close, or the child meta save) returns the failure and leaves no
+// child transcript or metadata behind.
+func TestForkSession_ChildWriteFailureLeavesNoChild(t *testing.T) {
+	t.Parallel()
+	const divergenceTurn = 3 // two prefix turns, then the edited turn
+	cases := []struct {
+		name string
+		deps func(parentID string) forkSessionDeps
+	}{
+		{"prefix append", func(string) forkSessionDeps { return faultingForkDeps(&faultForkWriter{recordFailAt: 0}, nil) }},
+		{"edited turn append", func(string) forkSessionDeps { return faultingForkDeps(&faultForkWriter{recordFailAt: 2}, nil) }},
+		{"writer close", func(string) forkSessionDeps {
+			return faultingForkDeps(&faultForkWriter{recordFailAt: -1, closeErr: errInjectedForkFault}, nil)
+		}},
+		{"child meta save", func(parentID string) forkSessionDeps {
+			return faultingForkDeps(&faultForkWriter{recordFailAt: -1}, func(meta schema.SessionMeta) error {
+				if meta.ID != parentID {
+					return errInjectedForkFault
+				}
+				return nil
+			})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stateDir, parentID := buildParentSession(t)
+			before := sessionArtifactNames(t, stateDir)
+
+			childID, err := forkSessionWithDeps(afero.NewOsFs(), stateDir, parentID, divergenceTurn, "edited", "", tc.deps(parentID))
+			if !errors.Is(err, errInjectedForkFault) {
+				t.Fatalf("fork error = %v, want the injected fault", err)
+			}
+			if childID != "" {
+				t.Fatalf("fork child id = %q, want empty", childID)
+			}
+			if after := sessionArtifactNames(t, stateDir); after != before {
+				t.Fatalf("session artifacts changed:\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
+// faultingForkDeps writes the child through the real transcript writer
+// wrapped in fault, and saves metadata for real unless failSave rejects it.
+func faultingForkDeps(fault *faultForkWriter, failSave func(schema.SessionMeta) error) forkSessionDeps {
+	deps := defaultForkDeps()
+	deps.newWriter = func(fs afero.Fs, path string, header transcript.Header) (forkTranscriptWriter, error) {
+		inner, err := transcript.NewWriterWithFS(fs, path, header)
+		if err != nil {
+			return nil, err
+		}
+		fault.forkTranscriptWriter = inner
+		return fault, nil
+	}
+	if failSave != nil {
+		deps.saveMeta = func(fs afero.Fs, stateDir string, meta schema.SessionMeta) error {
+			if err := failSave(meta); err != nil {
+				return err
+			}
+			return schema.SaveSessionMetaWithFS(fs, stateDir, meta)
+		}
+	}
+	return deps
+}

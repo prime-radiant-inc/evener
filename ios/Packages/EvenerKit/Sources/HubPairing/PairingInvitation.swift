@@ -95,7 +95,7 @@ public struct PairingInvitation: Sendable, Equatable {
 public enum PairingCode: Sendable, Equatable {
     /// Pair through the hub's approval flow.
     case invitation(PairingInvitation)
-    /// Connect at once with the hub's shared credential.
+    /// Connect at once with the credential the link carries.
     case credential(HubCredential)
 
     /// Text with the invitation prefix is an invitation or nothing; any other

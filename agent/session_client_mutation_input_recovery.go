@@ -52,13 +52,17 @@ type HeadlessRecovery struct {
 }
 
 // RecoverTranscribed reconciles pending client-mutation input after a crash:
-// recorded steering is finalized, unrecorded queue claims return to the queue
-// head, recorded-but-uncompleted turns settle uncertain, and a start that
-// never reached the transcript settles interrupted. Holds and parked input are
-// left as they were.
+// recorded steering is finalized, claims that never reached the transcript wait
+// again, and recorded-but-uncompleted turns settle uncertain. Holds, parked input
+// and starts that no owner claimed are left as they were.
 func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscriptIndex) (HeadlessRecovery, error) {
 	var recovery HeadlessRecovery
 	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		// The next revision names the recovered queue, however much of it the
+		// recovery moved, as after a native restore. It is the revision a reader
+		// of the stopped session was shown this queue under, and no other queue
+		// may carry it.
+		recovered := snapshot.QueueRevision + 1
 		recovery.Outcomes = append(recovery.Outcomes, snapshot.RecoveryOutcomes...)
 		recordedSteering := func(id string) string {
 			turn, ok := index.Turns[id]
@@ -164,32 +168,17 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			recordedUser := hasMark && mark.User &&
 				(mark.StableTurnID == "" || mark.StableTurnID == pending.TurnID)
 			if !recordedUser && pending.ExecutionState != "incorporated" {
+				if pending.Method == clientMutationMethodStart && pending.ExecutionState == "accepted" {
+					// Every owner claims a start before it records or sends it, so
+					// nothing of this one has happened.
+					continue
+				}
+				// An owner records a claim in the transcript, and then marks it
+				// incorporated, before it sends anything. This one has neither
+				// mark, so nothing was sent and it waits again.
 				record := snapshot.Journal[id]
-				if pending.Method == clientMutationMethodQueue {
-					// A claimed queue entry that never reached the transcript did
-					// not run: put it back at the head.
-					if err := returnClaimedQueuedMutation(snapshot, id, pending, &record); err != nil {
-						return err
-					}
-					record.ExecutionState = "accepted"
-					snapshot.Journal[id] = record
-					snapshot.QueueRevision++
-				} else {
-					text := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input}).Text
-					record.OperationState = clientMutationOperationTerminal
-					record.ExecutionState = "interrupted"
-					record.ProjectionState = appwire.MutationProjectionReflected
-					record.Payload = nil
-					snapshot.Journal[id] = record
-					delete(snapshot.PendingExecutions, id)
-					delete(snapshot.BudgetReservations, id)
-					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
-						TurnID:           pending.TurnID,
-						ClientMutationID: id,
-						Status:           "interrupted",
-						Reason:           "owner stopped before dispatch",
-						WriteUserText:    text,
-					})
+				if err := returnClaimedInput(snapshot, id, pending, &record); err != nil {
+					return err
 				}
 				if snapshot.ActiveTurnID == pending.TurnID {
 					snapshot.ActiveTurnID = ""
@@ -273,6 +262,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				snapshot.ActiveTurnID = ""
 			}
 		}
+		snapshot.QueueRevision = recovered
 		return nil
 	})
 	if err != nil {

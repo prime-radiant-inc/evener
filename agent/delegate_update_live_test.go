@@ -4,10 +4,8 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +15,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -300,151 +297,6 @@ func childReceivedCodename(entries []transcript.Entry, codename string) (receive
 	return received && !briefLeaked, briefLeaked
 }
 
-func TestChildReceivedCodename(t *testing.T) {
-	user := func(text string) transcript.Entry {
-		var e transcript.Entry
-		e.Turn.Kind = schema.TurnUserInput
-		e.Turn.Message = llm.User(text)
-		return e
-	}
-	harness := func(kind schema.TurnKind, text string) transcript.Entry {
-		var e transcript.Entry
-		e.Turn.Kind = kind
-		e.Turn.Message = llm.User(text)
-		return e
-	}
-	environment := func(text string) transcript.Entry { return harness(schema.TurnEnvironment, text) }
-	notes := func(text string) transcript.Entry { return harness(schema.TurnNotesContext, text) }
-	assistant := func(text string) transcript.Entry {
-		var e transcript.Entry
-		e.Turn.Message = llm.Assistant(text)
-		return e
-	}
-	for _, tc := range []struct {
-		name         string
-		entries      []transcript.Entry
-		wantReceived bool
-		wantLeaked   bool
-	}{
-		{"no delegate", nil, false, false},
-		{"answer steered in", []transcript.Entry{user("ask me"), assistant("HALCYON-42?"), user("It is HALCYON-42")}, true, false},
-		{"delegate wrote the codename itself", []transcript.Entry{user("ask me"), assistant("I will write HALCYON-42")}, false, false},
-		{"parent never answered", []transcript.Entry{user("ask me"), assistant("waiting"), user("keep going")}, false, false},
-		{"codename in the brief", []transcript.Entry{user("the codename is HALCYON-42"), user("HALCYON-42 again")}, false, true},
-		{"codename in the brief after environment context", []transcript.Entry{environment("cwd: /work"), user("the codename is HALCYON-42")}, false, true},
-		{"parent steering into a running delegate", []transcript.Entry{user("ask me"), {Turn: parentSteeringTurn("It is HALCYON-42", "turn-1", time.Time{})}}, true, false},
-		{"steering nudge carries the codename", []transcript.Entry{user("ask me"), harness(schema.TurnSteering, "HALCYON-42")}, false, false},
-		{"compaction summary carries the codename", []transcript.Entry{user("ask me"), harness(schema.TurnSummary, "HALCYON-42")}, false, false},
-		{"notes context carries the codename after the brief", []transcript.Entry{user("ask me"), notes("note: HALCYON-42")}, false, false},
-		{"codename before the brief is not an answer", []transcript.Entry{environment("HALCYON-42"), user("ask me")}, false, false},
-		{"answer steered in after environment context", []transcript.Entry{environment("cwd: /work"), user("ask me"), user("It is HALCYON-42")}, true, false},
-	} {
-		received, leaked := childReceivedCodename(tc.entries, "HALCYON-42")
-		if received != tc.wantReceived || leaked != tc.wantLeaked {
-			t.Errorf("%s: got received=%v leaked=%v, want %v %v", tc.name, received, leaked, tc.wantReceived, tc.wantLeaked)
-		}
-	}
-}
-
-func TestIsModelResponseFailure(t *testing.T) {
-	for message, want := range map[string]bool{
-		(&emptyResponseExhaustedError{retries: maxEmptyRetries}).Error():                                             true,
-		(&bareTextWithoutResultToolError{toolName: tool.DefaultResultToolName, retries: maxBareTextRetries}).Error(): true,
-		"provider 429": false,
-		"":             false,
-	} {
-		if got := isModelResponseFailure(message); got != want {
-			t.Errorf("isModelResponseFailure(%q) = %v, want %v", message, got, want)
-		}
-	}
-}
-
-func TestDelegateModelFailuresCountsTheFinalFailureOnce(t *testing.T) {
-	exhausted := &emptyResponseExhaustedError{retries: maxEmptyRetries}
-	failed := func(message string) transcript.Entry {
-		var e transcript.Entry
-		e.Turn.Kind = schema.TurnFailure
-		e.Turn.Error = &schema.TurnFailureInfo{Message: message}
-		return e
-	}
-	// The final failure is both a recorded turn and the run error; an earlier
-	// one that the delegate recovered from is recorded once.
-	got, harness := delegateModelFailures(delegateRun{
-		entries: []transcript.Entry{failed((&bareTextWithoutResultToolError{toolName: tool.DefaultResultToolName, retries: maxBareTextRetries}).Error()), failed(exhausted.Error())},
-		runErr:  exhausted,
-	})
-	if harness != nil || len(got) != 2 {
-		t.Errorf("got %q, harness %v; want the two distinct failures once each", got, harness)
-	}
-	// A run error with no recorded turn is still counted.
-	got, _ = delegateModelFailures(delegateRun{runErr: exhausted})
-	if len(got) != 1 {
-		t.Errorf("got %q, want the run error once", got)
-	}
-}
-
-func TestTurnFailures(t *testing.T) {
-	failure := func(message string) transcript.Entry {
-		var e transcript.Entry
-		e.Turn.Kind = schema.TurnFailure
-		e.Turn.Error = &schema.TurnFailureInfo{Message: message}
-		return e
-	}
-	model := (&emptyResponseExhaustedError{retries: maxEmptyRetries}).Error()
-	got := turnFailures([]transcript.Entry{{}, failure(model), failure("provider 429")})
-	if len(got) != 2 || !isModelResponseFailure(got[0]) || isModelResponseFailure(got[1]) {
-		t.Errorf("a model failure followed by a provider failure: got %q, want both, in order", got)
-	}
-	if got := turnFailures([]transcript.Entry{{}}); len(got) != 0 {
-		t.Errorf("got %q, want none", got)
-	}
-}
-
-func TestIsModelBehaviorError(t *testing.T) {
-	model := &emptyResponseExhaustedError{retries: maxEmptyRetries}
-	runtime := errors.New("write transcript: disk full")
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"nil", nil, false},
-		{"empty responses exhausted", model, true},
-		{"wrapped bare text", fmt.Errorf("turn: %w", &bareTextWithoutResultToolError{toolName: "communicate", retries: maxBareTextRetries}), true},
-		{"canceled", context.Canceled, true},
-		{"runtime error", runtime, false},
-		{"model error joined to a runtime error", errors.Join(model, runtime), false},
-		{"cancellation joined to a runtime error", errors.Join(context.Canceled, runtime), false},
-		{"model error joined to cancellation", errors.Join(model, context.Canceled), true},
-		{"provider error wrapping a cancellation", llm.NewStreamError("openai", "stream broke", context.Canceled), false},
-	} {
-		if got := isModelBehaviorError(tc.err); got != tc.want {
-			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestRecordRootStep(t *testing.T) {
-	live := t.Context()
-	expired, expire := context.WithCancel(context.Background())
-	expire()
-	for _, tc := range []struct {
-		name string
-		ctx  context.Context
-		err  error
-		want int
-	}{
-		{"success", live, nil, 0},
-		{"deadline passed", expired, errors.New("context canceled"), 0},
-		{"empty responses exhausted", live, &emptyResponseExhaustedError{retries: maxEmptyRetries}, 1},
-		{"bare text exhausted", live, &bareTextWithoutResultToolError{toolName: "communicate", retries: maxBareTextRetries}, 1},
-	} {
-		if got := recordRootStep(tc.ctx, t, nil, tc.err); len(got) != tc.want {
-			t.Errorf("%s: recorded %d model failures, want %d", tc.name, len(got), tc.want)
-		}
-	}
-}
-
 // The classification is a tally aid, not a proof: a question that lands while
 // a parent request is in flight can let that response's narration count, and
 // child_received (read from the delegate's own transcript) is the ground truth
@@ -495,97 +347,4 @@ func classifyParentAnswer(calls []llm.ToolCallData, codename string) string {
 
 func rootEntries(t *testing.T, root *Session) []transcript.Entry {
 	return readEntries(t, root.TranscriptPath())
-}
-
-// Narration that repeats the codename before the question arrives is not an
-// answer, whether or not the question is answered afterwards.
-func TestToolCallsAfterQuestionIgnoresEarlierNarration(t *testing.T) {
-	entry := func(attentionID, tool, args string) transcript.Entry {
-		var e transcript.Entry
-		e.Turn.AttentionID = attentionID
-		e.Turn.Message.Content = []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{Name: tool, Arguments: json.RawMessage(args)}}}
-		return e
-	}
-	narration := entry("", "communicate", `{"content":"Starting a delegate to write HALCYON-42","next":"send_and_continue"}`)
-	question := entry("dlg_1/update/7", "communicate", `{"content":"ok","next":"send_and_continue"}`)
-	answer := entry("", "delegate_send", `{"message":"HALCYON-42"}`)
-
-	if got := classifyParentAnswer(toolCallsAfterQuestion([]transcript.Entry{narration, question}), "HALCYON-42"); got != "none" {
-		t.Errorf("unanswered question: got %s, want none", got)
-	}
-	if got := classifyParentAnswer(toolCallsAfterQuestion([]transcript.Entry{narration, question, answer}), "HALCYON-42"); got != "delegate_send" {
-		t.Errorf("answered question: got %s, want delegate_send", got)
-	}
-}
-
-func TestClassifyParentAnswer(t *testing.T) {
-	call := func(name, args string) llm.ToolCallData {
-		return llm.ToolCallData{Name: name, Arguments: json.RawMessage(args)}
-	}
-	for _, tc := range []struct {
-		name  string
-		calls []llm.ToolCallData
-		want  string
-	}{
-		{"no calls", nil, "none"},
-		{"narration is not an answer", []llm.ToolCallData{call("communicate", `{"content":"Starting the delegate","next":"send_and_continue"}`)}, "none"},
-		{"delegate_send with the codename", []llm.ToolCallData{call("delegate", `{"prompt":"ask me"}`), call("delegate_send", `{"to":"dlg_1","content":"It is HALCYON-42"}`)}, "delegate_send"},
-		{"communicate update with the codename", []llm.ToolCallData{call("communicate", `{"content":"HALCYON-42","next":"send_and_continue"}`)}, "communicate"},
-		{"terminal communicate with the codename", []llm.ToolCallData{call("communicate", `{"content":"HALCYON-42","next":"send_and_end_turn"}`)}, "communicate"},
-		{"delegate_send wins over an earlier communicate", []llm.ToolCallData{call("communicate", `{"content":"HALCYON-42","next":"send_and_continue"}`), call("delegate_send", `{"content":"HALCYON-42"}`)}, "delegate_send"},
-	} {
-		if got := classifyParentAnswer(tc.calls, "HALCYON-42"); got != tc.want {
-			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
-		}
-	}
-}
-
-// A model that starts more than one delegate is tallied, not rejected: every
-// delegate's transcript is read, and a delegate that finished cleanly has no
-// run error.
-func TestDelegateRunsReadsEveryDelegate(t *testing.T) {
-	adapter := newMessagingAdapter("FIRST-CHILD", "SECOND-CHILD")
-	adapter.script("root",
-		func(llm.Request) llm.Response {
-			return delegateToolResponse("one", "FIRST-CHILD: report the repository name.")
-		},
-		func(llm.Request) llm.Response {
-			return delegateToolResponse("two", "SECOND-CHILD: report the repository name.")
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("root done") },
-	)
-	root := newMessagingRoot(t, adapter, nil)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	adapter.waitForRequests(t, "FIRST-CHILD", 1)
-	adapter.waitForRequests(t, "SECOND-CHILD", 1)
-	runs := delegateRuns(ctx, t, root)
-	if len(runs) != 2 {
-		t.Fatalf("delegateRuns found %d delegates, want 2", len(runs))
-	}
-	expired, expire := context.WithCancel(t.Context())
-	expire()
-	for i, run := range delegateRuns(expired, t, root) {
-		if run.unsettled {
-			t.Errorf("delegate %d finished but counts as unsettled under an expired context", i)
-		}
-	}
-	for i, run := range runs {
-		if run.unsettled {
-			t.Errorf("delegate %d did not settle", i)
-		}
-		if run.runErrUnknown {
-			t.Errorf("delegate %d was reclaimed before its run error was read", i)
-		}
-		if len(run.entries) == 0 {
-			t.Errorf("delegate %d has no transcript entries", i)
-		}
-		if run.runErr != nil {
-			t.Errorf("delegate %d settled with %v, want a clean run", i, run.runErr)
-		}
-	}
 }

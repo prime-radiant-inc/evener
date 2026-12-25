@@ -219,6 +219,9 @@ public final class ComposerStore {
     @ObservationIgnored private let source: any MutationThreadSource
     @ObservationIgnored private let persistence: any Persistence
     @ObservationIgnored private let draftKey: String
+    /// Hears the id of a message the person took back that provably never left
+    /// this phone.
+    @ObservationIgnored var onTakenBack: (@MainActor (String) -> Void)?
 
     /// The composer for `ref`, restoring the draft saved under `draftKey`
     /// (unique per hub and session). A failed read leaves its bytes in place.
@@ -730,17 +733,18 @@ public final class ComposerStore {
     // mutation runtime does not offer yet.
 
     /// What `row` can be asked to do now. A queued message's actions go to
-    /// the hub, so none are on offer while it is away, and none for an entry
-    /// the hub gave no id or that has left the queue. This phone's own
-    /// message can only be dropped, and only once its delivery is unknown.
+    /// the session's daemon, so none are on offer while the hub is away or the
+    /// session is shut down, and none for an entry the hub gave no id or that
+    /// has left the queue. This phone's own message can only be dropped, and
+    /// only once its delivery is unknown.
     public func actions(for row: PendingRow) -> Set<WaitingMessageAction> {
         switch row.origin {
         case .pending:
             return row.state == .uncertain ? [.remove] : []
         case .queue:
-            guard runtime.isConnected, let thread = source.thread, let entry = liveEntry(of: row, in: thread) else {
-                return []
-            }
+            guard runtime.isConnected, let thread = source.thread, !shutDownStatuses.contains(thread.status.type),
+                let entry = liveEntry(of: row, in: thread)
+            else { return [] }
             var actions: Set<WaitingMessageAction> = [.remove]
             let controls = SessionControls(
                 statusType: thread.status.type, capabilities: thread.capabilities, queueDepth: thread.queue?.depth ?? 0)
@@ -825,9 +829,10 @@ public final class ComposerStore {
         guard actions(for: row).contains(.remove) else { throw WaitingMessageError.unavailable }
         switch row.origin {
         case .pending(let clientMutationId):
-            guard try runtime.discardUndelivered(clientMutationId, on: ref) else {
-                throw WaitingMessageError.unavailable
+            let removed = try takeBack(clientMutationId) {
+                try runtime.discardUndelivered(clientMutationId, on: ref)
             }
+            guard removed else { throw WaitingMessageError.unavailable }
         case .queue:
             guard let thread = source.thread, let entry = liveEntry(of: row, in: thread) else {
                 throw WaitingMessageError.unavailable
@@ -880,7 +885,19 @@ public final class ComposerStore {
     /// Drops a message a Stop held before it left the phone.
     @discardableResult
     public func discardHeld(_ clientMutationId: String) throws -> Bool {
-        try runtime.discardUndelivered(clientMutationId, on: ref)
+        try takeBack(clientMutationId) { try runtime.discardUndelivered(clientMutationId, on: ref) }
+    }
+
+    /// Drops this phone's own message with `drop`, and says so when it
+    /// provably never left the phone.
+    @discardableResult
+    private func takeBack(_ clientMutationId: String, _ drop: () throws -> Bool) throws -> Bool {
+        let neverLeft = runtime.store.outbox(for: ref).contains {
+            $0.clientMutationId == clientMutationId && !$0.attempted && $0.state != .blockedUnknown
+        }
+        guard try drop() else { return false }
+        if neverLeft { onTakenBack?(clientMutationId) }
+        return true
     }
 
     /// "Send now" on a Clear that got no answer. False when it is no longer

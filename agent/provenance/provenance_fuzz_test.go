@@ -3,6 +3,7 @@ package provenance
 import (
 	"bytes"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -28,6 +29,10 @@ import (
 //     is not truncated.
 //   - LatestDeliveryID returns the delivery ID of the last chain entry that has
 //     one, matching a manual reverse scan.
+//   - Fires are deduped, and Union keeps exactly the newest
+//     maxCausalFiresPerWatch of each watch.
+//   - SelfInfluenceDepth is repeatable, is zero when nothing was delivered, and
+//     never counts more under one generation than across all of them.
 func FuzzProvenance(f *testing.F) {
 	f.Add([]byte{1, 2, 0, 1}, []byte{3, 0, 1}, "w", "g", "d")
 	f.Add([]byte{}, []byte{}, "", "", "")
@@ -35,6 +40,9 @@ func FuzzProvenance(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 0}, []byte{0}, "", "g", "d")
 	// >maxDiagnosticChain entries so the truncation branch is covered at replay.
 	f.Add(bytes.Repeat([]byte{1, 3}, 12), bytes.Repeat([]byte{3}, 20), "w", "g", "d")
+
+	// More fires of one watch than its bound, beside a few of another.
+	f.Add(bytes.Repeat([]byte{1}, maxCausalFiresPerWatch+4), []byte{1, 5}, "wb", "g1", "d")
 
 	f.Fuzz(func(t *testing.T, a, b []byte, watchID, watchGen, deliveryID string) {
 		if ContainsWatch(nil, watchID, watchGen) || ContainsWatch(&Causal{}, watchID, watchGen) ||
@@ -77,6 +85,10 @@ func FuzzProvenance(f *testing.F) {
 			}
 		}
 
+		if got, want := fireList(u), newestFires(pa, pb); !slices.Equal(got, want) {
+			t.Fatalf("Union fires = %v, want %v", got, want)
+		}
+
 		// WithWatch adds the new key (when non-degenerate) and keeps base keys.
 		w := WithWatch(pa, watchID, watchGen, deliveryID, "sess", "job")
 		assertCausalInvariants(t, w)
@@ -115,6 +127,10 @@ func FuzzProvenance(f *testing.F) {
 
 		// LatestDeliveryID matches a manual reverse scan over the chain.
 		assertLatestDeliveryID(t, u)
+
+		for _, x := range slices.Concat(a, b) {
+			assertDepthInvariants(t, u, idFor(x), genFor(x))
+		}
 	})
 }
 
@@ -137,6 +153,7 @@ func buildCausal(b []byte) *Causal {
 			k := WatchKey{WatchID: idFor(x), WatchGeneration: genFor(x)}
 			p.WatchKeys = append(p.WatchKeys, k)
 			p.Chain = append(p.Chain, Entry{Kind: "watch", WatchID: k.WatchID, WatchGeneration: k.WatchGeneration, DeliveryID: delivFor(i)})
+			p.FireKeys = append(p.FireKeys, FireKey{WatchID: k.WatchID, WatchGeneration: k.WatchGeneration, DeliveryID: delivFor(i)})
 		case 2:
 			// Duplicate of a low-cardinality key to exercise dedup.
 			p.WatchKeys = append(p.WatchKeys, WatchKey{WatchID: "dup", WatchGeneration: "g0"})
@@ -151,7 +168,55 @@ func buildCausal(b []byte) *Causal {
 
 func idFor(x byte) string   { return "w" + string(rune('a'+x%5)) }
 func genFor(x byte) string  { return "g" + string(rune('0'+x%3)) }
-func delivFor(i int) string { return "d" + string(rune('0'+i%7)) }
+func delivFor(i int) string { return "d" + strconv.Itoa(i) }
+
+func fireList(p *Causal) []FireKey {
+	if p == nil {
+		return nil
+	}
+	return p.FireKeys
+}
+
+// newestFires is the fires of parts in order, each once, without any that has a
+// full bound of the same watch's fires after it.
+func newestFires(parts ...*Causal) []FireKey {
+	var all []FireKey
+	for _, p := range parts {
+		for _, fire := range fireList(p) {
+			if !slices.Contains(all, fire) {
+				all = append(all, fire)
+			}
+		}
+	}
+	var kept []FireKey
+	for i, fire := range all {
+		later := 0
+		for _, other := range all[i+1:] {
+			if other.WatchID == fire.WatchID && other.WatchGeneration == fire.WatchGeneration {
+				later++
+			}
+		}
+		if later < maxCausalFiresPerWatch {
+			kept = append(kept, fire)
+		}
+	}
+	return kept
+}
+
+func assertDepthInvariants(t *testing.T, p *Causal, watchID, generation string) {
+	t.Helper()
+	all := func(string) bool { return true }
+	scoped := SelfInfluenceDepth(p, watchID, generation, all)
+	if again := SelfInfluenceDepth(p, watchID, generation, all); again != scoped {
+		t.Fatalf("depth of %s/%s = %d, then %d", watchID, generation, scoped, again)
+	}
+	if agnostic := SelfInfluenceDepth(p, watchID, "", all); scoped > agnostic {
+		t.Fatalf("depth of %s/%s = %d, more than the %d across all generations", watchID, generation, scoped, agnostic)
+	}
+	if got := SelfInfluenceDepth(p, watchID, "", func(string) bool { return false }); got != 0 {
+		t.Fatalf("depth of %s with nothing delivered = %d, want 0", watchID, got)
+	}
+}
 
 // assertCausalInvariants checks the structural guarantees a constructed Causal
 // must satisfy regardless of input.

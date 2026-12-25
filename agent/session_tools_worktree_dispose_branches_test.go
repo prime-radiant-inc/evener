@@ -80,7 +80,7 @@ func TestLaneAheadCount(t *testing.T) {
 			}
 			return "", errors.New("unexpected args")
 		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
+		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 		if !ok || n != 5 {
 			t.Fatalf("n=%d ok=%v", n, ok)
 		}
@@ -89,7 +89,7 @@ func TestLaneAheadCount(t *testing.T) {
 		run := func(args ...string) (string, error) {
 			return "0\n", nil
 		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
+		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 		if !ok || n != 0 {
 			t.Fatalf("n=%d ok=%v", n, ok)
 		}
@@ -98,7 +98,7 @@ func TestLaneAheadCount(t *testing.T) {
 		run := func(args ...string) (string, error) {
 			return "", errors.New("git failed")
 		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
+		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 		if ok || n != 0 {
 			t.Fatalf("n=%d ok=%v, want ok=false", n, ok)
 		}
@@ -107,7 +107,7 @@ func TestLaneAheadCount(t *testing.T) {
 		run := func(args ...string) (string, error) {
 			return "not-a-number\n", nil
 		}
-		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
+		n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 		if ok || n != 0 {
 			t.Fatalf("n=%d ok=%v, want ok=false", n, ok)
 		}
@@ -226,7 +226,7 @@ func TestLaneAheadCountWhitespaceTrimmed(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		return "  42  \n", nil
 	}
-	n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA")
+	n, ok := laneAheadCount(worktree.GitRunner(run), "/path", "baseSHA", "")
 	if !ok || n != 42 {
 		t.Fatalf("n=%d ok=%v, want 42", n, ok)
 	}

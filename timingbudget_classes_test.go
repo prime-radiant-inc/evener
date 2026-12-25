@@ -193,6 +193,9 @@ func TestTimingBudgetRunnerBoundTestsStayUnnamed(t *testing.T) {
 		{name: "TestModuleRunnerHonorsWaveOverrides"},
 		{name: "TestModuleRunnerEnumerationHonorsTheCallersBuildFlags"},
 		{name: "TestModuleRunnerCapturesTheTimingRowsItAlreadyRan"},
+		// Tests whose wall time tracks the runner's load, moved off kept classes.
+		{name: "TestLoadSessionJobActivityTree_TuesdayFullyFoldsAndFullyPaginates"},
+		{name: "TestE2E_RetireOverlappedByAnotherOwnershipAction"},
 		// Kept: one representative per former class, so an emptied map fails.
 		{name: "TestDelegateUpdateArrivingMidTurnIsNotRerunWhenTheMarkerCannotBeWritten", wantIn: true},
 		{name: "TestHostDeployFilesystemSafety", wantIn: true},

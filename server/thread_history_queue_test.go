@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -542,6 +543,15 @@ type delegateRun struct {
 
 func startDelegateRun(t *testing.T, srv *Server, path string) *delegateRun {
 	t.Helper()
+	run := loadDelegateRun(t, srv, path)
+	srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionStartData{}))
+	return run
+}
+
+// loadDelegateRun is startDelegateRun before the run's first event reaches the
+// server.
+func loadDelegateRun(t *testing.T, srv *Server, path string) *delegateRun {
+	t.Helper()
 	writer, _, err := transcript.OpenWriterForSession(path, "child")
 	if err != nil {
 		t.Fatal(err)
@@ -550,7 +560,6 @@ func startDelegateRun(t *testing.T, srv *Server, path string) *delegateRun {
 	run := &delegateRun{srv: srv, writer: writer, hooks: srv.TranscriptHistoryHooks("child")}
 	writer.OnRecorded(run.hooks.Recorded)
 	run.hooks.Published(writer.RecordedLength(), nil)
-	srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionStartData{}))
 	return run
 }
 
@@ -680,9 +689,73 @@ func TestARecoveredDelegatesResyncSurvivesItsRelease(t *testing.T) {
 			resyncs = append(resyncs, notificationParams[appwire.ThreadResyncParams](t, n).Epoch)
 		}
 	}
-	if final := srv.appHistories.lastEpoch["child"]; !slices.Contains(resyncs, final) {
+	if final := srv.appHistories.last["child"].epoch; !slices.Contains(resyncs, final) {
 		t.Fatalf("the thread's epoch is %d, but its subscribers were sent resyncs %v", final, resyncs)
 	}
+}
+
+// A delegate used again records its message before its first event reaches the
+// server, so no hook takes that entry. Whoever has the delegate open receives
+// it all the same, at every use, whether the server still holds the previous
+// run's history or released it when that run closed.
+func TestADelegateUsedAgainAnnouncesItsFirstEntries(t *testing.T) {
+	for name, closes := range map[string]bool{"unloaded while idle": false, "closed": true} {
+		t.Run(name, func(t *testing.T) {
+			root := newServedTranscript(t, NewServer(ServerConfig{}), "root")
+			srv := root.srv
+			path := writeDelegateTranscript(t, "child", "child history")
+			srv.SetDescendantTranscriptPathFunc(func(string) string { return path })
+			child := &servedTranscript{srv: srv, threadID: "child", path: path, published: root.published}
+			run := startDelegateRun(t, srv, path)
+			client := newHistoryClient(child.read(t))
+			cursor := srv.appNotifier.CurrentSequence()
+			run.record(t, "use 1")
+			for use := 2; use <= 3; use++ {
+				child.writer = run.writer
+				child.settle(t)
+				previous := srv.appHistories.get("child")
+				if closes {
+					awaitClosed(t, run.end(t), "the release")
+				}
+				if err := run.writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				run = loadDelegateRun(t, srv, path)
+				run.record(t, fmt.Sprintf("use %d", use))
+				// The history before this run's is still closing when the run
+				// records on, so both entries wait for one projection. The last
+				// use records nothing more: its first entry goes out by itself.
+				previous.serial.Lock()
+				srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionStartData{}))
+				if !closes && !srv.appHistories.get("child").publishAfterRecorded(func() {}) {
+					t.Error("what follows the run's first entry does not wait for it")
+				}
+				if use == 2 {
+					run.record(t, "use 2 goes on")
+				}
+				previous.serial.Unlock()
+			}
+			child.writer = run.writer
+			child.settle(t)
+			for _, n := range srv.AppNotificationsAfter(cursor, "child") {
+				switch n.Notification.Method {
+				case appwire.NotifyHistoryUpdated:
+					client.apply(t, notificationParams[appwire.HistoryUpdatedParams](t, n))
+				case appwire.NotifyEvenerThreadResync:
+					t.Error("the delegate's next use had its clients read it again")
+				}
+			}
+			held, served := client.turnsInOrder(), newHistoryClient(child.read(t)).turnsInOrder()
+			if !reflect.DeepEqual(held, served) {
+				t.Fatalf("an open client holds %q, a read serves %q", turnTexts(held), turnTexts(served))
+			}
+		})
+	}
+}
+
+func turnTexts(turns []appwire.Turn) []string {
+	return readTexts(appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: turns}})
 }
 
 // A tree's replacement ends what its delegates' histories may announce, even

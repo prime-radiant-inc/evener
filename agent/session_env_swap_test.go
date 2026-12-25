@@ -694,8 +694,13 @@ func TestWorktreeSwap_CloseBudgetExpiringOnTheEnvWorkFenceNamesWhatItWalkedPast(
 // and restores it afterwards, so a fence test can watch the join give up
 // without waiting out the production thirty seconds. The close-budget accessor
 // is what both ensureCloseBudget and worktreeCleanupRun read.
+//
+// The budget is one value for the whole process: a test that ran beside this
+// one would close and dispose on the short budget too. Setenv refuses a parallel
+// test, which is all it is here for; nothing reads the variable.
 func shortenCloseCascadeBudget(t *testing.T, d time.Duration) time.Duration {
 	t.Helper()
+	t.Setenv("EVENER_TEST_SHORT_CLOSE_BUDGET", d.String())
 	restore := SetLaneClosePassBudget(d)
 	t.Cleanup(restore)
 	return d

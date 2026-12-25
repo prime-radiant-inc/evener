@@ -85,15 +85,16 @@ func TestSanitizeErrorForAPILogRemovesRawAndEscapedCredentials(t *testing.T) {
 	t.Parallel()
 	secret := "alpha/beta value"
 	material := NewAPILogCredentialMaterial(nil, nil, secret)
-	text := strings.Join([]string{secret, url.QueryEscape(secret), url.PathEscape(secret)}, " | ")
-	got := SanitizeErrorForAPILog(text, material)
-	if got != "" {
-		t.Fatalf("SanitizeErrorForAPILog() = %q, want whole-field omission", got)
-	}
-	for _, leaked := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret)} {
-		if strings.Contains(got, leaked) {
-			t.Fatalf("sanitized error contains %q: %q", leaked, got)
-		}
+	for form, echoed := range map[string]string{
+		"raw":           secret,
+		"query-escaped": url.QueryEscape(secret),
+		"path-escaped":  url.PathEscape(secret),
+	} {
+		t.Run(form, func(t *testing.T) {
+			if got := SanitizeErrorForAPILog("provider echoed "+echoed, material); got != "" {
+				t.Fatalf("SanitizeErrorForAPILog() = %q, want whole-field omission", got)
+			}
+		})
 	}
 }
 
@@ -122,11 +123,17 @@ func TestAPILogCredentialMaterialForRequestIncludesExactStructuredCredentialVari
 	req.Header.Set("Cookie", "session="+cookieSecret+"; visible=ordinary")
 
 	material := APILogCredentialMaterialForRequest(req, APILogCredentialMaterial{})
-	got := SanitizeErrorForAPILog(strings.Join([]string{rawQuerySecret, authSecret, cookieSecret}, " | "), material)
-	for _, secret := range []string{rawQuerySecret, authSecret, cookieSecret} {
-		if strings.Contains(got, secret) {
-			t.Fatalf("structured request credential %q remained in sanitized error: %q", secret, got)
-		}
+	// Any one match drops the whole error, so each secret is echoed alone.
+	for source, secret := range map[string]string{
+		"raw query value":              rawQuerySecret,
+		"Authorization scheme payload": authSecret,
+		"cookie value":                 cookieSecret,
+	} {
+		t.Run(source, func(t *testing.T) {
+			if got := SanitizeErrorForAPILog("provider echoed "+secret, material); got != "" {
+				t.Fatalf("SanitizeErrorForAPILog() = %q, want whole-field omission", got)
+			}
+		})
 	}
 }
 
@@ -146,31 +153,30 @@ func TestBuildAPIAttemptRecordSanitizesPersistedError(t *testing.T) {
 	}
 }
 
-func TestBuildAPIAttemptRecordSanitizesCredentialNamesButPreservesOrdinaryNames(t *testing.T) {
+func TestBuildAPIAttemptRecordOmitsAnErrorThatNamesACredential(t *testing.T) {
 	t.Parallel()
 	const (
 		credentialHeader = "X-Private-Gateway-Sentinel"
 		credentialQuery  = "signed_secret_parameter"
 		ordinaryHeader   = "X-Visible-Debug-Sentinel"
 	)
-	record := buildAPIAttemptRecord("ag_test", "aa_test", 1, APIAttemptMeta{
-		StartedAt: time.Unix(1, 0),
-		CredentialMaterial: NewAPILogCredentialMaterial(
-			[]string{credentialHeader},
-			[]string{credentialQuery},
-		),
-	}, APIAttemptResult{
-		Err:        errors.New(strings.Join([]string{credentialHeader, credentialQuery, ordinaryHeader}, " | ")),
-		Outcome:    apilog.AttemptTransportFail,
-		FinishedAt: time.Unix(2, 0),
-	})
 	for _, credentialName := range []string{credentialHeader, credentialQuery} {
-		if strings.Contains(record.ErrorMessage, credentialName) {
-			t.Fatalf("persisted error contains credential name %q: %q", credentialName, record.ErrorMessage)
-		}
-	}
-	if record.ErrorMessage != "" {
-		t.Fatalf("credential-bearing error = %q, want whole-field omission", record.ErrorMessage)
+		t.Run(credentialName, func(t *testing.T) {
+			record := buildAPIAttemptRecord("ag_test", "aa_test", 1, APIAttemptMeta{
+				StartedAt: time.Unix(1, 0),
+				CredentialMaterial: NewAPILogCredentialMaterial(
+					[]string{credentialHeader},
+					[]string{credentialQuery},
+				),
+			}, APIAttemptResult{
+				Err:        errors.New(credentialName + " | " + ordinaryHeader),
+				Outcome:    apilog.AttemptTransportFail,
+				FinishedAt: time.Unix(2, 0),
+			})
+			if record.ErrorMessage != "" {
+				t.Fatalf("credential-bearing error = %q, want whole-field omission", record.ErrorMessage)
+			}
+		})
 	}
 }
 
@@ -305,45 +311,47 @@ func TestAPILoggerSettlementSyncFailureUsesGroupCredentialSanitizationExactlyOnc
 	assertDetachedAPILogError(t, logger.Close(), syncErr)
 }
 
-func TestAPIAttemptAppendWarningSanitizesCredentialNamesButPreservesOrdinaryNames(t *testing.T) {
+func TestAPIAttemptAppendWarningOmitsAStorageErrorThatNamesACredential(t *testing.T) {
 	t.Parallel()
 	const (
 		credentialHeader = "X-Private-Warning-Sentinel"
 		credentialQuery  = "warning_secret_parameter"
 		ordinaryHeader   = "X-Visible-Warning-Sentinel"
 	)
-	storageErr := errors.New(strings.Join([]string{credentialHeader, credentialQuery, ordinaryHeader}, " | "))
-	sink := &credentialFailureSink{err: storageErr}
-	ctx := WithAPIAttemptSink(
-		WithAPIAttemptGroup(context.Background(), NewAPIAttemptGroup("ag_warning_name_sanitize")),
-		sink,
-	)
-	attempt := BeginAPIAttempt(ctx, APIAttemptMeta{
-		StartedAt: time.Now(),
-		CredentialMaterial: NewAPILogCredentialMaterial(
-			[]string{credentialHeader},
-			[]string{credentialQuery},
-		),
-	})
-	attempt.Complete(APIAttemptResult{
-		Outcome:    apilog.AttemptSuccess,
-		FinishedAt: time.Now(),
-	})
-
-	if len(sink.observed) != 1 {
-		t.Fatalf("failure observations = %d, want 1", len(sink.observed))
-	}
-	got := sink.observed[0].Err.Error()
 	for _, credentialName := range []string{credentialHeader, credentialQuery} {
-		if strings.Contains(got, credentialName) {
-			t.Fatalf("failure warning contains credential name %q: %q", credentialName, got)
-		}
-	}
-	if strings.Contains(got, ordinaryHeader) {
-		t.Fatalf("credential-bearing warning was partially preserved: %q", got)
-	}
-	if errors.Is(sink.observed[0].Err, storageErr) || errors.Unwrap(sink.observed[0].Err) != nil {
-		t.Fatalf("sanitized warning retained storage error behavior: %v", sink.observed[0].Err)
+		t.Run(credentialName, func(t *testing.T) {
+			storageErr := errors.New(credentialName + " | " + ordinaryHeader)
+			sink := &credentialFailureSink{err: storageErr}
+			ctx := WithAPIAttemptSink(
+				WithAPIAttemptGroup(context.Background(), NewAPIAttemptGroup("ag_warning_name_sanitize")),
+				sink,
+			)
+			attempt := BeginAPIAttempt(ctx, APIAttemptMeta{
+				StartedAt: time.Now(),
+				CredentialMaterial: NewAPILogCredentialMaterial(
+					[]string{credentialHeader},
+					[]string{credentialQuery},
+				),
+			})
+			attempt.Complete(APIAttemptResult{
+				Outcome:    apilog.AttemptSuccess,
+				FinishedAt: time.Now(),
+			})
+
+			if len(sink.observed) != 1 {
+				t.Fatalf("failure observations = %d, want 1", len(sink.observed))
+			}
+			got := sink.observed[0].Err.Error()
+			if strings.Contains(got, credentialName) {
+				t.Fatalf("failure warning contains credential name %q: %q", credentialName, got)
+			}
+			if strings.Contains(got, ordinaryHeader) {
+				t.Fatalf("credential-bearing warning was partially preserved: %q", got)
+			}
+			if errors.Is(sink.observed[0].Err, storageErr) || errors.Unwrap(sink.observed[0].Err) != nil {
+				t.Fatalf("sanitized warning retained storage error behavior: %v", sink.observed[0].Err)
+			}
+		})
 	}
 }
 

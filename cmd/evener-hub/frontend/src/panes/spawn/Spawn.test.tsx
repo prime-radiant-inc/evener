@@ -232,11 +232,6 @@ test("the prompt placeholder does not repeat the heading", async () => {
   }
 });
 
-// The card's control-row compression and touch floors are pinned by the
-// spawn-attach-in-card layoutguard case (geometric assertions against the
-// real cascade at phone width: containment, active ellipsis on a long model
-// id, the 44px effort tap floor), not by source-text matching here - a CSS
-// grep passes even when the rules are unused or overridden.
 // Harness moves into Advanced options: most installs have exactly one, so a
 // field whose answer is always "evener" shouldn't lead the page. It stays fully
 // functional there - the switch still blanks a non-evener model (see the harness
@@ -303,8 +298,7 @@ test("the Advanced row summary reflects active overrides and Manager mode", asyn
 
 // The word beside the paper plane collapses by PANE width, not viewport
 // width: a docked pane squeezed narrow on a desktop display needs the same
-// icon-only button the phone gets, and a viewport media query cannot see that
-// (the overflowguard's 390px-pane-in-desktop-window measurement proved it).
+// icon-only button the phone gets, and a viewport media query cannot see that.
 // The 559px boundary matches the composer cluster's own compact threshold
 // (the status row's first container query, statusrow.module.css).
 // Writing the prompt is what starting an agent IS, so the caret starts there
