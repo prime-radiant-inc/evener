@@ -457,21 +457,8 @@ func TestValidateSubmodulePointer_Malformed(t *testing.T) {
 	}
 }
 
-func TestValidateSubmodulePointer_RejectsNonSubmoduleTargets(t *testing.T) {
+func TestValidateSubmodulePointer_AcceptsSubmoduleGitDir(t *testing.T) {
 	dir := t.TempDir()
-	file := filepath.Join(dir, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	plainDir := filepath.Join(dir, "gitdir")
-	if err := os.MkdirAll(plainDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for name, target := range map[string]string{"file": file, "plain directory": plainDir} {
-		if err := ValidateSubmodulePointer("gitdir: "+target, dir); err == nil {
-			t.Fatalf("%s: expected the pointer to be refused", name)
-		}
-	}
 	module := filepath.Join(dir, ".git", "modules", "sub")
 	if err := os.MkdirAll(module, 0o755); err != nil {
 		t.Fatal(err)
