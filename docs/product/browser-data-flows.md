@@ -399,6 +399,8 @@ for the background queue.
   a read's serving facts establish that
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
   With nothing behind it, it stays and goes out again on the next live read.
+  A Clear with no answer from a stopped session moves to a recovery row that
+  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. A [compaction](lifecycles.md#requested-compaction) goes on after its
