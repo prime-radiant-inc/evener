@@ -1,0 +1,63 @@
+{
+ "seed": 1240074,
+ "lag": 2500,
+ "think": 20000,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 129,
+   "do": "start",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m1 [load compact_context] [fold 0]"
+  },
+  {
+   "at": 686,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m2 [wait 275]"
+  },
+  {
+   "at": 697,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 2777,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1,
+   "n": 1
+  },
+  {
+   "at": 2794,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m4 [wait 1420]"
+  },
+  {
+   "at": 6027,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m6 [say 5 144]",
+   "mode": "steer"
+  }
+ ],
+ "uses": [
+  "compact",
+  "watch"
+ ]
+}

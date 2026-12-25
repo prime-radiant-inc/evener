@@ -30,6 +30,7 @@ import (
 
 type options struct {
 	cases, only, clean, out, clients, features string
+	plans                                      string
 	seed                                       uint64
 	n, jobs                                    int
 	limit                                      time.Duration
@@ -86,7 +87,8 @@ func (v verdict) ran() bool {
 func main() {
 	var o options
 	flag.StringVar(&o.cases, "cases", "dst/recall", "directory with one folder per past bug")
-	flag.StringVar(&o.only, "only", "", "comma-separated names of the cases to run")
+	flag.StringVar(&o.plans, "plans", "", "instead of searching, undo what each plan in this directory guards and see whether the plan reports it")
+	flag.StringVar(&o.only, "only", "", "comma-separated names of the cases, or of the plans, to run")
 	flag.StringVar(&o.clean, "clean", "", "simulator binary of the current code")
 	flag.StringVar(&o.out, "out", "", "directory for binaries and results")
 	flag.StringVar(&o.clients, "clients", "web", "client kinds that may take part")
@@ -98,7 +100,11 @@ func main() {
 	flag.DurationVar(&o.limit, "limit", 10*time.Minute, "processor time to search with per case")
 	flag.BoolVar(&o.aggregate, "aggregate", false, "print only totals, never a case")
 	flag.Parse()
-	if err := o.run(); err != nil {
+	run := o.run
+	if o.plans != "" {
+		run = o.guard
+	}
+	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "dstrecall:", err)
 		os.Exit(1)
 	}

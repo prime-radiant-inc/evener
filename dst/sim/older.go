@@ -67,8 +67,15 @@ var novelties = map[string]novelty{
 	"recent":    {hub: true, methods: []string{"evener/activity/read", "evener/notices/list"}},
 	"locations": {hub: true, strict: params("catalog", "evener/navigation/read"), rows: []string{"catalog"}},
 	"settings":  {hub: true, features: []string{"transcriptDisplaySettings", "keybindingsSettings"}},
+	inOrder:     {},
 	protocol:    {},
 }
+
+// inOrder is the one novelty that no name on the wire shows: a daemon that has
+// it takes a message during a turn and lets it wait, and steers what waits when
+// it is asked. An older one refuses a message that meets a turn, and a request
+// about a queue that has changed since.
+const inOrder = "queueing"
 
 // params lists every one of the named parameters for every method.
 func params(names string, methods ...string) (out []string) {
@@ -85,6 +92,13 @@ type versions struct {
 	r         *Runner
 	installed map[string][]string       // by machine, "hub" or "far", and by client; "app" for the others
 	running   map[*kernel.Proc][]string // what the program of a process lacks
+	busy      map[*kernel.Proc]map[string]*standing
+}
+
+// standing is what a daemon has told about one of its conversations.
+type standing struct {
+	turn, asks bool
+	revision   string // of the queue
 }
 
 // started notes the version of a program as it begins. A daemon is as old as
@@ -291,12 +305,15 @@ type talk struct {
 	number       int      // -1: only the client has the older protocol, 1: only the server
 	asked        map[string]asked
 	note         func(name, what string) // is told what made a difference
+	stands       map[string]*standing    // by conversation, when the server is a daemon without inOrder
 }
 
 // asked is a request that waits for its answer.
 type asked struct {
 	method  string
 	changed bool
+	refusal string // what an older server says instead
+	message string // the message it refuses
 }
 
 // half is one direction of a talk.
@@ -327,6 +344,16 @@ func (v *versions) pass(c *kernel.Conn, data []byte) []byte {
 			}
 			if old := slices.Contains(server, protocol); old != slices.Contains(client, protocol) {
 				t.number = map[bool]int{false: -1, true: 1}[old]
+			}
+			daemon := c.Peer()
+			if c.Answers() {
+				daemon = c.Owner()
+			}
+			if slices.Contains(server, inOrder) && len(daemon.Argv) > 1 && daemon.Argv[1] == "serve" {
+				if v.busy[daemon] == nil {
+					v.busy[daemon] = map[string]*standing{}
+				}
+				t.stands = v.busy[daemon]
 			}
 			c.Back().Tag = &half{talk: t}
 			h = &half{talk: t}
@@ -461,9 +488,15 @@ func (h *half) change(answer bool, text []byte) []byte {
 	id, _ := json.Marshal(m["id"])
 	changed := false
 	if !answer {
+		to := asked{method: method}
+		to.refusal, to.message = h.refuses(m, method)
 		changed = h.request(m, method)
+		if to.changed = changed; to.refusal != "" {
+			m["method"], changed = method+foreign, true // so that the daemon does nothing
+			h.note(inOrder, method)
+		}
 		if m["id"] != nil && method != "" {
-			h.asked[string(id)] = asked{method, changed}
+			h.asked[string(id)] = to
 		}
 	} else {
 		to := asked{method: method}
@@ -471,7 +504,13 @@ func (h *half) change(answer bool, text []byte) []byte {
 			to = h.asked[string(id)]
 			delete(h.asked, string(id))
 		}
-		changed = h.answer(m, to)
+		if to.refusal != "" {
+			e := appwire.Conflict(to.refusal).NotAccepted(to.message)
+			m["error"], changed = map[string]any{"code": e.Code, "message": e.Message, "data": e.Data}, true
+		} else {
+			h.stand(m, method)
+			changed = h.answer(m, to)
+		}
 	}
 	if !changed {
 		return text
@@ -483,6 +522,59 @@ func (h *half) change(answer bool, text []byte) []byte {
 		return text
 	}
 	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
+}
+
+// refuses says with which words a daemon without inOrder refuses a request, if
+// it does, going by what it has told about the conversation, and which message
+// it refuses. An answer to an open question is what the turn waits for.
+func (h *half) refuses(m map[string]any, method string) (words, message string) {
+	p, _ := m["params"].(map[string]any)
+	id, _ := p["threadId"].(string)
+	if id == "" {
+		ref, _ := p["ref"].(string)
+		id = ref[strings.LastIndex(ref, ":")+1:]
+	}
+	is := h.stands[id]
+	if is == nil {
+		return "", ""
+	}
+	message, _ = p["clientMutationId"].(string)
+	revision, _ := p["expectedQueueRevision"].(json.Number)
+	switch {
+	case method == appwire.MethodTurnStart && is.turn && !is.asks:
+		return "turn is already active", message
+	case revision != "" && is.revision != "" && string(revision) != is.revision:
+		return "queue revision changed", message
+	}
+	return "", ""
+}
+
+// stand remembers what a daemon tells about a conversation.
+func (h *half) stand(m map[string]any, method string) {
+	if h.stands == nil {
+		return
+	}
+	about, _ := m["params"].(map[string]any)
+	id, _ := about["threadId"].(string)
+	if method != appwire.NotifyThreadStatusChanged {
+		result, _ := m["result"].(map[string]any)
+		thread, _ := result["thread"].(map[string]any)
+		about, _ = thread["evener"].(map[string]any)
+		id, _ = thread["id"].(string)
+	}
+	if about == nil || id == "" {
+		return
+	}
+	is := &standing{}
+	turn, _ := about["activeTurnId"].(string)
+	asks, _ := about["askPending"].(bool)
+	waits, _ := about["awaitingAnswer"].(bool)
+	is.turn, is.asks = turn != "", asks || waits
+	if queue, _ := about["queue"].(map[string]any); queue != nil {
+		revision, _ := queue["revision"].(json.Number)
+		is.revision = string(revision)
+	}
+	h.stands[id] = is
 }
 
 // request changes what a client asks for.
