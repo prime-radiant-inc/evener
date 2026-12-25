@@ -1735,6 +1735,10 @@ func (c *delegateTreeController) emitDelegateUpdates(plans delegateMutationPlans
 		if err := c.settleCopiesOfClosed(plans.closedDelegateID); err != nil {
 			slog.Warn("commands of a closed delegate still have no end above it", "delegate", plans.closedDelegateID, "err", err)
 		}
+		c.mu.Lock()
+		closed := c.subtreeMembersLocked(plans.closedDelegateID)
+		c.mu.Unlock()
+		c.handOverWatchSendsOfClosed(closed)
 		if err := c.deliverColdWatchSends(); err != nil {
 			slog.Warn("watch news of a closed delegate still waits", "delegate", plans.closedDelegateID, "err", err)
 		}
