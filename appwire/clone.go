@@ -97,6 +97,7 @@ func CloneSessionObservationMetadata(value *SessionObservationMetadata) *Session
 		causal.WatchKeys = slices.Clone(value.Causal.WatchKeys)
 		causal.Chain = slices.Clone(value.Causal.Chain)
 		causal.FireKeys = slices.Clone(value.Causal.FireKeys)
+		causal.SessionMessageIDs = slices.Clone(value.Causal.SessionMessageIDs)
 		out.Causal = &causal
 	}
 	return &out
