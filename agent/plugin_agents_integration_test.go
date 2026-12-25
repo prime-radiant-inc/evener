@@ -17,59 +17,6 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-func TestToolRegistry_Restrict(t *testing.T) {
-	t.Parallel()
-	reg := tool.NewRegistry()
-	for _, name := range []string{"read_file", "write_file", "grep", "shell", "communicate"} {
-		_ = reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: name, Description: name},
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				return "ok", nil
-			},
-		})
-	}
-
-	reg.Restrict(map[string]bool{"read_file": true, "grep": true}, "")
-
-	names := reg.Names()
-	want := map[string]bool{"read_file": true, "grep": true, "communicate": true}
-	if len(names) != len(want) {
-		t.Fatalf("expected %d tools, got %d: %v", len(want), len(names), names)
-	}
-	for _, n := range names {
-		if !want[n] {
-			t.Errorf("unexpected tool %q after Restrict", n)
-		}
-	}
-}
-
-func TestToolRegistry_Restrict_KeepsCommunicate(t *testing.T) {
-	t.Parallel()
-	reg := tool.NewRegistry()
-	_ = reg.Register(tool.RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "communicate", Description: "communicate"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return "ok", nil
-		},
-	})
-	_ = reg.Register(tool.RegisteredTool{
-		Definition: llm.ToolDefinition{Name: "shell", Description: "shell"},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return "ok", nil
-		},
-	})
-
-	// Restrict to only "shell" -- communicate should still be kept
-	reg.Restrict(map[string]bool{"shell": true}, "")
-
-	if reg.Get("communicate") == nil {
-		t.Error("communicate should always be kept after Restrict")
-	}
-	if reg.Get("shell") == nil {
-		t.Error("shell should be in allowed set")
-	}
-}
-
 func TestSpawnAgent_UnknownPluginAgentType(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

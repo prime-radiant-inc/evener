@@ -11,7 +11,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
 import { SessionMenu, type SessionMenuActions, type SessionMenuProps } from "./SessionMenu";
 
-function treeNode(overrides: Partial<NavigationSessionSummary> = {}): NavigationSessionSummary {
+function sessionSummary(overrides: Partial<NavigationSessionSummary> = {}): NavigationSessionSummary {
   return {
     ref: "ref_a",
     host_id: "local",
@@ -87,7 +87,7 @@ test("shutdown dialog onClose closes the dialog", async () => {
 // Line 229: delete dialog onClose
 test("delete dialog onClose closes the dialog", async () => {
   const user = userEvent.setup();
-  const actions = renderMenu({ treeNode: treeNode() });
+  const actions = renderMenu({ session: sessionSummary() });
   await openMenu(user);
   await user.click(screen.getByRole("menuitem", { name: /Delete/i }));
   expect(screen.getByRole("dialog", { name: "Delete session?" })).toBeTruthy();

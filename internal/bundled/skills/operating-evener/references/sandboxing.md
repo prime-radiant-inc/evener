@@ -45,24 +45,25 @@ In `restricted`:
 
 ## Evener credentials
 
-Under the state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), every mode masks `auth-token`, `auth/`, `run/` and `mcp-oauth/`. The rest stays subject to normal grants, since delegate worktrees live there.
+Under the state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), every mode masks `auth-token`, `browser-sessions.json`, `endpoint-fingerprint.key`, `hub.sock`, `auth/`, `run/` and `mcp-oauth/`. The rest stays subject to normal grants, since delegate worktrees live there.
 
-- A hub-spawned session also masks those four paths under the hub's `hub_state_root`, and the hub's MCP OAuth store.
-- A standalone session masks only its own state root (including `<state-dir>/mcp-oauth` with `--state-dir`), so a separate `hub_state_root` is outside the mask.
-- `run_dir` is independent of both and can place rendezvous credentials outside either mask.
+- A hub-spawned session also masks those paths under the hub's `hub_state_root`, and the hub's MCP OAuth store.
+- A standalone session goes by its own environment (including `<state-dir>/mcp-oauth` with `--state-dir`), not `hub.toml`, so a `hub_state_root` or `run_dir` set only there is outside its mask.
+- A separate run directory (`run_dir`, `--run-dir`, `EVENER_RUN_DIR`) is masked whole, unless it also holds the home directory, the worktree, a temp root or a state root.
+- `providers.toml` and `credentials.toml` are masked where the session's own `EVENER_PROVIDERS_CONFIG` and `EVENER_CREDENTIALS_CONFIG` place them.
 - Provider and MCP OAuth records follow the host's XDG state root, not `hub_state_root`.
 
 When any of these paths has been moved, check the effective policy before relying on the mask.
 
 ## Git
 
-Commits, adds, checkouts and ref packing work in the writable modes. `.git/config`, worktree and submodule configs, `.git/hooks`, `commondir` and `gitdir` are read-only, so `git config --local` and `git config --global` fail. An existing `core.hooksPath` that points into a writable root stays writable, and its hooks can run in a later unsandboxed git.
+Commits, adds, checkouts and ref packing work in the writable modes. `.git/config`, worktree and submodule configs, `.git/hooks`, `commondir` and `gitdir` are read-only, so `git config --local` and `git config --global` fail. The workspace's own `.git` and its parent directories cannot be renamed or removed. An existing `core.hooksPath` that points into a writable root stays writable, and its hooks can run in a later unsandboxed git.
 
 On Linux, protecting a path that doesn't exist yet can leave an empty `config.worktree`, `gitdir` or `hooks` behind, and a `commondir` containing `.`. They are harmless to git.
 
 ## Environment
 
-Commands never receive variables that look like keys, secrets, tokens, passwords or credentials. A sandbox also removes `SSH_AUTH_SOCK`, `GNUPGHOME`, `DOCKER_HOST`, `AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `VAULT_*`, and a `KUBECONFIG` outside every granted root.
+Commands never receive variables whose names contain `API_KEY`, `SECRET`, `TOKEN`, `PASSWORD` or `CREDENTIAL`, in any case (`TOKENIZ`, as in `TOKENIZERS_PARALLELISM`, does not count). Other names, such as `DB_PASS` or `GATEWAY_KEY`, stay visible. A sandbox also removes `SSH_AUTH_SOCK`, `GNUPGHOME`, `DOCKER_HOST`, `AWS_*`, `GOOGLE_*`, `GCLOUD_*`, `VAULT_*`, and a `KUBECONFIG` outside every granted root.
 
 ## Caches
 
