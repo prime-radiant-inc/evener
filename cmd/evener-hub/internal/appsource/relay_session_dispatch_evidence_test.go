@@ -153,7 +153,10 @@ func TestRelaySessionReadRefusesReleasedLease(t *testing.T) {
 	defer keeper.Close()
 	released.Close()
 
-	_, err = released.Read(t.Context(), appwire.ThreadReadParams{Ref: "local:thread-1"})
+	// A Read that accepted the lease would wait on the scripted daemon.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = released.Read(ctx, appwire.ThreadReadParams{Ref: "local:thread-1"})
 	assertSessionUnavailable(t, err, "Read on released lease")
 }
 
