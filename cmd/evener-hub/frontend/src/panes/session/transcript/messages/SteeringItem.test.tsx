@@ -733,7 +733,7 @@ test.each([
     focusedPaneId: "main",
   });
   const text =
-    '<session-notification from="local:sender" name="Reader rows" project="evener">\nTouching it?\n</session-notification>';
+    '<agent-peer-message from="local:sender" name="Reader rows" project="evener">\nTouching it?\n</agent-peer-message>';
   render(
     <SteeringItem
       item={item({ text, source: "peer", steeringKind: "session-message" })}

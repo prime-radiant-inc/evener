@@ -1357,8 +1357,8 @@ call can prevent some models from stopping. Runtime nudges enforce required
 reporting when a model returns bare text, including reminding delegates to call
 `communicate` before ending their turn.
 
-The regression test `TestProcessInput_ToolChoiceIsNeverForced` and its
-[experiment notes](../../agent/session_dod_definition_test.go) cover the request
+The regression test `TestCommunicate_ToolChoiceNotForced_OnEveryRequest` and its
+[experiment notes](../../agent/session_communicate_test.go) cover the request
 setting; `TestBareText_RedirectsToCommunicate` covers the reporting nudge.
 The general-purpose `llm/` library still supports `required` for other callers.
 

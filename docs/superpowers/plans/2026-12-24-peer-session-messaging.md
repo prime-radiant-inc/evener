@@ -121,7 +121,7 @@ type PeerMessage struct { ID, FromRef, FromName, FromProject, Text string; Prove
 func (s *Session) AcceptPeerMessage(ctx context.Context, m PeerMessage) (appwire.SessionMessageDelivery, error)
 ```
 
-Delivery is one of `next_step`, `woken`, `waiting_for_user`, `stopped_by_user`. The frame is built here from the hub's facts and escaped with the `job_notify.go` helpers. `<session-notification` joins `HarnessFrameOpeners`, `harnessTagPrefixes` and the fabrication runbook.
+Delivery is one of `next_step`, `woken`, `waiting_for_user`, `stopped_by_user`. The frame is built here from the hub's facts and escaped with the `job_notify.go` helpers. `<agent-peer-message` joins `HarnessFrameOpeners`, `harnessTagPrefixes` and the fabrication runbook.
 
 - [ ] Failing tests: one per row of "When it is read" that the daemon owns; hostile body and name can't close or forge a frame; the same ID twice gives one transcript entry; a crash between acceptance and reading gives one entry; the 21st unread message is refused; Clear with an unread message is blocked. Native and headless.
 - [ ] Implement. Commit.
@@ -151,9 +151,9 @@ Delivery is one of `next_step`, `woken`, `waiting_for_user`, `stopped_by_user`. 
 
 ### Task 11: Bridge and remote listing
 
-**Blocked on Jesse:** replies from a connected host have no route to the controller. See "Connected hosts" in the design.
+The design is in "Connected hosts". Jesse approved both directions.
 
-**Files:** Modify `cmd/evener-hub/session_tools.go` (bridge method list), `session_peers.go`, `session_messages.go`, `appwire/session_tools.go`.
+**Files:** Modify `internal/appserver/session_tools_connection.go` (reverse client for an identified hub), `cmd/evener-hub/internal/sshconn/ensure.go` (serve reverse requests), `cmd/evener-hub/session_tools.go`, `session_peers.go`, `session_messages.go`, `appwire/session_tools.go`.
 
-- [ ] Failing tests with two real hubs: `peers` includes the connected host's sessions and names a host that couldn't be reached; a message crosses and its reply routes back; the receiver sees a sender ref qualified with the sending hub; the bridge sets kind `peer` and never Manager; either hub's switch off refuses.
+- [ ] Failing tests with two real hubs: `peers` includes the connected host's sessions and names a host that couldn't be reached; a message crosses and its reply routes back; each side sees a sender ref it can reply to; the controller refuses every reverse operation except `peers` and `message`; two hosts cannot reach each other; the bridge sets kind `peer` and never Manager; either hub's switch off refuses.
 - [ ] Implement. Update docs, review, push, open the PR, stop at the merge queue.

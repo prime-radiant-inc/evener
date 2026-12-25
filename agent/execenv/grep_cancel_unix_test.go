@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestGrepStopsWhenContextIsCanceled(t *testing.T) {
@@ -74,48 +75,48 @@ func TestUnsandboxedGrepStopsWhenContextIsCanceled(t *testing.T) {
 	}
 }
 
+// A search cancelled while ripgrep runs reports the cancellation and no text, so
+// the result cannot read as "no matches".
 func TestGrepRipgrepStopsWhenContextIsCanceled(t *testing.T) {
-	root := realTempDir(t)
-	rg := filepath.Join(root, "rg")
-	if err := os.WriteFile(rg, []byte("#!/bin/sh\n: > .rg-started\ntrap 'exit 130' TERM INT\nwhile :; do sleep 1; done\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env := NewLocalExecutionEnvironment(root)
-	env.lookPath = func(string) (string, error) { return rg, nil }
-	t.Cleanup(env.Cleanup)
+	for _, mode := range []string{"content", "files_with_matches"} {
+		t.Run(mode, func(t *testing.T) {
+			root := realTempDir(t)
+			rg := filepath.Join(root, "rg")
+			if err := os.WriteFile(rg, []byte("#!/bin/sh\n: > .rg-started\ntrap 'exit 130' TERM INT\nwhile :; do sleep 1; done\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			env := NewLocalExecutionEnvironment(root)
+			env.lookPath = func(string) (string, error) { return rg, nil }
+			t.Cleanup(env.Cleanup)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := env.Grep(ctx, "needle", root, "", false, 100, "files_with_matches")
-		done <- err
-	}()
-
-	deadline := time.NewTimer(10 * time.Second)
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer deadline.Stop()
-	defer ticker.Stop()
-	for {
-		if _, err := os.Stat(filepath.Join(root, ".rg-started")); err == nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var got string
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				got, err = env.Grep(ctx, "needle", root, "", false, 100, mode)
+				done <- err
+			}()
+			testwait.Until(t, "ripgrep to start", func() bool {
+				select {
+				case err := <-done:
+					t.Fatalf("ripgrep command exited before cancellation: %v", err)
+				default:
+				}
+				_, err := os.Stat(filepath.Join(root, ".rg-started"))
+				return err == nil
+			})
 			cancel()
-			break
-		}
-		select {
-		case <-deadline.C:
-			t.Fatal("ripgrep command did not start")
-		case err := <-done:
-			t.Fatalf("ripgrep command exited before cancellation: %v", err)
-		case <-ticker.C:
-		}
-	}
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("ripgrep Grep error = %v, want context.Canceled", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("ripgrep Grep did not stop after context cancellation")
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) || got != "" {
+					t.Fatalf("cancelled Grep = %q, %v, want no text and context.Canceled", got, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("ripgrep Grep did not stop after context cancellation")
+			}
+		})
 	}
 }

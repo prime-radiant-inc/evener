@@ -127,6 +127,11 @@ interface ResourceRead {
   rootQueued: boolean;
   pageQueued: boolean;
   failures: number;
+  /** The last failure was the subscription's, before this resource was asked. */
+  subscriptionFailed: boolean;
+  /** The read was asked for only because a served collection put its refusal in
+   * doubt. Any other demand that starts or joins it clears this. */
+  revived: boolean;
   timer: unknown | null;
   cursor: string | undefined;
   epoch: string | undefined;
@@ -180,6 +185,8 @@ const resourceRead = (): ResourceRead => ({
   rootQueued: false,
   pageQueued: false,
   failures: 0,
+  subscriptionFailed: false,
+  revived: false,
   timer: null,
   cursor: undefined,
   epoch: undefined,
@@ -213,6 +220,11 @@ export class SessionActivityStore {
   private metadataBoundary = 0;
   private readonly jobPages = new WeakMap<JobActivityJob, ActivityContinuation>();
   private samplingJobs = false;
+  /** Collections a read served since the last summary request went out, with
+   * the source epoch that served each. That summary can answer from before the
+   * hub counted them, or from the source they replaced, so a count it leaves
+   * unsettled is read again. */
+  private readonly warmedCounts = new Map<SessionActivityCollection, string | undefined>();
   private runtimeThreadId: string | null = null;
   private statusRevision = 0;
   private statusUpdate: {
@@ -572,10 +584,16 @@ export class SessionActivityStore {
     }
     return generation;
   }
-  private request(resource: SessionActivityResource, mode: "root" | "page", explicit = false): Promise<void> {
+  private request(
+    resource: SessionActivityResource,
+    mode: "root" | "page",
+    explicit = false,
+    revived = false,
+  ): Promise<void> {
     if (this.disposed || (!explicit && this.readState(resource).permanent)) return Promise.resolve();
     this.listen();
     const read = this.reads[resource];
+    read.revived = revived;
     this.cancelTimer(read);
     if (explicit) read.oneShot = true;
     if (mode === "root") read.rootQueued = true;
@@ -639,17 +657,22 @@ export class SessionActivityStore {
       const stale = () => this.disposed || generation !== this.generation || releases !== read.releases;
       // A read dropped once the hub served it can still have warmed the hub's
       // count, so a dropped read refreshes that count before skipping its page.
+      let servedEpoch: string | undefined;
       const dropped = () => {
         if (!stale()) return false;
-        this.refreshWarmedCount(resource, generation);
+        this.refreshWarmedCount(resource, generation, servedEpoch);
         return true;
       };
       const statusRevision = this.statusRevision;
+      let subscribed = false;
       try {
-        this.lease ??= acquireThreadSubscription(this.client, this.ref);
+        this.lease ??= acquireThreadSubscription(this.client, this.ref, () => this.reviveSubscriptionRefusals());
         await this.lease.ensure();
+        subscribed = true;
         if (stale() || this.client.state !== "ready") continue;
+        if (resource === "summary") this.warmedCounts.clear();
         const result = await this.fetch(resource, cursor ? { cursor, limit: read.refresh?.jobLimit } : undefined);
+        servedEpoch = result.context.epoch;
         if (dropped()) continue;
         if (result.scope !== this.scope) throw new Error("Session activity response belongs to another scope");
         generation = this.acceptContext(result.context, resource);
@@ -723,7 +746,12 @@ export class SessionActivityStore {
           if (unavailable) {
             read.failures += 1;
             this.retry(resource);
-          } else if (!summary.context.ancestryKnown || summary.refreshPending) this.schedule(resource, 100);
+          } else if (
+            !summary.context.ancestryKnown ||
+            summary.refreshPending ||
+            [...this.warmedCounts].some(([name, served]) => this.countUnsettled(summary, name, served))
+          )
+            this.schedule(resource, 100);
         } else {
           const page = result as ActivityPage;
           const current = this.state[resource];
@@ -856,11 +884,11 @@ export class SessionActivityStore {
           // a notification. Refresh an observed unknown count after useful
           // progress, paced and coalesced across pages, without scanning merely
           // because a summary count is unknown.
+          // A complete page counts as progress whatever is already shown: a
+          // source that replaced the one before it builds its index anew.
           const progressed =
-            page.rows.length > 0 ||
-            (read.cursor !== undefined && read.cursor !== cursor) ||
-            (page.page.complete && !current.complete);
-          if (progressed) this.refreshWarmedCount(resource, generation);
+            page.rows.length > 0 || (read.cursor !== undefined && read.cursor !== cursor) || page.page.complete;
+          if (progressed) this.refreshWarmedCount(resource, generation, servedEpoch);
           if (read.refresh && read.cursor && read.cursor !== cursor && (read.observers > 0 || read.oneShot)) {
             read.refresh.advance = true;
             await this.pacePage(read);
@@ -895,6 +923,7 @@ export class SessionActivityStore {
         read.rootQueued = false;
         read.pageQueued = false;
         read.failures += 1;
+        read.subscriptionFailed = !subscribed;
         const permanent = permanentError(error);
         const update = { error, permanent, unavailable: unavailableError(error), pending: false };
         if (resource === "summary") {
@@ -906,22 +935,67 @@ export class SessionActivityStore {
         // A read that was standing in for the delegates failed for good: the
         // invalidation suppressed the delegate read because this one would carry
         // the capability back, and nothing else would now reveal that the
-        // ancestor released its runtime.
-        if (permanent && resource !== "delegates") this.reconcileDelegates();
+        // ancestor released its runtime. A revived summary stood in for
+        // nothing: the collection that revived it carried the capability, and a
+        // delegate read here would be served and revive the summary again.
+        if (permanent && resource !== "delegates" && !read.revived) this.reconcileDelegates();
         if (!permanent) this.retry(resource, cursor ? "page" : "root");
+        else if (subscribed && resource === "summary" && this.warmedCounts.size > 0) this.reviveSummary();
       }
     }
   }
   /** A collection read the hub served can have warmed the hub's count for
    * that collection, whether its page landed or was dropped because the view
-   * that asked for it left. Refresh a summary count still unknown, so the
-   * count does not stay hidden until the next notification. A read dropped
-   * for a replaced context or a disposed store refreshes nothing: its count
-   * belongs to no current session. */
-  private refreshWarmedCount(resource: SessionActivityResource, generation: number): void {
+   * that asked for it left. Refresh a summary count that read left unsettled,
+   * and a summary refused before it, so the count does not stay hidden until
+   * the next notification. A read dropped for a replaced context or a disposed
+   * store refreshes nothing: its count belongs to no current session. */
+  private refreshWarmedCount(
+    resource: SessionActivityResource,
+    generation: number,
+    servedEpoch: string | undefined,
+  ): void {
     if (resource === "summary" || this.disposed || generation !== this.generation) return;
-    if (this.reads.summary.timer === null && this.state.summary && !this.state.summary[resource].known)
+    this.warmedCounts.set(resource, servedEpoch);
+    if (this.state.summaryState.permanent) this.reviveSummary();
+    else if (
+      this.reads.summary.timer === null &&
+      this.state.summary &&
+      this.countUnsettled(this.state.summary, resource, servedEpoch)
+    )
       this.schedule("summary", 100);
+  }
+  /** A collection's count is unsettled while it is unknown, or while it is the
+   * count of a source other than the one that served the collection. */
+  private countUnsettled(
+    summary: SessionActivitySummary,
+    resource: SessionActivityCollection,
+    servedEpoch: string | undefined,
+  ): boolean {
+    return !summary[resource].known || (servedEpoch !== undefined && summary.context.epoch !== servedEpoch);
+  }
+  /** A served collection disproves a refusal that the session has no source to
+   * answer, so the summary is asked for again: once for each served read, since
+   * sending it empties `warmedCounts`. Refused again, it causes no collection
+   * read of its own, so a summary that stays refused comes to rest. A source
+   * that refuses the request itself refuses it whatever else it serves. */
+  private reviveSummary(): void {
+    if (this.reads.summary.observers === 0 || requestRefused(this.state.summaryState.error)) return;
+    this.change("summary", { permanent: false, pending: true });
+    this.schedule("summary", 100, "root", true);
+  }
+  /** A read that subscribes to the session disproves the refusal that kept
+   * resources from being asked at all, whoever sent it. Observed ones are asked
+   * now and the others when a view next observes them. A resource the hub was
+   * asked for and refused stays refused, so each subscription costs at most one
+   * attempt per resource. */
+  private reviveSubscriptionRefusals(): void {
+    for (const resource of resources) {
+      const read = this.reads[resource];
+      if (!read.subscriptionFailed || !this.readState(resource).permanent) continue;
+      this.change(resource, { error: null, unavailable: false, permanent: false });
+      if (read.observers > 0) void this.request(resource, "root");
+    }
   }
   private runtimeFor(context: SessionActivityContext, statusRevision: number): SessionActivityRuntime | null {
     const metadata = this.lease?.metadata();
@@ -1718,17 +1792,22 @@ export class SessionActivityStore {
     }
   }
   private retry(resource: SessionActivityResource, mode: "root" | "page" = "root"): void {
-    const failures = this.reads[resource].failures;
-    this.schedule(resource, Math.min(30000, 1000 * 2 ** Math.min(5, Math.max(0, failures - 1))), mode);
+    const { failures, revived } = this.reads[resource];
+    this.schedule(resource, Math.min(30000, 1000 * 2 ** Math.min(5, Math.max(0, failures - 1))), mode, revived);
   }
-  private schedule(resource: SessionActivityResource, delayMs: number, mode: "root" | "page" = "root"): void {
+  private schedule(
+    resource: SessionActivityResource,
+    delayMs: number,
+    mode: "root" | "page" = "root",
+    revived = false,
+  ): void {
     const read = this.reads[resource];
     if (this.disposed || read.observers === 0 || this.client.state !== "ready" || this.readState(resource).permanent)
       return;
     this.cancelTimer(read);
     read.timer = this.clock.setTimeout(() => {
       read.timer = null;
-      void this.request(resource, mode);
+      void this.request(resource, mode, false, revived);
     }, delayMs);
   }
   private pacePage(read: ResourceRead): Promise<void> {
@@ -2357,11 +2436,14 @@ function unavailableError(error: unknown): boolean {
       mutationErrorData(error)?.retryDisposition !== "automatic")
   );
 }
-function permanentError(error: unknown): boolean {
+function requestRefused(error: unknown): boolean {
   return (
-    unavailableError(error) ||
-    (error instanceof WireError &&
-      (error.code === -32600 || error.code === -32601 || error.code === -32602) &&
-      error.evenerErrorInfo !== "sessionActivityCursorStale")
+    error instanceof WireError &&
+    (error.evenerErrorInfo === "methodNotFound" ||
+      ((error.code === -32600 || error.code === -32601 || error.code === -32602) &&
+        error.evenerErrorInfo !== "sessionActivityCursorStale"))
   );
+}
+function permanentError(error: unknown): boolean {
+  return unavailableError(error) || requestRefused(error);
 }

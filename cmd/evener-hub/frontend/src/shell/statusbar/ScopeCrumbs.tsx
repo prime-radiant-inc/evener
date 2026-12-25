@@ -3,7 +3,7 @@
 // is current text, never a link to itself.
 
 import { useMemo } from "react";
-import { navigationSummaryFor } from "../../panes/session/threadTitle";
+import { resolveThreadName } from "../../panes/session/threadTitle";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import { useThreadsStore } from "../../stores/threads";
 import { Button } from "../../widgets";
@@ -28,10 +28,7 @@ export function useScopeTitle(ref: string, fallback: string, allowModelName = tr
   const name = useThreadsStore((state) => (allowModelName ? state.threads.get(ref)?.name : undefined));
   useNavigationStore((state) => state.resources);
   const navigation = navigationStore.getState();
-  return useMemo(
-    () => name || navigationSummaryFor(ref, navigation)?.title || fallback,
-    [name, ref, navigation, fallback],
-  );
+  return useMemo(() => resolveThreadName(ref, name, navigation) ?? fallback, [name, ref, navigation, fallback]);
 }
 
 function ScopeCrumbLabel({

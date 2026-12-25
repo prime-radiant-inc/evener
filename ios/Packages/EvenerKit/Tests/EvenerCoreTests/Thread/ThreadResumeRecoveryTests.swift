@@ -1,5 +1,6 @@
 import AppWire
 import AppWireTypes
+import Foundation
 import Testing
 @testable import EvenerCore
 
@@ -27,6 +28,59 @@ extension ThreadStoreTests {
         #expect(rows.shown.first?.attachmentItems == [file])
         stores.receive(.notification(frame))
         await eventually { !handle.store.isReading }
+        #expect(wire.calls(to: historyRead.name).count == 2)
+    }
+
+    /// The pushed set of waiting inputs comes ahead of the queue's own frame
+    /// and names a photo without its bytes. Only a read brings those.
+    @Test func aQueuedPhotoNamedWithoutItsBytesIsReadOnce() async throws {
+        let linked = InputItem(type: "image", url: "https://images.example/linked.png", mediaType: "image/png")
+        let named = InputItem(type: "image", mediaType: "image/png", metadata: ["marker": "1"])
+        var whole = named
+        whole.data = Data([1, 2, 3])
+        func waiting(_ photo: InputItem) -> [PendingMutation] {
+            [("linked", linked), ("photo", photo)].map { id, image in
+                PendingMutation(clientMutationId: id, method: "turn/queue", input: [image], queueEntryIds: ["entry-\(id)"])
+            }
+        }
+        func queue(_ ids: [String], revision: UInt) -> QueueState {
+            QueueState(
+                depth: ids.count, revision: revision, ids: ids.map { "entry-\($0)" }, clientMutationIds: ids,
+                imageCounts: ids.map { _ in 1 })
+        }
+        func push(_ notification: ThreadNotification) { stores.receive(.notification(notification)) }
+        func pushWaiting() {
+            push(
+                .pendingMutationsChanged(
+                    PendingMutationsChangedParams(threadId: K.threadId, ref: K.ref, pendingMutations: waiting(named))))
+        }
+        func pushQueue(_ ids: [String], revision: UInt) {
+            push(.queueChanged(ThreadQueueChangedParams(threadId: K.threadId, ref: K.ref, queue: queue(ids, revision: revision))))
+        }
+        let handle = stores.open(K.ref)
+        defer { handle.release() }
+        await eventually { handle.store.model != nil && !handle.store.isReading }
+        wire.respond(to: historyRead) { call in
+            guard let request = try? call.decoded(ThreadReadParams.self) else { return nil }
+            var answer = K.read([], requestGeneration: request.requestGeneration)
+            answer.deltaOnly = true
+            answer.changes = HistoryChanges()
+            answer.thread.evener.queue = queue(["linked", "photo"], revision: 3)
+            answer.thread.evener.pendingMutations = waiting(whole)
+            return answer
+        }
+        pushWaiting()
+        pushQueue(["linked"], revision: 2)
+        #expect(!handle.store.isReading)
+
+        pushQueue(["linked", "photo"], revision: 3)
+        #expect(handle.store.isReading)
+        await eventually { !handle.store.isReading }
+        #expect(handle.store.model?.pendingMutations == waiting(whole))
+
+        pushWaiting()
+        pushQueue(["photo"], revision: 4)
+        #expect(!handle.store.isReading)
         #expect(wire.calls(to: historyRead.name).count == 2)
     }
 

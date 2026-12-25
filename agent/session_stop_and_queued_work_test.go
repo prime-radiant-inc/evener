@@ -19,8 +19,8 @@ import (
 // writes a fence naming the empty turn, and cancels nothing. Three things have
 // to hold through that: the queue head is not claimed into a turn that is
 // already dying, a claim that never incorporated its input is returned rather
-// than settled, and ActiveTurnID is left empty. A turn id stranded there makes
-// every later turn/start fail with "turn is already active" for the life of the
+// than settled, and ActiveTurnID is left empty. A turn id stranded there keeps
+// every steer and every turn of the daemon's own waiting for the life of the
 // process.
 
 // queueOneMutation durably queues a client mutation, the way a client's
@@ -75,9 +75,8 @@ func TestClaimedQueuedTurnIsReturnedWhenItNeverRan(t *testing.T) {
 		t.Fatalf("a message that never ran was settled as terminal: %#v", record)
 	}
 
-	// And the stop must not strand a turn id. A non-empty ActiveTurnID naming a
-	// turn that will never run makes AcceptClientMutationStart refuse every
-	// later turn with "turn is already active", for the life of the process.
+	// And the stop must not strand a turn id: nothing would ever clear one that
+	// names a turn that will never run.
 	if got := snapshot.ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID after the unrun turn = %q, want empty; a stranded id wedges every later turn/start", got)
 	}

@@ -115,19 +115,6 @@ struct WaitingMessageTests {
         #expect(composer.queuedSteer == nil)
     }
 
-    @Test func anEntryTheHubGaveNoIdOffersNothing() throws {
-        source.thread?.queue = QueueState(depth: 1, revision: 9, texts: ["anonymous"])
-        let (composer, _) = try makeComposer()
-        #expect(composer.actions(for: rows[0]).isEmpty)
-    }
-
-    @Test func aMessageThatLeftTheQueueOffersNothing() throws {
-        let (composer, _) = try makeComposer()
-        let row = rows[1]
-        source.thread = working(queue: ["entry-1": "first"])
-        #expect(composer.actions(for: row).isEmpty)
-    }
-
     /// The queue of a session that shut down is in its files, where only the
     /// daemon a resume starts can change it. A press on a row drawn before the
     /// session ended must not copy a message that still runs.
@@ -144,6 +131,19 @@ struct WaitingMessageTests {
         #expect(composer.queuedSteer == nil)
         #expect(composer.draft.isEmpty)
         #expect(connection.calls(to: .turnCancelQueued).isEmpty)
+    }
+
+    @Test func anEntryTheHubGaveNoIdOffersNothing() throws {
+        source.thread?.queue = QueueState(depth: 1, revision: 9, texts: ["anonymous"])
+        let (composer, _) = try makeComposer()
+        #expect(composer.actions(for: rows[0]).isEmpty)
+    }
+
+    @Test func aMessageThatLeftTheQueueOffersNothing() throws {
+        let (composer, _) = try makeComposer()
+        let row = rows[1]
+        source.thread = working(queue: ["entry-1": "first"])
+        #expect(composer.actions(for: row).isEmpty)
     }
 
     @Test func thisPhonesOwnMessageOffersOnlyRemovalAndOnlyWhenItsDeliveryIsUnknown() throws {

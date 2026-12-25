@@ -387,6 +387,80 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.moreQueued == 0)
     }
 
+    /// The state of the only row, for a message `kind` the session accepted
+    /// and no turn has taken, on the phone that sent it and on another one.
+    private func acceptedStates(_ kind: PendingInput.Kind, method: String, status: String) -> [PendingRow.State] {
+        let own = PendingRows(
+            queue: QueueState(depth: 0), statusType: status,
+            pending: [PendingInput(id: "m", text: "also this", attachmentCount: 0, delivery: .accepted, kind: kind)])
+        let mutation = PendingMutation(
+            clientMutationId: "m", method: method, input: [InputItem(type: "text", text: "also this")],
+            executionState: "accepted")
+        let other = PendingRows(queue: QueueState(depth: 0), statusType: status, pending: [], projected: [mutation])
+        for rows in [own, other] {
+            #expect(rows.shown.map(\.id) == ["pending:m"])
+            #expect(rows.shown.map(\.text) == ["also this"])
+        }
+        return (own.shown + other.shown).map(\.state)
+    }
+
+    /// A steer joins the running turn. With no turn to join, as when a Stop
+    /// parked it, it goes with the next one, and is not on its way.
+    @Test(arguments: [
+        (PendingInput.Kind.steer, "turn/steer"), (.drain, "turn/drainAsSteer"), (.promote, "turn/promoteQueuedAsSteer"),
+    ])
+    func anAcceptedSteerWithNoTurnToJoinWaitsForTheNextTurnOnEveryPhone(kind: PendingInput.Kind, method: String) {
+        #expect(acceptedStates(kind, method: method, status: "active") == [.sending, .sending])
+        for status in ["idle", "systemError", "awaiting", "closed", "notLoaded"] {
+            #expect(acceptedStates(kind, method: method, status: status) == [.nextTurn, .nextTurn])
+        }
+    }
+
+    /// A start needs no turn to join: it runs by itself, unless the session
+    /// shut down before it could.
+    @Test func anAcceptedStartIsOnItsWayUntilTheSessionShutsDown() {
+        #expect(acceptedStates(.send, method: "turn/start", status: "idle") == [.sending, .sending])
+        #expect(acceptedStates(.send, method: "turn/start", status: "active") == [.sending, .sending])
+        #expect(acceptedStates(.send, method: "turn/start", status: "closed") == [.nextTurn, .nextTurn])
+    }
+
+    /// Once a turn has taken a message it is on its way whatever the last
+    /// status said, and a message still in the queue is the queue's row.
+    @Test func aProjectedMessageHasOneRowWhereverItStands() {
+        let text = [InputItem(type: "text", text: "later")]
+        var mutation = PendingMutation(
+            clientMutationId: "m", method: "turn/queue", input: text, executionState: "accepted", queueEntryIds: ["q"])
+        let waiting = PendingRows(
+            queue: QueueState(depth: 1, ids: ["q"], texts: ["later"]), statusType: "active", pending: [], projected: [mutation])
+        #expect(waiting.shown.map(\.id) == ["queue:q"])
+        mutation.executionState = "claimed"
+        let taken = PendingRows(queue: QueueState(depth: 0), statusType: "idle", pending: [], projected: [mutation])
+        #expect(taken.shown.map(\.id) == ["pending:m"])
+        #expect(taken.shown.map(\.state) == [.sending])
+        // The steer that took the entry can be known before the queue
+        // without it.
+        let steer = PendingMutation(
+            clientMutationId: "s", method: "turn/drainAsSteer", input: text, executionState: "accepted", queueEntryIds: ["q"])
+        let drained = PendingRows(
+            queue: QueueState(depth: 1, ids: ["q"], texts: ["later"]), statusType: "active", pending: [], projected: [steer])
+        #expect(drained.shown.map(\.id) == ["pending:s"])
+        #expect(drained.moreQueued == 0)
+    }
+
+    @Test func aControlHasNoRow() {
+        let stop = PendingMutation(clientMutationId: "stop", method: "turn/interrupt", executionState: "interruptRequested")
+        #expect(PendingRows(queue: nil, statusType: "active", pending: [], projected: [stop]).shown.isEmpty)
+    }
+
+    @Test func onlyThisPhonesMessagesAreItsOwn() {
+        let own = PendingInput(id: "mine", text: "a", attachmentCount: 0, delivery: .accepted, kind: .steer)
+        let other = PendingMutation(
+            clientMutationId: "theirs", method: "turn/steer", input: [InputItem(type: "text", text: "b")],
+            executionState: "accepted")
+        let rows = PendingRows(queue: nil, statusType: "active", pending: [own], projected: [other])
+        #expect(rows.shown.map(\.sentHere) == [true, false])
+    }
+
     @Test func aRestingSessionsQueueIsHeld() {
         let rows = PendingRows(queue: QueueState(depth: 1, ids: ["q1"]), statusType: "idle", pending: [])
         #expect(rows.shown.map(\.state) == [.held])
@@ -394,8 +468,8 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(running.shown.map(\.state) == [.queued])
     }
 
-    /// No turn runs that a stopped session's queue could wait for, and nobody
-    /// can change it: it goes with the next turn, and the transcript shows it.
+    /// No turn runs that a stopped session's queue could wait for: it goes
+    /// with the next one, as whatever else the session holds.
     @Test(arguments: ["ended", "closed", "notLoaded"])
     func aStoppedSessionsQueueGoesWithTheNextTurn(_ status: String) {
         let rows = PendingRows(
@@ -407,6 +481,7 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.shown.map(\.id) == ["queue:a", "queue:b", "queue:c", "pending:uncertain"])
         #expect(rows.shown.map(\.state) == [.nextTurn, .nextTurn, .nextTurn, .uncertain])
         #expect(rows.moreQueued == 3)
+        // The dock has no card for them, so it does not count the rest either.
         #expect(rows.inDock.map(\.id) == ["pending:uncertain"])
         #expect(rows.moreInDock == 0)
         let transcript = rows.inTranscript(dockShowsWaiting: true)
@@ -454,8 +529,9 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             PendingInput(id: "sending", text: "a", attachmentCount: 0, delivery: .sending),
             PendingInput(id: "queued", text: "b", attachmentCount: 0, delivery: .queued, kind: .queue),
             PendingInput(id: "uncertain", text: "c", attachmentCount: 0, delivery: .uncertain),
+            PendingInput(id: "steer", text: "d", attachmentCount: 0, delivery: .accepted, kind: .steer),
         ]
-        // A resting session holds its queue.
+        // A resting session holds its queue, and its steers for a turn.
         for status in ["active", "idle"] {
             let rows = PendingRows(
                 queue: QueueState(depth: 5, ids: ["a", "b", "c", "d", "e"]), statusType: status, pending: inputs)
@@ -463,8 +539,11 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             let dock = dockShowsWaiting ? rows.inDock : []
             #expect((dock + transcript.shown).map(\.id).sorted() == rows.shown.map(\.id).sorted())
             // The count of those without a card is told in one place too.
+            #expect(transcript.moreQueued + (dockShowsWaiting ? rows.moreInDock : 0) == rows.moreQueued)
             #expect(transcript.moreQueued == (dockShowsWaiting ? 0 : rows.moreQueued))
-            if dockShowsWaiting { #expect(transcript.shown.map(\.state) == [.sending]) }
+            if dockShowsWaiting {
+                #expect(transcript.shown.map(\.state) == [.sending, status == "active" ? .sending : .nextTurn])
+            }
         }
     }
 

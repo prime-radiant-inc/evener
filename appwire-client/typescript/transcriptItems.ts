@@ -14,6 +14,7 @@ import type {
   OutputImage,
   Thread,
   ThreadItem,
+  ThreadMeters,
   ThreadReadResponse,
   TranscriptAuthorship,
   Turn,
@@ -109,6 +110,35 @@ export function joinedReasoningParagraphs(summaries: string[][] | undefined): st
 // every millisecond stamp epochMsToISO handles. Same absent-means-absent rule.
 export function epochSecondsToISO(seconds: number | undefined): string | undefined {
   return epochMsToISO(seconds === undefined || Number.isNaN(seconds) ? seconds : seconds * 1000);
+}
+
+// The figures a turn moves, as the model holds them. A read and a status frame
+// carry the same block, so an open client and one that reads now show the same.
+export function threadMeterFields(
+  meters: ThreadMeters,
+): Pick<
+  ThreadModel,
+  | "contextUsed"
+  | "contextWindow"
+  | "contextPressure"
+  | "contextAssumed"
+  | "compactionThreshold"
+  | "usage"
+  | "cost"
+  | "workMillis"
+  | "activeTurnStartedAt"
+> {
+  return {
+    contextUsed: meters.contextUsed ?? 0,
+    contextWindow: meters.contextWindow ?? 0,
+    contextPressure: meters.contextPressure ?? 0,
+    contextAssumed: meters.contextAssumed ?? false,
+    compactionThreshold: meters.compactionThreshold ?? 0,
+    usage: meters.usage ?? null,
+    cost: meters.cost ?? null,
+    workMillis: meters.workMillis ?? 0,
+    activeTurnStartedAt: epochMsToISO(meters.activeTurnStartedAt),
+  };
 }
 
 // ItemModel.images/outputImages carry a resolved src alongside the wire's own
@@ -650,13 +680,7 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
     agentNote: thread.evener.agentNote ?? "",
     // Go wire-nullable-array rule: omitempty absent means empty, not missing.
     sessionUrls: thread.evener.sessionUrls ?? [],
-    contextUsed: thread.evener.contextUsed ?? 0,
-    contextWindow: thread.evener.contextWindow ?? 0,
-    contextPressure: thread.evener.contextPressure ?? 0,
-    contextAssumed: thread.evener.contextAssumed ?? false,
-    compactionThreshold: thread.evener.compactionThreshold ?? 0,
-    usage: thread.evener.usage ?? null,
-    cost: thread.evener.cost ?? null,
+    ...threadMeterFields(thread.evener),
     // Passed straight through, undefined and all: absent is "nobody counted"
     // and must not become a 0 that reads as "nothing failed".
     failedToolCalls: thread.evener.failedToolCalls,
@@ -680,8 +704,6 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
         }
       : {}),
     ...(thread.evener.access ? { access: { ...thread.evener.access } } : {}),
-    workMillis: thread.evener.workMillis ?? 0,
-    activeTurnStartedAt: epochMsToISO(thread.evener.activeTurnStartedAt),
     lastTurnEndedAt: epochMsToISO(thread.evener.lastTurnEndedAt),
     reasoningEffortLevels: thread.evener.reasoningEffortLevels ?? [],
     supportsReasoning: thread.evener.supportsReasoning ?? false,

@@ -627,12 +627,13 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 	if s.cfg.testOnly.queueHeadClaimSampled != nil {
 		s.cfg.testOnly.queueHeadClaimSampled()
 	}
+	steering := s.sampleSteering()
 	var queued queuedInput
 	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		if s.cfg.testOnly.queueHeadClaimInSerializer != nil {
 			s.cfg.testOnly.queueHeadClaimInSerializer()
 		}
-		if !queueHeadClaimable(snapshot) {
+		if !queueHeadClaimable(snapshot, steering) {
 			return nil
 		}
 		// The transcript's refusal is part of the claim decision, read on the
@@ -666,20 +667,6 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 	return queued, nil
 }
 
-// queueHeadClaimable reports whether the queue head is one popQueueHead may
-// take. It is the whole of that decision, so every caller that needs to know
-// whether this session has a queued message it could actually run asks the same
-// question the pop asks -- a wake that answered it differently would act on work
-// the pop would refuse.
-//
-// A Stop is accepted before it is finalized, and the runner is being cancelled
-// for the whole of that window. Claiming the queue head there hands the message
-// to a turn that is already dying, so it is refused -- the same rule
-// AcceptClientMutationStart and claimClientMutationStart hold at the other two
-// claim sites. QueueHeld is the same refusal held past the fence's finalize: a
-// Stop parks the queue until the user asks for something to run, and this is the
-// single gate both restart rails claim through -- the drain loop and
-// ProcessPendingUserInput behind the wake (kata wms7).
 // queueHeadClaimOptions selects the caller-owned policy around claiming the
 // queue head: whether a missing stable turn ID is reserved and whether this
 // claim installs the active turn slot.
@@ -723,11 +710,86 @@ func claimQueueHeadInput(snapshot *clientMutationSnapshot, opts queueHeadClaimOp
 	return entry, record, true
 }
 
-func queueHeadClaimable(snapshot *clientMutationSnapshot) bool {
+// queueHeadClaimable reports whether the queue head is one popQueueHead may
+// take. It is the whole of that decision, so every caller that needs to know
+// whether this session has a queued message it could actually run asks the same
+// question the pop asks -- a wake that answered it differently would act on work
+// the pop would refuse.
+//
+// A Stop is accepted before it is finalized, and the runner is being cancelled
+// for the whole of that window. Claiming the queue head there hands the message
+// to a turn that is already dying, so it is refused -- the same rule
+// AcceptClientMutationStart and claimClientMutationStart hold at the other two
+// claim sites. QueueHeld is the same refusal held past the fence's finalize: a
+// Stop parks the queue until the user asks for something to run, and this is the
+// single gate both restart rails claim through -- the drain loop and
+// ProcessPendingUserInput behind the wake (kata wms7).
+//
+// Accepted input runs in the order it was accepted, so a turn/start or a
+// leftover steer accepted before the head also refuses it: the start path or a
+// steering carrier runs first.
+func queueHeadClaimable(snapshot *clientMutationSnapshot, steering steeringSample) bool {
 	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
 		return false
 	}
-	return !clientMutationQueueEntryReserved(snapshot, snapshot.InputQueue[0].ID)
+	head := snapshot.InputQueue[0]
+	turnID := snapshot.Journal[head.ClientMutationID].StableTurnID
+	return !clientMutationQueueEntryReserved(snapshot, head.ID) &&
+		(steering.noStartRunner || !startWaitsAheadOf(snapshot, turnID)) &&
+		!steeringWaitsAheadOf(snapshot, steering, turnID)
+}
+
+// startWaitsAheadOf reports whether a turn/start waiting to be claimed goes
+// before the queued message that reserved queuedTurnID. Every acceptance
+// reserves the next turn id, so the ids hold the order of acceptance. A start
+// the transcript already holds is a turn to finish and goes first, and so does
+// any start when one of the two ids carries no place in that order: a legacy
+// inherited turn, or a message queued by a daemon that reserved none.
+func startWaitsAheadOf(snapshot *clientMutationSnapshot, queuedTurnID string) bool {
+	queued, queuedOrdered := clientMutationStartSequence(queuedTurnID)
+	for _, pending := range snapshot.PendingExecutions {
+		if !isClaimableStartPending(pending) {
+			continue
+		}
+		start, startOrdered := clientMutationStartSequence(pending.TurnID)
+		if pending.ExecutionState == "incorporated" || !queuedOrdered || !startOrdered || start < queued {
+			return true
+		}
+	}
+	return false
+}
+
+// steeringWaitsAheadOf reports whether steering a person sent goes before the
+// start or queued message that reserved turnID: no turn took it, it was
+// accepted first, and a carrier can run it now. Everything else on the steering
+// rail -- a note, another session's message, the daemon's own reminders --
+// rides in whichever turn runs next. So does a steer a failed attempt parked:
+// the messages behind it do not wait for the wake it needs. An id that carries
+// no place in the order of acceptance, from a daemon that reserved none, waits
+// for no steer.
+func steeringWaitsAheadOf(snapshot *clientMutationSnapshot, steering steeringSample, turnID string) bool {
+	place, ordered := clientMutationStartSequence(turnID)
+	if !ordered || steering.parked || !steeringCarrierRailOpen(snapshot) {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.SteeringOrder, func(id string) bool {
+		pending := snapshot.PendingExecutions[id]
+		steer, ordered := clientMutationStartSequence(pending.TurnID)
+		_, inFlight := steering.inFlight[id]
+		return ordered && steer < place && !inFlight && pending.ExecutionState == "accepted" && isSentSteering(pending.Method)
+	})
+}
+
+// steeringWaitsAheadOfStart is steeringWaitsAheadOf for a waiting start. One
+// the transcript already holds is a turn to finish and goes first.
+func steeringWaitsAheadOfStart(snapshot *clientMutationSnapshot, steering steeringSample, start appwire.PendingMutation) bool {
+	return start.ExecutionState != "incorporated" && steeringWaitsAheadOf(snapshot, steering, start.TurnID)
+}
+
+// isSentSteering reports whether a mutation puts words a person sent on the
+// steering rail.
+func isSentSteering(method string) bool {
+	return method == clientMutationMethodSteer || method == clientMutationMethodDrain || method == clientMutationMethodPromote
 }
 
 func (s *Session) pushQueueHead(entry queuedInput) error {
@@ -1008,9 +1070,31 @@ func (s *Session) steeringParkedNow() bool {
 	return s.steeringParked && s.hasPendingUserSteeringLocked()
 }
 
-// steeringInFlightSample copies the in-flight set under s.mu, for a caller
-// about to decide steering eligibility inside the store's serializer (which
-// must never wait on s.mu).
+// steeringSample is what the session alone knows about the work its store calls
+// accepted: the steers a turn took (steeringInFlight), whether a failed attempt
+// parked the rest (steeringParked), and whether nothing here claims a start. A
+// session no serve loop drives, as in `evener run --resume`, leaves a start for
+// the next daemon, so the start holds up nothing that can run now.
+type steeringSample struct {
+	inFlight      map[string]string
+	parked        bool
+	noStartRunner bool
+}
+
+// sampleSteering reads steeringSample under s.mu, for a caller about to decide
+// what runs next inside the store's serializer (which must never wait on s.mu).
+func (s *Session) sampleSteering() steeringSample {
+	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), noStartRunner: !s.hasStartRunner()}
+}
+
+// hasStartRunner reports whether a serve loop claims this session's starts.
+func (s *Session) hasStartRunner() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clientMutationStartWake != nil
+}
+
+// steeringInFlightSample copies the in-flight set under s.mu.
 func (s *Session) steeringInFlightSample() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1113,6 +1197,13 @@ const (
 // rather than reimplementing it, when pinning the crash-window behavior
 // documented above.
 func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumption {
+	// The store names the steer's turn: a start that ended a Stop's wait gives a
+	// parked steer a new place, and restore finds the entry by the store's name.
+	if s.clientMutations != nil && msg.ClientMutationID != "" {
+		if pending, ok := s.clientMutations.committed().PendingExecutions[msg.ClientMutationID]; ok {
+			msg.StableTurnID = pending.TurnID
+		}
+	}
 	// The recorded attachments must still exist when the steer lands: a file
 	// whose scratch entry vanished (a host reboot clears /tmp) would otherwise
 	// be announced to the model as a readable path that nothing can read.
@@ -1515,8 +1606,8 @@ func (s *Session) runnableUserSteeringLocked(steeringHeld bool) bool {
 // human rather than the daemon. Only that kind justifies starting a turn to
 // carry it: daemon-authored steering -- the current-task reminder, hook
 // context, a transcript pointer -- is context for whatever turn happens next,
-// and a turn started to deliver it would take the session's turn identity and
-// refuse the user's own first message with "turn is already active".
+// and a turn started to deliver it would run before the user's own first
+// message.
 func (s *Session) hasPendingUserSteering() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

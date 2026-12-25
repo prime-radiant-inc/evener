@@ -52,7 +52,7 @@ func bindSessionApps(env execenv.ExecutionEnvironment, cfg SessionConfig, id str
 
 func sessionAppsEligible(cfg SessionConfig, subagent, unattendedLaunch bool) bool {
 	return cfg.Project.ID != "" && cfg.StateDir != "" &&
-		interactiveRootSession(cfg, subagent) && !unattendedLaunch && !cfg.TurnEndsProcess
+		interactiveRootSession(&cfg, subagent) && !unattendedLaunch && !cfg.TurnEndsProcess
 }
 
 // Each notification carries one guide; a tool round can carry unrelated results too.

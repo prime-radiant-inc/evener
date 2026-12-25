@@ -175,3 +175,77 @@ func TestManagerSessionToolsPeerBeforePublication(t *testing.T) {
 		})
 	}
 }
+
+// hostPeerStub answers with the host the manager built it for.
+type hostPeerStub struct{ host string }
+
+func (hostPeerStub) State(context.Context) (appwire.ManagerView, error) {
+	return appwire.ManagerView{}, appwire.MethodNotFound("state")
+}
+
+func (hostPeerStub) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	return nil, appwire.MethodNotFound("watch")
+}
+
+func (p hostPeerStub) Invoke(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	return appwire.SessionOperationResponse{Peers: &appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{{Ref: "local:" + p.host}}}}, nil
+}
+
+// A host's hub sends requests back over the bridge the manager opened, under
+// the hub ID the manager identified itself with.
+func TestManagerAnswersTheHostsHubOverItsBridge(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	stdio := &fakeStdio{inW: inW, outR: outR, inR: inR, outW: outW, waitDone: make(chan struct{})}
+	answers := make(chan appwire.Message, 1)
+	go func() {
+		peer := appwire.NewStreamTransport(&stdioReadWriter{in: outW, out: inR})
+		for {
+			msg, err := peer.Recv(ctx)
+			if err != nil {
+				return
+			}
+			switch {
+			case msg.Request == nil:
+				if msg.Response != nil || msg.Error != nil {
+					answers <- msg
+				}
+			case msg.Request.Method == appwire.MethodInitialize:
+				_ = peer.Send(ctx, appwire.ResponseMessage(msg.Request.ID, appwire.InitializeResponse{
+					ProtocolVersion: appwire.ProtocolVersion, SourceID: "local", Features: appwire.FeatureSet{SessionTools: true},
+				}))
+			case msg.Request.Method == appwire.MethodHubSessionToolsIdentify:
+				_ = peer.Send(ctx, appwire.ResponseMessage(msg.Request.ID, appwire.SessionToolsPeerResponse{HubID: "remote-hub"}))
+				_ = peer.Send(ctx, appwire.RequestMessage(appwire.NewIntID(-1), appwire.MethodRuntimeSessionInvoke, appwire.SessionRuntimeRequest{
+					BindingID: "configured-hub", Operation: &appwire.SessionOperationRequest{Peers: &appwire.SessionPeersRequest{}},
+				}))
+			}
+		}
+	}()
+	runner := &fakeRunner{runFn: cannedRun(nil), startFn: func(context.Context, []string, io.Writer) (Stdio, error) { return stdio, nil }}
+	manager := newTestManager(t, testRegistry(t, hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}), runner, Options{
+		SessionToolsHubID: "configured-hub", DeployDisabled: true,
+		SessionToolsPeer: func(host string) appwire.SessionHubClient { return hostPeerStub{host} },
+	})
+	if _, err := manager.Ensure(ctx, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-answers:
+		if msg.Response == nil {
+			t.Fatalf("the host's request failed: %+v", msg.Error)
+		}
+		raw, err := json.Marshal(msg.Response.Result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response appwire.SessionOperationResponse
+		if err := json.Unmarshal(raw, &response); err != nil || response.Peers == nil || len(response.Peers.Peers) != 1 || response.Peers.Peers[0].Ref != "local:alpha" {
+			t.Fatalf("response = %s, %v", raw, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the host's request was not answered")
+	}
+}
