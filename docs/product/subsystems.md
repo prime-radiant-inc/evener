@@ -116,6 +116,9 @@ execution, outbox, optimistic and recovery projections are inputs to that one
 row. The shared pending-message projection owns membership and ordering; the
 browser stack supplies the current owner's controls. Queue-entry lineage joins
 a source to its consuming command while preserving the source's rendering key.
+A message the session has taken stands ahead of its queue. An accepted one that
+the queue does not list yet stands behind it, unless a message accepted later
+still waits there.
 A row leaves when recorded history supplies the same identity or input lineage,
 or on an explicit terminal dismissal. The browser's pending store tracks delivery
 even when no pane is open.

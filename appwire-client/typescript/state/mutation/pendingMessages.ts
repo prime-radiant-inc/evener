@@ -645,6 +645,12 @@ function orderRows<A extends MutationAttachmentRef>(
   );
 }
 
+// A session numbers its queue entries in the order it accepted them. Any other
+// id says nothing about order.
+function queueEntryNumber(id: string): number {
+  return Number(/^queue_(\d+)$/.exec(id)?.[1] ?? Number.NaN);
+}
+
 function drainFallback<A extends MutationAttachmentRef>(row: PendingMessage<A>): PendingMessage<A> {
   return row.method === "drain" && row.displayText === "" ? { ...row, displayText: "[queued messages]" } : row;
 }
@@ -1289,11 +1295,19 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     }));
 
   // Being absent from the queue is not proof of having left it: an accepted
-  // message can be known here before the queue frame that lists it.
-  const consumedEntryIds = new Set((input.consumedQueueEntries ?? []).map((entry) => entry.entryId));
+  // message can be known here before the queue frame that lists it. The queue
+  // is first in, first out, so one it doesn't list has left it only when a
+  // later one still waits there. A claim or a steer has taken what it names.
+  const lastWaiting = Math.max(...[...queuedEntryIds].map(queueEntryNumber).filter((entry) => !Number.isNaN(entry)));
+  const takenEntryIds = new Set((input.consumedQueueEntries ?? []).map((entry) => entry.entryId));
+  for (const mutation of model?.pendingMutations ?? []) {
+    const accepted = mutation.method === "turn/queue" && mutation.executionState === "accepted";
+    for (const id of mutation.queueEntryIds ?? []) {
+      if (!accepted || queueEntryNumber(id) < lastWaiting) takenEntryIds.add(id);
+    }
+  }
   const takenBySession = (row: PendingMessage<A>): boolean =>
-    pendingById.get(row.id)?.executionState === "claimed" ||
-    row.queueEntryIds.some((id) => consumedEntryIds.has(id) || pendingEntryIds.has(id));
+    pendingById.get(row.id)?.executionState === "claimed" || row.queueEntryIds.some((id) => takenEntryIds.has(id));
   // Carried rows are already deduped against every owned entry id above, so
   // there is nothing left for the lineage merge to join.
   return orderRows([...all, ...carriedRows], takenBySession).map((row) => {

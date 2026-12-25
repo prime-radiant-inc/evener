@@ -1964,6 +1964,91 @@ test("a message the session has taken stands ahead of its queue", () => {
   expect(arriving.map((row) => row.id)).toEqual(["foreign2", "own2", "own3"]);
 });
 
+// The daemon numbers its queue entries in the order it accepted them.
+function numberedQueue(...entries: number[]) {
+  return {
+    queue: {
+      depth: entries.length,
+      revision: 1,
+      ids: entries.map((entry) => `queue_${entry}`),
+      clientMutationIds: entries.map((entry) => `m${entry}`),
+      texts: entries.map((entry) => `m${entry}`),
+      preview: entries.map((entry) => `m${entry}`),
+    },
+    pendingMutations: entries.map((entry) => numbered(entry)),
+  };
+}
+
+function numbered(entry: number, overrides: Partial<PendingMutation> = {}): PendingMutation {
+  return pending(`m${entry}`, "turn/queue", `m${entry}`, { queueEntryIds: [`queue_${entry}`], ...overrides });
+}
+
+test.each([
+  { name: "a later message", waiting: [7, 8], extra: numbered(9), expected: ["m7", "m8", "m9"] },
+  { name: "a number with more digits", waiting: [8, 9], extra: numbered(10), expected: ["m8", "m9", "m10"] },
+  {
+    name: "an id without a number",
+    waiting: [7, 8],
+    extra: numbered(9, { queueEntryIds: ["q_9_c0ffee"] }),
+    expected: ["m7", "m8", "m9"],
+  },
+])("an accepted message waits behind the queue until a frame lists it: $name", ({ waiting, extra, expected }) => {
+  const { queue, pendingMutations } = numberedQueue(...waiting);
+  // A foreign message, and this client's own with its receipt already here.
+  const foreign = threadModel({ queue, pendingMutations: [extra, ...pendingMutations] });
+  expect(project({ model: foreign }).map((row) => row.id)).toEqual(expected);
+  const optimistic = [
+    accepted(extra.clientMutationId, "turn/queue", "own", { createdAt: 50, queueEntryIds: extra.queueEntryIds }),
+  ];
+  expect(project({ model: foreign, optimistic }).map((row) => row.id)).toEqual(expected);
+});
+
+test("an accepted message does not pass an earlier unsent one while the queue is empty", () => {
+  const model = threadModel({ ...numberedQueue(), pendingMutations: [numbered(9)] });
+  const outbox = [local("unsent", "turn/queue", "unsent", { createdAt: 10, attempted: false })];
+  const submittedHere = new Map([["m9", 20]]);
+  expect(project({ model, outbox, submittedHere }).map((row) => row.id)).toEqual(["unsent", "m9"]);
+});
+
+test("a message that left the queue stands ahead of the later ones that still wait", () => {
+  const { queue, pendingMutations } = numberedQueue(9, 11);
+  const order = (...extra: PendingMutation[]) =>
+    project({ model: threadModel({ queue, pendingMutations: [...pendingMutations, ...extra] }) }).map((row) => row.id);
+  // The queue frame that dropped the entry came before the set that says who took it.
+  expect(order(numbered(8))).toEqual(["m8", "m9", "m11"]);
+  expect(order(numbered(10))).toEqual(["m10", "m9", "m11"]);
+  // A claim or a steer took its entry, whatever its number.
+  expect(order(numbered(12, { executionState: "claimed" }))).toEqual(["m12", "m9", "m11"]);
+  expect(order(pending("promote", "turn/promoteQueuedAsSteer", "m12", { queueEntryIds: ["queue_12"] }))).toEqual([
+    "promote",
+    "m9",
+    "m11",
+  ]);
+  expect(order(pending("drain", "turn/drainAsSteer", "both", { queueEntryIds: ["queue_8", "queue_12"] }))).toEqual([
+    "drain",
+    "m9",
+    "m11",
+  ]);
+});
+
+test("a consumed or carried entry stands ahead whatever its number", () => {
+  const { queue, pendingMutations } = numberedQueue(9);
+  const consumed = (entry: number) => ({
+    entryId: `queue_${entry}`,
+    clientMutationId: `m${entry}`,
+    text: `m${entry}`,
+    textComplete: true,
+    imageCount: 0,
+    skillNames: [],
+    commandNames: [],
+  });
+  const rows = project({
+    model: threadModel({ queue, pendingMutations: [...pendingMutations, numbered(10)] }),
+    consumedQueueEntries: [consumed(10), consumed(12)],
+  });
+  expect(rows.map((row) => row.queueEntryIds[0])).toEqual(["queue_10", "queue_12", "queue_9"]);
+});
+
 test("known submission times order first, unknown times after them", () => {
   const model = threadModel({ pendingMutations: [pending("m3", "turn/steer", "foreign")] });
   const rows = project({
