@@ -99,8 +99,8 @@ rows carrying their `steeringKind` and user-sourced note steering carrying
 
 ## Messages from other sessions
 
-A top-level session can write to another on the same hub with `delegate_send`
-and a session ref. The hub identifies the sender from its live binding, resumes
+A top-level session can write to another on its own hub, or on a hub connected
+to it, with `delegate_send` and a session ref. The hub identifies the sender from its live binding, resumes
 an exited receiver, and delivers over `evener/session/message`. The receiver
 journals the message once before answering, so a retry with the same ID cannot
 deliver it twice and a restart cannot lose it.
@@ -125,6 +125,10 @@ sender has been told it was delivered.
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
 and the next message of an exchange that has passed ten without a turn from a
 user. A receiver holds at most 20 unread. Each refusal names its limit.
+
+Between hubs, the sender's hub names the sender and the receiver's hub applies
+every rule above. See
+[messages between hosts](remote-sessions.md#messages-between-hosts).
 
 ## Inline images
 

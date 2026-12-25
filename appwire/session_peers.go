@@ -30,4 +30,6 @@ type SessionPeerTasks struct {
 type SessionPeersResponse struct {
 	Peers      []SessionPeer `json:"peers"`
 	NextCursor string        `json:"nextCursor,omitempty"`
+	// Unreachable names the connected hosts whose sessions are missing.
+	Unreachable []string `json:"unreachable,omitempty"`
 }

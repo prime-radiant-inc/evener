@@ -61,7 +61,12 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 		case <-rebound:
 		case <-timer.C:
 		}
-		response, err = client.Invoke(ctx, request)
+		var again error
+		response, again = client.Invoke(ctx, request)
+		// Finding no way to the receiver leaves the first answer still lost.
+		if wire, ok := errors.AsType[appwire.WireError](again); !ok || wire.Code != appwire.CodeUnavailable {
+			err = again
+		}
 	}
 	if err != nil {
 		if definiteRefusal(err) {

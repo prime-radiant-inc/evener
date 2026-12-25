@@ -24,19 +24,76 @@ const (
 	peerWhiteboardMaxRunes = 1000
 )
 
-// peers answers from the roster alone: only a running session has a row. Rows
-// borrow discovery's order and cursor, so a page resumes in place after its
-// last session exits.
+var errPeerMessagingOff = appwire.InvalidRequest("peer messaging is off on this hub (peer_messaging in hub.toml)")
+
+// peers lists the sessions caller can message: this hub's, then those of each
+// connected hub. A hub that cannot answer is named and skipped.
 func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerView, p appwire.SessionPeersRequest) (appwire.SessionPeersResponse, error) {
 	response := appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}
+	at, err := decodePeersCursor(p.Cursor)
+	if err != nil {
+		return response, err
+	}
+	if at.Source == "" {
+		page, err := o.localPeers(ctx, caller.Ref, appwire.SessionPeersRequest{Search: p.Search, Cursor: at.Cursor})
+		if err != nil {
+			return response, err
+		}
+		response.Peers = page.Peers
+		if page.NextCursor != "" {
+			response.NextCursor, err = peersCursor{Cursor: page.NextCursor}.encode()
+			return response, err
+		}
+	}
+	for _, hub := range o.peerHubs() {
+		if hub.source < at.Source {
+			continue
+		}
+		request := appwire.SessionPeersRequest{Search: p.Search}
+		if hub.source == at.Source {
+			request.Cursor = at.Cursor
+		}
+		page, err := hub.list(ctx, request)
+		if err != nil {
+			response.Unreachable = append(response.Unreachable, hub.source)
+			continue
+		}
+		// A hub's cursor names the end of its page, so a page is taken whole or
+		// left for the next request.
+		restart, err := peersCursor{Source: hub.source, Cursor: request.Cursor}.encode()
+		if err != nil {
+			return response, err
+		}
+		fits, err := peersPageFits(response.Peers, page.Peers, restart)
+		if err != nil {
+			return response, err
+		}
+		if len(response.Peers) > 0 && !fits {
+			response.NextCursor = restart
+			return response, nil
+		}
+		response.Peers = append(response.Peers, page.Peers...)
+		if page.NextCursor != "" {
+			response.NextCursor, err = peersCursor{Source: hub.source, Cursor: page.NextCursor}.encode()
+			return response, err
+		}
+	}
+	return response, nil
+}
+
+// localPeers answers from the roster alone: only a running session has a row.
+// Rows borrow discovery's order and cursor, so a page resumes in place after
+// its last session exits.
+func (o *sessionOperations) localPeers(ctx context.Context, caller string, p appwire.SessionPeersRequest) (appwire.SessionPeersResponse, error) {
+	response := appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}
 	if !o.cfg.PeerMessaging {
-		return response, appwire.InvalidRequest("peer messaging is off on this hub (peer_messaging in hub.toml)")
+		return response, errPeerMessagingOff
 	}
 	var rows []appwire.Thread
 	entries := map[string]hubcore.LiveEntry{}
 	for _, entry := range o.cfg.Roster.Listing() {
 		ref := peerRef(entry)
-		if entry.Crashed || ref == caller.Ref {
+		if entry.Crashed || ref == caller {
 			continue
 		}
 		entries[ref] = entry
@@ -65,12 +122,8 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		if !peerMatches(peer, search) {
 			continue
 		}
-		if len(response.Peers) == peersPageLimit {
-			response.NextCursor = resume
-			break
-		}
 		cursor := encodeDiscoveryCursor(row)
-		fits, err := peersPageFits(response.Peers, peer, cursor)
+		fits, err := peersPageFits(response.Peers, []appwire.SessionPeer{peer}, cursor)
 		if err != nil {
 			return response, err
 		}
@@ -84,11 +137,12 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 	return response, nil
 }
 
-// peersPageFits reports whether a page of rows, then peer, then a cursor stays
-// within the page limit.
-func peersPageFits(rows []appwire.SessionPeer, peer appwire.SessionPeer, cursor string) (bool, error) {
-	raw, err := json.Marshal(appwire.SessionPeersResponse{Peers: append(slices.Clone(rows), peer), NextCursor: cursor})
-	return len(raw) <= peersPageMaxJSONBytes, err
+// peersPageFits reports whether a page of rows, then more, then a cursor stays
+// within the page limits.
+func peersPageFits(rows, more []appwire.SessionPeer, cursor string) (bool, error) {
+	page := slices.Concat(rows, more)
+	raw, err := json.Marshal(appwire.SessionPeersResponse{Peers: page, NextCursor: cursor})
+	return len(page) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes, err
 }
 
 func peerRef(entry hubcore.LiveEntry) string {

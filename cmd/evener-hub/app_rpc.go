@@ -1667,7 +1667,7 @@ func registerThreadHandlers(
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, readThread)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadMetadataRead, operations.readMetadata)
 	operations.install()
-	registerSessionToolsPeer(server, cfg.HubID)
+	operations.registerPeerHubs()
 	operations.registerRemoteInput()
 	// thread/unsubscribe drops only the calling connection's downstream
 	// subscription — the browser's own read of a thread it is navigating away

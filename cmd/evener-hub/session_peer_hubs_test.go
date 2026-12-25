@@ -1,0 +1,244 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
+)
+
+// connectHubs attaches host to controller over a real connection, the way the
+// controller's SSH bridge does. The controller knows the host as name.
+func connectHubs(t *testing.T, controller *sessionOperations, controllerID string, host *sessionOperations, name string) *appwire.Client {
+	t.Helper()
+	server := appserver.NewServer(appserver.ServerConfig{Features: appwire.FeatureSet{SessionTools: true}})
+	host.server, host.hubID = server, name+"-id"
+	host.registerPeerHubs()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server.ServeWebSocket(w, r.WithContext(withHostRoutingOrigin(r.Context(), hostRoutingOriginBridge)))
+	}))
+	t.Cleanup(upstream.Close)
+	transport, err := appwire.DialWebSocketWithHeaders(t.Context(), "ws"+strings.TrimPrefix(upstream.URL, "http"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(transport)
+	t.Cleanup(func() { _ = client.Close() })
+	client.SetSessionTools(appwire.SessionBinding{HubID: controllerID, BindingID: controllerID}, controller.hubPeer(name))
+	client.Start(context.WithoutCancel(t.Context()))
+	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.IdentifySessionToolsPeer(t.Context(), appwire.SessionToolsPeerParams{HubID: controllerID}); err != nil {
+		t.Fatal(err)
+	}
+	addRemoteHost(controller, name, client)
+	return client
+}
+
+// addRemoteHost configures a host. A nil client is one that is not attached.
+func addRemoteHost(controller *sessionOperations, name string, client *appwire.Client) {
+	source := appsource.NewRemoteHubSource(name, nil, nil)
+	source.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return client, client != nil })
+	controller.sources.Add(source)
+}
+
+func listedRefs(t *testing.T, owner *sessionOperations, caller string, request appwire.SessionPeersRequest) ([]string, appwire.SessionPeersResponse) {
+	t.Helper()
+	response, err := owner.peers(t.Context(), appwire.ManagerView{Ref: caller}, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refs []string
+	for _, peer := range response.Peers {
+		refs = append(refs, peer.Ref)
+	}
+	return refs, response
+}
+
+func TestPeersCrossConnectedHubsBothWays(t *testing.T) {
+	t.Parallel()
+	controller, host, other := newMessageHub(t), newMessageHub(t), newMessageHub(t)
+	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	connectHubs(t, controller.owner, "controller-id", other.owner, "beta")
+	addRemoteHost(controller.owner, "dormant", nil)
+	across := func(source, ref string) string { return source + strings.TrimPrefix(ref, "local") }
+
+	refs, page := listedRefs(t, controller.owner, "local:caller", appwire.SessionPeersRequest{})
+	for _, want := range []string{controller.receiver, "alpha:caller", across("alpha", host.receiver), "beta:caller", across("beta", other.receiver)} {
+		if !slices.Contains(refs, want) {
+			t.Errorf("controller lists %v, missing %q", refs, want)
+		}
+	}
+	if len(refs) != 5 || !slices.Equal(page.Unreachable, []string{"dormant"}) {
+		t.Errorf("controller lists %v, unreachable %v", refs, page.Unreachable)
+	}
+
+	// A host sees the controller's own sessions and never another host's.
+	refs, _ = listedRefs(t, host.owner, "local:caller", appwire.SessionPeersRequest{})
+	slices.Sort(refs)
+	want := []string{host.receiver, "controller-id:caller", across("controller-id", controller.receiver)}
+	slices.Sort(want)
+	if !slices.Equal(refs, want) {
+		t.Errorf("host lists %v, want %v", refs, want)
+	}
+
+	host.owner.cfg.PeerMessaging = false
+	_, page = listedRefs(t, controller.owner, "local:caller", appwire.SessionPeersRequest{})
+	if !slices.Contains(page.Unreachable, "alpha") || slices.ContainsFunc(page.Peers, func(p appwire.SessionPeer) bool { return strings.HasPrefix(p.Ref, "alpha:") }) {
+		t.Errorf("a host with messaging off was listed: %+v", page)
+	}
+}
+
+func TestPeersPagesAcrossHubsWithoutLossOrRepeats(t *testing.T) {
+	t.Parallel()
+	entries := func(first, count int) []hubcore.LiveEntry {
+		var out []hubcore.LiveEntry
+		for n := range count {
+			entry := peerEntry(first+n, "s"+strings.Repeat("x", n))
+			entry.AgentNote = strings.Repeat("n", 900)
+			out = append(out, entry)
+		}
+		return out
+	}
+	controller, host := newMessageHub(t, entries(10, 20)...), newMessageHub(t, entries(10, 30)...)
+	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	seen := map[string]int{}
+	request := appwire.SessionPeersRequest{}
+	for pages := 0; ; pages++ {
+		refs, page := listedRefs(t, controller.owner, "local:caller", request)
+		for _, ref := range refs {
+			seen[ref]++
+		}
+		if len(refs) == 0 || len(refs) > peersPageLimit || pages > 50 {
+			t.Fatalf("page %d holds %d rows", pages, len(refs))
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		request.Cursor = page.NextCursor
+	}
+	if len(seen) != 21+32 {
+		t.Errorf("saw %d sessions, want 53", len(seen))
+	}
+	for ref, count := range seen {
+		if count != 1 {
+			t.Errorf("%s listed %d times", ref, count)
+		}
+	}
+}
+
+func TestSessionMessageCrossesHubsAndItsReplyReturns(t *testing.T) {
+	t.Parallel()
+	controller, host := newMessageHub(t), newMessageHub(t)
+	connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+
+	receipt, err := controller.send(t, appwire.SessionMessageRequest{Ref: "alpha" + strings.TrimPrefix(host.receiver, "local"), ClientMutationID: "m1", Text: "Touching the parser?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt == nil || receipt.MessageID != "m1" || receipt.Delivery != appwire.SessionMessageWoken || len(host.delivered) != 1 {
+		t.Fatalf("receipt %+v, delivered %+v", receipt, host.delivered)
+	}
+	got := host.delivered[0]
+	if got.FromRef != "controller-id:caller" || got.FromName != "caller" || got.Text != "Touching the parser?" || provenance.SessionMessages(got.Provenance) != 1 {
+		t.Fatalf("host received %+v", got)
+	}
+
+	if _, err := host.send(t, appwire.SessionMessageRequest{Ref: "controller-id" + strings.TrimPrefix(controller.receiver, "local"), ClientMutationID: "r2", Text: "No", Provenance: got.Provenance}); err != nil {
+		t.Fatal(err)
+	}
+	if len(controller.delivered) != 1 || controller.delivered[0].FromRef != "alpha:caller" || provenance.SessionMessages(controller.delivered[0].Provenance) != 2 {
+		t.Fatalf("controller received %+v", controller.delivered)
+	}
+}
+
+func TestSessionMessageAcrossHubsIsRefusedBeforeDelivery(t *testing.T) {
+	t.Parallel()
+	controller, host, other := newMessageHub(t), newMessageHub(t), newMessageHub(t)
+	client := connectHubs(t, controller.owner, "controller-id", host.owner, "alpha")
+	connectHubs(t, controller.owner, "controller-id", other.owner, "beta")
+	addRemoteHost(controller.owner, "dormant", nil)
+	receiver := func(source string, h *messageHub) string { return source + strings.TrimPrefix(h.receiver, "local") }
+	refused := func(name string, from *messageHub, ref string) {
+		t.Helper()
+		_, err := from.send(t, appwire.SessionMessageRequest{Ref: ref, ClientMutationID: name, Text: "hello"})
+		wire, ok := errors.AsType[appwire.WireError](err)
+		data, _ := appwire.DecodedErrorData(wire.Data)
+		if !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+			t.Errorf("%s: %v, want a definite refusal", name, err)
+		}
+	}
+	refused("unattached host", controller, "dormant:session")
+	refused("unknown host", controller, "nowhere:session")
+	refused("another host", host, receiver("beta", other))
+	host.owner.cfg.PeerMessaging = false
+	refused("receiving hub off", controller, receiver("alpha", host))
+	refused("sending hub off", host, receiver("controller-id", controller))
+	host.owner.cfg.PeerMessaging = true
+
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.send(t, appwire.SessionMessageRequest{Ref: receiver("controller-id", controller), ClientMutationID: "closed", Text: "hello"}); err == nil {
+		t.Error("a message crossed a closed link")
+	}
+	for _, h := range []*messageHub{controller, host, other} {
+		if len(h.delivered) != 0 {
+			t.Errorf("refused messages were delivered: %+v", h.delivered)
+		}
+	}
+}
+
+// A connected hub may list sessions and message them, speaking only for its own
+// sessions. Everything else a Manager can do stays closed to it.
+func TestConnectedHubCanOnlyListAndMessage(t *testing.T) {
+	t.Parallel()
+	controller := newMessageHub(t)
+	peer := controller.owner.hubPeer("alpha")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	from := func(ref string) *appwire.SessionMessageSender {
+		return &appwire.SessionMessageSender{Ref: ref, Name: "x"}
+	}
+	for name, request := range map[string]appwire.SessionOperationRequest{
+		"discover":       {Discover: &appwire.ThreadListParams{}},
+		"read":           {Read: &appwire.ThreadReadParams{Ref: controller.receiver}},
+		"create":         {Create: &appwire.ThreadStartParams{}},
+		"start":          {Start: &appwire.TurnStartParams{Ref: controller.receiver}},
+		"steer":          {Steer: &appwire.TurnSteerParams{Ref: controller.receiver}},
+		"unnamed sender": {Message: &appwire.SessionMessageRequest{Ref: controller.receiver, ClientMutationID: "m1", Text: "x"}},
+		"posing sender":  {Message: &appwire.SessionMessageRequest{Ref: controller.receiver, ClientMutationID: "m2", Text: "x", From: from("beta:session")}},
+	} {
+		if _, err := peer.Invoke(ctx, request); err == nil {
+			t.Errorf("%s: accepted from a connected hub", name)
+		}
+	}
+	if _, err := peer.Watch(ctx, appwire.SessionWatchRequest{Ref: controller.receiver}); err == nil {
+		t.Error("a connected hub watched a session")
+	}
+	if len(controller.delivered) != 0 {
+		t.Fatalf("delivered %+v", controller.delivered)
+	}
+	// A session cannot name a sender: that field is for hubs.
+	if _, err := controller.send(t, appwire.SessionMessageRequest{Ref: controller.receiver, ClientMutationID: "m3", Text: "x", From: from("local:other")}); err == nil || len(controller.delivered) != 0 {
+		t.Fatalf("a session chose its sender: %v, %+v", err, controller.delivered)
+	}
+	if _, err := peer.Invoke(ctx, appwire.SessionOperationRequest{Message: &appwire.SessionMessageRequest{Ref: controller.receiver, ClientMutationID: "m4", Text: "x", From: from("local:session")}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := (agent.PeerMessage{ID: "m4", FromRef: "alpha:session", FromName: "x", Text: "x"}); len(controller.delivered) != 1 || controller.delivered[0].FromRef != want.FromRef || controller.delivered[0].ID != want.ID {
+		t.Fatalf("delivered %+v, want %+v", controller.delivered, want)
+	}
+}
