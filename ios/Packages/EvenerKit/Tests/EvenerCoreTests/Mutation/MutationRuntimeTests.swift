@@ -619,6 +619,47 @@ struct MutationRuntimeTests {
         #expect(connection.calls(to: .turnStart).isEmpty)
     }
 
+    /// The first message goes out and gets no answer. The hub is away while
+    /// the second is written, and when it is back no read serves the session.
+    @Test(arguments: TerminalRead.allCases)
+    func messagesWrittenForASessionNoReadServesAnyMoreWaitWithTheRefusedOnes(_ failure: TerminalRead) async throws {
+        let runtime = try makeRuntime()
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.handlers["turn/start"] = { _ in throw HubConnectionError.connectionLost }
+        let sent = try runtime.submit(
+            .send, to: testTarget, input: text("sent"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.outbox(sent.clientMutationId)?.attempted == true })
+
+        connection.isConnected = false
+        let unsent = try runtime.submit(
+            .queue, to: testTarget, input: text("unsent"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        connection.handlers["evener/thread/history/read"] = { _ in throw try self.terminalReadError(failure) }
+        connection.isConnected = true
+        connection.generation = 2
+        await runtime.connected(generation: 2)
+
+        #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+        let refused = runtime.refused(for: testTarget.ref)
+        #expect(refused.map(\.clientMutationId) == [sent, unsent].map(\.clientMutationId))
+        #expect(refused.map(\.deliveryUncertain) == [true, false])
+        #expect(refused.allSatisfy { $0.recoveryKind == (failure == .deleted ? .orphaned : .rejected) && $0.canRestoreDraft })
+        #expect(connection.calls(to: .turnQueue).isEmpty)
+    }
+
+    @Test(arguments: TerminalRead.allCases)
+    func aMessageAStopHeldStaysHeldWhenNoReadServesItsSession(_ failure: TerminalRead) async throws {
+        let runtime = try makeRuntime()
+        connection.isConnected = false
+        let held = try runtime.submit(
+            .send, to: testTarget, input: text("held"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        try runtime.stop(testTarget)
+        connection.handlers["evener/thread/history/read"] = { _ in throw try self.terminalReadError(failure) }
+        connection.isConnected = true
+        await runtime.connected(generation: connection.generation)
+        #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [held.clientMutationId])
+        #expect(!runtime.refused(for: testTarget.ref).map(\.clientMutationId).contains(held.clientMutationId))
+    }
+
     @Test(arguments: TerminalRead.allCases)
     func anAcceptedMessageWhoseConfirmationReadCannotServeEndsActionable(_ failure: TerminalRead) async throws {
         let runtime = try makeRuntime()
