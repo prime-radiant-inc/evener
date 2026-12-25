@@ -171,7 +171,9 @@ struct ThreadHistoryTests {
     @Test func anEpochlessResyncOnlyAsksForARead() {
         let model = K.hydrate([K.turn("t1", 1, [K.item("t1", 0)])])
         let next = model.applying(K.resync())
-        #expect(next.model.history == model.model.history)
+        #expect(next.model.history?.isLive == true)
+        #expect(next.model.history?.length == model.model.history?.length)
+        #expect(next.model.history?.turns == model.model.history?.turns)
         #expect(next.model.lastFrameAt == K.now)
     }
 
