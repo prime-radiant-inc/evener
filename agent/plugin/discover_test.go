@@ -156,6 +156,22 @@ func TestDiscoverPluginComponents_UnusableOverrideKeepsDefaults(t *testing.T) {
 	}
 }
 
+// Only Markdown files directly inside a component directory are components.
+func TestDiscoverPluginComponents_IgnoresSubdirectoriesAndOtherFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, kind := range []string{"agents", "commands"} {
+		writeAgentFile(t, dir, filepath.Join(kind, "nested"), "inner.md", "---\nname: inner\ndescription: d\n---\nx\n")
+		writeAgentFile(t, dir, filepath.Join(kind, "directory.md"), "inner.md", "---\nname: inner\ndescription: d\n---\nx\n")
+		writeAgentFile(t, dir, kind, "notes.txt", "---\nname: notes\ndescription: d\n---\nx\n")
+	}
+	if agents, skipped, err := discoverPluginAgents(dir, nil, "p", nil); err != nil || len(agents) != 0 || len(skipped) != 0 {
+		t.Fatalf("agents = %v, skipped = %v, err = %v, want nothing", agents, skipped, err)
+	}
+	if commands, skipped, err := discoverPluginCommands(dir, nil, "p", nil); err != nil || len(commands) != 0 || len(skipped) != 0 {
+		t.Fatalf("commands = %v, skipped = %v, err = %v, want nothing", commands, skipped, err)
+	}
+}
+
 // A stat or directory-read failure other than "not found" is an error, not an
 // empty component set.
 func TestDiscoverPluginComponents_FilesystemFaultsPropagate(t *testing.T) {
