@@ -158,6 +158,11 @@ func (r *Runner) checkRefusals(kept map[string]string) {
 		if strings.HasPrefix(how, "in the draft") && slices.ContainsFunc(r.wanted, func(x wanted) bool { return x.marker == s.Marker }) {
 			continue // a client puts it there before it asks for it
 		}
+		if r.versions != nil && slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
+			return r.versions.declined[x.mutation] && slices.Contains(strings.Fields(x.Marker), s.Marker)
+		}) {
+			continue
+		}
 		at := time.Duration(s.At) * time.Microsecond
 		if slices.ContainsFunc(r.chats(), func(c *Chat) bool { // it was meant for what the client still showed
 			return c.Gone == "cleared" && c.Of == s.Chat && at > c.Born-3*time.Second && at < c.Born+5*time.Second

@@ -1,0 +1,43 @@
+{
+ "seed": 3166005,
+ "wake": true,
+ "uses": [
+  "program"
+ ],
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 300,
+   "do": "start",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m1 [run 9000] [say]"
+  },
+  {
+   "at": 2500,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m2 [say]",
+   "mode": "queue"
+  },
+  {
+   "at": 3500,
+   "do": "send",
+   "on": "program",
+   "chat": 1,
+   "text": "m3 [say]"
+  },
+  {
+   "at": 7000,
+   "do": "stop",
+   "on": "ios-1",
+   "chat": 1
+  }
+ ]
+}

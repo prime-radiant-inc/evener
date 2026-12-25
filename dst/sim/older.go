@@ -93,6 +93,7 @@ type versions struct {
 	installed map[string][]string       // by machine, "hub" or "far", and by client; "app" for the others
 	running   map[*kernel.Proc][]string // what the program of a process lacks
 	busy      map[*kernel.Proc]map[string]*standing
+	declined  map[string]bool // messages that an older daemon refused because a turn ran or the queue had moved
 }
 
 // standing is what a daemon has told about one of its conversations.
@@ -159,6 +160,22 @@ func (v *versions) lacked(name string) bool {
 		}
 	}
 	return false
+}
+
+// tellsServed reports whether the hubs between a client and a conversation say
+// what they read it from. Without that, a client that got no answer cannot
+// know that no daemon runs the conversation, and waits for the person.
+func (v *versions) tellsServed(c *Chat) bool { return !slices.Contains(v.between(c), "history") }
+
+// between is what the hubs between a client and a conversation lack.
+func (v *versions) between(c *Chat) []string {
+	hubs := v.hub()
+	if v != nil && c != nil && c.Host != "" {
+		if far := v.hubAt(farHost); far != nil {
+			hubs = union(hubs, v.running[far])
+		}
+	}
+	return hubs
 }
 
 func (v *versions) isHub(p *kernel.Proc) bool {
@@ -306,6 +323,7 @@ type talk struct {
 	asked        map[string]asked
 	note         func(name, what string) // is told what made a difference
 	stands       map[string]*standing    // by conversation, when the server is a daemon without inOrder
+	declined     map[string]bool         // that of the versions
 }
 
 // asked is a request that waits for its answer.
@@ -353,7 +371,7 @@ func (v *versions) pass(c *kernel.Conn, data []byte) []byte {
 				if v.busy[daemon] == nil {
 					v.busy[daemon] = map[string]*standing{}
 				}
-				t.stands = v.busy[daemon]
+				t.stands, t.declined = v.busy[daemon], v.declined
 			}
 			c.Back().Tag = &half{talk: t}
 			h = &half{talk: t}
@@ -494,6 +512,7 @@ func (h *half) change(answer bool, text []byte) []byte {
 		if to.changed = changed; to.refusal != "" {
 			m["method"], changed = method+foreign, true // so that the daemon does nothing
 			h.note(inOrder, method)
+			h.declined[to.message] = true
 		}
 		if m["id"] != nil && method != "" {
 			h.asked[string(id)] = to
@@ -594,7 +613,7 @@ func (h *half) request(m map[string]any, method string) (changed bool) {
 			h.note(name, method)
 		}
 		for _, s := range n.strict {
-			if of, field, _ := strings.Cut(s, " "); of == method && p[field] != nil {
+			if of, field, _ := strings.Cut(s, " "); of == method && p[field] != nil && (field != "catalog" || placed(p)) {
 				p[field+foreign], changed = p[field], true
 				delete(p, field)
 				h.note(name, s)
@@ -602,6 +621,14 @@ func (h *half) request(m map[string]any, method string) (changed bool) {
 		}
 	}
 	return changed
+}
+
+// placed reports whether these are the parameters or the answer of the kind
+// that "locations" is about: a read of one project, or where a session is. The
+// name of a catalog is older everywhere else.
+func placed(x map[string]any) bool {
+	of, _ := x["resource"].(string)
+	return strings.HasPrefix(of, "project") || x["top_level_ref"] != nil
 }
 
 // answer changes what a server answers or tells.
@@ -644,7 +671,7 @@ func (h *half) answer(m map[string]any, to asked) (changed bool) {
 				drop(about, name, n.facts)
 				drop(can, name, n.caps)
 				drop(x, name, n.anywhere)
-				if rows {
+				if rows && (name != "locations" || placed(x)) {
 					drop(x, name, n.rows)
 				}
 			}

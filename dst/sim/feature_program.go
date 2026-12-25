@@ -15,9 +15,9 @@ const scripted = "program"
 // program: somebody uses the installation through a program of their own that
 // speaks the documented protocol. It looks at the record and not at whether a
 // turn still runs, so it answers a question as soon as the question is there,
-// and sends, steers and stops at moments when no app would offer that. A
-// request without an answer it sends again under the same id, and sometimes
-// one that had an answer.
+// and sends, steers and stops at moments when no app would offer that, also
+// while a daemon that died is started again. A request without an answer it
+// sends again under the same id, and sometimes one that had an answer.
 var _ = Register(&Feature{
 	Name: "program",
 	User: []Move{
@@ -32,7 +32,20 @@ var _ = Register(&Feature{
 				g.last, g.lastBy = chat, c
 				g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: "send", On: on, Chat: chat, Mode: mode, Text: fmt.Sprintf("m%d %s", g.marker, text), When: w})
 			}
+			dies := r.one(25)
+			if dies { // work that goes on for a while after the restart
+				first = fmt.Sprintf("[wait %d] [say]", r.in(500, 6000))
+			}
 			say(g.p.Clients[c].ID, "", first, nil)
+			if dies { // the program goes on as if nothing had happened, and meets the turn that was taken up again
+				g.at += int64(r.in(300, 3000))
+				g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: "kill", On: "daemon", Chat: chat})
+				g.at += int64(r.in(0, 3000))
+				say(scripted, r.pick("", "", "queue", "steer"), r.pick("[say]", "[run 50] [say]"), nil)
+				last := g.p.Steps[len(g.p.Steps)-1]
+				g.p.Steps = g.p.Steps[:len(g.p.Steps)-1]
+				return last, true
+			}
 			if r.one(40) { // the next turn begins where this one ends
 				g.at += int64(r.in(1, 150))
 				say(g.p.Clients[c].ID, "queue", r.pick("[say]", "[ask] [say]"), nil)

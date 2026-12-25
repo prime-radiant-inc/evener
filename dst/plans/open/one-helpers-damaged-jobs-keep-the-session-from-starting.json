@@ -1,0 +1,169 @@
+{
+ "seed": 3165099,
+ "clients": [
+  {
+   "id": "ios-1",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-2",
+   "kind": "ios"
+  },
+  {
+   "id": "ios-3",
+   "kind": "ios"
+  }
+ ],
+ "steps": [
+  {
+   "at": 266,
+   "do": "start",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m1 [run 1491] [wait 834]"
+  },
+  {
+   "at": 702,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m2 [say]"
+  },
+  {
+   "at": 2641,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m3 [say 8 214]",
+   "mode": "queue"
+  },
+  {
+   "at": 6134,
+   "do": "open",
+   "on": "ios-2",
+   "chat": 1
+  },
+  {
+   "at": 8199,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "m4 [say]"
+  },
+  {
+   "at": 8411,
+   "do": "open",
+   "on": "ios-1",
+   "chat": 1
+  },
+  {
+   "at": 8420,
+   "do": "rename",
+   "on": "ios-3",
+   "chat": 1,
+   "text": "title 271"
+  },
+  {
+   "at": 8852,
+   "do": "answer",
+   "on": "ios-1",
+   "chat": 1,
+   "n": 1
+  },
+  {
+   "at": 8852,
+   "do": "start",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m5 [crew 1001 1 5 1172 4] [say]"
+  },
+  {
+   "at": 8852,
+   "do": "kill",
+   "on": "daemon",
+   "chat": 2,
+   "when": {
+    "on": "daemon",
+    "op": 0,
+    "owed": 2,
+    "for": 186,
+    "limit": 12000
+   }
+  },
+  {
+   "at": 8852,
+   "do": "account",
+   "on": "hub"
+  },
+  {
+   "at": 8858,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m6 [wait 844]"
+  },
+  {
+   "at": 9318,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m7 [load notes_agent_set] [note 1] [say]"
+  },
+  {
+   "at": 9439,
+   "do": "spoil",
+   "on": "daemon",
+   "chat": 2,
+   "text": "meta",
+   "mode": "garbage",
+   "n": 85,
+   "for": 21634
+  },
+  {
+   "at": 12661,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m9 [load notes_agent_set] [note 2] [say]"
+  },
+  {
+   "at": 12896,
+   "do": "answer",
+   "on": "ios-3",
+   "chat": 2
+  },
+  {
+   "at": 51322,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m10 [run 1201] [write] [say 8 38]"
+  },
+  {
+   "at": 51614,
+   "do": "send",
+   "on": "ios-2",
+   "chat": 1,
+   "text": "m11 [limit 1] [run 204] [say 8 188]"
+  },
+  {
+   "at": 53330,
+   "do": "send",
+   "on": "ios-1",
+   "chat": 1,
+   "text": "m12 [write] [run 702] [say 8 146]"
+  },
+  {
+   "at": 53870,
+   "do": "send",
+   "on": "ios-3",
+   "chat": 2,
+   "text": "m13 [say 2 198]"
+  }
+ ],
+ "uses": [
+  "accounts",
+  "spoil"
+ ],
+ "wake": true
+}

@@ -610,6 +610,10 @@ func (r *Runner) checkWire() {
 	w := r.W
 	for _, x := range w.Refusals {
 		at := time.Duration(x.At) * time.Microsecond
+		if r.versions != nil && x.mutation != "" && r.versions.declined[x.mutation] { // an older daemon does that; nothing may get lost by it
+			w.known("refused by an older version", fmt.Sprintf("%s of %s: %s", x.Method, x.Client, x.Message))
+			continue
+		}
 		if x.Method == "turn/drainAsSteer" && x.Info == "conflict" && r.client(x.Client) != nil { // it acts on what waits when it arrives
 			w.fault("refused", fmt.Sprintf("the hub refused %s of %s: %s", x.Method, x.Client, x.Message))
 		}

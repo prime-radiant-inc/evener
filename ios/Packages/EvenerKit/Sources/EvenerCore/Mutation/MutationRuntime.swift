@@ -523,6 +523,21 @@ public final class MutationRuntime {
         await dispatcher.dispatch([targetRef])
     }
 
+    /// Retires the accepted copies that an open conversation's own read shows
+    /// are no longer waiting. A delta names only changed rows, so the rows the
+    /// phone holds count as named too.
+    private func readLanded(_ read: ThreadHistoryReadResponse, started: Date, for targetRef: String) {
+        guard !closed, read.listsAllWaitingInput, read.thread.evener.ref == targetRef,
+            !store.accepted(for: targetRef).isEmpty else { return }
+        var ids = authoritativeMutationIds(thread: read.thread, changes: read.changes)
+        if read.deltaOnly {
+            let held = sources[targetRef]?.source?.thread?.history?.turns ?? []
+            ids.formUnion(held.flatMap(\.items).compactMap(\.clientMutationId))
+        }
+        // Display copies only: a write that fails leaves them for the next read.
+        _ = try? store.pruneUnlistedAccepted(targetRef, acceptedBefore: started, authoritativeIds: ids)
+    }
+
     /// Whether a Stop with no answer must not go out again: its request names
     /// no turn, so it could end a later one when its own turn is over or
     /// unknown. One whose request is still out waits for that answer.

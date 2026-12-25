@@ -117,13 +117,14 @@ func (r *Runner) checkPages() {
 			if want == nil || own == nil {
 				continue
 			}
-			d := diff(want, own)
+			old := r.versions.lacked("meters")
+			d := diff(shared(want, old), shared(own, old))
 			if d != "" && folds(c) != folds(fresh) { // the person chose that, or looked before there was anything to unfold
 				for _, x := range []*Client{c, fresh} {
 					r.act(x, map[string]any{"do": "visit", "page": page, "more": everything})
 				}
 				w.Run(5*time.Second, nil)
-				d = diff(r.standing(fresh, region), r.standing(c, region))
+				d = diff(shared(r.standing(fresh, region), old), shared(r.standing(c, region), old))
 			}
 			if d != "" {
 				w.fault("disagree", fmt.Sprintf("%s has %q open, and a fresh client says otherwise: %s", c.ID, page, d))

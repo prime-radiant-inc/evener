@@ -222,7 +222,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				unsure = unsure || x.State == "uncertain" && len(x.Controls) > 0
 			}
 			for _, x := range p.Pending {
-				if x.State == "uncertain" && !r.unknowable(id, markersIn(x.Text)) {
+				if x.State == "uncertain" && r.versions.tellsServed(c) && !r.unknowable(id, markersIn(x.Text)) {
 					what := fmt.Sprintf("%s: nobody finds out what became of message %q in chat %d", id, x.Text, c.Slot)
 					w.fault("stuck", what)
 				}
@@ -235,7 +235,7 @@ func (r *Runner) look() (map[int]map[string]*PaneState, map[int]map[string]*View
 				if (x.State == "queued" || x.State == "held") && parked {
 					continue // Stop holds it until the person writes again
 				}
-				if x.State == "held" && r.stoppedAfter(c, markerOf(x.Text)) {
+				if x.State == "held" && r.stoppedAfter(c, cmp.Or(answers(x.Text), markerOf(x.Text))) {
 					continue // it had not left the device when Stop was pressed, and waits for the person to send it
 				}
 				if x.State == "sending" || x.State == "queued" || x.State == "waiting" || x.State == "held" {
@@ -345,10 +345,10 @@ func (r *Runner) keepsSeen(list []Listed) bool {
 // It does not in an older version, nor of a session without a daemon or of
 // which no turn has ended: then every device goes by what it showed itself.
 func (r *Runner) knowsSeen(ref string) bool {
-	if hub := r.versions.hub(); slices.Contains(hub, "seen") || slices.Contains(hub, "facts") {
+	c := r.chatOf(ref)
+	if hubs := r.versions.between(c); slices.Contains(hubs, "seen") || slices.Contains(hubs, "facts") {
 		return false
 	}
-	c := r.chatOf(ref)
 	if c == nil || c.File == "" || c.Daemon == nil || c.Daemon.Exited {
 		return false
 	}
@@ -618,6 +618,16 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 	})
 }
 
+var answerTo = regexp.MustCompile(`^\[answers\]\n1\. \[Q (\S+)\]`)
+
+// answers is the message whose question a text answers, or nothing.
+func answers(text string) string {
+	if m := answerTo.FindStringSubmatch(text); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // stoppedAfter reports whether somebody pressed Stop, or ended the session, after a
 // message was written.
 func (r *Runner) stoppedAfter(c *Chat, marker string) bool {
@@ -815,6 +825,13 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 			w.known("a daemon died while its disk took nothing", what)
 			continue
 		}
+		ended := time.Duration(c.Ended) * time.Microsecond
+		if w.hadBadDisk(ended, ended+time.Second) && slices.ContainsFunc(w.Provider.Calls, func(x *Call) bool {
+			return x.Session == c.Session && x.Marker == c.Marker && x.Round == c.Round && x.Try > c.Try
+		}) {
+			w.known("asked again as the disk took nothing", what)
+			continue
+		}
 		if r.cutInTurn(c) {
 			w.known("between syncs", what)
 			continue
@@ -906,7 +923,14 @@ func (r *Runner) disturbed(c *Call) bool {
 		}
 	}
 	for _, d := range r.Ends {
+		// A request on its way outlives the daemon that sent it.
 		from, until := c.At-underWay, d.At
+		if d.Why == "died" && d.chat != nil && !slices.ContainsFunc(d.chat.daemons, func(p *kernel.Proc) bool {
+			began := time.Unix(0, p.Start).Sub(r.W.Start).Microseconds()
+			return began >= d.At && began <= c.At
+		}) {
+			from = min(from, d.At) // no later daemon was there to ask
+		}
 		if d.Why == "stopped" { // pressed a moment before the model was asked, or carried out only now
 			from -= 1e6
 			if done := r.heededAt(d); done != math.MaxInt64 {
