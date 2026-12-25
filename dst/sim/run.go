@@ -78,6 +78,7 @@ type Runner struct {
 	noise    *Noise                                  // counts while the runner listens
 	answered map[string]time.Duration                // by client and batch: when a question was answered
 	vanished time.Duration                           // when connections last led nowhere
+	turned   map[*Client]int64                       // when the person last opened a conversation or left one
 	tookBy   map[string]*Client                      // by marker: the client that last took it
 	files    ledger
 	spoils   []spoiled
@@ -150,6 +151,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	}
 	r.acting, r.editing = map[string]func(bool, string){}, map[*Client]bool{}
 	r.tookBy = map[string]*Client{}
+	r.turned = map[*Client]int64{}
 	r.unsure = map[string]bool{}
 	r.answered = map[string]time.Duration{}
 	r.copies = map[string][]*copying{}
@@ -275,6 +277,9 @@ func (r *Runner) Do(s Step) {
 	}
 	if x := r.Chats[s.Chat]; c != nil && x != nil && s.Do != "start" { // nobody can do anything with a conversation that is not there yet
 		w.Run(10*time.Second, func() bool { return x.starting == nil || !x.starting.Running() })
+	}
+	if c != nil && (s.Do == "open" || s.Do == "leave") {
+		r.turned[c] = w.Now().Microseconds()
 	}
 	switch s.Do {
 	case "send", "stop", "edit", "remove": // these go to whatever is on the screen

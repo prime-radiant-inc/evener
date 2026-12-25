@@ -361,6 +361,9 @@ func (r *Runner) checkWire() {
 func (r *Runner) clearedAt(x Refusal) bool {
 	return slices.ContainsFunc(r.chats(), func(c *Chat) bool {
 		at := c.Born.Microseconds()
+		if c.undone && r.refOf(c) == x.Thread { // the client knows the conversation that a crash took back
+			return true
+		}
 		return c.Gone == "cleared" && r.refOf(r.Chats[c.Of]) == x.Thread && at > x.Asked-3e6 && at < x.At+1e6
 	})
 }

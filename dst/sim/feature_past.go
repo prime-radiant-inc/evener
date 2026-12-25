@@ -489,6 +489,10 @@ func (r *Runner) checkPins(*Evidence) {
 			if !slices.Contains(strings.Fields(s.Mode), x[0]) {
 				continue
 			}
+			// Somebody may have decided otherwise since. Then what holds is checked with their decisions.
+			if what := map[string]string{leftPin: "section", leftStar: "favorite", leftShelf: "archived"}[x[0]]; r.W.decided(what, first) != nil || r.W.decided(what, r.Chats[s.Chat].ID) != nil {
+				continue
+			}
 			var now string
 			if err := db.QueryRow(x[1], first).Scan(&now); err != nil || now != x[2] {
 				r.W.fault("lost", fmt.Sprintf("an older version noted %q for chat %d, and that is gone: %q %v", x[0], s.Chat, now, err))
