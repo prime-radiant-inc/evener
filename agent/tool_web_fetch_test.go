@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -744,6 +745,95 @@ func TestWebFetch_NonRefusalModelErrorRemainsError(t *testing.T) {
 	}
 	if got, want := adapter.Models(), []string{"gpt-4.1-nano"}; !slices.Equal(got, want) {
 		t.Fatalf("models addressed = %v, want no fallback %v", got, want)
+	}
+}
+
+// TestWebFetch_LocalFaults injects a failure into each local step of a fetch.
+// A step the result depends on returns its own error; a page that cannot be
+// converted is still answered, from the raw content and with no rendered file.
+func TestWebFetch_LocalFaults(t *testing.T) {
+	t.Parallel()
+	const page = "<p>WFLOCALFAULTPAGE5D20B7</p>"
+	injected := errors.New("injected web fetch fault")
+	failWriteOf := func(name string) func(string, []byte, os.FileMode) error {
+		return func(path string, data []byte, mode os.FileMode) error {
+			if filepath.Base(path) == name {
+				return injected
+			}
+			return os.WriteFile(path, data, mode)
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		inject     func(*webFetchRuntime)
+		wantAnswer bool
+	}{
+		{name: "request creation", inject: func(rt *webFetchRuntime) {
+			rt.newRequest = func(context.Context, string, string, io.Reader) (*http.Request, error) { return nil, injected }
+		}},
+		{name: "cache directory", inject: func(rt *webFetchRuntime) {
+			rt.mkdirAll = func(string, os.FileMode) error { return injected }
+		}},
+		{name: "raw file write", inject: func(rt *webFetchRuntime) { rt.writeFile = failWriteOf("raw.html") }},
+		{name: "rendered file write", inject: func(rt *webFetchRuntime) { rt.writeFile = failWriteOf("rendered.md") }},
+		{name: "markdown conversion", wantAnswer: true, inject: func(rt *webFetchRuntime) {
+			rt.toMarkdown = func(string) (string, error) { return "", injected }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := &agenttest.ModelTrackingAdapter{Provider: "openai"}
+			adapter.Respond = func(llm.Request) (llm.Response, error) {
+				return llm.Response{Message: llm.Assistant("WFLOCALFAULTANSWER91C4")}, nil
+			}
+			client := llm.NewClient()
+			client.Register(adapter)
+			sess, err := NewSession(client, NewOpenAIProfile("test-model"),
+				execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+			if err != nil {
+				t.Fatalf("NewSession: %v", err)
+			}
+			t.Cleanup(sess.Close)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = io.WriteString(w, page)
+			}))
+			t.Cleanup(srv.Close)
+			cache := t.TempDir()
+			rt := webFetchRuntime{
+				cachePath:  func(string) string { return cache },
+				mkdirAll:   os.MkdirAll,
+				writeFile:  os.WriteFile,
+				toMarkdown: htmlToMarkdown,
+				newRequest: http.NewRequestWithContext,
+			}
+			tc.inject(&rt)
+
+			out, err := sess.webFetchWithRuntime(t.Context(), srv.URL, "WFLOCALFAULTQUESTION", rt)
+			if !tc.wantAnswer {
+				if !errors.Is(err, injected) || out != nil {
+					t.Fatalf("webFetch = (%v, %v), want no result and the injected fault", out, err)
+				}
+				if asked := adapter.Requests(); len(asked) != 0 {
+					t.Fatalf("a failed fetch still asked the model %d times", len(asked))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("webFetch: %v", err)
+			}
+			result, _ := out.(map[string]any)
+			if result["answer"] != "WFLOCALFAULTANSWER91C4" {
+				t.Fatalf("result = %v, want the model's answer", result)
+			}
+			if _, ok := result["markdown_file"]; ok {
+				t.Fatalf("result names a rendered file that was never written: %v", result)
+			}
+			asked := adapter.Requests()
+			if len(asked) != 1 || !strings.Contains(asked[0].Messages[len(asked[0].Messages)-1].Text(), page) {
+				t.Fatalf("model requests = %+v, want one carrying the raw page", asked)
+			}
+		})
 	}
 }
 
