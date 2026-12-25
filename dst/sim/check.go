@@ -628,6 +628,7 @@ type End struct {
 	Session string
 	At      int64
 	Why     string
+	Client  string // who pressed Stop
 }
 
 func (r *Runner) checkCommands(records map[int]*Record) {
@@ -727,7 +728,7 @@ func (r *Runner) watchProcesses() {
 		}
 		for _, c := range r.Chats {
 			if c.Daemon == p {
-				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died"})
+				r.Ends = append(r.Ends, End{c.ID, r.W.Now().Microseconds(), "died", ""})
 			}
 		}
 	}

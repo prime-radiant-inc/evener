@@ -5,6 +5,7 @@ package sim
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -13,7 +14,7 @@ import (
 // waiting until the person writes again (docs/product/session-input.md).
 func (r *Runner) checkStops() {
 	for _, e := range r.Ends {
-		if e.Why != "stopped" {
+		if e.Why != "stopped" || r.stoppedNothing(e) {
 			continue
 		}
 		stop, next := time.Duration(e.At)*time.Microsecond, lasting
@@ -37,4 +38,13 @@ func (r *Runner) checkStops() {
 			}
 		}
 	}
+}
+
+// stoppedNothing reports whether a Stop reached its session when nothing ran
+// there: the client says so, and what the session then takes up is new work.
+func (r *Runner) stoppedNothing(e End) bool {
+	return slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
+		return x.Method == "turn/interrupt" && x.Client == e.Client && strings.HasSuffix(x.Thread, ":"+e.Session) &&
+			strings.HasSuffix(x.Message, "session is not processing") && x.At >= e.At && x.At < e.At+10e6
+	})
 }

@@ -296,7 +296,7 @@ func (r *Runner) Do(s Step) {
 	case "stop":
 		stopped := func(taken bool, _ string) {
 			if taken && chat != nil {
-				r.Ends = append(r.Ends, End{chat.ID, w.Now().Microseconds(), "stopped"})
+				r.Ends = append(r.Ends, End{chat.ID, w.Now().Microseconds(), "stopped", c.ID})
 			}
 		}
 		for range 30 { // the button may not be there yet, or be asleep because it has just come up
