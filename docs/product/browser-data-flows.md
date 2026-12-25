@@ -309,6 +309,10 @@ for the background queue.
   [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
   Messages written after a Clear take the new conversation's instance in
   IndexedDB before they go out.
+  An interrupt with no answer settles when an unsent message waits behind it and
+  a read's serving facts establish that
+  [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
+  With nothing behind it, it stays and goes out again on the next live read.
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
   consumers. Force Stop uses a separate recovery socket. Resume can change

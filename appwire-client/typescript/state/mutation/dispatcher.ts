@@ -25,6 +25,7 @@ import {
   refusedBeforeRunning,
   WireError,
 } from "../../errors";
+import { servedWithoutDaemon } from "../../historyServing";
 import {
   RETRY_SAFE_MUTATION_METHODS as GENERATED_RETRY_SAFE_MUTATION_METHODS,
   type InputItem,
@@ -32,6 +33,7 @@ import {
   type MutationReceipt,
   type NotesHumanSetResponse,
   type ThreadClearResponse,
+  type ThreadReadResponse,
 } from "../../types.gen";
 import { PENDING_TURN_METHODS } from "./composerMethods";
 import { isClientReady, type MutationOutboxStorage } from "./outbox";
@@ -84,6 +86,23 @@ function groupByThreadId(
     else groups.set(threadId, [record]);
   }
   return [...groups].map(([threadId, groupRecords]) => ({ threadId, records: groupRecords }));
+}
+
+// The Stops among one target's records that went out, got no answer, and hold
+// a record behind them that has not gone out.
+export function unansweredStopsHoldingUnsent<A extends MutationAttachmentRef>(
+  records: readonly MutationOutboxRecord<A>[],
+): MutationOutboxRecord<A>[] {
+  const isStop = (record: MutationOutboxRecord<A>) => record.method === "turn/interrupt";
+  const lastUnsent = Math.max(
+    ...records
+      .filter((record) => !isStop(record) && record.state === "submitting" && record.attempted === false)
+      .map((record) => record.intentSequence),
+  );
+  return records.filter(
+    (record) =>
+      isStop(record) && record.state !== "canceled" && record.attempted !== false && record.intentSequence < lastUnsent,
+  );
 }
 
 // The dispatcher always supplies a target ref, so its lookup requires one.
@@ -218,6 +237,20 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
       }),
     );
     if (targetRefs.size > 0) this.#onStorageChange([...targetRefs]);
+  }
+
+  // Settles the Stops that hold an unsent record, once a read establishes that
+  // no daemon runs the session. The Stop would hold that record until a daemon
+  // answers, and only the record can start one. A Stop that holds nothing
+  // stays: the turn it was to end runs again when the session next starts, and
+  // the Stop then ends it.
+  async settleUnansweredStops(
+    response: ThreadReadResponse,
+    listRecords: () => Promise<readonly MutationOutboxRecord<A>[]>,
+  ): Promise<void> {
+    if (!servedWithoutDaemon(response)) return;
+    const stops = unansweredStopsHoldingUnsent(await listRecords());
+    await this.reconcileIdentities(stops.map((record) => record.clientMutationId));
   }
 
   // A retained accepted copy is display-only after its outbox row settled. A
