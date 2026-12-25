@@ -1516,6 +1516,32 @@ func TestTargetFromThreadReadBlocksInterruptForWaitingInputAndDecisions(t *testi
 	}
 }
 
+// Input that no daemon runs waits for the next start, so it cannot hold a turn
+// that would be that start. The same input under a running daemon does.
+func TestTargetFromThreadReadUnfinishedInputHoldsATurnOnlyWhileADaemonRuns(t *testing.T) {
+	for _, tc := range []struct {
+		status   string
+		wantBusy bool
+	}{
+		{appwire.ThreadStatusNotLoaded, false},
+		{appwire.ThreadStatusClosed, false},
+		{appwire.ThreadStatusIdle, true},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			for name, evener := range map[string]appwire.EvenerThread{
+				"queued":  {Queue: appwire.QueueState{Depth: 1}},
+				"pending": {PendingMutations: []appwire.PendingMutation{{ClientMutationID: "m", Method: appwire.MethodTurnStart, ExecutionState: "accepted", TurnID: "turn-m"}}},
+			} {
+				resp := stubThreadReadResp("boot", "sess-1", "local:sess-1", "inst-1", tc.status)
+				resp.Thread.Evener.Queue, resp.Thread.Evener.PendingMutations = evener.Queue, evener.PendingMutations
+				if target := targetFromThreadRead(resp); !target.Exists || target.Busy != tc.wantBusy || target.ActiveTurn {
+					t.Errorf("%s input: target = %+v, want busy=%v", name, target, tc.wantBusy)
+				}
+			}
+		})
+	}
+}
+
 func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
