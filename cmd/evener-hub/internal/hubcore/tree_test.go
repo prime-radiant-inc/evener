@@ -1338,7 +1338,7 @@ func TestBuildTree_ExcludesNestedForkFromNeedsYou(t *testing.T) {
 	}
 	live := []LiveEntry{
 		{PID: 1, SessionID: "branch", Status: appwire.ThreadStatusActive},
-		{PID: 2, SessionID: "fork", Status: appwire.ThreadStatusAwaiting},
+		{PID: 2, SessionID: "fork", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
 	}
 
 	tree := buildTreeAtResolved(metas, live, nil, now)
@@ -2014,7 +2014,7 @@ func TestNeedsYou_AdmitsErroredAndWarning_RanksErroredFirst(t *testing.T) {
 func TestNeedsYou_ArchivedLiveAwaitingExcluded(t *testing.T) {
 	now := time.Now()
 	metas := []schema.SessionMeta{{ID: "01ARCH", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/x"}}}
-	live := []LiveEntry{{PID: 1, SessionID: "01ARCH", Status: appwire.ThreadStatusAwaiting}}
+	live := []LiveEntry{{PID: 1, SessionID: "01ARCH", Status: appwire.ThreadStatusAwaiting, PendingAsk: true}}
 	tree := buildTreeResolved(metas, live, map[ArchiveKey]bool{{Kind: "session", ID: "01ARCH"}: true})
 	if len(tree.NeedsYou) != 0 {
 		t.Fatalf("archived live awaiting session must not appear in NeedsYou; got %d", len(tree.NeedsYou))

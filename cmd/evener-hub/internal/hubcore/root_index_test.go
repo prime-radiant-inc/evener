@@ -37,8 +37,8 @@ func TestRootIndexAgreesWithTreeOnForkOriginalWithSeveralChildren(t *testing.T) 
 	}
 
 	live := []LiveEntry{
-		{PID: 1, SessionID: "01ORIG", Status: appwire.ThreadStatusAwaiting},
-		{PID: 2, SessionID: "01KIDB", Status: appwire.ThreadStatusAwaiting},
+		{PID: 1, SessionID: "01ORIG", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
+		{PID: 2, SessionID: "01KIDB", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
 	}
 	attention, _ := DeriveAttention(metas, live, nil)
 	if _, ok := attention["01ORIG"]; ok {
@@ -64,7 +64,7 @@ func TestGuardsHoldWhenSubagentMetaIsDropped(t *testing.T) {
 	metas := []schema.SessionMeta{{ID: "01ROOT", UpdatedAt: now}}
 	live := []LiveEntry{
 		{PID: 1, SessionID: "01ROOT", Status: appwire.ThreadStatusActive, RunningSubagentIDs: []string{"01CHILD"}},
-		{PID: 2, SessionID: "01CHILD", Status: appwire.ThreadStatusAwaiting},
+		{PID: 2, SessionID: "01CHILD", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
 	}
 
 	attention, sum := DeriveAttention(metas, live, nil)
