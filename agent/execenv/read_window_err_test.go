@@ -6,42 +6,9 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
-
-// windowStallFile is a reader that parks until its read deadline is set to now
-// or the past, then reports the poller's timeout — what a poll-registered
-// procfs regular looks like to a windowed read, and the shape
-// armStreamDeadline exists to end. It arms nothing on a future deadline: the
-// test drives the firing through the cancellation the deadline watcher
-// performs, so no timer or sleep decides when the read ends.
-type windowStallFile struct {
-	fired chan struct{}
-	once  sync.Once
-}
-
-func newWindowStallFile() *windowStallFile { return &windowStallFile{fired: make(chan struct{})} }
-
-func (f *windowStallFile) Read([]byte) (int, error) {
-	<-f.fired
-	return 0, os.ErrDeadlineExceeded
-}
-
-func (f *windowStallFile) SetReadDeadline(t time.Time) error {
-	if t.IsZero() {
-		return nil
-	}
-	// armStreamDeadline yanks a cancelled read's deadline to now. That is the
-	// only firing this handle needs.
-	if !t.After(time.Now()) {
-		f.once.Do(func() { close(f.fired) })
-	}
-	return nil
-}
-
-func (f *windowStallFile) Close() error { return nil }
 
 // TestReadWindowReportsCancellationNotAStall is the low finding's regression:
 // armStreamDeadline ends a blocked read by yanking the handle's deadline to
@@ -51,7 +18,7 @@ func (f *windowStallFile) Close() error { return nil }
 // hit.
 func TestReadWindowReportsCancellationNotAStall(t *testing.T) {
 	t.Parallel()
-	src := newWindowStallFile()
+	src := newSignalingDeadlineReader()
 	ctx, cancel := context.WithCancel(context.Background())
 
 	done := make(chan error, 1)
@@ -59,9 +26,14 @@ func TestReadWindowReportsCancellationNotAStall(t *testing.T) {
 		_, _, err := readNumberedWindowCtx(ctx, "big.log", "big.log", src, 4<<20, new(1), new(2))
 		done <- err
 	}()
-	// Cancel the call while its read is parked. The deadline watcher inside
+	// Cancel the call once its read is parked. The deadline watcher inside
 	// readNumberedWindowCtx yanks the handle's deadline, which releases the
 	// read with the poller's timeout.
+	select {
+	case <-src.reading:
+	case err := <-done:
+		t.Fatalf("windowed read returned %v before reading", err)
+	}
 	cancel()
 
 	select {

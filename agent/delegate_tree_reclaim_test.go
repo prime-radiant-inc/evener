@@ -1290,12 +1290,20 @@ func TestDelegateIdleRelease_RefusalsKeepSingleGraceTimer(t *testing.T) {
 	case <-time.After(idleReleaseFirstGenerationTripwire):
 		t.Fatal("delegate runner did not finish")
 	}
-	// The finalize tail arms the grace timer after the done handshake.
-	testwait.Until(t, "finalize tail to arm the grace timer", func() bool {
-		return fake.PendingCallbacks()-callbacksBefore == 1
-	})
 	tree := sess.delegateController
 	runtime := sub.sess
+	// The finalize tail arms the grace timer after the done handshake, and
+	// installs it as the delegate's one timer in a second step. The clock
+	// already counts the timer in between, where a refusal's own timer would
+	// stand beside it until the tail stopped the older one.
+	testwait.Until(t, "finalize tail to install the grace timer", func() bool {
+		tree.mu.Lock()
+		defer tree.mu.Unlock()
+		return tree.idleReleaseTimers[res.DelegateID].timer != nil
+	})
+	if got := fake.PendingCallbacks() - callbacksBefore; got != 1 {
+		t.Fatalf("the finalize tail left %d grace timers armed, want 1", got)
+	}
 
 	// Plant the residue and refuse twice through the entrypoint the timer
 	// fires into: each refusal re-arms through the same funnel, so the two

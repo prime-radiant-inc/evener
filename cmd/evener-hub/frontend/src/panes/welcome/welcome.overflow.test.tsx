@@ -70,9 +70,8 @@ test("the full long resume-candidate title is present in the DOM, not truncated 
 
 // Issue #197 root cause: Button keeps its label on one line, which made the
 // 200-rune title unbreakable and inflated the flex column past the viewport.
-// The resume button opts into Button's own `wrap` (the layoutguard case
-// welcome-resume-candidate-overflow measures the geometry); the welcome
-// stylesheet must not reach into Button to do it locally.
+// The resume button opts into Button's own `wrap`; the welcome stylesheet must
+// not reach into Button to do it locally.
 test("the resume-candidate button is a wrapping Button, with no local override of Button's look", () => {
   setLive([node({ ref: "local:long1", title: LONG_TITLE })]);
   render(<Welcome params={{}} paneId="welcome" focused={true} />);

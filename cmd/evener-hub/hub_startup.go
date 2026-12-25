@@ -251,6 +251,7 @@ type hubRuntime struct {
 	sshStateInvalidatedNavigation func()
 	hostAttachedWakeup            func(host string)
 	hostManageEvents              func(sshconn.Event)
+	hubPeer                       func(host string) appwire.SessionHubClient
 
 	sessionCredentials *sessionCredentialWatch
 }
@@ -359,7 +360,8 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 // acquireProcessLock takes the hub lock. Ownership is per selected root:
 // hub.lock lives beside auth-token and deletions/ under HubStateRoot, not a raw
 // home-dir join. The independently selected past index does not move with a
-// hub_state_root override.
+// hub_state_root override. The owner withdraws an endpoint record its
+// predecessor left behind, so readers wait for this hub's.
 func (r *hubRuntime) acquireProcessLock() (func(), error) {
 	lockPath := filepath.Join(r.hubStateRoot, "hub.lock")
 	var (
@@ -376,6 +378,9 @@ func (r *hubRuntime) acquireProcessLock() (func(), error) {
 	if err != nil {
 		r.logf("%v", err)
 		return nil, err
+	}
+	if err := hubendpoint.Withdraw(r.hubStateRoot); err != nil {
+		r.logf("withdraw the last hub's endpoint: %v", err)
 	}
 	return release, nil
 }
@@ -583,6 +588,18 @@ func (r *hubRuntime) openListener() (func(), error) {
 	return func() { _ = ln.Close() }, nil
 }
 
+// openLocalSocket opens the socket this machine's commands reach the hub at. A
+// hub that cannot have one serves them on its TCP listener, so a failure
+// returns nil. The returned cleanup closes it.
+func (r *hubRuntime) openLocalSocket() (net.Listener, func()) {
+	ln, err := hubendpoint.ListenSocket(context.Background(), r.hubStateRoot)
+	if err != nil {
+		r.logf("no local socket, so local commands use %s: %v", r.boundAddr, err)
+		return nil, func() {}
+	}
+	return ln, func() { _ = ln.Close() }
+}
+
 // openDurableState opens the hub's recovery, deletion, transcript display and
 // keybinding state under the hub state root. The display and keybinding stores
 // are optional: a failure is logged and the hub serves without them.
@@ -671,6 +688,7 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 	r.attachedHostsPersister = newAttachedHostsPersister(r.attachedHostsStore, r.logf)
 	r.sshManager = newSSHManager(r.hostRegistry, sshconn.Options{
 		SessionToolsHubID:    r.sessionToolsHubID,
+		SessionToolsPeer:     func(host string) appwire.SessionHubClient { return r.hubPeer(host) },
 		Logger:               r.logf,
 		BuildBinary:          deploy.buildBinary,
 		BuildSource:          deploy.buildSource,
@@ -889,6 +907,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 	if web.hostAdmin != nil {
 		r.hostAttachedWakeup = web.hostAdmin.hostAttached
 	}
+	r.hubPeer = web.schedules.operations.hubPeer
 	// Bind the host-management event recorder the same way: the sshconn
 	// manager fires lifecycle events, and the host rows retain attach state
 	// from them.

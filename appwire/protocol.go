@@ -171,6 +171,7 @@ var Methods = []MethodSpec{
 	{MethodRuntimeSessionUnwatch, SessionRuntimeRequest{}, EmptyResponse{}, ScopeConnection, "Private reverse request, detaches one Manager observation lease from its bound connection."},
 	{MethodRuntimeSessionCancel, SessionRuntimeCancel{}, EmptyResponse{}, ScopeConnection, "Private reverse request, cancels the identified negative requestId on this authenticated binding. Available at operation capacity, completed calls are no-ops."},
 	{MethodHubSessionToolsInput, SessionToolsInput{}, json.RawMessage{}, ScopeHub, "Private identified bridge input for a bound Manager; its fixed method and target are admitted by the hosting hub, not arbitrary remote RPC."},
+	{MethodHubSessionToolsPeer, SessionOperationRequest{}, SessionOperationResponse{}, ScopeHub, "Private identified bridge request for the host's own sessions, limited to the peers and message operations."},
 	{MethodThreadList, ThreadListParams{}, ThreadListResponse{}, ScopeBoth, "Lists threads; the daemon returns its single session."},
 	{MethodThreadRead, ThreadReadParams{}, ThreadReadResponse{}, ScopeBoth, "Reads one thread and optionally subscribes to its live updates; includeTurns returns the newest bounded atomic projected items, and itemLimit caps items."},
 	{MethodThreadHistoryRead, ThreadReadParams{}, ThreadHistoryReadResponse{}, ScopeBoth, "Reads history with branch-derived serving facts, the served view's execution frontier and serving instance identity. Older sources omit unavailable facts rather than guessing."},

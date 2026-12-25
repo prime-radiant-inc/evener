@@ -317,13 +317,21 @@ func TestLocalThreadCreatedAt(t *testing.T) {
 	}
 }
 
-// TestLocalThreadTitle covers the localThreadTitle helper.
+// TestLocalThreadTitle pins a thread's title: its name, else its preview,
+// else its session id.
 func TestLocalThreadTitle(t *testing.T) {
-	if got := localThreadTitle(appwire.Thread{}); got != "" {
-		t.Fatalf("empty thread title should be empty, got %q", got)
-	}
-	if got := localThreadTitle(appwire.Thread{Name: "My Thread"}); got != "My Thread" {
-		t.Fatalf("Name='My Thread' should return 'My Thread', got %q", got)
+	for _, tc := range []struct {
+		thread appwire.Thread
+		want   string
+	}{
+		{appwire.Thread{}, ""},
+		{appwire.Thread{SessionID: "sid"}, "sid"},
+		{appwire.Thread{Preview: "prev", SessionID: "sid"}, "prev"},
+		{appwire.Thread{Name: "Named", Preview: "prev"}, "Named"},
+	} {
+		if got := localThreadTitle(tc.thread); got != tc.want {
+			t.Errorf("title of %+v = %q, want %q", tc.thread, got, tc.want)
+		}
 	}
 }
 
@@ -343,27 +351,26 @@ func TestFirstLocalNonEmpty(t *testing.T) {
 	}
 }
 
-// TestCompareLocalOrderText covers the compareLocalOrderText helper.
+// TestCompareLocalOrderText pins the order of names: trimmed, ignoring case,
+// with the exact text breaking a tie.
 func TestCompareLocalOrderText(t *testing.T) {
-	if got := compareLocalOrderText("", ""); got != 0 {
-		t.Fatalf("both empty should return 0, got %d", got)
-	}
-	// Empty string sorts before non-empty
-	if got := compareLocalOrderText("a", ""); got <= 0 {
-		t.Fatalf("non-empty vs empty should return > 0, got %d", got)
-	}
-	if got := compareLocalOrderText("", "b"); got >= 0 {
-		t.Fatalf("empty vs non-empty should return < 0, got %d", got)
-	}
-	if got := compareLocalOrderText("abc", "abc"); got != 0 {
-		t.Fatalf("equal strings should return 0, got %d", got)
-	}
-	if got := compareLocalOrderText("abc", "abd"); got >= 0 {
-		t.Fatalf("abc < abd should return < 0, got %d", got)
-	}
-	// Case-insensitive comparison first, then case-sensitive
-	if got := compareLocalOrderText("ABC", "abc"); got == 0 {
-		t.Fatal("ABC vs abc: case-insensitive equal, then case-sensitive should differ")
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"", "", 0},
+		{"", "b", -1},
+		{"abc", "abc", 0},
+		{" same ", "same", 0},
+		{"apple", "Banana", -1},
+		{"Apple", "apple", -1},
+	} {
+		if got := compareLocalOrderText(tc.a, tc.b); got != tc.want {
+			t.Errorf("compare(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+		if got := compareLocalOrderText(tc.b, tc.a); got != -tc.want {
+			t.Errorf("compare(%q, %q) = %d, want %d", tc.b, tc.a, got, -tc.want)
+		}
 	}
 }
 

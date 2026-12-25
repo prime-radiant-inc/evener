@@ -169,6 +169,12 @@ public final class AppModel {
             self?.withdrawNotifications { SessionEventID($0)?.hub == id }
             await cache.purge(hubID: id)
         }
+        // The Board and the notification record are saved by hub, so they stay
+        // as they are. The old connection stops before its history is handed on.
+        hubs.carrySavedHistory = { [weak self] old, new in
+            if self?.hub?.hub.id == old.id { self?.replaceHub(with: nil) }
+            await cache.carry(from: old, to: new)
+        }
         router.selectionChanged = { [weak self] ref in self?.hub?.show(ref) }
         dependencies.notifications?.opened = { [weak self] target in self?.open(target) }
     }

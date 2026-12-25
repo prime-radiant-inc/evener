@@ -1435,7 +1435,7 @@ func TestAuth_OpenAI_Logout_ClearsStoredFileKey(t *testing.T) {
 	if !resp.Removed || resp.Status.ActiveSource != "none" {
 		t.Fatalf("resp=%+v, want removed + source none", resp)
 	}
-	if v, _ := store.Get("openai"); v != "" {
+	if v, _ := store.Get("openai-codex"); v != "" {
 		t.Errorf("file key still present: %q", v)
 	}
 }
