@@ -1,30 +1,17 @@
-# Union (test track + fuzz track) whole-module statement-coverage floors, plus
-# the frontend line-coverage row.
+# Coverage floors per area: the "tests" column of make coverage.
 # Managed by scripts/coverage/coverage-floor.sh --bless. Raised upward only;
 # a downward reset (basis change, not a regression) is a hand edit.
 #
 # The numbers are what a full run measured on the Linux CI runner. macOS runs
 # read a little differently, because some code and some tests are per platform.
 #
-# This is how much of each module ANY deterministic test reaches. The union of
-# the two Go tracks matters because each alone understates: the gate's
-# -run '^(Test|Example)' filter excludes every fuzz target, and this repo keeps
-# whole families of behavioural checks in `check*` functions that only a native
-# "program" fuzz target calls.
-#
 # The rows are a report, not a target to force. 100% is not reachable
-# everywhere: identifier carries defensive branches no input can enter, such as
-# ValidateProjectID's base62 suffix loop, unreachable because the preceding
-# character loop already restricts the value to alphanumerics and hyphen while
-# the suffix sits after the last hyphen. Those are left in place as defence
-# rather than contorted around for a percentage.
-. 88.9
-agent 91.4
-auth 94.0
-envvars 60.0
-execsupport 83.4
-fuzz 99.9
-identifier 95.5
-invariant 100.0
-llm 95.5
-web 97.1
+# everywhere: some branches are defences no input can enter, and those stay as
+# they are rather than being contorted around for a percentage.
+agent 90.9
+cli-server 88.9
+client 97.8
+hub 89.6
+llm 94.9
+small-modules 93.2
+web 96.8

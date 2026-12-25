@@ -319,17 +319,21 @@ export default defineConfig({
         "src/**/*.test.{ts,tsx}",
         "src/**/*.d.ts",
         `${appwirePackageDir}/**/*.test.{ts,tsx}`,
-        // Fixture and harness modules exist to feed tests, and scoring them
-        // measures the test rig rather than the app. The package's testing/
-        // directory holds the fake client, fake socket and stream harnesses
-        // the suites drive.
+        // Fixtures, harnesses, the setup file and its guards exist to feed
+        // tests, and scoring them measures the test rig rather than the app.
+        // They are named by the conventions they follow, so a new helper is
+        // left out without an entry here.
         `${appwirePackageDir}/fixtures/**`,
         `${appwirePackageDir}/testing/**`,
-        "src/testSetup.ts",
-        // Test rigging, and the one-line reload seam every test spies on so
-        // no test can execute it: both would only ever score 0%.
-        "src/storageTestUtils.ts",
-        "src/resizeObserverTestUtils.ts",
+        `${appwirePackageDir}/state/mutation/testing.ts`,
+        `${appwirePackageDir}/**/*TestUtils.ts`,
+        "src/**/testing/**",
+        "src/**/*TestUtils.{ts,tsx}",
+        "src/**/*.testFixture.ts",
+        "src/**/*.testSupport.ts",
+        "src/test[A-Z]*.ts",
+        // The one-line reload seam every test spies on, so no test can execute
+        // it.
         "src/shell/pageReload.ts",
         // A benchmark is not run by `vitest run`, so counting it only ever
         // reports 0% for code no test was ever meant to execute.
@@ -341,8 +345,8 @@ export default defineConfig({
         "src/dev/**",
       ],
       reportsDirectory: "coverage",
-      // json-summary is what scripts/coverage/coverage-floor.sh's web row
-      // reads;
+      // json-summary is what scripts/coverage/coverage-floor.sh's web and
+      // client rows read;
       // text-summary keeps the terminal readable; html is for reading a miss.
       reporter: ["text-summary", "json-summary", "html"],
       // Report even on failure so the html report is there to read beside a
