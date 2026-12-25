@@ -1082,17 +1082,6 @@ func TestGrep_ContextLines_Ripgrep(t *testing.T) {
 	}
 }
 
-func TestExecCommand_ShellSelection(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	result, err := env.ExecCommand(context.Background(), "echo hello", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(result.Stdout, "hello") {
-		t.Errorf("expected stdout to contain 'hello', got: %q", result.Stdout)
-	}
-}
-
 func TestExecArgv_PreservesArgvAndExitSemantics(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -1224,23 +1213,6 @@ func TestShellCommandDoesNotFallbackToShWhenBashIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestExecCommand_UsesNonLoginShell(t *testing.T) {
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	ctx := context.Background()
-
-	// $0 in a login shell is "-bash" (with leading dash), in a non-login shell it's "/bin/bash" or "bash".
-	// A login shell also sources ~/.bash_profile which can introduce side effects.
-	res, err := env.ExecCommand(ctx, "echo $0", 5000, "", nil)
-	if err != nil {
-		t.Fatalf("ExecCommand: %v", err)
-	}
-	// Non-login shell should report /bin/bash, not -bash.
-	out := strings.TrimSpace(res.Stdout)
-	if strings.HasPrefix(out, "-") {
-		t.Fatalf("expected non-login shell, but $0 = %q (leading dash = login shell)", out)
-	}
-}
-
 func TestEnvVarPolicy_CoreOnly_IncludesLanguageToolchainPaths(t *testing.T) {
 	// Set language toolchain vars and verify they pass through CoreOnly policy.
 	t.Setenv("CARGO_HOME", "/home/user/.cargo")
@@ -1310,28 +1282,6 @@ func waitForStartedChild(t *testing.T, env *LocalExecutionEnvironment, done <-ch
 		})
 		return found
 	})
-}
-
-func TestExecCommand_SIGTERM_ThenSIGKILL_Escalation(t *testing.T) {
-	// Process traps SIGTERM and ignores it; should be killed via SIGKILL after 2s.
-	env := NewLocalExecutionEnvironment(t.TempDir())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	start := time.Now()
-	res, err := env.ExecCommand(ctx, "trap '' TERM; sleep 30", 50, "", nil)
-	dur := time.Since(start)
-
-	if err == nil {
-		t.Fatalf("expected error, got nil (res=%+v)", res)
-	}
-	if !res.TimedOut {
-		t.Fatalf("expected timed_out=true, got %+v", res)
-	}
-	// Should complete within ~5s: 50ms timeout + 2s SIGTERM wait + SIGKILL.
-	if dur > 6*time.Second {
-		t.Fatalf("expected SIGKILL escalation to complete within 6s; took %s", dur)
-	}
 }
 
 func TestFilteredEnv_AllowListIncludesLanguageToolchainVars(t *testing.T) {

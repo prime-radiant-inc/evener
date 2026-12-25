@@ -83,6 +83,11 @@ type testConfig struct {
 	// Tests use it to move the active turn across that window. Nil in
 	// production.
 	interruptSampled func()
+
+	// compactionRequestWaiting observes a compaction request once it waits for
+	// the session's running compaction. Whether a request joined that one or
+	// came too late cannot be told from outside. Nil in production.
+	compactionRequestWaiting func()
 	// restoredTranscriptAttached observes a restored session whose transcript is
 	// attached, before the restore records anything in it. Tests swap the writer
 	// there for one on a disk that refuses the restore's own entries. Nil in
@@ -280,10 +285,6 @@ type testConfig struct {
 	// execToolCheckpoint observes deterministic dispatch boundaries. Nil is a
 	// no-op; fuzz tests use it to transition the session to closing without races.
 	execToolCheckpoint func(string)
-
-	// appendCompactionTurn injects transcript append failures. Nil preserves the
-	// session transcript writer.
-	appendCompactionTurn func(schema.Turn) error
 
 	// beforeHistoryRepairPublish observes the boundary immediately before an
 	// orphaned-tool-result repair publishes to s.history. Tests use it only to

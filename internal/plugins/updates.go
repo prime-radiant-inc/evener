@@ -114,7 +114,7 @@ func (m *Manager) CheckUpdates(ctx context.Context) error {
 			// refreshed clone, without a network call: Upgrade copies its
 			// folder again when the clone's tree at that folder changed.
 			root := m.catalogRoot(ref)
-			lookup = func() (string, error) { return sourcePathTree(checkCtx, root, src.Path) }
+			lookup = func() (string, error) { return gitPathTree(checkCtx, root, src.Path) }
 		case gitRemoteURL(src) != "":
 			lookup = func() (string, error) { return remoteHead(checkCtx, src) }
 		default:
@@ -252,14 +252,14 @@ func (m *Manager) fastForwardMarketplace(ctx context.Context, name, dir string) 
 		return err
 	}
 	defer releaseClone()
-	before, err := marketplaceGitHeadSHA(ctx, dir)
+	before, err := gitHeadSHA(ctx, dir)
 	if err != nil {
 		return err
 	}
 	if err := marketplaceGitFastForward(ctx, dir); err != nil {
 		return err
 	}
-	after, err := marketplaceGitHeadSHA(ctx, dir)
+	after, err := gitHeadSHA(ctx, dir)
 	if err != nil {
 		return err
 	}

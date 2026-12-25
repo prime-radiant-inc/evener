@@ -690,9 +690,10 @@ function NavigationRail({
     projectWireOrder,
   );
   // A hydrated project with archived sessions loads its archived list. A
-  // loaded list refetches when the navigation count moves to a total the list
-  // does not hold: rows were archived or unarchived elsewhere (another client,
-  // the CLI, age). Reacting only to a move keeps two counts that disagree from
+  // stale list refetches; one marked stale while it loads refetches once the
+  // answer lands. A loaded list also refetches when the navigation count moves
+  // to a total the list does not hold: rows were archived or unarchived
+  // elsewhere (another client, the CLI, age). Reacting only to a move keeps two counts that disagree from
   // refetching without end, and a list an action already refreshed holds the
   // new total, so it is not fetched twice.
   const archivedCountsSeen = useRef(new Map<string, number>());
@@ -710,7 +711,7 @@ function NavigationRail({
       archivedCountsSeen.current.set(key, total);
       if (!list) {
         if (total > 0) void refreshArchivedList(project.catalog, projectKey);
-      } else if (countMoved && (!list.loaded || list.total !== total)) {
+      } else if (list.stale || (countMoved && (!list.loaded || list.total !== total))) {
         void refreshArchivedList(project.catalog, projectKey);
       }
     }
