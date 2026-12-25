@@ -1236,10 +1236,12 @@ is not known does every check run, and the verdict says why in one word:
 main: GitHub's answers about the runs that have ended, so that a judge asks only
 about the few that are newer. It keeps a failure for 30 days, and GitHub keeps
 the last index as long, so a quiet spell forgets none. It is taken only
-from a run that GitHub says was started by a push to this repository's `main`,
-so a run elsewhere can leave whatever it likes. When there is none, the next run
-on main begins one with the runs of the last 72 hours. Main's run leaves an index
-even when it cannot make its own record.
+from a run that GitHub says was started by a push to this repository's `main`
+and whose commit `main` holds, because the push of a tag called `main` looks the
+same but for that. A run elsewhere can leave whatever it likes. When GitHub does
+not say whether `main` holds the commit, every check runs. When there is no
+index, the next run on main begins one with the runs of the last 72 hours. Main's
+run leaves an index even when it cannot make its own record.
 
 **The records.** The last line of a `gate-shadow-record` log, and of its summary,
 is `gate-shadow ` and the record as JSON. This adds up those of a period, by the
@@ -1299,6 +1301,7 @@ pass expires and why the shadow comes first.
 | A lane runs tests of another lane's package | `TestTheSandboxPackageRunsTheRootTestLane` |
 | A symbolic link, a submodule or a file's mode | `TestEveryLaneReadsWhatALinkLeadsTo`, `TestEveryLaneReadsASubmodulesCommit`, `TestAChangedModeCountsAgainstAResult` |
 | A run of a fork, of another workflow or of a pull request claims a pass | `TestOnlyTheRepositorysOwnRunsProve`, `TestOnlyMainsOwnRunLeavesAnIndex` |
+| A tag called `main` is pushed, and GitHub names its run as it does main's | `TestOnlyMainsOwnRunLeavesAnIndex` |
 | A tree changes the workflow, the scripts or the gate's rules | `TestATreeWithItsOwnMachineryReusesNothing` |
 | A tree changes the gate so that it no longer looks at that | open; the gate must be built from main's commit |
 | Part of a matrix has not passed, or two jobs share a name | `TestALaneSplitIntoPartsNeedsEveryPart`, `TestAWorkflowWhereTwoJobsShareALanesNameIsNotJudged` |

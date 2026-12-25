@@ -103,6 +103,11 @@ func (g github) latestIndex(c *cost) (x index, commit string, err error) {
 		if err == nil && data == nil {
 			continue
 		}
+		if isOnMain, err := g.isOnMain(run.HeadSHA); err != nil {
+			return index{}, "", err
+		} else if !isOnMain {
+			continue
+		}
 		commit = cmp.Or(commit, run.HeadSHA)
 		if err == nil {
 			x, err = readIndex(data)

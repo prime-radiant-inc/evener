@@ -100,6 +100,10 @@ const (
 	rateLimit     = "rate_limit"
 )
 
+func comparedToMain(o *observed) string {
+	return "compare/" + o.Run.HeadSHA + "...refs/heads/main?per_page=1"
+}
+
 func jobsOf(o *observed) string {
 	return fmt.Sprintf("actions/runs/%d/jobs?filter=all&per_page=100", o.Run.ID)
 }
@@ -115,6 +119,7 @@ func (s *githubStub) answers() {
 			onMain = append(onMain, o.Run)
 		}
 		answers[fmt.Sprintf("actions/runs/%d", o.Run.ID)] = o.Run
+		answers[comparedToMain(o)] = map[string]string{"status": "ahead"}
 		answers[jobsOf(o)] = map[string]any{"total_count": len(o.Jobs), "jobs": o.Jobs}
 		artifacts := []map[string]any{}
 		if index, ok := s.indexes[o.Run.ID]; ok {
@@ -472,6 +477,18 @@ func TestOnlyMainsOwnRunLeavesAnIndex(t *testing.T) {
 			t.Errorf("the index of a run %s: refused %q, reused %q", name, v.Refused, v.decided(reused))
 		}
 		*main = own
+	}
+
+	// GitHub calls a run by a tag's name as it does by a branch's.
+	for status, want := range map[string]string{"identical": "", "ahead": "", "behind": noIndex, "diverged": noIndex, "": githubFailed} {
+		s.overrides[comparedToMain(main)] = map[string]string{"status": status}
+		if v := run.judge(); v.Refused != want {
+			t.Errorf("main is %s of the commit of a push to a branch or tag called main: refused %q, want %q", status, v.Refused, want)
+		}
+	}
+	s.overrides[comparedToMain(main)] = nil
+	if v := run.judge(); v.Refused != githubFailed {
+		t.Errorf("GitHub does not say whether the commit is on main: refused %q", v.Refused)
 	}
 }
 

@@ -60,8 +60,8 @@ func (r apiRun) proves(repository string) bool {
 	return r.isOwn(repository) && slices.Contains(provingEvents, r.Event)
 }
 
-// isMains reports whether the run tested the main branch, and so may keep the
-// index.
+// isMains reports whether the run says it tested the main branch, and so may
+// keep the index if its commit isOnMain.
 func (r apiRun) isMains(repository string) bool {
 	return r.isOwn(repository) && r.Event == "push" && r.HeadBranch == "main"
 }
@@ -156,6 +156,25 @@ func (g github) read(into any, endpoint string) error {
 		return err
 	}
 	return refuse(githubFailed, json.Unmarshal(data, into))
+}
+
+// isOnMain reports whether main holds the commit. A run started by a push of a
+// tag gives the tag's name for its branch, and that may be main as well.
+func (g github) isOnMain(commit string) (bool, error) {
+	var comparison struct {
+		// Status says how main stands to the commit.
+		Status string `json:"status"`
+	}
+	if err := g.read(&comparison, "compare/"+commit+"...refs/heads/main?per_page=1"); err != nil {
+		return false, err
+	}
+	switch comparison.Status {
+	case "ahead", "identical":
+		return true, nil
+	case "behind", "diverged":
+		return false, nil
+	}
+	return false, refuse(githubFailed, fmt.Errorf("main is %q of %s", comparison.Status, commit))
 }
 
 // quota asks how much may still be asked, which itself is free.
