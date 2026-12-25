@@ -1,0 +1,16 @@
+--- a/mobile-native/src/conversation/state/conversation.ts
++++ b/mobile-native/src/conversation/state/conversation.ts
+@@ -2321,13 +2321,6 @@
+ 						set(commitBase);
+ 					}
+ 					if (get().latestReadState === "ready") retireDeliveredPromotes();
+-					if (mergesHeldHistory && !fallback && !deltaOnly && changes === undefined) {
+-						// A resume is still opening here, so the operation binding is not
+-						// there to be captured.
+-						const current = () =>
+-							entryEpoch === bindingEpoch && get().conversationGeneration === gen && token === rehydrateToken;
+-						rereadUnfinished(service, current, oldestConnectedPosition(conversation), olderCursor).catch(() => {});
+-					}
+ 				} catch (err) {
+ 					// R1: failure may set error only if error/page/mutation owners all
+ 					// remain unchanged. Check binding epoch, generation, token, page
