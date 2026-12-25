@@ -638,8 +638,7 @@ func TestNameSessionFromTextReturnsTheProviderFailure(t *testing.T) {
 	s.cfg.LLMSleep = func(context.Context, time.Duration) error { return nil }
 	s.cfg.testOnly.namerClient = client
 	err := s.nameSessionFromText(context.Background(), sessionNameSourcePrompt, "fail")
-	var providerErr llm.Error
-	if !errors.As(err, &providerErr) {
+	if _, ok := errors.AsType[llm.Error](err); !ok {
 		t.Fatalf("nameSessionFromText error = %v, want the provider's llm.Error", err)
 	}
 	if s.naming.value != "" {
