@@ -46,7 +46,8 @@ func parityResumeFixture(t *testing.T, register func(daemon *appserver.Server)) 
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 			if req.SessionID != sessionID || req.StateDir != stateDir || req.WorkingDir != workingDir {
-				t.Fatalf("resume request=%+v", req)
+				t.Errorf("resume request=%+v", req)
+				return rendezvous.Entry{}, errCallbackCheckFailed
 			}
 			calls++
 			entry := rendezvous.Entry{
@@ -87,7 +88,8 @@ func TestHubRPCThreadClearResumesPastThread(t *testing.T) {
 		})
 		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadClear, func(_ context.Context, params appwire.ThreadClearParams) (appwire.ThreadClearResponse, error) {
 			if params.Ref != "local:"+sessionID {
-				t.Fatalf("clear ref=%q", params.Ref)
+				t.Errorf("clear ref=%q", params.Ref)
+				return appwire.ThreadClearResponse{}, errCallbackCheckFailed
 			}
 			clearCalled = true
 			return appwire.ThreadClearResponse{Ref: params.Ref}, nil
@@ -132,7 +134,8 @@ func TestHubRPCThreadNameSetEditsPastThreadWithoutResume(t *testing.T) {
 		})
 		appserver.HandleTyped(daemon.Router(), appwire.MethodEvenerThreadNameSet, func(_ context.Context, params appwire.ThreadNameSetParams) (appwire.EmptyResponse, error) {
 			if params.Ref != "local:"+sessionID {
-				t.Fatalf("rename ref=%q", params.Ref)
+				t.Errorf("rename ref=%q", params.Ref)
+				return appwire.EmptyResponse{}, errCallbackCheckFailed
 			}
 			renamedTo = params.Name
 			return appwire.EmptyResponse{}, nil
@@ -186,7 +189,8 @@ func TestHubRPCGoalSetResumesPastThread(t *testing.T) {
 		})
 		appserver.HandleTyped(daemon.Router(), appwire.MethodGoalSet, func(_ context.Context, params appwire.GoalSetParams) (appwire.GoalSetResponse, error) {
 			if params.Ref != "local:"+sessionID {
-				t.Fatalf("goal ref=%q", params.Ref)
+				t.Errorf("goal ref=%q", params.Ref)
+				return appwire.GoalSetResponse{}, errCallbackCheckFailed
 			}
 			goalObjective = params.Objective
 			return appwire.GoalSetResponse{Started: true}, nil
@@ -233,7 +237,8 @@ func TestHubRPCNotesHumanSetResumesPastThread(t *testing.T) {
 		})
 		appserver.HandleTyped(daemon.Router(), appwire.MethodNotesHumanSet, func(_ context.Context, params appwire.NotesHumanSetParams) (appwire.NotesHumanSetResponse, error) {
 			if params.Ref != "local:"+sessionID {
-				t.Fatalf("notes ref=%q", params.Ref)
+				t.Errorf("notes ref=%q", params.Ref)
+				return appwire.NotesHumanSetResponse{}, errCallbackCheckFailed
 			}
 			noteText = params.Note
 			return appwire.NotesHumanSetResponse{Note: params.Note}, nil
@@ -280,7 +285,8 @@ func TestHubRPCUrlsRemoveResumesPastThread(t *testing.T) {
 		})
 		appserver.HandleTyped(daemon.Router(), appwire.MethodUrlsRemove, func(_ context.Context, params appwire.UrlsRemoveParams) (appwire.UrlsRemoveResponse, error) {
 			if params.Ref != "local:"+sessionID {
-				t.Fatalf("urls ref=%q", params.Ref)
+				t.Errorf("urls ref=%q", params.Ref)
+				return appwire.UrlsRemoveResponse{}, errCallbackCheckFailed
 			}
 			removedID = params.ID
 			return appwire.UrlsRemoveResponse{}, nil

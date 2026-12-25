@@ -716,7 +716,7 @@ func TestBootCompensationWithIntentClearedClearsWithoutResurrection(t *testing.T
 
 // TestRemovePurgesTheOutstandingTokenRow pins the live remove half: a removal
 // drops the host's outstanding token row with the commit, and leaves no
-// intent, compensation record or stash behind.
+// intent or compensation record behind.
 func TestRemovePurgesTheOutstandingTokenRow(t *testing.T) {
 	entry := pipelineEntry("keep", 2)
 	fixture := newPipelineFixture(t, []hostreg.Host{entry}, func(store *hostops.Store) {
@@ -735,9 +735,6 @@ func TestRemovePurgesTheOutstandingTokenRow(t *testing.T) {
 	if _, ok := m.opsStore().Compensation("keep"); ok {
 		t.Fatal("the committed removal left its compensation record open")
 	}
-	if names := pipelineStashSiblings(t, fixture.configPath); len(names) != 0 {
-		t.Fatalf("the committed removal left stashes behind: %v", names)
-	}
 	cfg, _ := readPipelineConfig(t, fixture.configPath)
 	if _, carried := cfg.PendingStoreSync["keep"]; carried {
 		t.Fatal("the committed removal left its intent in hub.toml")
@@ -747,18 +744,15 @@ func TestRemovePurgesTheOutstandingTokenRow(t *testing.T) {
 	}
 }
 
-// TestRemoveWithoutATokenRowCarriesNoIntentOrStash pins the no-op half: a
+// TestRemoveWithoutATokenRowCarriesNoIntent pins the no-op half: a
 // removal with no outstanding token row has nothing to sync, so it stages no
-// intent and leaves no stash behind.
-func TestRemoveWithoutATokenRowCarriesNoIntentOrStash(t *testing.T) {
+// intent.
+func TestRemoveWithoutATokenRowCarriesNoIntent(t *testing.T) {
 	entry := pipelineEntry("keep", 2)
 	fixture := newPipelineFixture(t, []hostreg.Host{entry}, nil)
 	m := fixture.manager(t)
 	if _, err := m.Remove(context.Background(), removeRequest(t, m, "keep")); err != nil {
 		t.Fatalf("Remove(keep): %v", err)
-	}
-	if names := pipelineStashSiblings(t, fixture.configPath); len(names) != 0 {
-		t.Fatalf("a removal with nothing to sync left a stash behind: %v", names)
 	}
 	cfg, _ := readPipelineConfig(t, fixture.configPath)
 	if len(cfg.PendingStoreSync) != 0 {
@@ -1102,23 +1096,21 @@ func TestMirrorHighWaterRaiseSurvivesALaterRemoval(t *testing.T) {
 	}
 }
 
-// TestRemovePrunesTheStashWhenTheStagedWriteFails pins the stash's cleanup on
-// the early failure paths: a removal whose staged write fails behind its rename
-// compensates and leaves no stash behind.
-func TestRemovePrunesTheStashWhenTheStagedWriteFails(t *testing.T) {
+// TestRemoveThatFailsToSyncItsWriteKeepsTheToken pins the token half of a
+// refused removal: the write failed behind its rename, the host is still here,
+// and so is the token its owner may be about to use.
+func TestRemoveThatFailsToSyncItsWriteKeepsTheToken(t *testing.T) {
 	entry := pipelineEntry("keep", 2)
-	var token hostops.Token
 	fixture := newPipelineFixture(t, []hostreg.Host{entry}, func(store *hostops.Store) {
-		token = pipelineToken(t, store, "keep", 2)
+		pipelineToken(t, store, "keep", 2)
 	})
 	m := fixture.manager(t)
-	_ = token
 	flakyHubTOMLDirSync(t, func(call int) bool { return call == 1 })
 	if _, err := m.Remove(context.Background(), removeRequest(t, m, "keep")); err == nil {
 		t.Fatal("Remove over a failing directory sync succeeded, want a refusal")
 	}
-	if _, err := os.Stat(hubTOMLStashPath(fixture.configPath, "test-key")); !os.IsNotExist(err) {
-		t.Fatal("the compensated staged write left its stash behind")
+	if _, ok := m.opsStore().OutstandingToken("keep"); !ok {
+		t.Fatal("the refused removal purged the host's outstanding token")
 	}
 }
 
@@ -1622,9 +1614,6 @@ func TestRemoveWithAConfiguredPathAndNoFilePurgesTokensLive(t *testing.T) {
 	}
 	if _, open := m.opsStore().Compensation("keep"); open {
 		t.Fatal("a removal with no hub.toml bytes armed a cross-file compensation")
-	}
-	if names := pipelineStashSiblings(t, fixture.configPath); len(names) != 0 {
-		t.Fatalf("the removal left a stash behind: %v", names)
 	}
 }
 

@@ -134,6 +134,9 @@ func TestControlPolicyGrantsRegistry(t *testing.T) {
 	if !isUnderAnyRoot(registry, ctrl.Spawned.WriteRoots) {
 		t.Errorf("control policy must grant the worktree registry %q writable: %v", registry, ctrl.Spawned.WriteRoots)
 	}
+	if !isUnderAnyRoot(registry, ctrl.FileTool.WriteRoots) {
+		t.Errorf("control policy must grant the file tools the worktree registry %q writable: %v", registry, ctrl.FileTool.WriteRoots)
+	}
 	// .git/config and hooks stay write-PROTECTED and must never be a write ROOT in
 	// their own right (the enforcement layers re-deny them even nested under the
 	// writable main-repo root; keep the resolved set honest too).
@@ -353,4 +356,143 @@ func FuzzReRoot(f *testing.F) {
 			t.Fatalf("ReRoot(%q) retained source lane A write grant: %v", cwd, rerooted.FileTool.WriteRoots)
 		}
 	})
+}
+
+// TestResolvedPolicyRetainsItsRequestAndHost: a resolved policy reports the
+// request and probed host binary it came from, matching its backend, so a
+// wrapper can be rebuilt from it alone.
+func TestResolvedPolicyRetainsItsRequestAndHost(t *testing.T) {
+	t.Parallel()
+	dir := clean(t.TempDir())
+	for _, tc := range []struct {
+		name string
+		mode Mode
+		host HostFacts
+		want string
+	}{
+		{"bwrap", ModeWorkspaceWrite, bwrapHost(), bwrapHost().BwrapPath},
+		{"seatbelt", ModeRestricted, darwinSeatbeltHost(), darwinSeatbeltHost().SandboxExecPath},
+		{"off", ModeOff, bwrapHost(), ""},
+	} {
+		rp := mustResolve(t, SandboxPolicy{Mode: tc.mode, Network: new(true)}, tc.host, dir)
+		if rp.Inputs().Mode != tc.mode {
+			t.Errorf("%s: Inputs().Mode = %v, want %v", tc.name, rp.Inputs().Mode, tc.mode)
+		}
+		if got := rp.HostBinaryPath(); got != tc.want {
+			t.Errorf("%s: HostBinaryPath() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := mustResolve(t, SandboxPolicy{Mode: ModeReadOnly, Network: new(true)}, bwrapHost(), dir).HostBwrapPath(); got != bwrapHost().BwrapPath {
+		t.Errorf("HostBwrapPath() = %q, want %q", got, bwrapHost().BwrapPath)
+	}
+}
+
+// TestHandBuiltEnforcedPolicyRefusesToMove: an enforced policy that did not come
+// from Resolve has no request to re-resolve, so re-rooting it, deriving its
+// control variant, or re-rooting a wrapper around it all fail closed rather than
+// carry the source roots over.
+func TestHandBuiltEnforcedPolicyRefusesToMove(t *testing.T) {
+	t.Parallel()
+	handBuilt := &ResolvedPolicy{Mode: ModeRestricted}
+	if _, err := handBuilt.ReRoot("/lane"); err == nil {
+		t.Error("ReRoot accepted a policy with no retained request")
+	}
+	if _, err := handBuilt.ControlPolicy("/main"); err == nil {
+		t.Error("ControlPolicy accepted a policy with no retained request")
+	}
+	wrapper, err := NewWrapper(ResolvedPolicy{Mode: ModeRestricted, Backend: BackendBwrap}, "/usr/bin/bwrap", "/tmp/s")
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+	if _, err := wrapper.ReRoot("/lane"); err == nil {
+		t.Error("Wrapper.ReRoot accepted a policy with no retained request")
+	}
+}
+
+// TestControlPolicyWithoutWritesToWiden: nothing is derived for no policy, off
+// stays unenforced, and a non-git workspace has no registry to grant.
+func TestControlPolicyWithoutWritesToWiden(t *testing.T) {
+	t.Parallel()
+	var none *ResolvedPolicy
+	if got, err := none.ControlPolicy("/main"); err != nil || got != nil {
+		t.Errorf("nil ControlPolicy = (%v, %v), want (nil, nil)", got, err)
+	}
+	dir := clean(t.TempDir())
+	off := mustResolve(t, SandboxPolicy{Mode: ModeOff}, bwrapHost(), dir)
+	if got, err := off.ControlPolicy(dir); err != nil || got == nil || got.Enforced() {
+		t.Errorf("off ControlPolicy = (%+v, %v), want an unenforced policy", got, err)
+	}
+	plain := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), dir)
+	got, err := plain.ControlPolicy(dir)
+	if err != nil || got == nil {
+		t.Fatalf("non-git ControlPolicy = (%v, %v)", got, err)
+	}
+	if got.Git.CommonDir != "" {
+		t.Errorf("non-git ControlPolicy CommonDir = %q, want none", got.Git.CommonDir)
+	}
+}
+
+// TestReRootAndControlPolicyRefuseAnUnclassifiableTarget: the refusal a target
+// that cannot be classified produces reaches every re-rooting entry point, typed.
+func TestReRootAndControlPolicyRefuseAnUnclassifiableTarget(t *testing.T) {
+	t.Parallel()
+	dir := clean(t.TempDir())
+	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), dir)
+	wrapper, err := NewWrapper(rp, rp.HostBinaryPath(), "/tmp/s")
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+	bad := clean(t.TempDir())
+	if err := os.WriteFile(filepath.Join(bad, ".git"), []byte("gitdir: /nonexistent/not-a-worktree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, controlErr := rp.ControlPolicy(bad)
+	_, wrapperErr := wrapper.ReRoot(bad)
+	for name, err := range map[string]error{"ControlPolicy": controlErr, "Wrapper.ReRoot": wrapperErr} {
+		if _, ok := errors.AsType[*RefusalError](err); !ok {
+			t.Errorf("%s onto an unclassifiable target = %v, want a *RefusalError", name, err)
+		}
+	}
+}
+
+// TestWrapperReRootAndWithPolicyKeepBinaryAndScratch: a re-rooted or re-policied
+// wrapper confines to the new policy but keeps the probed binary and the
+// session's scratch directory; a nil wrapper stays nil; a non-enforcing policy
+// is refused.
+func TestWrapperReRootAndWithPolicyKeepBinaryAndScratch(t *testing.T) {
+	t.Parallel()
+	laneA, laneB := clean(t.TempDir()), clean(t.TempDir())
+	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, bwrapHost(), laneA)
+	const scratch = "/tmp/evener-session"
+	wrapper, err := NewWrapper(rp, rp.HostBinaryPath(), scratch)
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+
+	rerooted, err := wrapper.ReRoot(laneB)
+	if err != nil || rerooted == nil {
+		t.Fatalf("Wrapper.ReRoot = (%v, %v)", rerooted, err)
+	}
+	if rerooted.Policy().Git.WorktreeRoot != laneB || rerooted.SessionTmp() != scratch {
+		t.Errorf("re-rooted wrapper = root %q scratch %q, want %q %q", rerooted.Policy().Git.WorktreeRoot, rerooted.SessionTmp(), laneB, scratch)
+	}
+	if argv := rerooted.Wrap([]string{"/bin/true"}, laneB); argv[0] != rp.HostBinaryPath() {
+		t.Errorf("re-rooted wrapper launches %q, want %q", argv[0], rp.HostBinaryPath())
+	}
+
+	swapped, err := wrapper.WithPolicy(rp)
+	if err != nil || swapped == nil || swapped.SessionTmp() != scratch {
+		t.Fatalf("Wrapper.WithPolicy = (%v, %v)", swapped, err)
+	}
+	if _, err := wrapper.WithPolicy(ResolvedPolicy{Backend: BackendNone}); err == nil {
+		t.Error("Wrapper.WithPolicy accepted a non-enforcing policy")
+	}
+
+	var none *Wrapper
+	if got, err := none.ReRoot(laneB); err != nil || got != nil {
+		t.Errorf("nil Wrapper.ReRoot = (%v, %v), want (nil, nil)", got, err)
+	}
+	if got, err := none.WithPolicy(rp); err != nil || got != nil {
+		t.Errorf("nil Wrapper.WithPolicy = (%v, %v), want (nil, nil)", got, err)
+	}
 }

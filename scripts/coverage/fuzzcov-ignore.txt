@@ -40,3 +40,4 @@ primeradiant.com/evener/dst/cmd/dstrecall  # dev command that counts which undon
 primeradiant.com/evener/dst/globals  # source rewriter behind the crash simulator's build; names toml.Decode in a table and decodes nothing, so it is not a shipped runtime decode surface
 primeradiant.com/evener/dst/globals/cmd/dstglobals  # command-line entry point of that rewriter; decodes only configuration files a developer passes to it, so it is not a shipped runtime decode surface
 primeradiant.com/evener/dst/sim  # the crash simulator itself (build tag dst); decodes its own plans and what its own client hosts and daemons send, so it is not a shipped runtime decode surface
+primeradiant.com/evener/dst/tally  # running totals of the crash simulator's searches; decodes only the seed ranges its own runs wrote, so it is not a shipped runtime decode surface

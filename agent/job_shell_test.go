@@ -56,12 +56,16 @@ func shellDoneChannel(jm *jobManager, jobID string) (<-chan struct{}, bool) {
 // job from jm.running before it resolves the stable-delegate receipt, enqueues
 // the owner notification and closes done, so absence from the running map is
 // not a finish signal: a job that has already left it settles on its shell
-// receipt instead.
+// receipt and on the end of its notice emission instead. The emission spans
+// the output's close, which can still write into the job's directory.
 func waitForShellDone(t *testing.T, jm *jobManager, jobID string) {
 	t.Helper()
 	done, live := shellDoneChannel(jm, jobID)
 	if !live {
 		waitForShellReceiptResolved(t, jm, jobID)
+		testwait.Until(t, "job "+jobID+" to finish emitting its notices", func() bool {
+			return !jm.hasNoticeEmissionInFlight()
+		})
 		return
 	}
 

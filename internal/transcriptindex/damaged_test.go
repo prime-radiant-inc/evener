@@ -209,3 +209,78 @@ func TestADamagedIndexIsRebuiltFromTheTranscript(t *testing.T) {
 		})
 	}
 }
+
+// A live session's index is opened again for every read, so a handle that
+// meets damage while it covers new entries has to end it itself: a mark for the
+// next catch-up would be closed with the handle.
+func TestOpeningADamagedIndexThatHasToGrowRebuildsIt(t *testing.T) {
+	blank := func(t *testing.T, path string, slot uint64, size int64) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear(data[int64(slot)*size : (int64(slot)+1)*size])
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopen := func(t *testing.T, path, dir, build string) {
+		t.Helper()
+		x := openIndex(t, path, dir)
+		if x.build == build {
+			t.Error("the damaged build is still the live one")
+		}
+		assertAllWindows(t, x, path)
+	}
+
+	t.Run("item records counted after an interrupted extension", func(t *testing.T) {
+		fx := everything()
+		path, lines := writeHeaderOnly(t, fx)
+		_, second := firstInPlaceUpdatePair(t, fx)
+		appendBytes(t, path, joinLines(lines[:second]))
+		dir := t.TempDir()
+		x := openIndex(t, path, dir)
+		if x.meta.Items == 0 {
+			t.Fatal("no committed item to damage")
+		}
+		build := x.build
+		appendBytes(t, path, lines[second])
+		simulateKill(t)
+		if err := x.CatchUp(); err == nil || x.build != build {
+			t.Fatalf("the extension of build %q was not killed: %v", build, err)
+		}
+		testKillAfterRecordWrites = nil
+		appendBytes(t, path, joinLines(lines[second+1:]))
+		blank(t, filepath.Join(dir, build, itemsFile), 0, itemRecordSize)
+		reopen(t, path, dir, build)
+	})
+
+	t.Run("update records kept by a cut of the log", func(t *testing.T) {
+		previous := updateLogRecords
+		updateLogRecords = 4
+		t.Cleanup(func() { updateLogRecords = previous })
+		path, lines := writeHeaderOnly(t, everything())
+		x := openIndex(t, path, t.TempDir())
+		for _, line := range lines {
+			sound, damaged := filepath.Join(t.TempDir(), "sidecar"), filepath.Join(t.TempDir(), "sidecar")
+			for _, dir := range []string{sound, damaged} {
+				if err := os.CopyFS(dir, os.DirFS(x.dir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			build, log, updates := x.build, x.updatesName, x.meta.Updates
+			appendBytes(t, path, line)
+			catchUp(t, x)
+			// A handle that opens the sound copy has to cut the log as well:
+			// an entry that needs a full build reads no record back.
+			if y := openIndex(t, path, sound); y.build != build || y.updatesName == log {
+				continue
+			}
+			blank(t, filepath.Join(damaged, build, log), updates-1, updateRecordSize)
+			reopen(t, path, damaged, build)
+			return
+		}
+		t.Fatal("no entry made the index cut its update log")
+	})
+}

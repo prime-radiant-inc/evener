@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -779,7 +780,7 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 		// The delegate journal scan above is itself ctx-aware, but a root
 		// can have many stable delegates, and an eligible one costs a
 		// transcript file read (delegateTranscriptPathFromRef +
-		// readPendingDelegateAttention) — checking ctx only before the
+		// readExistingDelegateAttentionFold) — checking ctx only before the
 		// scan started would let this loop keep doing that work well after
 		// a caller has given up.
 		if err := ctx.Err(); err != nil {
@@ -810,15 +811,20 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
 				// The journal commits a delegate before its child's transcript
-				// has its header, so a file that is missing, or that has no
-				// complete header, holds no attention beyond the journal's; a
-				// restart closes such a delegate as not resumable. Any other
-				// read failure leaves its attention unknown.
-				pendingIDs, err := readPendingDelegateAttention(transcriptPath, childSessionID)
-				if err != nil {
+				// exists, so a child that never had one owes no attention beyond
+				// the journal's. Nor does one whose transcript has no complete
+				// header: the header is its first record. Any other missing or
+				// unreadable transcript leaves the attention unknown. The child is
+				// judged before the read, so one that starts in between is not
+				// mistaken for a lost one.
+				hadTranscript := delegateChildHadTranscript(stateDir, childSessionID, aggregate)
+				fold, err := readExistingDelegateAttentionFold(transcriptPath, childSessionID)
+				neverRecorded := errors.Is(err, transcript.ErrMissingHeader) ||
+					errors.Is(err, os.ErrNotExist) && !hadTranscript
+				if err != nil && !neverRecorded {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
-				for _, attentionID := range pendingIDs {
+				for _, attentionID := range fold.pendingIDs() {
 					if _, resolved := aggregate.ResolvedAttention[attentionID]; resolved {
 						continue
 					}
@@ -833,6 +839,23 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 		rows[id] = row
 	}
 	return rows, diagnostics, nil
+}
+
+// delegateChildHadTranscript reports whether a delegate's child counts as
+// having had a transcript. A child reports only after its input is recorded
+// there, and its metadata is saved after its transcript is created. A child
+// whose transcript could not be created is saved too, but its first input is
+// then refused and nothing of it runs. Metadata that cannot be looked at counts
+// as saved.
+func delegateChildHadTranscript(stateDir, childSessionID string, aggregate *delegatestore.Aggregate) bool {
+	if packet := aggregate.LatestPacket; packet != nil && packet.Kind == delegatestore.PacketReported {
+		return true
+	}
+	if outcome := aggregate.LatestOutcome; aggregate.Generation == 1 && outcome != nil && outcome.Reason == delegateInputPersistFailed {
+		return false
+	}
+	_, err := os.Stat(schema.SessionMetaPath(stateDir, childSessionID))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func activityRootIDFromMeta(sessionID string, meta schema.SessionMeta) string {
