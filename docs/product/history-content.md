@@ -800,7 +800,9 @@ and keeps the row's status, because the display can settle a row past its
 [recorded status](lifecycles.md#turn). Pins keep a body resident for a viewport,
 an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
-leaves the outline row readable and retries on the next demand. Fetched bodies
+leaves the outline row readable. An open disclosure
+[keeps asking](browser-data-flows.md#from-recorded-history-to-pixels);
+other rows ask again on their next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
 nothing the reader sees. Outline capture compares the accepted model with the
 previous accepted model, skipping shared turns and item arrays and queueing

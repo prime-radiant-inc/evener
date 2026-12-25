@@ -18,16 +18,22 @@ import {
   markItemIdentityOnly,
   markItemTextOmitted,
   parseMemoryContext,
+  WireError,
   wireItemToModel,
   withDisplay,
 } from "@evener/appwire-client";
+import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { hydrateThreadModel } from "../panes/session/transcript/bodyHydration";
 import {
+  BODY_HYDRATOR_BATCH_MS,
   BODY_HYDRATOR_MAX_BATCH,
   BODY_HYDRATOR_MAX_CONCURRENT,
   BODY_HYDRATOR_MAX_ITEMS,
+  BODY_HYDRATOR_MAX_PER_CONNECTION,
+  BODY_HYDRATOR_RETRY_MAX_MS,
+  BODY_HYDRATOR_RETRY_MS,
   BodyHydrator,
   layerHydratedItem,
   layerHydratedTurns,
@@ -635,6 +641,297 @@ describe("BodyHydrator", () => {
 
     expect(putBodies).toHaveBeenCalledTimes(2);
     expect(hydrator.bodyFor(request)?.text).toBe("REPLACED BODY");
+  });
+});
+
+describe("a body an open row wants", () => {
+  const FETCH = "evener/thread/history/items/fetch";
+  const LONG = 10 * BODY_HYDRATOR_RETRY_MAX_MS;
+  const open: BodyHydrator[] = [];
+
+  afterEach(() => {
+    for (const hydrator of open.splice(0)) hydrator.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  const row = (entry: number, version = entry + 1): ItemModel => ({
+    ...bodyOf(wireItem(entry, "", { version })),
+    bodyOmitted: true,
+  });
+  const served = (params: ThreadHistoryItemsFetchParams): ThreadHistoryItemsFetchResponse => ({
+    items: params.positions.map((position) => wireItem(position.entry)),
+  });
+  const refusal = () =>
+    new WireError("full", -32014, { evenerErrorInfo: "connectionBackpressure", retryDisposition: "none" });
+
+  /** A hub whose answers the test scripts, recording when each read arrives. */
+  function hub(answer: (params: ThreadHistoryItemsFetchParams) => unknown) {
+    const client = new FakeClient("ready");
+    const reads: { at: number; entries: number[] }[] = [];
+    client.on(FETCH, (params) => {
+      reads.push({ at: performance.now(), entries: params.positions.map((position) => position.entry) });
+      return answer(params) as ThreadHistoryItemsFetchResponse;
+    });
+    return { client, reads };
+  }
+
+  function session(client: FakeClient, ref = "ref_1"): BodyHydrator {
+    const hydrator = new BodyHydrator({ client, incarnation: "inc_1", ref });
+    open.push(hydrator);
+    return hydrator;
+  }
+
+  /** What a disclosure's effect does on open; the result closes it. */
+  function openRow(hydrator: BodyHydrator, item: ItemModel): () => void {
+    const key = item.transcriptKey ?? "";
+    hydrator.pin("disclosure", key);
+    hydrator.requestItems([item], "disclosure", true);
+    return () => hydrator.unpin("disclosure", key);
+  }
+
+  test("is asked for again with growing pauses until it arrives, then never again", async () => {
+    let failing = 8;
+    const { client, reads } = hub((params) => {
+      if (failing-- > 0) throw new Error("hub away");
+      return served(params);
+    });
+    const hydrator = session(client);
+    const arrived = vi.fn();
+    hydrator.subscribe(arrived);
+    openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(LONG);
+
+    expect(hydrator.bodyFor(row(1))?.text).toBe("BODY_1");
+    expect(arrived).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveLength(9);
+    const pauses = reads.slice(1).map((read, index) => read.at - (reads[index]?.at ?? 0));
+    expect(pauses[0]).toBe(BODY_HYDRATOR_RETRY_MS);
+    expect(pauses[1]).toBeGreaterThan(pauses[0] ?? 0);
+    expect(pauses).toEqual([...pauses].sort((a, b) => a - b));
+    expect(pauses.at(-1)).toBe(BODY_HYDRATOR_RETRY_MAX_MS);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(reads).toHaveLength(9);
+  });
+
+  test("a redraw neither shortens the pause nor asks twice", async () => {
+    const { client, reads } = hub(() => {
+      throw new Error("hub away");
+    });
+    const hydrator = session(client);
+    let close = openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(BODY_HYDRATOR_RETRY_MS / 2);
+    for (let redraw = 0; redraw < 5; redraw += 1) {
+      close();
+      close = openRow(hydrator, row(1));
+      hydrator.requestItems([row(1)], "overscan");
+      await vi.advanceTimersByTimeAsync(BODY_HYDRATOR_BATCH_MS);
+    }
+    expect(reads).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(BODY_HYDRATOR_RETRY_MS / 2);
+    expect(reads).toHaveLength(2);
+  });
+
+  test("a redraw during a read that fails waits out the pause with it", async () => {
+    let fail: (reason: Error) => void = () => {};
+    const { client, reads } = hub(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const hydrator = session(client);
+    const close = openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(0);
+    hydrator.requestItems([row(1)], "overscan");
+    fail(new Error("hub away"));
+    await vi.advanceTimersByTimeAsync(BODY_HYDRATOR_RETRY_MS - 1);
+    expect(reads).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toHaveLength(2);
+    close();
+  });
+
+  test("many open rows arrive in portions when the hub refuses reads beyond its limit", async () => {
+    let running = 0;
+    let peak = 0;
+    const { client, reads } = hub(async (params) => {
+      expect(params.positions.length).toBeLessThanOrEqual(BODY_HYDRATOR_MAX_BATCH);
+      if (running >= 1) throw refusal();
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return served(params);
+    });
+    const hydrator = session(client);
+    const rows = Array.from({ length: BODY_HYDRATOR_MAX_ITEMS }, (_, entry) => row(entry));
+    for (const item of rows) openRow(hydrator, item);
+    await vi.advanceTimersByTimeAsync(LONG);
+
+    expect(rows.filter((item) => hydrator.bodyFor(item) === undefined)).toEqual([]);
+    expect(peak).toBe(1);
+    const settled = reads.length;
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(reads).toHaveLength(settled);
+  });
+
+  test("sessions sharing a connection share its room, and every row is served", async () => {
+    let running = 0;
+    let peak = 0;
+    const { client } = hub(async (params) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return served(params);
+    });
+    const sessions = Array.from({ length: 3 * BODY_HYDRATOR_MAX_PER_CONNECTION }, (_, index) =>
+      session(client, `ref_${index}`),
+    );
+    for (const hydrator of sessions) openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(peak).toBe(BODY_HYDRATOR_MAX_PER_CONNECTION);
+    expect(sessions.every((hydrator) => hydrator.bodyFor(row(1)) !== undefined)).toBe(true);
+  });
+
+  test("a reconnect asks at once, whatever pause was running", async () => {
+    const { client, reads } = hub(served);
+    const hydrator = session(client);
+    client.emitStateChange("reconnecting");
+    openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(reads).toHaveLength(0);
+
+    const back = performance.now();
+    client.emitReady();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([{ at: back, entries: [1] }]);
+    expect(hydrator.bodyFor(row(1))?.text).toBe("BODY_1");
+  });
+
+  test("ends when the hub says it does not exist, until the row has a newer version", async () => {
+    let exists = false;
+    const { client, reads } = hub((params) =>
+      exists
+        ? { items: params.positions.map((position) => wireItem(position.entry, "NEW", { version: 9 })) }
+        : { items: [], missingPositions: params.positions },
+    );
+    const hydrator = session(client);
+    openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(LONG);
+    hydrator.requestItems([row(1)], "overscan");
+    client.emitReady();
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(reads).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    exists = true;
+    hydrator.requestItems([row(1, 9)], "disclosure", true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hydrator.bodyFor(row(1, 9))?.text).toBe("NEW");
+  });
+
+  test("stays wanted when the hub answers with an older version than the row shows", async () => {
+    let version = 2;
+    const { client, reads } = hub((params) => ({
+      items: params.positions.map((position) => wireItem(position.entry, `V${version}`, { version })),
+    }));
+    const hydrator = session(client);
+    openRow(hydrator, row(1, 3));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hydrator.bodyFor(row(1, 3))).toBeUndefined();
+    version = 3;
+    await vi.advanceTimersByTimeAsync(BODY_HYDRATOR_RETRY_MS);
+    expect(hydrator.bodyFor(row(1, 3))?.text).toBe("V3");
+    expect(reads).toHaveLength(2);
+  });
+
+  test("a row closed while pending asks nothing more, and asks at once when reopened", async () => {
+    const { client, reads } = hub(() => {
+      throw new Error("hub away");
+    });
+    const hydrator = session(client);
+    const close = openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    client.emitReady();
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(reads).toHaveLength(1);
+
+    openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toHaveLength(2);
+  });
+
+  test("a row closed while its read runs is not asked for again when that read fails", async () => {
+    let fail: (reason: Error) => void = () => {};
+    const { client, reads } = hub(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const hydrator = session(client);
+    const close = openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(0);
+    close();
+    fail(new Error("hub away"));
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(reads).toHaveLength(1);
+  });
+
+  test("a row closed during its cache lookup never reaches the hub", async () => {
+    const { client, reads } = hub(served);
+    let finish: (found: Map<string, CachedItemBody>) => void = () => {};
+    const port = fakePort({
+      getBodies: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    });
+    const hydrator = new BodyHydrator({ client, incarnation: "inc_1", port, hubScope: "hub", cacheKey: "key" });
+    open.push(hydrator);
+    const close = openRow(hydrator, row(1));
+    close();
+    finish(new Map());
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(reads).toHaveLength(0);
+  });
+
+  test("a row open in two panes stays wanted when one of them closes it", async () => {
+    let failing = true;
+    const { client } = hub((params) => {
+      if (failing) throw new Error("hub away");
+      return served(params);
+    });
+    const hydrator = session(client);
+    const closeFirst = openRow(hydrator, row(1));
+    openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(0);
+    closeFirst();
+    failing = false;
+    await vi.advanceTimersByTimeAsync(BODY_HYDRATOR_RETRY_MS);
+    expect(hydrator.bodyFor(row(1))?.text).toBe("BODY_1");
+  });
+
+  test("closing the conversation leaves no timer, listener or read behind", async () => {
+    const { client, reads } = hub(() => {
+      throw new Error("hub away");
+    });
+    const before = client.listenerCount;
+    const hydrator = session(client);
+    openRow(hydrator, row(1));
+    await vi.advanceTimersByTimeAsync(0);
+    hydrator.close();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(client.listenerCount).toBe(before);
+    client.emitReady();
+    await vi.advanceTimersByTimeAsync(LONG);
+    expect(reads).toHaveLength(1);
   });
 });
 
