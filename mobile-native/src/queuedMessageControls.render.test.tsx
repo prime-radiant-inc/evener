@@ -1172,6 +1172,49 @@ it("actual screen completes edited /compact without sending and does not replay 
 	expect(await f.runtime.storage.getOutbox(source.clientMutationId)).toBeUndefined();
 });
 
+it("actual screen drops what the cleared session accepted with the answer to its own Clear", async () => {
+	const f = await mount();
+	await act(async () => {
+		await f.runtime.submit({
+			kind: "send",
+			hubId: "hub-1",
+			targetRef: f.ref,
+			threadId: f.thread.id,
+			instanceId: "instance",
+			input: buildComposerInput("accepted", []),
+		});
+	});
+	await settle();
+	const accepted = async () => (await f.runtime.read(f.targetKey)).optimistic.map((row) => row.instanceId);
+	expect(await accepted()).toEqual(["instance"]);
+
+	f.thread.evener.capabilities.clear = true;
+	await f.offline();
+	await reconnect(f);
+	const request = f.client.request;
+	// No read after the Clear answers, so only the Clear's own answer can tell.
+	f.client.request = (async (method: string, raw: unknown) => {
+		if (method === "thread/read") return new Promise(() => {});
+		if (method !== "thread/clear") return request(method as never, raw as never);
+		return {
+			ref: f.ref,
+			thread: { ...f.thread, id: "replacement", evener: { ...f.thread.evener, instanceId: "replacement-instance" } },
+			receipt: {
+				clientMutationId: (raw as { clientMutationId: string }).clientMutationId,
+				disposition: "applied",
+				threadId: "replacement",
+				instanceId: "replacement-instance",
+				projectionState: "reflected",
+			},
+		};
+	}) as typeof request;
+	act(() => f.document.edit("/clear"));
+	await act(async () => pressable(f.tree, "Clear")?.props.onPress());
+	await settle();
+	expect(f.document.getSnapshot().record.draft).toBe("");
+	expect(await accepted()).toEqual([]);
+});
+
 it("actual screen protects and retries cleanup after /compact success without rerunning it", async () => {
 	const { f, source } = await prepareRecoveredCompact();
 	const db = sqlite.ports.get("evener-mutations.db") as SqliteSync;
