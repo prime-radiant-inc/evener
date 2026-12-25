@@ -70,6 +70,11 @@ const rejected = [
     want: [["line-range", "../src/a.go#L2-L1"], ["line-range", "../src/a.go#L3"]],
   },
   { name: "a path with a malformed percent escape", body: "[bad](bad%zz.md)", want: [["undecodable-path", "bad%zz.md"]] },
+  {
+    name: "a fragment with a malformed percent escape",
+    body: "[same](#bad%zz)\n[other](other.md#bad%zz)",
+    want: [["undecodable-fragment", "#bad%zz"], ["undecodable-fragment", "other.md#bad%zz"]],
+  },
   { name: "a fragment on a directory", body: "[dir](../src#part)", want: [["fragment-on-directory-target", "../src#part"]] },
   // Files outside docs, and those the archive rule must not skip.
   ...["cmd/example/README.md", "docs/design/mobile/ios-build-distribution.md", "docs/design/README.md", "tools/prompt-eval/README.md"].map((file) => (
