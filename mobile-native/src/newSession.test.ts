@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WireError } from "@evener/appwire-client";
 import type { Source } from "@evener/appwire-client";
 import { type ConversationClientLike, createNewSessionService } from "./conversation/services/newSession";
@@ -1999,4 +1999,68 @@ it("rechecks the restored owner after draft storage becomes readable", async () 
 	readable = true;
 	store.getState().retryStorage();
 	expect(await store.getState().submit()).toEqual({ status: "blocked" });
+});
+
+// The form cannot know when storage works again, and the person may have
+// stopped typing, so it looks for itself.
+describe("a New session draft storage refused", () => {
+	const saved: CreationDraft = {
+		source: "local",
+		cwd: "/repo",
+		prompt: "saved before",
+		harness: "",
+		model: null,
+		reasoning: "",
+		launchOverrides: {},
+		images: [],
+		unconfirmed: false,
+	};
+	function failingDrafts(held: CreationDraft | null) {
+		const device = { works: true, held };
+		const working = <T>(action: () => T): T => {
+			if (!device.works) throw new Error("storage unavailable");
+			return action();
+		};
+		const storage = () => ({
+			read: () => working(() => device.held),
+			write: (_hubId: string, draft: CreationDraft) => working(() => void (device.held = structuredClone(draft))),
+			clear: () => working(() => void (device.held = null)),
+		});
+		return { device, storage };
+	}
+	beforeEach(() => void vi.useFakeTimers());
+	afterEach(() => void vi.useRealTimers());
+
+	it("is saved once storage works again, with nothing more typed", () => {
+		const { device, storage } = failingDrafts(null);
+		const store = createNewSessionStore("hub-a", storage);
+		device.works = false;
+		store.getState().setPrompt("typed while it failed");
+		vi.advanceTimersByTime(3_000);
+		expect(store.getState().storageError).not.toBeNull();
+		device.works = true;
+		vi.advanceTimersByTime(30_000);
+		expect(store.getState().storageError).toBeNull();
+		expect(device.held).toMatchObject({ prompt: "typed while it failed" });
+	});
+
+	it("is read once storage works again, and shows what was saved", () => {
+		const { device, storage } = failingDrafts(saved);
+		device.works = false;
+		const store = createNewSessionStore("hub-a", storage);
+		vi.advanceTimersByTime(3_000);
+		expect(store.getState().storageLoaded).toBe(false);
+		device.works = true;
+		vi.advanceTimersByTime(30_000);
+		expect(store.getState()).toMatchObject({ storageLoaded: true, storageError: null, prompt: "saved before" });
+	});
+
+	it("is not tried again once the hub is removed", () => {
+		const { device, storage } = failingDrafts(null);
+		const store = createNewSessionStore("hub-a", storage);
+		device.works = false;
+		store.getState().setPrompt("typed");
+		store.getState().retire();
+		expect(vi.getTimerCount()).toBe(0);
+	});
 });

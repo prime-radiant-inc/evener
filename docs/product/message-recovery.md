@@ -390,6 +390,16 @@ the last saved draft still owns its source IDs; those sources stay hidden from
 Discard while Retry saving preserves the captured composition. Restored image
 capacity can also complete a pending append. Recovery never sends automatically.
 
+When the phone's storage refuses to save or to read a draft, of a session or of
+the New session form, what was typed stays on screen beside a message that says
+so, and Send or Start waits. The app tries again by itself: after 1, 2, 4, 8 and
+16 seconds, then every 30, and at once when it leaves or returns to the front.
+The first try that storage accepts saves what is on screen, takes the message
+away and allows sending again. A draft that could not be read is read then; it
+takes no input before that, so nothing typed can overwrite what was saved. The
+tries end when the draft is saved, moves to another session or goes with its
+hub. **Retry saving** and **Retry loading draft** do the same without the wait.
+
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of
 re-appending it, so reconciliation leaves the goal composition alone and `/goal`

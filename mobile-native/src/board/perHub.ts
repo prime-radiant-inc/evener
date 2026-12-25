@@ -13,6 +13,10 @@ export function perHub<T, A extends unknown[] = []>(make: (hubId: string, ...arg
 		peek(hubId: string): T | undefined {
 			return instances.get(hubId)?.instance;
 		},
+		/** Every instance made so far. */
+		all(): T[] {
+			return [...instances.values()].map(({ instance }) => instance);
+		},
 		get(hubId: string, ...args: A): T {
 			let entry = instances.get(hubId);
 			if (!entry) {
