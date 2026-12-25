@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -167,7 +168,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 					r.W.fault("lost", fmt.Sprintf("chat %d never heard that background job %s ended", c.Slot, m[1]))
 				}
 				d, child := delegateID.FindStringSubmatch(call.Text), childID.FindStringSubmatch(call.Text)
-				if d == nil || child == nil || r.isLost(child[1]) {
+				if d == nil || child == nil || r.isLost(child[1]) || c.From != nil && parentOf(c, child[1]) != c.ID {
 					continue
 				}
 				said := r.lastWords(c, child[1])
@@ -177,6 +178,17 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 			}
 		}
 	}
+}
+
+// parentOf is the session that asked for a helper. A copy of a conversation
+// shows the helpers of its original, whose reports go to the original alone.
+func parentOf(c *Chat, helper string) string {
+	var meta struct {
+		Parent string `json:"parent_session_id"`
+	}
+	b, _ := os.ReadFile(filepath.Join(filepath.Dir(c.File), helper+".meta.json"))
+	_ = json.Unmarshal(b, &meta)
+	return meta.Parent
 }
 
 // copied reports whether a job belongs to the conversation that this one is a

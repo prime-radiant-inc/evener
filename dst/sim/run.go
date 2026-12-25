@@ -273,6 +273,11 @@ func (r *Runner) onScreen(c *Client, planned int) int {
 					return x.Slot
 				}
 			}
+			for _, x := range r.Chats { // the client has just begun it, and no record names it yet
+				if x.ID == "" && x.Gone == "" && x.First != "" && r.tookBy[x.First] == c {
+					return x.Slot
+				}
+			}
 		}
 	}
 	return planned
