@@ -76,8 +76,19 @@ func (r *Runner) Check() {
 	r.checkState()
 	r.checkWire()
 	r.checkLogs()
+	// A timer may wake a conversation while the clients are looked at, or a
+	// client may send what it kept: a phone tries again after half a minute.
+	found, asked := len(w.Problems), len(w.Provider.Calls)
 	shown, views := r.look()
-	// A timer may have woken a conversation while the clients were looked at.
+	for range 3 {
+		if len(w.Provider.Calls) == asked && w.Provider.active == 0 || w.stopped() {
+			break
+		}
+		w.Problems = w.Problems[:found]
+		r.settled()
+		found, asked = len(w.Problems), len(w.Provider.Calls)
+		shown, views = r.look()
+	}
 	records := map[int]*Record{}
 	for _, c := range r.chats() {
 		if c.File == "" || c.Gone == "deleted" {
