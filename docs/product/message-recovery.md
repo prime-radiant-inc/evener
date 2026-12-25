@@ -728,8 +728,10 @@ submission, so the draft lets its copy go: when the session opens, even offline,
 and at the latest before the row settles, whether or not a screen has the session
 open. The draft is found by the token, since a resume can move the row to another
 session while the draft stays. The draft write comes first. If draft storage
-refuses it, or cannot read the draft, the row does not settle: it waits for a
-later reply or history read, which settles both. A death between the two writes
+refuses to read or write (full, busy, locked, I/O error), the row does not
+settle: it waits for a later reply or history read, which settles both. A saved
+draft that was read but makes no sense never will, so there the row settles, the
+session's later messages go out, and the draft's copy stays. A death between the two writes
 leaves a row that settles again. A resent recovery's copy waits for its own
 receipt, described below, and does not hold its row.
 

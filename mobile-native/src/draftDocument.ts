@@ -14,12 +14,13 @@ import type { MutationRecoveryRecord } from "@evener/appwire-client/state/mutati
 import { type ConversationMutationContext, MutationNotSentError } from "./conversation/state/conversationMutation";
 import type { DraftImage, DraftImageData } from "./draftImages";
 import { restoreUnconfirmedDraft } from "./draftRecovery";
-import type {
-	DraftComposerMetadata,
-	DraftDestination,
-	DraftParkedComposition,
-	DraftRecord,
-	DraftRepository,
+import {
+	type DraftComposerMetadata,
+	type DraftDestination,
+	type DraftParkedComposition,
+	type DraftRecord,
+	type DraftRepository,
+	DraftStorageRefusedError,
 } from "./draftRepository";
 import { reconnectDelay } from "./hubConnection";
 import type { RecoveryResendCommit } from "./mutationOutboxStorage";
@@ -275,11 +276,7 @@ export class DraftDocument {
 		if (this.forgotten || this.retired) return;
 		try {
 			if (this.snapshot.loaded) this.persist(this.snapshot.record, true);
-			else {
-				const record = this.repository().read(this.destination);
-				this.update({ record, loaded: true, error: null });
-				if (releasedIds(record).length && record.releasedRecoveryIds === undefined) this.persist(record, true);
-			}
+			else this.load();
 		} catch {
 			if (!this.snapshot.loaded)
 				this.update({
@@ -287,6 +284,11 @@ export class DraftDocument {
 				});
 		}
 	};
+	private load() {
+		const record = this.repository().read(this.destination);
+		this.update({ record, loaded: true, error: null });
+		if (releasedIds(record).length && record.releasedRecoveryIds === undefined) this.persist(record, true);
+	}
 	forget() {
 		this.forgotten = true;
 		this.retired = true;
@@ -715,14 +717,18 @@ export class DraftDocument {
 	 * durable mutation row proved it owns. Other captures and current draft work
 	 * remain untouched. A failed local write must stop the caller's action. */
 	clearMatchingUnconfirmedCapture(token: string): boolean {
-		if (this.retired) return true;
-		let durable: DraftRecord;
 		try {
-			durable = this.repository().read(this.destination);
+			this.clearCapture(token);
+			return true;
 		} catch {
 			return false;
 		}
-		if (durable.unconfirmed === null || durable.unconfirmedCaptureToken !== token) return true;
+	}
+
+	private clearCapture(token: string): void {
+		if (this.retired) return;
+		const durable = this.repository().read(this.destination);
+		if (durable.unconfirmed === null || durable.unconfirmedCaptureToken !== token) return;
 
 		const current = this.snapshot.record;
 		const record =
@@ -735,23 +741,27 @@ export class DraftDocument {
 						unconfirmedCaptureToken: undefined,
 					}
 				: current;
-		try {
-			this.persist(record, false);
-			return true;
-		} catch {
-			return false;
-		}
+		this.persist(record, false);
 	}
 
 	/** The outbox holds this submission, so the draft's uncertain copy of it is
 	 * no longer needed. A resent recovery's copy also names the sources it
-	 * consumed and waits for its own receipt (settleEditedResend). */
+	 * consumed and waits for its own receipt (settleEditedResend).
+	 *
+	 * False only while storage refuses, because it can work again and the message
+	 * is then the one proof left. A saved draft that makes no sense never will, so
+	 * its copy stays and nothing waits for it. */
 	releaseAdmittedCapture(token: string): boolean {
-		if (!this.snapshot.loaded) this.retry();
-		const { record, loaded } = this.snapshot;
-		if (!loaded) return false;
-		if (record.unconfirmedCaptureToken === token && record.unconfirmedComposer?.recoveryIds?.length) return true;
-		return this.clearMatchingUnconfirmedCapture(token);
+		if (this.retired) return true;
+		try {
+			if (!this.snapshot.loaded) this.load();
+			const { record } = this.snapshot;
+			if (record.unconfirmedCaptureToken !== token || !record.unconfirmedComposer?.recoveryIds?.length)
+				this.clearCapture(token);
+			return true;
+		} catch (error) {
+			return !(error instanceof DraftStorageRefusedError);
+		}
 	}
 
 	/** Remove only IDs whose exact-target deletion attempts completed. */
