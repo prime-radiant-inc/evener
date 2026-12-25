@@ -11,12 +11,15 @@ import (
 	"hash"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // ErrStoreClosed is returned when an operation is attempted after Close.
@@ -114,6 +117,10 @@ type Store struct {
 	// Open, which leaves this false, so the durable write path is unchanged. The
 	// on-disk bytes are identical either way.
 	disableSync bool
+
+	// nameSynced records that the journal's name is on disk. The first append to
+	// an empty journal puts it there, so one that holds records has it.
+	nameSynced bool
 
 	// The tail cursor: the folds of the file's leading bytes, so a reload re-reads
 	// and re-decodes only what was appended since the last one. The file on disk
@@ -249,6 +256,7 @@ func openFs(fs afero.Fs, path string) (*Store, error) {
 	s.journalSize, s.journalMod, s.sampled = info.Size(), info.ModTime(), true
 	s.observedSize, s.observedMod, s.observed = info.Size(), info.ModTime(), true
 	s.named = info
+	s.nameSynced = info.Size() != 0
 	if info.Size() == 0 {
 		return s, nil
 	}
@@ -1688,6 +1696,12 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	if err != nil {
 		return false, err
 	}
+	// Zero bytes at the end are room the filesystem gave to an append whose bytes
+	// it lost. No record holds one, so they are cut, and what stands before them
+	// is the tail.
+	zeros := len(line)
+	line = bytes.TrimRight(line, "\x00")
+	zeros -= len(line)
 	if len(bytes.TrimSpace(line)) == 0 {
 		// A tail with no record in it — a lone carriage return, stray spaces, tabs,
 		// the whitespace an interrupted writer left. Cut it at the offset the line
@@ -1704,6 +1718,11 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	if decodeErr := json.Unmarshal(line, &e); decodeErr == nil {
 		// The record is complete and only its newline is missing. Terminating it
 		// makes it a record every reader can decode.
+		if zeros > 0 {
+			if err := s.truncateAndSyncLocked(size-int64(zeros), "trailing zero bytes"); err != nil {
+				return false, err
+			}
+		}
 		return true, s.finishTrailingJSONLineLocked()
 	} else if !isIncompleteTrailingJSON(line, decodeErr) {
 		return false, nil
@@ -1738,7 +1757,17 @@ func (s *Store) finishTrailingJSONLineLocked() error {
 	return nil
 }
 
+// isIncompleteTrailingJSON reports whether line, the unterminated end of a
+// journal that did not decode, is what a cut-off append leaves. Zero bytes at
+// its end always are; the store cuts them before the next append.
 func isIncompleteTrailingJSON(line []byte, err error) bool {
+	if record := bytes.TrimRight(line, "\x00"); len(record) < len(line) {
+		if len(bytes.TrimSpace(record)) == 0 {
+			return true
+		}
+		recordErr := json.Unmarshal(record, new(Event))
+		return recordErr == nil || isIncompleteTrailingJSON(record, recordErr)
+	}
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return false
@@ -1783,13 +1812,21 @@ func (s *Store) ensureWritableLocked() error {
 	return s.takeBackRefusedLocked()
 }
 
-// syncLocked fsyncs the underlying file, unless the store was opened with sync
-// disabled (the fuzz-only fast path). Production stores always sync.
+// syncLocked fsyncs the underlying file, and its name with the first records,
+// unless the store was opened with sync disabled (the fuzz-only fast path).
+// Production stores always sync.
 func (s *Store) syncLocked() error {
 	if s.disableSync {
 		return nil
 	}
-	return s.f.Sync()
+	if err := s.f.Sync(); err != nil || s.nameSynced {
+		return err
+	}
+	if err := fsatomic.SyncDirFS(s.fs, filepath.Dir(s.path)); err != nil {
+		return err
+	}
+	s.nameSynced = true
+	return nil
 }
 
 func (s *Store) writeLineLocked(line []byte) error {

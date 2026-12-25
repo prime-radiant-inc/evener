@@ -1,4 +1,4 @@
-.PHONY: test-fuzz  fuzz fuzz-seeds fuzz-nightly fuzz-triage fuzz-continuous fuzz-drive fuzz-bisect fuzz-oracle-audit fuzz-mutation-score fuzz-ledger fuzz-gap-check fuzz-registry-check fuzz-goldens crash-sim-build crash-sim-plans crash-sim
+.PHONY: test-fuzz  fuzz fuzz-seeds fuzz-nightly fuzz-triage fuzz-continuous fuzz-drive fuzz-bisect fuzz-oracle-audit fuzz-mutation-score fuzz-ledger fuzz-gap-check fuzz-registry-check fuzz-goldens crash-sim-build crash-sim-plans crash-sim-guards crash-sim
 
 # Fuzz replay is a deterministic evidence gate: never inherit a developer's
 # persisted Go configuration or GOFLAGS, and always use this checkout's workspace.
@@ -295,6 +295,17 @@ crash-sim-build:
 ##   carried out.
 crash-sim-plans: crash-sim-build
 	@DST_REBUILD=1 $(CRASH_SIM) -clients $(CRASH_SIM_CLIENTS) -plan dst/plans -j $(CRASH_SIM_JOBS)
+
+## Take each repair out again that a plan in dst/plans names under undo, and
+## see whether the plan reports it.
+## proves: Those plans still get to the defect that they are kept for, and
+##   still notice it.
+## trigger: Nightly crash-simulator workflow; local work on a plan with undo.
+## requires: The same as crash-sim-plans.
+## fails-when: A plan stays silent although its repair is undone, or a patch no
+##   longer applies.
+crash-sim-guards: crash-sim-build
+	@DST_REBUILD=1 go run ./dst/cmd/dstrecall -plans dst/plans -clean $(CRASH_SIM) -clients $(CRASH_SIM_CLIENTS) -out .build/dst/guards -j $(CRASH_SIM_JOBS)
 
 ## Run new crash plans: CRASH_SIM_RUNS of them from CRASH_SIM_SEED on, for at
 ## most CRASH_SIM_LIMIT. Every failure replays from its seed.

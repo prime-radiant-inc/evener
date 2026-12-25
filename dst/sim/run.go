@@ -88,6 +88,7 @@ type Runner struct {
 	unsure   map[string]bool             // by marker: messages opened for editing that may still wait in the queue, as the client said
 	noise    *Noise                      // counts while the runner listens
 	answered map[string]time.Duration    // by client and batch: when a question was answered
+	picked   []pickedAnswer              // the answers that people gave
 	settling bool                        // the disturbances are over
 	leaving  *kernel.Proc                // the hub that was last asked to end
 	vanished time.Duration               // when connections last led nowhere
@@ -877,6 +878,7 @@ type ViewState struct {
 	Toasts   []string            `json:"toasts"`
 	Pages    []string            `json:"pages"`
 	Listed   map[string][]string `json:"listed"`
+	Folded   bool                `json:"folded"` // a part of that page stands closed
 	Alerts   []string            `json:"alerts"`
 	Projects []struct {
 		Key      string `json:"key"`
@@ -908,7 +910,6 @@ type PaneState struct {
 	Error      string `json:"error"`
 	Rows       []Row  `json:"rows"`
 	Pending    []Row  `json:"pending"`
-	More       int    `json:"moreQueued"` // of these, the ones that a folded list only counts
 	Draft      Draft  `json:"draft"`
 	CanSend    bool   `json:"canSend"`
 	CanStop    bool   `json:"canStop"`
@@ -919,7 +920,8 @@ type PaneState struct {
 		Batch     string `json:"batch"`
 		Sending   bool   `json:"sending"`
 		Questions []struct {
-			Key string `json:"key"`
+			Key    string `json:"key"`
+			Header string `json:"header"`
 		} `json:"questions"`
 	} `json:"questions"`
 }
@@ -967,6 +969,13 @@ func (c *Client) shows(marker string) bool {
 	})
 }
 
+// pickedAnswer is an answer that a person gave in a client. The header names its first
+// question.
+type pickedAnswer struct {
+	client, ref, header string
+	at                  int64
+}
+
 // answer picks an answer to the first question on the screen. It reports
 // whether the client sends it.
 func (r *Runner) answer(c *Client, pick int) bool {
@@ -985,7 +994,11 @@ func (r *Runner) answer(c *Client, pick int) bool {
 	for range v.Open.Questions[0].Questions {
 		answers = append(answers, []string{"left", "right"}[pick%2])
 	}
+	at := r.W.Now().Microseconds()
 	taken, why := r.act(c, map[string]any{"do": "answer", "answers": answers})
+	if taken || why == "pending" {
+		r.picked = append(r.picked, pickedAnswer{c.ID, v.Open.Ref, v.Open.Questions[0].Questions[0].Header, at})
+	}
 	if taken {
 		key := c.ID + " " + v.Open.Questions[0].Questions[0].Key
 		if at, ok := r.answered[key]; ok && r.calm(at, 10*time.Second, 5*time.Second) {

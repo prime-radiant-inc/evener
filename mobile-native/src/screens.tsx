@@ -1075,7 +1075,7 @@ function ConversationScreenView({
 				navigation.navigate("SessionDeletion", {
 					hubId: route.params.hubId,
 					ref: route.params.ref,
-					title: sessionTitle(current.name, route.params.title) ?? route.params.title,
+					title: route.params.title,
 				});
 				return;
 			}
@@ -1512,7 +1512,14 @@ function ConversationScreenView({
 		canShutDown,
 		canStop,
 	]);
-	const currentTitle = sessionTitle(snapshot.conversation?.name, fleetRow?.title, route.params.title);
+	// The route's title belongs to the conversation that had the ref when the
+	// title was set. A Clear gives the ref to another one, and the title ends.
+	const titledThread = conversation?.threadId;
+	const [titled, setTitled] = useState({ title: route.params.title, threadId: titledThread });
+	if (titled.title !== route.params.title || (!titled.threadId && titledThread))
+		setTitled({ title: route.params.title, threadId: titledThread });
+	const titleEnded = titled.threadId && titledThread && titled.threadId !== titledThread;
+	const currentTitle = sessionTitle(conversation?.name, fleetRow?.title, titleEnded ? undefined : route.params.title);
 	useEffect(() => {
 		if (currentTitle && currentTitle !== route.params.title) navigation.setParams({ title: currentTitle });
 	}, [navigation, currentTitle, route.params.title]);

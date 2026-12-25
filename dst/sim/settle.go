@@ -151,7 +151,11 @@ func (r *Runner) reopenPhones() {
 		if v == nil {
 			continue
 		}
-		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.State == "sending" || x.State == "waiting" })
+		accepted := r.accepted()
+		stuck := v.Open != nil && slices.ContainsFunc(v.Open.Pending, func(x Row) bool {
+			// What a daemon has taken only waits for its turn, whoever sent it.
+			return (x.State == "sending" || x.State == "waiting") && !slices.ContainsFunc(markersIn(x.Text), func(m string) bool { return accepted[m] })
+		})
 		if stuck {
 			r.W.fault("stuck", c.ID+" keeps a message to itself since its storage failed")
 		}
@@ -351,7 +355,8 @@ func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
 }
 
 // atEnd returns what a client shows at the end of the conversation. What waits
-// is there, and a web page draws only what is on its screen.
+// is there, and a web page draws only what is on its screen. Android draws the
+// first messages that wait and counts the others, which open from there.
 func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	if c.Host.Kind == "web" {
 		if taken, why := r.act(c, map[string]any{"do": "latest"}); !taken {
@@ -362,12 +367,10 @@ func (r *Runner) atEnd(c *Client, chat *Chat) *ViewState {
 	if v == nil || v.Open == nil || c.Host.Kind == "ios" { // the iPhone says how many more wait, and sends them with the ones it shows
 		return v
 	}
-	unseen := 0
-	for _, x := range v.Open.Pending {
-		unseen += btoi(x.Unseen)
-	}
-	if unseen == v.Open.More { // the list is folded there and says how many follow
-		return v
+	if c.Host.Kind == "expo" && slices.ContainsFunc(v.Open.Pending, func(x Row) bool { return x.Unseen }) {
+		if shown, _ := r.act(c, map[string]any{"do": "latest"}); shown {
+			return v
+		}
 	}
 	v.Open.Pending = slices.DeleteFunc(slices.Clone(v.Open.Pending), func(x Row) bool {
 		if x.Unseen {

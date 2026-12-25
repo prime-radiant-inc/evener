@@ -691,6 +691,11 @@ func (c *delegateTreeController) ReserveStart(actor delegateActor, delegateID st
 		return nil, busyBecause(delegateBusyStopping)
 	case !aggregate.Resumable || aggregate.Phase == delegatestore.PhaseClosed:
 		return nil, busyBecause(delegateBusyNotResumable)
+	}
+	if err := c.storageBlockLocked(delegateID); err != nil {
+		return nil, err
+	}
+	switch {
 	case aggregate.Phase != delegatestore.PhaseIdle:
 		return nil, busyBecause(delegateBusyConcurrentSend)
 	case c.reclamationCoversLocked(delegateID):

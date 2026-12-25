@@ -97,7 +97,7 @@ func TestDelegateAttentionRestoreSkipsSupersededResumeClaims(t *testing.T) {
 	appendColdAttentionRow(t, singlePath, "child-"+singleID, singleReopen, report)
 	appendColdConsumedClaim(t, singlePath, "child-"+singleID, singleSource, 1)
 
-	owed, err := c.owedAttentionStartsFromTranscripts()
+	owed, err := c.owedAttentionStartsFromTranscripts(nil)
 	if err != nil {
 		t.Fatalf("restore read of a reopen-chain transcript: %v", err)
 	}

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -224,6 +225,21 @@ func TestTheRestartOfACrashedSessionReachesOpenClients(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A daemon that a person ends by force dies like one that crashed. The hub finds
+// nothing to start the session for, so it does not run into the person's stop.
+func TestAForcedStopLeavesNothingToRestart(t *testing.T) {
+	s := newForceStoppableSession(t)
+	hub, web := newHubRPCTestServerWithWeb(t, s.cfg)
+	defer hub.Close()
+	s.forceStop(t, hub)
+	if err := web.crashRestarts.start(t.Context(), s.ref, s.files.meta.ID); !errors.Is(err, errNothingToRestart) {
+		t.Fatalf("the hub took the forced stop for a crash: %v", err)
+	}
+	if got := s.daemonStarts(); got != 0 {
+		t.Fatalf("the hub started %d daemons, want none", got)
+	}
 }
 
 // A session that dies again before it finished a message waits like one that did

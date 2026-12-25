@@ -153,8 +153,9 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 		r.hide(files, s)
 		return
 	}
+	named := strings.Contains(s.Text, "/") // a plan may damage any file that it names
 	for kind := range files {
-		if _, ok := may[plainKind(kind)]; !ok {
+		if _, ok := may[plainKind(kind)]; !ok && !named {
 			delete(files, kind)
 		}
 	}
@@ -187,6 +188,7 @@ func (r *Runner) spoil(c *Chat, s Step, may map[string]bool) {
 	}
 	r.W.K.Trace.Note("plan", "spoil", kind+" "+how+" "+r.W.K.Short(path))
 	r.files.damaged(path, before, text)
+	r.spoils = slices.DeleteFunc(r.spoils, func(old spoiled) bool { return old.path == path }) // only the last damage says what is left
 	r.spoils = append(r.spoils, spoiled{c, kind, path, text})
 	r.disturb("bad file")
 	r.W.misread = r.W.misread || kind == "index" || kind == "helper index"

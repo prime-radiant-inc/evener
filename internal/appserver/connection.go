@@ -3,6 +3,7 @@ package appserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -101,9 +102,11 @@ type Connection struct {
 	// with one field instead of a second bool that could drift from it.
 	recoveryClearID string
 	cancel          context.CancelFunc
-	responseMu      sync.Mutex
-	hydrationMu     sync.Mutex
-	hydrations      map[string]*hydrationResponseFinalizer
+	// ping waits for the peer to answer a ping. Nil without a socket.
+	ping        func(context.Context) error
+	responseMu  sync.Mutex
+	hydrationMu sync.Mutex
+	hydrations  map[string]*hydrationResponseFinalizer
 	// afterWrite holds the AfterResponseWritten callbacks, keyed the same way
 	// hydrations is (requestIDKey). afterWriteDrained records that
 	// runPendingAfterWrite has already run, so a callback arriving after the
@@ -341,6 +344,23 @@ func WithoutConnection(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, connectionContextKey{}, (*Connection)(nil))
 	ctx = context.WithValue(ctx, requestIDContextKey{}, "")
 	return ctx
+}
+
+// ConfirmPeer returns once the client whose request ctx carries has answered a
+// ping sent now. All it sent before the ping has been read by then, so every
+// later request is one it made with this call behind it. A client in this
+// process has no socket that could hold a request unread.
+func ConfirmPeer(ctx context.Context) error {
+	conn, ok := ctx.Value(connectionContextKey{}).(*Connection)
+	if !ok || conn == nil {
+		return errors.New("the request has no connection")
+	}
+	if conn.ping == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, keepalivePongTimeout)
+	defer cancel()
+	return conn.ping(ctx)
 }
 
 func Notify(ctx context.Context, method string, params any) {

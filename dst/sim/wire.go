@@ -659,7 +659,12 @@ func (r *Runner) checkWire() {
 			w.known("cleared meanwhile", what)
 			continue
 		}
-		if x.Answer && x.Info == "conflict" && r.repliedBefore(x) { // docs/product/session-input.md: a question takes one reply
+		// docs/product/session-input.md: a question takes one reply. Tabs of one
+		// browser deliver each other's words, so the first tab may hear it about
+		// the reply of the second.
+		if x.Answer && x.Info == "conflict" && slices.ContainsFunc(w.Refusals, func(y Refusal) bool {
+			return y.Answer && y.mutation == x.mutation && r.repliedBefore(y)
+		}) {
 			continue
 		}
 		w.fault("refused", what)
@@ -680,9 +685,10 @@ func (r *Runner) idleStops(c *Client, rows []Row) {
 	}
 }
 
-// repliedBefore reports whether another message or reply went to the question
-// that x was meant to answer. A client sees what it sent itself and takes the
-// question away; the program sends without looking.
+// repliedBefore reports whether the question that x was meant to answer had
+// its one reply: a message or a reply that somebody else sent after it stood.
+// A client sees what it sent itself and takes the question away; the program
+// sends without looking.
 func (r *Runner) repliedBefore(x Refusal) bool {
 	chat := r.chatOf(x.Thread)
 	if chat == nil {

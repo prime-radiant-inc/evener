@@ -3,7 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provider"
@@ -542,12 +542,14 @@ func assertOperationalRestoreInputErrorPreservesDelegate(t *testing.T, fixture i
 		fixture.stateDir,
 		testOnly,
 	)
-	if restored != nil {
-		restored.Close()
+	if restoreErr != nil {
+		t.Fatalf("restore beside a delegate with an operational I/O error: %v", restoreErr)
 	}
-	if !errors.Is(restoreErr, wantErr) {
-		t.Errorf("restore error = %v, want operational I/O error %v", restoreErr, wantErr)
+	assertDelegateSetAside(t, restored, fixture)
+	if notices := delegateStorageNotices(restored, fixture.delegateID); !strings.Contains(notices[0], wantErr.Error()) {
+		t.Errorf("notice to the parent agent does not carry the cause %v", wantErr)
 	}
+	restored.Close()
 	gotBytes, err := os.ReadFile(fixture.storePath)
 	if err != nil {
 		t.Fatal(err)
@@ -637,11 +639,16 @@ func restoreDelegateResourceBootstrapSession(client *llm.Client, profile *provid
 }
 
 func restoreDelegateResourceBootstrapSessionWithTestConfig(client *llm.Client, profile *provider.Profile, workspace string, meta schema.SessionMeta, stateDir string, testOnly testConfig) (*Session, error) {
+	return restoreDelegateResourceBootstrapSessionWithClock(client, profile, workspace, meta, stateDir, testOnly, nil)
+}
+
+func restoreDelegateResourceBootstrapSessionWithClock(client *llm.Client, profile *provider.Profile, workspace string, meta schema.SessionMeta, stateDir string, testOnly testConfig, clk clock.Clock) (*Session, error) {
 	testOnly.skipGitSnapshot = true
 	testOnly.minimalSystemPrompt = true
 	return RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workspace), meta, RestoreSessionConfig{
 		StateDir:    stateDir,
 		ForceRealIO: true,
+		clock:       clk,
 		testOnly:    testOnly,
 	})
 }

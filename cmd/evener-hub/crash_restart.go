@@ -152,11 +152,15 @@ func (r *crashRestarter) start(ctx context.Context, ref, sessionID string) error
 // inputToRun is the accepted input the hub may start sessionID for, by mutation
 // ID, or none. A session that is served, that a person stopped, archived or
 // cleared away, or whose input waits for its user is left as it is, and so is
-// an ACP session, whose owner only a person may replace. Deleted and
-// force-stopped sessions are refused by the resume's own fences.
+// an ACP session, whose owner only a person may replace. A deleted session is
+// refused by the resume's own fence.
 func (r *crashRestarter) inputToRun(ctx context.Context, sessionID string) ([]string, error) {
 	cfg := r.cfg
 	if cfg.Past == nil || cfg.ResumeLocks.CrashRestartHeld(sessionID) || sessionStillLive(cfg.Roster)(sessionID) {
+		return nil, nil
+	}
+	// A daemon that a person ended by force leaves the roster like a crashed one.
+	if recovery := cfg.ResumeLocks.RecoveryState(sessionID); recovery.Stopping > 0 || recovery.ResumeRequired {
 		return nil, nil
 	}
 	entry, known := cfg.Past.FindForRead(sessionID)

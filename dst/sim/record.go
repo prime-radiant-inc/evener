@@ -49,6 +49,7 @@ type SavedCall struct {
 	Says   string // and what
 	Failed bool   // the result is an error
 	State  string // what a tool that keeps a state had after the call
+	Tasks  []int  // the saved tasks that a call changes
 }
 
 // ReadRecord parses a transcript file.
@@ -129,7 +130,7 @@ func parseEntry(line []byte) (Entry, bool) {
 			text = append(text, c.Text)
 		}
 		if c.ToolCall != nil {
-			x.Calls = append(x.Calls, SavedCall{ID: c.ToolCall.ID, Name: c.ToolCall.Name, To: c.ToolCall.Arguments.To, Says: c.ToolCall.Arguments.Content})
+			x.Calls = append(x.Calls, SavedCall{ID: c.ToolCall.ID, Name: c.ToolCall.Name, To: c.ToolCall.Arguments.To, Says: c.ToolCall.Arguments.Content, Tasks: changedTasks(c.ToolCall)})
 			if c.ToolCall.Name == "communicate" && c.ToolCall.Arguments.Next != "log_quietly_and_end_turn" { // this is how a model speaks to the user
 				text = append(text, cmp.Or(c.ToolCall.Arguments.Content, c.ToolCall.Arguments.Message))
 			}
@@ -150,5 +151,21 @@ type savedTool struct {
 		Message string `json:"message"` // its name in older versions
 		Next    string `json:"next"`
 		To      string `json:"to"`
+
+		Update json.RawMessage `json:"update"`
 	} `json:"arguments"`
+}
+
+func changedTasks(c *savedTool) []int {
+	var tasks []struct {
+		ID int `json:"id"`
+	}
+	if c.Name != "task_list" || json.Unmarshal(c.Arguments.Update, &tasks) != nil {
+		return nil
+	}
+	var ids []int
+	for _, t := range tasks {
+		ids = append(ids, t.ID)
+	}
+	return ids
 }
