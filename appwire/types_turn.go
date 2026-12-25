@@ -1263,8 +1263,10 @@ type PendingMutation struct {
 
 // PendingMutationsChangedParams is the params shape for
 // thread/pending-mutations/changed. PendingMutations is the complete set, the
-// value a thread/read answers in EvenerThread.PendingMutations, and replaces
-// what a client held. It is never omitted: an empty set says nothing waits. A
+// value a thread/read answers in EvenerThread.PendingMutations but for the Data
+// of its image items, which only a read carries. It replaces what a client held,
+// except that a client keeps the image bytes it has for the same item of the
+// same ClientMutationID. It is never omitted: an empty set says nothing waits. A
 // daemon that sends no such frame reports the set only through reads.
 type PendingMutationsChangedParams struct {
 	ThreadID         string            `json:"threadId"`
@@ -1330,8 +1332,8 @@ type TurnDrainAsSteerResponse struct {
 // from an older snapshot may point at a different message — a mismatch is a
 // Conflict, not a wrong-message promote (review F1). The daemon returns
 // Conflict when the index is out of range or the expected id no longer
-// matches. Unlike turn/steer, no turn needs to be in flight: a queue a Stop
-// parked is promoteable as the queue strip's "run this now".
+// matches. No turn needs to be in flight: a queue a Stop parked is promoteable
+// as the queue strip's "run this now".
 type TurnPromoteQueuedAsSteerParams struct {
 	ManagerProof       *SessionActorProof `json:"managerProof,omitempty"`
 	Ref                string             `json:"ref"`

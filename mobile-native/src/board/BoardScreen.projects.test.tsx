@@ -2006,6 +2006,69 @@ it("drops the Projects chip once the projects catalog loads empty, as the sectio
 	act(() => tree.unmount());
 });
 
+it.each([
+	{ restart: true, organizeBy: "project-host" },
+	{ restart: true, organizeBy: "host-project" },
+	{ restart: false, organizeBy: "project-host" },
+])(
+	"shows a project that joined an empty catalog while the Board was covered (hub restart: $restart, organized $organizeBy)",
+	async ({ restart, organizeBy }) => {
+		const id = hubId();
+		adoptedAnHourAgo(id);
+		harness.kv.set(`evener.native.board-organize.${id}`, JSON.stringify(organizeBy));
+		// The manifest already counts the project the catalog doesn't list yet.
+		const shape: Fleet = { ...fleet, manifest: twoHosts() };
+		const first = hub(shape);
+		connect(id, first.client, "ready");
+		const nav = navigation();
+		const tree = await mount(nav);
+		expect(catalogReads(first)).toEqual(["projects"]);
+		expect(sectionHeaders(tree)).toEqual([]);
+		setFocused(false);
+		shape.catalogs = { projects: [evenerProject()] };
+		let current = first;
+		if (restart) {
+			connect(id, null, "reconnecting");
+			rerender(tree, nav);
+			await settleMicrotasks();
+			current = hub(shape);
+			connect(id, current.client, "ready");
+			rerender(tree, nav);
+		} else act(() => first.invalidate(1, [{ kind: "catalog", catalog: "projects" }]));
+		await settleMicrotasks();
+		setFocused(true);
+		await settleMicrotasks();
+		expect(sectionHeaders(tree)).toEqual(["projects"]);
+		expect(projectsByKey(tree, "evener")).not.toHaveLength(0);
+		expect(tree.root.findByType(Chips).props.chips).toContainEqual(expect.objectContaining({ key: "projects" }));
+		expect(catalogReads(current)).toEqual(restart ? ["projects"] : ["projects", "projects"]);
+		act(() => tree.unmount());
+	},
+);
+
+it("reads a catalog that is still empty once per connection, however the manifest counts it", async () => {
+	const id = hubId();
+	adoptedAnHourAgo(id);
+	const nav = navigation();
+	connect(id, hub(fleet).client, "ready");
+	const tree = await mount(nav);
+	expect(sectionHeaders(tree)).toEqual([]);
+	connect(id, null, "reconnecting");
+	rerender(tree, nav);
+	await settleMicrotasks();
+	expect(sectionHeaders(tree)).toEqual([]);
+	const next = hub(fleet);
+	connect(id, next.client, "ready");
+	rerender(tree, nav);
+	await settleMicrotasks();
+	setFocused(false);
+	setFocused(true);
+	await advance(60_000);
+	expect(catalogReads(next)).toEqual(["projects"]);
+	expect(sectionHeaders(tree)).toEqual([]);
+	act(() => tree.unmount());
+});
+
 /** The SwipeRow around the Board row with this title. */
 function swipeRowOf(tree: ReactTestRenderer, title: string) {
 	const row = tree.root.findAllByType(SwipeRow).find((node) => node.findAll(isRowTitled(title)).length > 0);

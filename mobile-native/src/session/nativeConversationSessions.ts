@@ -139,6 +139,8 @@ class SessionEntry implements NativeConversationSession {
 	// failure accounting.
 	#bindingGeneration = 0;
 	#retryAttemptBinding: number | null = null;
+	#fenceFailures = 0;
+	#fenceTimer: ReturnType<typeof setTimeout> | null = null;
 	#readListeners = new Set<() => void>();
 
 	constructor(options: {
@@ -405,11 +407,21 @@ class SessionEntry implements NativeConversationSession {
 		let host: NativeMutationHost | null = null;
 		const service = createConversationService<NativeMutationReadLease>(client, {
 			resolveDisplayConfig: () => this.#displayConfig,
-			onReadStart: (ref, expectedThreadId) => {
+			onReadStart: (ref) => {
 				host ??= this.#acquireHost(client, binding);
-				return host?.beginRead(ref, expectedThreadId);
+				return host?.beginRead(ref);
 			},
-			onReadComplete: (lease, response) => host?.reconcileRead(lease, response),
+			onReadComplete: async (lease, response) => {
+				if (this.#fenceTimer !== null) clearTimeout(this.#fenceTimer);
+				this.#fenceTimer = null;
+				try {
+					await host?.reconcileRead(lease, response);
+					if (binding === this.#bindingGeneration) this.#fenceFailures = 0;
+				} catch (error) {
+					this.#readAgainForFence(binding);
+					throw error;
+				}
+			},
 		});
 		this.#service = service;
 		const state = this.store.getState();
@@ -425,6 +437,19 @@ class SessionEntry implements NativeConversationSession {
 		// subscription below covers later thread opens, including /clear).
 		this.#bindPending();
 		void read.catch(() => undefined);
+	}
+
+	/** The phone's storage failed while a good read was opening the dispatch
+	 * gate. The conversation shows that read, so nothing else asks for another,
+	 * and only another read can open the gate. */
+	#readAgainForFence(binding: number): void {
+		if (this.#retired || binding !== this.#bindingGeneration) return;
+		this.#fenceFailures += 1;
+		this.#fenceTimer = setTimeout(() => {
+			this.#fenceTimer = null;
+			if (this.#retired || binding !== this.#bindingGeneration) return;
+			void this.store.getState().ensureLatest();
+		}, reconnectDelay(this.#fenceFailures));
 	}
 
 	#bindPending(): void {

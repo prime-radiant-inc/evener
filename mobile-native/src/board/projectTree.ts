@@ -372,8 +372,10 @@ export interface ProjectsView {
  * landed, and the rows shown before until they do, so a reconnect never
  * blanks a section (part 1's Review Focus 1). Only a tier that loaded is kept,
  * as boardData keeps pages: a failed first read is never kept, so a retry in
- * flight reads as loading. `retained` is the view shown last; pass null for a
- * new hub. */
+ * flight reads as loading. A catalog that loaded empty has no rows to keep and
+ * says nothing about the current connection, so it reads as not loaded: an
+ * empty section is hidden, and only a shown section's catalog is read.
+ * `retained` is the view shown last; pass null for a new hub. */
 export function projectsView(fresh: ProjectBrowserSnapshot, retained: ProjectsView | null): ProjectsView {
 	const before = retained ?? { projects: [], loaded: false, remaining: 0, pages: new Map<string, ProjectPages>() };
 	const pages = new Map(before.pages);
@@ -385,7 +387,7 @@ export function projectsView(fresh: ProjectBrowserSnapshot, retained: ProjectsVi
 	}
 	return fresh.projects.loaded
 		? { projects: fresh.projects.rows, loaded: true, remaining: fresh.projects.remaining, pages }
-		: { projects: before.projects, loaded: before.loaded, remaining: before.remaining, pages };
+		: { projects: before.projects, loaded: before.projects.length > 0, remaining: before.remaining, pages };
 }
 
 /** Each host's rows in Live, once each (a session that needs you is in both

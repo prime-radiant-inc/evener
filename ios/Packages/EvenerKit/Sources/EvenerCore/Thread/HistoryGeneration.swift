@@ -68,6 +68,22 @@ extension HistoryState {
 
     /// Whether history merges: present and not awaiting a replacement.
     var isLive: Bool { invalidatedAtGeneration == nil }
+
+    mutating func awaitReadAfterResync() {
+        unansweredResync = .init(generation: issuedGeneration, updatedLength: unansweredResync?.updatedLength ?? 0)
+    }
+
+    /// The resync still unanswered once `response` applies: a saved fallback,
+    /// a read issued before the resync, or one cut before an update already
+    /// shown does not prove what the updates skipped.
+    func resyncLeft(by response: ThreadHistoryReadResponse, _ disposition: ReadDisposition) -> UnansweredResync? {
+        guard var resync = unansweredResync else { return nil }
+        // A replacement drops the rows the updates showed.
+        if disposition == .replace { resync.updatedLength = 0 }
+        let answered = !response.isHistoryFallback && response.requestGeneration > resync.generation
+            && ReadIdentity(response).length >= resync.updatedLength
+        return answered ? nil : resync
+    }
 }
 
 /// What a signal does to held history. It compares against what an invalid

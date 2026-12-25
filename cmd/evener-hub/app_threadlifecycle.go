@@ -2302,7 +2302,7 @@ func forkRemoteThread(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 			return appwire.ThreadForkResponse{}, err
 		}
 		if threadForkRequiresTurnCapability(params) {
-			if err := ensureThreadActionAvailable(ctx, source, params.Ref, "", "fork"); err != nil {
+			if err := ensureThreadActionAvailable(ctx, source, params.Ref, params.ClientMutationID, "fork"); err != nil {
 				return appwire.ThreadForkResponse{}, err
 			}
 		}

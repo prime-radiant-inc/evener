@@ -146,6 +146,10 @@ public final class MutationRuntime {
     /// The settle read in flight per target: its generation and token.
     @ObservationIgnored private var settles: [String: (generation: Int, token: UUID)] = [:]
     @ObservationIgnored private var sources: [String: WeakSource] = [:]
+    /// The newest Clear that settled per target: the instance it replaced, and
+    /// the conversation in its place. The phone shows the old one until its
+    /// next read, and a message written there belongs to the new one.
+    @ObservationIgnored private var clears: [String: (replaced: String?, by: MutationTarget)] = [:]
     /// Settles in a row that left a target closed, and when the last ended.
     @ObservationIgnored private var settleFailures: [String: (count: Int, at: Duration)] = [:]
     /// Targets whose last read found an unreadable history.
@@ -169,8 +173,9 @@ public final class MutationRuntime {
         dispatcher = MutationDispatcher(
             store: store,
             transport: { [weak self] targetRef in self?.transport(for: targetRef) },
-            cleared: { [weak self] ref in
-                guard let source = self?.sources[ref]?.source else { return }
+            cleared: { [weak self] clear, replacement in
+                if let replacement { self?.clears[clear.targetRef] = (clear.instanceId, replacement) }
+                guard let source = self?.sources[clear.targetRef]?.source else { return }
                 Task { _ = try? await source.reread() }
             },
             onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil },
@@ -391,6 +396,14 @@ public final class MutationRuntime {
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)
                 }
+                // Only a message behind a parked Clear can start a stopped
+                // session, so there the Clear must not hold it. Saved history
+                // that stands in for a failed live read says nothing of a stop.
+                if notLoaded, !read.isHistoryFallback {
+                    let shown = MutationTarget(
+                        ref: targetRef, threadId: read.thread.id, instanceId: read.thread.evener.instanceId.nonEmpty)
+                    try store.setAsideUnansweredClears(targetRef, shown: shown)
+                }
             }
         } catch {
             settleFailed(targetRef)
@@ -454,9 +467,10 @@ public final class MutationRuntime {
     /// shows it, oldest first, each decided by the composer's own gate as if
     /// it had been pressed with this read in hand. A message written against
     /// another instance than the one read now is refused, never delivered
-    /// into it. Saved history served because the live read failed names no
-    /// instance, so a message written against one keeps that fence, as a
-    /// composer holding the same read sends, and the hub enforces it.
+    /// into it, unless it follows a Clear of that instance that went out.
+    /// Saved history served because the live read failed names no instance, so
+    /// a message written against one keeps that fence, as a composer holding
+    /// the same read sends, and the hub enforces it.
     private func bindProvisional(_ targetRef: String, to read: ThreadHistoryReadResponse) throws {
         guard store.awaitsBinding(targetRef) else { return }
         let thread = ThreadModel(readFields: read, ref: targetRef, now: clock.wallTime())
@@ -465,8 +479,11 @@ public final class MutationRuntime {
         try store.bindProvisional(targetRef) { record in
             var bound = target
             if let shown = record.instanceId, shown != target.expectedInstanceId {
-                guard read.isHistoryFallback else { return .refuse(.instanceChanged) }
-                bound.instanceId = shown
+                if read.isHistoryFallback {
+                    bound.instanceId = shown
+                } else if !store.followsUnsettledClear(record) {
+                    return .refuse(.instanceChanged)
+                }
             }
             if let unsupported = thread.unsupportedInput(
                 attachments: record.attachments.map(\.kind),
@@ -589,6 +606,11 @@ public final class MutationRuntime {
         barrier: MutationStopBarrier,
         provisional: Bool = false
     ) throws -> MutationRecord {
+        var target = target
+        if let clear = clears[target.ref], clear.replaced == target.expectedInstanceId,
+           MutationPayload(verb, to: target, input: []).isPlainMessage {
+            target = clear.by
+        }
         let fence = target.expectedInstanceId
         var intent = MutationIntent(
             targetRef: target.ref,
@@ -628,7 +650,9 @@ public final class MutationRuntime {
             composerMentions: refused.composerMentions,
             composerAttachmentAnchors: refused.composerAttachmentAnchors)
         intent.resumeForSend = resumeForSend
-        let record = try store.enqueue(intent, barrier: barrier, clientMutationId: refused.clientMutationId, submittedDraft: submittedDraft)
+        let record = try store.enqueue(
+            intent, barrier: barrier, clientMutationId: refused.clientMutationId, submittedDraft: submittedDraft,
+            createdAt: refused.createdAt)
         if resumeForSend { openTargets[refused.targetRef] = nil }
         kick(refused.targetRef)
         return record
@@ -661,6 +685,14 @@ public final class MutationRuntime {
     @discardableResult
     public func releaseCanceled(_ clientMutationId: String, on ref: String, barrier: MutationStopBarrier) throws -> Bool {
         let released = try store.releaseCanceled(clientMutationId, targetRef: ref, barrier: barrier)
+        if released { kick(ref) }
+        return released
+    }
+
+    /// "Send now" on a Clear that got no answer.
+    @discardableResult
+    func releaseUnansweredClear(_ clientMutationId: String, on ref: String) throws -> Bool {
+        let released = try store.releaseUnansweredClear(clientMutationId, targetRef: ref)
         if released { kick(ref) }
         return released
     }

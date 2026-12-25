@@ -115,7 +115,7 @@ function compose(runtimeOptions: NativeMutationRuntimeOptions = {}) {
 	const client = new FakeClient("ready");
 	const host = createNativeMutationHost(runtime, "hub-1", "ref-1", client);
 	const service = createConversationService(client, {
-		onReadStart: (ref, expectedThreadId) => host.beginRead(ref, expectedThreadId),
+		onReadStart: (ref) => host.beginRead(ref),
 		onReadComplete: (lease, response) => host.reconcileRead(lease, response),
 	});
 	const store = createConversationStore({
