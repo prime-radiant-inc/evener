@@ -127,12 +127,12 @@ func invalidated(_ history: HistoryState, _ signal: HistorySignal = HistorySigna
 /// Whether an identity is stale against what held history has, or awaits. The
 /// boot-generation verdict runs first; only an applied boot compares epochs.
 ///
-/// Two absent boot generations compare equal without naming a boot, so between
-/// them a lower epoch may be a restarted count. Another incarnation then is a
-/// replacement, not an old read: request generations have already dropped every
-/// answer that a newer read or an invalidation superseded. A push has no
-/// request to order it, so `classifySignal` keeps ordering live updates and
-/// pages by epoch.
+/// Two absent boot generations compare equal without naming a boot. Within one
+/// boot epochs only grow, and request generations have already dropped every
+/// answer that a newer read or an invalidation superseded, so a lower epoch
+/// between them is a restarted count, not an old read. A read that names no
+/// record proves neither. A push has no request to order it, so
+/// `classifySignal` keeps ordering live updates and pages by epoch.
 private func staleRead(_ held: HistoryState, _ identity: ReadIdentity) -> Bool {
     let awaited = held.awaited ?? .init(bootGeneration: held.bootGeneration, epoch: held.epoch)
     switch BootGeneration.compare(held: awaited.bootGeneration, incoming: identity.bootGeneration) {
@@ -142,7 +142,7 @@ private func staleRead(_ held: HistoryState, _ identity: ReadIdentity) -> Bool {
     }
     if identity.epoch >= awaited.epoch { return false }
     let bootsNamed = !awaited.bootGeneration.isEmpty || !identity.bootGeneration.isEmpty
-    return bootsNamed || identity.incarnation == nil || identity.incarnation == held.incarnation
+    return bootsNamed || identity.incarnation == nil
 }
 
 /// What a latest-window read does to held history.
@@ -157,14 +157,16 @@ private func identityDisposition(_ held: HistoryState, _ identity: ReadIdentity)
     if BootGeneration.compare(held: held.bootGeneration, incoming: identity.bootGeneration) != .apply {
         return .replace
     }
-    if identity.epoch > held.epoch || identity.incarnation != held.incarnation { return .replace }
+    // A restarted daemon can have lost the unsynced end of the same record, so
+    // held rows and lengths count only within one epoch.
+    if identity.epoch != held.epoch || identity.incarnation != held.incarnation { return .replace }
     return identity.length < held.length ? .discard : .merge
 }
 
 /// A latest-window read's disposition, in order: a stale request generation
 /// is discarded; a saved-index fallback merges; `replacedHeldHistory`
 /// replaces unless stale; otherwise boot generation, epoch and incarnation
-/// decide, and a shorter same-incarnation answer is discarded.
+/// decide, and a shorter answer of the same incarnation and epoch is discarded.
 func readDisposition(_ held: HistoryState, _ response: ThreadHistoryReadResponse) -> ReadDisposition {
     let generation = response.requestGeneration
     if generation < held.issuedGeneration { return .discard }

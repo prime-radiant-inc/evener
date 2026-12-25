@@ -1206,7 +1206,9 @@ function identityDisposition(held: HistoryState, identity: ReadIdentity): ReadDi
   if (held.invalidatedAtGeneration !== undefined) return "replace";
   const action = compareBootGeneration(held.bootGeneration, identity.bootGeneration);
   if (action !== "apply") return "replace";
-  if (identity.epoch > held.epoch || identity.incarnation !== held.incarnation) return "replace";
+  // A restarted daemon can have lost the unsynced end of the same record, so
+  // held rows and lengths count only within one epoch.
+  if (identity.epoch !== held.epoch || identity.incarnation !== held.incarnation) return "replace";
   return identity.length < held.length ? "discard" : "merge";
 }
 
@@ -1217,18 +1219,19 @@ function identityDisposition(held: HistoryState, identity: ReadIdentity): ReadDi
 // older boot is stale no matter what epoch it names. Only an applied boot
 // compares epochs; length and incarnation stay each disposition's own rule.
 //
-// Two absent boot generations compare equal without naming a boot, so between
-// them a lower epoch may be a restarted count. Another incarnation then is a
-// replacement, not an old read: the caller has already dropped every answer
-// that a newer request or an invalidation superseded. A push has no request to
-// order it, so classifySignal keeps ordering live updates and pages by epoch.
+// Two absent boot generations compare equal without naming a boot. Within one
+// boot epochs only grow, and the caller has already dropped every answer that a
+// newer request or an invalidation superseded, so a lower epoch between them is
+// a restarted count, not an old read. A read that names no record proves
+// neither. A push has no request to order it, so classifySignal keeps ordering
+// live updates and pages by epoch.
 function staleRead(held: HistoryState, identity: ReadIdentity): boolean {
   const { bootGeneration, epoch } = held.awaited ?? held;
   const action = compareBootGeneration(bootGeneration, identity.bootGeneration);
   if (action !== "apply") return action === "ignore";
   if (identity.epoch >= epoch) return false;
   const bootsNamed = bootGeneration !== "" || identity.bootGeneration !== "";
-  return bootsNamed || identity.incarnation === undefined || identity.incarnation === held.incarnation;
+  return bootsNamed || identity.incarnation === undefined;
 }
 
 // What a latest-window response does to held history. Request generations
@@ -1264,9 +1267,9 @@ export function readDisposition(held: HistoryState, resp: ReadDispositionSignal)
  * issueLatestWindowRead) to a model holding versioned history:
  * - a response to an older request generation than the newest issued, or to one
  *   issued before the thread was invalidated, is discarded;
- * - a lower boot generation, an older epoch, or the same incarnation with a
- *   shorter length is discarded;
- * - an invalid thread, another generation token, a newer epoch or another
+ * - a lower boot generation, an older epoch of a named boot, or the same
+ *   incarnation and epoch with a shorter length is discarded;
+ * - an invalid thread, another generation token, another epoch or another
  *   incarnation replaces the whole history, then applies any pages deferred
  *   for that incarnation;
  * - otherwise it merges by version; an authoritative (daemonless) response
