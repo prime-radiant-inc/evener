@@ -106,7 +106,7 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 				continue
 			}
 			a, b := readable(fresh[region]), readable(own[region])
-			if slices.Contains(r.lacks["hub"], "seen") { // every device knows only what it showed itself
+			if v := c.Look(); v != nil && !r.keepsSeen(v.Sessions) {
 				a, b = seen(a), seen(b)
 			}
 			if d := diff(a, b); d != "" {
@@ -149,11 +149,15 @@ func noDigit(c rune) rune {
 	return c
 }
 
+// unreadLine is what only an unread session has, and in "corrected" the title
+// that lost the mark.
+var unreadLine = regexp.MustCompile(`^((was |now )?rail-row-unread-label|(was |now )rail-row-title)`)
+
 // seen takes the marks of unread sessions out of a list.
 func seen(lines []string) []string {
 	var out []string
 	for _, l := range lines {
-		if !strings.HasPrefix(l, "rail-row-unread-label") {
+		if !unreadLine.MatchString(l) {
 			out = append(out, strings.ReplaceAll(l, "[unread]", ""))
 		}
 	}

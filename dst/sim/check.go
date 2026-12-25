@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -223,7 +224,7 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 			if x.ID == freshOf(x) || v == nil || f == nil || len(f.Sessions) == 0 || len(v.Sessions) == 0 {
 				continue
 			}
-			seen := !slices.Contains(r.lacks["hub"], "seen")
+			seen := r.keepsSeen(f.Sessions)
 			want := listLines(f.Sessions, seen)
 			if d := diff(want, listLines(v.Sessions, seen)); d != "" && !said[x.ID+d] {
 				said[x.ID+d] = true
@@ -237,8 +238,25 @@ func (r *Runner) compareLists(all map[int]map[string]*ViewState) {
 // when everything has settled.
 func freshOf(c *Client) string { return "fresh-" + c.Host.Kind }
 
-// listLines writes the list out. Without a hub that keeps what was seen, every
-// device knows only what it showed itself.
+// keepsSeen reports whether the hub knows of all these sessions what somebody
+// has read. It does not in an older version, nor of a session of which no turn
+// has ended: then every device goes by what it showed itself.
+func (r *Runner) keepsSeen(list []Listed) bool {
+	if slices.Contains(r.lacks["hub"], "seen") {
+		return false
+	}
+	ended := map[string]bool{}
+	for _, c := range r.chats() {
+		if c.File != "" {
+			b, _ := os.ReadFile(c.File)
+			ended[r.refOf(c)] = bytes.Contains(b, []byte(`"TURN_COMPLETION"`))
+		}
+	}
+	return !slices.ContainsFunc(list, func(x Listed) bool { return !ended[x.Ref] })
+}
+
+// listLines writes the list out, with the marks of unread sessions if the hub
+// keeps what was seen.
 func listLines(list []Listed, seen bool) []string {
 	var out []string
 	for _, x := range list {
