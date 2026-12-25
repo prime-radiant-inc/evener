@@ -170,6 +170,10 @@ type clientMutationRecord struct {
 	// the payload names each file by content hash only, so the journal stays
 	// small and a retry is recognised by the bytes the user sent.
 	Files []schema.AttachedFile `json:"files,omitempty"`
+	// reservationReleased is process-local: it marks an in-flight record that
+	// nobody carries out. Until a retry takes it over, it holds none of its
+	// StableQueueEntryIDs and does not keep the daemon from retiring.
+	reservationReleased bool
 }
 
 type clientMutationFailure struct {
@@ -2179,8 +2183,8 @@ func (s *clientMutationStore) executeAtomic(
 		}
 	}
 
+	next := cloneClientMutationSnapshot(s.state)
 	if !exists {
-		next := cloneClientMutationSnapshot(s.state)
 		current = clientMutationRecord{
 			Actor:            request.Actor,
 			ClientMutationID: request.ClientMutationID,
@@ -2202,39 +2206,31 @@ func (s *clientMutationStore) executeAtomic(
 		next = cloneClientMutationSnapshot(next)
 		retainClientMutationJournal(&next, time.Now())
 		current = next.Journal[request.ClientMutationID]
-		next.ConversationRevision = s.state.ConversationRevision + 1
-		if _, err := s.save(next, clientMutationWriteReservation); err != nil {
-			return clientMutationLookup{}, err
-		}
-		s.commitStateLocked(next)
-		if current.OperationState != clientMutationOperationInFlight {
-			return clientMutationLookup{
-				Disposition: clientMutationDispositionReserved,
-				Record:      cloneClientMutationRecord(current),
-			}, nil
-		}
-		if s.faults.AfterReservation != nil {
-			if err := s.faults.AfterReservation(); err != nil {
-				return clientMutationLookup{}, err
-			}
-		}
 	} else {
-		next := cloneClientMutationSnapshot(s.state)
+		if current.reservationReleased {
+			retakeQueueReservation(&next, &current)
+		}
 		current.AttemptGeneration++
 		next.Journal[request.ClientMutationID] = current
-		next.ConversationRevision = s.state.ConversationRevision + 1
-		if _, err := s.save(next, clientMutationWriteReservation); err != nil {
+	}
+	next.ConversationRevision = s.state.ConversationRevision + 1
+	if _, err := s.save(next, clientMutationWriteReservation); err != nil {
+		return clientMutationLookup{}, err
+	}
+	s.commitStateLocked(next)
+	if current.OperationState != clientMutationOperationInFlight {
+		return clientMutationLookup{
+			Disposition: clientMutationDispositionReserved,
+			Record:      cloneClientMutationRecord(current),
+		}, nil
+	}
+	if s.faults.AfterReservation != nil {
+		if err := s.faults.AfterReservation(); err != nil {
 			return clientMutationLookup{}, err
-		}
-		s.commitStateLocked(next)
-		if s.faults.AfterReservation != nil {
-			if err := s.faults.AfterReservation(); err != nil {
-				return clientMutationLookup{}, err
-			}
 		}
 	}
 
-	next := cloneClientMutationSnapshot(s.state)
+	next = cloneClientMutationSnapshot(s.state)
 	current = next.Journal[request.ClientMutationID]
 	if effect != nil {
 		if err := effect(&next, &current); err != nil {
@@ -2320,6 +2316,7 @@ func (s *clientMutationStore) reservePrepared(
 			}
 		}
 	}
+	record.reservationReleased = false
 	record.AttemptGeneration++
 	next.Journal[request.ClientMutationID] = record
 	next = cloneClientMutationSnapshot(next)
