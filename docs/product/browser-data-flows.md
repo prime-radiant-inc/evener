@@ -296,9 +296,14 @@ for the background queue.
    and any saved prefix that only exists in memory. A pane already showing a
    larger opening page keeps it in its own window. On remount, a live pane
    can show the current tail immediately; a detached pane restores its anchor.
-   Each pane can page into the prefix at the oldest cached row. If a write fails, readers keep their
-   pages. New page requests skip disk until the cache recovers from the
-   committed cut.
+   Each pane can page into the prefix at the oldest cached row. If a write fails or
+   storage evicts the copy, readers keep the rows they show. Until the cache
+   recovers, requests for the older rows go to the hub by position, as they do
+   after Clear. Sessions without `PageBefore`, such as those of another host,
+   get a full window from the repair read instead and page on from its cursor.
+   A repair read follows at once and then at growing intervals,
+   from 5 seconds up to 5 minutes, until a write lands. Live updates start no
+   write of their own in the meantime.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache
    and deletion fences reject late writes. A failed Clear leaves local paging
    available. See [cache recovery](history-content.md#browser-transcript-cache).
@@ -369,11 +374,11 @@ for the background queue.
 - **Deliver.** The [dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts)
   orders work per target, restores [attachment bytes](session-input.md), and
   checks receipts against the wire mutation ID. The daemon journal deduplicates
-  retries. Acceptance transfers queue ownership to the daemon, A read marked
-  `waitingInputUnknown` replaces neither the queue nor the pending input the store
-  holds. and
+  retries. Acceptance transfers queue ownership to the daemon, and
   `thread/pending-mutations/changed` tells every other open tab and device
   of the input while it [waits](session-input.md#queue-steering-and-stop-holds).
+  A read marked `waitingInputUnknown` replaces neither the queue nor the pending
+  input the store holds.
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
@@ -394,14 +399,17 @@ for the background queue.
   a read's serving facts establish that
   [no daemon runs the session](message-recovery.md#a-stop-whose-session-has-no-daemon).
   With nothing behind it, it stays and goes out again on the next live read.
+  A Clear with no answer from a stopped session moves to a recovery row that
+  [the person retries or dismisses](message-recovery.md#a-clear-among-a-clients-messages).
 - **Direct controls.** Model, effort, rename, goal, compact, fork and shutdown
   issue requests outside the outbox. Replies, thread events and rereads update
-  consumers. A fork without an answer keeps its `clientMutationId` in page
-  memory; the same fork asked again sends that id, so the hub returns the session
-  it already made. An aside copies the session as it stands, so one asked after
-  another message reached the session is a new fork. Force Stop uses a separate
-  recovery socket. Resume can change the ref; the store moves affected work and
-  checks the resumed session.
+  consumers. A [compaction](lifecycles.md#requested-compaction) goes on after its
+  answer; the thread's status follows it. A fork without an answer
+  keeps its `clientMutationId` in page memory; the same fork asked again sends
+  that id, so the hub returns the session it already made. An aside copies the
+  session as it stands, so one asked after another message reached the session is
+  a new fork. Force Stop uses a separate recovery socket. Resume can change the
+  ref; the store moves affected work and checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
   hydrated tool results. It keeps choices by ref and sends ordinary text. It
@@ -422,7 +430,7 @@ for the background queue.
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
 | Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |
-| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
+| Other session views | Links, goals, notes and session details follow thread fields and updates. The context meter, tokens, cost and work time follow [the status frames](session-activity.md#context-tokens-cost-and-work-time), with no read after a turn. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation; a save [another tab settled](../web-ui/shared-notes.md) ends when the shared outbox no longer holds it and the session's note has arrived. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
 
 ## Documents, browser storage and other clients
 
@@ -447,7 +455,14 @@ for the background queue.
 - **Shared storage.** A [tab identity](../../cmd/evener-hub/frontend/src/stores/mutationClientIdentity.ts)
   in session storage survives reload. Tabs share the origin's IndexedDB.
   BroadcastChannel wakes outbox readers; online, focus, visibility and timer
-  checks also discover work. [Cache lifetime messages](../../cmd/evener-hub/frontend/src/stores/cacheLifetime.ts)
+  checks also discover work. A tab that removes a row because its session
+  history names the message adds that row's wire ID to the wakeup (`recorded`).
+  Only a wakeup carries this: storage and the hub do not. A tab whose own
+  connection has not brought the message
+  [keeps the row in memory](message-recovery.md#one-message-in-several-tabs)
+  until it can show the message itself. A wakeup without the field is an ordinary
+  one, and a removal by the person never has it.
+  [Cache lifetime messages](../../cmd/evener-hub/frontend/src/stores/cacheLifetime.ts)
   tell peers about clears. Each tab has its own connection and subscriptions.
 - **Embedded web view.** The [iPhone bridge](../../cmd/evener-hub/frontend/src/shell/iPhoneHost.ts)
   exchanges routes, commands and shared files with its native host. When
