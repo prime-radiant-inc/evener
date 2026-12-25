@@ -249,6 +249,11 @@ func TestNoRouteOrMethodReturnsTheHubToken(t *testing.T) {
 		return resp.Cookies()[0]
 	}()
 
+	// The sweep below calls every method, so nothing it reaches may use the
+	// network or replace this process.
+	installDenyTransport(t)
+	stubSelfUpdate(t)
+
 	for name, header := range map[string]http.Header{
 		"browser": {"Cookie": {cookie.Name + "=" + cookie.Value}},
 		"device":  {"Authorization": {"Bearer " + device}},
