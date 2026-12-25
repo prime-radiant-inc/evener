@@ -350,18 +350,11 @@ func (s *Session) disposeEvaluateLane(run worktree.GitRunner, id, lanePath strin
 		return nil
 	}
 	branch := sc.BranchOrName()
-	branchTip, exists, bErr := laneBranchTip(run, branch)
+	ok, reason, bErr := judgeLaneBranch(run, branch, tip, sc.BaseSHA, sc.MergeTarget, disposableOrMergeCheckFailure)
 	if bErr != nil {
 		return fmt.Errorf("manage_worktree dispose: %s: %w", id, bErr)
 	}
-	if !exists {
-		return nil
-	}
-	disposable, reason, dErr = disposableReason(run, branchTip, sc.BaseSHA, sc.MergeTarget)
-	if dErr != nil {
-		return fmt.Errorf("manage_worktree dispose: %s merge evaluation: %w", id, dErr)
-	}
-	if !disposable {
+	if !ok {
 		return fmt.Errorf("manage_worktree dispose: %s branch %s holds commits that are not checked out in the lane (%s); merge them first or pass force to discard them", id, branch, reason)
 	}
 	return nil
@@ -544,22 +537,29 @@ func laneWorktreePresent(lanePath string) bool {
 // report, not an input to a disposal decision, so an unresolvable HEAD count
 // reports ok=false rather than a bogus 0.
 func laneAheadCount(run worktree.GitRunner, lanePath, baseSHA, branch string) (n int, ok bool) {
-	count := func(tip string) (int, bool) {
-		out, err := run("-C", lanePath, "rev-list", "--count", baseSHA+".."+tip)
-		if err != nil {
-			return 0, false
+	count := func(tip string) (int, error) {
+		return revListCount(run, "-C", lanePath, "rev-list", "--count", baseSHA+".."+tip)
+	}
+	n, err := count("HEAD")
+	if err != nil {
+		return 0, false
+	}
+	if branch != "" {
+		if held, err := count("refs/heads/" + branch); err == nil {
+			n = max(n, held)
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(out))
-		return n, err == nil
-	}
-	n, ok = count("HEAD")
-	if !ok || branch == "" {
-		return n, ok
-	}
-	if held, ok := count("refs/heads/" + branch); ok {
-		n = max(n, held)
 	}
 	return n, true
+}
+
+// revListCount runs a `rev-list --count` command and parses the number it
+// prints.
+func revListCount(run worktree.GitRunner, args ...string) (int, error) {
+	out, err := run(args...)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(out))
 }
 
 // subtreeWatchesTargeting reports whether any watch anywhere in s's subtree

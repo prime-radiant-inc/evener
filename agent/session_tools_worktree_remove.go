@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -96,19 +95,8 @@ func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceD
 	if err := removeWorktreeDir(run, target, forceDirty); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
-	if cascadeWarning != "" {
-		if removeWarning != "" {
-			removeWarning += " "
-		}
-		removeWarning += cascadeWarning
-	}
-	if discardWarning != "" {
-		if removeWarning != "" {
-			removeWarning += " "
-		}
-		removeWarning += discardWarning
-	}
-	result := WorktreeRemoveResult{Path: target, Branch: branch, Warning: removeWarning}
+	warnings := slices.DeleteFunc([]string{removeWarning, cascadeWarning, discardWarning}, func(w string) bool { return w == "" })
+	result := WorktreeRemoveResult{Path: target, Branch: branch, Warning: strings.Join(warnings, " ")}
 	if err := deleteRemovedBranch(run, &result, branch, sc, force, deleteBranch); err != nil {
 		return WorktreeRemoveResult{}, err
 	}
@@ -340,11 +328,7 @@ func recordOnlyCommits(run worktree.GitRunner, entry worktree.PorcelainEntry) (i
 // unreferencedCommitCount counts the commits reachable from rev that no branch,
 // tag or remote ref holds.
 func unreferencedCommitCount(run worktree.GitRunner, rev string) (int, error) {
-	out, err := run("rev-list", "--count", rev, "--not", "--branches", "--tags", "--remotes")
-	if err != nil {
-		return 0, err
-	}
-	return strconv.Atoi(strings.TrimSpace(out))
+	return revListCount(run, "rev-list", "--count", rev, "--not", "--branches", "--tags", "--remotes")
 }
 
 // restoreFromRemovedWorktree is step 7.

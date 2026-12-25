@@ -108,11 +108,11 @@ func TestWorktreeRemove_NoHeadCommitToLose(t *testing.T) {
 // createExitedLane creates the managed worktree "lane" and leaves it.
 func (r *wtRepo) createExitedLane(t *testing.T) string {
 	t.Helper()
-	created, err := r.removeOp(t, map[string]any{"operation": "create", "name": "lane"})
+	created, err := r.create(t, map[string]any{"name": "lane"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := r.removeOp(t, map[string]any{"operation": "exit"}); err != nil {
+	if _, err := r.exitOp(t); err != nil {
 		t.Fatalf("exit: %v", err)
 	}
 	return created["path"].(string)

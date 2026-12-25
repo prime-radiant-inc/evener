@@ -86,7 +86,7 @@ type laneSweepPolicy struct {
 	// disposableAt judges an entry that still has a live worktree (sweep 1): it
 	// runs any cleanliness/tip checks itself and returns (ok, reasonTag, err).
 	// A non-nil err is always a soft per-lane skip in BOTH policies.
-	disposableAt func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (ok bool, reason string, err error)
+	disposableAt func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (ok bool, headSHA, reason string, err error)
 	// disposableBranch judges a branch with no registered worktree (sweep 2).
 	disposableBranch func(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (ok bool, reason string, err error)
 	// abortOnError selects the mutation-failure contract: true → the sweep
@@ -135,32 +135,21 @@ func prunePolicy() laneSweepPolicy {
 	return laneSweepPolicy{
 		abortOnError:             true,
 		reclaimStrandedOwnMarker: true,
-		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, error) {
+		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, string, error) {
 			clean, offending, cErr := worktree.CleanTree(run, lanePath)
 			if cErr != nil {
-				return false, "status check failed: " + cErr.Error(), cErr
+				return false, "", "status check failed: " + cErr.Error(), cErr
 			}
 			if !clean {
-				return false, "dirty: " + strings.Join(offending, ", "), nil
+				return false, "", "dirty: " + strings.Join(offending, ", "), nil
 			}
 			tipOut, tErr := run("-C", lanePath, "rev-parse", "HEAD")
 			if tErr != nil {
-				return false, "rev-parse HEAD failed: " + tErr.Error(), tErr
+				return false, "", "rev-parse HEAD failed: " + tErr.Error(), tErr
 			}
-			ok, reason, dErr := disposableOrMergeCheckFailure(run, strings.TrimSpace(tipOut), sc.BaseSHA, sc.MergeTarget)
-			if dErr != nil || !ok {
-				return ok, reason, dErr
-			}
-			tip, exists, bErr := laneBranchTip(run, sc.BranchOrName())
-			if bErr != nil {
-				return false, "branch check failed: " + bErr.Error(), bErr
-			}
-			if exists {
-				if branchOK, branchReason, mErr := disposableOrMergeCheckFailure(run, tip, sc.BaseSHA, sc.MergeTarget); mErr != nil || !branchOK {
-					return branchOK, branchReason, mErr
-				}
-			}
-			return ok, reason, nil
+			head := strings.TrimSpace(tipOut)
+			ok, reason, dErr := disposableOrMergeCheckFailure(run, head, sc.BaseSHA, sc.MergeTarget)
+			return ok, head, reason, dErr
 		},
 		disposableBranch: disposableOrMergeCheckFailure,
 	}
@@ -313,7 +302,13 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 			}
 		}
 
-		disposable, reasonTag, dErr := policy.disposableAt(run, e.Path, sc)
+		disposable, headSHA, reasonTag, dErr := policy.disposableAt(run, e.Path, sc)
+		if dErr == nil && disposable {
+			ok, reason, bErr := judgeLaneBranch(run, sc.BranchOrName(), headSHA, sc.BaseSHA, sc.MergeTarget, policy.disposableBranch)
+			if bErr != nil || !ok {
+				disposable, reasonTag, dErr = ok, reason, bErr
+			}
+		}
 		// The unlock is the deliverable for a lane the release opened but this
 		// pass cannot collect — not disposable, or not provably disposable: the
 		// lane stays, visible to the merge and force paths that were the only
@@ -637,6 +632,21 @@ func laneBranchTip(run worktree.GitRunner, branch string) (tip string, exists bo
 		return "", false, fmt.Errorf("resolving branch %q: %w", branch, err)
 	}
 	return strings.TrimSpace(out), true, nil
+}
+
+// judgeLaneBranch applies judge to the branch a lane's removal deletes, whose
+// commits the lane's HEAD need not reach. headSHA is a tip the caller has
+// already found disposable. A branch confirmed absent, or still at headSHA,
+// passes without another judgment and with no reason.
+func judgeLaneBranch(run worktree.GitRunner, branch, headSHA, baseSHA, mergeTarget string, judge func(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, string, error)) (ok bool, reason string, err error) {
+	tip, exists, err := laneBranchTip(run, branch)
+	if err != nil {
+		return false, "branch check failed: " + err.Error(), err
+	}
+	if !exists || tip == headSHA {
+		return true, "", nil
+	}
+	return judge(run, tip, baseSHA, mergeTarget)
 }
 
 // disposableReason judges whether tip is disposable per spec §5's shared
