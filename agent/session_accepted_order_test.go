@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -293,21 +294,7 @@ func TestLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
 		crashed := newOrderTestSession(t, dir, nil)
 		steerMutation(t, crashed, "steer")
 		queueOneMutation(t, crashed, "cm-after", "after")
-		image := t.TempDir()
-		copyCrashImage(t, dir, image)
-		crashed.Close()
-		meta, err := schema.LoadSessionMeta(image, crashed.ID())
-		if err != nil {
-			t.Fatalf("load the session: %v", err)
-		}
-		client := llm.NewClient()
-		client.Register(newFakeAdapter("openai", answers(nil)...))
-		restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(image), meta,
-			RestoreSessionConfig{StateDir: image, testOnly: sharingHostProbe(testConfig{})})
-		if err != nil {
-			t.Fatalf("restore the session: %v", err)
-		}
-		t.Cleanup(restored.Close)
+		restored := restoreOrderTestCrash(t, crashed, dir)
 
 		runServeProbes(t, restored)
 		assertTurnsSaid(t, restored, []string{"steer"}, []string{"after"})
@@ -567,4 +554,154 @@ func TestHeadlessLeftoverSteeringRunsInTheOrderItWasAccepted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Stop parks what waited behind the turn it ended. A start behind a parked
+// message waits with it, and behind the start that lets them all go.
+func TestAStartWaitsBehindWhatAStopParked(t *testing.T) {
+	t.Parallel()
+
+	stopped := func(t *testing.T, sent ...func(*Session)) (*Session, string) {
+		t.Helper()
+		dir := t.TempDir()
+		sess := newOrderTestSession(t, dir, nil)
+		startMutation(t, sess, "running")
+		if _, err := sess.SimulateCrashMidExecutionForTest(); err != nil {
+			t.Fatalf("leave the turn running: %v", err)
+		}
+		for _, send := range sent {
+			send(sess)
+		}
+		if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {}); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		return sess, dir
+	}
+	queued := func(sess *Session) { queueOneMutation(t, sess, "cm-parked", "parked") }
+	steered := func(sess *Session) { steerMutation(t, sess, "steer") }
+	started := func(sess *Session) { startMutation(t, sess, "start") }
+
+	for name, tc := range map[string]struct {
+		sent    []func(*Session)
+		release func(*testing.T, *Session)
+		want    [][]string
+	}{
+		"released by a start": {
+			sent:    []func(*Session){queued, started},
+			release: func(t *testing.T, sess *Session) { startMutation(t, sess, "again") },
+			want:    [][]string{{"running"}, {"again"}, {"parked"}, {"start"}},
+		},
+		"released by a queued message": {
+			sent:    []func(*Session){queued, started},
+			release: func(t *testing.T, sess *Session) { queueOneMutation(t, sess, "cm-again", "again") },
+			want:    [][]string{{"running"}, {"parked"}, {"start"}, {"again"}},
+		},
+		"behind a steer, released by a start": {
+			sent:    []func(*Session){steered, started},
+			release: func(t *testing.T, sess *Session) { startMutation(t, sess, "again") },
+			want:    [][]string{{"running"}, {"again", "steer"}, {"start"}},
+		},
+		"when the parked message is cancelled": {
+			sent: []func(*Session){queued, started},
+			release: func(t *testing.T, sess *Session) {
+				if _, err := sess.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{ClientMutationID: "cancel"}); err != nil {
+					t.Fatalf("cancel: %v", err)
+				}
+			},
+			want: [][]string{{"running"}, {"start"}},
+		},
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart=%t", name, restart), func(t *testing.T) {
+				t.Parallel()
+				sess, dir := stopped(t, tc.sent...)
+				if restart {
+					sess = restoreOrderTestCrash(t, sess, dir)
+				}
+				if state := sess.WireState(); !appwire.IsRestingThreadStatus(state) {
+					t.Fatalf("a session whose input a Stop parked reads %q", state)
+				}
+				runServeProbes(t, sess)
+				if turns := messagesByTurn(t, sess); len(turns) != 1 {
+					t.Fatalf("%d turns ran before the person spoke again, want only the stopped one", len(turns))
+				}
+
+				tc.release(t, sess)
+				runServeProbes(t, sess)
+				assertTurnsSaid(t, sess, tc.want...)
+			})
+		}
+	}
+
+	t.Run("a start ahead of the parked messages runs", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := stopped(t, started, queued)
+
+		runServeProbes(t, sess)
+		if turns := messagesByTurn(t, sess); len(turns) != 2 || turns[1][0].Message.Text() != "start" {
+			t.Fatalf("%d turns ran, want the stopped one and the start's", len(turns))
+		}
+	})
+}
+
+func TestHeadlessStartWaitsBehindWhatAStopParked(t *testing.T) {
+	t.Parallel()
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	claim := func() string {
+		t.Helper()
+		claimed, ok, err := store.ClaimNextTurn(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			return ""
+		}
+		if err := store.IncorporateClaim(claimed); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CompleteTurn(claimed, "terminal"); err != nil {
+			t.Fatal(err)
+		}
+		return claimed.ClientMutationID
+	}
+	if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+		ClientMutationID: "parked", ExpectedInstanceID: headlessSessionID, Input: headlessTextInput("parked"),
+	}, schema.SessionActor{Kind: "human"}); err != nil {
+		t.Fatal(err)
+	}
+	acceptHeadlessStart(t, store, "start", "start", false)
+	if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		snapshot.QueueHeld, snapshot.ActiveTurnID = true, ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ran := claim(); ran != "" {
+		t.Fatalf("%q ran out of a parked store", ran)
+	}
+	acceptHeadlessStart(t, store, "again", "again", false)
+	if ran := []string{claim(), claim(), claim(), claim()}; !slices.Equal(ran, []string{"again", "parked", "start", ""}) {
+		t.Fatalf("claims ran as %q", ran)
+	}
+}
+
+// restoreOrderTestCrash restores crashed from the files it has written so far.
+func restoreOrderTestCrash(t *testing.T, crashed *Session, dir string) *Session {
+	t.Helper()
+	image := t.TempDir()
+	copyCrashImage(t, dir, image)
+	crashed.Close()
+	meta, err := schema.LoadSessionMeta(image, crashed.ID())
+	if err != nil {
+		t.Fatalf("load the session: %v", err)
+	}
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", answers(nil)...))
+	restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(image), meta,
+		RestoreSessionConfig{StateDir: image, testOnly: sharingHostProbe(testConfig{})})
+	if err != nil {
+		t.Fatalf("restore the session: %v", err)
+	}
+	t.Cleanup(restored.Close)
+	return restored
 }
