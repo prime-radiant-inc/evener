@@ -645,16 +645,18 @@ public final class ComposerStore {
     /// with its attachments restaged, and drops the refused row.
     public func restoreRefused(_ clientMutationId: String) throws {
         guard let record = runtime.store.recovery(clientMutationId), record.targetRef == ref else { return }
-        try restore(record)
+        try restore(record, refused: true)
         try runtime.store.discardRecovery(clientMutationId, targetRef: ref)
     }
 
-    private func restore(_ record: MutationRecord) throws {
+    private func restore(_ record: MutationRecord, refused: Bool = false) throws {
         guard record.canRestoreDraft else { throw WaitingMessageError.unavailable }
         let input = record.displayInput ?? []
         var restored: [ComposerAttachment] = []
-        let refusedText = record.composerText ?? input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n")
-        var original = ComposerDraft(text: refusedText)
+        let text = record.composerText ?? input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n")
+        // Mentions hold positions in the text; a form's reply has none.
+        let formReply = refused && (record.composerMentions ?? []).isEmpty
+        var original = ComposerDraft(text: formReply ? AskQuestions.refusedReplyText(text) : text)
         original.inlineSelections = record.composerMentions
         original.stagedAnchors = record.composerAttachmentAnchors
         var nextMarker = draft.nextMarker

@@ -20,6 +20,7 @@ import { getNativeMutationRuntime, nativeMutationTargetKey } from "./nativeMutat
 import { dropped as droppedConnection, pressable, renderedText, settle } from "./renderNative.testkit";
 import { queueHosts } from "./QueueSheet";
 import { sheetKey } from "./sheet/sheetHosts";
+import { isComposedAnswer } from "./questionAnswers";
 import { QuestionDock } from "./session/QuestionDock";
 import { askReplyTurn, ghostStates, press } from "./conversationScreenTestUtils";
 
@@ -308,16 +309,19 @@ it.each([undefined, "journaledRejection"])(
 	},
 );
 
-it("sends a refused answer to several questions, edited, as the whole reply", async () => {
-	const ref = "ref-answers-refused-edited";
-	const { tree, hub } = await mount(askedTwice(ref));
+it.each([
+	["one question", (ref: string) => thread(ref, "awaiting", true), ["Drop them", "Send answer"]],
+	["several questions", askedTwice, [...ANSWER_BOTH, "Send answers"]],
+])("sends a refused answer to %s, edited, as the whole reply", async (name, asked, choices) => {
+	const ref = `ref-answers-refused-edited-${name}`;
+	const { tree, hub } = await mount(asked(ref));
 	const sent = refuseNext(hub);
-	for (const choice of [...ANSWER_BOTH, "Send answers"]) await press(tree, choice);
+	for (const choice of choices) await press(tree, choice);
 	await refusedOnce(ref);
 	await settle();
 	await press(tree, "Edit");
 	await press(tree, "Other answer…");
-	const edited = String(field(tree)?.props.value).replace("Tonight", "Tomorrow");
+	const edited = String(field(tree)?.props.value).replace(choices[choices.length - 2], "Tomorrow");
 	expect(edited).toContain("Tomorrow");
 	await type(tree, edited);
 	await press(tree, "Send your answer");
@@ -340,12 +344,12 @@ it("keeps a refused answer as the answer while another attempt of it may have la
 	expect(docks(tree)).toBe(0);
 });
 
-it("does not offer a refused answer's question once the session no longer waits for it", async () => {
+it("gives a refused answer back as an ordinary message once the session no longer waits for it", async () => {
 	const ref = "ref-answer-refused-elsewhere";
 	const served = thread(ref, "awaiting", true);
 	const { tree, hub } = await mount(served);
 	// Somebody answers on another device while this answer is out.
-	refuseNext(hub, undefined, async () => {
+	const sent = refuseNext(hub, undefined, async () => {
 		Object.assign(served.evener as object, { askPending: false });
 		hub.notify({
 			method: "thread/status/changed",
@@ -357,4 +361,14 @@ it("does not offer a refused answer's question once the session no longer waits 
 	await refusedOnce(ref);
 	await settle();
 	expect(docks(tree)).toBe(0);
+
+	await press(tree, "Edit");
+	const text = String(field(tree)?.props.value);
+	expect(text).toContain("Drop them");
+	expect(isComposedAnswer(text)).toBe(false);
+	await press(tree, "Send");
+	await act(async () => {
+		await vi.waitFor(() => expect(sent).toHaveLength(2));
+	});
+	expect(sentTexts(hub)).toEqual([text]);
 });

@@ -129,8 +129,13 @@ again. A turn that goes on by itself, after a crash or once a full disk has
 room, still holds its reply. Any other text is an ordinary message and runs
 next. It is no answer, whether it was sent before the question or after it: a
 reply that meets it, waiting or running, is accepted and runs behind it,
-although the clients stop showing the question once the message runs. The turn
-limit of a session and a Stop that is being carried out refuse every start.
+although the clients stop showing the question once the message runs. The words
+of a refused reply wait with the refused messages. The composer takes them
+without the `[answers]` line, so sent from there they are an ordinary message;
+[while its question is open on Android](session-questions.md) they are the whole
+reply again.
+The turn limit of a session and a Stop that is being carried out refuse every
+start.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a
 queued message or a steer: a client may still show a turn whose daemon has just

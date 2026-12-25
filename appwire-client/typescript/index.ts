@@ -79,7 +79,7 @@ export type {
 } from "./archivedListStore";
 export { archivedListKey, createArchivedListStore } from "./archivedListStore";
 export type { AskAnswerItem, AskResolution } from "./askAnswers";
-export { composeAskAnswers } from "./askAnswers";
+export { composeAskAnswers, refusedReplyText } from "./askAnswers";
 export type {
   AskAnswerSender,
   AskAnswerState,
