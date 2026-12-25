@@ -108,6 +108,8 @@ func (v *versions) started(p *kernel.Proc) {
 		} else if h := v.hubAt(where); h != nil {
 			lacks = v.running[h]
 		}
+	case p.Label == "peer": // whoever writes a program writes it for the hub that there is
+		lacks = slices.DeleteFunc(slices.Clone(v.hub()), func(n string) bool { return n != protocol })
 	case slices.ContainsFunc(w.Clients, func(c *Client) bool { return c.ID == p.Label }):
 		own, updated := v.installed[p.Label]
 		if lacks = own; !updated {

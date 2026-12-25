@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"simrt"
-	"slices"
 	"time"
 
 	"github.com/coder/websocket"
@@ -28,7 +27,7 @@ const (
 // clients of the run have no control for.
 func (r *Runner) call(method string, params map[string]any, done func(outcome string, result json.RawMessage)) {
 	w := r.W
-	if r.peer == nil || r.peer.Proc.Exited {
+	if r.peer == nil || r.peer.Proc.Exited || r.versions != nil && r.versions.parted(r.peer) {
 		p, err := w.K.Start(kernel.Spec{Label: "peer", Exe: "client", Argv: []string{"client", "peer"}, Env: w.env()})
 		if err != nil {
 			w.fault("harness", fmt.Sprintf("peer: %v", err))
@@ -56,9 +55,6 @@ func (r *Runner) call(method string, params map[string]any, done func(outcome st
 				w.After(0, func() { done(outcome, result) })
 			}
 		}()
-		if v := r.versions; v != nil { // whoever writes a program writes it for the hub that there is
-			v.running[r.peer.Proc] = slices.DeleteFunc(slices.Clone(v.hub()), func(n string) bool { return n != protocol })
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		ws, _, err := websocket.Dial(ctx, "ws"+w.origin()[len("http"):]+"/rpc", &websocket.DialOptions{
