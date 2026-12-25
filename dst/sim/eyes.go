@@ -119,6 +119,14 @@ func (r *Runner) glanceAt(c *Client, g *gaze, v *ViewState) {
 				}
 			}
 		}
+		// What somebody archived stands in a fold of its own as soon as another session of its project works.
+		for ref := range g.list {
+			if ch := r.chatOf(ref); n[ref] == 0 && ch != nil {
+				if d := r.W.decided("archived", ch.ID); d != nil && d.Value == "true" {
+					hidden[ref] = true
+				}
+			}
+		}
 		// The hub lists the sessions of another machine as at rest, and a new hub not at all, until it is attached again.
 		if g.hub != r.W.Hub || r.W.Far != nil && !r.W.Far.attached() {
 			g.hub, g.afar = r.W.Hub, map[string]bool{}
