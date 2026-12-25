@@ -452,8 +452,15 @@ func (r *Runner) checkPins(*Evidence) {
 			r.W.fault("harness", err.Error())
 			return
 		}
+		first := r.Chats[s.Chat].ID
+		for _, c := range r.chats() { // the pin keeps the name from before the conversation was cleared
+			if c.Of == s.Chat && c.past {
+				first = c.ID
+				break
+			}
+		}
 		var section string
-		err = db.QueryRow("SELECT section_id FROM session_pin WHERE source = '' AND session_id = ?", r.Chats[s.Chat].ID).Scan(&section)
+		err = db.QueryRow("SELECT section_id FROM session_pin WHERE source = '' AND session_id = ?", first).Scan(&section)
 		db.Close()
 		if err != nil || section != oldPin {
 			r.W.fault("lost", fmt.Sprintf("chat %d was pinned by an older version and is not any more: %q %v", s.Chat, section, err))
