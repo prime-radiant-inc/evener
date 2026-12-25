@@ -679,14 +679,16 @@ func (x *Index) lockedOnce(exclusive, nonblocking, healing bool, fn func() error
 	if err := x.reopenSidecars(); err != nil {
 		return false, err
 	}
-	err = fn()
-	if err == nil {
-		// The sidecar served an operation, which is what its age measures:
-		// a handle still being used keeps its projection's sidecar from
-		// looking superseded (see noteSidecarUse).
-		x.noteSidecarUse()
+	if err := fn(); err != nil {
+		// Whatever step met damaged records, this handle's build is unfit:
+		// the next extension rebuilds it, and a refusing handle asks for that.
+		return false, x.fail(err)
 	}
-	return false, err
+	// The sidecar served an operation, which is what its age measures: a
+	// handle still being used keeps its projection's sidecar from looking
+	// superseded (see noteSidecarUse).
+	x.noteSidecarUse()
+	return false, nil
 }
 
 // rebuildFixes reports whether a refresh failure describes a sidecar a full
@@ -1803,6 +1805,9 @@ func (x *Index) openFiles(create bool) error {
 	// leave buffered strings behind write-through records.
 	x.items.onWriteThrough = x.stopBufferingStrings
 	x.turns.onWriteThrough = x.stopBufferingStrings
+	x.items.blank = func(record []byte) bool { return decodeItem(record).Entry == 0 }
+	x.turns.blank = func(record []byte) bool { return decodeTurn(record).ID.Len == 0 }
+	x.updates.blank = func(record []byte) bool { return decodeUpdate(record).Kind == 0 }
 	if create {
 		if x.updates.file, err = open(updatesFile); err != nil {
 			return err

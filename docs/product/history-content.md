@@ -140,7 +140,11 @@ present. Full delegate, job, and watch history stays on the
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
 A stored outline belongs to the projection that produced it, so a projection
 bump that changes a stored outline rebuilds the index from the journal
-and transcript instead of serving the older row.
+and transcript instead of serving the older row. The whole index is derived:
+a read that meets damaged records, through any view, has it thrown away and
+rebuilt. A live session's read waits for the rebuild and answers; a hub's read
+of a saved session answers `transcriptIndexRebuilding` while its background
+repair runs. The transcript itself is only read.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
