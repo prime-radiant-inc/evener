@@ -195,12 +195,13 @@ all of them.
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
 whether for somebody's message, setting or goal, for a schedule or after a hub
-start, it sends every subscriber `evener/thread/resync`, and the client's
-re-read subscribes it to the new daemon. It does not matter whether the client
-that asked for the daemon lost its connection before the daemon was ready, or
-whether the hub replaced a daemon that was retiring. The hub does not subscribe
-on a client's behalf, because a daemon takes a subscription for somebody who can
-answer an approval.
+start, it sends every subscriber of the session `evener/thread/resync`, and the
+client's re-read subscribes it to the new daemon. The subscribers of a delegate
+get that signal [once the daemon serves the delegate](session-activity.md). It
+does not matter whether the client that asked for the daemon lost its connection
+before the daemon was ready, or whether the hub replaced a daemon that was
+retiring. The hub does not subscribe on a client's behalf, because a daemon
+takes a subscription for somebody who can answer an approval.
 
 That holds for a session of the hub's own machine. For a session of a remote
 host the resync brings the client a fresh read, which reaches the host as a
@@ -217,8 +218,8 @@ other subscribers missed nothing and get none.
 A session whose daemon speaks another protocol is read from saved history, and
 that read withholds every action. When that daemon is gone, by a forced shutdown,
 an exit or a crash, or a daemon of the hub's own version serves the session
-instead, the hub sends `evener/thread/resync` to the readers of the session and of
-its delegates, and they read again.
+instead, the hub sends the same resync to the readers of the session and of its
+delegates.
 
 `evener/delegate/updated` can reach the root thread without a child watch.
 The [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
