@@ -113,8 +113,13 @@ filters local commands and scans the session's latest messages, including
 resident bodies. Search Older pages through a private window. Editing the
 query starts again at the live tail without moving the pane. The debounced
 workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
-for live, past and indexed transcript matches. A query token rejects late
-results. Selecting a hit routes to its session. Roster updates and reads of
+for live, past and indexed transcript matches. The palette lists the sessions
+that match by message text once each, after the live and past rows, each with
+a snippet of its newest matching message; a session already listed by title or
+prompt keeps that row and shows the snippet there. Words in double quotes match
+together and in order; each other word matches a whole word by prefix within one
+message. A query token rejects late results. Selecting a hit routes to its
+session. Roster updates and reads of
 saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
 without waiting for the search database. A search catches up on deferred
 changes and uses the resident index if the database is still out of date.
