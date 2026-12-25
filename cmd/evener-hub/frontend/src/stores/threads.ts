@@ -10338,14 +10338,17 @@ function installOutlineCacheHooks(): void {
         session.untrimmedReadLength = undefined;
         if (turns !== history.turns) session.tailTrims.set(history.turns, turns);
       }
-      if (turns !== history.turns) {
-        // Memory can reach past the disk range. Paging resumes where disk ends.
-        const { first } = outlineBounds(history.turns);
-        const past = !saved && first && oldest && comparePositions(first, oldest) < 0;
-        const base = past && (outlineComplete || olderCursor) ? withOlderFrontier(model, olderCursor) : model;
-        return withDisplay(advanced ?? base, { ...history, turns }, model.overlay ?? {});
-      }
-      return advanced;
+      const trimmed = turns !== history.turns;
+      // Paging resumes where disk ends. Memory can reach past that range, and
+      // keeps its own cursor until those rows are trimmed. The cursor of any
+      // other model must be the disk's, as readOlderPage serves no other one.
+      const { first } = outlineBounds(history.turns);
+      const past = first && oldest && comparePositions(first, oldest) < 0;
+      const resumes = past ? trimmed : model.olderCursor !== olderCursor;
+      const next =
+        advanced ??
+        (!saved && resumes && (outlineComplete || olderCursor) ? withOlderFrontier(model, olderCursor) : undefined);
+      return trimmed ? withDisplay(next ?? model, { ...history, turns }, model.overlay ?? {}) : next;
     };
     const thread = trim(current, TRANSCRIPT_ITEM_PAGE_SIZE);
     const watched = trim(

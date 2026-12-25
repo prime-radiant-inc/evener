@@ -27,6 +27,7 @@ import {
   makeTranscriptDisplayConfig,
   markItemIdentityOnly,
   markItemTextOmitted,
+  mergeOlderItemPage,
   projectThread,
   pruneBackgroundHistoryBodies,
   WireError,
@@ -2399,6 +2400,134 @@ describe("cached outline open", () => {
       expect(liveSession().oldest?.entry).toBe(0);
     } finally {
       vi.useRealTimers();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
+  it.each([
+    { requester: "lookahead", first: 100 },
+    { requester: "reader", first: 100 },
+    // The older page reaches the start of the conversation.
+    { requester: "lookahead", first: 40 },
+    // A short window needs no trim.
+    { requester: "lookahead", first: 120 },
+  ])(
+    "scrolls to the first row after a refresh overtakes the write of an older page: $requester from $first",
+    async ({ requester, first }) => {
+      resetThreadsStoreForTests();
+      const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+      setTranscriptCachePortForTests(disk);
+      const rows = Array.from({ length: 141 }, (_, entry) => outlineRow(entry));
+      let snapshot = { incarnation: INCARNATION, length: 140 };
+      const client = connectOutlineClient((fake) => {
+        fake.on("thread/read", () =>
+          responseFixture({
+            response: { olderCursor: `before_${first}` },
+            turns: turnsFromRows(rows.slice(first, 140)),
+            snapshot,
+          }),
+        );
+        fake.on("thread/turns/list", ({ cursor }) => {
+          const end = Number(cursor?.split("_")[1]);
+          const start = Math.max(0, end - 40);
+          return {
+            bootGeneration: "1",
+            epoch: 1,
+            snapshot,
+            data: turnsFromRows(rows.slice(start, end)),
+            nextCursor: start ? `before_${start}` : undefined,
+          };
+        });
+      });
+      await threadsStore.getState().ensureThread(REF);
+      await settleOutlineWritesForTests();
+      client.on("thread/read", ({ heldSnapshot, requestGeneration }) => {
+        expect(heldSnapshot?.length).toBe(140);
+        snapshot = { ...snapshot, length: 141 };
+        return responseFixture({
+          response: { deltaOnly: true, changes: { items: rows.slice(140) }, requestGeneration } as never,
+          snapshot,
+        });
+      });
+      const putOutline = disk.putOutline.bind(disk);
+      const reached = deferred<void>();
+      const release = deferred<void>();
+      vi.spyOn(disk, "putOutline").mockImplementationOnce(async (write) => {
+        expect(write.mode).toBe("prepend");
+        reached.resolve();
+        await release.promise;
+        return putOutline(write);
+      });
+      const older =
+        requester === "reader"
+          ? threadsStore.getState().loadOlderTurns(REF)
+          : prefetchOlderOutlineChunk(REF, `before_${first}`);
+      await reached.promise;
+      const refresh = threadsStore.getState().refreshThread(REF);
+      await nextMacrotask();
+      release.resolve();
+      await Promise.all([older, refresh]);
+      await settleOutlineWritesForTests();
+      const { result, unmount } = renderHook(() => useTranscript(REF));
+      const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+      try {
+        for (let step = 0; step < 8 && result.current.hasOlder; step++) await act(() => result.current.loadOlder());
+        expect(shown()).toEqual(rows.map((row) => row.id));
+        expect(result.current.hasOlder).toBe(false);
+      } finally {
+        unmount();
+        threadsStore.getState().releaseThread(REF);
+      }
+    },
+  );
+
+  it("asks the hub for the rows a trim released when memory reached past the disk range", async () => {
+    resetThreadsStoreForTests();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
+    const rows = Array.from({ length: 141 }, (_, entry) => outlineRow(entry));
+    let snapshot = { incarnation: INCARNATION, length: 140 };
+    const page = (end: number) => {
+      const start = Math.max(0, end - 40);
+      return {
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot,
+        data: turnsFromRows(rows.slice(start, end)),
+        nextCursor: start ? `before_${start}` : undefined,
+      };
+    };
+    const cursors: unknown[] = [];
+    const client = connectOutlineClient((fake) => {
+      fake.on("thread/read", () =>
+        responseFixture({
+          response: { olderCursor: "before_100" },
+          turns: turnsFromRows(rows.slice(100, 140)),
+          snapshot,
+        }),
+      );
+      fake.on("thread/turns/list", ({ cursor }) => {
+        cursors.push(cursor);
+        return page(Number(cursor?.split("_")[1]));
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const held = threadsStore.getState().threads.get(REF);
+    if (!held) throw new Error("missing model");
+    putThreadModel(REF, mergeOlderItemPage(held, page(100)));
+    expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBe("before_60");
+    snapshot = { ...snapshot, length: 141 };
+    emitHistory(client, { length: 141, items: rows.slice(140) });
+    await flushLiveWrite(liveSession());
+    const { result, unmount } = renderHook(() => useTranscript(REF));
+    try {
+      for (let step = 0; step < 8 && result.current.hasOlder; step++) await act(() => result.current.loadOlder());
+      expect(result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toEqual(
+        rows.map((row) => row.id),
+      );
+      expect(cursors).toEqual(["before_100", "before_60", "before_20"]);
+    } finally {
+      unmount();
       threadsStore.getState().releaseThread(REF);
     }
   });
