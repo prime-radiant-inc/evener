@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm"
 )
 
@@ -333,14 +334,10 @@ func (s *TaskStore) ensureAvailableLocked() error {
 	return s.loadErrorLocked()
 }
 
-// save writes the task list to disk atomically.
-func (s *TaskStore) save() error {
-	return s.saveTasks(s.tasks)
-}
-
 // saveTasks writes a supplied task snapshot atomically without changing the
 // in-memory store. It lets a combined mutation persist its fully validated
-// staged state before committing that state under the data lock.
+// staged state before committing that state under the data lock. The snapshot
+// is on disk when it returns; a refused one leaves the file as it was.
 func (s *TaskStore) saveTasks(tasks []Task) error {
 	dir := filepath.Dir(s.path)
 	if err := s.fs.MkdirAll(dir, 0o755); err != nil {
@@ -352,15 +349,26 @@ func (s *TaskStore) saveTasks(tasks []Task) error {
 		return fmt.Errorf("marshal tasks: %w", err)
 	}
 
-	tmp := s.path + ".tmp"
-	if err := afero.WriteFile(s.fs, tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write temp: %w", err)
+	previous, err := afero.ReadFile(s.fs, s.path)
+	first := os.IsNotExist(err)
+	if err != nil && !first {
+		return fmt.Errorf("read saved tasks: %w", err)
 	}
-	if err := s.fs.Rename(tmp, s.path); err != nil {
-		_ = s.fs.Remove(tmp)
-		return fmt.Errorf("rename: %w", err)
+	err = fsatomic.WriteFS(s.fs, s.path, data, 0o644)
+	published := err == nil || errors.Is(err, fsatomic.ErrPublished)
+	if err == nil && first {
+		// The name of a new directory is part of the first save.
+		err = fsatomic.SyncDirFS(s.fs, filepath.Dir(dir))
 	}
-	return nil
+	if err == nil {
+		return nil
+	}
+	if published && first {
+		_ = s.fs.Remove(s.path)
+	} else if published {
+		_ = fsatomic.WriteFS(s.fs, s.path, previous, 0o644)
+	}
+	return fmt.Errorf("save tasks: %w", err)
 }
 
 // cloneTasksForReturn returns a deep, non-nil copy of a store-owned task list.

@@ -225,9 +225,7 @@ func TestClientMutationCommandPreparationUncertainTransform(t *testing.T) {
 			if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "healthy-318", Input: []appwire.InputItem{{Type: "text", Text: "HEALTHY_ORIGINAL_318"}}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, ran, err := s.ProcessClientMutationStart(context.Background(), nil); err != nil || !ran {
-				t.Fatalf("healthy input: ran=%v err=%v", ran, err)
-			}
+			runServeProbes(t, s)
 			if findClientMutationTurn(s, "healthy-318", schema.TurnUserInput) == nil || len(adapter.Requests()) == 0 {
 				t.Fatal("uncertain input blocked healthy input")
 			}

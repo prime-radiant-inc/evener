@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -622,6 +623,91 @@ func TestServerAppWireThreadClearJournalKeepsOneRecordPerRef(t *testing.T) {
 	requireMutationErrorData(t, err, "clear-1", appwire.MutationOutcomeNotAccepted)
 	if calls != 2 {
 		t.Fatalf("clear callback calls = %d, want 2", calls)
+	}
+}
+
+// TestServerAppWireThreadClearKeepsTheReceiptsOfOtherSessions runs two daemons of
+// one project over the journal they share. Each started before either cleared,
+// so neither has read the other's receipt. A client whose clear lost its answer
+// asks again after the daemon restarted, on the replacement or, when nothing
+// says that it was installed, on the session from before the clear.
+func TestServerAppWireThreadClearKeepsTheReceiptsOfOtherSessions(t *testing.T) {
+	for _, restartedOn := range []string{"first-next", "first"} {
+		t.Run(restartedOn, func(t *testing.T) {
+			stateDir := t.TempDir()
+			daemon := func(thread string) *Server {
+				srv := NewServer(ServerConfig{StateDir: stateDir})
+				setAppIdentity(t, srv, "local", thread)
+				setReplacingClearFunc(srv, thread+"-next")
+				return srv
+			}
+			first, second := daemon("first"), daemon("second")
+			clearOf := func(thread, mutation string) appwire.ThreadClearParams {
+				return appwire.ThreadClearParams{Ref: "local:" + thread, ClientMutationID: mutation, ExpectedInstanceID: thread}
+			}
+			if _, err := first.handleAppThreadClear(t.Context(), clearOf("first", "clear-first")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := second.handleAppThreadClear(t.Context(), clearOf("second", "clear-second")); err != nil {
+				t.Fatal(err)
+			}
+
+			restarted := NewServer(ServerConfig{StateDir: stateDir})
+			prepared, err := PrepareAppIdentityForRef("local", restartedOn, "local:first", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted.ReplaceAppIdentity(prepared.WithBootGeneration("2"), nil)
+			restarted.SetClearFunc(func(context.Context, appwire.ThreadClearParams) error {
+				t.Error("the repeated clear replaced the session again")
+				return nil
+			})
+			replayed, err := restarted.handleAppThreadClear(t.Context(), clearOf("first", "clear-first"))
+			if err != nil {
+				t.Fatalf("repeated clear: %v", err)
+			}
+			if replayed.Thread.ID != "first-next" || replayed.Receipt.Disposition != appwire.MutationDispositionReplayed {
+				t.Fatalf("repeated clear = (%q, %q), want (first-next, replayed)", replayed.Thread.ID, replayed.Receipt.Disposition)
+			}
+
+			// The restarted daemon's next clear leaves the other session's receipt.
+			setReplacingClearFunc(restarted, "first-last")
+			if _, err := restarted.handleAppThreadClear(t.Context(), appwire.ThreadClearParams{
+				Ref: "local:first", ClientMutationID: "clear-again", ExpectedInstanceID: restartedOn,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			requireDurableReplay(t, stateDir, clearOf("second", "clear-second"))
+		})
+	}
+}
+
+// Every clear of every daemon lands in the journal, also when they run at once.
+func TestThreadClearJournalKeepsRecordsWrittenAtOnce(t *testing.T) {
+	stateDir := t.TempDir()
+	const daemons = 8
+	var writers sync.WaitGroup
+	for i := range daemons {
+		journal := openThreadClearJournal(stateDir)
+		writers.Go(func() {
+			ref := fmt.Sprintf("local:%d", i)
+			if _, err := journal.reserve(threadClearRecord{ClientMutationID: ref, Ref: ref, State: threadClearReserved}); err != nil {
+				t.Error(err)
+			}
+			if err := journal.markApplied(ref, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	writers.Wait()
+	records := openThreadClearJournal(stateDir).records
+	if len(records) != daemons {
+		t.Fatalf("journal holds %d records, want %d", len(records), daemons)
+	}
+	for id, record := range records {
+		if record.State != threadClearApplied {
+			t.Errorf("record %s is %s, want applied", id, record.State)
+		}
 	}
 }
 

@@ -191,7 +191,7 @@ extension WireMethod where Params == ThreadResumeParams, Result == ThreadResumeR
 }
 
 extension WireMethod where Params == ThreadForkParams, Result == ThreadForkResponse {
-    /// Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model.
+    /// Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. An optional `clientMutationId` (features.threadForkIdempotency) makes the request safe to repeat: the same id with the same parameters answers with the fork it already made, and with other parameters it is refused.
     public static var threadFork: WireMethod<ThreadForkParams, ThreadForkResponse> { WireMethod<ThreadForkParams, ThreadForkResponse>("thread/fork") }
 }
 
@@ -241,7 +241,7 @@ extension WireMethod where Params == TurnStartParams, Result == TurnStartRespons
 }
 
 extension WireMethod where Params == TurnSteerParams, Result == TurnSteerResponse {
-    /// Injects a steering message into the active turn.
+    /// Sends a steering message: it joins the running turn, or opens the next one when none runs, which also wakes a stopped session.
     public static var turnSteer: WireMethod<TurnSteerParams, TurnSteerResponse> { WireMethod<TurnSteerParams, TurnSteerResponse>("turn/steer") }
 }
 
@@ -1053,6 +1053,11 @@ extension WireNotification where Params == ThreadQueueChangedParams {
 extension WireNotification where Params == ConversationProvenanceChangedParams {
     /// Authoritative conversational admission, retirement or request coverage changed.
     public static var threadConversationProvenanceChanged: WireNotification<ConversationProvenanceChangedParams> { WireNotification<ConversationProvenanceChangedParams>("thread/conversation-provenance/changed") }
+}
+
+extension WireNotification where Params == PendingMutationsChangedParams {
+    /// The accepted inputs still waiting to reach the transcript changed; carries the whole new set, as thread/read returns it but without the bytes of its images.
+    public static var threadPendingMutationsChanged: WireNotification<PendingMutationsChangedParams> { WireNotification<PendingMutationsChangedParams>("thread/pending-mutations/changed") }
 }
 
 extension WireNotification where Params == ThreadNameChangedParams {
