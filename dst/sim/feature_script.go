@@ -100,6 +100,9 @@ func (r *Runner) recite(chat *Chat, lines []string) {
 		if l.said != nil {
 			l.said.Taken, l.said.Why = l.outcome == agreed, cmp.Or(end.why, l.outcome)
 		}
+		if l.verb == "stop" { // it can have met what a line before it began
+			r.asked = append(r.asked, End{chat.ID, w.Now().Microseconds(), "stopped", chat})
+		}
 		if l.verb == "stop" && l.outcome == agreed {
 			r.Ends = append(r.Ends, End{chat.ID, x.at.Microseconds(), "stopped", chat})
 		}
