@@ -7436,7 +7436,6 @@ function handleNotification(n: AnyNotification): void {
       }
     }
   }
-  const { threads, frameTimes, watchedThreads } = threadsStore.getState();
   if (route) {
     const refs = "ref" in route ? [route.ref] : [...(currentRefsByThreadId.get(route.threadId) ?? [])];
     for (const ref of refs) {
@@ -7477,6 +7476,9 @@ function handleNotification(n: AnyNotification): void {
     collectPendingRefs(pendingWatchedHydrations, n, refs, acceptedPendingRefs);
     if (refs.size > 0) pendingWatchedRefs = refs;
   }
+  // Read after the frame was offered to the pending reads: one that cannot hold
+  // it publishes what it held.
+  const { threads, frameTimes, watchedThreads } = threadsStore.getState();
   const {
     updated: threadUpdates,
     changedRefs: changedThreads,

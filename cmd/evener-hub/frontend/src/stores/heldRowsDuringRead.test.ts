@@ -3,7 +3,12 @@ import type { ThreadItem, ThreadReadResponse } from "@evener/appwire-client";
 import { type FakeClient, gateSettlements, type Settlement } from "@evener/appwire-client/testing/fakeClient";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { emitHistoryUpdated, testThread } from "../threadTestUtils";
-import { installHydrationRetrySchedulerForTests, resetThreadsStoreForTests, threadsStore } from "./threads";
+import {
+  acquireBackgroundThread,
+  installHydrationRetrySchedulerForTests,
+  resetThreadsStoreForTests,
+  threadsStore,
+} from "./threads";
 import { connectMutationClient, flushUntil } from "./threadsSessionActionsTestUtils";
 
 // A daemon without outline history answers a read with its latest rows and
@@ -116,6 +121,25 @@ it("keeps such a change when the pending read fails and is tried again", async (
   answer(2, rows("completed", 25, ROWS - WINDOW), 300);
   await flushUntil(() => hydrations() > before);
   expect(statuses()).toEqual(Array(ROWS).fill("completed"));
+});
+
+it("keeps such a change when a frame too large to hold ends the pending read", async () => {
+  // A background owner bounds what a pending read may hold.
+  const background = acquireBackgroundThread(REF);
+  try {
+    await background.ready;
+    reread();
+    await issued(2);
+    complete();
+    emitHistoryUpdated(client, REF, THREAD, {
+      snapshot: { incarnation: "inc-1", length: 201 },
+      items: [{ ...row(ROWS - 1, "completed", 26), output: "x".repeat(5 * 1024 * 1024) }],
+    });
+    expect(retries).toHaveLength(1);
+    expect(statuses()).toEqual(Array(ROWS).fill("completed"));
+  } finally {
+    await background.release();
+  }
 });
 
 it("never takes a row back to an older state", async () => {
