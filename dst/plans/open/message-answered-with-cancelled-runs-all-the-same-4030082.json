@@ -1,0 +1,56 @@
+{
+ "guards": "^refused",
+ "seed": 4030082,
+ "yield": 1000,
+ "lag": 2500,
+ "clients": [
+  {
+   "id": "web-1",
+   "kind": "web"
+  },
+  {
+   "id": "web-2",
+   "kind": "web"
+  },
+  {
+   "id": "web-3",
+   "kind": "web",
+   "profile": "p-web-1"
+  }
+ ],
+ "steps": [
+  {
+   "at": 18,
+   "do": "start",
+   "on": "web-3",
+   "chat": 1,
+   "text": "m1 [say 4 108]"
+  },
+  {
+   "at": 30422,
+   "do": "open",
+   "on": "web-2",
+   "chat": 1,
+   "when": {
+    "on": "daemon",
+    "op": 5,
+    "for": 446,
+    "limit": 1500
+   }
+  },
+  {
+   "at": 30818,
+   "do": "term",
+   "on": "hub",
+   "for": 798
+  },
+  {
+   "at": 32169,
+   "do": "send",
+   "on": "web-3",
+   "chat": 1,
+   "text": "m2 [say]"
+  }
+ ],
+ "wake": true
+}

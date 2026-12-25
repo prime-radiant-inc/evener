@@ -88,6 +88,7 @@ type Runner struct {
 	vanished time.Duration                           // when connections last led nowhere
 	inForm   map[string]string                       // message → client whose new-session form still holds it
 	tookBy   map[string]*Client                      // by marker: the client that last took it
+	unfolded map[*Client]map[string]bool             // pages that a person last opened and unfolded
 	files    ledger
 	spoils   []spoiled
 	without  string                // the account that some daemon may not know
@@ -181,6 +182,7 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	}
 	r.acting, r.editing = map[string]func(bool, string){}, map[*Client]bool{}
 	r.tookBy = map[string]*Client{}
+	r.unfolded = map[*Client]map[string]bool{}
 	r.unsure = map[string]bool{}
 	r.answered = map[string]time.Duration{}
 	r.copies = map[string][]*copying{}

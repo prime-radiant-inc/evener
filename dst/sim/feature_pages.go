@@ -40,6 +40,10 @@ var _ = Register(&Feature{
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"visit": func(r *Runner, c *Client, s Step) {
 			r.act(c, map[string]any{"do": "visit", "page": s.Mode, "more": s.N})
+			r.unfolded[c] = nil
+			if s.N > 0 {
+				r.unfolded[c] = map[string]bool{s.Mode: true}
+			}
 		},
 	},
 })
@@ -99,11 +103,19 @@ func (r *Runner) checkPages() {
 			if want == nil || own == nil {
 				continue
 			}
+			if r.unfolded[c][page] { // what the person unfolded there is folded on a new client
+				own = among(own, want)
+			}
 			if d := diff(want, own); d != "" {
 				w.fault("disagree", fmt.Sprintf("%s has %q open, and a fresh client says otherwise: %s", c.ID, page, d))
 			}
 		}
 	}
+}
+
+// among leaves out the lines of own that do not occur in want.
+func among(own, want []string) []string {
+	return slices.DeleteFunc(slices.Clone(own), func(line string) bool { return !slices.Contains(want, line) })
 }
 
 // standing reads a page of a client as it stands, without touching it.
