@@ -59,6 +59,11 @@ var _ = Register(&Feature{
 		{35, func(g *generator, c int) (Step, bool) {
 			return Step{Do: "upgrade", On: g.p.Clients[c].ID, For: g.hold()}, g.p.Clients[c].Kind != "web"
 		}},
+		// A page is as old as the hub that it was loaded from. Somebody loads one again after an update, and the others stay open.
+		{120, func(g *generator, c int) (Step, bool) {
+			updated := slices.ContainsFunc(g.p.Steps, func(s Step) bool { return s.Do == "upgrade" && s.On == "hub" })
+			return Step{Do: "reload", On: g.p.Clients[c].ID, Mode: "close", For: int64(g.r.in(200, 3000))}, updated && g.p.Clients[c].Kind == "web"
+		}},
 		{20, func(g *generator, _ int) (Step, bool) {
 			return Step{Do: "upgrade", On: farHost, Mode: g.r.pick("kill", "term"), For: g.hold()}, slices.Contains(g.p.Uses, "machine")
 		}},

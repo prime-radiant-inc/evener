@@ -211,6 +211,8 @@ Everything between two programs passes through it.
   or one client.
 - `{"do":"upgrade","on":"hub","text":"outline"}` installs another program, which lacks what `text`
   names. Daemons that run go on as they were. `mode` says how the old hub ends, `for` how long it takes.
+- A web page is as old as the hub that it was loaded from. After an update somebody loads one page
+  again (`reload`), and the others stay open: an old page and a new one work on the same conversation.
 - The novelty `protocol` changes the number of the protocol, so both ends must have it or neither.
   A second machine that is too old for the hub is refused, until somebody updates it and presses Connect.
 
