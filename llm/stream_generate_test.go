@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1464,5 +1465,178 @@ func TestStreamGenerate_StopWhen_TerminatesToolLoopEarly(t *testing.T) {
 	}
 	if gotResp == nil {
 		t.Fatal("response is nil")
+	}
+}
+
+func TestStreamResult_NilAndUnsettledAccessors(t *testing.T) {
+	t.Parallel()
+	var nilResult *StreamResult
+	if got := nilResult.PartialResponse(); got != nil {
+		t.Fatalf("nil PartialResponse = %#v, want nil", got)
+	}
+	if got, err := nilResult.Response(); got != nil || err == nil {
+		t.Fatalf("nil Response = %#v, %v; want nil and an error", got, err)
+	}
+
+	failure := errors.New("settled with failure")
+	done := make(chan struct{})
+	close(done)
+	failed := &StreamResult{done: done, err: failure}
+	if got := failed.PartialResponse(); got != nil {
+		t.Fatalf("PartialResponse with no text = %#v, want nil", got)
+	}
+	if got, err := failed.Response(); got != nil || !errors.Is(err, failure) {
+		t.Fatalf("Response = %#v, %v; want nil and the settled error", got, err)
+	}
+}
+
+func TestStreamGenerate_FinishWithoutResponseUsesAccumulatedText(t *testing.T) {
+	t.Parallel()
+	finish := FinishReason{Reason: FinishReasonStop}
+	c, _ := newScriptedStreamClient(replayEvents(
+		StreamEvent{Type: StreamEventTextDelta, Delta: "accumu"},
+		StreamEvent{Type: StreamEventTextDelta, Delta: "lated"},
+		StreamEvent{Type: StreamEventFinish, FinishReason: &finish},
+	))
+	prompt := "hi"
+	res, err := StreamGenerate(context.Background(), GenerateOptions{Client: c, Model: "m", Provider: "openai", Prompt: &prompt})
+	if err != nil {
+		t.Fatalf("StreamGenerate: %v", err)
+	}
+	defer res.Close() //nolint:errcheck
+
+	var forwardedFinish *Response
+	for ev := range res.Events() {
+		if ev.Type == StreamEventFinish {
+			forwardedFinish = ev.Response
+		}
+	}
+	got, err := res.Response()
+	if err != nil {
+		t.Fatalf("Response: %v", err)
+	}
+	if got.Text() != "accumulated" {
+		t.Fatalf("Response text = %q, want the accumulated deltas", got.Text())
+	}
+	if got.Finish.Reason != FinishReasonStop {
+		t.Fatalf("Response finish reason = %q, want %q", got.Finish.Reason, FinishReasonStop)
+	}
+	if forwardedFinish == nil || forwardedFinish.Text() != "accumulated" {
+		t.Fatalf("forwarded FINISH response = %#v, want the accumulated text", forwardedFinish)
+	}
+}
+
+func TestStreamGenerate_ErrorEventWithoutErrorIsForwardedNotFatal(t *testing.T) {
+	t.Parallel()
+	resp := Response{Model: "m", Provider: "openai", Message: Assistant("done"), Finish: FinishReason{Reason: FinishReasonStop}}
+	c, a := newScriptedStreamClient(replayEvents(
+		StreamEvent{Type: StreamEventError},
+		finishEvent(resp),
+	))
+	prompt := "hi"
+	res, err := StreamGenerate(context.Background(), GenerateOptions{Client: c, Model: "m", Provider: "openai", Prompt: &prompt})
+	if err != nil {
+		t.Fatalf("StreamGenerate: %v", err)
+	}
+	defer res.Close() //nolint:errcheck
+
+	var kinds []StreamEventType
+	for ev := range res.Events() {
+		kinds = append(kinds, ev.Type)
+	}
+	if len(kinds) != 2 || kinds[0] != StreamEventError || kinds[1] != StreamEventFinish {
+		t.Fatalf("event kinds = %v, want [ERROR FINISH]", kinds)
+	}
+	got, err := res.Response()
+	if err != nil {
+		t.Fatalf("Response: %v", err)
+	}
+	if got.Text() != "done" {
+		t.Fatalf("Response text = %q, want %q", got.Text(), "done")
+	}
+	if n := len(a.Requests()); n != 1 {
+		t.Fatalf("adapter called %d times, want 1 (a nil-error ERROR event must not trigger a retry)", n)
+	}
+}
+
+func TestStreamGenerate_CanceledContextDoesNotCallAdapter(t *testing.T) {
+	t.Parallel()
+	c, a := newScriptedStreamClient(replayEvents(finishEvent(Response{Model: "m", Provider: "openai", Message: Assistant("unused")})))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	prompt := "hi"
+	res, err := StreamGenerate(ctx, GenerateOptions{Client: c, Model: "m", Provider: "openai", Prompt: &prompt})
+	if err == nil {
+		defer res.Close() //nolint:errcheck
+		for range res.Events() {
+		}
+		_, err = res.Response()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if n := len(a.Requests()); n != 0 {
+		t.Fatalf("adapter called %d times with a canceled context, want 0", n)
+	}
+}
+
+func TestStreamGenerate_PassiveAmongActiveToolCallsExecutesNothingAndReturnsAllCalls(t *testing.T) {
+	t.Parallel()
+	activeCall := ToolCallData{ID: "c1", Name: "active", Arguments: json.RawMessage(`{}`), Type: "function"}
+	passiveCall := ToolCallData{ID: "c2", Name: "passive", Arguments: json.RawMessage(`{}`), Type: "function"}
+	resp := Response{
+		Provider: "openai",
+		Model:    "m",
+		Message: Message{Role: RoleAssistant, Content: []ContentPart{
+			{Kind: ContentToolCall, ToolCall: &activeCall},
+			{Kind: ContentToolCall, ToolCall: &passiveCall},
+		}},
+		Finish: FinishReason{Reason: FinishReasonToolCalls},
+	}
+	c, a := newScriptedStreamClient(replayEvents(finishEvent(resp)))
+
+	var executed atomic.Int32
+	schema := map[string]any{"type": "object", "properties": map[string]any{}}
+	prompt := "hi"
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res, err := StreamGenerate(ctx, GenerateOptions{
+		Client:   c,
+		Model:    "m",
+		Provider: "openai",
+		Prompt:   &prompt,
+		Tools: []Tool{
+			{Definition: ToolDefinition{Name: "active", Parameters: schema}, Execute: func(context.Context, any) (any, error) {
+				executed.Add(1)
+				return "unused", nil
+			}},
+			{Definition: ToolDefinition{Name: "passive", Parameters: schema}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StreamGenerate: %v", err)
+	}
+	defer res.Close() //nolint:errcheck
+
+	var kinds []StreamEventType
+	for ev := range res.Events() {
+		kinds = append(kinds, ev.Type)
+	}
+	if len(kinds) != 1 || kinds[0] != StreamEventFinish {
+		t.Fatalf("event kinds = %v, want a single FINISH", kinds)
+	}
+	got, err := res.Response()
+	if err != nil {
+		t.Fatalf("Response: %v", err)
+	}
+	calls := got.ToolCalls()
+	if len(calls) != 2 || calls[0].ID != "c1" || calls[1].ID != "c2" {
+		t.Fatalf("returned tool calls = %#v, want both calls in order", calls)
+	}
+	if n := executed.Load(); n != 0 {
+		t.Fatalf("active tool executed %d times, want 0 when the step includes a passive call", n)
+	}
+	if n := len(a.Requests()); n != 1 {
+		t.Fatalf("adapter called %d times, want 1", n)
 	}
 }
