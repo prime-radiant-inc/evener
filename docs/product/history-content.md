@@ -192,9 +192,13 @@ reads them again and merges what changed in place, and the reread stays owed
 until it succeeds. Where the peer has outlines, the `deltaOnly` read since the
 cut before the missed frames names those changes, and a full read for message
 reconciliation does not stand in for it. The Android app always reads fragments.
-After such a read it looks up the rows it holds as unfinished above the window
-again, in the background and in a few pages at most, and updates them in place;
-if that fails, the next read makes up for it. A hub forwarding an outline request
+After such a read it asks for the rows it holds as unfinished above the window
+by their positions, 64 to a request, and updates them in place in the
+background. That works after an absence of any length. Where the hub or the
+session's daemon cannot name rows by position, the app pages up to them, with at
+most ten requests after one read, and the next read goes on where the pages
+ended. A request that fails shows nothing and is made again after the next read.
+A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
 than a silently full payload, and it clamps full or fragment forwards to the
 historical 40-item window; a direct legacy daemon without the feature serves a
@@ -590,21 +594,23 @@ the two continues, on the web and in the Expo app
   continues again. Gaps nest, newest first. Paging by position, for a saved
   view or for trimmed rows, starts above the newest gap.
 
-A refused page re-reads the latest window and asks again in the same scroll
-with the read's cursor. A second refusal ends the attempt; the next scroll
-starts over. A `deltaOnly` answer carries no cursor, so the browser's outline
-read after a refusal names no `heldSnapshot`. If the record grew past what the
-browser holds, that window cannot tell which rows outside it changed: a second
-read names the held snapshot and brings the changes, and the demand that is left
-renews the cursor. The rows held below the window stay on screen, also in the
-browser cache. When the thread
-advertises `pageBefore`, the request also names the oldest of them as `before`,
-which moves the cursor past them. Any other hub pages down through them, and
-each row merges into the copy already held.
+A refused page re-reads the latest window and asks again in the same scroll with
+the read's cursor. A second refusal ends the attempt; the next scroll starts
+over. When a newer read overtakes that re-read, the refusal is not reported as a
+failure: the demand stays and asks again. A `deltaOnly` answer carries no
+cursor, so the browser's outline read after a refusal names no `heldSnapshot`.
+If the record grew past what the browser holds, that window cannot tell which
+rows outside it changed: a second read names the held snapshot and brings the
+changes, and the demand that is left renews the cursor. The rows held below the
+window stay on screen, also in the browser cache. When the thread advertises
+`pageBefore`, the request also names the oldest of them as `before`, which moves
+the cursor past them. Any other hub pages down through them, and each row merges
+into the copy already held.
 
 In the Expo app a pull that fails outlives its screen. The reopened conversation
 loads pages until it has asked from the row the pull stood at, or from an older
-one, also when the hub has replaced the cursor since, and then stops.
+one, also when the hub has replaced the cursor since, and then stops. The error
+a failed page leaves goes once a page loads.
 
 When a page or a read comes from the saved index as a fallback, the live cursor
 is kept for the live view's return. In the Expo app a saved view pages by
@@ -1061,8 +1067,7 @@ the last compaction marker that did land and brings back the pre-compaction
 history. A served session fails closed — one diagnostic,
 every later input refused — only when the transcript cannot record what it
 announces (a COMMUNICATE message or a turn completion was not recorded) or what
-the turn of a client's message or of an active goal needs to go on (the model's
-reply);
+a turn that [goes on](lifecycles.md#turn) needs for that (the model's reply);
 ordinary append failures keep the session running with a warning. The results of
 a tool round are kept when the disk refuses them and written once, in the turn
 that ran the round and before any later entry: results the disk still refuses
@@ -1077,15 +1082,16 @@ later entry therefore follows that completion, and history never misses what a
 client was shown. A turn the stop cut short before it ended [goes
 on](lifecycles.md#turn) by itself, however long the stop lasted. Messages
 accepted during the stop wait in the mutation journal and run when it ends,
-behind that turn; an active goal continues. The session runs nothing meanwhile,
-so it reports a resting state, never `active`. Closing it makes one last attempt
-to record an owed completion. A poisoned writer refuses that one, and the next
-restore ends the turn. A turn cut short goes on when the session is opened
-again. A transcript with a damaged entry in the middle is left as it is,
-and the session stays stopped beside it. A transcript that
-could not be created when the session started is created at its first input, or
-by the same retry; what the session recorded until then goes into it, and its
-thread's history starts with the first entry. The retained
+behind that turn; an active goal goes on in the turn that was cut short, or in a
+new one behind a turn that had ended. The session runs nothing meanwhile, so it
+reports a resting state, never `active`. Closing it makes one last attempt to
+record an owed completion. A poisoned writer refuses that one, and the next
+restore ends the turn. A turn cut short [goes on](lifecycles.md#turn) when the
+session is opened again. A transcript with a damaged entry in the middle is left
+as it is, and the session stays stopped beside it. A transcript that could not be
+created when the session started is created at its first input, or by the same
+retry; what the session recorded until then goes into it, and its thread's
+history starts with the first entry. The retained
 tail after compaction is preserved verbatim — a byte-identical suffix of the
 pre-compaction history, not trimmed to a fit guarantee — so an occasional first
 request after compaction can fail with a context-window error the user retries;

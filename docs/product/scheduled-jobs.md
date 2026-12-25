@@ -182,7 +182,8 @@ Each job has at most one `active_run` (always `running` when present):
        path (`pending`, `target_busy` or `queued_behind_ask`) so waiting input
        and human decisions drain without an interrupt fence. A start that a Stop
        ended is not waiting input, also while the session still owes its message
-       to the conversation: its run is over, and it does not hold the fire.
+       to the conversation and shows the turn as open: its run is over, and it
+       does not hold the fire.
      - **Active turn:** interrupt the active turn with a deterministic
        interrupt mutation ID, emit an `interrupted_active_turn` notice, then
        start the scheduled turn once the interrupt fence clears. If the start

@@ -100,7 +100,9 @@ blocked outbox copy cannot make an executing promotion or drain editable.
 
 The browser remembers recorded client mutation IDs for the life of the page,
 even while the session's pane is closed. A pending row with a matching ID stays
-hidden after the recorded item leaves the live transcript window.
+hidden after the recorded item leaves the live transcript window. A message that
+the session's queue lists follows the transcript alone: it is hidden only while
+the transcript holds it.
 
 A **Retry** of a canceled or delivery-uncertain row mints a fresh row at the
 queue's tail and settles the predecessor terminal. The predecessor keeps its
@@ -298,16 +300,20 @@ The sender of an accepted message holds a receipt and does not send it again.
 When the session's daemon dies first, the hub therefore
 [starts the session again](../../cmd/evener-hub/crash_restart.go) without anyone
 acting, and the new daemon runs the messages in their order, each once. A turn
-the crash cut off counts as such a message, and is finished as after any resume.
-It can therefore repeat a command whose effect had already happened.
+the crash cut off counts as such a message, also one that a steer began, and is
+finished as after any resume. It can therefore repeat a command whose effect had
+already happened.
 
 - Only a crash counts: the daemon's process is gone and its rendezvous file is
   still there. A daemon that shuts down removes the file, whatever made it shut
   down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
 - Only input that would run counts, by the
-  [journal](../../agent/session_client_mutation_persist.go) alone. An idle
-  session stays stopped, and so does one whose waiting messages a Stop parked,
-  one whose journal makes no sense, and one with nothing but a goal to continue.
+  [journal](../../agent/session_client_mutation_persist.go), and by the transcript
+  for a steer that a turn had taken and not answered. An idle session stays
+  stopped, and so does one whose waiting messages a Stop parked, one whose
+  journal makes no sense, and one with nothing but a goal to continue or a job's
+  notice to answer. The turn of such a notice [goes on](lifecycles.md#turn) once
+  somebody opens the session.
 - A session that a person force-stopped, shut down, archived, cleared or deleted
   stays stopped. So does one whose Stop
   [found no daemon](#a-stop-whose-session-has-no-daemon). The hub remembers that
@@ -374,6 +380,16 @@ that waits there counts in every tab, whichever tab wrote it.
   that is not in the queue, such as one still being sent, uncertain or refused,
   stands before the first message this client wrote after it, and behind the
   whole queue when there is none.
+- While a turn runs, the steers the session has accepted stand above its queue in
+  the browser and on Android, in the session's order: that turn takes them, also
+  when a queued message was accepted first. The other messages keep their places.
+  In a session of another harness, which takes steers only between turns, the
+  browser keeps the order of acceptance.
+- The daemon's history names a message that starts to run before its queue lets
+  go of it. The browser and Android leave such an entry out of the waiting
+  messages, and Android out of the Queue chip's count too, by the client mutation
+  ID and never by the text. An entry without an ID stays, and a message that
+  returns to the queue shows again.
 - The session also lists the other input it accepted and still holds, such as
   steers a Stop parked, in the order it accepted them, also when no daemon runs
   it. The browser shows those messages in that order, whichever client wrote
@@ -742,7 +758,8 @@ discard. A Stop holds provisional rows exactly as it holds other unsent ones.
 When the settle read finds that the session was deleted, no later read can send
 or settle what the phone still has for it. Every such message then waits with
 the refused ones, whether it was unsent, sent without an answer, or accepted and
-not yet recorded. One that had gone out keeps its uncertain delivery.
+not yet recorded. One that had gone out keeps its uncertain delivery. A Stop
+for a deleted session settles instead, for nothing runs there that it could end.
 
 When the hub cannot read the session's history, the app reads again by itself
 and the messages keep waiting. The first read that lands sends what was unsent

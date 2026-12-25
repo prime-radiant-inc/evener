@@ -66,6 +66,10 @@ public final class ThreadStore {
     public private(set) var unplacedWarnings: [UnplacedWarning] = []
     /// Set while the newest read failed; cleared by the next success.
     public private(set) var readFailure: ThreadReadFailure?
+    /// Set when a read finds that the hub cannot read the history. A later
+    /// read that fails for another reason says nothing of the history, so only
+    /// one that lands clears it.
+    public private(set) var historyUnreadable = false
     /// Older-page demand. `olderPages.request()` asks for the page before the
     /// oldest loaded one. It reads nothing once the store is closed.
     @ObservationIgnored public let olderPages: HistoryPaging
@@ -593,6 +597,7 @@ public final class ThreadStore {
         }
         replayFramesAfterOutline()
         readFailure = nil
+        historyUnreadable = false
         // A retry an earlier failure scheduled has nothing left to do.
         retryTask?.cancel()
         retryTask = nil
@@ -711,6 +716,7 @@ public final class ThreadStore {
             // The history shown stays, marked failed, until a read lands. The
             // hub can serve it again without an event to say so.
             mutate { $0.applyHistoryReadFailure(HistoryFailure(errorInfo: info), requestGeneration: generation) }
+            historyUnreadable = true
         }
         let deleted = wireError?.mutationOutcome == .targetDeleted
         let permanent = info == ErrorInfo.upgradeRequired.rawValue || deleted

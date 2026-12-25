@@ -559,7 +559,11 @@ Watch frames settle when written, before the call.
 A completion that arrives while a question is open waits for the reply's turn to
 end. If that turn fails or a hook stops it, the session wakes once for it; if the
 turn that wake starts fails too, nothing wakes the session again for it. A turn
-the user stops starts no such wake.
+the user stops starts no such wake. Nor does a reply that a `UserPromptSubmit` or
+`SessionStart` hook kept from the model, because the model would read it in the
+turn of that wake: the completion then waits for the user's next input, and the
+session rests meanwhile. So does one that arrives behind any prompt such a hook
+stopped, also after a restart.
 News for a delegate that is idle, such as the end of a command it started before
 the daemon went down, reaches it through the root session, which wakes the
 delegate and takes no turn of its own for it. The news goes out as soon as

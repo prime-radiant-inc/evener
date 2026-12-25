@@ -22,6 +22,7 @@ import {
 	type PendingTurnEntry,
 	pendingEntryPreview,
 	queueEntryAt,
+	transcriptMutationIds,
 } from "@evener/appwire-client/state/mutation";
 import type { NativeMutationRecoveryRow } from "../MutationRecoveryPanel";
 
@@ -72,7 +73,7 @@ export interface Ghost {
 
 export type GhostSource = Pick<
 	ThreadModel,
-	"status" | "capabilities" | "queue" | "harness" | "servingFacts" | "waitingInputUnknown"
+	"status" | "capabilities" | "queue" | "turns" | "harness" | "servingFacts" | "waitingInputUnknown"
 >;
 
 export interface LocalQueuedEditReadiness {
@@ -298,6 +299,17 @@ export function ghosts(
 	return out;
 }
 
+/** The places in the daemon's queue of the messages to show as waiting. The
+ * daemon's history can name a message before its queue lets go of it, and then
+ * the transcript alone shows it. An entry without a submission id stays. */
+export function waitingQueueIndexes({ queue, turns }: Pick<ThreadModel, "queue" | "turns">): number[] {
+	const all = Array.from({ length: queue?.depth ?? 0 }, (_, index) => index);
+	const ids = queue?.clientMutationIds;
+	if (!ids?.length) return all;
+	const recorded = transcriptMutationIds(undefined, turns);
+	return all.filter((index) => !recorded.has(ids[index] ?? ""));
+}
+
 /** What a queued message says: its full text, else its preview, else "". */
 export function queuedMessageText(queue: GhostSource["queue"], index: number): string {
 	return queue?.texts?.[index] || queue?.preview?.[index] || "";
@@ -341,7 +353,7 @@ function queueGhosts(session: GhostSource): Ghost[] {
 	// Changing the queue of a stopped session takes the runtime it lost.
 	const stopped = SHUT_DOWN_STATUSES.has(session.status.type);
 	const canDrain = sessionControls(session.status.type, session.capabilities, depth).drain;
-	return Array.from({ length: depth }, (_, index): Ghost => {
+	return waitingQueueIndexes(session).map((index): Ghost => {
 		const id = queue?.ids?.[index];
 		const fullText = queue?.texts?.[index] ?? "";
 		const text = queuedMessageText(queue, index) || "Queued message";

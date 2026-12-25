@@ -646,3 +646,17 @@ func (s *scriptedAppSource) ThreadJobsList(context.Context, appwire.SessionActiv
 func (s *scriptedAppSource) ThreadWatchesList(context.Context, appwire.SessionActivityListParams) (appwire.SessionWatchesResponse, error) {
 	return appwire.SessionWatchesResponse{}, appwire.Unavailable("test source does not read session activity")
 }
+
+// A server built with a resume-lock registry serializes resumes through that
+// registry, so the RPC auto-resume path and the web path exclude each other.
+func TestLockForSessionUsesTheConfiguredResumeLocks(t *testing.T) {
+	registry := hubcore.NewResumeLocks()
+	web := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", ResumeLocks: registry})
+	lock := web.lockForSession("s1")
+	if web.cfg.ResumeLocks != registry {
+		t.Fatal("NewWebServer replaced the configured resume-lock registry")
+	}
+	if want := registry.For("s1"); lock != want {
+		t.Fatalf("lockForSession = %p, configured registry lock = %p", lock, want)
+	}
+}

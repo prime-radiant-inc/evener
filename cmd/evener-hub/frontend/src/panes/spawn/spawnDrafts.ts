@@ -191,7 +191,8 @@ interface SavedState {
   url: string | null;
   /** While true, changes the form made by itself are not saved. */
   held: boolean;
-  /** While true, the draft is taking over what storage already holds. */
+  /** While true, the draft is taking over what storage already holds, or is
+   * between the changes that settle a start. Neither is written. */
   adopting: boolean;
   /** Attachments whose bytes this page has handed to storage. */
   storedBytes: Set<string>;
@@ -590,11 +591,26 @@ export function resumeDraftSaving(draft: SpawnDraft): void {
 /** Removes every record that still holds exactly the form the hub has now
  * answered for: another tab, or a link that replaced the text, may have kept
  * one under its own id. */
-export function forgetStartedForm(clientMutationId: string): void {
+function forgetStartedForm(clientMutationId: string): void {
   for (const record of savedDrafts()) {
     if (record.pendingStart?.clientMutationId !== clientMutationId) continue;
     if (record.pendingStart.form === (record.omittedForm ?? bodyFormKey(record))) removeSavedDraft(record);
   }
+}
+
+/** Settles a start that made its session: `clear` takes what was sent out of the
+ * draft. Storage gets only the outcome, because another tab takes a record with
+ * part of the sent message left in it for a different one and saves the sent
+ * message again. */
+export function settleStartedForm(draft: SpawnDraft, clientMutationId: string | undefined, clear: () => void): void {
+  if (clientMutationId) forgetStartedForm(clientMutationId);
+  draft.saved.adopting = true;
+  try {
+    clear();
+  } finally {
+    draft.saved.adopting = false;
+  }
+  saveDraft(draft);
 }
 
 function holdsSameMessage(left: SavedSpawnBody, right: SavedSpawnBody): boolean {

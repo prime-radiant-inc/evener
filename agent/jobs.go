@@ -95,8 +95,8 @@ type jobManager struct {
 	// Written under jm.mu; read without it, because the delegate controller
 	// reads it under its own mutex and jm.mu can be held across a journal write.
 	timerHolds atomic.Int32
-	// owedTimerEnds holds timers a Stop ended whose end records the journal has
-	// not accepted. They are out of watches and can never fire. Guarded by
+	// owedTimerEnds holds timers endOwnTimers ended whose end records the journal
+	// has not accepted. They are out of watches and can never fire. Guarded by
 	// jm.mu, like the retry that records them.
 	owedTimerEnds     []watchConfigTerminalSnapshot
 	owedTimerEndRetry backoffTimer

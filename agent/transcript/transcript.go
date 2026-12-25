@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -743,8 +744,8 @@ func (w *Writer) appendPlaced(turns []Placed, door Door) (records []Record, reta
 // any failure. Every failure is classified in one place, settleFailedWriteLocked.
 // It returns retained — the sync-failure diagnostic of a whole line left
 // unsynced in the file — separately from err, a hard failure that recorded
-// nothing. records holds one Record per turn when the batch was recorded, and
-// is nil when it was not.
+// nothing. records holds one Record per turn given when the batch was recorded,
+// and is nil when it was not.
 func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRetained bool) (records []Record, retained, err error) {
 	// The tail is held to the end of the append, rollback included; see
 	// appendTail.
@@ -759,7 +760,11 @@ func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRet
 	// Place every turn against a copy of the tail's turn state; the copy
 	// becomes the tail's state only if the batch is recorded.
 	placed := w.tail.turns
-	for i := range turns {
+	marked := -1 // where the batch holds a reopen marker
+	for i := 0; i < len(turns); i++ {
+		if marker, due := placed.reopenMarker(turns[i]); due {
+			turns, marked = slices.Insert(turns, i, marker), i
+		}
 		skip, placeErr := placed.place(&turns[i].Turn, turns[i].Place)
 		if placeErr != nil {
 			return nil, nil, placeErr
@@ -839,6 +844,9 @@ func (w *Writer) appendBatchLocked(turns []Placed, rollback, forceSync, queueRet
 		}
 	}
 	w.commitBatchLocked(batch, placed)
+	if marked >= 0 {
+		batch = slices.Delete(batch, marked, marked+1)
+	}
 	return batch, retained, nil
 }
 

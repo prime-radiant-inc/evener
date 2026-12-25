@@ -68,7 +68,8 @@ func messageEntries(turns []schema.Turn, id string) (count int, turnID string) {
 }
 
 // requireStoppedStart checks that id's message stands in the conversation once,
-// as a turn that was stopped, and that its record owes nothing more.
+// as a turn that was stopped, that the model is told of the interruption once,
+// and that its record owes nothing more.
 func requireStoppedStart(t *testing.T, s *Session, id string) {
 	t.Helper()
 	turns := transcriptTurnsOf(t, s)
@@ -78,6 +79,15 @@ func requireStoppedStart(t *testing.T, s *Session, id string) {
 	}
 	if ends := completionsOf(turns, turnID); !slices.Equal(ends, []schema.TurnCompletionStatus{schema.TurnInterrupted}) {
 		t.Errorf("the stopped turn ended with completions %v, want one interrupted", ends)
+	}
+	interruptions := 0
+	for _, entry := range turns {
+		if entry.SteeringKind == events.SteeringKindInterrupted && entry.OwningTurnID == turnID {
+			interruptions++
+		}
+	}
+	if interruptions != 1 {
+		t.Errorf("the model is told of %d interruptions of the stopped turn, want one", interruptions)
 	}
 	disk := messagesOnDisk(t, s)
 	if pending, ok := disk.PendingExecutions[id]; ok {
@@ -141,16 +151,6 @@ func TestAStopKeepsTheMessageOfAStartThatRecordedNothing(t *testing.T) {
 				t.Errorf("the conversation holds the messages %v, want the stopped one before the next", order)
 			}
 			_, turnID := messageEntries(turns, "first")
-			interruptions := 0
-			for _, entry := range turns {
-				if entry.SteeringKind == events.SteeringKindInterrupted && entry.OwningTurnID == turnID {
-					interruptions++
-				}
-			}
-			if interruptions != 1 {
-				t.Errorf("the model is told of %d interruptions of the stopped turn, want one", interruptions)
-			}
-
 			announced, ended := 0, []string(nil)
 			for _, ev := range evs {
 				switch data := ev.Data.(type) {
@@ -440,8 +440,9 @@ func queueLongMessage(t *testing.T, s *Session, id string) {
 }
 
 // A disk may have room for the small entries of a turn and not for its message.
-// The message waits, the tries grow rarer, and it stands in the conversation
-// once when the disk has room.
+// The message waits, the tries grow rarer and leave nothing behind, and it
+// stands in the conversation once when the disk has room. A message that does
+// not run keeps its turn open until then.
 func TestAMessageTheDiskHasNoRoomForWaits(t *testing.T) {
 	stopFirst := func(t *testing.T, s *Session) {
 		t.Helper()
@@ -455,13 +456,13 @@ func TestAMessageTheDiskHasNoRoomForWaits(t *testing.T) {
 	for name, tc := range map[string]struct {
 		accept func(*testing.T, *Session, string)
 		after  func(*testing.T, *Session)
-		ended  schema.TurnCompletionStatus
+		ends   []schema.TurnCompletionStatus
 	}{
-		"stopped before the start is claimed": {accept: acceptLongStart, after: stopFirst, ended: schema.TurnInterrupted},
-		"stopped after the start is claimed":  {accept: acceptLongStart, after: stopClaimedStart, ended: schema.TurnInterrupted},
-		"the start failed":                    {accept: acceptLongStart, after: failStart, ended: schema.TurnFailed},
-		"the start runs":                      {accept: acceptLongStart, after: func(*testing.T, *Session) {}, ended: schema.TurnCompleted},
-		"the queued message runs":             {accept: queueLongMessage, after: func(*testing.T, *Session) {}, ended: schema.TurnCompleted},
+		"stopped before the start is claimed": {accept: acceptLongStart, after: stopFirst, ends: []schema.TurnCompletionStatus{schema.TurnInterrupted}},
+		"stopped after the start is claimed":  {accept: acceptLongStart, after: stopClaimedStart, ends: []schema.TurnCompletionStatus{schema.TurnInterrupted}},
+		"the start failed":                    {accept: acceptLongStart, after: failStart, ends: []schema.TurnCompletionStatus{schema.TurnFailed}},
+		"the start runs":                      {accept: acceptLongStart, after: func(*testing.T, *Session) {}, ends: []schema.TurnCompletionStatus{schema.TurnFailed, schema.TurnCompleted}},
+		"the queued message runs":             {accept: queueLongMessage, after: func(*testing.T, *Session) {}, ends: []schema.TurnCompletionStatus{schema.TurnFailed, schema.TurnCompleted}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clk := agenttest.NewFakeClock()
@@ -481,6 +482,7 @@ func TestAMessageTheDiskHasNoRoomForWaits(t *testing.T) {
 			const limit = 100
 			serveAcceptedInput(s, limit)
 			refused.Store(0)
+			recorded := s.TranscriptRecordedLength()
 			const outage = 10 * time.Second
 			for range outage / jobNotificationRetryInitialDelay {
 				clk.Advance(jobNotificationRetryInitialDelay)
@@ -489,6 +491,9 @@ func TestAMessageTheDiskHasNoRoomForWaits(t *testing.T) {
 			}
 			if tries := refused.Load(); tries == 0 || tries > 10 {
 				t.Errorf("%d tries in %v, want a few", tries, outage)
+			}
+			if grown := s.TranscriptRecordedLength() - recorded; grown != 0 {
+				t.Errorf("the tries left %d bytes in the transcript, want none", grown)
 			}
 			waiting := s.clientMutations.snapshot()
 			input := waiting.PendingExecutions["first"].Input
@@ -506,14 +511,14 @@ func TestAMessageTheDiskHasNoRoomForWaits(t *testing.T) {
 			clk.Advance(jobNotificationRetryMaxDelay)
 			clk.Drain()
 			serveAcceptedInput(s, limit)
-			if want := map[bool]int{true: 1}[tc.ended == schema.TurnCompleted]; calls != want {
+			if want := map[bool]int{true: 1}[slices.Contains(tc.ends, schema.TurnCompleted)]; calls != want {
 				t.Errorf("%d model calls once the disk had room, want %d", calls, want)
 			}
 			served.settle(s)
 			turns := transcriptTurnsOf(t, s)
 			messages, turnID := messageEntries(turns, "first")
-			if ends := completionsOf(turns, turnID); messages != 1 || len(ends) == 0 || ends[len(ends)-1] != tc.ended {
-				t.Errorf("the conversation holds the message %d times in a turn with completions %v, want once and %v last", messages, ends, tc.ended)
+			if ends := completionsOf(turns, turnID); messages != 1 || !slices.Equal(ends, tc.ends) {
+				t.Errorf("the conversation holds the message %d times in a turn with completions %v, want once and %v", messages, ends, tc.ends)
 			}
 			requireNothingOwed(t, s)
 		})

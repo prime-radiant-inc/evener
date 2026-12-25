@@ -220,14 +220,22 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 	cold := liveResp.BootGeneration == appwire.DaemonlessBootGeneration ||
 		liveResp.Thread.Status.Type == appwire.ThreadStatusClosed ||
 		liveResp.Thread.Status.Type == appwire.ThreadStatusNotLoaded
+	pending := liveResp.Thread.Evener.PendingMutations
 	if status, errMsg, found := findTurnStatus(liveResp.Thread.Turns, turnID); found {
 		if cold && status == schedule.StatusRunning {
 			return schedule.RunStatus{DaemonDead: true}, nil
 		}
+		if status == schedule.StatusRunning && slices.ContainsFunc(pending, func(m appwire.PendingMutation) bool {
+			return m.TurnID == turnID && m.ExecutionState == appwire.PendingMutationEnded
+		}) {
+			// Scheduled text carries no files, so only a Stop ends its start
+			// before the message is recorded: the turn stays open for the message.
+			status = schedule.StatusInterrupted
+		}
 		return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: cold}, nil
 	}
 	active := !cold && turnID != "" && (strings.TrimSpace(liveResp.Thread.Evener.ActiveTurnID) == turnID ||
-		slices.ContainsFunc(liveResp.Thread.Evener.PendingMutations, func(m appwire.PendingMutation) bool {
+		slices.ContainsFunc(pending, func(m appwire.PendingMutation) bool {
 			return m.TurnID == turnID && m.ExecutionState != appwire.PendingMutationEnded
 		}))
 	if active {

@@ -241,7 +241,8 @@ public final class MutationOutboxStore {
     /// Moves what the target's outbox still means to send or settle to
     /// recovery with `kind` and the hub's `reason`: no read will ever open the
     /// target for it. What went out with no answer may have been delivered. A
-    /// message a Stop held stays, since it already waits for the person.
+    /// Stop is done when the session is gone. A message a Stop held stays,
+    /// since it already waits for the person.
     func refuseUnsettled(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
         try commit { snapshot in
             let refused = snapshot.outbox.filter {
@@ -250,7 +251,8 @@ public final class MutationOutboxStore {
             guard !refused.isEmpty else { return }
             let ids = Set(refused.map(\.clientMutationId))
             snapshot.outbox.removeAll { ids.contains($0.clientMutationId) }
-            snapshot.recovery += refused.map { row in
+            snapshot.recovery += refused.compactMap { row in
+                if kind == .orphaned, case .interrupt = row.payload { return nil }
                 var row = row
                 row.provisional = nil
                 row.recoveryKind = kind

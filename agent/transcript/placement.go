@@ -64,20 +64,25 @@ func PlaceInTurn(turnID string) Placement {
 	return Placement{mode: placeInTurn, turnID: turnID}
 }
 
-// openTurn is a turn entries can still join: its TurnID, "" when there is
-// none, and whether its TurnKind is still to be recorded on its next entry.
+// openTurn is a turn entries can still join.
 type openTurn struct {
-	id    string
+	// id is its TurnID, "" when there is none.
+	id string
+	// fresh is whether its next entry is the first one since it opened.
 	fresh bool
+	// reopened is whether it was recorded before. A fresh turn that was not
+	// records its TurnKind on its next entry; one that was records a reopen
+	// marker ahead of it.
+	reopened bool
 }
 
 // join stamps turn into t, with kind if it is t's first recorded entry.
 func (t *openTurn) join(turn *schema.Turn, kind schema.TurnSpanKind) {
 	stamp(turn, t.id, "")
-	if t.fresh {
+	if t.fresh && !t.reopened {
 		turn.TurnKind = kind
-		t.fresh = false
 	}
+	t.fresh = false
 }
 
 func stamp(turn *schema.Turn, turnID string, kind schema.TurnSpanKind) {
@@ -88,7 +93,7 @@ func stamp(turn *schema.Turn, turnID string, kind schema.TurnSpanKind) {
 
 // turnPlacement is the append tail's turn state for its file.
 type turnPlacement struct {
-	// running is the running execution; a reopened execution is not fresh.
+	// running is the running execution.
 	running openTurn
 	// gap is the open gap turn.
 	gap openTurn
@@ -188,6 +193,29 @@ func (w *Writer) BeginExecution(turnID string, reopen bool) {
 	w.tail.mu.Lock()
 	defer w.tail.mu.Unlock()
 	w.tail.turns = turnPlacement{running: openTurn{id: turnID, fresh: !reopen}}
+}
+
+// ReopenExecution is BeginExecution for a recorded turn whose run may come to
+// nothing: the reopen marker goes into one write with the run's first entry, so
+// a refused entry leaves neither, and a run that records nothing leaves the turn
+// as it was.
+func (w *Writer) ReopenExecution(turnID string) {
+	if w == nil || w.tail == nil || turnID == "" {
+		return
+	}
+	w.tail.mu.Lock()
+	defer w.tail.mu.Unlock()
+	w.tail.turns = turnPlacement{running: openTurn{id: turnID, fresh: true, reopened: true}}
+}
+
+// reopenMarker is the marker that is owed ahead of next, the entry about to be
+// placed, and whether one is.
+func (state *turnPlacement) reopenMarker(next Placed) (Placed, bool) {
+	joins := next.Place.mode == placeSession || next.Place.mode == placeAsync
+	if !joins || state.running.id == "" || !state.running.fresh || !state.running.reopened {
+		return Placed{}, false
+	}
+	return Placed{Turn: schema.Turn{Kind: schema.TurnReopen, Timestamp: next.Turn.Timestamp, Model: next.Turn.Model}, Place: PlaceSession}, true
 }
 
 // RunningTurnID is the running execution's TurnID for the file, "" when none

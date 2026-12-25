@@ -186,7 +186,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 	if err := rejectAskFencePreconditions(params.ExpectedAskRevision, params.ExpectedAskBootGeneration); err != nil {
 		return appwire.TurnStartResponse{}, err
 	}
-	taken := questionTaken(s.store, s.cfg.QuestionReplied)
+	taken := questionTaken(s.store, questionReply{}, s.cfg.QuestionReplied)
 	var response appwire.TurnStartResponse
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,

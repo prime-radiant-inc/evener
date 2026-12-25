@@ -158,6 +158,10 @@ func TestEventKindWireStrings(t *testing.T) {
 		{events.EventSubLMUsage, "sub_lm_usage"},
 		{events.EventCodeCallActivity, "code_call_activity"},
 		{events.EventPluginLoaded, "PLUGIN_LOADED"},
+		{events.EventJobStarted, "JOB_STARTED"},
+		{events.EventJobFinished, "JOB_FINISHED"},
+		{events.EventHookStart, "HOOK_START"},
+		{events.EventHookEnd, "HOOK_END"},
 	}
 	for _, tt := range tests {
 		if string(tt.kind) != tt.want {
@@ -173,6 +177,50 @@ func TestEventKindWireStrings(t *testing.T) {
 	}
 	if want := `"kind":"SESSION_START"`; !strings.Contains(string(b), want) {
 		t.Errorf("marshaled SessionStart event missing %s: %s", want, b)
+	}
+}
+
+// TestPayloadWireShapes pins the JSON keys clients read from each payload. A
+// zero exit code and zero token usage are values, so their keys always ship.
+func TestPayloadWireShapes(t *testing.T) {
+	t.Parallel()
+	usage, err := json.Marshal(llm.Usage{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		data events.EventData
+		want map[string]any
+	}{
+		{"plugin loaded", events.PluginLoadedData{Name: "test", Dir: "/tmp", SkillCount: 2, AgentCount: 1, MCPCount: 3},
+			map[string]any{"name": "test", "dir": "/tmp", "skill_count": 2, "agent_count": 1, "mcp_count": 3}},
+		{"hook start", events.HookStartData{Event: "PreToolUse", HookType: "command", Matcher: "Write", PluginName: "my-plugin"},
+			map[string]any{"event": "PreToolUse", "hook_type": "command", "matcher": "Write", "plugin_name": "my-plugin"}},
+		{"hook end with exit code 0", events.HookEndData{Event: "PostToolUse", HookType: "prompt", Matcher: "*", PluginName: "test-plugin", DurationMS: 150},
+			map[string]any{"event": "PostToolUse", "hook_type": "prompt", "matcher": "*", "plugin_name": "test-plugin", "exit_code": 0, "duration_ms": 150}},
+		{"hook end with exit code 2", events.HookEndData{ExitCode: 2},
+			map[string]any{"exit_code": 2}},
+		{"assistant text end without usage", events.AssistantTextEndData{Text: "hi", FinishReason: "stop", Model: "gpt-test"},
+			map[string]any{"usage": json.RawMessage(usage)}},
+	} {
+		got := map[string]json.RawMessage{}
+		b, err := json.Marshal(tc.data)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", tc.name, err)
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatalf("%s: unmarshal: %v", tc.name, err)
+		}
+		for key, value := range tc.want {
+			want, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got[key]) != string(want) {
+				t.Errorf("%s: %s = %s, want %s", tc.name, key, got[key], want)
+			}
+		}
 	}
 }
 

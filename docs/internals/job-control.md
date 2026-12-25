@@ -1022,11 +1022,15 @@ identical arguments. To replace a timer, clear its `watch_id` and create another
 
 A timer that a delegate armed for itself fires while the delegate rests, as often
 as it would while the delegate runs. Until it has fired for the last time, was
-cleared or was ended by a Stop, it counts as work of the delegate, like a running
-background command, and keeps the delegate's runtime resident (see
-[Capacity and discovery requirements](#capacity-and-discovery-requirements)). The
-delegate still reads as idle and holds no running slot. No other watch keeps a
-runtime: a resting delegate's own event watch can fire only when one of its
+cleared, or was ended by a Stop or by a failed run of the delegate, it counts as
+work of the delegate, like a running background command, and keeps the delegate's
+runtime resident (see
+[Capacity and discovery requirements](#capacity-and-discovery-requirements)). A
+run fails here when its error stops the delegate's automatic turns, such as a
+provider refusal or used-up retries: no timer could wake the delegate then, and a
+message still resumes it. A run that finished normally or ran out of budget
+leaves its timers armed. The delegate still reads as idle and holds no running
+slot. No other watch keeps a runtime: a resting delegate's own event watch can fire only when one of its
 background commands ends, and the running command holds the runtime itself. A
 watch another session receives does not hold the delegate it observes.
 
@@ -1443,10 +1447,11 @@ Semantics:
   cannot commit below it. This is distinct from the persistent client Stop
   hold, which parks execution until the client accepts a new start.
 - A delegate stop also ends every timer the stopped delegates armed for
-  themselves, at rest or running. The user's Stop of one delegate ends that
-  delegate's own timers and leaves those of its descendants. Watches that other
-  sessions hold and that deliver to a stopped delegate stay armed, and the result
-  lists them.
+  themselves, at rest or running, including one that a tool call still in flight
+  arms behind the stop, in a run or in a notification turn. The user's Stop of
+  one delegate ends that delegate's own timers and leaves those of its
+  descendants. Watches that other sessions hold and that deliver to a stopped
+  delegate stay armed, and the result lists them.
 - If graceful stop needs internal forceful cleanup after timeout, that is an implementation detail of `job_stop`; there is no separate model-facing `job_kill`.
 - Implementations may continue escalation asynchronously after returning `running/stop_pending`; terminal notification remains armed and must report the eventual final state. If an implementation completes escalation before returning, it must still stay within the caller-visible wait budget or return `running/stop_pending`.
 - `job_stop` must actually signal/abort the runtime before finalizing as stopped/cancelled.
@@ -1547,7 +1552,7 @@ The v1 model-facing tool matrix is:
 
 Shell job output is not in this matrix because it is not a job tool: `read_transcript` is available to every session, including a leaf delegate, and an exact `job:<job_id>` ref reads any uniquely resolved shell job persisted under the local Evener state home. Delegate conversation history uses the delegate session's `transcript_ref`. This does not widen `job_list`, `job_status`, `job_stop`, `job_watch`, or `delegate_send` scope.
 
-While a session is `awaiting` an `ask_user` reply, its autonomous job notifications are held rather than delivered, and drain at the turn boundary that follows the user's reply. When the reply's turn fails instead of completing, the session sends itself the held wake once more, so a notification turn still delivers them; a cancelled turn sends none.
+While a session is `awaiting` an `ask_user` reply, its autonomous job notifications are held rather than delivered, and drain at the turn boundary that follows the user's reply. When the reply's turn fails instead of completing, the session sends itself the held wake once more, so a notification turn still delivers them; a cancelled turn sends none, and neither does a reply that a hook kept from the model.
 
 Tool availability is part of the model-facing contract. If an implementation narrows these permissions for policy reasons, it must make that visible in tool availability or tool descriptions rather than failing late with surprising generic errors.
 

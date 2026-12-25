@@ -45,8 +45,8 @@ public protocol MutationThreadSource: AnyObject {
     /// bare ref with no identity. Nil when the hub will not serve the session
     /// at all.
     var provisionalTarget: MutationTarget? { get }
-    /// Whether the last read found that the hub could not read the session's
-    /// history. It holds until a read lands.
+    /// Whether a read found that the hub could not read the session's history
+    /// and none has landed since.
     var historyUnreadable: Bool { get }
     /// Reads the session's latest window again, folds it into `thread`, and
     /// returns the answer. Throws when the read fails.

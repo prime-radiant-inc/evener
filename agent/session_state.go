@@ -76,7 +76,8 @@ func (s *Session) hasPendingAskOrAnswer() bool {
 // because work the session owns can start its next turn without user input. A
 // queue parked by a Stop is not claimable and reads as resting -- nothing will
 // move it until the user acts (kata wms7). News for an idle delegate counts
-// when the delegate can be woken for it now, so not while a Stop holds it back.
+// when the delegate can be woken for it now, so not while a Stop holds it back,
+// and the session's own news not while a hook-stopped prompt does.
 // Live child activity belongs to the child's wire state, not the settled
 // parent's, also while the child has news unread. Work a stopped session holds
 // (failClosed) cannot start until the stop ends, so the session reads as
@@ -199,11 +200,34 @@ func (s *Session) nonMutationWorkPending() bool {
 }
 
 // notificationWakeOwed reports whether a notification wake has something to pass
-// on: a report for this session, news for one of its delegates, or the notice of
-// a job or a watch. Whoever sends such a wake for work already owed, or sends one
-// again that was turned away, asks this.
+// on: a turn that waits to go on, a report for this session, news for one of its
+// delegates, or the notice of a job or a watch. Whoever sends such a wake for
+// work already owed, or sends one again that was turned away, asks this.
+//
+// A prompt that a hook kept from the model (hookStoppedTheInput) holds back what
+// takes a turn of this session, because the model would read the prompt in that
+// turn. It waits for the person's next input.
 func (s *Session) notificationWakeOwed() bool {
-	return s.pendingRootDelegateAttention() || s.delegateAttentionWakeOwed() || s.peekNotifications() > 0
+	return s.turnToGoOn() != nil || s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
+}
+
+// endsWithStoppedPrompt reports whether the last thing said in entries is a message
+// that a hook kept from the model: its turn completed without a reply.
+func endsWithStoppedPrompt(entries *transcript.Entries) bool {
+	completed := false
+	for _, entry := range entries.Backward() {
+		switch turn := entry.Turn; turn.Kind {
+		case schema.TurnUserInput:
+			return completed
+		case schema.TurnAssistant, schema.TurnFailure:
+			return false
+		case schema.TurnCompletion:
+			if completed = turn.Completion.Status == schema.TurnCompleted; !completed {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // delegateAttentionWakeOwed reports whether a notification input of the root

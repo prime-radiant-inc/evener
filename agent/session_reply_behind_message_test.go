@@ -12,6 +12,16 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+// replyMutation answers the open question of sess with text and requires the
+// reply to be accepted, or to go back.
+func replyMutation(t *testing.T, sess *Session, id, text string, accepted bool) {
+	t.Helper()
+	_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: id, Input: headlessTextInput(text)})
+	if (err == nil) != accepted || err != nil && !isClientMutationConflict(err) {
+		t.Errorf("reply %s %q was answered with %v, want it accepted: %v", id, text, err, accepted)
+	}
+}
+
 // A question takes one reply. A message that answers nothing leaves it to be
 // answered, whatever the message was sent as and however far its turn is, and
 // so does a Stop.
@@ -19,6 +29,9 @@ func TestAQuestionTakesOneReply(t *testing.T) {
 	t.Parallel()
 	const composed = "[answers]\n1. right"
 	revision := uint64(1)
+	named := func(turnID, callID string) *schema.AskResolution {
+		return &schema.AskResolution{Calls: []appwire.PendingAskCall{{TurnID: turnID, CallID: callID}}}
+	}
 	said := func(text string, resolution *schema.AskResolution) schema.Turn {
 		turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
 		turn.AskResolution = resolution
@@ -34,6 +47,7 @@ func TestAQuestionTakesOneReply(t *testing.T) {
 		return turn
 	}
 	asked := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("ask1", askUserToolName, "posted", false))
+	asked.TurnID = "turn_m1"
 	refusedAsk := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("ask2", askUserToolName, "refused", true))
 	for name, tc := range map[string]struct {
 		conversation []schema.Turn
@@ -52,12 +66,13 @@ func TestAQuestionTakesOneReply(t *testing.T) {
 		"a Stop closed the question":            {conversation: []schema.Turn{asked, steered("", events.SteeringKindInterrupted, "stopped")}, accepted: true},
 		"the session asked again":               {conversation: []schema.Turn{asked, said(composed, nil), asked}, accepted: true},
 		"a reply was stopped before it ran":     {method: clientMutationMethodStart, state: appwire.PendingMutationEnded, text: composed, accepted: true},
+		"a reply to the question before ran":    {conversation: []schema.Turn{asked, said(composed, named("turn_m0", "ask1"))}, accepted: true},
 		"the turn of a reply ended unread":      {conversation: []schema.Turn{asked, said(composed, nil), ended}, accepted: true},
 		"a reply waits":                         {method: clientMutationMethodStart, state: "accepted", text: composed},
 		"a reply is about to run":               {method: clientMutationMethodStart, state: "claimed", text: composed},
 		"words that name the question wait":     {method: clientMutationMethodStart, state: "accepted", text: "right", revision: &revision},
 		"a reply ran":                           {conversation: []schema.Turn{asked, said(composed, nil)}},
-		"words that name the question ran":      {conversation: []schema.Turn{asked, said("right", &schema.AskResolution{})}},
+		"words that name the question ran":      {conversation: []schema.Turn{asked, said("right", named("turn_m1", "ask1"))}},
 		"a reply was read":                      {conversation: []schema.Turn{asked, said(composed, nil), spoke, ended}},
 		"a reply was read in a later turn":      {conversation: []schema.Turn{asked, said(composed, nil), ended, said("go on", nil), spoke}},
 		"the turn of a reply runs again":        {conversation: []schema.Turn{asked, said(composed, nil), ended, reopened}, method: clientMutationMethodStart, state: "incorporated", text: composed},
@@ -125,7 +140,7 @@ func TestAReplyIsRefusedBehindOneThatRanMeanwhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	taken := questionTaken(store, func() bool { return false })
+	taken := questionTaken(store, questionReply{}, func() bool { return false })
 	now := store.snapshot()
 	if taken(&now) {
 		t.Fatal("a question nobody answered has a reply")
@@ -144,13 +159,6 @@ func TestAReplyIsRefusedBehindOneThatRanMeanwhile(t *testing.T) {
 func TestAnAnswerRunsBehindTheMessageSentBeforeIt(t *testing.T) {
 	t.Parallel()
 	const answer, late = "[answers]\n1. [Deploy] → \"now\"", "[answers]\n1. [Deploy] → \"wait\""
-	reply := func(t *testing.T, sess *Session, id, text string, accepted bool) {
-		t.Helper()
-		_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: id, Input: headlessTextInput(text)})
-		if (err == nil) != accepted || err != nil && !isClientMutationConflict(err) {
-			t.Errorf("reply %q was answered with %v, want it accepted: %v", text, err, accepted)
-		}
-	}
 	// asks scripts a model whose first turn puts a question to the person.
 	asks := func(steps ...func()) []func(llm.Request) llm.Response {
 		script := answers(func(llm.Request) llm.Response {
@@ -180,10 +188,10 @@ func TestAnAnswerRunsBehindTheMessageSentBeforeIt(t *testing.T) {
 		startMutation(t, sess, "asks")
 		runServeProbes(t, sess)
 		startMutation(t, sess, "message")
-		reply(t, sess, "cm-answer", answer, true)
-		reply(t, sess, "cm-late", late, false)
+		replyMutation(t, sess, "cm-answer", answer, true)
+		replyMutation(t, sess, "cm-late", late, false)
 		runServeProbes(t, sess)
-		reply(t, sess, "cm-latest", late, false)
+		replyMutation(t, sess, "cm-latest", late, false)
 		assertRanInOrder(t, sess, "asks", "message", answer)
 	})
 
@@ -191,10 +199,10 @@ func TestAnAnswerRunsBehindTheMessageSentBeforeIt(t *testing.T) {
 		t.Parallel()
 		var sess *Session
 		sess = newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{}), withSteps(asks(func() {
-			reply(t, sess, "cm-answer", answer, true)
-			reply(t, sess, "cm-late", late, false)
+			replyMutation(t, sess, "cm-answer", answer, true)
+			replyMutation(t, sess, "cm-late", late, false)
 		}, func() {
-			reply(t, sess, "cm-later", late, false)
+			replyMutation(t, sess, "cm-later", late, false)
 		})...))
 		startMutation(t, sess, "asks")
 		runServeProbes(t, sess)
@@ -207,8 +215,8 @@ func TestAnAnswerRunsBehindTheMessageSentBeforeIt(t *testing.T) {
 		t.Parallel()
 		sess := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{}), withSteps(asks()...))
 		atTheQuestion(sess, func() {
-			reply(t, sess, "cm-answer", answer, true)
-			reply(t, sess, "cm-late", late, false)
+			replyMutation(t, sess, "cm-answer", answer, true)
+			replyMutation(t, sess, "cm-late", late, false)
 		})
 		startMutation(t, sess, "asks")
 		startMutation(t, sess, "message")
@@ -224,8 +232,8 @@ func TestAnAnswerRunsBehindTheMessageSentBeforeIt(t *testing.T) {
 		runServeProbes(t, sess)
 		steerMutation(t, sess, "steer")
 		startMutation(t, sess, "message")
-		reply(t, sess, "cm-answer", answer, true)
-		reply(t, sess, "cm-late", late, false)
+		replyMutation(t, sess, "cm-answer", answer, true)
+		replyMutation(t, sess, "cm-late", late, false)
 		runServeProbes(t, sess)
 		var said []string
 		for _, turn := range messagesByTurn(t, sess) {
@@ -245,22 +253,87 @@ func TestAnAnswerRunsBehindTheMessageSentBeforeIt(t *testing.T) {
 		startMutation(t, crashed, "asks")
 		runServeProbes(t, crashed)
 		startMutation(t, crashed, "message")
-		reply(t, crashed, "cm-answer", answer, true)
+		replyMutation(t, crashed, "cm-answer", answer, true)
 		crashed.Close()
 
 		restored := restoreOrderTestSession(t, dir, crashed.ID(), nil)
-		reply(t, restored, "cm-late", late, false)
-		reply(t, restored, "cm-answer", answer, true)
+		replyMutation(t, restored, "cm-late", late, false)
+		replyMutation(t, restored, "cm-answer", answer, true)
 		runServeProbes(t, restored)
 		assertRanInOrder(t, restored, "asks", "message", answer)
 		restored.Close()
 
 		again := restoreOrderTestSession(t, dir, crashed.ID(), nil)
-		reply(t, again, "cm-latest", late, false)
+		replyMutation(t, again, "cm-latest", late, false)
 		startMutation(t, again, "follow-up")
 		runServeProbes(t, again)
 		assertRanInOrder(t, again, "asks", "message", answer, "follow-up")
 	})
+}
+
+// An answer settles the questions it was given for. One that the session asks
+// before the answer runs stays open, and takes a reply of its own.
+func TestAnAnswerLeavesALaterQuestionOpen(t *testing.T) {
+	t.Parallel()
+	const first, second = "[answers]\n1. [DB choice] → \"SQLite\"", "[answers]\n1. [DB choice] → \"Postgres\""
+	requireOpen := func(t *testing.T, sess *Session, want ...string) {
+		t.Helper()
+		_, state := sess.PendingAskSnapshot()
+		var open []string
+		for _, call := range state.Calls {
+			open = append(open, call.CallID)
+		}
+		if !slices.Equal(open, want) {
+			t.Fatalf("the session still asks %q, want %q", open, want)
+		}
+	}
+	runOne := func(t *testing.T, sess *Session) {
+		t.Helper()
+		if _, ran, err := sess.ProcessClientMutationStart(tripwireCtx(t), nil); err != nil || !ran {
+			t.Fatalf("no start ran: %v", err)
+		}
+	}
+	for name, whileTheAnswerWaits := range map[string]bool{
+		"answered while the first answer waits": true,
+		"answered after a restart":              false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			ask := func(id string) func(llm.Request) llm.Response {
+				return func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(askUserCall(id, askUserArgsValid()))
+				}
+			}
+			script := answers(ask("ask1"))
+			script[1] = ask("ask2")
+			sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir}), withSteps(script...))
+			sess.SetClientMutationStartWakeFunc(func() {})
+			startMutation(t, sess, "asks")
+			runOne(t, sess)
+			requireOpen(t, sess, "ask1")
+
+			startMutation(t, sess, "message")
+			replyMutation(t, sess, "cm-first", first, true)
+			runOne(t, sess)
+			requireOpen(t, sess, "ask2")
+			if whileTheAnswerWaits {
+				replyMutation(t, sess, "cm-second", second, true)
+				replyMutation(t, sess, "cm-late", first, false)
+			}
+			runOne(t, sess)
+			requireOpen(t, sess, "ask2")
+
+			sess.Close()
+			restored := restoreOrderTestSession(t, dir, sess.ID(), nil)
+			requireOpen(t, restored, "ask2")
+			replyMutation(t, restored, "cm-second", second, true)
+			replyMutation(t, restored, "cm-later", first, false)
+			runServeProbes(t, restored)
+			requireOpen(t, restored)
+			assertRanInOrder(t, restored, "asks", "message", first, second)
+		})
+	}
 }
 
 // An answer the model never got to is not lost to the question: the person can
@@ -268,13 +341,6 @@ func TestAnAnswerRunsBehindTheMessageSentBeforeIt(t *testing.T) {
 func TestAnAnswerTheModelNeverGotToCanBeGivenAgain(t *testing.T) {
 	t.Parallel()
 	const answer = "[answers]\n1. [Deploy] → \"now\""
-	reply := func(t *testing.T, s *Session, id string, accepted bool) {
-		t.Helper()
-		_, err := s.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: id, Input: headlessTextInput(answer)})
-		if (err == nil) != accepted || err != nil && !isClientMutationConflict(err) {
-			t.Errorf("reply %s was answered with %v, want it accepted: %v", id, err, accepted)
-		}
-	}
 	run := func(t *testing.T, s *Session) {
 		t.Helper()
 		if _, ran, err := s.ProcessClientMutationStart(tripwireCtx(t), nil); !ran {
@@ -302,11 +368,11 @@ func TestAnAnswerTheModelNeverGotToCanBeGivenAgain(t *testing.T) {
 		adapter.script(func(context.Context) (llm.Response, error) {
 			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 403, "no", nil, nil)
 		})
-		reply(t, s, "cm-answer", true)
+		replyMutation(t, s, "cm-answer", answer, true)
 		run(t, s)
-		reply(t, s, "cm-again", true)
+		replyMutation(t, s, "cm-again", answer, true)
 		run(t, s)
-		reply(t, s, "cm-late", false)
+		replyMutation(t, s, "cm-late", answer, false)
 		assertRanInOrder(t, s, "asks", answer, answer)
 	})
 
@@ -319,7 +385,7 @@ func TestAnAnswerTheModelNeverGotToCanBeGivenAgain(t *testing.T) {
 			<-ctx.Done()
 			return llm.Response{}, ctx.Err()
 		})
-		reply(t, s, "cm-answer", true)
+		replyMutation(t, s, "cm-answer", answer, true)
 		ctx, cancel := context.WithCancel(tripwireCtx(t))
 		ended := make(chan struct{})
 		go func() {
@@ -330,9 +396,9 @@ func TestAnAnswerTheModelNeverGotToCanBeGivenAgain(t *testing.T) {
 		if err := stopTurn(s, func() { cancel(); <-ended }); err != nil {
 			t.Fatal(err)
 		}
-		reply(t, s, "cm-again", true)
+		replyMutation(t, s, "cm-again", answer, true)
 		run(t, s)
-		reply(t, s, "cm-late", false)
+		replyMutation(t, s, "cm-late", answer, false)
 		assertRanInOrder(t, s, "asks", answer, answer)
 	})
 
@@ -350,23 +416,23 @@ func TestAnAnswerTheModelNeverGotToCanBeGivenAgain(t *testing.T) {
 		}
 		r.fillBehind(recordedKind(schema.TurnUserInput))
 		r.answers(2)
-		reply(t, r.Session, "cm-answer", true)
+		replyMutation(t, r.Session, "cm-answer", answer, true)
 		_ = runAcceptedInput(r.Session)
 		r.requireStopped(t)
-		reply(t, r.Session, "cm-meanwhile", false)
+		replyMutation(t, r.Session, "cm-meanwhile", answer, false)
 		r.heal()
-		reply(t, r.Session, "cm-room", false)
+		replyMutation(t, r.Session, "cm-room", answer, false)
 		if err := runAcceptedInput(r.Session); err != nil {
 			t.Fatalf("the turn did not go on: %v", err)
 		}
-		reply(t, r.Session, "cm-late", false)
+		replyMutation(t, r.Session, "cm-late", answer, false)
 		assertRanInOrder(t, r.Session, "asks", answer)
 	})
 
 	t.Run("the daemon died", func(t *testing.T) {
 		t.Parallel()
 		crashed, _ := atTheQuestion(t)
-		reply(t, crashed, "cm-answer", true)
+		replyMutation(t, crashed, "cm-answer", answer, true)
 		if _, err := crashed.SimulateCrashMidExecutionForTest(); err != nil {
 			t.Fatal(err)
 		}
@@ -374,7 +440,7 @@ func TestAnAnswerTheModelNeverGotToCanBeGivenAgain(t *testing.T) {
 		// The next daemon runs the turn again, so the answer is not needed twice.
 		restored := restoreOrderTestSession(t, crashed.cfg.StateDir, crashed.ID(), nil)
 		runServeProbes(t, restored)
-		reply(t, restored, "cm-late", false)
+		replyMutation(t, restored, "cm-late", answer, false)
 		assertRanInOrder(t, restored, "asks", answer)
 	})
 }

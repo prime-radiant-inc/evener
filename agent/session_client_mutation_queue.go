@@ -33,8 +33,18 @@ type clientMutationTranscriptItems struct {
 	StableTurnID string
 	User         bool
 	Failure      bool
+	// Interruption: the transcript says that the person stopped the turn. The
+	// entry names no mutation, so only Session.clientMutationTranscriptItems
+	// sets it.
+	Interruption bool
 	// Steering: the transcript holds a steering turn for the mutation.
 	Steering bool
+}
+
+// recordsEnd reports whether the transcript holds the message of an input that
+// ended as record says, and how it ended.
+func (items clientMutationTranscriptItems) recordsEnd(record clientMutationRecord) bool {
+	return items.User && (record.stopped() && items.Interruption || !record.stopped() && items.Failure)
 }
 
 // steeringOutcome is the terminal state the transcript's entry for a steer
@@ -159,12 +169,14 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 	return queue, pending
 }
 
-// sortPendingInSessionOrder sorts pending mutations as the session takes them:
-// by the turn each reserved when it was accepted, which is the order the claims
-// follow. The steering rail and the input queue each run front to back, so an
-// entry never sorts ahead of the one before it on its own rail. An id that
-// carries no place belongs to an inherited start, which goes first, or to a
-// queued message, which waits for every start.
+// sortPendingInSessionOrder sorts pending mutations in the order the session
+// accepted them: by the turn each reserved then. Claims at rest follow that
+// order. A running turn does not: it takes the steers that are not held while
+// messages accepted before them still wait in the queue. The steering rail and
+// the input queue each run front to back, so an entry never sorts ahead of the
+// one before it on its own rail. An id that carries no place belongs to an
+// inherited start, which goes first, or to a queued message, which waits for
+// every start.
 func sortPendingInSessionOrder(snapshot *clientMutationSnapshot, pending []appwire.PendingMutation) {
 	type sessionPlace struct {
 		sequence uint64
@@ -1585,21 +1597,18 @@ func clientMutationQueueEntryReserved(snapshot *clientMutationSnapshot, entryID 
 	return false
 }
 
-// settleDeadQueueReservations decides the queue entries that in-flight records
-// hold when nobody carries those out: the process that reserved them is gone, or
-// they ended without their effect. No retry has to come. A cancel is carried out,
-// because the person removed its message; a retry that does come is a replay.
-// Every other record lets go of its entries but keeps their ids, so a retry acts
-// on the same messages or is refused. An in-flight turn/queue names only the
-// entry it has yet to add, so it holds none.
-func settleDeadQueueReservations(snapshot *clientMutationSnapshot, sessionID string) error {
+// settleDeadReservations decides the in-flight records that nobody carries out:
+// the process that reserved them is gone, or they ended without their effect.
+// owners holds the attempts that still run. No retry has to come. A cancel is
+// carried out, because the person removed its message; a retry that does come is
+// a replay. Every other record lets go of what it reserved but keeps the ids, so
+// a retry acts on the same messages or is refused.
+func settleDeadReservations(snapshot *clientMutationSnapshot, sessionID string, owners map[string]clientMutationOwner) error {
 	for id, record := range snapshot.Journal {
-		if record.OperationState != clientMutationOperationInFlight ||
-			record.Method == clientMutationMethodQueue ||
-			len(record.StableQueueEntryIDs) == 0 {
+		if _, owned := owners[id]; owned || record.OperationState != clientMutationOperationInFlight {
 			continue
 		}
-		if record.Method == clientMutationMethodCancel {
+		if record.Method == clientMutationMethodCancel && len(record.StableQueueEntryIDs) != 0 {
 			var response appwire.TurnCancelQueuedResponse
 			if err := applyCancelQueuedInput(sessionID, snapshot, &record, &response, nil); err != nil {
 				return fmt.Errorf("carry out queue cancellation %q: %w", id, err)
@@ -2101,7 +2110,7 @@ func (s *Session) recordOwedClientInput(id string, pending appwire.PendingMutati
 	s.mu.Lock()
 	idle := !s.execution.running
 	s.mu.Unlock()
-	own := idle && (!items.User || ended == schema.TurnFailed && !items.Failure)
+	own := idle && !items.recordsEnd(record)
 	// Only peeked here: taking it now, before the record below runs,
 	// would drop it for good if that record fails — closeAbandonedExecutions
 	// can then never close the turn. It is taken below, once the record
@@ -2111,16 +2120,11 @@ func (s *Session) recordOwedClientInput(id string, pending appwire.PendingMutati
 		s.beginExecution(pending.TurnID)
 	}
 	err := s.recordOwedClientInputEntries(id, pending, record, live)
+	_, owed := s.clientMutations.committed().PendingExecutions[id]
 	switch {
-	case own && err != nil:
+	case owed && err != nil && (own || !idle):
 		// The turn stays open for the next try.
-		s.announceExecutionEnd(s.takeExecution(), ended)
-		s.mu.Lock()
-		if s.openPendingExecutions == nil {
-			s.openPendingExecutions = map[string]bool{}
-		}
-		s.openPendingExecutions[pending.TurnID] = true
-		s.mu.Unlock()
+		s.leaveExecutionOpen(ended)
 	case own:
 		s.completeExecution(ended)
 	case wasOpen && err == nil:
@@ -2199,17 +2203,30 @@ func (s *Session) recordOwedClientInputEntries(
 		); err != nil {
 			return fmt.Errorf("append client input: %w", err)
 		}
+		// The entry answers its questions, whatever becomes of the ones after it.
+		// A stopped message counts as a turn and leaves no question waiting.
+		if stopped {
+			s.mu.Lock()
+			s.turns++
+			s.mu.Unlock()
+			if live {
+				s.clearAskPending()
+				s.announceUnrunInput(clientMutationID, pending.TurnID, queued)
+			}
+		} else if live {
+			s.clearAskPendingResolution(turn.AskResolution)
+		}
 		if err := s.clientMutationFailureFault("after_user"); err != nil {
 			return err
 		}
-		if live && !stopped {
-			s.clearAskPendingResolution(turn.AskResolution)
+	}
+	if stopped && !items.Interruption {
+		// The model reads that the message was interrupted.
+		if err := s.appendInterruption(live); err != nil {
+			return fmt.Errorf("append interruption: %w", err)
 		}
-		if stopped {
-			s.settleStoppedClientInput(clientMutationID, pending.TurnID, queued, live)
-			if err := s.clientMutationFailureFault("after_interruption"); err != nil {
-				return err
-			}
+		if err := s.clientMutationFailureFault("after_interruption"); err != nil {
+			return err
 		}
 	}
 	if !stopped && !items.Failure {
@@ -2281,21 +2298,24 @@ func (s *Session) announceUnrunInput(clientMutationID, turnID string, queued que
 	})
 }
 
-// settleStoppedClientInput follows the record of a stopped message with what
-// the end of a stopped turn leaves: the turn counts, the model reads that it
-// was interrupted, and no question waits any more. A refused marker does not
-// hold the message back; the turn's completion says it was interrupted.
-func (s *Session) settleStoppedClientInput(clientMutationID, turnID string, queued queuedInput, live bool) {
-	s.mu.Lock()
-	s.turns++
-	s.mu.Unlock()
-	if live {
-		s.clearAskPending()
-		s.announceUnrunInput(clientMutationID, turnID, queued)
+// appendInterruption records, in the running execution, that the person stopped
+// it.
+func (s *Session) appendInterruption(live bool) error {
+	turn := kindedSteeringTurn(interruptedTurnReminder(), events.SteeringKindInterrupted, s.activeTurnOwner())
+	if err := s.appendTurnAfterTranscriptWrite(
+		turn,
+		func() error { return s.writeTranscriptSyncedLocked(turn) },
+		func() {
+			s.clientMutationAppendedTurn = true
+			s.history = append(s.history, turn)
+		},
+	); err != nil {
+		return err
 	}
-	if s.appendSteeringTurnDurablyForOwner(interruptedTurnReminder(), events.SteeringKindInterrupted, s.activeTurnOwner()) == nil && live {
+	if live {
 		s.emit(events.SteeringInjectedData{Text: interruptedTurnReminder(), Kind: events.SteeringKindInterrupted})
 	}
+	return nil
 }
 
 func (s *Session) clientMutationTranscriptItems(clientMutationID, stableTurnID string) clientMutationTranscriptItems {
@@ -2306,6 +2326,9 @@ func (s *Session) clientMutationTranscriptItems(clientMutationID, stableTurnID s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, turn := range s.history {
+		if turn.SteeringKind == events.SteeringKindInterrupted && turn.OwningTurnID == stableTurnID {
+			items.Interruption = true
+		}
 		if turn.ClientMutationID != clientMutationID || turn.StableTurnID != stableTurnID {
 			continue
 		}

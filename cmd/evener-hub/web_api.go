@@ -20,19 +20,6 @@ func writeAPIError(w http.ResponseWriter, status int, msg string) {
 	writeAPIJSON(w, status, hubapi.ErrorResponse{Error: msg})
 }
 
-func writeAPIWireError(w http.ResponseWriter, fallbackStatus int, err error) {
-	wire, ok := wireErrorFromError(err)
-	if !ok {
-		writeAPIError(w, fallbackStatus, err.Error())
-		return
-	}
-	writeAPIJSON(w, statusForWireError(wire, fallbackStatus), hubapi.ErrorResponse{
-		Error:           wire.Message,
-		Code:            wire.Code,
-		EvenerErrorInfo: evenerErrorInfoFromData(wire.Data),
-	})
-}
-
 func wireErrorFromError(err error) (appwire.WireError, bool) {
 	if wire, ok := errors.AsType[appwire.WireError](err); ok {
 		return wire, true

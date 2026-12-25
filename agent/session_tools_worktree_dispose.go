@@ -342,12 +342,23 @@ func (s *Session) disposeEvaluateLane(run worktree.GitRunner, id, lanePath strin
 	}
 	if !disposable && !force {
 		aheadDesc := "unmerged commit(s) unknown"
-		if ahead, ok := laneAheadCount(run, lanePath, sc.BaseSHA); ok {
+		if ahead, ok := laneAheadCount(run, lanePath, sc.BaseSHA, ""); ok {
 			aheadDesc = fmt.Sprintf("%d unmerged commit(s)", ahead)
 		}
 		return fmt.Errorf("manage_worktree dispose: %s has %s (%s); merge them first or pass force to discard them", id, aheadDesc, reason)
 	}
-	return nil // collectible (or force-overridden)
+	if force {
+		return nil
+	}
+	branch := sc.BranchOrName()
+	ok, reason, bErr := judgeLaneBranch(run, branch, tip, sc.BaseSHA, sc.MergeTarget, disposableOrMergeCheckFailure)
+	if bErr != nil {
+		return fmt.Errorf("manage_worktree dispose: %s: %w", id, bErr)
+	}
+	if !ok {
+		return fmt.Errorf("manage_worktree dispose: %s branch %s holds commits that are not checked out in the lane (%s); merge them first or pass force to discard them", id, branch, reason)
+	}
+	return nil
 }
 
 // disposeEvaluateHalfRemoved judges the half-removed residue arm (spec §P1
@@ -521,21 +532,35 @@ func laneWorktreePresent(lanePath string) bool {
 	return err == nil
 }
 
-// laneAheadCount returns how many commits the lane's HEAD is ahead of its
-// recorded base, for a legible unmerged-refusal message. It is decoration on
-// an already-decided refusal, not an input to the decision, so an unresolvable
-// count reports ok=false rather than a bogus 0 — the caller says the count is
-// unknown instead of claiming zero commits are what stands in the way.
-func laneAheadCount(run worktree.GitRunner, lanePath, baseSHA string) (n int, ok bool) {
-	out, err := run("-C", lanePath, "rev-list", "--count", baseSHA+"..HEAD")
+// laneAheadCount returns how many commits the lane holds past its recorded
+// base: the larger of its HEAD's count and, when branch is named, that
+// branch's, whose commits need not be checked out. It is decoration for a
+// report, not an input to a disposal decision, so an unresolvable HEAD count
+// reports ok=false rather than a bogus 0.
+func laneAheadCount(run worktree.GitRunner, lanePath, baseSHA, branch string) (n int, ok bool) {
+	count := func(tip string) (int, error) {
+		return revListCount(run, "-C", lanePath, "rev-list", "--count", baseSHA+".."+tip)
+	}
+	n, err := count("HEAD")
 	if err != nil {
 		return 0, false
 	}
-	n, convErr := strconv.Atoi(strings.TrimSpace(out))
-	if convErr != nil {
-		return 0, false
+	if branch != "" {
+		if held, err := count("refs/heads/" + branch); err == nil {
+			n = max(n, held)
+		}
 	}
 	return n, true
+}
+
+// revListCount runs a `rev-list --count` command and parses the number it
+// prints.
+func revListCount(run worktree.GitRunner, args ...string) (int, error) {
+	out, err := run(args...)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(out))
 }
 
 // subtreeWatchesTargeting reports whether any watch anywhere in s's subtree

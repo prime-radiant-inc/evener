@@ -660,6 +660,11 @@ func (c *delegateTreeController) finishStoppedStartLocked(lease delegateLease, l
 	decision.latchLive = live
 	plans, cancel, finishErr := c.executeFinishDecisionLocked(decision)
 	if finishErr != nil {
+		// The start will not come back to this generation, so only the stop that
+		// waits for it can append its end again.
+		if c.stopTracksFinalizationLocked(lease) {
+			c.signalStopProgressLocked()
+		}
 		failurePlans := delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}
 		return failurePlans, nil, delegateCommittedStartFailureAppendFailed, errors.Join(errDelegateTargetBusy, finishErr)
 	}
@@ -888,6 +893,7 @@ func (c *delegateTreeController) commitStart(reservation *delegateStartReservati
 		cancel = c.releaseReservationLocked(record)
 		return delegateStartCommit{}, err
 	}
+	delete(c.runBars, record.delegateID)
 	delete(c.reservations, record.token)
 	if record.done != nil {
 		close(record.done)

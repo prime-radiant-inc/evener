@@ -150,7 +150,11 @@ present at admission. Consumption and restore resolve only that capture, so a
 question appended later survives both. `schema.Turn.AskResolution` retains this
 evidence separately from execution-level `AnswerToTurnIDs`; steering omits its
 active execution from answer links without discarding the resolution evidence.
-Unfenced input and legacy records retain whole-set behavior. An accepted
+A start whose text a question form composed captures without a fence too: the
+questions open at admission or, when a message ahead of it has closed them, the
+newest one. It runs behind that message, and a question the message's turn asks
+stays open and takes its own reply. Other unfenced input, legacy records and
+sessions of an external harness retain whole-set behavior. An accepted
 interrupt and session close also retain their explicit whole-set clear behavior.
 
 An answer's observation carries that capture to clients as two fields:

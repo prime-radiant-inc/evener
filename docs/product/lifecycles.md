@@ -78,9 +78,10 @@ quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park)
 keeps an awaiting-answer pause. `WireState` may raise a resting state to
 `active` when the session owns work that can start its next turn without user
 input, or owes an idle delegate news it can pass on now. What a Stop holds back
-does not count, nor does a delegate that already works: its own state shows
-that. A session stopped by a transcript it cannot write stays at rest: its
-waiting work starts only once the stop ends.
+does not count, nor does news for a delegate whose
+[failed run bars it](#delegate-run-and-outcome), nor a delegate that already
+works: its own state shows that. A session stopped by a transcript it cannot
+write stays at rest: its waiting work starts only once the stop ends.
 
 ### Thread status
 
@@ -170,22 +171,48 @@ with its next write, a retry of its own, or at close. A stopped session admits
 input only after the store holds it. A daemon that dies before any of them
 settles the message on restore, from the recorded answer or completion.
 
-A turn that only the disk cut short is not over. When a [stopped
-session](../../agent/session_fail_closed.go) finds its disk taking records
-again, it reads back what the transcript holds of the turn and settles it as
-restore does: a recorded final answer finishes it, an accepted Stop ends it
-`interrupted`, and any other turn is reclaimed for its message and reopens. The
-output it had recorded stays, every tool call has one result — the real one
-where the session still had it, otherwise one that says the outcome is unknown —
-and no tool is run again on the turn's behalf. A reply of the model that the disk
-refused is kept with the stop, recorded before the turn goes on, and used instead
-of asking again; a Stop, or a steer sent meanwhile, takes that use from it, and
-after a crash the model is asked again. Tool rounds it had recorded, before
-a crash or a stop, count against its round limit, and its message is not charged
-again. A steer sent meanwhile joins the turn before the next model call; starts
-and queued messages run behind it in the order they were accepted. A turn that
-ran for no client message ends `interrupted` instead, and an active goal
-continues with a turn of its own.
+A turn that only the disk cut short is not over, whatever began it: a message,
+the notice of a job or a watch, a helper's news, a steer or an active goal. When
+a [stopped session](../../agent/session_fail_closed.go) finds its disk taking
+records again, it reads back what the transcript holds of the turn and settles it
+as restore does: a recorded final answer finishes it, an accepted Stop ends it
+`interrupted`, and any other turn is reclaimed and reopens. The output it had
+recorded stays, every tool call has one result — the real one where the session
+still had it, otherwise one that says the outcome is unknown — and no tool is run
+again on the turn's behalf. A reply of the model that the disk refused is kept
+with the stop, recorded before the turn goes on, and used instead of asking
+again; a Stop, or a steer sent meanwhile, takes that use from it, and after a
+crash the model is asked again. Tool rounds it had recorded, before a crash or a
+stop, count against its round limit, and its message is not charged again. A
+steer sent meanwhile joins the turn before the next model call; starts and queued
+messages run behind it in the order they were accepted. A turn that a steer began
+stays that person's input, whatever wake it goes on with. The turn of a goal that
+was cleared or replaced meanwhile closes `interrupted` instead.
+
+A turn that a notice or a steer began goes on after a restart too, because its
+news counts as delivered from its first model request on, and nothing would ask
+about it again. Restore reclaims it while it is the last turn, had not ended, and
+no accepted Stop names it, whether the disk, a crash or the daemon's orderly
+shutdown cut it short. One whose last round asked the person something or yielded
+without a word was over, and closes. So does a turn of notices alone that ran
+again three times in a row without finishing a round of calls: it runs ahead of
+every accepted message, so one that ends its daemon each time would keep them
+waiting. Its news stays in history for the next turn. A turn with a steer in it
+has [the hub's
+bound](message-recovery.md#a-session-that-crashed-with-messages-to-run), as a
+message has. A helper's news stays owed until a turn that answered it has ended,
+so a restart begins a new turn for it, and a restored goal [has no wake of its
+own](friction.md#r07-restored-goals-without-a-wake).
+
+A session keeps the bodies of older turns in its transcript alone, and [reads them
+back](../../agent/history_stub.go) before it asks the model. While the disk
+refuses that read with an I/O error, the turn waits where it is and reads again,
+first after a quarter of a second and then up to every five seconds, until the
+disk gives the bodies or a Stop ends the turn. Input accepted meanwhile waits
+behind it as behind any running turn. After ten minutes without one good read the
+turn ends with its error, and so does at once a turn whose transcript is damaged
+or gone. A read that is refused behind the turn's recorded answer changes nothing
+about the turn.
 
 A model picked while a turn runs takes effect at that turn's end, and the
 session metadata names it as soon as it is accepted. A daemon that ends first
@@ -277,8 +304,9 @@ same vocabulary without `running`.
 A start is recorded before the delegate is built, so one that then fails ends its
 run `failed`. The owner gets that failure as the run's report, once; the error in
 the call that started the delegate describes the start and does not replace the
-report. A stop that settles the run first ends it `stopped`, and the owner's
-report says so.
+report. Its owner waits for no run that never began, whether or not the disk
+takes the failure. A stop that settles the run first ends it `stopped`, and the
+owner's report says so.
 
 An end the journal refuses is written once the journal takes writes again,
 whoever owes it. Until then the run stays `running`, or stopping, and the daemon
@@ -288,6 +316,18 @@ retries with backoff: a finished run and a failed launch
 [goes on](../../agent/delegate_tree_stop.go) to its completion. A stop takes the
 end of the runs it covers over from their own retries, and a close takes over
 from both. A restart settles what a lost process left open.
+
+A run that fails [bars its delegate](../../agent/delegate_run_bar.go) from the
+runs the daemon starts by itself, so a failure does not repeat on its own. The
+owner gets the failure as the run's report, news for the delegate stays owed to
+it, and its owner rests meanwhile. The next message to the delegate ends the
+bar, and so does a restart; the release of the idle runtime does not. When only
+the disk ended the run, nobody has to resume anything: the daemon keeps the
+runtime and tries the delegate's files with backoff, and once they take writes
+the delegate runs for what it is owed, a report that the disk refused it
+included. News that such a run already showed the model stays owed as well,
+because what the model made of it was not recorded. When the disk keeps cutting
+the runs short, they start further apart, up to a minute.
 
 ### Watch
 
@@ -509,7 +549,7 @@ not pay for this.
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
 | Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts every call it left unanswered, and then the results its last round misses. Results the disk refused are recorded in their turn before any later entry. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again; a client message's turn that the stop cut short stays owed instead and is reclaimed the same way as after a crash. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go), [turns the disk cut short](../../agent/session_cut_turn_test.go), [refused results](../../agent/session_refused_results_test.go) |
-| Session metadata — [metadata file](../../agent/schema/snapshot.go) | Every save reaches the disk before it replaces the file, and its directory entry with it, so a power cut leaves the last save or the one before it, whole. A save over a file that cannot be read is refused and leaves it as it is, and a running session warns and works on. A damaged file is not rebuilt from other records: they do not hold every choice it did, the sandbox among them. A session that no daemon holds open stays closed until its metadata file is restored. A settled delegate whose own file is missing or damaged can still be read, when its transcript is whole and the [delegate journal](../../agent/delegate_saved_meta.go) of its root names it: the hub then serves its history from memory, writes nothing, and does not run, resume or change the delegate. Lists and search leave it out, and the metadata file answers again as soon as it is back. | [Power loss and damaged files](../../agent/schema/snapshot_power_loss_test.go), [reading a delegate without its file](../../cmd/evener-hub/app_threadread_metaless_test.go) |
+| Session metadata — [metadata file](../../agent/schema/snapshot.go) | Every save reaches the disk before it replaces the file, and its directory entry with it, so a power cut leaves the last save or the one before it, whole. A save over a file that cannot be read is refused and leaves it as it is, and a running session warns and works on. A damaged file is not rebuilt from other records: they do not hold every choice it did, the sandbox among them. A session that no daemon holds open stays closed until its metadata file is restored. A settled delegate whose own file is missing or damaged can still be read, when its transcript is whole and the [delegate journal](../../agent/delegate_saved_meta.go) of its root names it: the hub then serves its history from memory, together with the rest of a truncated item, the images and the HTML displays recorded in that history, writes nothing, and does not run, resume or change the delegate. Lists and search leave it out, and the metadata file answers again as soon as it is back. | [Power loss and damaged files](../../agent/schema/snapshot_power_loss_test.go), [reading a delegate without its file](../../cmd/evener-hub/app_threadread_metaless_test.go), [what its history names](../../cmd/evener-hub/derived_entry_followup_test.go) |
 | Task list — [saved list](../../agent/task/task_store.go) of the session that owns it | A save is on disk, with its directory entry, before the change counts as made. A list that cannot be decoded all the same is unknown, not empty: the task tool and the Tasks panel report the damage, and nothing changes the file until a person repairs or removes it. The session goes on without the list, but its daemon does not retire, and a delegate with a committed plan does not restore without its own. | [Power loss](../../agent/task/task_store_power_loss_test.go), [unreadable list](../../agent/task/task_store_publication_regression_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
 | Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts and puts each on disk, with its directory entry, before it answers; where the disk refuses to confirm the entry the receipt stands, and the next save confirms it; a command that ends without its effect holds no queued message: taking a message back stands, any other command lets go of its messages, and they run without waiting for its retry; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Power loss](../../agent/session_client_mutation_persist_test.go), [response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |

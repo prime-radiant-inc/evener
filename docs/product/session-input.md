@@ -121,21 +121,20 @@ again. A question takes one reply: of two clients that answer it, the first
 answers, and the reply of the other goes back to its composer instead of running
 as a second message. A reply is a start whose text a question form composed (its
 first line is `[answers]`) or that names the revision of the open questions. It
-is refused while the start of another reply waits, and once another reply has
-run until the session asks again; the second kind also when the open questions
-are no longer the ones it names. A reply that the model never got to, because
-its turn failed or was stopped, does not count: the same answer can be given
-again. A turn that goes on by itself, after a crash or once a full disk has
-room, still holds its reply. Any other text is an ordinary message and runs
+is refused while the start of another reply to the same question waits, and once
+that reply has run until the session asks again; the second kind also when the
+open questions are no longer the ones it names. A reply that the model never got
+to, because its turn failed or was stopped, does not count: the same answer can
+be given again. A turn that goes on by itself, after a crash or once a full disk
+has room, still holds its reply. Any other text is an ordinary message and runs
 next. It is no answer, whether it was sent before the question or after it: a
 reply that meets it, waiting or running, is accepted and runs behind it,
 although the clients stop showing the question once the message runs. The words
 of a refused reply wait with the refused messages. The composer takes them
 without the `[answers]` line, so sent from there they are an ordinary message;
 [while its question is open on Android](session-questions.md) they are the whole
-reply again.
-The turn limit of a session and a Stop that is being carried out refuse every
-start.
+reply again. The turn limit of a session and a Stop that is being carried out
+refuse every start.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a
 queued message or a steer: a client may still show a turn whose daemon has just
@@ -182,6 +181,11 @@ daemon dies between the two steps, the reservation ends with it:
   another request has reserved in the meantime stays with that request: a drain
   goes on without it, and a promote of it is refused as not accepted.
 
+Any other request that a daemon died over before carrying it out, such as a
+start, a queued message or a steer, waits for its retry as well. The retry
+carries it out once, and until it comes the request does not keep an idle daemon
+from retiring.
+
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. While either stands, delegates' reports to the session and the
 session's news for its idle delegates wait with them, and the retry that would
@@ -217,11 +221,15 @@ keeps those of a start that failed, and `pendingMutations` carries them with
 `executionState` `failureRecording`: every client shows that they did not run,
 not that they are on their way or waiting. A disk that refuses the record holds
 up neither the Stop nor the opening of the session. The daemon tries again as it
-does for its other owed records. Everything sent since waits behind the message,
-and so does what the session starts by itself: a wake and the next step of a goal
-come again once the disk has taken it, and input that another part of the daemon
-hands in goes back to it with the error. A Stop pressed while the record is
-written stops the next message, not the one that has ended.
+does for its other owed records. The turn stays open meanwhile, and repeated
+tries add nothing to the transcript: a turn that had an entry before is reopened
+in the same write as its next one. What follows the message, the note of the
+Stop or the failure and then the end of the turn, is owed with it and written
+once, also when the daemon dies in between. Everything sent since waits behind
+the message, and so does what the session starts by itself: a wake and the next
+step of a goal come again once the disk has taken it, and input that another
+part of the daemon hands in goes back to it with the error. A Stop pressed while
+the record is written stops the next message, not the one that has ended.
 
 Every client shows the same waiting inputs, whether it was open when they
 changed or opens later. The daemon keeps the accepted inputs no turn has

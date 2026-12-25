@@ -794,7 +794,8 @@ func (c *delegateTreeController) hasDeliverableDelegateAttention() bool {
 
 // hasOwedDelegateAttentionLocked reports whether any delegate owes attention
 // that skip does not hold back. parked is always held back: a parked delegate's
-// own paths say why in their own warning.
+// own paths say why in their own warning. So is a barred one: whatever ends the
+// bar drives the attention.
 func (c *delegateTreeController) hasOwedDelegateAttentionLocked(skip func(*delegateAttentionState) bool) bool {
 	if c == nil {
 		return false
@@ -806,6 +807,9 @@ func (c *delegateTreeController) hasOwedDelegateAttentionLocked(skip func(*deleg
 			continue
 		}
 		if state := c.attention[delegateID]; state != nil && (state.parked || (skip != nil && skip(state))) {
+			continue
+		}
+		if c.runBarLocked(delegateID) != nil {
 			continue
 		}
 		// Unreadable storage holds the row back until the storage retry
@@ -918,8 +922,8 @@ const (
 	// delegate's runtime has a run, drive or finalizer in flight, or worktree
 	// disposal holds it.
 	delegateAttentionRefusedStartBlocked = "start_blocked"
-	// delegateAttentionRefusedFatalRunGated: the delegate's runtime is gated
-	// after a failed turn.
+	// delegateAttentionRefusedFatalRunGated: a failed run bars the delegate
+	// (delegateRunBar).
 	delegateAttentionRefusedFatalRunGated = "fatal_run_gated"
 )
 
@@ -963,8 +967,8 @@ func (c *delegateTreeController) pendingDelegateAttentionRefusals() []delegateAt
 // delegateAttentionRefusalLocked names the guard predicate refusing
 // delegateID's attention wake eligibility right now — one of the
 // delegateAttentionRefused* tokens, or empty when nothing holds the wake. The
-// deliberate silences: an eligible delegate (the leading check pins this
-// classifier to delegateAttentionWakeEligibleLocked, so a guard later added
+// deliberate silences: an eligible delegate no bar holds (the leading check pins
+// this classifier to delegateAttentionWakeEligibleLocked, so a guard later added
 // there cannot leave a state this one warns about), a run still open that is
 // presenting what it owes, a delegate owned by its teardown or escalation (a
 // closing, stopping or reclaimed one — their own paths report), a delegate
@@ -974,6 +978,9 @@ func (c *delegateTreeController) pendingDelegateAttentionRefusals() []delegateAt
 // caller holds c.mu.
 func (c *delegateTreeController) delegateAttentionRefusalLocked(delegateID string) string {
 	if c.delegateAttentionWakeEligibleLocked(delegateID) {
+		if c.runBarLocked(delegateID) != nil {
+			return delegateAttentionRefusedFatalRunGated
+		}
 		return ""
 	}
 	aggregate := c.durable[delegateID]
@@ -1016,7 +1023,8 @@ func (c *delegateTreeController) delegateAttentionRefusalLocked(delegateID strin
 // attention work: a wake it may commit, or attention it must escalate because
 // a permanently closed ancestor fences the wake off forever. Attention parked
 // under a transient ancestor stop, or under an ancestor chain its restore
-// cannot make resident yet, is pending, not runnable.
+// cannot make resident yet, is pending, not runnable. Attention of a barred
+// delegate is neither.
 func (c *delegateTreeController) hasRunnableDelegateAttention() bool {
 	if c == nil {
 		return false
@@ -1087,12 +1095,16 @@ func (c *delegateTreeController) attentionWakeAncestorGateLocked(delegateID stri
 
 // coldRestoreDriveCandidateLocked reports whether the attention drive may
 // cold-restore delegateID to deliver its wake-eligible attention: the drive
-// has not parked it and the ancestor gate is ready. The park stops this
-// drive's cold restores of a delegate that could not be restored or handed
-// over, and only that: its own live runtime can still reserve its attention
-// (ReserveAttention), and the fenced escalation still reaches it.
+// has not parked it, no failed run bars it, and the ancestor gate is ready. The
+// park stops this drive's cold restores of a delegate that could not be
+// restored or handed over, and only that: its own live runtime can still
+// reserve its attention (ReserveAttention), and the fenced escalation still
+// reaches it.
 func (c *delegateTreeController) coldRestoreDriveCandidateLocked(delegateID string) bool {
 	if state := c.attention[delegateID]; state != nil && state.parked {
+		return false
+	}
+	if c.runBarLocked(delegateID) != nil {
 		return false
 	}
 	ready, _ := c.attentionWakeAncestorGateLocked(delegateID)
