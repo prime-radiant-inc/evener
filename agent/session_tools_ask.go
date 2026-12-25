@@ -244,6 +244,7 @@ func (s *Session) appendAskPendingWithTurnLocked(parsed []askQuestion, argsJSON 
 			parsed[i].Complete, parsed[i].Truncated = &complete, &truncated
 		}
 	}
+	s.conversation.reply = questionReply{}
 	s.askPending = append(s.askPending, parsed...)
 	s.askPendingCallArgs = append(s.askPendingCallArgs, argsJSON)
 	s.askPendingCallIDs = append(s.askPendingCallIDs, appwire.PendingAskCall{TurnID: turnID, CallID: callID})

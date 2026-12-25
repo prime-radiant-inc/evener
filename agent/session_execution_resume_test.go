@@ -212,7 +212,7 @@ func TestRestoreClosesAnOpenExecutionItsPendingWorkAbandoned(t *testing.T) {
 	}
 }
 
-// recoverClientMutationFailures must not lose the open-pending marker when
+// recordOwedClientInputs must not lose the open-pending marker when
 // the failure it tries to record for an already-recorded (not "own")
 // execution fails to record: takeOpenPendingExecution consumes the marker
 // before the record runs, and a record failure here leaves nothing else that
@@ -253,12 +253,12 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheRecordFails(t *testin
 	sess.openPendingExecutions = map[string]bool{started.Turn.ID: true}
 	sess.mu.Unlock()
 
-	// The next attempt to record the failure (recoverClientMutationFailures,
+	// The next attempt to record the failure (recordOwedClientInputs,
 	// as restore runs it) fails at the store's own commit. Both items are
 	// already recorded, so "own" is false, and wasOpen && err == nil is the
 	// only outcome that ever completes the turn.
 	sess.clientMutations.faults.BeforeEffectSnapshotRename = func() error { return errors.New("store commit failure") }
-	if err := sess.recoverClientMutationFailures(false); err == nil {
+	if _, err := sess.recordOwedClientInputs(false); err == nil {
 		t.Fatal("recovery reported success despite the store commit failing")
 	}
 	sess.clientMutations.faults.BeforeEffectSnapshotRename = nil
@@ -271,8 +271,8 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheRecordFails(t *testin
 	}
 }
 
-// recoverClientMutationFailures's wasOpen branch must not lose the
-// open-pending marker when recordClientMutationFailure itself succeeds but
+// recordOwedClientInputs's wasOpen branch must not lose the
+// open-pending marker when recordOwedClientInputEntries itself succeeds but
 // the completion entry it then writes fails: the marker is the only thing
 // that ever lets this turn close, and taking it before the completion
 // actually lands leaves nothing to retry -- a later restart would then close
@@ -323,11 +323,11 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheCompletionWriteFails(
 		t.Fatal(err)
 	}
 	// This time the client-mutation store commit succeeds -- both entries are
-	// already recorded, so recordClientMutationFailure has nothing left to do
+	// already recorded, so recordOwedClientInputEntries has nothing left to do
 	// and returns nil, reaching the wasOpen && err == nil case -- but the
 	// completion entry's own write fails.
 	refuseEntries(t, sess, schema.TurnCompletion)
-	if err := sess.recoverClientMutationFailures(false); err == nil {
+	if _, err := sess.recordOwedClientInputs(false); err == nil {
 		t.Fatal("recovery reported success despite the completion write failing")
 	}
 
@@ -339,7 +339,7 @@ func TestRecoverClientMutationFailuresKeepsTheMarkerWhenTheCompletionWriteFails(
 	}
 }
 
-// recoverClientMutationFailures's wasOpen branch must chase durability for a
+// recordOwedClientInputs's wasOpen branch must chase durability for a
 // RETAINED (recorded-but-unsynced) recovered completion the same way
 // completeExecution does, not just adopt it and never retry: without that,
 // a served session's recovered-turn completion could stay undurable forever
@@ -388,8 +388,8 @@ func TestRecoverClientMutationFailuresRetriesADurabilityDebtOnTheRecoveredComple
 	// barrier never succeeds either: durability can never be established.
 	attachRetainedBarrierWrite(t, sess, schema.TurnCompletion, durabilityRetryAttempts+1)
 	baseline := clk.BlockedCount()
-	if err := sess.recoverClientMutationFailures(false); err != nil {
-		t.Fatalf("recoverClientMutationFailures = %v, want nil: a retained record is adopted, not an error", err)
+	if _, err := sess.recordOwedClientInputs(false); err != nil {
+		t.Fatalf("recordOwedClientInputs = %v, want nil: a retained record is adopted, not an error", err)
 	}
 	driveDurabilityRetries(clk, baseline, durabilityRetryAttempts)
 	sess.sendersWG.Wait() // the retry goroutine fails closed (or not) before this returns
@@ -400,7 +400,7 @@ func TestRecoverClientMutationFailuresRetriesADurabilityDebtOnTheRecoveredComple
 }
 
 // A crash can land after a failed client start's USER_INPUT entry is recorded
-// and before its TURN_FAILURE entry is: recordClientMutationFailure's error
+// and before its TURN_FAILURE entry is: recordOwedClientInputEntries's error
 // gates the own branch's completion, so the process dies with the file ending
 // at the USER_INPUT entry, no completion, exactly as it really would.
 // Recovery at restart then owns the execution itself (own == true:
@@ -449,8 +449,8 @@ func TestRecoveredFailedStartAfterUserEntryGetsExactlyOneCompletion(t *testing.T
 	}
 }
 
-// The "own" branch of recoverClientMutationFailures must not complete the
-// execution when recordClientMutationFailure itself fails before it records
+// The "own" branch of recordOwedClientInputs must not complete the
+// execution when recordOwedClientInputEntries itself fails before it records
 // the FAILURE entry: a first recovery attempt that dies between the USER_INPUT
 // entry and the FAILURE entry must leave the execution open, so a second
 // recovery attempt -- the next restore, reading the same still-pending
@@ -484,7 +484,7 @@ func TestRecoverClientMutationFailuresOwnBranchCompletesOnlyOnce(t *testing.T) {
 		}
 		return nil
 	}
-	if err := sess.recoverClientMutationFailures(false); !errors.Is(err, recordFailure) {
+	if _, err := sess.recordOwedClientInputs(false); !errors.Is(err, recordFailure) {
 		t.Fatalf("first recovery attempt = %v, want the injected record failure", err)
 	}
 	if got := completionsOf(transcriptTurnsOf(t, sess), started.Turn.ID); len(got) != 0 {
@@ -494,7 +494,7 @@ func TestRecoverClientMutationFailuresOwnBranchCompletesOnlyOnce(t *testing.T) {
 	// The process dies right there: close as a crash would leave it, with
 	// nothing more written. The next restore reads the same on-disk state --
 	// still pending, still missing its FAILURE entry -- through the real
-	// resume path, which runs recoverClientMutationFailures itself with no
+	// resume path, which runs recordOwedClientInputs itself with no
 	// fault armed, so this time recording succeeds.
 	sess.Close()
 	restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{})

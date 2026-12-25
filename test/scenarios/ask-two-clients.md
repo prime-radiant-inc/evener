@@ -11,11 +11,13 @@ it" and "Driving the web UI with superpowers-chrome:browsing". Three mechanism c
 this card is rebuilt around, because they invert what it used to say:
 
 - **The reservation is a single `if`**: `AcceptClientMutationStart` rejects a second
-  reply to a question with `Conflict("turn is already active")` while the first waits to
-  run or runs, inside the same atomic execute that accepts one
-  (`agent/session_client_mutation.go#answersQuestion`). Only a reply is rejected, by its
-  first line `[answers]`; any other message is accepted and runs next. The rejection
-  is stamped `mutationOutcome: "notAccepted"`, `retryDisposition: "none"`
+  reply to a question with `Conflict("the question already has a reply")`, inside the
+  same atomic execute that accepts one (`agent/session_client_mutation.go#questionTaken`):
+  while the first waits to run or runs, and after it has run until the session asks
+  again. Only a reply is rejected, by its first line `[answers]` or because it names the
+  revision of the open questions, and only behind another reply; any other message is
+  accepted, runs next and answers nothing. The rejection is stamped
+  `mutationOutcome: "notAccepted"`, `retryDisposition: "none"`
   (`agent/session_client_mutation_queue.go:184-185`) — "never auto-retried" is a wire
   field now, not a client convention.
 - **The losing tab does NOT drop text into the composer.** `sendAskAnswers` /
@@ -151,7 +153,7 @@ and assert what each tab converges to.
 ## Expected
 
 - **Step 2 (exact, the whole point)**: one request returns **202**; the other returns
-  **409** with body `{"error":"turn is already active","code":-32013,"evener_error_info":"conflict"}`
+  **409** with body `{"error":"the question already has a reply","code":-32013,"evener_error_info":"conflict"}`
   (`statusForWireError`, `cmd/evener-hub/web_api.go#statusForWireError`; `hubapi.ErrorResponse` tags at
   `hubapi/types.go#ErrorResponse`), **or** — if the capability gate saw the flip first — **503**
   with `evener_error_info: "actionUnavailable"` (`ensureThreadActionAvailable(…, "send")`

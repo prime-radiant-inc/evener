@@ -19,7 +19,6 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -191,6 +190,9 @@ func (r clientMutationRecord) answers(request clientMutationRequest) bool {
 type clientMutationFailure struct {
 	Message string `json:"message"`
 }
+
+// stopped reports whether a Stop ended this input, and not a failure.
+func (r clientMutationRecord) stopped() bool { return r.ExecutionState == "interrupted" }
 
 type clientMutationQueueEntry struct {
 	Actor            schema.SessionActor   `json:"actor,omitzero"`
@@ -777,6 +779,9 @@ func consumedMutationIDsFromResult(raw json.RawMessage) []string {
 
 func hasPendingClientExecution(snapshot *clientMutationSnapshot) bool {
 	for _, pending := range snapshot.PendingExecutions {
+		if pending.ExecutionState == appwire.PendingMutationEnded {
+			continue // it does not run
+		}
 		switch pending.Method {
 		case clientMutationMethodStart, clientMutationMethodQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
 			if pending.ExecutionState != "incorporated" {
@@ -801,8 +806,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		return appwire.TurnStartResponse{}, err
 	}
 	var response appwire.TurnStartResponse
-	// Sampled before the serializer: its callbacks must never wait on s.mu.
-	questionOpen := s.hasPendingAnswerPrompt()
+	taken := questionTaken(s.clientMutations, s.QuestionReplied)
 	lookup, err := s.acceptClientMutation(clientMutationSpec{
 		actor:         actor,
 		method:        clientMutationMethodStart,
@@ -826,11 +830,10 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// message runs in its accepted order. The reply to a question is the
 		// exception. A question takes one reply, so a second one, from a client
 		// that has not seen the first, goes back instead of running as a message
-		// about a question nobody asks any more. Only a start can have been the
-		// first: a message queued before the question answers nothing, though
-		// its turn may run while the person replies.
-		if answersQuestion(params) && (startWaitsToRun(snapshot) || startRuns(snapshot) && !questionOpen) {
-			rejectClientMutation(record, appwire.Conflict("turn is already active"))
+		// about a question nobody asks any more. A message that is no reply leaves
+		// the question to the reply behind it.
+		if answersQuestion(params) && taken(snapshot) {
+			rejectClientMutation(record, appwire.Conflict("the question already has a reply"))
 			return nil
 		}
 		if s.cfg.MaxTurns > 0 && snapshot.AcceptedTurns+reservedClientMutationTurns(snapshot) >= uint64(s.cfg.MaxTurns) {
@@ -896,30 +899,46 @@ func (s *Session) recoveredStartTurnID() string {
 // open: it names their revision, or a question form composed its text.
 func answersQuestion(params appwire.TurnStartParams) bool {
 	return params.ExpectedAskRevision != nil || slices.ContainsFunc(params.Input, func(item appwire.InputItem) bool {
-		firstLine, _, _ := strings.Cut(item.Text, "\n")
-		return item.Type == "text" && firstLine == sysmsg.AnswersMarker
+		return item.Type == "text" && composedAnswer(item.Text)
 	})
 }
 
-// hasPendingAnswerPrompt reports whether a pending question or awaited reply is
-// still waiting for the human's answer. It is sampled before entering the
-// mutation serializer, whose callbacks must never wait on s.mu.
-func (s *Session) hasPendingAnswerPrompt() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.askPending) > 0 || s.awaitingAnswer || s.awaitingAnswerTurnID != ""
+// pendingAnswersQuestion is answersQuestion for an accepted start.
+func pendingAnswersQuestion(snapshot *clientMutationSnapshot, id string) bool {
+	return answersQuestion(appwire.TurnStartParams{
+		Input:               snapshot.PendingExecutions[id].Input,
+		ExpectedAskRevision: snapshot.Journal[id].Preconditions.ExpectedAskRevision,
+	})
 }
 
-// startWaitsToRun reports whether an accepted turn/start has not recorded its
-// message yet.
-func startWaitsToRun(snapshot *clientMutationSnapshot) bool {
-	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method == clientMutationMethodStart &&
-			(pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed") {
-			return true
-		}
+// questionTaken samples whether the reply to the newest question waits to run or
+// has run (replied, nil for a session that asks none), and returns the check to
+// make inside the mutation serializer, whose callbacks must never wait on the
+// session: it adds a reply that waits there, and one accepted since that has
+// recorded its message already. The sample reads the store first: a reply that
+// waits no more after that is in the conversation.
+func questionTaken(store *clientMutationStore, replied func() bool) func(*clientMutationSnapshot) bool {
+	var before clientMutationSnapshot
+	if store != nil {
+		before = store.committed()
 	}
-	return false
+	taken := func(snapshot *clientMutationSnapshot) bool {
+		for id, pending := range snapshot.PendingExecutions {
+			if pending.Method != clientMutationMethodStart || !pendingAnswersQuestion(snapshot, id) {
+				continue
+			}
+			_, known := before.PendingExecutions[id]
+			if pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed" ||
+				pending.ExecutionState == "incorporated" && !known {
+				return true
+			}
+		}
+		return false
+	}
+	if taken(&before) || replied != nil && replied() {
+		return func(*clientMutationSnapshot) bool { return true }
+	}
+	return taken
 }
 
 // startRuns reports whether a turn/start opened the turn that runs.
@@ -1284,7 +1303,8 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 	// which probes again, and until it is claimed the pending start is itself
 	// retirement evidence (retirementInputBlockers). A start that is runnable
 	// here is re-checked under the lease below.
-	if _, runnable := s.runnableClientMutationStartTurnID(); !runnable || s.inputWaitsForDisk() {
+	_, runnable := s.runnableClientMutationStartTurnID()
+	if !runnable && !s.owesClientInput() || s.inputWaitsForDisk() {
 		return "", false, nil
 	}
 	release, admissionErr := s.beginRetirementMutation("turn")
@@ -1292,6 +1312,10 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 		return "", false, admissionErr
 	}
 	defer release()
+	// A message the transcript is owed goes before every start behind it.
+	if err := s.recordOwedClientInputAtRest(); err != nil {
+		return "", false, err
+	}
 	turnID, runnable := s.runnableClientMutationStartTurnID()
 	if !runnable {
 		return "", false, nil
@@ -1446,15 +1470,21 @@ func activeTurnIsUnrunReservation(snapshot *clientMutationSnapshot) bool {
 // was accepted but never claimed. Such a pending execution has not started, so
 // a Stop must not retire it as the turn it cancelled.
 func pendingTurnIsUnrunReservation(snapshot *clientMutationSnapshot, turnID string) bool {
+	return pendingTurnState(snapshot, turnID) == "accepted"
+}
+
+// pendingTurnState is the execution state of the pending mutation turnID names,
+// "" when it names none.
+func pendingTurnState(snapshot *clientMutationSnapshot, turnID string) string {
 	if turnID == "" {
-		return false
+		return ""
 	}
 	for _, pending := range snapshot.PendingExecutions {
 		if pending.TurnID == turnID {
-			return pending.ExecutionState == "accepted"
+			return pending.ExecutionState
 		}
 	}
-	return false
+	return ""
 }
 
 // InterruptClientMutation persists an interrupt fence under the lifecycle
@@ -1524,11 +1554,14 @@ func (s *Session) InterruptClientMutation(
 		// target matches no pending execution, which is right -- cancelling the
 		// continuation ends the turn and the accepted input stays for its next
 		// run.
+		//
+		// The record of a message whose turn has ended is an execution of its
+		// own and no turn to stop: the start waiting behind it is what runs next.
 		target := snapshot.ActiveTurnID
-		if (sessionProcessing || execution.running) && activeTurnIsUnrunReservation(snapshot) {
+		turnRuns := execution.running && pendingTurnState(snapshot, execution.turnID) != appwire.PendingMutationEnded
+		if (sessionProcessing || turnRuns) && activeTurnIsUnrunReservation(snapshot) {
 			target = ""
-			if execution.running && execution.turnID != "" &&
-				!pendingTurnIsUnrunReservation(snapshot, execution.turnID) {
+			if turnRuns && !pendingTurnIsUnrunReservation(snapshot, execution.turnID) {
 				target = execution.turnID
 			}
 		}
@@ -1643,7 +1676,7 @@ func (s *Session) InterruptClientMutation(
 	recordedIDs, recorded := s.recordedSteeringAwaitingMark()
 	// Sampled here, outside the serializer below: the transcript scan takes
 	// Session.mu, and the store serializer must never wait on it.
-	claimedRecorded := s.claimedQueuedRecordedInTranscript()
+	claimedRecorded := s.claimedInputRecordedInTranscript()
 	returnedClaim := false
 	if err := s.clientMutations.update(lookup.Lease, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		returned, finalizeErr := finalizeClientMutationInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
@@ -1688,7 +1721,8 @@ func (s *Session) InterruptClientMutation(
 	// admitted behind the recovered turn waits for finalization -- and nothing
 	// else wakes the start path: the queue is parked above, and the steering
 	// wake above serves only steering. Without this the follow-up is accepted,
-	// durably present, and never runs.
+	// durably present, and never runs. The same wake has the message this Stop
+	// left unrecorded written to the transcript.
 	s.wakeRunnableClientMutationStartAfterFence()
 	return interruptResponseFromRecord(
 		s.clientMutations.committed().Journal[params.ClientMutationID],
@@ -1710,7 +1744,8 @@ func interruptResponseFromRecord(
 }
 
 // finalizeClientMutationInterrupt settles the fence a Stop left: every user
-// turn naming the cancelled turn is retired as interrupted, and pending client
+// turn naming the cancelled turn is settled as interrupted, a start whose
+// message the transcript does not hold stays pending until it is, and pending client
 // steering goes through reconcileClientSteering with stopping set: a steer the
 // transcript holds (recorded, the caller's sample of the in-flight set) is
 // finalized, and every other is parked, the way a queued message a Stop
@@ -1767,7 +1802,8 @@ func finalizeClientMutationInterrupt(
 		// Requeueing that one would append and run it twice. The transcript
 		// itself decides -- not the store's mark, which is exactly what failed --
 		// and a recorded claim falls through to the interrupted retirement below.
-		// The fact is sampled by the caller, outside this serializer.
+		// The fact is sampled by the caller, outside this serializer. It decides
+		// a claimed start below the same way.
 		if pending.Method == clientMutationMethodQueue && pending.ExecutionState == "claimed" &&
 			!claimedRecorded[id] {
 			if returnErr := returnClaimedQueuedMutation(snapshot, id, pending, &target); returnErr != nil {
@@ -1779,21 +1815,37 @@ func finalizeClientMutationInterrupt(
 			returned = true
 			continue
 		}
+		if pending.ExecutionState == appwire.PendingMutationEnded {
+			// Its record is owed already, and writing that retires it.
+			continue
+		}
+		// A start the transcript does not hold is the message this Stop was
+		// aimed at: it does not run and does not wait to run, but its words
+		// belong in the conversation. They stay pending until they are there
+		// (recordOwedClientInput).
+		if pending.Method == clientMutationMethodStart && !claimedRecorded[id] &&
+			(pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed") {
+			if pending.ExecutionState == "accepted" {
+				// It counts as a turn, as one stopped after its claim does.
+				snapshot.AcceptedTurns++
+			}
+			// A version that knows only failed starts records this one as failed.
+			target.Failure = &clientMutationFailure{Message: "The user stopped this message before it ran."}
+			pending.ExecutionState = appwire.PendingMutationEnded
+			snapshot.PendingExecutions[id] = pending
+		} else {
+			delete(snapshot.PendingExecutions, id)
+		}
 		target.OperationState = clientMutationOperationTerminal
 		target.ExecutionState = "interrupted"
-		// reflected, not removed, and the choice is deliberate. An interrupt
-		// ends the turn these inputs were accepted into; it does not un-accept
-		// them, and the transcript keeps whatever they produced before the
-		// cancel landed. removed means "this input is gone, drop your optimistic
-		// copy and show nothing", which would be a lie about input the session
-		// did act on. Both states retire the optimistic copy the same way in the
-		// browser, so nothing observable pins this today -- the difference is
-		// what the daemon is asserting, and it is asserting the input was
-		// incorporated.
+		// reflected, not removed: the transcript or the pending set holds this
+		// input's message, and the transcript keeps whatever the turn produced
+		// before the cancel landed. removed means "this input is gone, drop your
+		// optimistic copy and show nothing", which is not so of input the
+		// conversation shows.
 		target.ProjectionState = appwire.MutationProjectionReflected
 		target.Payload = nil
 		snapshot.Journal[id] = target
-		delete(snapshot.PendingExecutions, id)
 		delete(snapshot.BudgetReservations, id)
 	}
 	record.StableTurnID = fence.ExpectedTurnID
@@ -1827,7 +1879,7 @@ func (s *Session) recoverClientMutationInterrupt() error {
 		return nil
 	}
 	recordedIDs, recorded := s.recordedSteeringAwaitingMark()
-	claimedRecorded := s.claimedQueuedRecordedInTranscript()
+	claimedRecorded := s.claimedInputRecordedInTranscript()
 	returnedClaim := false
 	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		returned, finalizeErr := finalizeClientMutationInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
@@ -1908,7 +1960,7 @@ func (s *Session) SetClientMutationStartWakeFunc(wake func()) {
 	s.mu.Lock()
 	s.clientMutationStartWake = wake
 	s.mu.Unlock()
-	if wake != nil && s.hasRunnableClientMutationStart() {
+	if wake != nil && (s.hasRunnableClientMutationStart() || s.owesClientInput()) {
 		wake()
 	}
 }
@@ -1962,7 +2014,8 @@ func (s *Session) wakeClientMutationStart() {
 }
 
 // wakeRunnableClientMutationStartAfterFence wakes the start path when an
-// interrupt fence that has just been cleared leaves a start claimable.
+// interrupt fence that has just been cleared leaves a start claimable, or a
+// stopped message the start path still has to record.
 //
 // The claim path refuses every start while a fence exists, so a follow-up
 // admitted behind the recovered turn waits for the Stop to finalize. Nothing
@@ -1971,7 +2024,7 @@ func (s *Session) wakeClientMutationStart() {
 // follow-up is durably present and never runs, the stranding the fence guard
 // trades for.
 func (s *Session) wakeRunnableClientMutationStartAfterFence() {
-	if s.hasRunnableClientMutationStart() {
+	if s.hasRunnableClientMutationStart() || s.owesClientInput() {
 		s.wakeClientMutationStart()
 	}
 }
@@ -2886,6 +2939,9 @@ type HeadlessClientMutationConfig struct {
 	// client-mutation journal and do not touch session metadata. Nil skips the
 	// metadata projection.
 	UpdateMeta func(mutate func(*schema.SessionMeta)) error
+	// QuestionReplied reports whether the newest question has had its reply
+	// (Session.QuestionReplied). Nil for a session that asks none.
+	QuestionReplied func() bool
 }
 
 // HeadlessClientMutationStore runs the notes and urls client mutations for an

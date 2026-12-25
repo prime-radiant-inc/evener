@@ -138,6 +138,24 @@ describe("queued messages (spec 8.5)", () => {
 		expect(shown("idle", [])).toEqual({ state: "sending", actions: [], send: "queue" });
 	});
 
+	it("shows a start whose turn ended as over, whoever sent it, with nothing to press", () => {
+		const ended = (id: string, over: Partial<PendingTurnEntry>) =>
+			pending({ id, text: id, state: "ended", source: "authoritative", ...over });
+		for (const status of ["idle", "notLoaded"]) {
+			const list = ghosts(
+				session(status),
+				[ended("own", {}), ended("another client's", { fromThisClient: false })],
+				null,
+				[],
+				true,
+			);
+			expect(list).toMatchObject([
+				{ text: "own", state: "ended", buttons: [], menu: [] },
+				{ text: "another client's", state: "ended", buttons: [], menu: [] },
+			]);
+		}
+	});
+
 	it("offers no Send now for a parked queue a harness can't steer", () => {
 		const [ghost] = ghosts(session("idle", ["first"], { capabilities: caps({ steer: false }) }), [], null, [], true);
 		expect(ghost).toMatchObject({ state: "queued", buttons: ["cancel"] });

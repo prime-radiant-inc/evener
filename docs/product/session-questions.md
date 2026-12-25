@@ -99,7 +99,10 @@ The live list of pending questions decides here too: a question that somebody
 answered on another device does not return.
 
 - The refused text stays where refused messages stay, and goes out again only
-  when the person sends it from there. A new answer is a message of its own.
+  when the person sends it from there. The composer takes it without its
+  `[answers]` line, so it goes out as an ordinary message. While the question is
+  open on Android the text keeps that line, and the composer sends it as the
+  whole reply, like an answer taken back. A new answer is a message of its own.
 - A refusal the hub asks to retry, an unknown outcome, and a refusal while
   another attempt may still land all keep the message as the answer.
 - The browser page that gave an answer offers its question again only for what
@@ -185,6 +188,11 @@ in #6765. This guide states the contract only.
 
 A [message from another session](session-input.md#messages-from-other-sessions)
 never settles a question. It waits for the turn that carries the answer.
+
+A Stop that ends an answer does not reopen the question, however soon after the
+session accepted the answer it comes. The answer stands in the conversation as a
+stopped turn, the question is closed, and the agent reads the question, the
+answer and the interruption with the person's next message.
 
 Only the person answering settles a pending `ask_user` boundary. A
 `TurnUserInput` recorded as written by an agent — a delegate's first assignment,

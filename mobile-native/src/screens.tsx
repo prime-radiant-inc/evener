@@ -51,6 +51,7 @@ import {
 	needsHarnessReconnect,
 	type ModelListResponse,
 	type NavigationSessionSummary,
+	refusedReplyText,
 	translateAttachmentMarkers,
 } from "@evener/appwire-client";
 import { type ConversationState, olderPageKey } from "./conversation/state/conversation";
@@ -3426,7 +3427,9 @@ function ConversationScreenView({
 			if (action === "discard") recovery.discard(row);
 			else if (action === "edit") {
 				setActionError(null);
-				if (!document.restoreRecoveredDraft(row.text))
+				// With its question open the text is the whole reply again
+				// (answerWithComposer), and otherwise an ordinary message.
+				if (!document.restoreRecoveredDraft(questionBatch ? row.text : refusedReplyText(row.text)))
 					setActionError({ reason: "not-restored", message: "This message could not be restored to the draft." });
 			}
 		}

@@ -50,6 +50,7 @@ export type PendingMessageState =
   | "delivering"
   | "uncertain"
   | "canceled"
+  | "ended"
   | "refused"
   | "orphaned";
 
@@ -454,6 +455,8 @@ function entryState(state: string, method: PendingMethod): PendingMessageState {
       return "uncertain";
     case "canceled":
       return "canceled";
+    case "ended":
+      return "ended";
     default:
       return methodState(method, false);
   }
@@ -1331,7 +1334,9 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   const takenPosition = (row: PendingMessage<A>): number | undefined => {
     const place = drained.findIndex((id) => id === row.id || row.queueEntryIds.includes(id));
     if (place >= 0) return AHEAD_OF_QUEUE + (place + 1) / (drained.length + 1);
+    // An ended send stands ahead of the queue too: its turn is over.
     return pendingById.get(row.id)?.executionState === "claimed" ||
+      row.state === "ended" ||
       row.queueEntryIds.some((id) => consumedEntryIds.has(id) || pendingEntryIds.has(id))
       ? AHEAD_OF_QUEUE
       : undefined;

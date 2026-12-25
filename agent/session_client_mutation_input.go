@@ -195,7 +195,7 @@ func takeWaitingStarts(snapshot *clientMutationSnapshot, queued []clientMutation
 		})
 		pending, record := snapshot.PendingExecutions[id], snapshot.Journal[id]
 		spoken := slices.ContainsFunc(pending.Input, func(item appwire.InputItem) bool { return item.VoicePresentation != nil })
-		if runsNext || spoken || answersQuestion(appwire.TurnStartParams{Input: pending.Input, ExpectedAskRevision: record.Preconditions.ExpectedAskRevision}) {
+		if runsNext || spoken || pendingAnswersQuestion(snapshot, id) {
 			continue
 		}
 		index := slices.IndexFunc(messages, func(entry clientMutationQueueEntry) bool {

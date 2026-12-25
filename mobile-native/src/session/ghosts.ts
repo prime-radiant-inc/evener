@@ -25,7 +25,7 @@ import {
 } from "@evener/appwire-client/state/mutation";
 import type { NativeMutationRecoveryRow } from "../MutationRecoveryPanel";
 
-export type GhostState = "steering" | "queued" | "held" | "sending" | "unconfirmed" | "parked" | "refused";
+export type GhostState = "steering" | "queued" | "held" | "ended" | "sending" | "unconfirmed" | "parked" | "refused";
 
 export type GhostAction = "steerNow" | "sendNow" | "edit" | "cancel" | "check" | "discard";
 
@@ -114,6 +114,7 @@ const CAPTIONS: Record<GhostState, string> = {
 	steering: "Steering · arrives at the next step",
 	queued: "Queued · sends when this turn ends",
 	held: "Held · you stopped this turn",
+	ended: "Did not run",
 	sending: "Sending…",
 	unconfirmed: "Couldn't confirm this was sent",
 	parked: "Replaced by your new draft",
@@ -142,7 +143,7 @@ const WAITING_BEHIND_UNCONFIRMED = "Will send once you check or discard the unco
 
 const STEERS = new Set(["steer", "drain", "promote"]);
 /** The states of an input the daemon has, whichever client sent it. */
-const HELD_BY_SESSION = new Set(["accepted", "claimed", "held"]);
+const HELD_BY_SESSION = new Set(["accepted", "claimed", "held", "ended"]);
 
 /** `session` is null until the session first loads: the phone's own
  * unconfirmed send and refused messages still show. `connected` is whether
@@ -247,6 +248,9 @@ export function ghosts(
 			);
 		} else if (entry.state === "blockedUnknown") out.push(pendingGhost(entry, "unconfirmed", confirmButtons));
 		else if (entry.state === "held") out.push(pendingGhost(entry, "queued", [], SENDS_NEXT_TURN));
+		// Its turn ended before the conversation held it: it never sends, and
+		// the session records it as it is.
+		else if (entry.state === "ended") out.push(pendingGhost(entry, "ended", []));
 		else out.push(pendingGhost(entry, "sending", [], sendingCaption(entry)));
 		if (removable) {
 			const ghost = out[first];

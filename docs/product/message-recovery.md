@@ -269,26 +269,28 @@ no daemon runs the session, `pendingMutations` and `queue` carry what the
 journal holds and the transcript does not.
 
 - The answer is the one a resume would give. The hub and the restoring daemon
-  settle the journal against the transcript with the same code, so recorded,
-  failed and Stop-ended input is not reported, and a claim that never ran waits
-  again. The queue also has the revision that the next daemon starts with, native
-  or ACP, so one revision never names two different queues. Reading saves nothing
-  and starts nothing.
+  settle the journal against the transcript with the same code, so recorded
+  input is not reported, and a claim that never ran waits again. A start that
+  failed, or that a Stop ended, before the conversation held its message is
+  reported as input that ended: the resume records it as a failed or stopped turn
+  and does not run it. The queue also has the revision that the next daemon starts
+  with, native or ACP, so one revision never names two different queues. Reading
+  saves nothing and starts nothing.
 - A running daemon is the only authority over its input. The hub reports the
   journal only while its roster establishes that no daemon owns the session.
 - A journal that is missing, torn or from another version reports no input. The
   read still serves the history.
-- Browser and shared-client rows show this input as waiting for the next turn,
-  whichever client sent it, once per mutation ID. The recorded message replaces
-  the row after a resume. Queue rows offer no Edit, Remove or Steer now until
-  then, because changing the queue takes the daemon.
+- Browser and shared-client rows show this input as waiting for the next turn, or
+  as input that did not run, whichever client sent it, once per mutation ID. The
+  recorded message replaces the row after a resume. Queue rows offer no Edit,
+  Remove or Steer now until then, because changing the queue takes the daemon.
 - The composer stays usable. A client whose own message is held queues the next
   one, which resumes the session and keeps their order. Where a face offers an
   explicit resume, held input never blocks it: the hub may have
   [stopped trying](#a-session-that-crashed-with-messages-to-run).
 - The Swift iPhone client shows the held queue and other held input, such as a
-  message that was starting a turn, in the transcript. It offers no actions on
-  them.
+  message that was starting a turn, in the transcript, and says of input that
+  ended that it did not run. It offers no actions on them.
 
 ## A session that crashed with messages to run
 
@@ -905,6 +907,8 @@ copies, because another client's Clear reaches it that way.
 Each authoritative read of an open conversation on the iPhone also retires the
 copies accepted before that read started which it does not name. A read of only
 the changed rows counts the rows the phone holds as named.
+A message that the session lists as ended (`failureRecording`) is described too:
+it did not run, so its copy retires at once and holds back no later message.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, or the app dies

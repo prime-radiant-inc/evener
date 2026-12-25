@@ -424,6 +424,24 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(acceptedStates(.send, method: "turn/start", status: "closed") == [.nextTurn, .nextTurn])
     }
 
+    /// The turn of the start ended before the conversation held it. It is not on
+    /// its way on any phone, whatever its own copy says, and nothing is left
+    /// for the person to decide.
+    @Test(arguments: ["idle", "active", "closed", "notLoaded"])
+    func anEndedStartReadsAsEndedOnEveryPhone(status: String) {
+        let mutation = PendingMutation(
+            clientMutationId: "m", method: "turn/start", input: [InputItem(type: "text", text: "also this")],
+            executionState: "failureRecording")
+        let own = PendingInput(id: "m", text: "also this", attachmentCount: 0, delivery: .sending)
+        for pending in [[], [own]] {
+            let rows = PendingRows(
+                queue: QueueState(depth: 0), statusType: status, pending: pending, projected: [mutation])
+            #expect(rows.shown.map(\.state) == [.ended])
+            #expect(rows.shown.map(\.text) == ["also this"])
+            #expect(rows.inDock.isEmpty)
+        }
+    }
+
     /// Once a turn has taken a message it is on its way whatever the last
     /// status said, and a message still in the queue is the queue's row.
     @Test func aProjectedMessageHasOneRowWhereverItStands() {

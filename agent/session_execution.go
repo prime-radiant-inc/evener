@@ -206,6 +206,7 @@ func (s *Session) noteRecordedLocked(rec transcript.Record) {
 		// execution running when the copy is written.
 		return
 	}
+	s.conversation.reply = s.conversation.reply.after(rec.Turn)
 	s.noteConversationTurnLocked(rec.Turn)
 	if rec.Turn.TurnKind == schema.TurnSpanExecution {
 		s.noteRecordedExecutionLocked(rec.Turn.TurnID)
