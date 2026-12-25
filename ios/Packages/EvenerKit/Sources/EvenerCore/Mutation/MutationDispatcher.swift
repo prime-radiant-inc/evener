@@ -153,7 +153,7 @@ final class MutationDispatcher {
     }
 
     private func applyFailure(_ error: any Error, to record: MutationRecord) -> AttemptOutcome {
-        switch MutationFailureDisposition.classify(error, wireId: record.wireId) {
+        switch MutationFailureDisposition.classify(error, wireId: record.wireId, isClear: record.payload.isClear) {
         case .keepAndStop:
             return .stop
         case .recover(let kind, let reason):
