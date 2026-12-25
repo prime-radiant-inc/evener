@@ -111,6 +111,54 @@ func TestSeedDefaultMarketplaces_ReportsAStoreItCannotLookIn(t *testing.T) {
 	}
 }
 
+// Only a marketplaces file that is known to be missing is seeded. A lookup that
+// fails for another reason, before the lock or under it, says nothing about
+// whether the user has one, so the file that is there keeps its contents. The
+// lookup is faulted because a real directory that refuses it refuses the write
+// too, which would hide a seed that went ahead.
+func TestSeedDefaultMarketplaces_AFailedLookupNeverReplacesTheFile(t *testing.T) {
+	fault := errors.New("input/output error")
+	for _, test := range []struct {
+		name    string
+		lookups []error // one per lookup, in order
+	}{
+		{"before the lock", []error{fault, fault}},
+		{"under the lock", []error{fs.ErrNotExist, fault}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := NewManager(t.TempDir())
+			m.Stderr = io.Discard
+			if err := m.saveMarketplaces(Marketplaces{"mine": {Source: Source{Kind: SourceGitHub, Repo: "acme/mine"}}}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(m.marketplacesFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+			orig := marketplaceStat
+			t.Cleanup(func() { marketplaceStat = orig }) // package-wide seam: keep this test serial.
+			lookups := test.lookups
+			marketplaceStat = func(path string) (os.FileInfo, error) {
+				if path != m.marketplacesFile() || len(lookups) == 0 {
+					return orig(path)
+				}
+				err := lookups[0]
+				lookups = lookups[1:]
+				return nil, err
+			}
+
+			seeded, err := m.SeedDefaultMarketplaces(context.Background())
+			if seeded || !errors.Is(err, fault) {
+				t.Fatalf("SeedDefaultMarketplaces = %v, %v; want the lookup error and no seed", seeded, err)
+			}
+			after, err := os.ReadFile(m.marketplacesFile())
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("marketplaces file = %q, %v; want it unchanged", after, err)
+			}
+		})
+	}
+}
+
 // SeedDefaultMarketplaces returns m.saveMarketplaces' error directly, so its
 // own atomicWriteFile error - naming this machine's absolute plugin-store
 // path - must already be scrubbed by the time it gets here; SeedDefaultMarketplaces
