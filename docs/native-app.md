@@ -26,9 +26,11 @@ Keep authentication on. The app accepts an `http://` address, but plain HTTP is 
 1. On the computer, open **Settings → Clients** in the browser and check that the hub address shown is reachable from your phone.
 2. On the iPhone, choose **Scan pairing code**, allow camera access and scan it.
 
-The phone saves the connection and opens the **Board**, its list of sessions.
+The phone saves the connection and opens the **Board**, its list of sessions. If it can't reach the hub yet, it connects once it can: a code nobody has used works for 30 days.
 
-**Keep this code and its link private.** They give full access to your hub until you [rotate the hub token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device).
+**Keep this code and its link private.** They give full access to your hub. Unused, they stop working after 30 days. Once your phone is paired, you can [sign it out](evener-hub.md#cut-off-a-lost-browser) from **Settings → Clients** in a browser.
+
+Pairing again with a hub the phone already has keeps the history downloaded from that hub. Removing the hub from the phone clears it. If the hub refuses the phone, because you signed it out or [replaced the hub's token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device) for example, the phone clears the history when the app next connects to that hub while it's open and the hub is the one in use. If you pair again before that, the phone keeps the history.
 
 ### Use a different address
 
@@ -43,7 +45,7 @@ Invitations expire after ten minutes.
 
 Choose **Enter address** and give the hub's address and token. The token is in `auth-token` in the hub's state directory, `~/.local/state/evener/auth-token` by default. Transfer it privately. Without a scheme, the app tries HTTPS and then **falls back to HTTP**.
 
-To pair another device from your phone, use **Settings → Current hub → Pair another client**. Its **Direct sign-in link** is as sensitive as the hub token.
+To pair another device from your phone, use **Settings → Current hub → Pair another client**. Its **Direct sign-in link** gives full access without approval, and stops working after 30 days if nobody uses it. Its code and its **Share sign-in link** are separate sign-ins, but everything that uses the same one shares it. For another device, leave the screen and open it again.
 
 ## Work from the phone
 

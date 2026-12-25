@@ -230,8 +230,9 @@ public struct SessionControls: Hashable, Sendable {
         statusType == ThreadStatusValue.idle || statusType == ThreadStatusValue.systemError
     }
 
-    /// A Stop parks the queue: the session rests with messages still queued,
-    /// which an unparked queue never does.
+    /// The session rests with messages still queued: a Stop parked them, or the
+    /// session cannot record its transcript and runs them by itself once it
+    /// can. Nothing here tells the two apart.
     public static func isQueueParked(statusType: String, queueDepth: Int) -> Bool {
         isResting(statusType: statusType) && queueDepth > 0
     }

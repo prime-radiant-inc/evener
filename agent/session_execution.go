@@ -112,7 +112,8 @@ func (s *Session) beginExecution(name string) {
 // run makes it failed. With no execution running, or one that recorded
 // nothing, there is nothing to complete and nothing is written. It announces
 // the end of the execution's last round, then, after the completion entry,
-// the end of the execution with the status recorded (status when nothing was).
+// the end of the execution with the status recorded, or owed to a transcript
+// that stopped the session (status when neither).
 func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 	s.mu.Lock()
 	execution := s.execution
@@ -134,11 +135,8 @@ func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 			completion.AcceptedCommunicateCallID = execution.acceptedCommunicateCallID
 			completion.ReplacementReply = execution.replacementReply
 		}
-		rec, err := s.recordTranscriptOnlyThrough(schema.Turn{
-			Kind:       schema.TurnCompletion,
-			Timestamp:  now,
-			Completion: completion,
-		}, transcript.DoorSynced, transcript.PlaceCompletion)
+		entry := schema.Turn{Kind: schema.TurnCompletion, Timestamp: now, Completion: completion}
+		rec, err := s.recordTranscriptOnlyThrough(entry, transcript.DoorSynced, transcript.PlaceCompletion)
 		if rec.Recorded {
 			ended = status
 		}
@@ -146,6 +144,10 @@ func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 		if retained := retainedUnsyncedError(err); retained != nil {
 			s.settleRetainedUnsynced(retained, "a turn completion")
 		} else if s.failClosedUnlessRecorded(rec, err, "a turn completion") != nil {
+			ended = status
+			s.attentionMu.Lock()
+			s.failedClosed.owedCompletion = &entry
+			s.attentionMu.Unlock()
 			s.announceFailClosed()
 		}
 	}
@@ -320,17 +322,19 @@ func descendantRecordedHook(fn func(sessionID string, rec transcript.Record), se
 // that had given its final answer is finished, completed, and the rest record
 // an interrupted completion, except the turns pending client work will run
 // again: recovery reclaims those, they reopen, and the results their last round
-// misses are recorded then. It runs once at restore, after the writer is
+// misses are recorded then. It also settles the client message of an execution
+// that had ended. It runs once at restore, after the writer is
 // attached, and reports whether it recorded anything.
 func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry]) bool {
 	executions := transcript.ExecutionTurns(entries)
-	recoverable := s.turnsPendingWork()
+	unsettled := s.turnsPendingWork()
 	for turnID, open := range executions {
 		if open {
-			recoverable[turnID] = true
+			unsettled[turnID] = true
 		}
 	}
-	rounds := lastRecordedRounds(entries, recoverable)
+	rounds, ended := lastRecordedRounds(entries, unsettled)
+	s.settleEndedInputs(ended)
 	recorded := s.finishAnsweredExecutions(rounds, executions)
 	pending := s.turnsPendingWork()
 	s.mu.Lock()

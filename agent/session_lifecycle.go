@@ -405,6 +405,10 @@ type drainInputs struct {
 	// is not the receipt's -- so the input settles and the next external wake
 	// carries the steer. User work (a queued message) still runs.
 	SteeringParked bool
+	// StartWaiting reports that an accepted turn/start is the next input to
+	// run. Only the serve loop claims a start, so this input ends and nothing
+	// autonomous runs ahead of it.
+	StartWaiting bool
 }
 
 // drainAction is the next action the drain loop takes after a completed turn.
@@ -443,9 +447,9 @@ const (
 // The steering carrier is queued input for this purpose, awaiting or not: it
 // is the user speaking too, and a queued message would have carried the
 // steering itself (acceptUserInput drains it before the first model call), so
-// the carrier is only ever claimed when nothing is queued. Ending the input
-// instead would report the session idle while the user's drained text is
-// still undispatched (issue #1308).
+// the carrier is only ever claimed when no queued message goes first. Ending
+// the input instead would report the session idle while the user's drained text
+// is still undispatched (issue #1308).
 //
 // Otherwise, priority: a queued user message (or the carrier), then a pending
 // notification, then the goal gate's deferred
@@ -468,6 +472,8 @@ func selectDrainNextAction(in drainInputs) (action drainAction, skipGoalGate boo
 	switch {
 	case queued:
 		return runQueued, skipGoalGate
+	case in.StartWaiting:
+		return goIdle, true
 	case in.HookStoppedInput:
 		// The hook stopped the input, not only its turn. Nothing autonomous runs
 		// behind it: a goal continuation would send the stopped prompt to the
@@ -727,7 +733,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				ranClientMutation.ClientMutationID,
 				terminalState,
 			)
-			if completeErr != nil {
+			if errors.Is(completeErr, errClientMutationUnsaved) {
+				s.emit(events.WarningData{Message: fmt.Sprintf("complete client mutation turn: %v", completeErr)})
+			} else if completeErr != nil {
 				err = errors.Join(err, fmt.Errorf("complete client mutation turn: %w", completeErr))
 			}
 			stopSettledThisTurn = stopFinalized
@@ -945,8 +953,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// has no turn of its own, and the input is not over until it has
 		// run. Claim its carrier here, as the queued entry, so it runs
 		// inline rather than after this call has reported the session
-		// idle and a wake reopens it (issue #1308). Only when nothing is
-		// queued: a queued message drains the steering itself. The claim
+		// idle and a wake reopens it (issue #1308). Only when no queued
+		// message goes first (queueHeadClaimable): that message's turn
+		// drains the steering itself. The claim
 		// refuses a held rail (a Stop parked the steer) and an occupied
 		// slot, the same gate the wake's claim uses, and it is not made
 		// while steering is parked (steeringParkedNow): a steer this
@@ -955,7 +964,12 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// which goes on and completes -- is one attempt per external
 		// wake, and this rung is not one. The selector sees the park too
 		// and takes goIdle ahead of the autonomous rungs.
-		if !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
+		//
+		// Nor is it claimed while an accepted start is next: that start opens
+		// its own turn, and the steering accepted after it rides in it. Only a
+		// serve loop runs a start, so without one none is next.
+		startWaiting := s.hasStartRunner() && s.hasRunnableClientMutationStart()
+		if !startWaiting && !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
 			carrier, carrierRefusal := s.claimSteeringCarrierInput()
 			if carrierRefusal != nil {
 				return strings.Join(outputs, "\n"), s.refuseTurnOnUnhealthyTranscript(processCtx)
@@ -999,6 +1013,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			QueuedCarrier:        queued.SteeringCarrier,
 			SteeringParked:       steeringParked,
 			HookStoppedInput:     hookStoppedInput,
+			StartWaiting:         startWaiting,
 		})
 
 		if action == runQueued {
@@ -1077,7 +1092,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// the continuation's acceptance drains steering, and the parked steer
 		// belongs to the carrier the next external wake runs; the goal is
 		// untouched in the store and the settle after that carrier kicks it.
-		if canDriveGoal && haveDeferredCont {
+		// Held as well while a start is next: the person's message goes first, and
+		// the goal resumes at the tail of its turn.
+		if canDriveGoal && !startWaiting && haveDeferredCont {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the
@@ -1671,9 +1688,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.totalRounds++
 		s.mu.Unlock()
 
-		if sessionLifecycleFault(ctx, "round_cancel") != nil {
-			cancel()
-		}
 		select {
 		case <-ctx.Done():
 			s.emit(errorDataFromError(ctx.Err()))
@@ -1895,7 +1909,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// "presented in a settled call of this turn".
 		s.promoteStagedAttentionCoverage(req)
 
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_log")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
 		}
 
@@ -1909,7 +1923,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// reaches the model before the next round's model call.
 		s.maybeNudgeSelfCompact(len(sys))
 
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_usage")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			return "", progressed, abortErr
 		}
 
@@ -2003,7 +2017,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
 			bareStop.ModelContext = nil
 		}
-		if abortErr := errors.Join(s.emitAssistantResponse(ctx, resp, modelResp, txt, skipHistory, attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), sessionLifecycleFault(ctx, "emit_assistant"), stopErr); abortErr != nil {
+		if abortErr := errors.Join(s.emitAssistantResponse(ctx, resp, modelResp, txt, skipHistory, attempt, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
 			return "", progressed, abortErr
 		}
 		if googleTerminalSettlement {
@@ -2062,7 +2076,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				return reply, progressed, err
 			}
 			yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &toolSigs, &toolSigFailed)
-			steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))
 			if steerErr != nil {
 				return "", progressed, steerErr
 			}
@@ -2116,10 +2129,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		tracker.consecutiveEmpty = 0
 		tracker.consecutiveBareText = 0
 
-		if sessionLifecycleFault(ctx, "abort_before_tools_cancel") != nil {
-			cancel()
-		}
-		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_before_tools")); abortErr != nil {
+		if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 			if ctx.Err() != nil && !s.isClosingOrClosed() {
 				s.appendCanceledToolResults(calls, nil, abortErr)
 			}
@@ -2168,7 +2178,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// --- Phase: Persistence ---
 		tPhaseStart = s.sclock().Now()
 
-		if persistErr := errors.Join(s.persistToolResults(ctx, calls, results), sessionLifecycleFault(ctx, "persist_tools")); persistErr != nil {
+		if persistErr := s.persistToolResults(ctx, calls, results); persistErr != nil {
 			return "", progressed, persistErr
 		}
 
@@ -2222,7 +2232,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		tPhaseStart = s.sclock().Now()
 
 		// Notify the context strategy that a tool round completed.
-		if afterErr := errors.Join(s.notifyStrategyAfterAction(ctx), sessionLifecycleFault(ctx, "after_action")); afterErr != nil {
+		if afterErr := s.notifyStrategyAfterAction(ctx); afterErr != nil {
 			return "", progressed, afterErr
 		}
 
@@ -2239,7 +2249,6 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		})
 
 		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed)
-		steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))
 		if steerErr != nil {
 			return "", progressed, steerErr
 		}
@@ -2370,7 +2379,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 // mutation claim this input arrived on -- a direct input's reservation, a
 // client start's, or a queued entry's, which goes back to the queue. One shape
 // for every refusal in this function, so a new refusal cannot return a
-// different subset of the same claim than the ones beside it.
+// different subset of the same claim than the ones beside it. The transcript
+// refused the message's entries, so the next claim may have to wait for the
+// disk; that is noted before the message is claimable again.
 func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIdentity) error {
 	s.mu.Lock()
 	s.turns--
@@ -2381,6 +2392,7 @@ func (s *Session) returnAcceptedUserTurn(queuedIdentity queuedClientMutationIden
 		}
 		return nil
 	}
+	s.transcriptRefusedInput()
 	pending := s.clientMutations.committed().PendingExecutions[queuedIdentity.ClientMutationID]
 	if pending.Method == clientMutationMethodStart {
 		if err := s.returnClaimedClientMutationStart(queuedIdentity.ClientMutationID); err != nil {
@@ -2685,7 +2697,9 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		// The claimed user turn is now durable. Resolve the pending ask only
 		// after this admission point; failures before it must preserve the ask.
 		s.clearAskPendingResolution(turn.AskResolution)
-		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); err != nil {
+		if err := s.markClaimedUserTranscriptIncorporated(queuedIdentity.ClientMutationID); errors.Is(err, errClientMutationUnsaved) {
+			s.emit(events.WarningData{Message: fmt.Sprintf("incorporate claimed user input: %v", err)})
+		} else if err != nil {
 			return fmt.Errorf("incorporate claimed user input: %w", err)
 		}
 	}

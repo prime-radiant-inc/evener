@@ -6,7 +6,8 @@ recovery. Text remains byte-identical; evidence is never concatenated into it.
 After a daemon died, recovery runs an accepted message again unless the
 transcript already holds its final answer: that message is settled and its
 [turn finished](lifecycles.md#turn) instead of answered a second time. Input
-accepted after the answer keeps its own turn.
+accepted after the answer keeps its own turn. A disk that refuses to save the
+settlement of a turn that ended does not reopen it either.
 
 The iPhone conversation composer keeps selected slash references in the draft
 text beside the exact UTF-16 locations and kinds selected by the user. An
@@ -82,12 +83,58 @@ that knows the field.
 
 Native sessions and ACP roots share one durable input journal for `turn/start`,
 `turn/queue`, `turn/steer`, `turn/drainAsSteer`, `turn/promoteQueuedAsSteer` and
-`turn/cancelQueued`. The queue head opens the next turn; pending steering rides in
-that same prompt after the queued text, and when no queue head exists the
-steering batch becomes its own carrier turn. Multiple steering rows stay
+`turn/cancelQueued`. A steer goes to the turn that runs. Steering no turn took,
+such as a queue drained after the turn's last model call, runs in a turn of its
+own when it was accepted before everything else that waits; otherwise it rides
+in the prompt of the message accepted before it, after that message's text.
+Either way that turn takes all the steering there is. Multiple steering rows stay
 separate transcript turns but reach the model as one prompt. ACP steering
 arrives at the turn boundary instead of interrupting the current step, so both
 clients describe the timing as sending when the turn ends.
+
+What people send runs in the order the daemon accepted it, whether it arrived as
+`turn/start`, `turn/queue` or steering. Each acceptance reserves the next turn
+number, so the order also holds after a restart. A start that meets another
+turn, because a second client, a timer or a job notice began one at that moment,
+is accepted all the same. It waits for the turn that runs, ends or is being
+recovered, runs after the messages queued before it and ahead of those queued
+after it, and no goal continuation or notification turn goes in between. A
+Stop's hold is the one exception: the start that releases it runs first, and the
+parked messages and steers follow in their own order. Another session's message,
+a human-note edit and the daemon's own steering have no place in this order:
+they ride in whichever turn runs next and get their own only when nothing else
+waits. The same goes for steering when the journal, written by an older version,
+does not say whether it or the waiting message came first.
+
+A start is refused as not accepted only when a later turn cannot give what it
+asked for. One that needs a session at rest (`requireIdle`, which scheduled runs
+send) is told that the session is busy, and its sender decides when to ask
+again. A question takes one reply: of two clients that answer it, the first
+answers, and the reply of the other goes back to its composer instead of running
+as a second message. A reply is a start whose text a question form composed (its
+first line is `[answers]`) or that names the revision of the open questions; it
+is refused while another start waits to answer or runs with the answer, and the
+second kind also when the open questions are no longer the ones it names. Any
+other text sent at that moment is an ordinary message and runs next. The turn
+limit of a session and a Stop that is being carried out refuse every start.
+
+The daemon that a message to a stopped session starts may first take what the
+last one left: a waiting message, or the turn it was running. The message then
+waits for that work and runs after it, exactly once, also when the connection
+drops during the start and the client sends the message again. `evener run
+--resume` runs no starts: one that a dead daemon left stays for the next daemon,
+and neither the queue nor a goal waits for it.
+
+Drain and promote act on the queue as it is when they arrive, so a turn that
+takes a message at that moment sends neither back to the person. A drain steers
+every message that still waits, whatever revision of the queue the client saw. A
+promote steers the message it names, wherever that stands now. A message a turn
+or another request took first is not sent twice, and no other message is steered
+in its place: a drain or promote that finds nothing left is applied with nothing
+to do and releases no hold. A drain is refused when the queue the client saw was
+empty and it brings no words of its own, and a promote when it names a message
+this session never queued. Cancel is refused when the message no longer stands
+where the client saw it.
 
 A Stop parks the durable queue and pending steering with `QueueHeld` and
 `SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
@@ -103,14 +150,14 @@ rows carrying their `steeringKind` and user-sourced note steering carrying
 
 ## Messages from other sessions
 
-A top-level session can write to another on the same hub with `delegate_send`
-and a session ref. The hub identifies the sender from its live binding, resumes
+A top-level session can write to another on its own hub, or on a hub connected
+to it, with `delegate_send` and a session ref. The hub identifies the sender from its live binding, resumes
 an exited receiver, and delivers over `evener/session/message`. The receiver
 journals the message once before answering, so a retry with the same ID cannot
 deliver it twice and a restart cannot lose it.
 
 The message is steering with source `peer` and kind `session-message`. The model
-reads it in a `<session-notification>` frame built by the receiver, which names
+reads it in a `<agent-peer-message>` frame built by the receiver, which names
 the sender and says the text carries no authorization from the user. It is never
 the user's reply: it settles no question or approval and runs no command.
 
@@ -129,6 +176,10 @@ sender has been told it was delivered.
 The hub refuses a message over 16 KiB, a sender's twenty-first in ten minutes,
 and the next message of an exchange that has passed ten without a turn from a
 user. A receiver holds at most 20 unread. Each refusal names its limit.
+
+Between hubs, the sender's hub names the sender and the receiver's hub applies
+every rule above. See
+[messages between hosts](remote-sessions.md#messages-between-hosts).
 
 ## Inline images
 
@@ -192,6 +243,16 @@ the next attach, which is a restart away. The probe asks the same questions the
 wake's claim asks — a claimable queue head, or user steering that is neither
 parked nor held and has a carrier turn to claim — so a Stop's parking still
 holds, and an idle iteration that finds nothing runs no turn.
+
+A disk that refuses a claimed message does not lose it, whether the transcript
+refuses its entry or the journal its claim. The message goes back where it was
+claimed from and stays visible there. It is tried once more at once, and after
+that the probe and the wakes leave accepted messages alone until the session's
+[one wait for the disk](../../agent/session_disk_wait.go) ends. That wait grows
+from a quarter of a second to five seconds until the transcript takes an entry.
+The message then runs once, ahead of those accepted after it, without a client
+or a restart. A steer the disk refused is parked instead and waits for the next
+wake.
 
 `schema.Turn` retains the typed payload and daemon-stamped
 `voice_presentation_input_id` (`client:<clientMutationId>`). Provider projection

@@ -468,6 +468,10 @@ type Session struct {
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
 	retirementController atomic.Pointer[RetirementController]
+	// parentReports is where this session, as a stable delegate's child, reports
+	// its progress. A parent may bind a new run while a turn of the last one still
+	// reports, so each binding is published whole. Nil reports nothing.
+	parentReports atomic.Pointer[parentReportBinding]
 	// metaSaveMu serializes each metadata snapshot with its write. It is acquired
 	// before mu by maybeAutoSave, preventing an older snapshot from waiting behind
 	// and then overwriting a newer save from another goroutine.
@@ -770,17 +774,10 @@ type Session struct {
 	// recoveredTurnID is the ActiveTurnID the durable client-mutation snapshot
 	// named when this process restored the session, and only when the pending
 	// execution that owns it is a client turn/start. That start is the user
-	// turn a dead process left mid-flight, which restore reclaims and re-runs;
-	// a follow-up turn/start behind it is the user speaking again, so
-	// AcceptClientMutationStart admits it once the inherited turn is actually
-	// running (see recoveredTurnRunning).
-	//
-	// A queue-origin turn (a queued message that was mid-run at the crash)
-	// deliberately leaves this empty even though it also leaves ActiveTurnID
-	// set: no follow-up is admitted behind it. The claim path prefers starts,
-	// so a follow-up start admitted behind an inherited queue turn would wait
-	// for a claim that can never come. It stays refused, which is the pre-fix
-	// behaviour.
+	// turn a dead process left mid-flight, which restore reclaims and re-runs.
+	// The claim path runs it before every start accepted behind it, also when
+	// its id carries no place in the accepted order, and gives its claim back
+	// once when its run fails before its message is recorded.
 	//
 	// It is a per-process fact and is deliberately never persisted. A turn id
 	// is never reused, so the field needs no clearing: once the inherited turn
@@ -791,6 +788,8 @@ type Session struct {
 	// failedClosed is set when a served session fails closed
 	// (session_fail_closed.go).
 	failedClosed failClosedState
+	// disk is the wait for a disk that refused a write (session_disk_wait.go).
+	disk diskWait
 	// transcriptCreateErr is why the session's transcript could not be
 	// created, nil when it was (or none was wanted). Set once at construction.
 	transcriptCreateErr error
@@ -2298,6 +2297,15 @@ func (s *Session) CostFor(ref string) *registry.Cost {
 		return nil
 	}
 	return res.Caps.Cost
+}
+
+// configSnapshot returns a copy of the config taken under s.mu, for a caller that
+// needs the whole value: copying it reads the settings that may change while a
+// turn runs. The caller must not hold s.mu.
+func (s *Session) configSnapshot() SessionConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
 }
 
 // SetReasoningEffort updates the reasoning effort used for future LLM calls.
@@ -4142,6 +4150,9 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 		// The writer refuses everything from here: a served session stops.
 		_ = s.failClosed(errTranscriptRefusesRecords())
 	}
+	if door == transcript.DoorSynced && rec.Recorded && err == nil {
+		s.diskTookEntry()
+	}
 	s.mu.Lock()
 	s.noteRecordedLocked(rec)
 	s.mu.Unlock()
@@ -4276,6 +4287,13 @@ func (s *Session) surfaceTranscriptWarningsOn(bound context.Context, warn func(e
 func (s *Session) closeAttachedTranscript() error {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
+	// The last chance to record how a stopped turn ended: resume would call a
+	// turn left open interrupted. A poisoned writer refuses this too, and leaves
+	// that turn to the next restore.
+	_ = s.recordOwedCompletionLocked()
+	if s.clientMutations != nil {
+		_ = s.clientMutations.saveUnsaved()
+	}
 	return s.attachedTranscript().Close()
 }
 

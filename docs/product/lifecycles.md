@@ -77,7 +77,8 @@ answer or partner action. A final reply clears either pause and rests `idle`; a
 quiet `log_quietly_and_end_turn` yield (or automatic bare-text quiet park)
 keeps an awaiting-answer pause. `WireState` may raise a resting state to
 `active` when the session owns work that can start its next turn without user
-input.
+input. A session stopped by a transcript it cannot write stays at rest: its
+waiting work starts only once the stop ends.
 
 ### Thread status
 
@@ -136,6 +137,14 @@ completion, so an answer it had already allowed also runs again if the daemon
 dies in the short gap between the two. A turn an accepted Stop
 names ends `interrupted`, wherever between the Stop and the recorded end the
 daemon died.
+
+A turn that ended in a running daemon is over too, answered or not, whatever
+the disk refuses to record about its end. Its message is settled in the
+[mutation store](../../agent/session_client_mutation.go) at once, so nothing
+runs it again when the disk takes writes, and the store saves that settlement
+with its next write, a retry of its own, or at close. A stopped session admits
+input only after the store holds it. A daemon that dies before any of them
+settles the message on restore, from the recorded answer or completion.
 
 ### Job
 
@@ -357,7 +366,7 @@ check.
 
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
-| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts the calls its last round was awaiting, and then the results they miss. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go) |
+| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts the calls its last round was awaiting, and then the results they miss. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
 | Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
 | Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go) |

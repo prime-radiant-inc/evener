@@ -24,7 +24,7 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 | --- | --- |
 | `distribution` | The signing and TestFlight controls hold against a local Apple API fixture, and the design boards match their sources. |
 | `kit` | Every `EvenerKit` test, one at a time. |
-| `pairing` | The Swift client pairs with a hub built from the same commit and loads its empty Board. |
+| `pairing` | Against a hub built from the same commit, the Swift client pairs, loads the empty Board, reconnects, and reads and edits settings. |
 | `archive` | The app and share extension archive in Release and the bundles carry the shipping identity. |
 | `simulator` | In a new iPhone Duo simulator: opening a session and sending a line, and in a second runner the share and view tests. |
 

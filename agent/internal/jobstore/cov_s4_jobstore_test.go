@@ -648,8 +648,10 @@ func TestStoreOpenTruncateRecoveryFaults(t *testing.T) {
 		{name: "seek", op: 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := openFsUnderFault(t, content, planFaultAt(tc.op)); err == nil {
-				t.Fatalf("open with fs op %d faulted succeeded, want the fault surfaced", tc.op)
+			// An unrepaired tail also fails the open, so check that the fault
+			// itself is what surfaces.
+			if err := openFsUnderFault(t, content, planFaultAt(tc.op)); !errors.Is(err, fault.ErrInjected) {
+				t.Fatalf("open with fs op %d faulted = %v, want the fault surfaced", tc.op, err)
 			}
 		})
 	}

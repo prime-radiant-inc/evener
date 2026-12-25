@@ -106,19 +106,11 @@ func acceptFollowUp(t *testing.T, s *Session, id, text string) appwire.TurnStart
 	return response
 }
 
-// TestAcceptBehindRecoveredTurnRefusedUntilTheInheritedTurnIsClaimed pins the
-// narrowed admission rule. Restore resets a claimed start to "accepted" so the
-// runner can reclaim it; until that reclaim happens the inherited turn is not
-// running, and a follow-up admitted into the window would make two starts
-// simultaneously claimable -- the race the review named. The follow-up is
-// admitted the moment the inherited turn is claimed.
-//
-// The refusal in this window is INTENDED, not a dropped prompt: the caller keeps
-// its text and a resend succeeds (the second half of this test), which is the
-// tradeoff Jesse ruled on for this narrow design. Admitting a follow-up while
-// the recovered turn is only accepted is what produced the earlier ownership,
-// ordering and Stop-targeting findings, so the window stays closed.
-func TestAcceptBehindRecoveredTurnRefusedUntilTheInheritedTurnIsClaimed(t *testing.T) {
+// TestAcceptBehindRecoveredTurnBeforeItIsClaimed covers the window in which the
+// inherited turn is only accepted: restore resets a claimed start so that the
+// runner can reclaim it. A follow-up is admitted there like any other, takes
+// neither the slot nor the place of the inherited turn, and runs after it.
+func TestAcceptBehindRecoveredTurnBeforeItIsClaimed(t *testing.T) {
 	t.Parallel()
 	restored, inheritedTurnID, deadMutationID := recoveredTurnSession(t)
 
@@ -126,53 +118,25 @@ func TestAcceptBehindRecoveredTurnRefusedUntilTheInheritedTurnIsClaimed(t *testi
 	if pending.ExecutionState != "accepted" {
 		t.Fatalf("inherited pending state = %q, want it merely accepted before any claim", pending.ExecutionState)
 	}
-	// A send refused in the pre-claim window is durably rejected under its own
-	// mutation id; the live client returns the text to the composer and a later
-	// send carries a fresh id, which is what the second half of this test models.
-	if _, err := restored.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "cm-refused-before-claim",
-		Input:            []appwire.InputItem{{Type: "text", Text: "the follow-up"}},
-	}); !isClientMutationConflict(err) {
-		t.Fatalf("turn/start behind the merely-accepted inherited turn = %v, want Conflict(\"turn is already active\")", err)
-	}
-	if _, ok := restored.clientMutations.snapshot().PendingExecutions["cm-refused-before-claim"]; ok {
-		t.Fatal("the refused follow-up was left pending")
-	}
-	// The refusal is clean: the inherited turn still owns the slot, and nothing of
-	// the caller's was applied or recorded, so the client can simply resend.
-	if got := restored.clientMutations.snapshot().ActiveTurnID; got != inheritedTurnID {
-		t.Fatalf("ActiveTurnID after the refusal = %q, want the inherited turn %q untouched", got, inheritedTurnID)
-	}
-	for _, entry := range restored.history {
-		if entry.ClientMutationID == "cm-refused-before-claim" {
-			t.Fatalf("the refused follow-up reached the transcript: %#v", entry)
-		}
-	}
-
-	claimed, ok, err := restored.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claim the inherited turn: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
-	if claimed.StableTurnID != inheritedTurnID {
-		t.Fatalf("claim = %q, want the inherited turn %q", claimed.StableTurnID, inheritedTurnID)
-	}
-
 	response := acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
 	if response.Receipt.Disposition != appwire.MutationDispositionApplied {
 		t.Fatalf("receipt disposition = %q, want applied", response.Receipt.Disposition)
 	}
-	pending, ok = restored.clientMutations.snapshot().PendingExecutions["cm-follow-up"]
-	if !ok || pending.ExecutionState != "accepted" {
-		t.Fatalf("follow-up pending = %#v ok=%v, want durably accepted", pending, ok)
+	if got := restored.clientMutations.snapshot().ActiveTurnID; got != inheritedTurnID {
+		t.Fatalf("ActiveTurnID after the follow-up = %q, want the inherited turn %q untouched", got, inheritedTurnID)
+	}
+
+	for _, want := range []string{inheritedTurnID, response.Turn.ID} {
+		claimed, ok, err := restored.claimClientMutationStart()
+		if err != nil || !ok || claimed.StableTurnID != want {
+			t.Fatalf("claim = %q ok=%v err=%v, want %q", claimed.StableTurnID, ok, err, want)
+		}
 	}
 }
 
 // TestAcceptBehindRecoveredTurnAdmittedOnceItRuns covers the durable state the
 // live mid-turn e2e leaves: an INCORPORATED inherited start is already running,
-// so the follow-up is admitted behind it. Requiring the literal "claimed" state
-// here would refuse the caller's prompt for the whole life of the inherited
-// turn, because restore never rewinds an incorporated start to accepted and the
-// runner's reclaim leaves it incorporated.
+// and the follow-up is admitted behind it.
 func TestAcceptBehindRecoveredTurnAdmittedOnceItRuns(t *testing.T) {
 	t.Parallel()
 	restored, inheritedTurnID, deadMutationID := recoveredIncorporatedTurnSession(t)
@@ -193,8 +157,8 @@ func TestAcceptBehindRecoveredTurnAdmittedOnceItRuns(t *testing.T) {
 // TestAcceptBehindRecoveredTurnKeepsTheRunningName pins the ownership rule: an
 // accepted follow-up does NOT rename the active slot. The slot names the turn
 // that is RUNNING, so repointing it at an accepted-but-unrun follow-up would
-// aim a Stop at the wrong turn and clear the guard the follow-up was admitted
-// through. The follow-up names the slot when it is CLAIMED instead.
+// aim a Stop at the wrong turn. The follow-up names the slot when it is CLAIMED
+// instead.
 func TestAcceptBehindRecoveredTurnKeepsTheRunningName(t *testing.T) {
 	t.Parallel()
 	restored, inheritedTurnID, _ := recoveredTurnSession(t)
@@ -610,8 +574,8 @@ func TestRunnableStartNamesTheOldestReservedFollowUpLikeTheClaim(t *testing.T) {
 }
 
 // TestFailedRecoveredTurnGivesItsClaimBackSoTheFollowUpCannotJumpAhead pins the
-// fix for the failure path the review found. A follow-up is admitted once the
-// recovered turn is claimed (recoveredTurnRunning), but if that turn's run then
+// fix for the failure path the review found. A follow-up can be admitted while
+// the recovered turn is claimed, but if that turn's run then
 // fails BEFORE its prompt is recorded -- a failure that is not a transcript
 // refusal -- ProcessClientMutationStart would leave it claimed. The claim
 // selection offers only accepted/incorporated starts, so the recovered turn
@@ -623,9 +587,8 @@ func TestFailedRecoveredTurnGivesItsClaimBackSoTheFollowUpCannotJumpAhead(t *tes
 	t.Parallel()
 	restored, inheritedTurnID, deadMutationID := recoveredTurnSession(t)
 
-	// The follow-up is admitted the way the flow admits one: once the recovered
-	// turn is claimed and running. The announce seam is that instant -- the claim
-	// has committed and the turn is about to run.
+	// The follow-up arrives once the recovered turn is claimed. The announce seam
+	// is that instant -- the claim has committed and the turn is about to run.
 	var followUp appwire.TurnStartResponse
 	var announceOnce sync.Once
 	restored.cfg.testOnly.clientMutationStartAnnounced = func() {
@@ -651,18 +614,12 @@ func TestFailedRecoveredTurnGivesItsClaimBackSoTheFollowUpCannotJumpAhead(t *tes
 	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
 		t.Fatalf("recovered pending after its prompt failed to record = %q, want it handed back as accepted; left claimed, the follow-up %q is claimed first", got, followUp.Turn.ID)
 	}
-	// The slot still names the recovered turn, and a later prompt is still
-	// refused with the design's accepted tradeoff: the recovered turn is only
-	// accepted, not running.
+	// The slot still names the recovered turn, and a later prompt waits behind
+	// it too.
 	if got := restored.clientMutations.snapshot().ActiveTurnID; got != inheritedTurnID {
 		t.Fatalf("ActiveTurnID after the failed recovered turn = %q, want the recovered turn %q", got, inheritedTurnID)
 	}
-	if _, err := restored.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "cm-refused-while-accepted",
-		Input:            []appwire.InputItem{{Type: "text", Text: "another prompt"}},
-	}); !isClientMutationConflict(err) {
-		t.Fatalf("a new prompt while the recovered turn is merely accepted = %v, want Conflict", err)
-	}
+	acceptFollowUp(t, restored, "cm-later", "another prompt")
 
 	// The recovered-first ordering re-claims the recovered turn, not the
 	// follow-up admitted behind it.
@@ -719,23 +676,21 @@ func TestTranscriptRefusalDoesNotSpendTheRecoveredOneShotRetry(t *testing.T) {
 	}
 }
 
-// TestFailedGiveBackDoesNotSpendTheOneShotRetry pins the one-shot to a give-back
-// that actually committed. The store write that returns the claim can fail; the
-// claim then stays claimed, exactly where it was, so the retry is still owed.
-// Spending it anyway would lock the recovered turn out of any later give-back
-// while a follow-up admitted behind it is still free to be claimed first.
+// TestAGiveBackTheDiskRefusesStillHolds pins that the store write returning the
+// claim need not succeed: the recovered turn is accepted again in memory, so it
+// still runs ahead of a follow-up admitted behind it, and the one retry is
+// spent like any other.
 //
 // The store fault is armed at the announce seam -- after the claim committed and
 // before the run -- so the give-back's own write is the next store mutation.
-func TestFailedGiveBackDoesNotSpendTheOneShotRetry(t *testing.T) {
+func TestAGiveBackTheDiskRefusesStillHolds(t *testing.T) {
 	t.Parallel()
 	restored, inheritedTurnID, deadMutationID := recoveredTurnSession(t)
 
-	var followUp appwire.TurnStartResponse
 	var announceOnce sync.Once
 	restored.cfg.testOnly.clientMutationStartAnnounced = func() {
 		announceOnce.Do(func() {
-			followUp = acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
+			acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
 			restored.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
 				restored.clientMutations.faults.BeforeEffectSnapshotRename = nil
 				return errors.New("store write failed")
@@ -748,31 +703,18 @@ func TestFailedGiveBackDoesNotSpendTheOneShotRetry(t *testing.T) {
 	if runErr == nil || !processed {
 		t.Fatalf("the recovered turn's run: processed=%v err=%v, want the claim committed and the run failed", processed, runErr)
 	}
-	if restored.recoveredTurnClaimReturned {
-		t.Fatal("a give-back that did not commit spent the one-shot retry")
-	}
-	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "claimed" {
-		t.Fatalf("recovered pending after a failed give-back = %q, want it left claimed where it was", got)
-	}
-
-	// The cost while the claim is stuck, pinned: the follow-up admitted behind it
-	// can be claimed first.
-	claimed, ok, err := restored.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claim while the recovered claim is stuck: ok=%v err=%v", ok, err)
-	}
-	if claimed.StableTurnID != followUp.Turn.ID {
-		t.Fatalf("claim while the recovered claim is stuck = %q, want the follow-up %q ahead of it", claimed.StableTurnID, followUp.Turn.ID)
-	}
-
-	// The unspent retry is real: once the fault is cleared the same claim CAN
-	// still be handed back, so the failed return did not strand it.
-	restored.clientMutations.faults.BeforeEffectSnapshotRename = nil
-	if err := restored.returnUnrunStartClaim(queuedInput{ClientMutationID: deadMutationID, StableTurnID: inheritedTurnID}); err != nil {
-		t.Fatalf("the give-back could not be retried after the fault cleared: %v", err)
+	if !restored.recoveredTurnClaimReturned {
+		t.Fatal("the give-back did not spend the one-shot retry")
 	}
 	if got := restored.clientMutations.snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
-		t.Fatalf("recovered pending after the retried give-back = %q, want it handed back as accepted", got)
+		t.Fatalf("recovered pending after the give-back = %q, want it handed back as accepted", got)
+	}
+	claimed, ok, err := restored.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("claim after the give-back: ok=%v err=%v", ok, err)
+	}
+	if claimed.StableTurnID != inheritedTurnID {
+		t.Fatalf("claim after the give-back = %q, want the recovered turn %q ahead of the follow-up", claimed.StableTurnID, inheritedTurnID)
 	}
 }
 
@@ -922,35 +864,10 @@ func TestFailedOrdinaryTurnKeepsItsClaim(t *testing.T) {
 	}
 }
 
-// TestAcceptBehindProcessLocalTurnStillRefused pins the other half of the rule:
-// a turn the session started in THIS process is not inherited work, so a
-// turn/start while it is active keeps today's refusal.
-func TestAcceptBehindProcessLocalTurnStillRefused(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "cm-live-turn",
-		Input:            []appwire.InputItem{{Type: "text", Text: "the turn this process started"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	if s.recoveredTurnID != "" {
-		t.Fatalf("recoveredTurnID = %q, want empty for a process-local turn", s.recoveredTurnID)
-	}
-	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "cm-refused",
-		Input:            []appwire.InputItem{{Type: "text", Text: "a prompt while a live turn runs"}},
-	}); !isClientMutationConflict(err) {
-		t.Fatalf("turn/start during a process-local turn = %v, want Conflict(\"turn is already active\")", err)
-	}
-}
-
 // TestQueueOriginInheritedTurnLeavesNoRecoveredTurn pins the queue-origin
 // exception. A queued message that was mid-run at the crash also leaves
-// ActiveTurnID set, but it is not a recovered USER turn: the claim path prefers
-// starts, so a follow-up start admitted behind it would never be claimed. It
-// leaves recoveredTurnID empty and the follow-up stays refused, the pre-fix
-// behaviour.
+// ActiveTurnID set, but no turn/start owns it, so it leaves recoveredTurnID
+// empty. A follow-up start waits behind it all the same.
 func TestQueueOriginInheritedTurnLeavesNoRecoveredTurn(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -986,10 +903,14 @@ func TestQueueOriginInheritedTurnLeavesNoRecoveredTurn(t *testing.T) {
 	if got := restored.clientMutations.snapshot().ActiveTurnID; got != queueTurnID {
 		t.Fatalf("restored ActiveTurnID = %q, want the inherited queue turn %q", got, queueTurnID)
 	}
-	if _, err := restored.AcceptClientMutationStart(appwire.TurnStartParams{
-		ClientMutationID: "cm-follow-up",
-		Input:            []appwire.InputItem{{Type: "text", Text: "the follow-up"}},
-	}); !isClientMutationConflict(err) {
-		t.Fatalf("turn/start behind an inherited queue turn = %v, want Conflict(\"turn is already active\")", err)
+	acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
+	for _, want := range []string{queueMutationID, "cm-follow-up"} {
+		claimed, ok, err := restored.claimClientMutationStart()
+		if err != nil || !ok || claimed.ClientMutationID != want {
+			t.Fatalf("claim = %q ok=%v err=%v, want %q", claimed.ClientMutationID, ok, err, want)
+		}
+		if _, err := restored.completeClientMutationTurnWithState(want, "terminal"); err != nil {
+			t.Fatalf("settle %q: %v", want, err)
+		}
 	}
 }

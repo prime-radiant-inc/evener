@@ -13,7 +13,8 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     public enum State: Hashable, Sendable {
         /// In the session's queue; sends when the turn ends.
         case queued
-        /// In the queue of a session at rest: a Stop parked it.
+        /// In the queue of a session at rest: it goes with the next turn. A
+        /// Stop parked it, or the session cannot record its transcript now.
         case held
         /// On its way to the hub, or waiting for a connection.
         case sending

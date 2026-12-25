@@ -4,7 +4,7 @@ import Observation
 
 /// Takes what the person scanned, pasted or typed to a saved hub.
 ///
-/// A pairing link carries the hub's credential and is saved at once. An
+/// A pairing link carries its own credential and is saved at once. An
 /// invitation is claimed, shows this device's comparison code, and is saved
 /// when the computer approves it. A bare address is asked whether it is a hub,
 /// then takes a token.

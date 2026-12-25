@@ -15,11 +15,36 @@ import (
 // monotonically-advancing clock so timestamp progression is observable.
 func newTestStore(t *testing.T) *TaskStore {
 	t.Helper()
+	return newSessionStore(t.TempDir(), "s")
+}
+
+// newSessionStore returns a store for one session under stateDir with the
+// same advancing clock as newTestStore.
+func newSessionStore(stateDir, sessionID string) *TaskStore {
 	var n int64
-	return NewTaskStore(t.TempDir(), "s").SetClock(func() time.Time {
+	return NewTaskStore(stateDir, sessionID).SetClock(func() time.Time {
 		n++
 		return time.Unix(1000+n, 0).UTC()
 	})
+}
+
+// reloadStore opens a new store over the file an earlier store saved, so
+// assertions on it read what reached disk rather than what memory holds.
+func reloadStore(t *testing.T, stateDir, sessionID string) *TaskStore {
+	t.Helper()
+	s := NewTaskStore(stateDir, sessionID)
+	if err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return s
+}
+
+func eligibleIDs(s *TaskStore) []int {
+	ids := []int{}
+	for _, tk := range s.NextEligible() {
+		ids = append(ids, tk.ID)
+	}
+	return ids
 }
 
 func TestAppend_AssignsIDsStatusTypeAndStamps(t *testing.T) {
@@ -996,5 +1021,324 @@ func TestPopulateFromTemplates_ParentTasksAppendWithoutPlaceholder(t *testing.T)
 	}
 	if got[1].Description != "from-parent" || got[1].Type != TaskTypeVerify {
 		t.Errorf("parent task not appended: %+v", got[1])
+	}
+}
+
+func TestReload_RestoresEveryPersistedTaskField(t *testing.T) {
+	dir := t.TempDir()
+	s := newSessionStore(dir, "s")
+	if _, err := s.Append([]TaskInput{
+		{Type: TaskTypeResearch, Description: "read", Prompt: "read the code", ReasoningEffort: "high"},
+		{Type: TaskTypeVerify, Description: "check", Prompt: "run the checks", DependsOn: []int{1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update([]TaskUpdate{
+		{ID: 1, Status: TaskDone, Notes: "first note"},
+		{ID: 2, Status: TaskInProgress, Notes: "started"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := s.View()
+	if len(want[0].Notes) != 1 || len(want[1].DependsOn) != 1 || want[0].ReasoningEffort == "" ||
+		want[0].CreatedAt == nil || want[0].UpdatedAt == nil || want[0].CompletedAt == nil {
+		t.Fatalf("setup did not populate every persisted field: %+v", want)
+	}
+	if got := reloadStore(t, dir, "s").View(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("reloaded tasks differ from saved tasks\n got: %+v\nwant: %+v", got, want)
+	}
+}
+
+func TestReload_KeepsTimestampStateAcrossReopen(t *testing.T) {
+	dir := t.TempDir()
+	s := newSessionStore(dir, "s")
+	if _, err := s.Append([]TaskInput{{Description: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update([]TaskUpdate{{ID: 1, Status: TaskDone}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update([]TaskUpdate{{ID: 1, Status: TaskInProgress}}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := reloadStore(t, dir, "s").View()[0]
+	if got.CreatedAt == nil || got.UpdatedAt == nil || !got.UpdatedAt.After(*got.CreatedAt) {
+		t.Fatalf("timestamps after reload = created %v updated %v, want updated after created", got.CreatedAt, got.UpdatedAt)
+	}
+	if got.CompletedAt != nil {
+		t.Fatalf("CompletedAt = %v after a reopened task was reloaded, want nil", got.CompletedAt)
+	}
+}
+
+func TestReload_ContinuesIDsAfterLoadedTasks(t *testing.T) {
+	dir := t.TempDir()
+	s := newSessionStore(dir, "s")
+	if _, err := s.Append([]TaskInput{{Description: "a"}, {Description: "b"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := reloadStore(t, dir, "s")
+	if _, err := reloaded.Append([]TaskInput{{Description: "bad", DependsOn: []int{99}}}); err == nil {
+		t.Fatal("unknown dependency after reload: want error")
+	}
+	added, err := reloaded.Append([]TaskInput{{Description: "c"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added[0].ID != 3 {
+		t.Fatalf("ID after reload and a refused append = %d, want 3", added[0].ID)
+	}
+}
+
+func TestStores_InOneDirectoryAreScopedBySession(t *testing.T) {
+	dir := t.TempDir()
+	a := newSessionStore(dir, "session-a")
+	b := newSessionStore(dir, "session-b")
+	if _, err := a.Append([]TaskInput{{Description: "for a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadStore(t, dir, "session-b").View(); len(got) != 0 {
+		t.Fatalf("session-b sees %d tasks written by session-a, want 0", len(got))
+	}
+	if _, err := b.Append([]TaskInput{{Description: "for b"}, {Description: "also b"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for session, want := range map[string]int{"session-a": 1, "session-b": 2} {
+		if got := reloadStore(t, dir, session).View(); len(got) != want {
+			t.Errorf("%s reloaded %d tasks, want %d", session, len(got), want)
+		}
+	}
+	if got := reloadStore(t, dir, "session-a").View()[0].Description; got != "for a" {
+		t.Errorf("session-a task = %q, want its own", got)
+	}
+}
+
+func TestUpdate_FinishingOneTaskAndStartingAnotherInOneBatch(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.Append([]TaskInput{{Description: "a"}, {Description: "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update([]TaskUpdate{{ID: 1, Status: TaskInProgress}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update([]TaskUpdate{{ID: 1, Status: TaskDone}, {ID: 2, Status: TaskInProgress}}); err != nil {
+		t.Fatalf("finish 1 and start 2 in one batch: %v", err)
+	}
+	got := s.View()
+	if got[0].Status != TaskDone || got[1].Status != TaskInProgress {
+		t.Fatalf("statuses = %q, %q, want done, in_progress", got[0].Status, got[1].Status)
+	}
+	if cur, ok := s.CurrentInProgress(); !ok || cur.ID != 2 {
+		t.Fatalf("CurrentInProgress = (%+v, %v), want task 2", cur, ok)
+	}
+}
+
+func TestUpdate_RefusedSecondInProgressLeavesTasksAndFileUnchanged(t *testing.T) {
+	cases := []struct {
+		name    string
+		prior   []TaskUpdate
+		refused []TaskUpdate
+	}{
+		{
+			name:    "second started while one runs",
+			prior:   []TaskUpdate{{ID: 1, Status: TaskInProgress}},
+			refused: []TaskUpdate{{ID: 2, Status: TaskInProgress, Notes: "must not land"}},
+		},
+		{
+			name:    "two started in one batch",
+			refused: []TaskUpdate{{ID: 1, Status: TaskInProgress, Notes: "must not land"}, {ID: 2, Status: TaskInProgress}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := newSessionStore(dir, "s")
+			if _, err := s.Append([]TaskInput{{Description: "a"}, {Description: "b"}}); err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.prior) > 0 {
+				if _, err := s.Update(tc.prior); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := s.View()
+
+			if _, err := s.Update(tc.refused); err == nil {
+				t.Fatal("second in_progress task: want error")
+			}
+			if got := s.View(); !reflect.DeepEqual(got, before) {
+				t.Fatalf("tasks changed by a refused update\n got: %+v\nwant: %+v", got, before)
+			}
+			if got := reloadStore(t, dir, "s").View(); !reflect.DeepEqual(got, before) {
+				t.Fatalf("file changed by a refused update\n got: %+v\nwant: %+v", got, before)
+			}
+		})
+	}
+}
+
+func TestNextEligible_RespectsDependenciesAndStatus(t *testing.T) {
+	cases := []struct {
+		name    string
+		updates []TaskUpdate
+		want    []int
+	}{
+		{"nothing started", nil, []int{1, 2}},
+		{"task with two dependencies waits for both", []TaskUpdate{{ID: 1, Status: TaskDone}}, []int{2}},
+		{"task with two dependencies is eligible once both are done", []TaskUpdate{{ID: 1, Status: TaskDone}, {ID: 2, Status: TaskDone}}, []int{3}},
+		{"in progress task is skipped", []TaskUpdate{{ID: 1, Status: TaskInProgress}}, []int{2}},
+		{"cancelled dependency is satisfied", []TaskUpdate{{ID: 1, Status: TaskCancelled}, {ID: 2, Status: TaskDone}}, []int{3}},
+		{"cancelled dependency satisfies only its own edge", []TaskUpdate{{ID: 1, Status: TaskCancelled}}, []int{2}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			if _, err := s.Append([]TaskInput{
+				{Description: "a"},
+				{Description: "b"},
+				{Description: "c", DependsOn: []int{1, 2}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.updates) > 0 {
+				if _, err := s.Update(tc.updates); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := eligibleIDs(s); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("eligible = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpdate_OmittedDependsOnKeepsDependencies(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.Append([]TaskInput{{Description: "a"}, {Description: "b", DependsOn: []int{1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update([]TaskUpdate{{ID: 2, Status: TaskInProgress}}); err != nil {
+		t.Fatal(err)
+	}
+	if deps := s.View()[1].DependsOn; !reflect.DeepEqual(deps, []int{1}) {
+		t.Fatalf("DependsOn = %v after an update that omitted it, want [1]", deps)
+	}
+}
+
+func TestUpdate_RejectsDependencyCycleAndKeepsDependencies(t *testing.T) {
+	cases := []struct {
+		name   string
+		inputs []TaskInput
+		update TaskUpdate
+	}{
+		{
+			name:   "direct cycle",
+			inputs: []TaskInput{{Description: "a"}, {Description: "b", DependsOn: []int{1}}},
+			update: TaskUpdate{ID: 1, Status: TaskOpen, DependsOn: &[]int{2}},
+		},
+		{
+			name:   "transitive cycle",
+			inputs: []TaskInput{{Description: "a"}, {Description: "b", DependsOn: []int{1}}, {Description: "c", DependsOn: []int{2}}},
+			update: TaskUpdate{ID: 1, Status: TaskOpen, DependsOn: &[]int{3}},
+		},
+		{
+			name:   "self dependency",
+			inputs: []TaskInput{{Description: "a"}},
+			update: TaskUpdate{ID: 1, Status: TaskOpen, DependsOn: &[]int{1}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			if _, err := s.Append(tc.inputs); err != nil {
+				t.Fatal(err)
+			}
+			before := s.View()
+			if _, err := s.Update([]TaskUpdate{tc.update}); err == nil {
+				t.Fatal("cycle-forming update: want error")
+			}
+			if got := s.View(); !reflect.DeepEqual(got, before) {
+				t.Fatalf("tasks changed by a refused update\n got: %+v\nwant: %+v", got, before)
+			}
+		})
+	}
+}
+
+func TestUpdate_NotesAccumulateAndEmptyNotesAddNothing(t *testing.T) {
+	dir := t.TempDir()
+	s := newSessionStore(dir, "s")
+	if _, err := s.Append([]TaskInput{{Description: "a", Prompt: "do a"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []TaskUpdate{
+		{ID: 1, Status: TaskInProgress, Notes: "first"},
+		{ID: 1, Status: TaskInProgress, Notes: "second"},
+		{ID: 1, Status: TaskDone},
+	} {
+		if _, err := s.Update([]TaskUpdate{u}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := s.View()[0]
+	if !reflect.DeepEqual(got.Notes, []string{"first", "second"}) {
+		t.Fatalf("Notes = %v, want [first second]", got.Notes)
+	}
+	if got.Description != "a" || got.Prompt != "do a" {
+		t.Fatalf("status updates changed description or prompt: %+v", got)
+	}
+}
+
+func TestUpdate_ReasoningEffortReplacesAndOmissionKeepsIt(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.Append([]TaskInput{{Type: TaskTypeImplement, Description: "a", ReasoningEffort: "medium"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update([]TaskUpdate{{ID: 1, Status: TaskInProgress}}); err != nil {
+		t.Fatal(err)
+	}
+	if cur, ok := s.CurrentInProgress(); !ok || cur.ReasoningEffort != "medium" {
+		t.Fatalf("effort before escalation = %q, want medium", cur.ReasoningEffort)
+	}
+
+	steps := []struct {
+		name   string
+		update TaskUpdate
+		want   string
+	}{
+		{"escalate", TaskUpdate{ID: 1, Status: TaskInProgress, ReasoningEffort: "high"}, "high"},
+		{"omitted keeps it", TaskUpdate{ID: 1, Status: TaskInProgress, Notes: "still working"}, "high"},
+		{"store passes unvalidated values through", TaskUpdate{ID: 1, Status: TaskInProgress, ReasoningEffort: "xhigh"}, "xhigh"},
+	}
+	for _, step := range steps {
+		if _, err := s.Update([]TaskUpdate{step.update}); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := s.View()[0].ReasoningEffort; got != step.want {
+			t.Fatalf("%s: View effort = %q, want %q", step.name, got, step.want)
+		}
+		if cur, ok := s.CurrentInProgress(); !ok || cur.ReasoningEffort != step.want {
+			t.Fatalf("%s: CurrentInProgress effort = %q, want %q", step.name, cur.ReasoningEffort, step.want)
+		}
+	}
+}
+
+func TestPopulateFromTemplates_PersistsEffortAndInsert(t *testing.T) {
+	dir := t.TempDir()
+	s := newSessionStore(dir, "s")
+	err := s.PopulateFromTemplates([]TaskTemplate{
+		{Title: "inventory", Prompt: "list files", ReasoningEffort: "low"},
+		{Title: "work", Prompt: "implement", Insert: "parent_tasks", ReasoningEffort: "xhigh"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.View()
+	if got[0].ReasoningEffort != "low" || got[1].ReasoningEffort != "xhigh" || got[1].Insert != "parent_tasks" {
+		t.Fatalf("populated tasks lost template fields: %+v", got)
+	}
+	if reloaded := reloadStore(t, dir, "s").View(); !reflect.DeepEqual(reloaded, got) {
+		t.Fatalf("reloaded tasks differ from populated tasks\n got: %+v\nwant: %+v", reloaded, got)
 	}
 }

@@ -6,24 +6,10 @@ import (
 	"strings"
 	"sync"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/llm"
 )
-
-// toolCallEndOutput extracts the output from a TOOL_CALL_END event,
-// returning Output (success) when set, otherwise Error (failure).
-func toolCallEndOutput(ev events.SessionEvent) string {
-	d, ok := ev.Data.(events.ToolCallEndData)
-	if !ok {
-		return ""
-	}
-	if d.Output != "" {
-		return d.Output
-	}
-	return d.Error
-}
 
 type errAdapter struct {
 	name  string
