@@ -66,8 +66,8 @@ type remoteHubSubscription struct {
 	// different thread, and is claimed on that possibility alone. See
 	// refClaimLocked.
 	provisionalRef string
-	// forwardedRef is the ref the attach request carried to the remote
-	// ("<host>:<thread>"), retained so a subscription the remote served from
+	// forwardedRef is the ref the latest attach request carried to the remote
+	// ("local:<thread>"), retained so a subscription the remote served from
 	// saved history is torn down by the identity that hub admitted. A saved
 	// read is admitted under the ref the request named, not under the journal
 	// the response names, so the snapshot's own ref would name a subscription
@@ -1008,6 +1008,10 @@ func (s *RemoteHubSource) pumpSubscription(ctx context.Context, sub *remoteHubSu
 		case <-ctx.Done():
 			return
 		case notification := <-sub.in:
+			if remoteHubResync(notification) && !s.renewSubscription(ctx, sub) {
+				sub.cancel()
+				return
+			}
 			select {
 			case sub.out <- notification:
 			case <-ctx.Done():
@@ -1015,6 +1019,41 @@ func (s *RemoteHubSource) pumpSubscription(ctx context.Context, sub *remoteHubSu
 			}
 		}
 	}
+}
+
+// remoteHubResync reports whether the remote hub itself asks its subscribers
+// to re-read. It does so when the source of a thread's frames changed: the
+// daemon left, or a daemon serves a session that had none. A daemon's own
+// resync names its boot generation and arrives on a feed that is intact.
+func remoteHubResync(notification appwire.Notification) bool {
+	if notification.Method != appwire.NotifyEvenerThreadResync {
+		return false
+	}
+	var params appwire.ThreadResyncParams
+	return json.Unmarshal(notification.Params, &params) == nil && params.BootGeneration == ""
+}
+
+// renewSubscription repeats sub's attach request and reports whether sub can go
+// on serving. A subscription the remote answered from saved history receives no
+// frame of a daemon that starts later, and the re-reads of this hub's clients
+// do not change that: the remote takes them for snapshots
+// (stripRemoteSubscription). The pump holds the resync back until the renewal
+// answers, so a client that re-reads on it misses nothing between its read and
+// the live feed.
+//
+// Like the first attach (requestSubscribe), the request has no deadline and
+// outlives a canceled ctx: the unsubscribe that retires sub must not overtake
+// it. A renewal that fails, or that answers for a thread sub does not route,
+// ends the subscription, and the relay's recovery attaches anew.
+func (s *RemoteHubSource) renewSubscription(ctx context.Context, sub *remoteHubSubscription) bool {
+	sub.forwardedRef = sub.remoteRef
+	outcome := <-s.requestSubscribe(ctx, sub.client, appwire.ThreadReadParams{Ref: sub.forwardedRef, Subscribe: true})
+	if outcome.err != nil {
+		return false
+	}
+	s.canonicalizeRemoteRef(sub, savedTeardownRef(sub, outcome.snapshot))
+	key := s.snapshotRoutingKey(outcome.snapshot)
+	return key == "" || key == sub.threadID
 }
 
 // retireSubscription removes sub from the routing table if it is still the
