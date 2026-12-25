@@ -115,7 +115,8 @@ var _, _ = os.ReadFile(filepath.Join("..", "mobile-native", "app.json"))
 }
 
 // fixtureWorkflow is a ci.yml with every job and matrix cell of the catalog,
-// each matrix job naming its cells the way ci.yml does.
+// each matrix job naming its cells the way ci.yml does. Its jobs may take 30
+// minutes.
 func fixtureWorkflow() string {
 	cells := map[string][]string{}
 	for _, l := range catalog {
@@ -124,7 +125,7 @@ func fixtureWorkflow() string {
 	var out strings.Builder
 	out.WriteString("name: CI\njobs:\n")
 	for _, job := range slices.Sorted(maps.Keys(cells)) {
-		out.WriteString("  " + job + ":\n    runs-on: ubuntu-24.04\n")
+		out.WriteString("  " + job + ":\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n")
 		if key, ok := matrixKeys[job]; ok {
 			out.WriteString("    name: " + job + " / ${{ matrix." + key + " }}\n")
 			out.WriteString("    strategy:\n      matrix:\n        " + key + ": [" + strings.Join(cells[job], ", ") + "]\n")

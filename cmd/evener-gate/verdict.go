@@ -93,7 +93,8 @@ func (a *analysis) results(o *observed) map[string][]result {
 // nothing: a skipped job did not run, a job cancelled before its time limit
 // was stopped from outside, as a newer push does, and a running job no runner
 // has started has no start time yet. Any other end but success is a failure,
-// and so is a job cancelled at its limit, give or take a minute, which hung.
+// and so is a job cancelled at its limit, give or take a minute, which hung, or
+// one cancelled after a step had failed.
 func (a *analysis) outcomeOf(job apiJob) outcome {
 	switch {
 	case job.Status != "completed" && job.StartedAt.IsZero():
@@ -104,7 +105,8 @@ func (a *analysis) outcomeOf(job apiJob) outcome {
 		return ""
 	case job.Conclusion == "success":
 		return passed
-	case job.Conclusion == "cancelled" && job.CompletedAt.Sub(job.StartedAt) < a.timeLimit(job.Name)-time.Minute:
+	case job.Conclusion == "cancelled" && !slices.ContainsFunc(job.Steps, apiStep.failed) &&
+		job.CompletedAt.Sub(job.StartedAt) < a.timeLimit(job.Name)-time.Minute:
 		return ""
 	default:
 		return failed

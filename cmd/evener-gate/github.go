@@ -75,6 +75,17 @@ type apiJob struct {
 	Conclusion  string    `json:"conclusion"`
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
+	// Steps are the job's steps when GitHub describes it, and in an index
+	// those of them that failed.
+	Steps []apiStep `json:"steps,omitempty"`
+}
+
+type apiStep struct {
+	Conclusion string `json:"conclusion"`
+}
+
+func (s apiStep) failed() bool {
+	return !slices.Contains([]string{"", "success", "skipped", "neutral", "cancelled"}, s.Conclusion)
 }
 
 // refusal is an error that says, in a word a program can read, why the gate
@@ -253,6 +264,7 @@ func (g github) jobs(run apiRun) ([]apiJob, error) {
 		}
 		total = max(total, page.TotalCount)
 		for _, job := range page.Jobs {
+			job.Steps = slices.DeleteFunc(job.Steps, func(s apiStep) bool { return !s.failed() })
 			byID[job.ID] = job
 		}
 	}

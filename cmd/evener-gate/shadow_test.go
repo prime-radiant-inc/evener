@@ -500,19 +500,26 @@ func TestOnlyTheRepositorysOwnRunsProve(t *testing.T) {
 // itself and, later, from the index.
 func TestAFailureInACancelledRunIsNotForgotten(t *testing.T) {
 	const lane = "native"
-	s := newGithubStub(t)
-	s.ci(s.prove("HEAD", 1))
-	cancelled := s.prove("HEAD", 1, startedBy("merge_group"), failedJob(lane), func(o *observed) {
-		o.Run.Conclusion = "cancelled"
-	})
-	for range 2 {
-		result := s.ci(s.prove("HEAD", 1))
-		if got := result.decided(disputed); !slices.Equal(got, []string{lane}) || result.Checks[2].Cites.Run != cancelled.Run.ID {
-			t.Errorf("disputed %q", got)
-		}
-	}
-	if asked := s.asked(fmt.Sprintf("/runs/%d/jobs", cancelled.Run.ID)); asked != 2 {
-		t.Errorf("asked for its jobs %d times: a judge and the next index need them once each", asked)
+	for name, fails := range map[string]func(*observed){
+		"with its job":                          failedJob(lane),
+		"in a step, and then its job was ended": cancelledAfter(lane, "failure"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newGithubStub(t)
+			s.ci(s.prove("HEAD", 1))
+			cancelled := s.prove("HEAD", 1, startedBy("merge_group"), fails, func(o *observed) {
+				o.Run.Conclusion = "cancelled"
+			})
+			for range 2 {
+				result := s.ci(s.prove("HEAD", 1))
+				if got := result.decided(disputed); !slices.Equal(got, []string{lane}) || result.Checks[2].Cites.Run != cancelled.Run.ID {
+					t.Errorf("disputed %q", got)
+				}
+			}
+			if asked := s.asked(fmt.Sprintf("/runs/%d/jobs", cancelled.Run.ID)); asked != 2 {
+				t.Errorf("asked for its jobs %d times: a judge and the next index need them once each", asked)
+			}
+		})
 	}
 }
 
@@ -582,8 +589,6 @@ func TestAFailureStaysMissedWhenItsJobPassesAgain(t *testing.T) {
 func TestTheShadowGateFollowsTheJobItWouldWaitFor(t *testing.T) {
 	const lane = "native"
 	s := newGithubStub(t)
-	limited := strings.Replace(fixtureWorkflow(), "  native:\n", "  native:\n    timeout-minutes: 30\n", 1)
-	s.commit(map[string]*string{workflowFile: &limited})
 	s.ci(s.prove("HEAD", 1))
 	s.commit(map[string]*string{"mobile-native/src/app.tsx": new("export const a = 1;\n")})
 	ahead := s.prove("HEAD", 1, begun(lane))

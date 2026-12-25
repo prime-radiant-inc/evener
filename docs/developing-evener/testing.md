@@ -1166,7 +1166,8 @@ git, and nothing from what a run says about itself:
 - **How a check ended** is the conclusion GitHub gave its job, in every attempt
   of the run, cancelled runs included. A check whose job is split over a matrix
   passed only if every part did. A job cancelled before its time limit says
-  nothing; one cancelled at the limit hung, and failed.
+  nothing, unless one of its steps had failed by then: the job has failed, even
+  if GitHub calls it cancelled. One cancelled at the limit hung, and failed.
 - **Which paths differ** is git's comparison of the two commits. A path counts
   whether it was added, changed or deleted, and in whichever tree it is. The
   rules of the judged tree say which checks read it, whether or not the tree has
@@ -1270,7 +1271,7 @@ pass expires and why the shadow comes first.
 | --- | --- |
 | The event, the base, a label or an input decides the result | `TestEveryLaneSaysWhoProvesIt`, `TestAResultDecidedOutsideTheTreeIsNeverReused` |
 | A merge group checks less than other runs | `TestAMergeGroupsPassCountsWhereItChecksAsMuch` |
-| The run that failed was cancelled | `TestAFailureInACancelledRunIsNotForgotten` |
+| The run that failed, or the job after its step had failed, was cancelled | `TestAFailureInACancelledRunIsNotForgotten`, `TestACancelledJobFailedOnlyAtItsLimitOrInAStep` |
 | All jobs were run again, and the first failure is behind the second attempt | `TestRunningEveryJobAgainDoesNotHideTheFailure`, `TestARunTheIndexHoldsIsNotJudgedByItself` |
 | A failed run is being run again when the index is written | `TestTheIndexKeepsWhatCanStillMatter` |
 | A deleted test, a new file in a listed directory, a deleted embed, an import of a deleted package | `TestAPathOnlyOneTreeHasCountsAgainstAResult`, `TestEitherTreesRulesSayWhetherAResultHolds` |

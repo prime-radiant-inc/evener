@@ -124,6 +124,15 @@ func failedJob(name string) func(*observed) {
 	return func(o *observed) { o.job(name).Conclusion, o.Run.Conclusion = "failure", "failure" }
 }
 
+// cancelledAfter ends the job from outside just after a step that ended so.
+func cancelledAfter(name, conclusion string) func(*observed) {
+	return func(o *observed) {
+		job := o.job(name)
+		job.Conclusion, job.StartedAt = "cancelled", job.CompletedAt.Add(-time.Second)
+		job.Steps = []apiStep{{"success"}, {conclusion}, {"skipped"}}
+	}
+}
+
 // failedAtFirst gives the job a failure in the first attempt.
 func failedAtFirst(name string) func(*observed) {
 	return func(o *observed) {
@@ -258,13 +267,11 @@ func TestOnlySuccessProves(t *testing.T) {
 }
 
 // A newer push cancels a pull request's run, which says nothing about its
-// checks. GitHub also cancels a job that reaches its time limit, and that one
-// hung.
-func TestACancelledJobFailedOnlyAtItsLimit(t *testing.T) {
+// checks unless a step had failed by then. GitHub also cancels a job that
+// reaches its time limit, and that one hung.
+func TestACancelledJobFailedOnlyAtItsLimitOrInAStep(t *testing.T) {
 	const lane, limit = "native", 30 * time.Minute
-	limited := strings.Replace(fixtureWorkflow(), "  native:\n", "  native:\n    timeout-minutes: 30\n", 1)
 	g := newLedger(t)
-	g.commit(map[string]*string{workflowFile: &limited})
 	for ran, want := range map[time.Duration]map[decision][]string{
 		limit / 2:           {reused: reusable()},
 		limit:               {disputed: {lane}, reused: reusable(lane)},
@@ -276,6 +283,16 @@ func TestACancelledJobFailedOnlyAtItsLimit(t *testing.T) {
 			job := o.job(lane)
 			job.Conclusion, job.StartedAt = "cancelled", job.CompletedAt.Add(-ran)
 		})
+		g.requireDecisions("HEAD", want)
+	}
+	for step, want := range map[string]map[decision][]string{
+		"cancelled": {reused: reusable()},
+		"failure":   {disputed: {lane}, reused: reusable(lane)},
+		"timed_out": {disputed: {lane}, reused: reusable(lane)},
+	} {
+		g.runs = nil
+		g.prove("HEAD", 1)
+		g.prove("HEAD", 1, cancelledAfter(lane, step))
 		g.requireDecisions("HEAD", want)
 	}
 }
