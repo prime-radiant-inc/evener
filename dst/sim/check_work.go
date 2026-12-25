@@ -295,7 +295,8 @@ func (rec *Record) entries() []Entry {
 	return rec.Entries
 }
 
-// refused lists the messages in calls of a tool that failed.
+// refused lists the messages in calls of a tool that failed. A call that a
+// crash cut off did not fail: its result says that nobody knows.
 func (rec *Record) refused(tool, to string) []string {
 	var out []string
 	sent := map[string][]string{}
@@ -304,7 +305,7 @@ func (rec *Record) refused(tool, to string) []string {
 			switch {
 			case !c.Result && c.Name == tool && c.To == to:
 				sent[c.ID] = markersIn(c.Says)
-			case c.Result && c.Failed:
+			case c.Result && c.Failed && !strings.Contains(c.Text, "interrupted before recording output"):
 				out = append(out, sent[c.ID]...)
 			}
 		}
