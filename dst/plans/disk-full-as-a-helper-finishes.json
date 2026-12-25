@@ -1,4 +1,5 @@
 {
+ "note": "No undo patch: that this plan would still find the defect it is kept for has not been shown.",
  "guards": "^(stuck|lost|disagree|harness)",
  "seed": 1001354,
  "clients": [

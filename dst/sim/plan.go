@@ -26,6 +26,7 @@ type Plan struct {
 	Settings string       `json:"settings,omitempty"` // how the owner has set up sessions, as a launch.toml
 	Guards   string       `json:"guards,omitempty"`   // the problems that the plan is kept for, as a regular expression; other ones do not make it fail
 	Undo     string       `json:"undo,omitempty"`     // what takes the repair out again that the plan guards: a patch in undo/ beside the plan, or a case of dst/recall; dstrecall -plans uses it
+	Note     string       `json:"note,omitempty"`     // for whoever reads the plan; it changes nothing
 	Wake     bool         `json:"wake,omitempty"`     // at the end, the person goes on in every conversation whose daemon died
 }
 
