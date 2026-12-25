@@ -305,8 +305,10 @@ export async function survey(phone, of, open) {
   }
 }
 
-// The screen in front, without the messages and the composer, whose controls come and go with its focus.
-const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isPill(el));
+// The screen in front, without the messages, the composer, whose controls come and go with its focus, and the way to
+// the next session that needs somebody, which steps aside while the keyboard is up.
+const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isPill(el) || isNext(el));
+const isNext = (el) => el.type === "Pressable" && /^Next, /.test(labelOf(el));
 // The count of what came while this phone showed an older place.
 const isPill = (el) => el.type === "Pressable" && propsAbove(el, (p) => Object.keys(p).sort().join() === "count,onPress") !== null;
 async function list(s) {
@@ -323,9 +325,10 @@ async function session(s) {
     const focused = field !== undefined && phone.device.focused === field;
     field?.focus();
     await phone.settled();
-    // What Send does depends on the messages that only this phone still holds, and on a command in the field.
+    // What Send does depends on whether a message of this very phone waits, even one that its session has accepted
+    // without running it, and on a command in the field.
     const command = field?.text.startsWith("/") ?? false;
-    const holds = waiting(at()).some(({ ghost }) => isOwn(ghost));
+    const holds = waiting(at()).some(({ ghost }) => ghost.origin.kind !== "queue");
     const isSend = (el) => el.type === "Pressable" && propsAbove(el, (p) => p.sendLabel !== undefined)?.sendLabel === labelOf(el);
     await s.read("session", at, (el) => el === transcript(at()) || isPill(el) || isSend(el));
     const sends = find(at(), isSend);
