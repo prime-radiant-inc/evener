@@ -592,7 +592,11 @@ mode unless `ROOT_FULL=1` is set.
 The gate scripts pass `-count=1` deliberately (`scripts/gate/run-module-tests.sh`
 behind `make test`, plus the timing, fuzz and coverage scripts): a gate's evidence
 is fresh execution, and Go's per-package test cache would otherwise replay a
-previous result. A new *local* convenience target must not copy that flag:
+previous result. The merge queue has one exception: a merge group does not
+repeat a full run that passed within the last day on exactly its files. That run
+was itself fresh, and main's run after the merge always is
+([Tested ahead](#pull-requests-skip-lanes-a-change-cannot-reach)).
+A new *local* convenience target must not copy that flag:
 `-count=1` throws the cache away and turns every warm re-run into a full run.
 The test cache is Go's only changed-only mechanism (there is no `--changed`
 flag), and it invalidates a package on any input change, `testdata` fixtures
@@ -1086,8 +1090,9 @@ everywhere else.
 ## Pull Requests Skip Lanes a Change Cannot Reach
 
 On a pull request, CI's `changes` job runs `cmd/evener-cilanes` against the
-merge commit, and the lanes it names are skipped. A merge group and a push to
-main run every lane, so a wrong skip can bounce a pull request in the merge
+merge commit, and the lanes it names are skipped. A push to main runs every
+lane, and a merge group merges only files on which every lane has passed, so a
+wrong skip can bounce a pull request in the merge
 queue but cannot reach main. The classifier skips a lane only when it can show
 the change does not reach it; anything it cannot place runs every lane.
 
@@ -1159,20 +1164,23 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 **Required checks still report.** A job skipped by its `if:` reports as
 passing, so every required check is an aggregate that always runs: `web`,
 `static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
-only when the `changes` job named it, and a
-cancelled run or a skip in a merge group still fails them, except that of
-`timing-budget`, which no merge group runs. Matrix cells are
+only when the `changes` job named it, and a cancelled run still fails them. The
+one exception is `timing-budget`, which no merge group runs. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
 
-**Failure runs everything.** The `changes` outputs are empty in a merge
-group, on main, and when the classifier fails, and every lane runs on empty
-outputs. The classifier writes no outputs unless it finishes.
+**Failure runs everything.** The `changes` outputs are empty on main, in a
+dispatched run, and when the classifier or the search for a tested-ahead run
+fails, and every lane runs on empty outputs.
 
 **Tested ahead.** `ahead.yml` merges approved pull requests onto the merge
 queue's end, each on a branch `ahead/<number>`, and dispatches a full run there.
-In a merge group the `tested-ahead` job reports whether such a run has passed on
-exactly the group's files. No lane is skipped for it.
+If such a run has passed within the last day on exactly a merge group's files,
+the group skips every lane, and its required checks name the run they rely on in
+`proven_by`. No other run counts: a pull request's may have skipped lanes, and a
+merge group's may itself rest on another. To switch this off, disable the
+workflow "Test ahead" on the Actions page: with no new runs to find, every merge
+group runs every lane again.
 
 **Keeping the catalog true.** `cmd/evener-cilanes/lanes.go` lists each
 skippable job and matrix cell with what it runs. A job missing from the

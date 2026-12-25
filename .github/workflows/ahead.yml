@@ -2,7 +2,7 @@ name: Test ahead
 
 # Runs CI on approved pull requests before they are queued, each merged onto the
 # merge queue's end on its own branch ahead/<number>. A merge group made of
-# exactly those files is then already proven (ci.yml's tested-ahead job). Nothing
+# exactly those files then runs no lane again (ci.yml's changes job). Nothing
 # here checks out or runs a pull request's code.
 on:
   pull_request_review:
