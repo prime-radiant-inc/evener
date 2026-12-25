@@ -197,6 +197,9 @@ including one pressed after the reconnect and before the session has been read.
 - Once the session has accepted a queued message, the session orders it. A
   queue a Stop parked does not hold back a plain Send, which runs first and
   releases it.
+- An uncertain message that the browser reopens by itself after a history check
+  keeps its place in that order. The messages behind it wait, however often the
+  check repeats. A **Retry** that a person presses moves the message to the end.
 - A message that Stop held before it left never counts: no turn can come of it.
 - On the iPhone and Android, a Send on a session that needs a resume still
   resumes it when it is queued behind waiting messages.
