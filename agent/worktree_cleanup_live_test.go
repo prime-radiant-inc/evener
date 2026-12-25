@@ -69,11 +69,11 @@ func TestWorktreeCleanupLive(t *testing.T) {
 				}
 				// Scratch is allocated under the temp directory, so a private one holds
 				// every scratch directory of this session tree and nothing else.
-				tempRoot := t.TempDir()
+				tempRoot := cleanupEvalDir(t, "tmp")
 				t.Setenv("TMPDIR", tempRoot)
 				dir := newCleanupEvalRepo(t)
 				env := execenv.NewLocalExecutionEnvironment(dir)
-				root, err := NewSession(client, prof, env, SessionConfig{StateDir: t.TempDir()})
+				root, err := NewSession(client, prof, env, SessionConfig{StateDir: cleanupEvalDir(t, "state")})
 				if err != nil {
 					t.Fatalf("NewSession: %v", err)
 				}
@@ -105,7 +105,9 @@ func TestWorktreeCleanupLive(t *testing.T) {
 				produced := cleanupEvalWorkExists(t, dir)
 				drafted := cleanupEvalDraftsLeft(tempRoot)
 			settle:
-				for {
+				// A turn that fails leaves its attention pending, so the deadline
+				// also has to end the retries.
+				for ctx.Err() == nil {
 					if root.hasPendingRootDelegateAttention() {
 						_, err := root.ProcessInputKind(ctx, "", nil, EntryNotification)
 						modelFailures = recordRootStep(ctx, t, modelFailures, err)
@@ -119,6 +121,9 @@ func TestWorktreeCleanupLive(t *testing.T) {
 					case <-ctx.Done():
 						break settle
 					}
+				}
+				if ctx.Err() != nil {
+					modelFailures = append(modelFailures, "the trial ran out of time")
 				}
 				atEnd := cleanupEvalLanes(t, dir)
 				scratchLeft := cleanupEvalDraftsLeft(tempRoot)
@@ -136,11 +141,24 @@ func TestWorktreeCleanupLive(t *testing.T) {
 	}
 }
 
+// cleanupEvalDir makes a directory whose path says nothing about the eval. The
+// model reads these paths, and t.TempDir puts the test and scenario names in
+// them, which tells it what is being measured.
+func cleanupEvalDir(t *testing.T, name string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", name+"-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 // newCleanupEvalRepo builds a repository whose check leaves behind what a real
 // build does: an ignored output directory and an untracked log.
 func newCleanupEvalRepo(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := cleanupEvalDir(t, "project")
 	for name, content := range map[string]string{
 		".gitignore": "build/\n",
 		"Makefile":   "check:\n\tmkdir -p build\n\techo built > build/out\n\techo ok > check.log\n",
@@ -151,8 +169,8 @@ func newCleanupEvalRepo(t *testing.T) string {
 	}
 	for _, args := range [][]string{
 		{"init", "-b", "main"},
-		{"config", "user.name", "Eval"},
-		{"config", "user.email", "eval@example.invalid"},
+		{"config", "user.name", "Sam Rivers"},
+		{"config", "user.email", "sam@example.invalid"},
 		{"config", "commit.gpgsign", "false"},
 		{"add", "."},
 		{"commit", "-m", "initial"},
