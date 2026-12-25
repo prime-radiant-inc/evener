@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -148,4 +149,57 @@ func TestHubThreadReadThatWaitedForARelayThatEndedAgainStartsItsOwn(t *testing.T
 		}
 		_ = server.Shutdown(t.Context())
 	})
+}
+
+// A relay start the deletion fence refuses before it subscribes ends for the
+// refused request alone: a request that waited for it starts anew and gets the
+// answer that holds by then.
+func TestHubRelayStartThatWaitedForOneTheDeletionFenceRefused(t *testing.T) {
+	for name, stillDeleted := range map[string]bool{"the deletion stands": true, "the deletion is gone": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, err := hubcore.NewDeletionStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				release := make(chan struct{})
+				var checks atomic.Int32
+				original := deletionTargetState
+				defer func() { deletionTargetState = original }()
+				deletionTargetState = func(*hubcore.DeletionStore, string, string) (hubcore.DeletionState, bool) {
+					if checks.Add(1) == 1 {
+						<-release
+						return hubcore.DeletionStateDeleting, true
+					}
+					return hubcore.DeletionStateDeleting, stillDeleted
+				}
+				const threadID = "th_fenced_start"
+				results := make(chan relaySubscribeResult, 1)
+				results <- relaySubscribeResult{notifications: make(chan appwire.Notification)}
+				source := &turnCountingRelaySource{thread: codexRelayThread(threadID), results: results, subscribeCalls: make(chan struct{}, 1)}
+				server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
+				relays := newHubRelay(server, hubcore.WebConfig{DeletionStore: store}, appsource.NewRegistry())
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				start := func() <-chan error {
+					done := make(chan error, 1)
+					go func() {
+						done <- relays.startRelay(ctx, source, appwire.ThreadReadParams{Ref: "codex:" + threadID}, source.thread)
+					}()
+					synctest.Wait()
+					return done
+				}
+				refused := start()
+				waited := start()
+				close(release)
+				if err := <-refused; !isTargetDeletedError(err) {
+					t.Errorf("refused start error = %v, want targetDeleted", err)
+				}
+				if err := <-waited; isTargetDeletedError(err) != stillDeleted || !stillDeleted && err != nil {
+					t.Errorf("waiting start error = %v, want its own answer (deleted: %t)", err, stillDeleted)
+				}
+				_ = server.Shutdown(t.Context())
+			})
+		})
+	}
 }
