@@ -195,7 +195,12 @@ function refreshPersistence(): void {
 function followSettledNote(ref: string, submittedId: string): void {
   const draft = get(ref);
   const submitted = draft?.submitted;
-  if (!draft || submitted?.id !== submittedId || submitted.generation !== draft.generation) return;
+  if (!draft || submitted?.id !== submittedId) return;
+  if (submitted.generation !== draft.generation) {
+    // Words typed over the save stay, and nothing is saving them.
+    put(ref, { ...draft, submitted: undefined });
+    return;
+  }
   const replaced = submitted.adoptedOver !== undefined && submitted.adoptedOver !== draft.sessionNote;
   if (!replaced && !sameWords(submitted.text, draft.sessionNote)) return;
   put(ref, { ...draft, text: draft.sessionNote, dirty: false, saved: false, error: null, submitted: undefined });
