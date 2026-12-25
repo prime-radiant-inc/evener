@@ -260,6 +260,19 @@ func (t *cimdDeadlineProbeTransport) RoundTrip(req *http.Request) (*http.Respons
 	return t.base.RoundTrip(req)
 }
 
+// lateAnswerTransport returns a response that the server sent only after the
+// request's context ended. net/http does the same when the response reaches it
+// while it is still closing the connection.
+type lateAnswerTransport struct {
+	base   http.RoundTripper
+	gaveUp chan struct{}
+}
+
+func (t lateAnswerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	context.AfterFunc(req.Context(), func() { close(t.gaveUp) })
+	return t.base.RoundTrip(req.WithContext(context.WithoutCancel(req.Context())))
+}
+
 func TestCIMDLocalFetchDoesNotBlockLogin(t *testing.T) {
 	t.Parallel()
 
@@ -358,6 +371,21 @@ func TestCIMDLocalFetchDoesNotBlockLogin(t *testing.T) {
 		probe.mu.Unlock()
 		if !sawReq || !hasBound {
 			t.Fatalf("CIMD fetch request probe = (sawRequest=%v, hasDeadline=%v), want (true, true)", sawReq, hasBound)
+		}
+	})
+
+	t.Run("an answer that arrives only after the fetch gave up is a fetch failure", func(t *testing.T) {
+		t.Parallel()
+		gaveUp := make(chan struct{})
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			// Returning without writing sends an empty 200, as a slow server
+			// does when it notices that its client hung up.
+			<-gaveUp
+		}))
+		t.Cleanup(srv.Close)
+		client := &http.Client{Transport: lateAnswerTransport{base: srv.Client().Transport, gaveUp: gaveUp}}
+		if err := TryInspectCIMDDocument(context.Background(), client, srv.URL+"/client.json", DefaultRedirectURI); err != nil {
+			t.Fatalf("late answer = %v, want nil", err)
 		}
 	})
 
