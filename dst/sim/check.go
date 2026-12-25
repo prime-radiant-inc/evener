@@ -606,12 +606,18 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 // disturbed reports whether the daemon that asked for this answer was killed
 // or told to stop before it can be expected to have saved the answer.
 func (r *Runner) disturbed(c *Call) bool {
+	grace := int64(3e5)
+	for _, s := range r.Plan.Steps { // a daemon that is held has not come to write it
+		if s.When != nil {
+			grace = max(grace, 3e5+s.When.For*1000)
+		}
+	}
 	for _, d := range r.Ends {
 		from := c.At
 		if d.Why == "stopped" { // pressed a moment before the model was asked
 			from -= 1e6
 		}
-		if d.Session == c.Session && d.At >= from && d.At <= c.Ended+3e5 {
+		if d.Session == c.Session && d.At >= from && d.At <= c.Ended+grace {
 			return true
 		}
 	}
