@@ -133,8 +133,10 @@ changed or opens later. The daemon keeps the accepted inputs no turn has
 recorded, a steer a Stop parked among them, in the thread's
 `pendingMutations`. A read returns that set, and
 `thread/pending-mutations/changed` gives subscribers the whole new set each
-time it moves, with the same content a read carries. An input a turn took
-leaves the set only after `history/updated` has shown it in the transcript, so
+time it moves, with the same content a read carries except the bytes of waiting
+images. A client keeps the bytes an earlier read gave it for the same image; one
+that has none shows the image without a preview until its next read. An input a
+turn took leaves the set only after `history/updated` has shown it in the transcript, so
 it is never missing from both. An ordinary send or steer costs two such frames:
 one when the daemon accepts it and one when a turn takes it. An accepted steer
 with no turn to join, a parked one included, reads on every client as delivering
