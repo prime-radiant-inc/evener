@@ -57,6 +57,21 @@ function clearMatchingCapture(document: DraftDocument, token: string | undefined
 	return token === undefined || document.clearMatchingUnconfirmedCapture(token);
 }
 
+/** A message of this session that carries the draft's capture token proves the
+ * outbox owns that submission, so the draft lets it go and can send again. */
+export async function releaseAdmittedCapture(
+	runtime: NativeMutationRuntime,
+	targetKey: string,
+	document: DraftDocument,
+): Promise<void> {
+	if (!ready(document, targetKey)) return;
+	const token = document.getSnapshot().record.unconfirmedCaptureToken;
+	if (token === undefined) return;
+	const { outbox, optimistic, recovery } = await runtime.read(targetKey);
+	if ([...outbox, ...optimistic, ...recovery].some((row) => row.draftCaptureToken === token))
+		document.releaseAdmittedCapture(token);
+}
+
 // Serialize fresh proof reads with this document's local reconciliation. A later
 // call must observe the ownership left by its predecessor, including a failure.
 const reconciliations = new WeakMap<DraftDocument, Promise<void>>();

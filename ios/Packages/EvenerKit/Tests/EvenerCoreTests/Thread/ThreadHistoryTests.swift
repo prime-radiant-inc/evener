@@ -204,11 +204,32 @@ struct ThreadHistoryTests {
         let (first, superseded) = clearedWithoutABoot.issued()
         let (issued, newest) = first.issued()
         #expect(issued.reading(savedWithoutABoot(superseded)) == issued)
-        #expect(issued.reading(savedWithoutABoot(newest, incarnation: "inc_cleared")) == issued)
+        var nameless = savedWithoutABoot(newest)
+        nameless.snapshot = nil
+        #expect(issued.reading(nameless) == issued)
         let updated = issued.applying(
             K.updated([K.item("t1", 4)], bootGeneration: "", epoch: 0, incarnation: "inc_before"))
         #expect(updated.shown == issued.shown)
         #expect(updated.model.history?.isLive == true)
+    }
+
+    /// The record of a resumed daemon can have grown, or have lost the end a
+    /// crash left unsynced.
+    @Test(arguments: [200, 5]) func aResumedDaemonWithoutABootReplacesTheSameIncarnation(length: Int) {
+        // The hub announces the resumed daemon without an epoch, and the
+        // daemon's first update can come before the read it asks for.
+        let waiting = clearedWithoutABoot.applying(K.resync()).applying(
+            K.updated([K.item("t1", 3)], bootGeneration: "", epoch: 0, incarnation: "inc_cleared", length: length))
+        let (issued, generation) = waiting.issued()
+        var read = savedWithoutABoot(generation, incarnation: "inc_cleared")
+        read.snapshot = SnapshotIdentity(incarnation: "inc_cleared", length: length)
+        let next = issued.reading(read)
+        #expect(next.shown == [Shown("t1", [K.itemKey("t1", 0)])])
+        #expect(next.model.history?.epoch == 0)
+        #expect(next.model.history?.length == UInt(length))
+        let updated = next.applying(
+            K.updated([K.item("t1", 4)], bootGeneration: "", epoch: 0, incarnation: "inc_cleared", length: length + 5))
+        #expect(updated.shown == [Shown("t1", [K.itemKey("t1", 0), K.itemKey("t1", 4)])])
     }
 
     @Test func aNamedBootStillOrdersEpochsAcrossIncarnations() {

@@ -301,7 +301,7 @@ stopped, so only one of those messages would start one.
 - The daemon may have died before it recorded the Stop. Its unfinished turn is
   then recovered like any other when the session next runs, and a new Stop ends
   it.
-- On the Android client a Stop also settles when it is refused because no turn
+- A Stop also settles when it is refused because no turn
   runs (`turnNotRunning`) or because no daemon serves the session
   (`sessionUnavailable`, not to be retried). A Stop refused for any other reason
   stays visible as a refused Stop.
@@ -680,9 +680,19 @@ the replacement. The iPhone settles again on a resync while it holds accepted
 copies, because another client's Clear reaches it that way.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
-capture token. If enqueue commits but draft confirmation fails, that token also
-remains on the local mutation row, tying the row to that uncertainty copy. Before
-Edit or Remove, the native coordinator proves the exact queued row and current
+capture token. If enqueue commits but draft confirmation fails, or the app dies
+between the two, that token also remains on the local mutation row, tying the row
+to that uncertainty copy. A row with the token proves that the outbox owns the
+submission, so the draft lets its copy go: when the session opens, even offline,
+and at the latest before the row settles, whether or not a screen has the session
+open. The draft is found by the token, since a resume can move the row to another
+session while the draft stays. The draft write comes first. If draft storage
+refuses it, or cannot read the draft, the row does not settle: it waits for a
+later reply or history read, which settles both. A death between the two writes
+leaves a row that settles again. A resent recovery's copy waits for its own
+receipt, described below, and does not hold its row.
+
+Before Edit or Remove, the native coordinator proves the exact queued row and current
 target identity. A retained editing row must also match the current thread and
 instance identity before it is cleared or appended. The coordinator clears only
 an `unconfirmed` record with the same token, then uses the existing guarded
@@ -697,6 +707,8 @@ not message admission.
 ```mermaid
 flowchart LR
   Capture[Store uncertain composition with local token] --> Row[Durable local row carries token]
+  Row -->|Session opens, or row is about to settle| Release[Persist clear for matching token only]
+  Release --> Settle[Row may settle]
   Row --> Proof[Prove exact row and current target identity]
   Proof --> Clear[Persist clear for matching token only]
   Clear --> Action[Existing guarded Edit or Remove]

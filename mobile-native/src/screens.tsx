@@ -90,6 +90,7 @@ import { queueHosts, type QueueHost } from "./QueueSheet";
 import {
 	editQueuedMessageIntoDraft,
 	reconcileEditedResends,
+	releaseAdmittedCapture,
 	removeQueuedMessageWithDraftCapture,
 } from "./queuedMessageControls";
 import {
@@ -2540,6 +2541,14 @@ function ConversationScreenView({
 	// then.
 	const restartSettled = `${snapshot.status}\u0000${snapshot.latestReadState}\u0000${snapshot.latestReadAttempt}`;
 	const restart = useSessionRestart(controls, restartSettled);
+	// A resync can close the binding a catalog read was out on, and its reply is
+	// then dropped. Ask once more when a read has settled and the service can
+	// address the thread again; asking before that would only be refused.
+	const catalogOwed = controlsState?.catalogOwed === true && controlsState.pending === null;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: restartSettled is the signal that canAddressThread may answer differently
+	useEffect(() => {
+		if (controls && catalogOwed && service?.canAddressThread()) void controls.loadModels();
+	}, [controls, catalogOwed, service, restartSettled]);
 	const notesPreview = conversation ? notesBarPreview(conversation) : null;
 	const [stopping, setStopping] = useState(false);
 	const stopBusy = useRef(false);
@@ -3134,6 +3143,7 @@ function ConversationScreenView({
 		const targetKey = recovery.targetKey;
 		void (async () => {
 			const runtime = getNativeMutationRuntime();
+			await releaseAdmittedCapture(runtime, targetKey, document);
 			await reconcileEditedResends(runtime, targetKey, document);
 			const retained = await runtime.read(targetKey);
 			const deliberatelyReleased = new Set(draft.record.releasedRecoveryIds ?? []);
