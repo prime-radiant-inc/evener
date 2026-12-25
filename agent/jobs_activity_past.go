@@ -810,9 +810,10 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}
 				// The journal commits a delegate before its child's transcript
-				// exists, so a missing file holds no attention beyond the
-				// journal's; a restart closes such a delegate as not resumable.
-				// Any other read failure leaves its attention unknown.
+				// has its header, so a file that is missing, or that has no
+				// complete header, holds no attention beyond the journal's; a
+				// restart closes such a delegate as not resumable. Any other
+				// read failure leaves its attention unknown.
 				pendingIDs, err := readPendingDelegateAttention(transcriptPath, childSessionID)
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
