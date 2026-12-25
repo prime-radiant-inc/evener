@@ -208,7 +208,7 @@ native:.:./server:FuzzDecodeSubscriptionAdmissionParams
 native:.:./internal/appprojector:FuzzProject
 native:.:./internal/apptranscript:FuzzProjectTurn
 native:.:./internal/apptranscript:FuzzDerivedTotalsMatchesIndividualScans
-native:.:./cmd/evener-hub/internal/appsource:FuzzAppSourceProgram
+native:.:./cmd/evener-hub/internal/appsource:FuzzRemoteThreadRewrite
 native:.:./cmd/evener-hub/internal/hubcore:FuzzBuildTree
 native:.:./internal/plugins:FuzzSourceUnmarshalJSON
 native:.:./internal/plugins:FuzzDetectNPMBinServer
