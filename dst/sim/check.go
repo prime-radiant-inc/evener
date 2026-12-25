@@ -425,7 +425,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 	w := r.W
 	saved := map[string]int{}
 	entry := map[string]Entry{}
-	book := map[string]int{} // whose record it is in
+	book := map[string]int{}            // whose record it is in
 	ended := map[string]time.Duration{} // when somebody cleared the conversation that holds the message; the one that goes on comes last
 	for _, c := range r.chats() {
 		if rec := records[c.Slot]; rec != nil {
