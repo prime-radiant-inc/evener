@@ -1460,8 +1460,20 @@ func (x *Index) removeOtherBuilds() {
 	}
 }
 
-// scan covers complete lines from the covered end up to length.
+// scan covers the recorded lines from the covered end up to length: the
+// complete ones, without those of a compaction commit a crash cut short, which
+// the next resume takes out of the file.
 func (x *Index) scan(length int64) error {
+	if length <= x.meta.Length {
+		return nil
+	}
+	length, err := transcript.SettledLength(x.transcript, length)
+	if err != nil {
+		return err
+	}
+	if length <= x.meta.Length {
+		return nil
+	}
 	// Size the reader to the unread section, not a fixed 1 MiB: a small
 	// catch-up would otherwise pay a megabyte of scratch for a few bytes.
 	// Keep a small floor so ReadLine's fragment accumulation still gets a

@@ -360,26 +360,56 @@ function priorUnresolvedAttempts(record: { unresolvedAttempts?: number; attempte
 // reads and writes under one transaction.
 const ENQUEUE_STORES = [OUTBOX_STORE, OPTIMISTIC_STORE, RECOVERY_STORE, SEQUENCE_STORE];
 
-// The outbox's own storage failures: an open the database refused or that
-// another tab's older schema blocked, or a connection superseded mid-open.
-// Callers tell storage failing from a rejected record by this brand (and by
-// IndexedDB's own DOMException names), never by message.
+// The DOMException names IndexedDB uses when storage itself refuses: a full
+// origin, a browser that denies this origin storage, a schema version another
+// tab moved, a connection closed under the transaction, a transaction the
+// browser aborted, an internal failure. Names that judge the record written
+// (DataError, DataCloneError, ConstraintError: its key, its payload, a
+// duplicate id) or that only this code's own bugs raise (NotFoundError for a
+// missing store, TransactionInactiveError for a request on a finished
+// transaction) are absent on purpose. An AbortError cannot stand in for a
+// record judgment: the outbox adapter races a transaction's body against its
+// completion, so a body that throws rejects with its own error before the
+// abort it causes is reported, and IDBConnection rejects an open whose schema
+// upgrade threw with IDBUpgradeError, not the abort.
+const STORAGE_REFUSAL_NAMES: ReadonlySet<string> = new Set([
+  "QuotaExceededError",
+  "SecurityError",
+  "VersionError",
+  "InvalidStateError",
+  "UnknownError",
+  "AbortError",
+]);
+
+// Whether IndexedDB raised this error because storage refused. Matched by name
+// because DOMExceptions from another realm fail instanceof.
+export function isStorageRefusal(error: unknown): boolean {
+  const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
+  return typeof name === "string" && STORAGE_REFUSAL_NAMES.has(name);
+}
+
+// The outbox's storage failed: an open the database refused or that another
+// tab's older schema blocked, a connection superseded mid-open, or a read or
+// write the browser refused. Callers tell storage failing from a rejected
+// record by this brand, never by message.
+//
+// The one neutral message is what a person reads. The same error covers reads,
+// Stop, cancel, and enqueue writes, so the sentence must read after any action
+// headline ("Send failed: ...", "Stop failed: ...") and name neither a draft
+// nor a cause. What the browser or this adapter said is the `cause`.
 export class MutationStorageError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(cause?: unknown) {
+    super("It didn't go through. Try again.", { cause });
     this.name = "MutationStorageError";
   }
 }
 
-// The one neutral message for a transaction that timed out. The same error
-// covers reads, Stop, cancel, and enqueue writes, so the sentence must read
-// after any action headline ("Send failed: ...", "Stop failed: ...") and name
-// neither a draft nor a cause. It is a bare retryable detail, never a gate - a
-// stuck open is not remembered, so every later operation still attempts the
-// open and a send after the open recovers succeeds.
+// An open or a transaction that timed out. It is a bare retryable detail, never
+// a gate - a stuck open is not remembered, so every later operation still
+// attempts the open and a send after the open recovers succeeds.
 export class MutationStorageTimeoutError extends MutationStorageError {
   constructor() {
-    super("It didn't go through. Try again.");
+    super();
     this.name = "MutationStorageTimeoutError";
   }
 }
@@ -534,10 +564,10 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
       waitMs: STORAGE_WAIT_MS,
       upgrade: (database) => this.#upgrade(database),
       errors: {
-        open: () => new MutationStorageError("Unable to open mutation outbox"),
-        superseded: () => new MutationStorageError("Mutation outbox connection was closed"),
+        open: () => new MutationStorageError(new Error("Unable to open mutation outbox")),
+        superseded: () => new MutationStorageError(new Error("Mutation outbox connection was closed")),
         timeout: () => new MutationStorageTimeoutError(),
-        blocked: () => new MutationStorageError("Mutation outbox upgrade is blocked"),
+        blocked: () => new MutationStorageError(new Error("Mutation outbox upgrade is blocked")),
       },
       reportDiagnostic: (path, active) => this.#reportOpenDiagnostic(path, active),
     });
@@ -2678,7 +2708,13 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
     operation: MutationOutboxOperation | undefined,
     body: (transaction: IDBTransaction) => Promise<T>,
   ): Promise<T> {
-    return trackProjectionWork(this.#runTransaction(stores, mode, operation, body));
+    return trackProjectionWork(
+      this.#runTransaction(stores, mode, operation, body).catch((error: unknown) => {
+        // Every caller may show what it rejects with, so storage's refusal
+        // leaves here as the outbox's own error, not the browser's.
+        throw isStorageRefusal(error) ? new MutationStorageError(error) : error;
+      }),
+    );
   }
 
   async #runTransaction<T>(

@@ -93,6 +93,11 @@ of the roster, saved metadata and organization decisions. A valid base allows
 conditional replies. A known root opens while [location lookup](../internals/evener-hub-web-routing.md#navigation-identity-and-mutations)
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
+A change inside an archived session leaves its project's archived count as it
+was, so an invalidation that names a project marks its loaded archived lists
+stale. The rail rereads a stale list it holds, one request at a time with the
+revision it has: the loaded rows stay until the answer arrives, at the depth the
+reader had paged to. A list marked while it is being read is read once more.
 
 The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
 groups loaded project pages once per projection. Each catalog keeps the first
@@ -172,6 +177,10 @@ Last release sends
 shares an [upstream connection](../internals/evener-hub-web-routing.md#session-snapshot-and-live-delivery)
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
+Requests that need a relay another request is starting wait for it. When that
+request is withdrawn, its client leaves, or a deletion refuses it before it
+subscribes, they start the relay themselves; only a refusal by the source reaches
+all of them.
 
 A session of a remote host is read first and subscribed when the answer is in.
 What the host sent meanwhile is in neither the answer nor a later frame, so a
@@ -282,7 +291,12 @@ for the background queue.
    [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
-   protect detail; failed reads leave summaries available for another attempt.
+   protect detail. A failed read keeps the summary on screen. While its row stays
+   open, the body is asked for again after pauses that grow from 1 to 30 seconds,
+   and at once when the connection comes back. Closing the row or the
+   conversation ends that. A position the hub reports missing is not asked for
+   again unless the row gets a newer version. Each session sends at most two
+   reads of 64 bodies at a time.
    If a local page fails to load in either direction, the reader keeps its
    place. Retry requests the same range without another scroll. Search Older
    can also retry a failed older page.

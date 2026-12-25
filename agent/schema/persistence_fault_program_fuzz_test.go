@@ -59,8 +59,8 @@ func FuzzSchemaPersistenceFaultProgram(f *testing.F) {
 		if err := SaveSessionMetaWithFS(schemaFuzzFaultFS{Fs: renameBase, renameErr: renameSentinel}, "/state", meta); !errors.Is(err, renameSentinel) {
 			t.Fatalf("rename fault = %v", err)
 		}
-		if exists, err := afero.Exists(renameBase, "/state/sessions/"+id+".meta.json.tmp"); err != nil || exists {
-			t.Fatalf("rename failure left temp file: exists=%v err=%v", exists, err)
+		if left, err := afero.Glob(renameBase, "/state/sessions/"+id+".meta.json*"); err != nil || len(left) != 0 {
+			t.Fatalf("rename failure left %q, %v", left, err)
 		}
 
 		mkdirSentinel := errors.New("mkdir fault")
