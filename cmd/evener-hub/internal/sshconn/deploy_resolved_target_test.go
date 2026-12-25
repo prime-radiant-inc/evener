@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,10 +177,10 @@ func TestInstallerPreservesSymlinkedInstallLayout(t *testing.T) {
 	if target != link {
 		t.Fatalf("run target = %q, want the user-facing symlink path %q (not the canonical %q)", target, link, canonical)
 	}
-	if !strings.Contains(installerJoined, "BINDIR="+shellquote.RemoteWord("/home/dev/.local/bin")) {
+	if !strings.Contains(installerJoined, "BINDIR="+shellquote.RemoteWord(path.Dir(link))) {
 		t.Fatalf("installer BINDIR is not the symlink's directory: %q", installerJoined)
 	}
-	if !strings.Contains(installerJoined, "EVENER_SHARE_BINDIR="+shellquote.RemoteWord("/home/dev/.local/share/evener/bin")) {
+	if !strings.Contains(installerJoined, "EVENER_SHARE_BINDIR="+shellquote.RemoteWord(path.Dir(canonical))) {
 		t.Fatalf("installer EVENER_SHARE_BINDIR is wrong: %q", installerJoined)
 	}
 	if strings.Contains(installerJoined, "share/evener/bin/share/evener") {
