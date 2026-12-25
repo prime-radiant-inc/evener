@@ -117,11 +117,11 @@ again. A question takes one reply: of two clients that answer it, the first
 answers, and the reply of the other goes back to its composer instead of running
 as a second message. A reply is a start whose text a question form composed (its
 first line is `[answers]`) or that names the revision of the open questions; it
-is refused while another reply waits to run or runs, and the second kind also
-when the open questions are no longer the ones it names. Any other text sent at
-that moment is an ordinary message and runs next, and so can one that was queued
-before the question. Neither is an answer: the reply that meets it is accepted
-and runs after it. The turn
+is refused while another start waits to answer or runs with the answer, and the
+second kind also when the open questions are no longer the ones it names. Any
+other text sent at that moment is an ordinary message and runs next. A message
+that was queued before the question can run while it is open. It is no answer:
+the reply that meets its turn is accepted and runs after it. The turn
 limit of a session and a Stop that is being carried out refuse every start.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a

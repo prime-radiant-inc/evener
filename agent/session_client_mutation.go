@@ -814,9 +814,10 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// message runs in its accepted order. The reply to a question is the
 		// exception. A question takes one reply, so a second one, from a client
 		// that has not seen the first, goes back instead of running as a message
-		// about a question nobody asks any more. A message that was no reply
-		// takes no reply's place, though its turn may run while the person replies.
-		if answersQuestion(params) && replyTaken(snapshot, questionOpen) {
+		// about a question nobody asks any more. Only a start can have been the
+		// first: a message queued before the question answers nothing, though
+		// its turn may run while the person replies.
+		if answersQuestion(params) && (startWaitsToRun(snapshot) || startRuns(snapshot) && !questionOpen) {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
@@ -897,16 +898,12 @@ func (s *Session) hasPendingAnswerPrompt() bool {
 	return len(s.askPending) > 0 || s.awaitingAnswer || s.awaitingAnswerTurnID != ""
 }
 
-// replyTaken reports whether the questions have their reply: it waits to run, or
-// runs and its turn has not asked again.
-func replyTaken(snapshot *clientMutationSnapshot, questionOpen bool) bool {
-	for id, pending := range snapshot.PendingExecutions {
-		if pending.Method != clientMutationMethodStart ||
-			!answersQuestion(appwire.TurnStartParams{Input: pending.Input, ExpectedAskRevision: snapshot.Journal[id].Preconditions.ExpectedAskRevision}) {
-			continue
-		}
-		if pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed" ||
-			pending.TurnID == snapshot.ActiveTurnID && !questionOpen {
+// startWaitsToRun reports whether an accepted turn/start has not recorded its
+// message yet.
+func startWaitsToRun(snapshot *clientMutationSnapshot) bool {
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodStart &&
+			(pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed") {
 			return true
 		}
 	}
