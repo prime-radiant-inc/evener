@@ -167,26 +167,12 @@ func (s *Session) residueSweepPolicy() laneSweepPolicy {
 		delegateOnly: true,
 		grace:        laneGrace,
 		abortOnError: false,
-		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, error) {
-			ok, err := laneAutoCollectible(run, lanePath, sc.BaseSHA, sc.MergeTarget)
-			if err != nil {
-				return false, "auto-collectible check failed: " + err.Error(), err
-			}
-			if !ok {
-				return false, "not auto-collectible", nil
-			}
-			return true, "auto-collectible", nil
+		disposableAt: func(run worktree.GitRunner, lanePath string, sc worktree.Sidecar) (bool, string, string, error) {
+			head, ok, err := laneHeadAutoCollectible(run, lanePath, sc.BaseSHA, sc.MergeTarget)
+			ok, reason, err := autoCollectibleVerdict(ok, err)
+			return ok, head, reason, err
 		},
-		disposableBranch: func(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, string, error) {
-			ok, err := laneAutoCollectibleBranch(run, tip, baseSHA, mergeTarget)
-			if err != nil {
-				return false, "auto-collectible check failed: " + err.Error(), err
-			}
-			if !ok {
-				return false, "not auto-collectible", nil
-			}
-			return true, "auto-collectible", nil
-		},
+		disposableBranch: judgeAutoCollectibleBranch,
 		prepareDispose: func(delegateID string) error {
 			if owned[delegateID] {
 				return s.prepareStableLaneDisposal(delegateID)
@@ -194,6 +180,23 @@ func (s *Session) residueSweepPolicy() laneSweepPolicy {
 			return nil
 		},
 	}
+}
+
+// judgeAutoCollectibleBranch is laneAutoCollectibleBranch in the shape a sweep
+// policy judges a branch with.
+func judgeAutoCollectibleBranch(run worktree.GitRunner, tip, baseSHA, mergeTarget string) (bool, string, error) {
+	return autoCollectibleVerdict(laneAutoCollectibleBranch(run, tip, baseSHA, mergeTarget))
+}
+
+// autoCollectibleVerdict attaches the sweep's skip reason to a D0-auto result.
+func autoCollectibleVerdict(ok bool, err error) (bool, string, error) {
+	if err != nil {
+		return false, "auto-collectible check failed: " + err.Error(), err
+	}
+	if !ok {
+		return false, "not auto-collectible", nil
+	}
+	return true, "auto-collectible", nil
 }
 
 // ownedDelegateIDSet returns the stable worktree delegate ids directly owned by

@@ -56,9 +56,22 @@ func TestNoBareWallClockDeadlineInAgentTests(t *testing.T) {
 	}
 }
 
-func TestDeadlineAuditRejectsBareContextWithTimeout(t *testing.T) {
+// TestDeadlineAuditScanner pins the scanner's verdict on each shape of bound:
+// which calls and literals it flags, and which markers and exemptions clear it.
+func TestDeadlineAuditScanner(t *testing.T) {
 	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+	tests := []struct {
+		name string
+		file string
+		src  string
+		// wantFinding holds the substrings one finding must contain; nil means
+		// the scanner must report nothing.
+		wantFinding []string
+	}{
+		{
+			name: "flags a bare context.WithTimeout",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"context"
@@ -71,17 +84,13 @@ func TestSomething(t *testing.T) {
 	defer cancel()
 	_ = ctx
 }
-`)
-	findings, err := deadlineAuditFindings(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertDeadlineFindingContains(t, findings, "sample_test.go:10", "context.WithTimeout")
-}
-
-func TestDeadlineAuditAllowsSameLineTripwireMarker(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: []string{"sample_test.go:10", "context.WithTimeout"},
+		},
+		{
+			name: "allows a marker on the same line",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"context"
@@ -94,13 +103,13 @@ func TestSomething(t *testing.T) {
 	defer cancel()
 	_ = ctx
 }
-`)
-	assertDeadlineFindingsEmpty(t, dir)
-}
-
-func TestDeadlineAuditAllowsPrecedingLineTripwireMarker(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: nil,
+		},
+		{
+			name: "allows a marker on the line above",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"context"
@@ -114,13 +123,13 @@ func TestSomething(t *testing.T) {
 	defer cancel()
 	_ = ctx
 }
-`)
-	assertDeadlineFindingsEmpty(t, dir)
-}
-
-func TestDeadlineAuditAllowsMultiLineTripwireMarkerBlock(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: nil,
+		},
+		{
+			name: "allows a marker inside a multi-line comment block",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"context"
@@ -136,13 +145,13 @@ func TestSomething(t *testing.T) {
 	defer cancel()
 	_ = ctx
 }
-`)
-	assertDeadlineFindingsEmpty(t, dir)
-}
-
-func TestDeadlineAuditRejectsMarkerTwoLinesAbove(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: nil,
+		},
+		{
+			name: "flags a marker two lines above",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"context"
@@ -157,17 +166,13 @@ func TestSomething(t *testing.T) {
 	defer cancel()
 	_ = ctx
 }
-`)
-	findings, err := deadlineAuditFindings(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertDeadlineFindingContains(t, findings, "sample_test.go", "context.WithTimeout")
-}
-
-func TestDeadlineAuditCatchesAwaitWithin(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: []string{"sample_test.go", "context.WithTimeout"},
+		},
+		{
+			name: "flags a bare awaitWithin",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"testing"
@@ -177,17 +182,13 @@ import (
 func TestSomething(t *testing.T) {
 	awaitWithin(t, 5*time.Second, "thing finished", func() {})
 }
-`)
-	findings, err := deadlineAuditFindings(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertDeadlineFindingContains(t, findings, "sample_test.go", "awaitWithin")
-}
-
-func TestDeadlineAuditCatchesTimeAfter(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: []string{"sample_test.go", "awaitWithin"},
+		},
+		{
+			name: "flags a bare time.After",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"testing"
@@ -199,17 +200,13 @@ func TestSomething(t *testing.T) {
 	case <-time.After(5 * time.Second):
 	}
 }
-`)
-	findings, err := deadlineAuditFindings(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertDeadlineFindingContains(t, findings, "sample_test.go", "time.After")
-}
-
-func TestDeadlineAuditIgnoresNamedDurationIdentifier(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: []string{"sample_test.go", "time.After"},
+		},
+		{
+			name: "allows a named duration identifier",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"context"
@@ -225,13 +222,13 @@ func TestSomething(t *testing.T) {
 	defer cancel()
 	_ = ctx
 }
-`)
-	assertDeadlineFindingsEmpty(t, dir)
-}
-
-func TestDeadlineAuditIgnoresUnrelatedTimeDotSecondUsage(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: nil,
+		},
+		{
+			name: "allows a duration outside a bound call",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"testing"
@@ -246,13 +243,13 @@ func TestSomething(t *testing.T) {
 	cfg := pollConfig{Interval: 5 * time.Second}
 	_ = cfg
 }
-`)
-	assertDeadlineFindingsEmpty(t, dir)
-}
-
-func TestDeadlineAuditIgnoresSleep(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample_test.go", `package agent
+`,
+			wantFinding: nil,
+		},
+		{
+			name: "allows time.Sleep",
+			file: "sample_test.go",
+			src: `package agent
 
 import (
 	"testing"
@@ -262,13 +259,13 @@ import (
 func TestSomething(t *testing.T) {
 	time.Sleep(5 * time.Second)
 }
-`)
-	assertDeadlineFindingsEmpty(t, dir)
-}
-
-func TestDeadlineAuditIgnoresNonTestGoFiles(t *testing.T) {
-	t.Parallel()
-	dir := writeDeadlineAuditFixture(t, "sample.go", `package agent
+`,
+			wantFinding: nil,
+		},
+		{
+			name: "skips non-test files",
+			file: "sample.go",
+			src: `package agent
 
 import (
 	"context"
@@ -280,45 +277,35 @@ func something() {
 	defer cancel()
 	_ = ctx
 }
-`)
-	assertDeadlineFindingsEmpty(t, dir)
-}
-
-func writeDeadlineAuditFixture(t *testing.T, name, content string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
+`,
+			wantFinding: nil,
+		},
 	}
-	return dir
-}
-
-func assertDeadlineFindingsEmpty(t *testing.T, dir string) {
-	t.Helper()
-	findings, err := deadlineAuditFindings(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(findings) != 0 {
-		t.Fatalf("expected no findings, got: %v", findings)
-	}
-}
-
-func assertDeadlineFindingContains(t *testing.T, findings []string, needles ...string) {
-	t.Helper()
-	for _, f := range findings {
-		matchesAll := true
-		for _, needle := range needles {
-			if !strings.Contains(f, needle) {
-				matchesAll = false
-				break
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, tt.file), []byte(tt.src), 0o600); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if matchesAll {
-			return
-		}
+			findings, err := deadlineAuditFindings(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantFinding == nil {
+				if len(findings) != 0 {
+					t.Fatalf("expected no findings, got: %v", findings)
+				}
+				return
+			}
+			for _, f := range findings {
+				if containsAll(f, tt.wantFinding...) {
+					return
+				}
+			}
+			t.Fatalf("no finding matched all of %v, got: %v", tt.wantFinding, findings)
+		})
 	}
-	t.Fatalf("no finding matched all of %v, got: %v", needles, findings)
 }
 
 // deadlineAuditBoundCalls names every timeout/deadline-establishing call this

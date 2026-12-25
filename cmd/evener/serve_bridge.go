@@ -182,6 +182,7 @@ func (b *serveBridge) bridgeSession(s *agent.Session) {
 	// thread active, before its first entry is recorded, so clients hold
 	// the running turn before any of its history arrives.
 	s.SetExecutionStartedFunc(b.srv.SetProcessingTurn)
+	s.SetCompactionRunningFunc(func(running bool) { b.srv.SetCompacting(s.ID(), running) })
 	s.SetClientMutationStartWakeFunc(func() {
 		b.srv.SubmitClientMutationStart(s.ID())
 	})

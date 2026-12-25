@@ -5,13 +5,13 @@ import (
 	"testing"
 )
 
-// checkToArgs_MemoryEnabled: memory_enabled reaches argv as the negated Bool
+// TestToArgs_MemoryEnabled: memory_enabled reaches argv as the negated Bool
 // flag evener serve takes. It is a tri-state — unset emits nothing (evener's
 // own default, which is enabled), false disables, and true re-enables
 // explicitly so a launch layer can override a disabling global default. The
 // flag is a Bool flag, so the equals form is the only spelling that parses;
 // the exact-argv table pins that no separate value element follows it.
-func checkToArgs_MemoryEnabled(t *testing.T) {
+func TestToArgs_MemoryEnabled(t *testing.T) {
 	cases := []struct {
 		name  string
 		layer Layer
@@ -31,11 +31,11 @@ func checkToArgs_MemoryEnabled(t *testing.T) {
 	}
 }
 
-// checkResolve_MemoryEnabledPrecedence: a global layer can turn memory off for
+// TestResolve_MemoryEnabledPrecedence: a global layer can turn memory off for
 // every launch under the root, and a per-launch override turns it back on for
 // one session. The file's key spelling is pinned by writing the TOML bytes
 // directly.
-func checkResolve_MemoryEnabledPrecedence(t *testing.T) {
+func TestResolve_MemoryEnabledPrecedence(t *testing.T) {
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
 	paths, err := PathsFor(stateRoot, cwd)

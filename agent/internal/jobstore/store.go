@@ -31,12 +31,15 @@ type Store struct {
 	fs   afero.Fs
 	f    afero.File
 	seq  int64
-	// unusable is sticky after an append error whose rollback could not
-	// establish the previous durable prefix. The journal bytes are then
-	// uncertain, so no operation may acknowledge or consume more state until
-	// a fresh store is opened against the on-disk bytes.
-	unusable error
-	closed   bool
+	// writer is the journal's entry in journalWriters, nil for a store that no
+	// other caller can find.
+	writer *journalWriter
+	// refused is the append whose rollback failed too, nil when there is none.
+	// While it is set the journal's bytes past refused.durable are uncertain:
+	// no operation acknowledges or consumes them, and what adds to the journal
+	// or vouches for all of it takes them back first (takeBackRefusedLocked).
+	refused *refusedAppend
+	closed  bool
 
 	// journalSize and journalMod are the file this store last accounted for, and
 	// journalGen counts the times that content was replaced by bytes the store
@@ -179,10 +182,36 @@ type fileCursor struct {
 	prefixSum hash.Hash
 }
 
+// errJournalChanged says that the bytes after a refused append are not the
+// store's own, so it cannot take the append back.
+var errJournalChanged = errors.New("another writer changed the journal after a refused append")
+
+// refusedAppend is an append the disk refused together with its rollback, so
+// the journal may hold any part of it past the last durable byte.
+type refusedAppend struct {
+	// durable is the journal's length before the append. Every byte before it
+	// was acknowledged, and none is added while the refused append stands.
+	durable int64
+	// wrote is what the append may have left there. Only these bytes are the
+	// store's to cut; any others are another writer's.
+	wrote []byte
+}
+
 // Open opens (creating if needed) the jobs.jsonl at path and recovers the next
 // sequence number from any existing content.
 func Open(path string) (*Store, error) {
-	return openFs(afero.NewOsFs(), path)
+	writer := writerOf(path)
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if writer.store != nil {
+		writer.store.handOver()
+	}
+	s, err := openFs(afero.NewOsFs(), path)
+	if err != nil {
+		return nil, err
+	}
+	s.writer, writer.store = writer, s
+	return s, nil
 }
 
 // OpenNoSync opens a store with per-append fsync disabled for deterministic
@@ -245,7 +274,7 @@ func openFs(fs afero.Fs, path string) (*Store, error) {
 func (s *Store) Append(e Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.ensureOpenLocked(); err != nil {
+	if err := s.ensureWritableLocked(); err != nil {
 		return err
 	}
 	s.verifyCursorBeforeAppendLocked()
@@ -267,10 +296,10 @@ func (s *Store) Append(e Event) error {
 	pre, _ := s.f.Stat()
 	b = append(b, '\n')
 	if err := s.writeLineLocked(b); err != nil {
-		return s.appendFailureLocked("write event", err, startOffset)
+		return s.appendFailureLocked("write event", err, startOffset, b)
 	}
 	if err := s.syncLocked(); err != nil {
-		return s.appendFailureLocked("sync event", err, startOffset)
+		return s.appendFailureLocked("sync event", err, startOffset, b)
 	}
 	s.seq = nextSeq
 	// The handle's own sample, taken now that the bytes are durable. It is the
@@ -287,7 +316,8 @@ func (s *Store) Append(e Event) error {
 // AppendBatch assigns contiguous Seq values to events, writes them as one
 // append, and fsyncs once. If any marshal, write, or sync fails while the
 // process is alive, the file is truncated back to the pre-batch offset and the
-// store seq is left unchanged.
+// store seq is left unchanged. No events add nothing, and the error then says
+// whether the journal can take any.
 //
 // That is returned-error atomicity, not crash atomicity: the events are
 // independent newline-framed records, so a crash can leave any prefix of the
@@ -306,14 +336,11 @@ func (s *Store) AppendBatch(events []Event) error {
 		if s.closed {
 			return nil
 		}
-		if s.unusable != nil {
-			return s.unusable
-		}
-		return nil
+		return s.takeBackRefusedLocked()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.ensureOpenLocked(); err != nil {
+	if err := s.ensureWritableLocked(); err != nil {
 		return err
 	}
 	s.verifyCursorBeforeAppendLocked()
@@ -325,29 +352,30 @@ func (s *Store) AppendBatch(events []Event) error {
 	// append from one that landed after someone else changed the file.
 	pre, _ := s.f.Stat()
 	nextSeq := s.seq
-	written := int64(0)
+	var wrote []byte
 	for _, e := range events {
 		nextSeq++
 		e.Seq = nextSeq
 		b, err := json.Marshal(e)
 		if err != nil {
-			return s.appendFailureLocked("marshal event", err, startOffset)
+			return s.appendFailureLocked("marshal event", err, startOffset, wrote)
 		}
 		b = append(b, '\n')
+		wrote = append(wrote, b...)
 		if err := s.writeLineLocked(b); err != nil {
-			return s.appendFailureLocked("write event", err, startOffset)
+			return s.appendFailureLocked("write event", err, startOffset, wrote)
 		}
-		written += int64(len(b))
 	}
 	if err := s.syncLocked(); err != nil {
-		return s.appendFailureLocked("sync event", err, startOffset)
+		return s.appendFailureLocked("sync event", err, startOffset, wrote)
 	}
 	s.seq = nextSeq
+	endOffset := startOffset + int64(len(wrote))
 	// See Append: the handle's own sample books the boundary's baseline.
 	post, _ := s.f.Stat()
 	named, _ := s.fs.Stat(s.path)
-	s.noteAppendedLocked(startOffset, startOffset+written)
-	s.noteCommittedBoundaryLocked(startOffset, startOffset+written, appendSamples{pre: pre, post: post, named: named})
+	s.noteAppendedLocked(startOffset, endOffset)
+	s.noteCommittedBoundaryLocked(startOffset, endOffset, appendSamples{pre: pre, post: post, named: named})
 	return nil
 }
 
@@ -530,8 +558,8 @@ type CommittedJournalState struct {
 }
 
 // CommittedJournal returns this store's journal path and the byte length of its
-// committed prefix, or the same closed/unusable error every other operation
-// reports.
+// committed prefix, or ErrStoreClosed. After an append whose rollback failed
+// too, that prefix ends before the append for as long as its bytes stand.
 //
 // The length is the file's end as this store left it: Append and AppendBatch
 // hold the store lock across their write, their fsync and any rollback
@@ -617,6 +645,11 @@ func (s *Store) CommittedJournal(ctx context.Context) (CommittedJournalState, er
 			return s.boundaryStateLocked(0), nil
 		}
 		return CommittedJournalState{}, fmt.Errorf("jobstore: stat %s: %w", s.path, err)
+	}
+	if s.refused != nil {
+		// Neither the length nor the tail of the file says anything a reader may
+		// use until the refused append is taken back.
+		return s.boundaryStateLocked(s.refused.durable), nil
 	}
 
 	// Repairing is only this store's business while the name still reaches the
@@ -896,6 +929,10 @@ func (s *Store) LoadEventsWhere(keep func(*Event) bool) ([]Event, error) {
 	if err := s.ensureOpenLocked(); err != nil {
 		return nil, err
 	}
+	return s.loadEventsWhereLocked(keep)
+}
+
+func (s *Store) loadEventsWhereLocked(keep func(*Event) bool) ([]Event, error) {
 	if _, err := s.recoverTrailingLineLocked(context.Background()); err != nil {
 		return nil, err
 	}
@@ -920,9 +957,15 @@ func (s *Store) LoadEvents() ([]Event, error) {
 // CheckRetirementReady validates that the primary journal is readable and every
 // durable event decodes. It rereads the file from its first byte through the same
 // decoder LoadEvents uses, never a cached fold, under the store's existing
-// serialization boundary. It neither closes the store nor appends an event.
+// serialization boundary. It neither closes the store nor appends an event. A
+// journal that holds an append the disk refused is not ready.
 func (s *Store) CheckRetirementReady() error {
-	_, err := s.LoadEventsWhere(func(*Event) bool { return false })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureWritableLocked(); err != nil {
+		return err
+	}
+	_, err := s.loadEventsWhereLocked(func(*Event) bool { return false })
 	return err
 }
 
@@ -1392,8 +1435,9 @@ type journalLine struct {
 }
 
 // scanJournalLocked decodes the log from offset, which follows the first lines
-// lines, to the file's real EOF. No length reported by the filesystem bounds the
-// scan. A missing log holds no lines.
+// lines, to the file's real EOF, or to the last durable byte while a refused
+// append stands behind it. No length reported by the filesystem bounds the scan.
+// A missing log holds no lines.
 func (s *Store) scanJournalLocked(offset int64, lines int, visit func(journalLine)) (err error) {
 	f, err := s.fs.Open(s.path)
 	if err != nil {
@@ -1412,7 +1456,11 @@ func (s *Store) scanJournalLocked(offset int64, lines int, visit func(journalLin
 			return fmt.Errorf("jobstore: seek %s: %w", s.path, err)
 		}
 	}
-	reader := bufio.NewReaderSize(f, 64*1024)
+	var journal io.Reader = f
+	if s.refused != nil {
+		journal = io.LimitReader(f, s.refused.durable-offset)
+	}
+	reader := bufio.NewReaderSize(journal, 64*1024)
 	var raw []byte
 	for {
 		var readErr error
@@ -1558,6 +1606,11 @@ func (s *Store) trailingLineFromHandleLocked(ctx context.Context, size int64) (i
 // unexamined tail. Those are the separately filed bug; see CommittedJournal's
 // baseline note.
 func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, err error) {
+	if s.refused != nil {
+		// The end of the file belongs to an append the disk refused, and only
+		// takeBackRefusedLocked may cut it.
+		return false, nil
+	}
 	named, statErr := s.fs.Stat(s.path)
 	if statErr != nil {
 		if os.IsNotExist(statErr) {
@@ -1620,6 +1673,12 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	if err != nil {
 		return false, err
 	}
+	// Zero bytes at the end are room the filesystem gave to an append whose bytes
+	// it lost. No record holds one, so they are cut, and what stands before them
+	// is the tail.
+	zeros := len(line)
+	line = bytes.TrimRight(line, "\x00")
+	zeros -= len(line)
 	if len(bytes.TrimSpace(line)) == 0 {
 		// A tail with no record in it — a lone carriage return, stray spaces, tabs,
 		// the whitespace an interrupted writer left. Cut it at the offset the line
@@ -1636,6 +1695,11 @@ func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, er
 	if decodeErr := json.Unmarshal(line, &e); decodeErr == nil {
 		// The record is complete and only its newline is missing. Terminating it
 		// makes it a record every reader can decode.
+		if zeros > 0 {
+			if err := s.truncateAndSyncLocked(size-int64(zeros), "trailing zero bytes"); err != nil {
+				return false, err
+			}
+		}
 		return true, s.finishTrailingJSONLineLocked()
 	} else if !isIncompleteTrailingJSON(line, decodeErr) {
 		return false, nil
@@ -1670,7 +1734,17 @@ func (s *Store) finishTrailingJSONLineLocked() error {
 	return nil
 }
 
+// isIncompleteTrailingJSON reports whether line, the unterminated end of a
+// journal that did not decode, is what a cut-off append leaves. Zero bytes at
+// its end always are; the store cuts them before the next append.
 func isIncompleteTrailingJSON(line []byte, err error) bool {
+	if record := bytes.TrimRight(line, "\x00"); len(record) < len(line) {
+		if len(bytes.TrimSpace(record)) == 0 {
+			return true
+		}
+		recordErr := json.Unmarshal(record, new(Event))
+		return recordErr == nil || isIncompleteTrailingJSON(record, recordErr)
+	}
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return false
@@ -1703,10 +1777,16 @@ func (s *Store) ensureOpenLocked() error {
 	if s.closed {
 		return ErrStoreClosed
 	}
-	if s.unusable != nil {
-		return s.unusable
-	}
 	return nil
+}
+
+// ensureWritableLocked reports why the journal cannot take an append: the store
+// is closed, or the disk still refuses to take the last one back.
+func (s *Store) ensureWritableLocked() error {
+	if err := s.ensureOpenLocked(); err != nil {
+		return err
+	}
+	return s.takeBackRefusedLocked()
 }
 
 // syncLocked fsyncs the underlying file, unless the store was opened with sync
@@ -1732,12 +1812,49 @@ func (s *Store) writeLineLocked(line []byte) error {
 	return nil
 }
 
-func (s *Store) appendFailureLocked(operation string, err error, startOffset int64) error {
+// appendFailureLocked takes back an append that failed with err after it wrote
+// some part of wrote at startOffset.
+func (s *Store) appendFailureLocked(operation string, err error, startOffset int64, wrote []byte) error {
 	if rollbackErr := s.rollbackAppendLocked(startOffset); rollbackErr != nil {
-		s.unusable = fmt.Errorf("jobstore: store unusable after failed rollback: %w", errors.Join(err, rollbackErr))
+		s.refused = &refusedAppend{durable: startOffset, wrote: wrote}
+		// The append booked no sample of the file it found, so nothing says that
+		// a fold built before it still describes the durable bytes.
+		s.journalGen++
 		return fmt.Errorf("jobstore: %s: %w; rollback failed: %w", operation, err, rollbackErr)
 	}
 	return fmt.Errorf("jobstore: %s: %w", operation, err)
+}
+
+// takeBackRefusedLocked repeats the rollback the disk refused, if one is owed,
+// and returns the disk's error while it cannot be done. It asks the disk every
+// time: it costs no more than an append to a failing disk does, and whoever
+// repeats those paces them. A read never calls it.
+func (s *Store) takeBackRefusedLocked() error {
+	if s.refused == nil {
+		return nil
+	}
+	durable, wrote := s.refused.durable, s.refused.wrote
+	end, err := s.f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return fmt.Errorf("jobstore: measure the refused append: %w", err)
+	}
+	if end > durable {
+		// One byte more than the append wrote is enough to tell it from what
+		// another writer left.
+		left := make([]byte, min(end-durable, int64(len(wrote))+1))
+		if _, err := io.ReadFull(io.NewSectionReader(s.f, durable, int64(len(left))), left); err != nil {
+			return fmt.Errorf("jobstore: read the refused append: %w", err)
+		}
+		if !bytes.HasPrefix(wrote, left) {
+			return fmt.Errorf("jobstore: %s: %w", s.path, errJournalChanged)
+		}
+	}
+	// A journal cut below its durable end must not be padded back to it.
+	if err := s.rollbackAppendLocked(min(end, durable)); err != nil {
+		return fmt.Errorf("jobstore: take back the refused append: %w", err)
+	}
+	s.refused = nil
+	return nil
 }
 
 func (s *Store) rollbackAppendLocked(startOffset int64) error {
@@ -1767,15 +1884,26 @@ func (s *Store) rollbackAppendLocked(startOffset int64) error {
 
 // Close closes the underlying file.
 func (s *Store) Close() error {
+	if s.writer != nil {
+		s.writer.mu.Lock()
+		defer s.writer.mu.Unlock()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return ErrStoreClosed
 	}
+	// Whoever opens the journal next takes what it finds for records. The
+	// append's caller already has its error, so a disk that still refuses does
+	// not keep the store open.
+	_ = s.takeBackRefusedLocked()
 	if err := s.f.Close(); err != nil {
 		return fmt.Errorf("jobstore: close %s: %w", s.path, err)
 	}
 	s.closed = true
+	if s.writer != nil && s.writer.store == s {
+		s.writer.store = nil
+	}
 	// Release the cached folds; a closed store can no longer be loaded.
 	s.resetCursorLocked()
 	return nil

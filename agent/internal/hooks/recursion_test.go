@@ -108,6 +108,9 @@ func TestValidate_ReportsInvalidMatcherOnce(t *testing.T) {
 	if d.Event != string(plugin.HookPreToolUse) {
 		t.Errorf("Event = %q, want %q", d.Event, plugin.HookPreToolUse)
 	}
+	if !strings.Contains(d.Message, "broken-plugin") {
+		t.Errorf("message %q should name the plugin", d.Message)
+	}
 	if !strings.Contains(d.Message, "(") {
 		t.Errorf("message %q should name the offending matcher", d.Message)
 	}

@@ -21,7 +21,7 @@ base_url = "https://gw.example.com/v1"
 protocol = "openai-chat"
 surface  = "generic"                     # the gateway serves non-OpenAI models
 headers  = { "X-Portkey-Provider" = "openai" }
-credential_headers = { "Authorization" = "Bearer $PORTKEY_KEY" }   # required: a gateway never inherits OpenAI's key
+credential_headers = { "Authorization" = "Bearer $PORTKEY_API_KEY" }   # required: a gateway never inherits OpenAI's key
 [providers.work.fields]
 stream_options = false                   # this gateway rejects stream_options
 [providers.work.models."glm-5.2-nvfp4"]

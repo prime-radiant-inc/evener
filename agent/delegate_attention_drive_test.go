@@ -107,3 +107,68 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 		t.Fatalf("provider requests = %d, want one additional owner report", got)
 	}
 }
+
+// A wake can start a cold delegate's next generation as soon as the root's
+// restore has admitted the child. The child then belongs to that generation:
+// under the restore's idle lease the controller would refuse the shells it
+// starts and drop what it reports.
+func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing.T) {
+	t.Parallel()
+	fixture := newColdDelegateFixture(t, "")
+	var root *Session
+	restoreDone := make(chan struct{})
+	shellErr := make(chan error, 1)
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			<-restoreDone
+			receipt, err := root.subagents.get(fixture.childID).sess.jobManager.beginDelegateShellReceipt("job")
+			if err == nil {
+				receipt.abort()
+			}
+			shellErr <- err
+			return agenttest.FinalResponse("attention handled")
+		},
+	})
+	root = restoreSupervisionRoot(t, fixture, nil)
+	root.delegateRestoreBeforeSideEffects = func(*Session) {
+		root.driveChildIfNotStopGated(root.subagents.get(fixture.childID))
+	}
+	const attentionID = "attention:cold-restore"
+	appendColdAttentionRow(t, transcriptPath(fixture.stateDir, fixture.childID), fixture.childID, attentionID, "job finished")
+	if err := root.delegateController.armColdDelegateAttention(fixture.delegateID, attentionID); err != nil {
+		t.Fatalf("arm cold attention: %v", err)
+	}
+
+	root.drivePendingDelegateAttention()
+	close(restoreDone)
+	if err := <-shellErr; err != nil {
+		t.Fatalf("shell admission of the generation the wake started = %v, want admitted", err)
+	}
+	waitForStableSupervisionRun(t, root, fixture.childID)
+}
+
+// The root's restore can also find the child resident, with a wake's
+// generation started between the restore's check that the delegate is idle and
+// its return. The generation bound here stands for that one.
+func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
+	t.Parallel()
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmDelegateUnservedRoot(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	started := delegateLease{delegateID: fixture.delegateID, generation: 2}
+	bindDelegateActivity(sub.sess, root.delegateController, started)
+
+	if _, _, err := root.restoreColdDelegateAttentionRuntime(fixture.delegateID); err != nil {
+		t.Fatalf("restore the idle delegate: %v", err)
+	}
+	jm := sub.sess.jobManager
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if jm.delegateLease != started {
+		t.Fatalf("resident child's lease = %+v, want the started generation's %+v", jm.delegateLease, started)
+	}
+}

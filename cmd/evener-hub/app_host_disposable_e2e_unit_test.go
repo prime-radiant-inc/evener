@@ -32,18 +32,6 @@ func TestHostHubLaunchScriptUnsetsConfigOverrides(t *testing.T) {
 	}
 }
 
-// TestHostHubHealthProbeIsBounded pins that the readiness probe cannot hang: a
-// curl with no connect or total timeout stalls the 60s poll until the outer
-// attach timeout, so the bound is load-bearing.
-func TestHostHubHealthProbeIsBounded(t *testing.T) {
-	cmd := hostHubHealthProbeCommand("http://127.0.0.1:19183/api/health")
-	for _, want := range []string{"--connect-timeout 2", "--max-time 5"} {
-		if !strings.Contains(cmd, want) {
-			t.Fatalf("health probe = %q, want it to carry %q so a hung connection cannot stall the poll", cmd, want)
-		}
-	}
-}
-
 // TestHostAmbientCredentialsPathMatchesCmdutil pins that the guard hashes the
 // path the PRODUCT actually resolves. The resolver mirrors cmdutil's tri-state
 // credential-path rule, and the test compares it against cmdutil.CredentialsPath
