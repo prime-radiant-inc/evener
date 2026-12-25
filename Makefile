@@ -34,6 +34,12 @@ GOLANGCI_LINT_CACHE ?= $(shell scripts/lib/golangci-lint-cache.sh)
 # operator's explicit LINT_GOCACHE override.
 LINT_GOCACHE ?= $(shell scripts/lib/lint-gocache.sh)
 
+# A linter and vet read export data for types alone, and most of a lint run after
+# an agent change is compiling it, so the lint cache holds the workspace's
+# packages compiled without optimisation. Every lane that uses the cache passes
+# the same flags, or it would hold two copies.
+LINT_GOFLAGS = $(GOFLAGS) '-gcflags=primeradiant.com/evener/...=-N -l'
+
 # Descriptor 9 is the caller's stderr, for the one thing worth saying while a
 # check is still running: that it is waiting (golangci-lint-serial.sh).
 define run_quiet_lint

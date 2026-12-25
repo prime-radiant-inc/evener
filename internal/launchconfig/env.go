@@ -22,6 +22,11 @@ type EnvInputs struct {
 	// store root, passed as EVENER_MCP_OAUTH_STORE_ROOT. It is hub-owned:
 	// launch and parent entries cannot redirect it.
 	MCPOAuthStoreRoot string
+	// ResumedForMutation is the client mutation ID of the turn/start this
+	// launch is for, passed as EVENER_RESUMED_FOR_MUTATION. Empty names none:
+	// a value from the hub's own environment belongs to another launch and
+	// never reaches the child.
+	ResumedForMutation string
 	// ProvidersConfigPath is passed as EVENER_PROVIDERS_CONFIG so the child
 	// reads the same user layer the hub does. NoUserLayer overrides it.
 	ProvidersConfigPath string
@@ -97,6 +102,10 @@ func ToEnv(in EnvInputs) []string {
 		out = setEnvEverywhere(out, envvars.EVENERMCPOAuthStoreRoot.Name, in.MCPOAuthStoreRoot)
 	} else {
 		out = removeEnvEverywhere(out, envvars.EVENERMCPOAuthStoreRoot.Name)
+	}
+	out = removeEnvEverywhere(out, envvars.EVENERResumedForMutation.Name)
+	if in.ResumedForMutation != "" {
+		out = append(out, envvars.EVENERResumedForMutation.Assignment(in.ResumedForMutation))
 	}
 	// The daemon mints its own bearer token and publishes it only in its
 	// owner-only rendezvous entry, so no inherited or launch-layer token may

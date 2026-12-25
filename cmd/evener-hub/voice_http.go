@@ -208,7 +208,7 @@ func (v *voiceService) arm(w http.ResponseWriter, r *http.Request) {
 	if request.Voice == "" {
 		request.Voice = "marin"
 	}
-	if _, _, err := v.web.voiceProvider(r.Context(), request.Provider); err != nil {
+	if _, _, _, err := v.web.voiceProvider(r.Context(), request.Provider); err != nil {
 		voiceHTTPError(w, http.StatusServiceUnavailable, "voice_provider_unavailable")
 		return
 	}
@@ -357,26 +357,28 @@ func (s *WebServer) voiceClient(ctx context.Context) (*appwire.Client, error) {
 	return client, nil
 }
 
-func (s *WebServer) voiceProvider(ctx context.Context, name string) (string, http.Header, error) {
+// voiceProvider returns the instance's Realtime endpoint, the credentialed
+// headers to open it with, and the client that must carry them.
+func (s *WebServer) voiceProvider(ctx context.Context, name string) (string, http.Header, *http.Client, error) {
 	if s.auth == nil || s.auth.registry() == nil {
-		return "", nil, errors.New("voice provider registry unavailable")
+		return "", nil, nil, errors.New("voice provider registry unavailable")
 	}
 	resolved, err := s.auth.registry().ResolveInstance(name)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	if !isOpenAIProtocol(resolved.Protocol) {
-		return "", nil, errors.New("voice provider does not use an OpenAI transport")
+		return "", nil, nil, errors.New("voice provider does not use an OpenAI transport")
 	}
 	u, err := url.Parse(resolved.Transport.BaseURL)
 	if err != nil || u == nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
-		return "", nil, errors.New("voice provider endpoint unavailable")
+		return "", nil, nil, errors.New("voice provider endpoint unavailable")
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/realtime"
 	u.RawPath, u.Fragment = "", ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	for key, value := range resolved.Headers {
 		req.Header.Set(key, value)
@@ -386,12 +388,13 @@ func (s *WebServer) voiceProvider(ctx context.Context, name string) (string, htt
 	}
 	auth, ok := llm.AuthenticatorFor(resolved.Transport.Auth)
 	if !ok {
-		return "", nil, errors.New("voice provider authentication unavailable")
+		return "", nil, nil, errors.New("voice provider authentication unavailable")
 	}
 	if err := auth.Apply(ctx, req, resolved); err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return u.String(), req.Header, nil
+	client := &http.Client{CheckRedirect: llm.ProviderRedirectPolicy(resolved, nil)}
+	return u.String(), req.Header, client, nil
 }
 
 // defaultOpenAIVoiceProvider names the instance voice uses when Arm names none:

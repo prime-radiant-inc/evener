@@ -7,7 +7,9 @@ import {
   delegateSendFooter,
   delegateSendResponse,
   delegateSendWaitIgnoredReason,
+  delegateSendWords,
 } from "./delegateSteps";
+import { qualifySessionRef } from "./steeringNotifications";
 import { subagentWireStep } from "./testing/subagentWireFixtures";
 import { toolStepSummary, toolStepWords } from "./toolSummaries";
 
@@ -191,4 +193,28 @@ test("finds a send's footer above the worktree, warning and disposal-hint lines 
   expect(delegateSendFooter(output)?.status).toBe("completed");
   expect(delegateSendResponse({ output })).toBe("Done.");
   expect(delegateSendResponse({ output: output.replace("Done.\n", "") })).toBeUndefined();
+});
+
+// Another session answers later, in a message of its own, so the send's receipt
+// is never its reply. The line says only when the message is being held.
+test("a message to another session has a receipt and no reply", () => {
+  const send = (delivery: string) => ({
+    argumentsJSON: JSON.stringify({ to: "local:other", content: "Touching it?" }),
+    output: JSON.stringify({ delivery, messageId: "m1" }),
+    raw: undefined,
+  });
+  expect(delegateSendResponse(send("woken"))).toBeUndefined();
+  expect(delegateSendWords(send("woken")).detail).toBeUndefined();
+  expect(delegateSendWords(send("next_step")).detail).toBeUndefined();
+  const waiting = delegateSendWords(send("waiting_for_user")).detail;
+  const stopped = delegateSendWords(send("stopped_by_user")).detail;
+  expect(waiting).toBeTruthy();
+  expect(stopped).toBeTruthy();
+  expect(stopped).not.toBe(waiting);
+});
+
+test("a local session ref read through another host names that host's session", () => {
+  expect(qualifySessionRef("local:other", "local:me")).toBe("local:other");
+  expect(qualifySessionRef("local:other", "remote:me")).toBe("remote:other");
+  expect(qualifySessionRef("elsewhere:other", "remote:me")).toBe("elsewhere:other");
 });

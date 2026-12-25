@@ -110,6 +110,13 @@ func (c *hubLaunchController) resolveWithHubDefaults(cwd string, overrides launc
 		})
 	}
 	resolved.MCP = mcp
+	named, err := launchconfig.NamedMCPStatuses(c.stateRoot, cwd, resolved.ProjectMCPConfigs)
+	if err != nil {
+		resolved.Diagnostics = append(resolved.Diagnostics, launchconfig.Diagnostic{
+			Layer: launchconfig.LayerProject, Field: launchconfig.MCPConfigsField, Message: err.Error(),
+		})
+	}
+	resolved.NamedMCP = named
 	return resolved, nil
 }
 
@@ -344,7 +351,14 @@ func (c *hubLaunchController) TrustRepo(ctx context.Context, params appwire.Laun
 			return approveIn(func(m *launchconfig.Meta) *launchconfig.MetaTrust { return &m.LocalTrust })
 		}
 	case "mcp.json":
+		// The hash picks the file. Without a match, any file that exists stands in,
+		// so the mismatch is reported as a change rather than a missing file.
 		status = resolved.MCP
+		for _, named := range resolved.NamedMCP {
+			if status == nil || status.Trust == launchconfig.TrustAbsent || named.Hash == params.Hash {
+				status = named
+			}
+		}
 		approve = func() error { return launchconfig.ApproveMCP(c.stateRoot, cwd, params.Hash, now) }
 	default:
 		return appwire.LaunchConfigResolved{}, appwire.InvalidParams(fmt.Sprintf("file %q does not need approval", file))

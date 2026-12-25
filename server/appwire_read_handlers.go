@@ -47,6 +47,7 @@ func (s *Server) registerAppWireHandlers() {
 		if s.mcpToolsEnabled {
 			appserver.HandleTyped(router, appwire.MethodNotesHumanSet, s.handleAppNotesHumanSet)
 			appserver.HandleTyped(router, appwire.MethodUrlsRemove, s.handleAppUrlsRemove)
+			appserver.HandleTyped(router, appwire.MethodEvenerSessionMessage, s.handleAppSessionMessage)
 			appserver.HandleTyped(router, appwire.MethodEvenerTasksList, s.handleAppTasksList)
 		}
 		// Only a root started with a children allowlist hosts delegated
@@ -72,6 +73,7 @@ func (s *Server) registerAppWireHandlers() {
 	appserver.HandleTyped(router, appwire.MethodGoalSet, s.handleAppGoalSet)
 	appserver.HandleTyped(router, appwire.MethodNotesHumanSet, s.handleAppNotesHumanSet)
 	appserver.HandleTyped(router, appwire.MethodUrlsRemove, s.handleAppUrlsRemove)
+	appserver.HandleTyped(router, appwire.MethodEvenerSessionMessage, s.handleAppSessionMessage)
 	appserver.HandleTyped(router, appwire.MethodThreadCompactStart, s.handleAppThreadCompactStart)
 	appserver.HandleTyped(router, appwire.MethodEvenerDaemonStatus, s.handleAppDaemonStatus)
 	appserver.HandleTyped(router, appwire.MethodEvenerDaemonRetire, s.handleAppDaemonRetire)

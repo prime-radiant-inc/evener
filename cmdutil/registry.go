@@ -2,8 +2,7 @@ package cmdutil
 
 import (
 	"fmt"
-	"path/filepath"
-	"strings"
+	"os"
 
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/envvars"
@@ -19,35 +18,14 @@ import (
 // providers.toml location resolves: it names the environment that selects one.
 const NoConfigLocationDiagnostic = "no user config location resolves; set HOME or XDG_CONFIG_HOME, or set EVENER_PROVIDERS_CONFIG to a providers.toml path"
 
-// ProvidersConfigPath is the user layer's location under the tri-state
-// rule (spec §10): unset → <config-root>/providers.toml; present and empty
-// → no user layer at all; set → that path.
+// ProvidersConfigPath is userdirs.ProvidersConfigPath for this process.
 func ProvidersConfigPath() (path string, noUserLayer bool) {
-	v, ok := envvars.EVENERProvidersConfig.LookupEnv()
-	switch {
-	case ok && strings.TrimSpace(v) == "":
-		return "", true
-	case ok:
-		return v, false
-	}
-	if path := userdirs.Subdir(userdirs.DefaultConfigRoot(), "providers.toml"); path != "" {
-		return path, false
-	}
-	return "", true
+	return userdirs.ProvidersConfigPath(os.LookupEnv, userdirs.DefaultConfigRoot())
 }
 
-// CredentialsPath is credentials.toml's location: EVENER_CREDENTIALS_CONFIG
-// when set, else the sibling of the providers path, else
-// <config-root>/credentials.toml (spec §10). It is empty when none of those
-// resolves: there is no credentials file then.
+// CredentialsPath is userdirs.CredentialsPath for this process.
 func CredentialsPath() string {
-	if v, ok := envvars.EVENERCredentialsConfig.LookupEnv(); ok && strings.TrimSpace(v) != "" {
-		return v
-	}
-	if path, none := ProvidersConfigPath(); !none && path != "" {
-		return filepath.Join(filepath.Dir(path), "credentials.toml")
-	}
-	return userdirs.Subdir(userdirs.DefaultConfigRoot(), "credentials.toml")
+	return userdirs.CredentialsPath(os.LookupEnv, userdirs.DefaultConfigRoot())
 }
 
 // StoreCredentialSource exposes credentials.toml's file layer to the

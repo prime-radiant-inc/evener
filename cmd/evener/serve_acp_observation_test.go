@@ -195,7 +195,7 @@ func testACPConfirmedTurnOutlivesHarness(t *testing.T, mode string) {
 	if _, err := w.input.AcceptTurnStart(params, schema.SessionActor{Kind: "human"}, false); err != nil {
 		t.Fatal(err)
 	}
-	claim, ok, err := w.input.ClaimNextTurn()
+	claim, ok, err := w.input.ClaimNextTurn(false)
 	if err != nil || !ok {
 		t.Fatalf("claim turn: ok=%t err=%v", ok, err)
 	}

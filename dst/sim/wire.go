@@ -33,9 +33,91 @@ type Refusal struct {
 
 // ask is a request that waits for its answer.
 type ask struct {
-	method, thread string
-	answer         bool
-	at             int64
+	client, method, thread, params string
+	answer                         bool
+	at                             int64
+	set                            *Decision
+}
+
+// Decision is something about a conversation that a person has set.
+type Decision struct {
+	What   string        `json:"what"`
+	Of     string        `json:"of"` // the session
+	Value  string        `json:"value"`
+	Client string        `json:"client"`
+	Asked  time.Duration `json:"asked"`
+	At     time.Duration `json:"at"` // when the hub agreed; 0 while nobody knows
+	No     bool          `json:"no"` // the hub refused it
+}
+
+// setters are the requests that set something, with what they set and the
+// names of its value among their parameters.
+var setters = map[string][2]string{
+	"thread/model/set":                  {"model", "model"},
+	"thread/reasoning-effort/set":       {"effort", "reasoningEffort"},
+	"goal/set":                          {"goal", "objective"},
+	"evener/thread/name/set":            {"title", "name"},
+	"evener/archive/set":                {"archived", "archived"},
+	"evener/favorite/set":               {"favorite", "favorited"},
+	"evener/session-pin/assign":         {"section", "sectionName"},
+	"evener/session-pin/unpin":          {"section", ""},
+	"evener/session/delete":             {"deleted", ""},
+	"evener/jobs/stop":                  {"halted", ""},
+	"evener/delegate/stop":              {"halted", ""},
+	"evener/sandbox/escalation/resolve": {"consent", "approve"},
+	"notes/human/set":                   {"note", "note"},
+}
+
+// reshaping are the requests that change which conversations there are, or
+// which of them run.
+var reshaping = []string{"thread/fork", "thread/clear", "thread/shutdown", "evener/session/delete"}
+
+// decision reads what a request sets.
+func (w *World) decision(method, client string, params json.RawMessage) *Decision {
+	s, ok := setters[method]
+	if !ok {
+		return nil
+	}
+	var p map[string]any
+	if json.Unmarshal(params, &p) != nil {
+		return nil
+	}
+	text := func(names ...string) string {
+		for _, n := range names {
+			if v, ok := p[n]; ok {
+				return fmt.Sprint(v)
+			}
+		}
+		return ""
+	}
+	if kind := text("kind"); kind != "" && kind != "session" {
+		return nil
+	}
+	if job, ok := p["job"].(map[string]any); ok {
+		p = job
+	}
+	of := text("escalationId", "jobId", "delegateId", "ref", "sessionRef", "id")
+	d := &Decision{What: s[0], Of: of[strings.LastIndex(of, ":")+1:], Value: text(s[1]), Client: client, Asked: w.Now()}
+	w.Decided = append(w.Decided, d)
+	return d
+}
+
+// decided returns what was set last of a session. There is nothing to rely on
+// if two people set different things at the same time, or if a client never
+// learned whether the hub agreed.
+func (w *World) decided(what, of string) *Decision {
+	var last *Decision
+	for _, d := range w.Decided {
+		if d.What == what && d.Of == of && d.At > 0 && (last == nil || d.At > last.At) {
+			last = d
+		}
+	}
+	for _, d := range w.Decided {
+		if last != nil && d.What == what && d.Of == of && !d.No && d.Value != last.Value && (d.At == 0 || d.At > last.Asked) {
+			return nil
+		}
+	}
+	return last
 }
 
 // asked remembers what a client asked for on a connection.
@@ -46,11 +128,17 @@ func (c *Client) asked(s *socket, data string) {
 		Params struct {
 			Ref      string `json:"ref"`
 			Revision *int64 `json:"expectedAskRevision"`
-		} `json:"params"`
+		} `json:"-"`
+		Raw json.RawMessage `json:"params"`
 	}
 	if json.Unmarshal([]byte(data), &m) == nil && m.ID != "" && m.Method != "" {
+		_ = json.Unmarshal(m.Raw, &m.Params)
+		a := ask{c.ID, m.Method, m.Params.Ref, string(m.Raw), m.Params.Revision != nil, c.w.Now().Microseconds(), c.w.decision(m.Method, c.ID, m.Raw)}
+		s.asks[m.ID.String()] = a
+		if slices.Contains(reshaping, m.Method) {
+			c.w.unsure = append(c.w.unsure, a)
+		}
 		c.w.Asked[m.Method]++
-		s.asks[m.ID.String()] = ask{m.Method, m.Params.Ref, m.Params.Revision != nil, c.w.Now().Microseconds()}
 	}
 }
 
@@ -95,6 +183,28 @@ func (w *World) told(data []byte) {
 	w.busy[m.Params.Ref] = busy
 }
 
+// said finds the model's words and calls in a record or in a message that
+// carries records.
+var said = regexp.MustCompile(`[md][0-9]+\.[0-9]+#[0-9]+|call_[md][0-9]+(?:_[0-9]+){3}`)
+
+// goalState finds a goal and what became of it in a message from the hub.
+var goalState = regexp.MustCompile(`"goal":\{"objective":"(g[0-9]+) [^"]*","status":"(\w+)"`)
+
+// Shown is something that a client was told is recorded.
+type Shown struct {
+	By string
+	At time.Duration
+}
+
+// recorded notes what a client was told is part of a conversation's record.
+func (w *World) recorded(c *Client, data []byte) {
+	for _, m := range said.FindAll(data, -1) {
+		if _, ok := w.Recorded[string(m)]; !ok {
+			w.Recorded[string(m)] = Shown{c.ID, w.Now()}
+		}
+	}
+}
+
 // answered looks at a message from the hub and notes a refusal.
 func (c *Client) answered(s *socket, data []byte) {
 	var m struct {
@@ -111,8 +221,21 @@ func (c *Client) answered(s *socket, data []byte) {
 		} `json:"error"`
 	}
 	head := data[:min(len(data), 60)]
-	if strings.Contains(string(head), `"thread/status/changed"`) {
+	switch {
+	case strings.Contains(string(head), `"thread/status/changed"`):
 		c.w.told(data)
+	case strings.Contains(string(head), `"history/updated"`):
+		c.w.recorded(c, data)
+	}
+	if m := goalState.FindSubmatch(data); m != nil && string(m[2]) != "active" {
+		c.w.ended[string(m[1])] = true
+	}
+	if strings.Contains(string(head), `"evener/sandbox/escalation/requested"`) {
+		var x struct {
+			Params request `json:"params"`
+		}
+		_ = json.Unmarshal(data, &x)
+		c.w.Requests[x.Params.ID] = x.Params
 	}
 	if !strings.Contains(string(head), `"id":`) || json.Unmarshal(data, &m) != nil || m.ID == "" {
 		return
@@ -123,9 +246,25 @@ func (c *Client) answered(s *socket, data []byte) {
 		if from.method == "turn/interrupt" {
 			c.w.heeded = append(c.w.heeded, heeded{from.thread, from.at, c.w.Now().Microseconds()})
 		}
+		if from.set != nil {
+			from.set.At = c.w.Now()
+		}
+		if slices.Contains(reshaping, from.method) {
+			var m struct {
+				Result json.RawMessage `json:"result"`
+			}
+			_ = json.Unmarshal(data, &m)
+			c.w.After(0, func() { c.w.OnReply(from, m.Result) })
+		}
 		return
 	}
 	e := m.Error
+	if e.Data.Outcome != "unknown" && e.Data.Info != "mutationOutcomeUnknown" {
+		if from.set != nil {
+			from.set.No = true
+		}
+		c.w.unsure = slices.DeleteFunc(c.w.unsure, func(x ask) bool { return x == from })
+	}
 	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Asked: from.at, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
 		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Message: template(e.Message), At: c.w.Now().Microseconds(), Quiet: c.w.quiet()})
 }
@@ -189,6 +328,9 @@ func (r *Runner) checkWire() {
 		if !slices.Contains(wordy, x.Method) || x.Retry == "automatic" || x.Info == "mutationOutcomeUnknown" || r.W.hadBadDisk(at-time.Minute, at) {
 			continue
 		}
+		if r.deleted(x.Thread[strings.LastIndex(x.Thread, ":")+1:]) { // somebody else did that
+			continue
+		}
 		// The other machine may be away: the client keeps the words and says so.
 		if strings.HasPrefix(x.Message, "remote hub unavailable") && !r.calm(at, 3*time.Minute, 0) {
 			continue
@@ -202,8 +344,21 @@ func (r *Runner) checkWire() {
 			w.known("another turn began", what)
 			continue
 		}
+		if x.Info == "conflict" && r.clearedAt(x) {
+			w.known("cleared meanwhile", what)
+			continue
+		}
 		w.fault("refused", what)
 	}
+}
+
+// clearedAt reports whether somebody cleared the conversation at the moment
+// when x was sent, so that the person could not know.
+func (r *Runner) clearedAt(x Refusal) bool {
+	return slices.ContainsFunc(r.chats(), func(c *Chat) bool {
+		at := c.Born.Microseconds()
+		return c.Gone == "cleared" && r.refOf(r.Chats[c.Of]) == x.Thread && at > x.Asked-3e6 && at < x.At+1e6
+	})
 }
 
 // queueMoved reports whether a steer that takes the waiting messages along was
@@ -228,7 +383,7 @@ func (r *Runner) together(x Refusal) bool {
 var complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure|s)?|cannot|can't|could not|corrupt(ed)?|invalid|malformed|unreadable|panic|lost|skipp(ed|ing))\b`)
 
 // expected holds complaints that say nothing about saved work.
-var expected = regexp.MustCompile(`keepalive ping failed|error: context canceled|committed mutation failed: context canceled|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|Summary failed .*kind\\":\\"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)`)
+var expected = regexp.MustCompile(`keepalive ping failed|error: context canceled|committed mutation failed: context canceled|dangling alias|navigation build event=completed|error=target_busy|sshconn: host \S+ state=reconnecting|gave up on its running turn|Summary failed .*kind\\":\\"cancelled|failed to (get reader|write msg): .*(connection reset by peer|broken pipe)|HTTP # \((not_found|invalid_request)\)`)
 
 // checkLogs reports failures that the hub or a daemon noticed by itself while
 // its disk was sound.

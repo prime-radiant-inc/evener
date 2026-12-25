@@ -150,8 +150,10 @@ import {
   markModelChoice,
   prepareShareAppend,
   reseedSpawnDirectory,
+  retargetSpawnDraft,
   type SpawnDraft,
   selectSpawnDirectory,
+  setDraftField,
   shareIsPlaced,
   spawnDraftsStore,
   updateSpawnPrompt,
@@ -507,7 +509,7 @@ function SpawnForm({
   // ThreadStartParams.Source, so discovery describes the machine the launch
   // will use - including while the manifest is still settling, when the
   // draft already names the host.
-  const [harness, setHarness] = useDraftField(draft, "harness");
+  const [harness] = useDraftField(draft, "harness");
   const [harnesses, setHarnesses] = useState<HarnessDescriptor[]>([]);
   const [harnessesHostSettled, setHarnessesHostSettled] = useState<string | null>(null);
   const selectedHarness =
@@ -703,7 +705,6 @@ function SpawnForm({
   const displayHostLabel =
     displaySources.find((candidate) => candidate.id === displayHostChoice)?.label ?? displayHostChoice;
   const cwd = draft.cwd;
-  const setCwd = selectSpawnDirectory;
   // Entering onboarding records the draft's own scope; the fallback below is
   // suppressed for exactly that source+harness+directory. A later scope in the
   // same pane mount still gets its own default, and a connection-driven
@@ -1846,7 +1847,7 @@ function SpawnForm({
       // names still ride combinedOverrides into the new host's preview, slash
       // catalog and thread/start. A selection this host cannot resolve is not a
       // selection, so a host switch drops it back to the host's own default -
-      // the same reset handleHarnessChange applies when a harness does not
+      // the same reset chooseHarness applies when a harness does not
       // support plugin selection. Blocking until the new host's preview succeeds
       // instead would dead-end: the failed-with-no-list state renders no panel,
       // so no control is left to clear the block but Retry, which may never
@@ -2384,8 +2385,20 @@ function SpawnForm({
     }
   }
 
+  // Both picker surfaces browse the selected host, so the path they return is a
+  // directory on that host: its draft targets that host, whichever one it named
+  // before. A harness chosen in the form comes along, unless the directory's
+  // draft already holds a choice made for this same host.
   function changeWorkingDirectory(path: string): void {
-    const outcome = carryPendingShare(draft, setCwd(path));
+    const { harness: chosenHarness, harnessChosen } = draft.fields.getState();
+    const next = selectSpawnDirectory(path);
+    const hostChanged = retargetSpawnDraft(next, submittedSource);
+    // Path verdicts stored with the draft came from its previous host.
+    if (hostChanged) pathValidationTarget.current = null;
+    if (harnessChosen && !next.busyRef.current && (hostChanged || !next.fields.getState().harnessChosen)) {
+      chooseHarness(next, chosenHarness);
+    }
+    const outcome = carryPendingShare(draft, next);
     if (outcome === "pending") {
       toasts.push("info", "Shared files stayed on the previous project while images finish preparing.", "share-carry");
     } else if (outcome === "destination-full") {
@@ -2486,14 +2499,16 @@ function SpawnForm({
     setPluginSelection(next);
   }
 
-  function handleHarnessChange(next: string): void {
-    setHarness(next);
-    if (!harnessSupportsPluginSelection(next, harnesses)) handlePluginSelectionChange({ mode: "default" });
+  function chooseHarness(target: SpawnDraft, next: string): void {
+    target.fields.setState({ harness: next, harnessChosen: true });
+    if (!harnessSupportsPluginSelection(next, harnesses)) {
+      target.fields.setState({ pluginSelection: { mode: "default" }, knownSelectionIssues: [] });
+    }
     // Switching to a non-evener harness always blanks the model; switching to a
     // evener-model harness only blanks a value that isn't already provider/model
     // shaped (floor §1.10).
-    if (!harnessUsesEvenerModels(next, harnesses)) setModel("");
-    else if (model !== "" && !model.includes("/")) setModel("");
+    const { model: current } = target.fields.getState();
+    if (!harnessUsesEvenerModels(next, harnesses) || !current.includes("/")) setDraftField(target, "model", "");
   }
 
   // Touching the visible top-level Model or Effort control is the user's newest
@@ -3590,7 +3605,7 @@ function SpawnForm({
           <MobileSettingRows
             harness={harness || "evener"}
             harnessOptions={harnessOptions}
-            onHarnessChange={handleHarnessChange}
+            onHarnessChange={(next) => chooseHarness(draft, next)}
             cwd={cwd}
             onCwdChange={changeWorkingDirectory}
             complete={complete}
@@ -3880,7 +3895,7 @@ function SpawnForm({
                 <Select
                   id="spawn-harness"
                   value={harness || "evener"}
-                  onChange={(e) => handleHarnessChange(e.target.value)}
+                  onChange={(e) => chooseHarness(draft, e.target.value)}
                   options={harnessOptions}
                 />
               </FormRow>

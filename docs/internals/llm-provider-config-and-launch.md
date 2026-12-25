@@ -217,7 +217,8 @@ first — the trimmed stdout is the value, verbatim. MCP server config
 accepts the same forms in the fields it expands (command, args, env, url,
 headers) in the layers you author yourself — the global
 `~/.config/evener/mcp.json` and `--mcp-config` files. The project's
-`.evener/mcp.json` and plugin configs are content Evener does not author,
+`.evener/mcp.json`, files in the project that its launch settings name in
+`mcp_configs`, and plugin configs are content Evener does not author,
 so they refuse `$(command)` at load and skip the layer with a warning.
 
 The rules that matter in practice:
@@ -363,7 +364,8 @@ skipped, with provider listings read-only; the process working directory is
 never used instead. To run with no user layer, set `EVENER_PROVIDERS_CONFIG` to
 an empty value. After a failed
 provider-file load, children receive a private snapshot of the last good user
-layer if the hub retained one; otherwise they receive no user layer. Project
+layer if the hub retained one; otherwise the snapshot is empty and they resolve
+implicit instances only. Project
 overrides still apply with their normal precedence. See
 [provider-file reload](#provider-file-reload-and-isolation) for snapshot and startup
 behavior.
@@ -1059,7 +1061,7 @@ project overrides: a nonempty override selects that store, while an empty or
 whitespace override selects the original provider file's sibling store.
 Copies are kept beside the source
 so they retain its directory visibility, and are removed after the owning child
-or probe exits. Creating a copy needs a writable config directory; if the hub
+or probe exits. Creating a copy of a loaded file needs a writable config directory; if the hub
 exits before its detached child, the copy can remain. An invalid file at startup uses implicit instances until repaired. A launch
 before the next notice tick can still encounter the edited source before the
 hub observes its invalidity.

@@ -646,7 +646,7 @@ func TestDiscoverMCPConfigs_CLIOverrides(t *testing.T) {
 
 	env := &agenttest.FakeEnv{WorkDir: dir, GitRoot: ""}
 
-	configs, warnings, err := Discover(env, []string{cliFile}, []string{"inline-tool:itool --flag"}, approveAll)
+	configs, warnings, err := Discover(env, ConfigFiles([]string{cliFile}, nil, ""), []string{"inline-tool:itool --flag"}, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1047,7 +1047,7 @@ func TestDiscoverWithLaunchEnv_CommandExpressionsRunUnderOverlayEnv(t *testing.T
 		t.Fatal(err)
 	}
 
-	configs, warnings, err := DiscoverWithLaunchEnv(nil, []string{path}, nil,
+	configs, warnings, err := DiscoverWithLaunchEnv(nil, ConfigFiles([]string{path}, nil, ""), nil,
 		map[string]string{binVar: "/usr/bin/true"}, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -2289,7 +2289,7 @@ func TestDiscover_GlobalExpansionFailureIsInconclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	configs, reach, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, []string{cliPath}, nil, nil, false, false, approveAll)
+	configs, reach, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, ConfigFiles([]string{cliPath}, nil, ""), nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2393,7 +2393,7 @@ func TestDiscoverForProjectEnv_ParseFailedProjectLayerIsInconclusive(t *testing.
 	}
 	env := &agenttest.FakeEnv{WorkDir: root, GitRoot: root}
 
-	configs, reach, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, []string{cliPath}, nil, nil, false, false, approveAll)
+	configs, reach, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, ConfigFiles([]string{cliPath}, nil, ""), nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

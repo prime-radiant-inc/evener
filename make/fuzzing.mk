@@ -32,11 +32,18 @@ test-fuzz:
 	@cd agent && EVENER_FUZZ_TESTS=1 go test . ./internal/contextmgr ./internal/jobstore -run 'SeqFuzz|ToolArgsSchemaFuzz' -count=1 -v
 	@EVENER_FUZZ_TESTS=1 go test ./internal/appserver -run 'SeqFuzz' -count=1 -v
 
+# FUZZ_PART splits `make fuzz` between CI's runners: agent is the agent module's
+# share, others every other module's, and all, the default, the whole gate.
+FUZZ_PART ?= all
+FUZZ_MODULES_all := $(FUZZ_GO_MODULES)
+FUZZ_MODULES_agent := $(filter agent,$(FUZZ_GO_MODULES))
+FUZZ_MODULES_others := $(filter-out agent,$(FUZZ_GO_MODULES))
+
 # FUZZ_SEED_REPLAY replays every module's COMMITTED seed corpus (and saved
 # crashers) under the evenerfuzz tag. `go test -run '^Fuzz'` with no `-fuzz` does
 # not search, so this is deterministic. `make fuzz` runs it as one of its steps;
 # fuzz-seeds is the same work on its own.
-FUZZ_SEED_REPLAY = for m in $(FUZZ_GO_MODULES); do (GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c "cd $$m && go test -run '^Fuzz' -tags evenerfuzz -count=1 ./...") || exit 1; done
+FUZZ_SEED_REPLAY = for m in $(FUZZ_MODULES_$(FUZZ_PART)); do (GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c "cd $$m && go test -run '^Fuzz' -tags evenerfuzz -count=1 ./...") || exit 1; done
 
 # fuzz-seeds is the RUNTIME half of the tagged-source gate whose compile half is
 # `make lint-evenerfuzz`. It stays out of `make test` on measured cost: 144s
@@ -99,18 +106,32 @@ fuzz-seeds:
 ## requires: Builds with -tags evenerfuzz so internal/invariant assertions
 ##   are live; no fuzz search or provider calls; sets EVENER_FUZZ_TESTS=1 so
 ##   the seqfuzz/schemafuzz family's default skip does not swallow the
-##   replay.
+##   replay. FUZZ_PART=agent runs the agent module's share and
+##   FUZZ_PART=others everything else; CI gives each its own runner.
 ## fails-when: Any compile, replay, invariant, Rapid, or golden failure is
 ##   nonzero.
 fuzz:
-	@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'cd agent && go test -run "^$$" -tags evenerfuzz -count=1 ./...'
-	@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'cd invariant && go test -skip "^Fuzz" -tags evenerfuzz -count=1 ./...'
-	@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'cd fuzz && go test -skip "^Fuzz" -tags evenerfuzz -count=1 ./...'
-	@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'go test -skip "^Fuzz" -tags evenerfuzz -count=1 ./appwire/...'
-	@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'go test -skip "^Fuzz" ./cmd/evener-fuzzcov ./cmd/evener-fuzz-harvest'
+	$(if $(FUZZ_MODULES_$(FUZZ_PART)),,$(error FUZZ_PART must be all, agent, or others (got $(FUZZ_PART))))
+	$(if $(filter all agent,$(FUZZ_PART)),$(FUZZ_AGENT_COMPILE))
+	$(if $(filter all others,$(FUZZ_PART)),$(FUZZ_TAGGED_TESTS))
 	@$(FUZZ_SEED_REPLAY)
-	@scripts/fuzz/rapid-replay.sh
-	@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c "go test -run '^Test.*Golden\$$' ./appwire"
+	@scripts/fuzz/rapid-replay.sh $(FUZZ_MODULES_$(FUZZ_PART))
+	$(if $(filter all others,$(FUZZ_PART)),$(FUZZ_GOLDENS))
+
+define FUZZ_AGENT_COMPILE
+@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'cd agent && go test -run "^$$" -tags evenerfuzz -count=1 ./...'
+endef
+
+define FUZZ_TAGGED_TESTS
+@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'cd invariant && go test -skip "^Fuzz" -tags evenerfuzz -count=1 ./...'
+@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'cd fuzz && go test -skip "^Fuzz" -tags evenerfuzz -count=1 ./...'
+@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'go test -skip "^Fuzz" -tags evenerfuzz -count=1 ./appwire/...'
+@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c 'go test -skip "^Fuzz" ./cmd/evener-fuzzcov ./cmd/evener-fuzz-harvest'
+endef
+
+define FUZZ_GOLDENS
+@GOENV=off GOFLAGS= GOWORK="$(FUZZ_GOWORK)" sh -c "go test -run '^Test.*Golden\$$' ./appwire"
+endef
 
 # fuzz-goldens regenerates the decode SNAPSHOT goldens — evener's differential
 # oracle. Each decode target's committed seed corpus is replayed and its decoded

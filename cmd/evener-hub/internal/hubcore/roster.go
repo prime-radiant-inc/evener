@@ -121,6 +121,9 @@ type LiveEntry struct {
 	// this entry, which the row's task line shows. nil means the daemon cannot
 	// read its task state; a present zero is an authoritative empty list.
 	Tasks *appwire.TaskAggregate
+	// AgentNote is the session's whiteboard. Other sessions read it when they
+	// list their peers; no navigation row shows it.
+	AgentNote string
 	// Activity is the daemon's pulse meter sample for the root's whole tree,
 	// from the probe that produced this entry (S5). evener/activity/read serves
 	// it and navigation never does. rosterFingerprint leaves it out on purpose:
@@ -151,6 +154,10 @@ type LiveEntry struct {
 	// leaves that behind. A row names it, so rosterFingerprint hashes it: a
 	// switch moves nothing else a row shows.
 	CurrentModel string
+	// CurrentWorkingDir is where the session works now, from its probe; the
+	// embedded Entry's WorkingDir is where it started, and a worktree move
+	// leaves that behind. Only a peer listing reads it.
+	CurrentWorkingDir string
 }
 
 // ProbeResult is the dynamic session state returned by a daemon liveness probe.
@@ -199,6 +206,8 @@ type ProbeResult struct {
 	// Tasks mirrors LiveEntry.Tasks: the root's task-list progress from the
 	// same projection cut as Status.
 	Tasks *appwire.TaskAggregate
+	// AgentNote mirrors LiveEntry.AgentNote.
+	AgentNote string
 	// Activity is the root tree's pulse meter sample (S5), nil from a daemon
 	// that predates it. See LiveEntry.Activity.
 	Activity *appwire.ThreadActivity
@@ -217,6 +226,8 @@ type ProbeResult struct {
 	// CurrentModel mirrors LiveEntry.CurrentModel: the listed root's model as
 	// its daemon reports it now (S17).
 	CurrentModel string
+	// CurrentWorkingDir mirrors LiveEntry.CurrentWorkingDir.
+	CurrentWorkingDir string
 	// ProtocolMismatch: the endpoint answered, but as a daemon this hub cannot
 	// talk to (restart required). Such an answer names no session of its own,
 	// so it does not vouch for the entry's PID the way a bound answer does.
@@ -272,6 +283,11 @@ func cloneChildQuotaWaits(in map[string]*appwire.ThreadFailure) map[string]*appw
 		out[childID] = appwire.CloneThreadFailure(failure)
 	}
 	return out
+}
+
+// ProbedName is the session's current name as its daemon last reported it.
+func (e LiveEntry) ProbedName() string {
+	return e.probedName
 }
 
 // CloneLiveEntry returns a copy of in that shares no slice, map or pointer

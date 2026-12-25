@@ -8,6 +8,7 @@ export interface ServerInfo {
   work_dir: string;
   notes_file: string;
   model: string;
+  finish_url: string;
 }
 
 export function readServerInfo(): ServerInfo {
@@ -73,6 +74,17 @@ export async function sendFollowUp(page: Page, message: string): Promise<void> {
 
 export function settledAgentMessages(page: Page) {
   return page.locator('[data-testid="agent-message-item"][data-live="false"]');
+}
+
+export function liveAgentMessages(page: Page) {
+  return page.locator('[data-testid="agent-message-item"][data-live="true"]');
+}
+
+// The scripted model holds the reply to a tool result open after its text.
+// This lets the round finish, so the reply settles.
+export async function finishHeldReplies(page: Page, info: ServerInfo): Promise<void> {
+  const response = await page.request.post(info.finish_url);
+  expect(response.ok()).toBe(true);
 }
 
 export async function expectNoHorizontalOverflow(page: Page): Promise<void> {

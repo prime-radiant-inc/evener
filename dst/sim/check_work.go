@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,12 +17,16 @@ import (
 
 // work is a background command as the session that started it has saved it.
 type work struct {
-	owner   string
-	began   time.Time
-	ended   int
-	pending bool // the owner is to be told that it ended
-	told    bool
+	owner      string
+	mark       string // of its command
+	began      time.Time
+	ended      int
+	background bool
+	pending    bool // the owner is to be told that it ended
+	told       bool
 }
+
+var commandMark = regexp.MustCompile(`^mark ([^;]+);`)
 
 // helper is a delegate as the first session of its tree has saved it.
 type helper struct {
@@ -48,10 +53,12 @@ func jsonLines[T any](file string, f func(x T)) {
 }
 
 type jobEvent struct {
-	Kind  string    `json:"kind"`
-	ID    string    `json:"job_id"`
-	Owner string    `json:"owner_session_id"`
-	At    time.Time `json:"started_at"`
+	Kind       string    `json:"kind"`
+	ID         string    `json:"job_id"`
+	Owner      string    `json:"owner_session_id"`
+	At         time.Time `json:"started_at"`
+	Command    string    `json:"command"`
+	Background bool      `json:"background"`
 }
 
 func readJobs(file string) map[string]*work {
@@ -67,7 +74,10 @@ func readJobs(file string) map[string]*work {
 		}
 		switch e.Kind {
 		case "job_started":
-			w.owner, w.began = e.Owner, e.At
+			w.owner, w.began, w.background = e.Owner, e.At, e.Background
+			if m := commandMark.FindStringSubmatch(e.Command); m != nil {
+				w.mark = m[1]
+			}
 		case "job_finished":
 			w.ended++
 		case "job_notification_pending":

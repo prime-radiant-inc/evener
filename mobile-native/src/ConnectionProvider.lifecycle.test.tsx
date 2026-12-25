@@ -7,6 +7,7 @@ import { act } from "react-test-renderer";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ConversationClientLike } from "./conversation/services/conversation";
 import { ConnectionProvider, useConnection } from "./ConnectionProvider";
+import { drafts } from "./nativeDrafts";
 import type { DraftStorage } from "./newSession";
 import { bindCreation, creationStore } from "./newSession/creations";
 import { PENDING_DELETED_HUBS_KEY } from "./pendingDeletedHubs";
@@ -20,9 +21,19 @@ const harness = vi.hoisted(() => ({
 	ids: 0,
 	connection: null as unknown,
 	clearWebData: vi.fn(async (_hubId: string) => {}),
+	appState: new Set<(state: string) => void>(),
+	draftsWork: true,
+	savedDrafts: new Map<string, string>(),
 }));
 vi.mock("react-native", async () => ({
 	...(await import("./renderNative.testkit")).nativeModuleMock(),
+	AppState: {
+		currentState: "active",
+		addEventListener: (_type: string, listener: (state: string) => void) => {
+			harness.appState.add(listener);
+			return { remove: () => harness.appState.delete(listener) };
+		},
+	},
 }));
 vi.mock("expo-secure-store", () => ({
 	getItemAsync: async (key: string) => {
@@ -39,10 +50,26 @@ vi.mock("expo-sqlite/kv-store", () => ({
 		removeItemSync: (key: string) => void harness.kv.delete(key),
 	},
 }));
-vi.mock("./hubConnection", () => ({
+vi.mock("./hubConnection", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./hubConnection")>()),
 	useHubConnection: () => ({ client: harness.client, state: harness.client ? "ready" : "closed", fatal: false }),
 }));
-vi.mock("./nativeDrafts", () => ({ drafts: { removeHub: () => {} } }));
+vi.mock("./nativeDrafts", async () => {
+	const { DraftLibrary } = await import("./draftLibrary");
+	return {
+		drafts: new DraftLibrary(() => ({
+			read: () => ({ draft: "", unconfirmed: null }),
+			write: ({ sessionRef }, record) => {
+				if (!harness.draftsWork) throw new Error("storage unavailable");
+				harness.savedDrafts.set(sessionRef, record.draft);
+			},
+			transfer: () => {},
+			removeHub: () => {},
+			imageInputs: () => [],
+			refsWithDrafts: () => new Set<string>(),
+		})),
+	};
+});
 vi.mock("./hubWeb/clearHubWebData", () => ({ clearHubWebData: harness.clearWebData }));
 vi.mock("./nativeLocation", () => ({ locations: { read: () => null, write: () => {} } }));
 vi.mock("./nativeReaderPosition", () => ({ readerPositions: { removeHub: () => {} } }));
@@ -86,6 +113,8 @@ beforeEach(() => {
 	harness.client = null;
 	harness.clearWebData.mockReset();
 	harness.clearWebData.mockResolvedValue(undefined);
+	harness.draftsWork = true;
+	harness.savedDrafts.clear();
 });
 
 it("retires a removed hub's New session store with the rest of its data", async () => {
@@ -100,6 +129,32 @@ it("retires a removed hub's New session store with the rest of its data", async 
 	expect(store.getState().retired).toBe(true);
 	expect(harness.clearWebData).toHaveBeenCalledWith(hubId);
 	expect(creationStore(hubId, noDrafts)).not.toBe(store);
+});
+
+// The app may not get another turn to run once it has left the front.
+it.each(["background", "active"])("saves what storage refused as soon as the app goes to %s", async (state) => {
+	await mount();
+	const creations = new Map<string, string>();
+	const form = creationStore(`hub-${state}`, () => ({
+		read: () => null,
+		write: (hubId, draft) => {
+			if (!harness.draftsWork) throw new Error("storage unavailable");
+			creations.set(hubId, draft.prompt);
+		},
+		clear: () => {},
+	}));
+	const composer = drafts.open({ hubId: `hub-${state}`, sessionRef: state });
+	harness.draftsWork = false;
+	composer.edit("a message");
+	form.getState().setPrompt("a new session");
+	harness.draftsWork = true;
+	act(() => {
+		for (const listener of harness.appState) listener(state);
+	});
+	expect(harness.savedDrafts.get(state)).toBe("a message");
+	expect(composer.getSnapshot().error).toBeNull();
+	expect(creations.get(`hub-${state}`)).toBe("a new session");
+	expect(form.getState().storageError).toBeNull();
 });
 
 it("lets go of a start bound to a client the connection has left", async () => {

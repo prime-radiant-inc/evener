@@ -148,33 +148,8 @@ it("shows and replaces live input images without waiting for the turn to stop", 
 	expect(attachments).toMatchObject({
 		items: [{ src: "data:image/png;base64,BAUG", name: "second.png" }],
 	});
-	// Deleted here: publishing `images: []` and expecting the attachments row
-	// to survive unchanged ("an empty list is not a removal"). That relied on
-	// imagesToItemImagesForSession collapsing an empty list to the same
-	// `undefined` an omitted key produces, plus item/completed's
-	// mergeItemImages falling back to the existing item's images whenever the
-	// settle's own came back undefined. mergeItemImages is gone with
-	// item/completed; history/updated's mergeHistory replaces the item
-	// wholesale (`writable.items[index] = incoming`), so an incoming record
-	// with images: [] now genuinely clears the row, same open question as the
-	// omitted-field case above.
 	expect(reads()).toBe(1);
 });
-
-// Deleted: "keeps live input images when a settle omits the images field
-// entirely". It asserted item/completed's mergeItemImages behavior (a
-// settle that omits `images` keeps the existing item's list) — a
-// field-level merge the old reducer performed on every settle
-// (mergeCompletedText/mergeItemImages/mergeReasoning/mergeArguments/
-// mergeObservedTiming), now deleted along with item/completed itself.
-// history/updated's mergeHistory (reducer.ts) has no equivalent: a
-// version-superseding item REPLACES the held one wholesale
-// (`writable.items[index] = incoming`), so an incoming record that omits
-// `images` now genuinely drops it rather than preserving the old list.
-// Flagged for follow-up rather than silently dropped: confirm whether the
-// daemon's history/updated payload always carries an item's full recorded
-// state (making this omission unreachable in practice) or whether the
-// client needs its own mergeItemImages-equivalent for the read model.
 
 it("preserves tool-output image references in live item events", async () => {
 	const { store, publish, reads } = await setup();

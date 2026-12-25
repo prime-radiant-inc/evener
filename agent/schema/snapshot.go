@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/envctx"
+	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -33,7 +34,7 @@ var sessionMetaFS = afero.NewOsFs()
 var ErrInvalidSessionID = errors.New("invalid session id")
 
 // sessionIDMaxLen bounds an ID so that the longest name derived from it,
-// <id>.meta.json.tmp, stays well inside the 255-byte filename limit.
+// <id>.meta.json.tmp-<number>, stays well inside the 255-byte filename limit.
 const sessionIDMaxLen = 128
 
 // windowsReservedSessionIDs are the DOS device names Windows resolves no matter
@@ -476,6 +477,12 @@ const SessionMetaTombstoneSuffix = SessionMetaSuffix + ".deleted"
 // again by the same marker.
 var ErrSessionDeleted = errors.New("session meta deleted")
 
+// ErrSessionMetaDamaged reports a metadata file that holds no JSON document: a
+// power cut or a failing disk left it empty, cut short or overwritten. A
+// document that decodes to another session, or that this build cannot decode, is
+// intact and is never reported as damaged.
+var ErrSessionMetaDamaged = errors.New("session meta damaged")
+
 // SessionMetaTombstoned reports whether a session under dir carries a durable
 // deletion marker. A caller that would otherwise reopen and repair a session's
 // archive checks this first, so reconciliation never resurrects a deleted
@@ -574,7 +581,9 @@ func SessionsDirListable(fs afero.Fs, dir string) bool {
 }
 
 // SaveSessionMeta writes a SessionMeta to <dir>/sessions/<id>.meta.json using
-// atomic rename and compact JSON (no indentation).
+// atomic rename and compact JSON (no indentation). After a power cut the file
+// holds the last save or the one before it, whole. A save over a damaged file
+// keeps the damaged bytes beside it.
 func SaveSessionMeta(dir string, meta SessionMeta) error {
 	return SaveSessionMetaWithFS(sessionMetaFS, dir, meta)
 }
@@ -800,17 +809,25 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 	} else if exists {
 		return ErrSessionDeleted
 	}
+	created := false
 	previous, err := loadSessionMetaFS(fs, dir, meta.ID)
-	if err == nil {
+	switch {
+	case err == nil:
 		meta.ObservedBy = stableUnion(previous.ObservedBy, meta.ObservedBy)
 		if previous.Revision == math.MaxUint64 {
 			return fmt.Errorf("session meta revision overflow for %s", meta.ID)
 		}
 		meta.Revision = previous.Revision + 1
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	} else {
+	case errors.Is(err, os.ErrNotExist):
 		meta.Revision = 1
+		created = true
+	case errors.Is(err, ErrSessionMetaDamaged):
+		if err := KeepDamagedFile(fs, SessionMetaPath(dir, meta.ID)); err != nil {
+			return err
+		}
+		meta.Revision = 1
+	default:
+		return err
 	}
 
 	data, err := marshalSessionMeta(meta)
@@ -818,17 +835,14 @@ func writeSessionMetaLocked(fs afero.Fs, dir string, meta SessionMeta) error {
 		return fmt.Errorf("marshal session meta: %w", err)
 	}
 
-	target := SessionMetaPath(dir, meta.ID)
-	tmp := target + ".tmp"
-
-	if err := afero.WriteFile(fs, tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write temp file: %w", err)
+	err = fsatomic.WriteFS(fs, SessionMetaPath(dir, meta.ID), data, 0o644)
+	// A save whose directory entry is not confirmed can only be lost to the one
+	// it replaced, which is whole. The first save has none to fall back on, and
+	// a session without the file is not found again.
+	if errors.Is(err, fsatomic.ErrPublished) && !created {
+		return nil
 	}
-	if err := fs.Rename(tmp, target); err != nil {
-		_ = fs.Remove(tmp)
-		return fmt.Errorf("rename temp to target: %w", err)
-	}
-	return nil
+	return err
 }
 
 func stableUnion(existing, added []string) []string {
@@ -888,6 +902,9 @@ func loadSessionMetaFS(fs afero.Fs, dir, id string) (SessionMeta, error) {
 	}
 	var meta SessionMeta
 	if err := json.Unmarshal(data, &meta); err != nil {
+		if !json.Valid(data) {
+			err = errors.Join(ErrSessionMetaDamaged, err)
+		}
 		return SessionMeta{}, fmt.Errorf("unmarshal session meta %s: %w", id, err)
 	}
 	if meta.ID != id {

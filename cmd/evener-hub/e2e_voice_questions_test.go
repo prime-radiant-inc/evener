@@ -106,8 +106,13 @@ func TestE2E_VoicePendingQuestionsAndFreeTextAnswer(t *testing.T) {
 		t.Fatal("actual manager request lost the free-text answer")
 	}
 	voicePresentationRetry(t, f, intent)
-	resolved := f.read(t)
-	if resolved.Thread.Evener.AskPending || resolved.Thread.Evener.PendingAsk == nil || len(resolved.Thread.Evener.PendingAsk.Calls) != 0 {
+	// The model request does not wait for the daemon to publish the answer, so a
+	// read beside it can still name the question. The publication is what clears
+	// it for a client.
+	resolved := f.waitRead(t, "answer cleared the pending question", func(read appwire.ThreadReadResponse) bool {
+		return !read.Thread.Evener.AskPending
+	})
+	if resolved.Thread.Evener.PendingAsk == nil || len(resolved.Thread.Evener.PendingAsk.Calls) != 0 {
 		t.Fatal("ordinary answer did not clear the existing pending owner")
 	}
 	count := 0

@@ -1433,7 +1433,7 @@ describe("ConversationStore", () => {
 			expect((rowById(store, "item-a") as { streaming?: boolean } | undefined)?.streaming).toBe(false);
 		});
 
-		it("a full turn completion withdraws a page-loaded item it omits", async () => {
+		it("a turn completion that omits a page-loaded item keeps it", async () => {
 			const { service, store } = await openRunningTurn([], {}, true);
 			await loadFillerPage(store, service);
 
@@ -1445,9 +1445,8 @@ describe("ConversationStore", () => {
 			);
 			expect(rowById(store, "pagey")).toBeDefined();
 
-			// The turn's full completion omits the item: the reducer withdraws
-			// it, and the page-history layer must not resurrect the row (RoboRev
-			// round 18).
+			// history/updated carries the items whose entries changed, so the
+			// completion says nothing about the one it leaves out.
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [
@@ -1460,18 +1459,18 @@ describe("ConversationStore", () => {
 					items: [userMessageItem("other", "kept")].map((it) => ({ ...it, turnId: it.turnId ?? "t1" })),
 				}),
 			);
-			expect(rowById(store, "pagey")).toBeUndefined();
+			expect(rowById(store, "pagey")).toBeDefined();
 
-			// And no later frame restores it either.
+			// Nor does a later frame about another turn.
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
 				}),
 			);
-			expect(rowById(store, "pagey")).toBeUndefined();
+			expect(rowById(store, "pagey")).toBeDefined();
 		});
 
-		it("a full turn completion with no items list withdraws them all", async () => {
+		it("a turn completion with no items list keeps every item", async () => {
 			const { service, store } = await openRunningTurn([], {}, true);
 			await loadFillerPage(store, service);
 			store.getState().applyNotification(
@@ -1481,9 +1480,8 @@ describe("ConversationStore", () => {
 			);
 			expect(rowById(store, "pagey")).toBeDefined();
 
-			// The stamp's item list is OMITTED, not empty-bracketed — Go's
-			// omitempty drops an empty list, and the reducer reads it as one:
-			// every item is withdrawn (RoboRev round 19).
+			// The daemon ends a turn with its scalars alone when the ending
+			// changed none of its items.
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [
@@ -1495,14 +1493,14 @@ describe("ConversationStore", () => {
 					],
 				}),
 			);
-			expect(rowById(store, "pagey")).toBeUndefined();
+			expect(rowById(store, "pagey")).toBeDefined();
 
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
 				}),
 			);
-			expect(rowById(store, "pagey")).toBeUndefined();
+			expect(rowById(store, "pagey")).toBeDefined();
 		});
 
 		it("a missed completion's stale active flag does not keep the discarded items", async () => {

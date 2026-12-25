@@ -21,7 +21,7 @@ var (
 )
 
 const (
-	authDirName = "auth"
+	authDirName = userdirs.OAuthRecordsDirName
 	// authFileSuffix names an auth record: auth/<instance>.json. A record's
 	// refresh-rejection note appends its own suffix, so it does not end in this
 	// one and can never be read as a record.

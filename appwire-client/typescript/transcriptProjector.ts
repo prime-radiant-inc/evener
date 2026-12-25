@@ -10,7 +10,7 @@ import {
 import { MEMORY_CONTEXT_EVENT_KIND } from "./memoryContext";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
 import { isQuietYield } from "./quietYield";
-import { isParentSteer } from "./steeringLabels";
+import { isAgentSteer } from "./steeringLabels";
 import { ERROR_EVENT_KIND } from "./systemEventCopy";
 import { statedIntentOf } from "./toolCallText";
 import {
@@ -331,9 +331,9 @@ function isMemoryContextNotice(item: ItemModel): boolean {
 
 // A daemon steer: instructions the daemon sent the agent, never a steer the
 // human wrote (source "user", the human-note kind included) and not a message
-// from the session's parent agent (source "parent").
+// from another agent (source "parent" or "peer").
 function isDaemonSteer(item: ItemModel): boolean {
-  return item.type === "steering" && item.source !== "user" && !isParentSteer(item.source);
+  return item.type === "steering" && item.source !== "user" && !isAgentSteer(item.source);
 }
 
 function systemDecision(item: ItemModel, config: TranscriptDisplayConfigV1, vector: ContentVector): Decision {

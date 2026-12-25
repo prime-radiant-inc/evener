@@ -42,6 +42,22 @@ describe("drafts across navigation", () => {
 		expect(library.open({ ...destination, hubId: "two" }).getSnapshot().record.draft).toBe("");
 	});
 
+	it("saves every draft that storage refused at once when asked to", () => {
+		const { library, repository, db } = setup();
+		const refused = ["one", "two"].map((sessionRef) => ({ hubId: "one", sessionRef }));
+		const healthy = { hubId: "two", sessionRef: "session" };
+		library.open(healthy).edit("saved before");
+		db.exec("PRAGMA query_only = ON");
+		for (const destination of refused) library.open(destination).edit(`typed in ${destination.sessionRef}`);
+		db.exec("PRAGMA query_only = OFF");
+		library.retryUnsaved();
+		for (const destination of refused) {
+			expect(repository.read(destination).draft).toBe(`typed in ${destination.sessionRef}`);
+			expect(library.open(destination).getSnapshot().error).toBeNull();
+		}
+		expect(repository.read(healthy).draft).toBe("saved before");
+	});
+
 	it("does not let a late completion or stale screen recreate a removed hub's drafts", async () => {
 		const { library, repository } = setup();
 		const destination = { hubId: "one", sessionRef: "session" };

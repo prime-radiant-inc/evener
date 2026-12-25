@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,7 +45,8 @@ func controlledScratchEnv(ctrl string) []string {
 // runnerEnv builds the environment for one runner invocation. Every variable
 // the runner or the nested `go` would otherwise read from an enclosing run is
 // dropped: the runner's own GATE_* knobs (a case re-adds only the ones it
-// wants), the module/wave/stream selection, and the Go toolchain controls. The
+// wants), the module/wave/stream selection, the toggles and shard settings that
+// select one CI runner's part of the gate, and the Go toolchain controls. The
 // nested `go` still needs the test's own build and module caches, so those are
 // resolved explicitly from `go env` rather than inherited, making the
 // dependency visible instead of ambient. GOFLAGS is forced empty so a caller's
@@ -73,7 +75,8 @@ func runnerEnv(t *testing.T, overrides ...string) []string {
 	base := make([]string, 0, len(os.Environ()))
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if controlled[name] || strings.HasPrefix(name, "GATE_") {
+		if controlled[name] || fromParentMake(name) || slices.ContainsFunc([]string{"GATE_", "ROOT_", "AGENT_", "HUB_SHARD", "CLI_SHARD"},
+			func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			continue
 		}
 		base = append(base, entry)
@@ -568,7 +571,7 @@ func TestModuleRunnerShardsKeepHubIntegrationOnlyWhenTold(t *testing.T) {
 		[]byte("module example.com/fixtureroot\n\ngo 1.21\n"), 0o644)
 	writeTestFile(t, filepath.Join(modules, "fixture_test.go"),
 		[]byte("package fixture\n\nimport \"testing\"\n\nfunc TestOrdinary(t *testing.T) {}\n"), 0o644)
-	writeTestFile(t, filepath.Join(modules, "cmd", "evener-dev", "bin", "main.go"),
+	writeTestFile(t, filepath.Join(modules, "cmd", "evener-dev", "gatebin", "main.go"),
 		[]byte(shardSkipObservingMainSrc), 0o644)
 	skipFile := filepath.Join(root, "hub-shard-skip")
 
@@ -1107,71 +1110,132 @@ func runnerPhases(output string) map[string]bool {
 	return phases
 }
 
-// TestModuleRunnerRunsAgentSubpackagesInOnePartOnly pins the split agent race
-// lane: each runner runs one AGENT_SHARD_PART of the agent package's shards,
-// and the module's subpackages, which are not sharded, run in the last part
-// alone so the split runs them once. A whole run still runs them.
-func TestModuleRunnerRunsAgentSubpackagesInOnePartOnly(t *testing.T) {
+// TestModuleRunnerSplitsTheAgentModuleWithoutLossOrOverlap pins the split
+// agent race lane: runners each running one AGENT_SHARD_PART of the agent
+// package's shards with AGENT_REST=0, and one running only the module's
+// subpackages with AGENT_SHARDS=elsewhere, together run every test a whole run
+// does, once.
+func TestModuleRunnerSplitsTheAgentModuleWithoutLossOrOverlap(t *testing.T) {
 	t.Parallel()
+	const shards, rest = "agent:shards", "agent:subpkgs"
 	for _, tc := range []struct {
-		name, part  string
-		wantSubpkgs bool
+		name string
+		runs []agentModuleRun
 	}{
-		{"whole", "", true},
-		{"first part", "1/2", false},
-		{"last part", "2/2", true},
-		// The shard runner reads k and m as numbers, so the gate must too.
-		{"last part zero-padded", "02/2", true},
+		{"whole", []agentModuleRun{{env: []string{"AGENT_SHARDS=1"}, phases: []string{shards, rest}}}},
+		{"split", []agentModuleRun{
+			{env: []string{"AGENT_SHARDS=1", "AGENT_SHARD_PART=1/2", "AGENT_REST=0"}, phases: []string{shards}},
+			{env: []string{"AGENT_SHARDS=1", "AGENT_SHARD_PART=2/2", "AGENT_REST=0"}, phases: []string{shards}},
+			{env: []string{"AGENT_SHARDS=elsewhere"}, phases: []string{rest}},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, modules, ctrl := newRunnerFixture(t)
 			agent := filepath.Join(modules, "agent")
-			writeRunnerFixtureFile(t, filepath.Join(agent, "go.mod"), "module example.com/agent\n\ngo 1.21\n")
-			writeRunnerFixtureFile(t, filepath.Join(agent, "agent_test.go"), `package agent
+			writeRunnerFixtureFile(t, filepath.Join(agent, "go.mod"), "module primeradiant.com/evener/agent\n\ngo 1.21\n")
+			writeRunnerFixtureFile(t, filepath.Join(agent, "agent_test.go"), recordingTests("agent", "TestOne", "TestTwo"))
+			writeRunnerFixtureFile(t, filepath.Join(agent, "sub", "sub_test.go"), recordingTests("sub", "TestSubpackage"))
+			var ran []string
+			for _, run := range tc.runs {
+				observe := t.TempDir()
+				env := append(controlledScratchEnv(ctrl), "MODULES=agent", "AGENT_SHARD_COUNT=2",
+					"AGENT_SHARD_NO_SURVEY=1", "AGENT_SHARD_CACHE_DIR="+t.TempDir(), "EVENER_RUNNER_TEST_OBSERVE="+observe)
+				result := runModuleRunner(t, modules, append(env, run.env...)...)
+				if result.exitCode != 0 {
+					t.Fatalf("%v: runner exit = %d:\n%s", run.env, result.exitCode, result.output)
+				}
+				entries, err := os.ReadDir(observe)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					ran = append(ran, entry.Name())
+				}
+				// A green run's output is all CI keeps, so it carries the phase
+				// summary: the runner's own phases and the gate's around them.
+				phases := runnerPhases(result.output)
+				for _, phase := range []string{"gate:check-flags", "gate:wave2"} {
+					if !phases[phase] {
+						t.Fatalf("%v: no %s phase in the summary:\n%s", run.env, phase, result.output)
+					}
+				}
+				for _, phase := range []string{shards, rest} {
+					if want := slices.Contains(run.phases, phase); phases[phase] != want {
+						t.Fatalf("%v: %s phase reported = %v, want %v:\n%s", run.env, phase, phases[phase], want, result.output)
+					}
+				}
+			}
+			slices.Sort(ran)
+			if want := []string{"TestOne", "TestSubpackage", "TestTwo"}; !slices.Equal(ran, want) {
+				t.Fatalf("the runs ran %v, want %v, each once", ran, want)
+			}
+		})
+	}
+}
 
-import "testing"
+// agentModuleRun is one runner's share of the agent module: the toggles that
+// select it and the phases it reports.
+type agentModuleRun struct {
+	env    []string
+	phases []string
+}
 
-func TestOne(t *testing.T) {}
-func TestTwo(t *testing.T) {}
-`)
-			writeRunnerFixtureFile(t, filepath.Join(agent, "sub", "sub_test.go"), `package sub
+// recordingTests is a test file whose named tests each leave a file of their
+// own name in $EVENER_RUNNER_TEST_OBSERVE. Like the sharded packages, it takes
+// its -run from the file the shard runner names.
+func recordingTests(pkg string, names ...string) string {
+	var src strings.Builder
+	src.WriteString(`package ` + pkg + `
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-func TestSubpackage(t *testing.T) {
-	if err := os.WriteFile(filepath.Join(os.Getenv("EVENER_RUNNER_TEST_OBSERVE"), "sub.ran"), nil, 0o644); err != nil {
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if path := os.Getenv("EVENER_SHARD_RUN_FILE"); path != "" {
+		pattern, err := os.ReadFile(path)
+		if err != nil {
+			panic(err)
+		}
+		if err := flag.Set("test.run", string(pattern)); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func record(t *testing.T) {
+	if err := os.WriteFile(filepath.Join(os.Getenv("EVENER_RUNNER_TEST_OBSERVE"), t.Name()), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 `)
-			observe := t.TempDir()
-			env := append(controlledScratchEnv(ctrl), "MODULES=agent", "AGENT_SHARDS=1",
-				"AGENT_SHARD_COUNT=2", "AGENT_SHARD_NO_SURVEY=1", "AGENT_SHARD_PART="+tc.part,
-				"AGENT_SHARD_CACHE_DIR="+t.TempDir(), "EVENER_RUNNER_TEST_OBSERVE="+observe)
-			result := runModuleRunner(t, modules, env...)
-			if result.exitCode != 0 {
-				t.Fatalf("runner exit = %d:\n%s", result.exitCode, result.output)
-			}
-			_, err := os.Stat(filepath.Join(observe, "sub.ran"))
-			if ran := err == nil; ran != tc.wantSubpkgs {
-				t.Fatalf("subpackage ran = %v, want %v:\n%s", ran, tc.wantSubpkgs, result.output)
-			}
-			// A green run's output is all CI keeps, so it carries the phase
-			// summary: the runner's own phases and the gate's around them.
-			phases := runnerPhases(result.output)
-			for _, phase := range []string{"gate:check-flags", "gate:wave2", "agent:runner-build", "agent:runner", "agent:build", "agent:shards"} {
-				if !phases[phase] {
-					t.Fatalf("no %s phase in the summary:\n%s", phase, result.output)
-				}
-			}
-			if phases["agent:subpkgs"] != tc.wantSubpkgs {
-				t.Fatalf("subpackage phase reported = %v, want %v:\n%s", phases["agent:subpkgs"], tc.wantSubpkgs, result.output)
-			}
-		})
+	for _, name := range names {
+		src.WriteString("\nfunc " + name + "(t *testing.T) { record(t) }\n")
+	}
+	return src.String()
+}
+
+// Toggles that would leave part of the agent module out of every run are
+// refused before anything runs.
+func TestModuleRunnerRefusesAgentTogglesThatSelectNoRun(t *testing.T) {
+	t.Parallel()
+	_, modules, ctrl := newRunnerFixture(t)
+	for _, toggles := range [][]string{
+		{"AGENT_SHARDS=yes"},
+		{"AGENT_REST=no"},
+		{"AGENT_SHARDS=0", "AGENT_REST=0"},
+		{"AGENT_SHARDS=elsewhere", "AGENT_REST=0"},
+	} {
+		env := append(controlledScratchEnv(ctrl), "MODULES=agent")
+		result := runModuleRunner(t, modules, append(env, toggles...)...)
+		if result.exitCode != 2 {
+			t.Errorf("%v: runner exit = %d, want 2:\n%s", toggles, result.exitCode, result.output)
+		}
 	}
 }

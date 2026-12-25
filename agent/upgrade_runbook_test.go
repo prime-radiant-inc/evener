@@ -53,7 +53,7 @@ func TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer provider.Close()
-	client := llm.NewClient(llm.WithRegistry(mustTestRegistry(map[string]registry.Provider{
+	client := llm.NewClient(llm.WithRegistry(mustTestRegistryOnly(map[string]registry.Provider{
 		"runbook": {Base: "openai-compatible", APIKey: "synthetic-runbook", Transport: registry.Transport{BaseURL: provider.BaseURL()}},
 	})))
 	profile := testOpenAICompatProfile("runbook", fakellm.ModelID, 100_000)

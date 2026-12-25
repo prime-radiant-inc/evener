@@ -26,6 +26,7 @@ type Machine struct {
 	Host     string // its host name; "" is the name of the computer the simulator runs on
 	Root     string // the directory its files live under
 	IP       net.IP // where other machines reach it
+	Build    string // the commit its programs say they were built from; "" is a build that does not say
 	Disk     *Disk
 	Off      bool // it has no power
 	boots    int

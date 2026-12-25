@@ -43,7 +43,7 @@ var _ = Register(&Feature{
 			var lacks []string
 			for _, name := range []string{"history", "outline", "status", "files", "seen", "sort", "creation"} {
 				n := novelties[name]
-				if n.hub && on != "hub" || !r.one(60) {
+				if n.hub && on == "daemon" || !r.one(60) {
 					continue
 				}
 				if name == "history" { // outlines came with it
@@ -64,6 +64,9 @@ var _ = Register(&Feature{
 		if which != 0 {
 			older("hub")
 		}
+		if g.p.uses("machine") && r.one(60) {
+			older("far-hub")
+		}
 		return ""
 	},
 	Fault: []Move{
@@ -79,6 +82,9 @@ var _ = Register(&Feature{
 			}
 		}
 		r.W.K.Net.Pass = r.pass
+		if far := r.W.Far; far != nil {
+			r.W.K.First().Build, far.Build = "1f3a5c7e9b20", "8d6b4a2c0e13"
+		}
 		return nil
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
@@ -94,7 +100,10 @@ var _ = Register(&Feature{
 // lacksOf names what a server is too old for, from its first connection on.
 func (r *Runner) lacksOf(p *kernel.Proc) []string {
 	kind, _, _ := strings.Cut(p.Label, "[")
-	if kind != "hub" {
+	if kind == farHost+":hub" {
+		kind = "far-hub"
+	}
+	if kind != "hub" && kind != "far-hub" {
 		if !slices.Contains(p.Argv, "serve") {
 			return nil
 		}

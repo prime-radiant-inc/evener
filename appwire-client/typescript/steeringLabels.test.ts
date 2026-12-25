@@ -6,7 +6,7 @@ import { STEERING_KINDS } from "./types.gen";
 
 test("labels every daemon steer the transcript shows, and no other", () => {
   for (const kind of STEERING_KINDS) {
-    const shown = !isSuppressedSteeringKind(kind) && kind !== "notification";
+    const shown = !isSuppressedSteeringKind(kind) && kind !== "notification" && kind !== "session-message";
     expect(steeringLabel(kind) !== "System steered", kind).toBe(shown);
   }
 });

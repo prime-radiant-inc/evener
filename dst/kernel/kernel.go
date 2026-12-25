@@ -52,6 +52,7 @@ type Proc struct {
 
 	fds     map[int]*file
 	stdio   [3]int
+	passed  []int // what the parent passed on beyond stdio, as numbers from 3
 	conns   map[*Conn]bool
 	lists   map[*Listener]bool
 	umask   int
@@ -585,6 +586,7 @@ func (k *Kernel) Signal(p *Proc, sig syscall.Signal) {
 		case syscall.SIGCHLD, syscall.SIGURG, syscall.SIGWINCH, syscall.SIGCONT, syscall.SIGPIPE:
 			return
 		}
+		simrt.SetNode(0) // the end of p stops every goroutine of p, and this one brings it about
 		k.end(p, uint32(sig), "unhandled signal")
 	})
 }
@@ -615,24 +617,33 @@ func (k *Kernel) forkExec(argv0 string, argv []string, attr *syscall.ProcAttr) (
 		return 0, syscall.ENOENT
 	}
 	stdio := [3]int{-1, -1, -1}
+	passed := make([]int, max(len(attr.Files)-3, 0))
 	for i, fd := range attr.Files {
-		if i >= 3 {
-			break
-		}
 		real := parent.realFD(int(fd))
 		n, err := unix.FcntlInt(uintptr(real), unix.F_DUPFD_CLOEXEC, 3)
-		if err == nil {
+		if err != nil {
+			n = -1
+		}
+		if i < 3 {
 			stdio[i] = n
+		} else {
+			passed[i-3] = n
 		}
 	}
 	p, err := k.spawn(Spec{Exe: exe, Argv: argv, Env: env, Cwd: cwd, Parent: parent}, stdio)
 	if err != nil {
-		for _, fd := range stdio {
+		for _, fd := range append(stdio[:], passed...) {
 			if fd >= 0 {
 				unix.Close(fd)
 			}
 		}
 		return 0, err
+	}
+	p.passed = passed
+	for _, fd := range passed {
+		if fd >= 0 {
+			k.track(p, fd, "", 0, false)
+		}
 	}
 	if attr.Sys != nil {
 		if attr.Sys.Setsid {
@@ -694,6 +705,14 @@ func (k *Kernel) Stop() {
 }
 
 func (k *Kernel) host(path string) string { return path }
+
+// Passed opens a descriptor beyond stdio that the parent passed on.
+func (p *Proc) Passed(fd int) *os.File {
+	if fd < 3 || fd-3 >= len(p.passed) || p.passed[fd-3] < 0 {
+		return nil
+	}
+	return os.NewFile(uintptr(p.passed[fd-3]), "passed")
+}
 
 func (p *Proc) realFD(fd int) int {
 	if fd >= 0 && fd < 3 {

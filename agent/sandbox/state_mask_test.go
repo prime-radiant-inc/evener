@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
 )
 
@@ -38,7 +39,7 @@ func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
 			}
 			host := bwrapHost()
 			host.Home = home
-			host.EvenerStateRoot = stateRoot
+			host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 			repo := mainRepo(t)
 			for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
 				t.Run(mode.String(), func(t *testing.T) {
@@ -93,7 +94,7 @@ func TestStateRootCredentialMaskLeavesManagedWorktreesUsable(t *testing.T) {
 	}
 	host := bwrapHost()
 	host.Home = home
-	host.EvenerStateRoot = stateRoot
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 
 	check := func(t *testing.T, rp ResolvedPolicy, root, cwd string) {
 		t.Helper()
@@ -152,7 +153,7 @@ func TestStateRootMaskIsIndependentOfTheConfigDenylist(t *testing.T) {
 	root := mainRepo(t)
 	host := bwrapHost()
 	stateRoot := filepath.Join(canonicalTempDir(t), "xdg-state", "evener")
-	host.EvenerStateRoot = stateRoot
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistRemove: []string{".config/evener"}}, host, root)
 	if rp.FileToolCanRead(filepath.Join(stateRoot, "auth-token")) {
 		t.Errorf("removing ~/.config/evener from the denylist must not unmask the state root: %v", rp.MaskedPaths)
@@ -174,9 +175,7 @@ func TestProbeFindsEvenerStateRoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := probeHost(stubProbeSystem{env: tc.env}).EvenerStateRoot; got != tc.want {
-				t.Errorf("EvenerStateRoot = %q, want %q", got, tc.want)
-			}
+			assertProbedSecret(t, tc.env, filepath.Join(tc.want, "auth-token"))
 		})
 	}
 }
@@ -194,7 +193,7 @@ func TestStateMaskCoversASymlinkedRootsRealLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := bwrapHost()
-	host.EvenerStateRoot = filepath.Join(link, "evener")
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(filepath.Join(link, "evener"))
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeReadOnly, Network: new(true)}, host, root)
 	if rp.FileToolCanRead(filepath.Join(realState, "evener", "auth-token")) {
 		t.Errorf("the relocated state root must be masked at its real location: %v", rp.MaskedPaths)

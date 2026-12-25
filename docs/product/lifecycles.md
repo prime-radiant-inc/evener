@@ -122,10 +122,12 @@ readable in the call's body and leaves the call `interrupted`. When other input
 already follows the round, the result stays in the model's request alone, because
 a result recorded there would no longer follow its call.
 
-Until the session runs again, the browser and the shared native client show the
-call as `interrupted`, the status its settlement records.
-[`callsAreCutOff`](../../appwire-client/typescript/transcriptHistory.ts) applies
-this only while the session is shut down and the read's
+Until the session runs again, the browser, the shared native client and the
+Swift iPhone client show the call as `interrupted`, the status its settlement
+records. `callsAreCutOff`, in the [shared
+client](../../appwire-client/typescript/transcriptHistory.ts) and in the [iPhone
+client](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/OverlayDisplay.swift),
+applies this only while the session is shut down and the read's
 [serving facts](history-content.md#serving-facts-and-status-comparison) name no
 fallback: a fallback read stands in for a daemon that did not answer, so its
 open call stays open. This is a display rule. Neither the transcript nor the
@@ -140,6 +142,14 @@ progress does not end the turn, and neither does an answer a configured Stop
 hook had not yet decided on: those turns are reclaimed. A turn an accepted Stop
 names ends `interrupted`, wherever between the Stop and the recorded end the
 daemon died.
+
+A turn that ended in a running daemon is over too, answered or not, whatever
+the disk refuses to record about its end. Its message is settled in the
+[mutation store](../../agent/session_client_mutation.go) at once, so nothing
+runs it again when the disk takes writes, and the store saves that settlement
+with its next write, a retry of its own, or at close. A stopped session admits
+input only after the store holds it. A daemon that dies before any of them
+settles the message on restore, from the recorded answer or completion.
 
 ### Job
 
@@ -374,8 +384,10 @@ check.
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
 | Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts the calls its last round was awaiting, and then the results they miss. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go) |
+| Session metadata — [metadata file](../../agent/schema/snapshot.go) | Every save reaches the disk before it replaces the file, and its directory entry with it, so a power cut leaves the last save or the one before it, whole. A save over a file that is damaged all the same keeps the damaged one beside it as `<id>.meta.json.damaged`. A damaged file is not rebuilt from other records: they do not hold every choice it did, the sandbox among them. A session that no daemon holds open stays closed until its metadata file is restored. | [Power loss and damaged files](../../agent/schema/snapshot_power_loss_test.go) |
+| Task list — [saved list](../../agent/task/task_store.go) of the session that owns it | A save is on disk, with its directory entry, before the change counts as made. A damaged list is [replaced](../../agent/session_tasks_rebuild.go), on resume or on the hub's first read of an ended session, by the newest one that a `task_list` result showed, in the owner's transcript or in that of a delegate sharing the list; a delegate that never looked at its plan gets the committed one. The damaged file stays beside the new one as `<id>.json.damaged`. A list no conversation recorded, such as one used only inside code cells, is unknown: its tool reports the damage and the file stays. | [Power loss and damaged files](../../agent/task/task_store_power_loss_test.go), [rebuild from the conversations](../../agent/session_tasks_rebuild_test.go), [ended session](../../cmd/evener-hub/app_tasks_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
-| Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
+| Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts and puts each on disk, with its directory entry, before it answers; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Power loss](../../agent/session_client_mutation_persist_test.go), [response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
 | Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go) |
 | Watches — [durable sends and settlement retries](../../agent/watch_send_settlement.go) | The job manager retains unsettled delivery obligations independently of `armed`/`ended`. Failed clear persistence leaves the watch live and retryable; partial teardown retains unapplied frames. | [Teardown persistence failures](../../agent/watch_teardown_persist_failure_test.go) |
 | Residency — [`RetirementController`](../../agent/retirement.go) | Preparation may abort before commit. Committed retirement does not reopen admission on release failure and does not append terminal session evidence. | [Transcript preservation and release failure](../../agent/session_retirement_preservation_test.go) |

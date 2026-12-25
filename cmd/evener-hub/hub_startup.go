@@ -520,6 +520,11 @@ func (r *hubRuntime) loadProviders() error {
 	if err := r.hubReg.Reload(); err != nil {
 		r.logf("providers config: %v — starting with implicit instances only", err)
 	}
+	// Created before any session starts: a Linux sandbox masks only files that
+	// exist when it is spawned. A failure is the providers pane's to report.
+	if reg := r.hubReg.Get(); reg != nil {
+		_ = endpointFingerprintKey(reg.StateRoot())
+	}
 	resolvedEvenerBinary := resolveEvenerBinaryPath(r.opts.evenerBinary, currentExecutable(), exec.LookPath)
 	if r.opts.evenerBinary == "" && resolvedEvenerBinary != "" && resolvedEvenerBinary != "evener" {
 		r.logf("resolved evener at %s", resolvedEvenerBinary)
@@ -796,6 +801,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		RunDir:                    r.runDir,
 		SpawnTimeout:              cfg.SpawnTimeout,
 		DaemonIdleTimeout:         cfg.DaemonIdleTimeout,
+		PeerMessaging:             cfg.PeerMessaging,
 		PastIndexPath:             sessionSearchDBPath(r.pastIndexDB),
 		Roster:                    r.roster,
 		Past:                      r.past,

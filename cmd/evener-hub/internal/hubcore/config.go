@@ -69,6 +69,7 @@ type WebConfig struct {
 	RunDir                    string                   // run directory where rendezvous files live
 	SpawnTimeout              time.Duration            // how long the Hub waits for a spawned daemon to report ready; surfaced in settings
 	DaemonIdleTimeout         time.Duration            // configured idle-retirement deadline the Hub passes to spawned daemons; surfaced in settings
+	PeerMessaging             bool                     // whether sessions on this hub may list and message each other
 	PastIndexPath             string                   // path to the searchable past-index mirror, for display in settings
 	Roster                    *Roster
 	Past                      *PastIndex
@@ -357,6 +358,10 @@ type ResumeRequest struct {
 	// reconstruction that buildResumeArgs strips from the child's arguments,
 	// so only this field names a model the resume launches with.
 	ModelOverride string
+	// ResumedForMutation is the client mutation ID of the turn/start this
+	// launch is for, empty when no message asked for it. The daemon admits that
+	// message behind the work it takes over from the last one.
+	ResumedForMutation string
 
 	// CompletionOwned is set only by explicit thread/resume. Automatic resume
 	// retains the configured startup budget; explicit restore awaits readiness,

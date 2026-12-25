@@ -186,6 +186,23 @@ func searchScopeAdmits(scope string, archived, live bool) bool {
 }
 
 func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) appwire.SearchResult {
+	return appwire.SearchResult{
+		ID:              le.SessionID,
+		Title:           liveTitle(le.SessionID, cfg.Past),
+		State:           hubcore.NormalizeState(le.Status),
+		Project:         filepath.Base(le.WorkingDir),
+		Age:             "now",
+		Ref:             hubRefFromTreeNodeID(le.SessionID).String(),
+		AskPending:      le.PendingAsk,
+		AwaitingAnswer:  le.AwaitingAnswer,
+		ApprovalPending: le.PendingEscalation,
+		Archived:        liveEntryArchived(cfg, le, decisions, now),
+	}
+}
+
+// liveEntryArchived reports whether a roster entry's session is archived, by
+// its own or its project's decision or by age.
+func liveEntryArchived(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) bool {
 	// A live session with no meta yet has no last activity to age.
 	lastActivity := now
 	// The roster never carries Project (only the Board's tree-building path
@@ -205,18 +222,7 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 			}
 		}
 	}
-	return appwire.SearchResult{
-		ID:              le.SessionID,
-		Title:           liveTitle(le.SessionID, cfg.Past),
-		State:           hubcore.NormalizeState(le.Status),
-		Project:         filepath.Base(le.WorkingDir),
-		Age:             "now",
-		Ref:             hubRefFromTreeNodeID(le.SessionID).String(),
-		AskPending:      le.PendingAsk,
-		AwaitingAnswer:  le.AwaitingAnswer,
-		ApprovalPending: le.PendingEscalation,
-		Archived:        hubcore.LiveSessionArchived(decisions, archiveEntry, lastActivity, now),
-	}
+	return hubcore.LiveSessionArchived(decisions, archiveEntry, lastActivity, now)
 }
 
 // liveTitle prefers the generated short session name from metadata, but avoids

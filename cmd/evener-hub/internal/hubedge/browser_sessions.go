@@ -20,13 +20,14 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 const (
 	// browserSessionsFileName is the basename, beside TokenFileName, of the
 	// signed-in browsers' records.
-	browserSessionsFileName = "browser-sessions.json"
+	browserSessionsFileName = userdirs.BrowserSessionsFileName
 
 	// browserUseInterval is how stale a record's LastUsedAt may get before a
 	// request rewrites the file, so use costs at most one write per browser

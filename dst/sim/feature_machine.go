@@ -52,6 +52,23 @@ var _ = Register(&Feature{
 			w := &When{On: farHost, Op: g.r.in(1, 8), After: g.r.one(50), For: int64(g.r.in(1, 900)), Limit: 1500}
 			return Step{Do: "kill", On: "hub", For: g.hold(), When: w}, true
 		}},
+		{35, func(g *generator, c int) (Step, bool) { // the channel ends while a message is on its way
+			far := func(s Step) bool { return s.Do == "start" && s.Host == farHost && s.Chat == g.open[c] }
+			if slices.ContainsFunc(g.p.Steps, far) {
+				g.send(c, g.open[c], g.r.pick("", "", "queue", "steer"))
+			} else {
+				at := g.at
+				g.start(c)
+				g.at = at
+			}
+			s := Step{Do: "cut", On: "ssh", Chat: g.open[c], Mode: g.r.pick("reset", "reset", "silent"), For: g.hold()}
+			if g.r.one(30) { // anywhere between the two hubs
+				g.at += int64(g.r.in(0, 30+4*g.p.Slow))
+			} else {
+				s.When = &When{On: g.r.pick(farHost, farHost, "daemon", "hub"), Op: g.r.in(1, 8), After: g.r.one(50), For: int64(g.r.in(1, 900)), Limit: 1500}
+			}
+			return s, true
+		}},
 	},
 	Do: map[string]func(r *Runner, c *Client, s Step){"far-hub": stopFarHub, "reboot": reboot},
 })
@@ -188,6 +205,7 @@ func reboot(r *Runner, _ *Client, s Step) {
 	}
 	w.Provider.active -= w.Provider.away
 	w.Provider.away = 0
+	r.cuts = append(r.cuts, cut{farHost, w.Now().Microseconds()})
 	f.PowerOff(s.Mode == "lazy", nil)
 	r.files.startOver(f.Machine)
 	r.later("reboot", s.For, func() {

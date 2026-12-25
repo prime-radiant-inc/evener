@@ -75,7 +75,7 @@ func fuzzMCPConfigDiscoverLayers(t *testing.T, token string) {
 
 	configs, warnings, err := Discover(
 		&agenttest.FakeEnv{WorkDir: projectRoot, GitRoot: projectRoot},
-		[]string{cliPath},
+		ConfigFiles([]string{cliPath}, nil, ""),
 		[]string{"shared:inline-" + token + " --inline", "inline-only:inline-only --flag"},
 		approveAll,
 	)
@@ -177,7 +177,7 @@ func fuzzMCPConfigDiscoverFatalInputs(t *testing.T) {
 
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	missingPath := filepath.Join(t.TempDir(), "missing-mcp.json")
-	configs, warnings, err := Discover(nil, []string{missingPath}, nil, approveAll)
+	configs, warnings, err := Discover(nil, ConfigFiles([]string{missingPath}, nil, ""), nil, approveAll)
 	if err == nil || !strings.Contains(err.Error(), "--mcp-config") || configs != nil || warnings != nil {
 		t.Fatalf("Discover(missing CLI file) = configs:%#v warnings:%#v err:%v, want fatal --mcp-config error", configs, warnings, err)
 	}

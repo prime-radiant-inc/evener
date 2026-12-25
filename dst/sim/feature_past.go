@@ -242,6 +242,7 @@ func (r *Runner) foundChat(s Step) error {
 		return err
 	}
 	chat := &Chat{Slot: s.Chat, First: markerOf(s.Text), ID: b.id, File: w.path(filepath.Join(dir, b.id+".transcript.jsonl")), Cut: s.For == endCalled || s.For == endTorn && s.N > shapeText && s.N < shapeTurns}
+	chat.past = true
 	r.Chats[s.Chat] = chat
 	meta := map[string]any{
 		"id": b.id, "profile_id": "sim", "model": "sim-1", "config": map[string]any{"max_tool_rounds_per_input": -1},

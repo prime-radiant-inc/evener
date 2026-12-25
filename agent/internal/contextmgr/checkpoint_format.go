@@ -32,6 +32,10 @@ type checkpointConversationEntry struct {
 // first, and this holds instructions, which it keeps.
 const checkpointAgentAuthoredHeading = "Agent message"
 
+// checkpointPeerHeading heads another session's message, which nothing asks a
+// compaction to keep verbatim: the fit sheds it like the agent's own replies.
+const checkpointPeerHeading = "Peer session message"
+
 type checkpointMarkdownBlock struct {
 	Heading string
 	Text    string
@@ -46,6 +50,8 @@ func renderCheckpointConversation(entries []checkpointConversationEntry) string 
 	b.WriteString(checkpointConversationHeading + "\n\n")
 	for _, entry := range entries {
 		switch {
+		case entry.AgentAuthored && entry.Role == "agent":
+			b.WriteString("### " + checkpointPeerHeading + "\n\n")
 		case entry.AgentAuthored:
 			b.WriteString("### " + checkpointAgentAuthoredHeading + "\n\n")
 		case entry.Role == "agent":
@@ -314,6 +320,8 @@ func extractMarkdownConversation(text string) []checkpointConversationEntry {
 			entries = append(entries, checkpointConversationEntry{Role: "user", Text: block.Text})
 		case "agent message":
 			entries = append(entries, checkpointConversationEntry{Role: "user", Text: block.Text, AgentAuthored: true})
+		case strings.ToLower(checkpointPeerHeading):
+			entries = append(entries, checkpointConversationEntry{Role: "agent", Text: block.Text, AgentAuthored: true})
 		case "agent", "assistant":
 			entries = append(entries, checkpointConversationEntry{Role: "agent", Text: block.Text})
 		}

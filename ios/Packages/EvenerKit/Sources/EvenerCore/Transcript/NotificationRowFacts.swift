@@ -62,6 +62,9 @@ public struct NotificationRowFacts: Equatable, Sendable {
             } else if let line = excerpt.flatMap(lastLine) {
                 evidence = .output(line)
             }
+        case .session:
+            name = notification.name
+            evidence = notification.message?.nonBlank.map { .report($0.trimmed) }
         case .job:
             name = notification.description ?? notification.intent ?? notification.jobId
             // A delegate's job frame carries its words; a shell job's, its output.

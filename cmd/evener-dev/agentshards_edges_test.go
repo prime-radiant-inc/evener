@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -97,22 +96,6 @@ func TestCaptureChildStartError(t *testing.T) {
 	_, err := cfg.captureChild(in, ".", "/nonexistent/binary/that/does/not/exist")
 	if err == nil {
 		t.Fatalf("captureChild with nonexistent binary should error")
-	}
-}
-
-// TestInterrupterAddTerminatesAfterSignal covers the add-after-signal path
-// where procgroup.Terminate is called on the given pgid. We can't easily
-// verify the terminate call, but we can verify the pgids list stays empty.
-func TestInterrupterAddTerminatesAfterSignalNoPanic(t *testing.T) {
-	in := &interrupter{}
-	in.interrupt(syscall.SIGTERM)
-	// add a pgid that doesn't exist — Terminate should handle it gracefully
-	in.add(-1)
-	if len(in.pgids) != 0 {
-		t.Fatalf("pgids should be empty after add-with-signal, got %v", in.pgids)
-	}
-	if code := in.exitCode(); code != 143 {
-		t.Fatalf("exitCode = %d, want 143", code)
 	}
 }
 

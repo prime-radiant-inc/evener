@@ -556,10 +556,10 @@ ends interrupted and is not run again: its work continues with the user's next
 message. A session whose transcript could not be created at launch has no file
 to retry, so it refuses input until a restart creates one.
 
-**Evidence.** [resumeStoppedSession and repairStoppedTranscript](../../agent/session_fail_closed.go)
-end a stop; `TestAStoppedSessionResumesAfterEveryTranscriptFailure` shows the
-interrupted turn, and `TestAServedSessionWithNoTranscriptFailsClosed` the
-missing file.
+**Evidence.** [retryDisk](../../agent/session_disk_wait.go) and
+[repairStoppedTranscript](../../agent/session_fail_closed.go) end a stop;
+`TestAStoppedSessionResumesAfterEveryTranscriptFailure` shows the interrupted
+turn, and `TestAServedSessionWithNoTranscriptFailsClosed` the missing file.
 
 **Decision.** Once persistence works and the interrupted state is reconciled,
 automatically resume the already-authorized task, including after a prolonged

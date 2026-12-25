@@ -20,6 +20,7 @@ type Execution struct {
 	Mark  string `json:"mark"`
 	At    int64  `json:"at"`
 	Ended bool   `json:"ended"`
+	Until int64  `json:"until"`
 }
 
 // shell is the machine's sh and bash. It knows the few commands the scripted
@@ -72,7 +73,7 @@ func (w *World) shell(p *kernel.Proc) int {
 		}
 	}
 	if ran != nil {
-		ran.Ended = true
+		ran.Ended, ran.Until = true, w.Now().Microseconds()
 	}
 	return status
 }

@@ -22,7 +22,7 @@ type Inputs struct {
 	CWD            string
 	Env            execenv.ExecutionEnvironment
 	LaunchEnv      map[string]string
-	MCPConfigFiles []string
+	MCPConfigFiles []mcpconfig.ConfigFile
 	MCPInline      []string
 	// OverrideConfigFiles and OverrideInline are explicit layers applied after
 	// the inherited ConfigFiles and Inline entries, with files before inline.
@@ -42,7 +42,7 @@ type Inputs struct {
 	// precedence order.
 	TargetServer string
 	// ApproveProject reports whether the user approved the project's
-	// .evener/mcp.json. Nil leaves that layer out.
+	// .evener/mcp.json, or a file its launch settings name. Nil leaves them out.
 	ApproveProject mcpconfig.ProjectApproval
 }
 

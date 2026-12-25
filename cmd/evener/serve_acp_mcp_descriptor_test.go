@@ -112,9 +112,7 @@ func (f *acpMCPFixture) installPiAdapter(mode string) {
 		f.t.Fatal(err)
 	}
 	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run='^TestServeACPWirePeer$' -- '%s'\n", f.exe, mode)
-	if err := os.WriteFile(filepath.Join(bin, "pi-acp"), []byte(script), 0o755); err != nil {
-		f.t.Fatal(err)
-	}
+	writeExecutable(f.t, filepath.Join(bin, "pi-acp"), script)
 	f.installOperatorAgent("pi")
 }
 

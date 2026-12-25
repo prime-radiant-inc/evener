@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	authDirName   = "auth"
+	authDirName   = userdirs.OAuthRecordsDirName
 	schemeDirName = "github-copilot"
 	lockSuffix    = ".lock"
 	authDirMode   = 0o700

@@ -157,7 +157,8 @@ A `cmd/evener-*` directory other than `cmd/evener`, `cmd/evener-hub` and
 `cmd/evener-doctor` is a library package, not a program: it exports a `Run`, and
 a `main` elsewhere dispatches it. The dev tools (tomlcheck, internalcheck,
 fuzzcov, fuzzregistry, transcript-v2-upgrade, the dev binary itself) are
-dispatched by `cmd/evener-dev/bin`; `cmd/evener-migrate` is reached as
+dispatched by `cmd/evener-dev/bin`, and the gates run the dev binary's own
+subcommands through `cmd/evener-dev/gatebin`; `cmd/evener-migrate` is reached as
 `evener migrate`, dispatched by `cmd/evener/main.go`. So
 `go run ./cmd/evener-tomlcheck` fails with "is not a main package"; run
 `go run ./cmd/evener-dev/bin tomlcheck` instead, or the covering `make` target.

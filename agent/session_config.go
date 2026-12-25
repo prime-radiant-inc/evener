@@ -3,10 +3,12 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -184,6 +186,11 @@ type SessionConfig struct {
 	// MCPConfigFiles are paths to .mcp.json files (--mcp-config flag).
 	MCPConfigFiles []string `json:"mcp_config_files,omitempty"`
 
+	// ProjectMCPConfigFiles are the MCPConfigFiles that the project's launch
+	// settings named inside the project (--project-mcp-config flag). They load
+	// only while ApproveProjectMCP accepts their content.
+	ProjectMCPConfigFiles []string `json:"project_mcp_config_files,omitzero"`
+
 	// MCPInline are inline MCP server specs (--mcp flag, format: name:command args...).
 	MCPInline []string `json:"mcp_inline,omitempty"`
 
@@ -199,7 +206,8 @@ type SessionConfig struct {
 	StartupMCPProjectEvidence *mcpconfig.LayerEvidence `json:"-"`
 
 	// ApproveProjectMCP reports whether the user approved the project's
-	// .evener/mcp.json. Nil approves nothing, so its servers are not started.
+	// .evener/mcp.json, or one of ProjectMCPConfigFiles. Nil approves nothing, so
+	// its servers are not started.
 	// Children and restored sessions use the live process's answer.
 	ApproveProjectMCP mcpconfig.ProjectApproval `json:"-"`
 
@@ -238,6 +246,10 @@ type SessionConfig struct {
 	// reach. A start-time property: set once at launch, persisted with the
 	// session, and never changed afterwards.
 	Manager bool `json:"manager,omitempty"`
+	// PeerMessaging offers this session the tools for listing and messaging its
+	// hub's other sessions. The hub decides it at each launch, so it is never
+	// persisted: a resume follows the hub's current switch.
+	PeerMessaging bool `json:"-"`
 
 	// AskResponderAttached says this process answers ask_user questions for a
 	// NonInteractive session (`evener run --ask-responder`), so ask_user is
@@ -689,6 +701,11 @@ func (c SessionConfig) noOneToAsk() bool {
 // serialized. The field set mirrors schema.ConfigSnapshot exactly; the converter
 // round-trip test guards against any field being dropped or misrouted.
 func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
+	projectMCPConfigFiles := c.ProjectMCPConfigFiles
+	if projectMCPConfigFiles == nil && len(c.MCPConfigFiles) > 0 {
+		// Recorded as none. A nil list means nobody recorded it.
+		projectMCPConfigFiles = []string{}
+	}
 	return schema.ConfigSnapshot{
 		MemoryProjectID:             c.MemoryProjectID,
 		DisableMemory:               c.DisableMemory,
@@ -706,6 +723,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		ReasoningEffort:             c.ReasoningEffort,
 		SkillsDirs:                  c.SkillsDirs,
 		MCPConfigFiles:              c.MCPConfigFiles,
+		ProjectMCPConfigFiles:       projectMCPConfigFiles,
 		MCPInline:                   c.MCPInline,
 		PluginDirs:                  c.PluginDirs,
 		SystemPromptFile:            c.SystemPromptFile,
@@ -735,6 +753,30 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 	}
 }
 
+// mcpConfigFiles is MCPConfigFiles for discovery by a session working in env.
+func (c SessionConfig) mcpConfigFiles(env execenv.ExecutionEnvironment) []mcpconfig.ConfigFile {
+	dir := ""
+	if env != nil {
+		dir = env.WorkingDirectory()
+	}
+	return mcpconfig.ConfigFiles(c.MCPConfigFiles, c.ProjectMCPConfigFiles, dir)
+}
+
+// restoredProjectMCPConfigFiles is the ProjectMCPConfigFiles of a session restored
+// in dir with cfg from its snapshot. A snapshot that does not record who named its
+// files gets every one that lies in the project. userFiles are the ones the user
+// names now, which are theirs.
+func restoredProjectMCPConfigFiles(cfg SessionConfig, dir string, userFiles []string) []string {
+	files := slices.Clone(cfg.ProjectMCPConfigFiles)
+	if files == nil && len(cfg.MCPConfigFiles) > 0 {
+		files = slices.Clone(cfg.MCPConfigFiles)
+		if project, err := identifier.ResolveProject(dir); err == nil {
+			files = identifier.PathsInProject(project, files)
+		}
+	}
+	return slices.DeleteFunc(files, func(path string) bool { return slices.Contains(userFiles, path) })
+}
+
 // configFromSnapshot rebuilds a SessionConfig from its persisted wire fields.
 // Engine-only fields (StateDir, ResolveProfile, retry policy, spawn linkage,
 // test hooks) are not persisted and are left zero for the caller to repopulate —
@@ -759,6 +801,7 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		ReasoningEffort:             s.ReasoningEffort,
 		SkillsDirs:                  s.SkillsDirs,
 		MCPConfigFiles:              s.MCPConfigFiles,
+		ProjectMCPConfigFiles:       s.ProjectMCPConfigFiles,
 		MCPInline:                   s.MCPInline,
 		PluginDirs:                  s.PluginDirs,
 		SystemPromptFile:            s.SystemPromptFile,
