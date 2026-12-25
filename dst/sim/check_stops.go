@@ -38,9 +38,25 @@ func (r *Runner) checkStops() {
 			waited := slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 				return s.Marker == p.Marker && time.Duration(s.At)*time.Microsecond < stop-2*time.Second
 			})
-			if waited && r.calm(stop, 10*time.Second, at-stop) {
+			if waited && !r.startsAfterStop(p, stop) && r.calm(stop, 10*time.Second, at-stop) {
 				r.W.fault("unheeded", fmt.Sprintf("message %s began %v after Stop, though nobody had asked for more", p.Marker, at-stop))
 			}
 		}
 	}
+}
+
+// startsAfterStop reports whether a question to the model is that of a start
+// with nothing parked ahead of it, which runs once the Stop is done
+// (docs/product/session-input.md). Only programs start a turn while another
+// one runs; the apps queue a message then.
+func (r *Runner) startsAfterStop(p *Call, stop time.Duration) bool {
+	i := slices.IndexFunc(r.Sent, func(s *Submission) bool { return s.Marker == p.Marker })
+	if i < 0 || r.Sent[i].Client != "peer" || r.Sent[i].Mode != "" && r.Sent[i].Mode != "start" {
+		return false
+	}
+	return !slices.ContainsFunc(r.Sent[:i], func(s *Submission) bool {
+		return s.Chat == r.Sent[i].Chat && s.Taken && s.Withdrawn == "" && !slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool {
+			return slices.Contains(c.Users, s.Marker) && time.Duration(c.At)*time.Microsecond < stop
+		})
+	})
 }
