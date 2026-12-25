@@ -9,7 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/internal/testwait"
 )
 
 func loadStoredJobs(t *testing.T, jm *jobManager) map[string]*jobstore.JobRecord {
@@ -187,15 +186,7 @@ func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
 				}()
 				clk.BlockUntil(path.timer)
 				clk.Advance(time.Second)
-				var res shellResult
-				// TRIPWIRE: the launch must finish once its timer fires; this only
-				// trips if a fault leaves it waiting on a job nobody discards.
-				select {
-				case res = <-result:
-				case <-time.After(30 * time.Second):
-					t.Fatal("runShell did not return after its start could not be recorded")
-				}
-
+				res := receiveShellResult(t, result)
 				if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" {
 					t.Fatalf("result = %+v, want failed/start_failed with no job", res)
 				}
@@ -206,12 +197,7 @@ func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
 						t.Fatalf("journaled jobs = %+v, want none", recs)
 					}
 				default:
-					testwait.Until(t, "the job to be recorded as failed", func() bool {
-						for _, rec := range loadStoredJobs(t, jm) {
-							return rec.Status == jobstore.StatusFailed && rec.Reason == "forward_failed" && runningJobCount(jm) == 0
-						}
-						return false
-					})
+					assertSoleJobEndsForwardFailed(t, jm)
 				}
 			})
 		}
@@ -232,12 +218,26 @@ func TestRunShellBackgroundTerminalForwardFaultReportsStartFailed(t *testing.T) 
 	if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
 		t.Fatalf("result = %+v, want failed/start_failed with no job", res)
 	}
-	testwait.Until(t, "the job to be recorded as failed", func() bool {
-		for _, rec := range loadStoredJobs(t, jm) {
-			return rec.Status == jobstore.StatusFailed && rec.Reason == "forward_failed" && runningJobCount(jm) == 0
+	assertSoleJobEndsForwardFailed(t, jm)
+}
+
+// assertSoleJobEndsForwardFailed waits for the one journaled job to finish and
+// checks that it was recorded as failed to forward and is no longer running.
+func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobManager) {
+	t.Helper()
+	recs := loadStoredJobs(t, jm)
+	if len(recs) != 1 {
+		t.Fatalf("journaled jobs = %+v, want one", recs)
+	}
+	for jobID := range recs {
+		waitForShellDone(t, jm, jobID)
+		if rec := loadShellRecord(t, jm, jobID); rec.Status != jobstore.StatusFailed || rec.Reason != "forward_failed" {
+			t.Fatalf("record = %+v, want failed/forward_failed", rec)
 		}
-		return false
-	})
+	}
+	if n := runningJobCount(jm); n != 0 {
+		t.Fatalf("running jobs = %d, want none", n)
+	}
 }
 
 // A process exit and the runtime limit can land together. Whichever order the
@@ -270,7 +270,7 @@ func TestRunShellRuntimeLimitDecidesAnExitThatRacesIt(t *testing.T) {
 		}()
 		clk.BlockUntil(1)
 		clk.Advance(time.Second)
-		assertStoppedByRuntimeLimit(t, jm, <-result)
+		assertStoppedByRuntimeLimit(t, jm, receiveShellResult(t, result))
 	})
 }
 
@@ -309,8 +309,8 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 			defer close(done)
 			jm.finalizeKeptSyncUntilDurable(run, jobstore.StatusFailed, "retry", nil)
 		}()
-		// TRIPWIRE: the first failed write must leave the retry waiting on the
-		// backoff; finishing early or never waiting means it gave up.
+		// The first failed write must leave the retry waiting on the backoff;
+		// finishing first means it gave up.
 		waiting := make(chan struct{})
 		go func() {
 			clk.BlockUntil(1)
@@ -320,11 +320,9 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		case <-waiting:
 		case <-done:
 			t.Fatal("finalizeKeptSyncUntilDurable returned instead of retrying after a failed write")
-		case <-time.After(30 * time.Second):
-			t.Fatal("finalizeKeptSyncUntilDurable never waited to retry a failed write")
 		}
 		clk.Advance(shellFinalizeBackoff(0))
-		<-done
+		waitForTestSignal(t, done, "the retried finish to be recorded")
 		if rec := loadShellRecord(t, jm, run.rec.JobID); rec.Status != jobstore.StatusFailed || rec.Reason != "retry" {
 			t.Fatalf("record = %+v, want failed/retry", rec)
 		}
@@ -344,13 +342,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 			defer close(returned)
 			jm.finalizeKeptSyncUntilDurable(run, jobstore.StatusFailed, "closed", nil)
 		}()
-		// TRIPWIRE: the retry loop must stop on its own once the store is closed;
-		// this only fires if it keeps retrying forever.
-		select {
-		case <-returned:
-		case <-time.After(30 * time.Second):
-			t.Fatal("finalizeKeptSyncUntilDurable kept retrying against a closed store")
-		}
+		waitForTestSignal(t, returned, "the retry to stop on a closed store")
 		jm.discardDelayedShell(run)
 	})
 }
