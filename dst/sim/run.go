@@ -581,6 +581,15 @@ func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool,
 	return taken, why
 }
 
+// startLeft reports whether a start of this client has made no session, so that
+// its form may still hold the message although it is not in front.
+func (r *Runner) startLeft(c *Client) bool {
+	return slices.ContainsFunc(r.Sent, func(x *Submission) bool {
+		chat := r.Chats[x.Chat]
+		return x.Client == c.ID && x.Taken && x.Withdrawn == "" && chat != nil && chat.ID == "" && chat.First == x.Marker
+	})
+}
+
 func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	x := &Submission{Marker: markerOf(s.Text), Client: s.On, Chat: s.Chat, Mode: s.Mode, At: r.W.Now().Microseconds(), text: s.Text}
 	attach(action, s.Text)
@@ -588,6 +597,9 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 	if c == nil || !c.Running() {
 		x.Why = "the client is not running"
 		return
+	}
+	if v := c.Look(); action["do"] == "start" && v != nil && v.Starting == nil && r.startLeft(c) {
+		r.act(c, map[string]any{"do": "form"})
 	}
 	if held := r.pressAgain(c, action["do"] == "start", x.Marker); held != "" {
 		x.Why = "the box still holds " + held
