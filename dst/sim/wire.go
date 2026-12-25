@@ -185,7 +185,7 @@ func (w *World) told(data []byte) {
 var said = regexp.MustCompile(`[md][0-9]+\.[0-9]+#[0-9]+|call_[md][0-9]+(?:_[0-9]+){3}`)
 
 // goalState finds a goal and what became of it in a message from the hub.
-var goalState = regexp.MustCompile(`"goal":\{"objective":"(g[0-9]+) [^"]*","status":"(\w+)"`)
+var goalState = regexp.MustCompile(`"goal":\{[^{}]*?"objective":"(g[0-9]+) [^"]*"[^{}]*?"status":"(\w+)"`)
 
 // Shown is something that a client was told is recorded.
 type Shown struct {

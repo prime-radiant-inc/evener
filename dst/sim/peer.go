@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"simrt"
+	"slices"
 	"time"
 
 	"github.com/coder/websocket"
@@ -55,6 +56,9 @@ func (r *Runner) call(method string, params map[string]any, done func(outcome st
 				w.After(0, func() { done(outcome, result) })
 			}
 		}()
+		if v := r.versions; v != nil { // whoever writes a program writes it for the hub that there is
+			v.running[r.peer.Proc] = slices.DeleteFunc(slices.Clone(v.hub()), func(n string) bool { return n != protocol })
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		ws, _, err := websocket.Dial(ctx, "ws"+w.origin()[len("http"):]+"/rpc", &websocket.DialOptions{

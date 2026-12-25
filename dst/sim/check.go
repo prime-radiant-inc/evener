@@ -145,7 +145,7 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 		order := slices.Clone(w.Clients)
 		slices.Reverse(order) // the unused ones come first
 		for _, x := range order {
-			id := x.ID
+			id, unused := x.ID, x.ID == freshOf(x)
 			v := views[id]
 			if v == nil || v.Open == nil || v.Open.Ref != r.refOf(c) {
 				w.fault("disagree", fmt.Sprintf("%s does not show chat %d after opening it", id, c.Slot))
@@ -186,16 +186,24 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 						w.known("tool of an older version", fmt.Sprintf("%s: row %q in chat %d is %s for ever", id, x.Text, c.Slot, x.Status))
 						continue
 					}
+					if c.undone && !unused {
+						w.known("clear undone", fmt.Sprintf("%s: row %q in chat %d is %s for ever", id, x.Text, c.Slot, x.Status))
+						continue
+					}
 					w.fault("stuck", fmt.Sprintf("%s: row %q (%s) in chat %d is %s for ever", id, x.Text, x.Kind, c.Slot, x.Status))
 				}
 			}
-			if id == freshOf(x) {
+			if unused {
 				fresh[id] = p
 				r.compareRecord(c, records[c.Slot], p)
 				continue
 			}
 			f := fresh[freshOf(x)]
 			if f == nil {
+				continue
+			}
+			if c.undone && diffRows(f.Rows, p.Rows) != "" {
+				w.known("clear undone", fmt.Sprintf("%s still shows the conversation that a crash took back in chat %d", id, c.Slot))
 				continue
 			}
 			if p.Title != f.Title {
