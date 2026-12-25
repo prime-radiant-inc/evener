@@ -10,7 +10,7 @@ import "../../../../testing/cloneableBlob";
 import { formatBytes, formatElapsed, type InputItem, WireError } from "@evener/appwire-client";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
@@ -794,6 +794,63 @@ test.each(
   settled.close();
 });
 
+describe("the row of an edit with no answer", () => {
+  const words = "words that may still wait";
+  async function unansweredEdit() {
+    await hydrate(connectFakeClient(), "ref_a");
+    const storage = new MutationOutboxIndexedDB();
+    const input = [{ type: "text", text: words }];
+    const message = {
+      targetRef: "ref_a",
+      threadId: "thr_ref_a",
+      method: "turn/queue",
+      payload: { ref: "ref_a", input },
+      attachments: [],
+      composerText: words,
+      optimisticDisplay: { method: "turn/queue", input },
+    };
+    const cancel = await storage.enqueueIntent(
+      {
+        ...message,
+        method: "turn/cancelQueued",
+        payload: { ref: "ref_a", index: 0, expectedEntryId: "entry_1" },
+        composerText: undefined,
+        optimisticDisplay: { method: "turn/cancelQueued" },
+      },
+      undefined,
+      message,
+    );
+    await storage.markAttempted(cancel.clientMutationId);
+    await storage.markUnknown(cancel.clientMutationId, "blockedUnknown");
+    return storage;
+  }
+  async function showRow() {
+    await refreshPendingTurnsProjection("ref_a");
+    await flushPendingTurnsProjectionForTests();
+    render(<PendingRowStack ref="ref_a" />);
+    const row = screen.getByText(words).closest("li");
+    if (row === null) throw new Error("the words stand in no row");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(within(row).queryByRole("button", { name: "Edit message" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Copy" })).toBeTruthy();
+    return within(row);
+  }
+
+  test("shows the message's words to copy, not to edit", async () => {
+    (await unansweredEdit()).close();
+    await showRow();
+  });
+
+  test("can be dismissed once its conversation has ended", async () => {
+    const storage = await unansweredEdit();
+    await storage.discardCanceledOfInstance("ref_a", "thr_ref_a");
+    fireEvent.click((await showRow()).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    expect(await storage.listRecovery("ref_a")).toEqual([]);
+    storage.close();
+  });
+});
+
 // A Clear that got no answer may have been carried out, so the person decides:
 // Retry sends it again under its own wire id, and Dismiss drops it.
 test("a clear with no answer from a stopped session offers Retry and Dismiss", async () => {
@@ -1057,6 +1114,41 @@ test("a blocked delivery-uncertain row renders its submission's images", async (
   expect(gallery.getAttribute("src")).toContain("data:image/png;base64,AQID");
   const rows = screen.getAllByTestId("user-message-item");
   expect(rows.some((row) => row.textContent?.includes("look at this"))).toBe(true);
+});
+
+// The composer that opened such a message is gone after a reload, and in another
+// tab, so its row is the only way back to the words and pictures.
+test("a message with uncertain delivery can be opened again once the person has edited it", async () => {
+  await hydrate(connectFakeClient(), "ref_a");
+  const storage = new MutationOutboxIndexedDB();
+  const input = [
+    { type: "text", text: "look at this" },
+    { type: "image", mediaType: "image/png", data: "AQID", name: "shot.png" },
+  ];
+  const { clientMutationId } = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    threadId: "thr_ref_a",
+    method: "turn/start",
+    payload: { ref: "ref_a", input },
+    attachments: [{ presentationId: "p1", marker: 1, name: "shot.png", mediaType: "image/png", blob: new Blob() }],
+    composerText: "look at this",
+    optimisticDisplay: { method: "turn/start", input },
+  });
+  await storage.markAttempted(clientMutationId);
+  await storage.markUnknown(clientMutationId, "blockedUnknown");
+  const uncertain = await storage.getOutbox(clientMutationId);
+  if (uncertain === undefined) throw new Error("the message is missing");
+  expect(await storage.editQueuedMessage(uncertain, { stopEpoch: 0 })).toBeDefined();
+  storage.close();
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+
+  render(<PendingRowStack ref="ref_a" />);
+
+  const row = (await screen.findByRole("img")).closest("li");
+  if (row === null) throw new Error("the picture stands in no row");
+  expect(within(row).getByRole("button", { name: "Edit message" })).toBeTruthy();
+  expect(within(row).queryByRole("button", { name: "Copy" })).toBeNull();
 });
 
 // A promotion's optimistic input is the row's text (the restore seam's own

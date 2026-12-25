@@ -43,6 +43,9 @@ func writeDelegateTranscript(t *testing.T, threadID string, texts ...string) str
 
 func newTestThreadHistories(t *testing.T) *threadHistories {
 	t.Helper()
+	// A history writes beside its transcript until it is closed, so the test's
+	// folder has to go after it: cleanups run last in, first out.
+	t.TempDir()
 	r := newThreadHistories(transcriptindex.DefaultCacheCapacity, appoverlay.DefaultBudgetBytes)
 	t.Cleanup(r.close)
 	return r

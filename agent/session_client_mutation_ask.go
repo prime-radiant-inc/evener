@@ -2,9 +2,12 @@ package agent
 
 import (
 	"slices"
+	"strings"
 
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 // clientMutationAskCapture is immutable acceptance evidence. Replacement
@@ -13,6 +16,57 @@ type clientMutationAskCapture struct {
 	BootGeneration string               `json:"boot_generation"`
 	Revision       uint64               `json:"revision"`
 	Resolution     schema.AskResolution `json:"resolution"`
+}
+
+// composedAnswer reports whether a question form composed text.
+func composedAnswer(text string) bool {
+	firstLine, _, _ := strings.Cut(text, "\n")
+	return firstLine == sysmsg.AnswersMarker
+}
+
+// questionReply is what a conversation says of the reply to its newest question.
+type questionReply struct {
+	given bool
+	// unread is the turn of the reply until the model has said something after
+	// it, and ended whether that turn is over all the same.
+	unread string
+	ended  bool
+}
+
+// after follows the conversation by one entry. A Stop and any other message
+// close a question as well, and are no reply to it.
+func (r questionReply) after(turn schema.Turn) questionReply {
+	switch turn.Kind {
+	case schema.TurnToolResults:
+		if slices.ContainsFunc(turn.Message.Content, func(part llm.ContentPart) bool {
+			return part.ToolResult != nil && part.ToolResult.Name == askUserToolName && !part.ToolResult.IsError
+		}) {
+			return questionReply{}
+		}
+	case schema.TurnAssistant:
+		r.unread, r.ended = "", false
+	case schema.TurnCompletion:
+		r.ended = r.ended || r.unread != "" && turn.TurnID == r.unread
+	default:
+		if turnResolvesAskBoundary(turn, nil) && (turn.AskResolution != nil || slices.ContainsFunc(turn.Message.Content, func(part llm.ContentPart) bool {
+			return part.Kind == llm.ContentText && composedAnswer(part.Text)
+		})) {
+			return questionReply{given: true, unread: turn.TurnID}
+		}
+	}
+	return r
+}
+
+// QuestionReplied reports whether the newest question has had the one reply it
+// takes and none is open. A reply that the model never got to, because a failure,
+// a Stop or a crash ended its turn, can be given again, unless recovery runs that
+// turn once more.
+func (s *Session) QuestionReplied() bool {
+	s.mu.Lock()
+	reply := s.conversation.reply
+	open := len(s.askPending) > 0 || s.awaitingAnswer || s.awaitingAnswerTurnID != ""
+	s.mu.Unlock()
+	return reply.given && !open && (!reply.ended || s.turnsPendingWork()[reply.unread])
 }
 
 func captureAskFence(question *appwire.PendingQuestion, state *appwire.PendingAskState, expected *uint64, generation string) (clientMutationAskCapture, error) {

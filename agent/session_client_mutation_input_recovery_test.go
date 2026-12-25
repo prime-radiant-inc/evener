@@ -147,46 +147,62 @@ func TestHeadlessRecoverySettlesUnconfirmedStart(t *testing.T) {
 	}
 }
 
-func TestHeadlessRecoveryPreDispatchStartSettlesInterrupted(t *testing.T) {
+func TestHeadlessRecoveryReturnsUnrecordedClaimedStart(t *testing.T) {
 	t.Parallel()
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
-	actor := schema.SessionActor{Kind: "human"}
-
-	predispatch := acceptHeadlessStart(t, store, "start-predispatch", "never recorded", false)
-	preClaim, ok, err := store.ClaimNextTurn(false)
-	if err != nil || !ok || preClaim.TurnID != predispatch.Turn.ID {
-		t.Fatalf("claim predispatch = %+v ok=%t err=%v", preClaim, ok, err)
-	}
-
+	accepted := acceptHeadlessStart(t, store, "start", "never recorded", false)
 	reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovery, err := reopened.RecoverTranscribed(HeadlessTranscriptIndex{})
-	if err != nil {
-		t.Fatalf("RecoverTranscribed: %v", err)
+	waiting := reopened.store.snapshot()
+	// However often an owner dies in this moment, it leaves the start as it was
+	// accepted.
+	for range 2 {
+		claim, ok, err := reopened.ClaimNextTurn(false)
+		if err != nil || !ok || claim.TurnID != accepted.Turn.ID {
+			t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+		}
+		if reopened, err = NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{}); err != nil {
+			t.Fatal(err)
+		}
+		recovery, err := reopened.RecoverTranscribed(HeadlessTranscriptIndex{})
+		if err != nil {
+			t.Fatalf("RecoverTranscribed: %v", err)
+		}
+		if len(recovery.Outcomes) != 0 {
+			t.Fatalf("recovery outcomes = %+v, want none for a start that was not sent", recovery.Outcomes)
+		}
+		left := reopened.store.snapshot()
+		if !reflect.DeepEqual(left.PendingExecutions, waiting.PendingExecutions) || !reflect.DeepEqual(left.Journal, waiting.Journal) ||
+			!reflect.DeepEqual(left.BudgetReservations, waiting.BudgetReservations) || left.AcceptedTurns != waiting.AcceptedTurns {
+			t.Fatalf("after recovery the store holds %+v, want the start as it was accepted: %+v", left, waiting)
+		}
 	}
-	if len(recovery.Outcomes) != 1 {
-		t.Fatalf("recovery outcomes = %+v, want the predispatch start", recovery.Outcomes)
-	}
-	preOutcome := recovery.Outcomes[0]
-	if preOutcome.TurnID != predispatch.Turn.ID || preOutcome.ClientMutationID != "start-predispatch" ||
-		preOutcome.Status != "interrupted" || preOutcome.WriteUserText != "never recorded" {
-		t.Fatalf("predispatch outcome = %+v, want interrupted with the user text to record", preOutcome)
-	}
-	if _, pending := reopened.QueueProjection(); len(pending) != 0 {
-		t.Fatalf("pending after recovery = %+v, want none", pending)
-	}
-	preReplay, err := reopened.AcceptTurnStart(appwire.TurnStartParams{
-		ClientMutationID:   "start-predispatch",
+	replay, err := reopened.AcceptTurnStart(appwire.TurnStartParams{
+		ClientMutationID:   "start",
 		ExpectedInstanceID: headlessSessionID,
 		Input:              headlessTextInput("never recorded"),
-	}, actor, false)
+	}, schema.SessionActor{Kind: "human"}, false)
 	if err != nil {
-		t.Fatalf("replay predispatch start: %v", err)
+		t.Fatalf("replay start: %v", err)
 	}
-	if preReplay.Turn.Status != appwire.TurnStatusInterrupted {
-		t.Fatalf("replayed predispatch start = %+v, want interrupted", preReplay)
+	if replay.Turn.ID != accepted.Turn.ID || replay.Turn.Status != appwire.TurnStatusInProgress ||
+		replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
+		t.Fatalf("replayed start = %+v, want the waiting turn %q", replay, accepted.Turn.ID)
+	}
+	again, ok, err := reopened.ClaimNextTurn(false)
+	if err != nil || !ok || again.TurnID != accepted.Turn.ID || again.Text != "never recorded" {
+		t.Fatalf("claim after recovery = %+v ok=%t err=%v, want the same turn", again, ok, err)
+	}
+	if err := reopened.IncorporateClaim(again); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.CompleteTurn(again, "terminal"); err != nil {
+		t.Fatal(err)
+	}
+	if extra, ok, err := reopened.ClaimNextTurn(false); err != nil || ok {
+		t.Fatalf("a second claim after recovery = %+v ok=%t err=%v, want none", extra, ok, err)
 	}
 }
 
@@ -246,10 +262,10 @@ func TestHeadlessRecoveryCompletedTranscriptFinalizesWithoutOutcome(t *testing.T
 	}
 }
 
-// A start that no owner had claimed is no part of the turn its owner died in. It
-// runs once, in the order of acceptance, unless a Stop named it or parked what
-// is ahead of it.
-func TestHeadlessRecoveryLeavesAnUnclaimedStartWaiting(t *testing.T) {
+// A start that never reached the transcript was not sent, whether its owner had
+// claimed it or not. It runs once, in the order of acceptance, unless a Stop
+// named it or parked what is ahead of it.
+func TestHeadlessRecoveryLeavesAnUnrecordedStartWaiting(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T, store *HeadlessClientMutationStore, id string) string {
 		t.Helper()
@@ -302,6 +318,16 @@ func TestHeadlessRecoveryLeavesAnUnclaimedStartWaiting(t *testing.T) {
 				start(t, store, "running")
 				claim(t, store)
 				start(t, store, "first")
+				return nil
+			},
+			runs: []string{"running", "first"},
+		},
+		"claimed, named by a Stop, and never recorded": {
+			leave: func(t *testing.T, store *HeadlessClientMutationStore) map[string]string {
+				start(t, store, "running")
+				claimed := claim(t, store)
+				start(t, store, "first")
+				armStopFence(t, store, "stop", claimed.TurnID)
 				return nil
 			},
 			settled: []string{"running interrupted"},
@@ -417,6 +443,15 @@ func TestHeadlessRecoveryKeepsTheInputAReaderIsShown(t *testing.T) {
 			queue(t, store, "queued")
 			return "start", accepted.Turn.ID
 		},
+		"a start that its owner had claimed": func(t *testing.T, store *HeadlessClientMutationStore) (string, string) {
+			acceptHeadlessStart(t, store, "start", "work", false)
+			claim, ok, err := store.ClaimNextTurn(false)
+			if err != nil || !ok {
+				t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+			}
+			queue(t, store, "queued")
+			return "start", claim.TurnID
+		},
 		"a queued message": func(t *testing.T, store *HeadlessClientMutationStore) (string, string) {
 			queue(t, store, "queued")
 			return "queued", ""
@@ -458,6 +493,49 @@ func TestHeadlessRecoveryKeepsTheInputAReaderIsShown(t *testing.T) {
 			}
 			if next, ok, err := reopened.ClaimNextTurn(false); err != nil || !ok || next.ClientMutationID != id || turnID != "" && next.TurnID != turnID {
 				t.Fatalf("the next to run is %+v ok=%t err=%v, want %q as turn %q", next, ok, err, id, turnID)
+			}
+		})
+	}
+}
+
+// A Stop that ended a start before it was sent decides how its turn ends. How
+// much of the message the owner had recorded by then does not: the transcript can
+// hold the message while the journal's note of that was refused.
+func TestHeadlessRecoveryKeepsAStoppedStartStopped(t *testing.T) {
+	t.Parallel()
+	const id = "stopped"
+	for name, recorded := range map[string]bool{"message recorded": true, "message not recorded": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+			acceptHeadlessStart(t, store, id, "work", false)
+			claim, ok, err := store.ClaimNextTurn(false)
+			if err != nil || !ok {
+				t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+			}
+			if _, err := store.InterruptTurn(appwire.TurnInterruptParams{ClientMutationID: "stop"}, HeadlessInterruptSample{}); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if pending := loadHeadlessSnapshot(t, stateDir).PendingExecutions[id]; pending.ExecutionState != appwire.PendingMutationEnded {
+				t.Fatalf("setup: the stopped start is %+v, want it ended and owed its record", pending)
+			}
+			index := HeadlessTranscriptIndex{}
+			if recorded {
+				index.Turns = map[string]HeadlessTranscriptTurn{id: {TurnID: claim.TurnID, StableTurnID: claim.TurnID, User: true}}
+			}
+			reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovery, err := reopened.RecoverTranscribed(index)
+			if err != nil {
+				t.Fatalf("RecoverTranscribed: %v", err)
+			}
+			if len(recovery.Outcomes) != 1 || recovery.Outcomes[0].TurnID != claim.TurnID || recovery.Outcomes[0].Status != "interrupted" {
+				t.Errorf("recovery outcomes = %+v, want the start's turn interrupted", recovery.Outcomes)
+			}
+			if record := loadHeadlessSnapshot(t, stateDir).Journal[id]; record.ExecutionState != "interrupted" {
+				t.Errorf("the start's journal record is %q, want it interrupted", record.ExecutionState)
 			}
 		})
 	}

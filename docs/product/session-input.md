@@ -31,6 +31,10 @@ ancestor names the ancestor's scratch: the descendant's session-scoped document
 read cannot serve it, and the row shows the file as a non-opening marker rather
 than a control that would open an unreadable document.
 
+A stored file and the folders made for it are on the disk before the message
+that names it is recorded. A power cut cannot keep the message and lose the
+file, unless the system empties its temporary folder at boot.
+
 Hub ingress enforces the shared attachment caps before anything is forwarded or
 spawned: at most 8 attachment items, 8 MiB per image, 20 MiB per file and
 cumulatively across files, and 64 MiB across all attachments. File input is a
@@ -116,13 +120,22 @@ send) is told that the session is busy, and its sender decides when to ask
 again. A question takes one reply: of two clients that answer it, the first
 answers, and the reply of the other goes back to its composer instead of running
 as a second message. A reply is a start whose text a question form composed (its
-first line is `[answers]`) or that names the revision of the open questions; it
-is refused while another start waits to answer or runs with the answer, and the
-second kind also when the open questions are no longer the ones it names. Any
-other text sent at that moment is an ordinary message and runs next. A message
-that was queued before the question can run while it is open. It is no answer:
-the reply that meets its turn is accepted and runs after it. The turn
-limit of a session and a Stop that is being carried out refuse every start.
+first line is `[answers]`) or that names the revision of the open questions. It
+is refused while the start of another reply waits, and once another reply has
+run until the session asks again; the second kind also when the open questions
+are no longer the ones it names. A reply that the model never got to, because
+its turn failed or was stopped, does not count: the same answer can be given
+again. A turn that goes on by itself, after a crash or once a full disk has
+room, still holds its reply. Any other text is an ordinary message and runs
+next. It is no answer, whether it was sent before the question or after it: a
+reply that meets it, waiting or running, is accepted and runs behind it,
+although the clients stop showing the question once the message runs. The words
+of a refused reply wait with the refused messages. The composer takes them
+without the `[answers]` line, so sent from there they are an ordinary message;
+[while its question is open on Android](session-questions.md) they are the whole
+reply again.
+The turn limit of a session and a Stop that is being carried out refuse every
+start.
 
 A message sent to a stopped session wakes it, whether it was sent as a start, a
 queued message or a steer: a client may still show a turn whose daemon has just
@@ -148,8 +161,8 @@ or another request took first is not sent twice, and no other message is steered
 in its place: a drain or promote that finds nothing left is applied with nothing
 to do and releases no hold. A drain is refused when the queue the client saw was
 empty and it brings no words of its own, and a promote when it names a message
-this session never queued. Cancel is refused when the message no longer stands
-where the client saw it.
+this session never queued. Cancel takes out the message it names, wherever that
+stands now, and is refused once the message has left the queue.
 
 Accepted input needs no further message to run. When a daemon crashes with some
 of it left, the hub
@@ -175,9 +188,10 @@ session's news for its idle delegates wait with them, and the retry that would
 pass that news on does not wake the session. A start that waits behind a parked
 message or a person's parked steer waits with it until the hold is released, or
 until nothing parked is left ahead of it. A start with nothing parked ahead of it
-runs once the Stop is done. A fresh start, queue, steer, drain or promote clears
-both holds and wakes the session for what waited; removing one queued entry does
-not. Holds survive worker exit, Stop timeout and harness
+runs once the Stop is done. A turn begun by a notice, such as the end of a
+background job, leaves parked steers alone. A fresh start, queue, steer, drain or
+promote clears both holds and wakes the session for what waited; removing one
+queued entry does not. Holds survive worker exit, Stop timeout and harness
 failure. An admitted Stop keeps durable ownership until it completes even if the
 requesting client disconnects, so a retry reports the recorded receipt as
 replayed. A harness failure retires the generation without setting a hold, so
@@ -186,6 +200,28 @@ failed turn is never replayed automatically. ACP task reminders and human-note
 edits use the same steering rail, with daemon-sourced task steering rows
 carrying their `steeringKind` and user-sourced note steering carrying
 `source: user`.
+
+A Stop also ends the `turn/start` the daemon accepted a moment before, when the
+conversation does not hold its message yet. The message then stands in the
+conversation at its place, as a turn that was stopped, the same as when the Stop
+comes a moment later. It does not run, and it does not go back to the queue: the
+Stop was aimed at it, and a held message would run before the person's next one.
+A queued message that a turn had taken and not recorded does go back to the front
+of the queue, held.
+
+The daemon records the stopped message once its turn has unwound, before it runs
+or records anything else, and a resume does it from the journal when the daemon
+died first. The receipt of the message says `interrupted` from the moment the
+Stop returns. Until the record stands the journal keeps the words the way it
+keeps those of a start that failed, and `pendingMutations` carries them with
+`executionState` `failureRecording`: every client shows that they did not run,
+not that they are on their way or waiting. A disk that refuses the record holds
+up neither the Stop nor the opening of the session. The daemon tries again as it
+does for its other owed records. Everything sent since waits behind the message,
+and so does what the session starts by itself: a wake and the next step of a goal
+come again once the disk has taken it, and input that another part of the daemon
+hands in goes back to it with the error. A Stop pressed while the record is
+written stops the next message, not the one that has ended.
 
 Every client shows the same waiting inputs, whether it was open when they
 changed or opens later. The daemon keeps the accepted inputs no turn has
@@ -210,7 +246,11 @@ steer that takes waiting messages is then one message with every word it brings.
 What the session says it holds under an id is the message, also on the client
 that sent it, whose own copy of a steer holds only the words typed with it. The
 own copy stands alone until the session names the message, and afterwards adds
-only what the session leaves out, such as the bytes of a photo.
+only what the session leaves out, such as the bytes of a photo. The steer's
+receipt already says which waiting messages it took. From then on each of them
+shows as on its way beside the own copy, with no queue actions, and all of them
+become the one message as soon as the session names the steer. A steer sent
+without words has no row of its own beside them.
 
 While no daemon runs the session, the hub answers a read from the saved journal,
 so what waits stays on every screen until the next daemon takes it. When the

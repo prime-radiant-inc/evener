@@ -1196,21 +1196,21 @@ func TestClientMutationProjectionNilStore(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// recoverClientMutationFailures nil session
+// recordOwedClientInputs nil session
 // ---------------------------------------------------------------------------
 
-func TestRecoverClientMutationFailuresNil(t *testing.T) {
+func TestRecordOwedClientInputsNil(t *testing.T) {
 	t.Parallel()
 	var s *Session
-	if err := s.recoverClientMutationFailures(true); err != nil {
+	if _, err := s.recordOwedClientInputs(true); err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
 }
 
-func TestRecoverClientMutationFailuresNilStore(t *testing.T) {
+func TestRecordOwedClientInputsNilStore(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	if err := s.recoverClientMutationFailures(true); err != nil {
+	if _, err := s.recordOwedClientInputs(true); err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
 }

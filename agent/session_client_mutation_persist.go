@@ -123,11 +123,12 @@ func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessio
 	if err != nil {
 		return appwire.QueueState{}, nil, err
 	}
-	// A failed input keeps its execution until its failure is recorded too. A
-	// resume records the failure and never runs the input.
+	// A failed input keeps its execution until its failure is recorded too. One
+	// whose words the transcript does not hold is reported as input that ended:
+	// a resume records it and never runs it.
 	maps.DeleteFunc(snapshot.PendingExecutions, func(id string, pending appwire.PendingMutation) bool {
 		turnID, ok := incorporated[id]
-		return pending.ExecutionState == "failureRecording" || ok && turnID == pending.TurnID
+		return ok && turnID == pending.TurnID
 	})
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, nil
@@ -215,8 +216,9 @@ func readSettledClientMutationSnapshot(ctx context.Context, stateDir, sessionID 
 	if err := reconcileClientMutationsWithTranscript(&snapshot, incorporated, steeringOutcome); err != nil {
 		return clientMutationSnapshot{}, nil, err
 	}
-	// The input a Stop ended never runs, so it is not waiting. The steers and
-	// claims the transcript decides are already settled above.
+	// The input a Stop ended never runs; a start among it is still owed its
+	// record. The steers and claims the transcript decides are already settled
+	// above.
 	unrecorded := func(string) string { return "" }
 	if _, err := finalizeClientMutationInterrupt(&snapshot, sessionID, unrecorded, nil); err != nil {
 		return clientMutationSnapshot{}, nil, err

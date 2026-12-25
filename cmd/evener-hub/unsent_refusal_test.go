@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -30,9 +31,7 @@ type stoppedThenResumedSource struct {
 	thread    appwire.Thread
 	reads     int
 	readErr   error
-	confirmed func() // runs once, behind the read that confirms a resume
 	answer    error
-	answers   []error // one per mutation, before answer
 	sent      []string
 	afterSent func()
 }
@@ -44,10 +43,6 @@ func (s *stoppedThenResumedSource) ReadThread(context.Context, appwire.ThreadRea
 		return appwire.ThreadReadResponse{}, appwire.SessionUnavailable("no daemon")
 	}
 	s.reads++
-	if confirmed := s.confirmed; confirmed != nil {
-		s.confirmed = nil
-		defer confirmed()
-	}
 	if s.readErr != nil && s.reads > 1 {
 		return appwire.ThreadReadResponse{}, s.readErr
 	}
@@ -64,11 +59,6 @@ func (s *stoppedThenResumedSource) take(method string) error {
 	s.sent = append(s.sent, method)
 	if s.afterSent != nil {
 		s.afterSent()
-	}
-	if len(s.answers) > 0 {
-		err := s.answers[0]
-		s.answers = s.answers[1:]
-		return err
 	}
 	return s.answer
 }
@@ -244,48 +234,95 @@ func TestClearFailureBehindTheSendStaysUnknown(t *testing.T) {
 	}
 }
 
-// The first attempt went out and lost its daemon. A refusal of the second one
-// says nothing about the first.
-func TestClearRefusedAfterALostFirstAttemptStaysUnknown(t *testing.T) {
+// A daemon can carry a Clear out and be gone before its answer arrives. The
+// second offer reaches the journal, and a client that never offers it again
+// still learns that the session was cleared.
+func TestClearWhoseAnswerWasLostIsOfferedOnceMore(t *testing.T) {
 	cfg, sources, source := stoppedSessionHub(t)
 	source.running = true
 	source.thread.Evener.Capabilities.Clear = true
-	source.answers = []error{appwire.SessionUnavailable("response lost")}
-	source.afterSent = func() { source.thread.Evener.Capabilities.Clear = false }
-	wantOutcome(t, clearStoppedSession(t, cfg, sources), appwire.MutationOutcomeUnknown, appwire.RetryDispositionBlocked)
+	source.answer = lostAnswer()
+	source.afterSent = func() {
+		source.running = false
+		source.thread.Evener.InstanceID = "replacement"
+		source.thread.Evener.Capabilities.Clear = false
+		source.afterSent = func() { source.answer = nil }
+	}
+	if err := clearStoppedSession(t, cfg, sources); err != nil {
+		t.Fatal(err)
+	}
+	if len(source.sent) != 2 {
+		t.Errorf("sent = %v, want the Clear twice", source.sent)
+	}
 }
 
-// The first attempt went out and lost its daemon, so whatever stops the second
-// one before its send leaves the outcome unknown.
-func TestRetryStoppedBeforeItsSendSettlesNoLostFirstAttempt(t *testing.T) {
+// Whatever stops the second offer says nothing about the first.
+func TestClearWhoseAnswerWasLostStaysUnknownWhenTheSecondOfferFails(t *testing.T) {
 	for name, stop := range map[string]func(*appsource.Registry, *stoppedThenResumedSource){
-		"the source is gone": func(sources *appsource.Registry, _ *stoppedThenResumedSource) {
-			sources.Remove(appwire.LocalSourceID)
-		},
-		"the read breaks off": func(_ *appsource.Registry, source *stoppedThenResumedSource) {
-			source.readErr = errors.New("read broke off")
+		"answer lost again": func(*appsource.Registry, *stoppedThenResumedSource) {},
+		"clear is withheld": func(_ *appsource.Registry, source *stoppedThenResumedSource) {
+			source.thread.Evener.Capabilities.Clear = false
 		},
 		"the read is refused": func(_ *appsource.Registry, source *stoppedThenResumedSource) {
 			source.readErr = appwire.ResourceNotFound("no such session")
 		},
+		"the source is gone": func(sources *appsource.Registry, _ *stoppedThenResumedSource) {
+			sources.Remove(appwire.LocalSourceID)
+		},
 	} {
-		for method := range unreadMutations(hubcore.WebConfig{}, nil) {
-			t.Run(name+"/"+method, func(t *testing.T) {
-				cfg, sources, source := stoppedSessionHub(t)
-				source.running = true
-				source.thread = restingThread(source.thread)
-				capabilities := &source.thread.Evener.Capabilities
-				capabilities.AskFence, capabilities.SharedNotes = true, true
-				source.answers = []error{appwire.SessionUnavailable("response lost")}
-				source.afterSent = func() { source.confirmed = func() { stop(sources, source) } }
-				err := unreadMutations(cfg, sources)[method](t.Context())
-				if len(source.sent) != 1 {
-					t.Fatalf("sent = %v, error %v", source.sent, err)
-				}
-				wantOutcome(t, err, appwire.MutationOutcomeUnknown, appwire.RetryDispositionBlocked)
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			cfg, sources, source := stoppedSessionHub(t)
+			source.running = true
+			source.thread.Evener.Capabilities.Clear = true
+			source.answer = lostAnswer()
+			source.afterSent = func() { stop(sources, source) }
+			wantOutcome(t, clearStoppedSession(t, cfg, sources), appwire.MutationOutcomeUnknown, appwire.RetryDispositionAutomatic)
+		})
 	}
+}
+
+// lostAnswer is what a source reports for a mutation that it sent without
+// getting an answer.
+func lostAnswer() error {
+	return appwire.WireError{Code: appwire.CodeInternalError, Message: "response lost", Data: appwire.ErrorData{
+		EvenerErrorInfo:  appwire.ErrorMutationOutcomeUnknown,
+		ClientMutationID: unsentMutation,
+		MutationOutcome:  appwire.MutationOutcomeUnknown,
+		RetryDisposition: appwire.RetryDispositionAutomatic,
+	}}
+}
+
+// A daemon on its way out refuses every read. The next offer resumes the
+// session, so the Clear is not refused for good.
+func TestClearThatMeetsADepartingDaemonIsLeftToBeSentAgain(t *testing.T) {
+	for name, running := range map[string]bool{"at once": true, "after a resume": false} {
+		t.Run(name, func(t *testing.T) {
+			cfg, sources, source := stoppedSessionHub(t)
+			source.running = running
+			if running {
+				source.reads = 1 // the next read is refused
+			}
+			source.readErr = asReceived(t, appwire.LifecycleUnavailable("retiring"))
+			wantOutcome(t, clearStoppedSession(t, cfg, sources), appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+			if len(source.sent) != 0 {
+				t.Errorf("sent = %v", source.sent)
+			}
+		})
+	}
+}
+
+// asReceived is wire as a client decodes it.
+func asReceived(t *testing.T, wire appwire.WireError) appwire.WireError {
+	t.Helper()
+	encoded, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var received appwire.WireError
+	if err := json.Unmarshal(encoded, &received); err != nil {
+		t.Fatal(err)
+	}
+	return received
 }
 
 // unreadMutations sends each message, note and link mutation whose gate reads

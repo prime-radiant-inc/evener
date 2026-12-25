@@ -22,6 +22,9 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
         /// a Stop parked it or the session shut down: it goes with the next
         /// turn.
         case nextTurn
+        /// Its turn ended, by a Stop or a failure, before the conversation held
+        /// it: it never runs.
+        case ended
         /// It went out and no answer came back.
         case uncertain
     }
@@ -52,7 +55,7 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     public var awaitsHistory = false
 
     /// Whether the person can do anything about it.
-    var hasDecision: Bool { awaitsHistory || (state != .sending && state != .nextTurn) }
+    var hasDecision: Bool { awaitsHistory || (state != .sending && state != .nextTurn && state != .ended) }
 
     public func images(sessionRoute: String?) -> [AttachmentImage] {
         let images = attachmentItems.filter {
@@ -92,6 +95,10 @@ extension QueueState {
 }
 
 extension PendingMutation {
+    /// Whether its turn ended, by a Stop or a failure, before the conversation
+    /// held its message. It never runs; the session still has to record it.
+    var hasEnded: Bool { executionState == "failureRecording" }
+
     /// The message this mutation brings, whichever client sent it, as the
     /// session holds it: in its queue, whose entries are `listed` (nil when the
     /// queue does not name them all), or outside it. A control brings none.
@@ -102,11 +109,13 @@ extension PendingMutation {
         guard !clientMutationId.isEmpty, let kind = PendingInput.Kind(method: method) else { return nil }
         let left = !queueEntryIds.isEmpty && listed?.isDisjoint(with: queueEntryIds) == true
         let attachments = input.compactMap(\.pendingAttachment)
+        let delivery: PendingInput.Delivery =
+            if hasEnded { .ended } else if executionState == "claimed" { .sending } else { kind == .queue && !left ? .queued : .accepted }
         var held = PendingInput(
             id: clientMutationId,
             text: input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n"),
             attachmentCount: attachments.count,
-            delivery: executionState == "claimed" ? .sending : kind == .queue && !left ? .queued : .accepted,
+            delivery: delivery,
             kind: kind
         )
         held.attachmentItems = attachments
@@ -245,6 +254,16 @@ public struct PendingRows: Hashable, Sendable {
         let localIds = Set(pending.map(\.id))
         let locallyPromotedEntries = Set(pending.compactMap(\.promotedEntryId))
         var takenEntries = locallyPromotedEntries
+        // A steer this phone sent took these entries, and the session does not
+        // name it yet: until it does, their rows are the only ones with their
+        // words, on their way with the steer.
+        let named = Set(projected.map(\.clientMutationId))
+        var leaving: [String: PendingRow.State] = [:]
+        for steer in pending where !named.contains(steer.id) {
+            for entry in steer.takenEntryIds where !entry.isEmpty {
+                leaving[entry] = steer.hasTurn(statusType: statusType) ? .sending : .nextTurn
+            }
+        }
         let content = QueuedMessageInputs(projected, local: pending)
         let listed = queue.flatMap { $0.ids.count < $0.depth ? nil : Set($0.ids) }
         var own = pending
@@ -301,11 +320,12 @@ public struct PendingRows: Hashable, Sendable {
             let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
             let attachments = queue.map { $0.imageCount(at: index) + $0.fileCount(at: index) } ?? 0
             let id = "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)"
-            queuedRows.insert(id)
+            let leavingState = leaving[entryId]
+            if leavingState == nil { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
                     id: id,
-                    state: queueState,
+                    state: leavingState ?? queueState,
                     text: text,
                     attachmentCount: max(attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),
@@ -320,6 +340,7 @@ public struct PendingRows: Hashable, Sendable {
                 case .accepted:
                     input.hasTurn(statusType: statusType) && !startsBehindParked.contains(input.id)
                         ? .sending : .nextTurn
+                case .ended: .ended
                 case .uncertain: .uncertain
                 }
             let id = "pending:\(input.id)"
@@ -331,6 +352,15 @@ public struct PendingRows: Hashable, Sendable {
                     clientMutationId: input.id, sentHere: localIds.contains(input.id),
                     awaitsHistory: input.delivery == .awaitingHistory))
         }
+        // A steer sent without words shows nothing beside the messages it took.
+        var shownEntries = Set(fromQueue.filter { !queuedInputs.contains($0.input.id) }.map(\.entry))
+        for case .queue(_, let entry) in rows.map(\.origin) { shownEntries.insert(entry) }
+        let wordless = pending.filter {
+            !named.contains($0.id) && $0.text.isEmpty && $0.attachmentCount == 0
+                && !shownEntries.isDisjoint(with: $0.takenEntryIds.filter { !$0.isEmpty })
+        }
+        let hidden = Set(wordless.map { "pending:\($0.id)" })
+        rows.removeAll { hidden.contains($0.id) }
         var queued = 0
         var shown: [PendingRow] = []
         for row in rows {

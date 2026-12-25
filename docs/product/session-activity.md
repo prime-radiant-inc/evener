@@ -237,6 +237,8 @@ Opening a session (on the web, a pane opening or the page becoming visible
 with it open) marks it seen through the later of an unseen turn end and motion
 after that mark. The web reads that session's activity once per open for this,
 and a read whose connection was replaced is read again through the new one.
+A mark the hub did not answer [waits in the browser](browser-data-flows.md#attention-activity-and-panels)
+and goes again after a reconnect.
 
 The phone Board's pulse meter and quiet presentation, and the `lastMovedAt`
 behind the web's seen mark, come from a different, hub-level read:
@@ -277,6 +279,12 @@ A subagent that is used again adds to the history its card already shows: the
 message it was given and every later row arrive as
 [updates](history-content.md#live-message-handoff), so the turn count and the
 quotes stay complete without another read.
+A daemon that resumed a session loads a resting subagent only when there is work
+for it. Until then a card reads the subagent's saved history. When a subagent
+that somebody has open starts, its parent's update makes the hub ask the daemon
+which subagents it serves, and every reader of a newly listed one is told to
+read again. Without a relay of the parent, the hub notices at its next check of
+the daemons, at most about five seconds later.
 The count leaves out a turn that ended before it recorded anything, as a page of
 history does.
 
@@ -639,8 +647,11 @@ Summary `issues` identify unavailable physical sources encountered in the curren
 Watch state is `armed`, `ended` or `unknown`. A retained registration alone does
 not prove that its runtime still has an armed watch. Recorded delivery counts
 and end reasons remain useful, and retained watch history has a bounded lifetime.
+A settled delegate that holds an armed timer of its own keeps its runtime: the
+timer stays `armed` and fires on time, and the delegate still counts as settled,
+not running. Its runtime is released once the timer has ended.
 Releasing a settled delegate's runtime while its session continues leaves the
-watches it held `unknown` and the watch counts of their receivers unknown.
+other watches it held `unknown` and the watch counts of their receivers unknown.
 Restoring the runtime ends those watches; it does not arm them again. Disposing
 the delegate's worktree ends them too. Each of these changes invalidates
 `watches` for every affected receiver and its ancestors, once a read already
@@ -1052,9 +1063,11 @@ that arrives after a newer read subscribed is ignored. A refused subscription
 says nothing about the summary or lists it kept from being read: when any owner's
 read later subscribes, the activity store asks once more for each one it
 observes, and for a closed list when it next opens. A list or summary that the
-hub itself refused is not asked for again by a subscription. On a
-same-thread resync, session and subtree activity owners share one pending
-metadata refresh. Each scope publishes
+hub itself refused is not asked for again by a subscription. A list served after
+the hub refused the summary asks for the summary once more. Refused again, the
+summary causes no list read, so it rests until a list is served for another
+reason. On a same-thread resync, session and subtree activity owners share one
+pending metadata refresh. Each scope publishes
 and retries while held, even if the other scope leaves. A new resync or reconnect
 retires the pending refresh. Ordinary reads, including transcript reads, remain
 independent. Only the last holder unsubscribes. Transcript and activity

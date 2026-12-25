@@ -1,5 +1,6 @@
 import {
 	ConversationScreenProps,
+	QUESTION_TURN,
 	SessionScreen,
 	field,
 	harness,
@@ -11,15 +12,17 @@ import {
 
 // An answer that waits in the phone's outbox and is taken back, on the real
 // ConversationScreen over the durable runtime. Only native edges are mocked.
-import { WireError } from "@evener/appwire-client";
+import { type Thread, WireError } from "@evener/appwire-client";
 import { act, type ReactTestRenderer } from "react-test-renderer";
 import { beforeEach, expect, it, vi } from "vitest";
+import { nativePlatform } from "./conversationPlatform.testkit";
 import { getNativeMutationRuntime, nativeMutationTargetKey } from "./nativeMutationRuntime";
-import { dropped as droppedConnection, pressable, settle } from "./renderNative.testkit";
+import { dropped as droppedConnection, pressable, renderedText, settle } from "./renderNative.testkit";
 import { queueHosts } from "./QueueSheet";
 import { sheetKey } from "./sheet/sheetHosts";
+import { isComposedAnswer } from "./questionAnswers";
 import { QuestionDock } from "./session/QuestionDock";
-import { ghostStates, press } from "./conversationScreenTestUtils";
+import { askReplyTurn, ghostStates, press } from "./conversationScreenTestUtils";
 
 type Route = ConversationScreenProps["route"];
 const SEND_OFFLINE = "Send answer when you're back online";
@@ -57,17 +60,69 @@ async function takeBack(ref: string, action: "edit" | "cancel") {
 	expect((await held(ref)).outbox).toEqual([]);
 }
 
-/** Answers the question offline; the answer waits in the outbox. */
-async function answerOffline(ref: string) {
-	const mounted = await mount(thread(ref, "awaiting", true));
+/** Presses `choices` offline, the last of which sends; the answer waits in the
+ * outbox. */
+async function answerOffline(
+	ref: string,
+	served = thread(ref, "awaiting", true),
+	choices = ["Drop them", SEND_OFFLINE],
+) {
+	const mounted = await mount(served);
 	await reach(mounted.tree, mounted.route, false);
-	await press(mounted.tree, "Drop them");
-	await press(mounted.tree, SEND_OFFLINE);
+	for (const choice of choices) await press(mounted.tree, choice);
 	const { outbox } = await held(ref);
 	expect(outbox).toHaveLength(1);
 	expect(docks(mounted.tree)).toBe(0);
 	return { ...mounted, id: outbox[0].clientMutationId };
 }
+
+/** A session that waits for the answers to two questions, asked at once. */
+function askedTwice(ref: string): Thread {
+	const [ask] = QUESTION_TURN.items;
+	const { questions } = JSON.parse(ask.argumentsJson);
+	const release = { header: "Release", question: "When?", options: [{ label: "Tonight", detail: "" }] };
+	const argumentsJson = JSON.stringify({ questions: [...questions, { ...release, multi_select: false }] });
+	return {
+		...thread(ref, "awaiting", true),
+		turns: [{ ...QUESTION_TURN, items: [{ ...ask, argumentsJson }] }],
+	} as unknown as Thread;
+}
+const ANSWER_BOTH = ["Drop them", "Tonight"];
+const sentTexts = (hub: Awaited<ReturnType<typeof mount>>["hub"]) =>
+	hub.requests
+		.filter((request) => request.method === "turn/start")
+		.map((request) => (request.params.input as { text: string }[]).map((item) => item.text).join("\n"));
+
+// First in this file: the screens of one file share one runtime, and only its
+// first acquisition opens the database.
+it("opens while the message database cannot, and hears of a taken-back answer once Retry opened it", async () => {
+	const ref = "ref-answer-no-database";
+	const database = "evener-mutations.db";
+	nativePlatform.sqlitePorts.set(database, {
+		execSync: () => {
+			throw new Error("database or disk is full");
+		},
+	});
+	const asked = thread(ref, "awaiting", true);
+	const turns = [askReplyTurn("t0", "EARLIER_ASK", "EARLIER_REPLY"), ...(asked.turns ?? [])];
+	const { tree, route } = await mount({ ...asked, turns } as unknown as Thread).finally(() =>
+		nativePlatform.sqlitePorts.delete(database),
+	);
+	expect(renderedText(tree)).toContain("EARLIER_REPLY");
+	expect(docks(tree)).toBe(1);
+
+	await press(tree, "Retry");
+	expect(pressable(tree, "Retry")).toBeUndefined();
+	await reach(tree, route, false);
+	await press(tree, "Drop them");
+	await press(tree, SEND_OFFLINE);
+	expect(docks(tree)).toBe(0);
+	const [waiting] = (await held(ref)).outbox;
+	await act(async () => {
+		expect(await getNativeMutationRuntime().removeQueuedMessage(waiting.clientMutationId, key(ref))).toBe(true);
+	});
+	expect(docks(tree)).toBe(1);
+});
 
 it("offers the question again when its waiting answer is removed, and sends the next answer once", async () => {
 	const ref = "ref-answer-removed";
@@ -120,6 +175,48 @@ it("answers with the taken-back text after Edit, from the composer under the que
 	expect(field(tree)?.props.value).toBe("");
 	expect(await held(ref)).toMatchObject({ outbox: [], recovery: [] });
 	expect(hub.mutations()).toHaveLength(1);
+});
+
+it.each([
+	["as it is", (text: string) => text],
+	["without its first line", (text: string) => text.slice(text.indexOf("\n") + 1)],
+])("sends an edited answer to several questions, %s, as the whole reply", async (name, kept) => {
+	const ref = `ref-answers-edited-${name}`;
+	const { tree, hub, route } = await answerOffline(ref, askedTwice(ref), [
+		...ANSWER_BOTH,
+		"Send answers when you're back online",
+	]);
+	await takeBack(ref, "edit");
+	const edited = kept(String(field(tree)?.props.value)).replace("Tonight", "Tomorrow");
+	expect(edited).toContain("Tomorrow");
+	await type(tree, edited);
+
+	await reach(tree, route, true);
+	await press(tree, "Send your answer");
+	await vi.waitFor(() => expect(hub.mutations()).toHaveLength(1));
+	await settle();
+	expect(sentTexts(hub)).toEqual([edited]);
+	expect(docks(tree)).toBe(0);
+	expect(field(tree)?.props.value).toBe("");
+	expect(await held(ref)).toMatchObject({ outbox: [], recovery: [] });
+});
+
+it("answers only the question in front with text typed under the dock after a taken-back answer", async () => {
+	const ref = "ref-answers-typed-anew";
+	const { tree, hub, route } = await answerOffline(ref, askedTwice(ref), [
+		...ANSWER_BOTH,
+		"Send answers when you're back online",
+	]);
+	await takeBack(ref, "edit");
+	await type(tree, "");
+	await type(tree, "FRESH_TEXT");
+	await reach(tree, route, true);
+	await press(tree, "Send your answer");
+	await vi.waitFor(() => expect(hub.mutations()).toHaveLength(1));
+	const [sent] = sentTexts(hub);
+	expect(sent).toContain("Drop them");
+	expect(sent).toContain("FRESH_TEXT");
+	expect(sent).not.toContain("Tonight");
 });
 
 it("offers the question again when an answer a Stop held is dropped, not while it is held", async () => {
@@ -212,6 +309,30 @@ it.each([undefined, "journaledRejection"])(
 	},
 );
 
+it.each([
+	["one question", (ref: string) => thread(ref, "awaiting", true), ["Drop them", "Send answer"]],
+	["several questions", askedTwice, [...ANSWER_BOTH, "Send answers"]],
+])("sends a refused answer to %s, edited, as the whole reply", async (name, asked, choices) => {
+	const ref = `ref-answers-refused-edited-${name}`;
+	const { tree, hub } = await mount(asked(ref));
+	const sent = refuseNext(hub);
+	for (const choice of choices) await press(tree, choice);
+	await refusedOnce(ref);
+	await settle();
+	await press(tree, "Edit");
+	await press(tree, "Other answer…");
+	const edited = String(field(tree)?.props.value).replace(choices[choices.length - 2], "Tomorrow");
+	expect(edited).toContain("Tomorrow");
+	await type(tree, edited);
+	await press(tree, "Send your answer");
+	await act(async () => {
+		await vi.waitFor(() => expect(sent).toHaveLength(2));
+	});
+	await settle();
+	expect(sentTexts(hub)).toEqual([edited]);
+	expect(docks(tree)).toBe(0);
+});
+
 it("keeps a refused answer as the answer while another attempt of it may have landed", async () => {
 	const ref = "ref-answer-refused-uncertain";
 	const { tree, hub } = await mount(thread(ref, "awaiting", true));
@@ -223,12 +344,12 @@ it("keeps a refused answer as the answer while another attempt of it may have la
 	expect(docks(tree)).toBe(0);
 });
 
-it("does not offer a refused answer's question once the session no longer waits for it", async () => {
+it("gives a refused answer back as an ordinary message once the session no longer waits for it", async () => {
 	const ref = "ref-answer-refused-elsewhere";
 	const served = thread(ref, "awaiting", true);
 	const { tree, hub } = await mount(served);
 	// Somebody answers on another device while this answer is out.
-	refuseNext(hub, undefined, async () => {
+	const sent = refuseNext(hub, undefined, async () => {
 		Object.assign(served.evener as object, { askPending: false });
 		hub.notify({
 			method: "thread/status/changed",
@@ -240,4 +361,14 @@ it("does not offer a refused answer's question once the session no longer waits 
 	await refusedOnce(ref);
 	await settle();
 	expect(docks(tree)).toBe(0);
+
+	await press(tree, "Edit");
+	const text = String(field(tree)?.props.value);
+	expect(text).toContain("Drop them");
+	expect(isComposedAnswer(text)).toBe(false);
+	await press(tree, "Send");
+	await act(async () => {
+		await vi.waitFor(() => expect(sent).toHaveLength(2));
+	});
+	expect(sentTexts(hub)).toEqual([text]);
 });

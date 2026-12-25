@@ -190,14 +190,16 @@ func TestAStartThatCannotWaitIsRefused(t *testing.T) {
 		assertRanInOrder(t, sess, "asks", composed("now")[0].Text, "follow-up")
 	})
 
-	t.Run("a reply that names the question another message is about to answer", func(t *testing.T) {
+	t.Run("a reply that names the question another reply is about to answer", func(t *testing.T) {
 		t.Parallel()
 		sess := newOrderTestSession(t, t.TempDir(), nil)
 		sess.mu.Lock()
 		sess.setAskPendingLocked([]askQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
 		sess.mu.Unlock()
 		_, state := sess.PendingAskSnapshot()
-		startMutation(t, sess, "answer")
+		if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "cm-first", Input: composed("yes")}); err != nil {
+			t.Fatalf("answer the question: %v", err)
+		}
 		notAccepted(t, sess, appwire.TurnStartParams{
 			ClientMutationID:          "cm-second",
 			ExpectedAskRevision:       &state.Revision,
@@ -321,6 +323,45 @@ func TestAPromoteFollowsItsMessage(t *testing.T) {
 	assertTurnsSaid(t, sess, []string{"runs"}, []string{"waits", "moved up"})
 }
 
+// A cancel names one message, wherever it stands now, and takes no other one
+// in the place of a message that has started.
+func TestACancelFollowsItsMessage(t *testing.T) {
+	t.Parallel()
+	var sess *Session
+	var entries []string
+	cancelAt := func(id string, index int, entryID string) (appwire.TurnCancelQueuedResponse, error) {
+		return sess.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{ClientMutationID: id, Index: index, ExpectedEntryID: entryID})
+	}
+	sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+		if _, err := cancelAt("cm-started", 0, entries[0]); !isClientMutationConflict(err) {
+			t.Errorf("cancel of the message that runs = %v, want a conflict", err)
+		}
+		if got := sess.QueueIDs(); !slices.Equal(got, entries[1:]) {
+			t.Errorf("queue = %q, want %q: another message went in place of the one that runs", got, entries[1:])
+		}
+		if response, err := cancelAt("cm-moved", 2, entries[2]); err != nil || response.RemovedText != "moved up" {
+			t.Errorf("the cancel took %q (%v), want the message it names", response.RemovedText, err)
+		}
+		if _, err := cancelAt("cm-again", 1, entries[2]); !isClientMutationConflict(err) {
+			t.Errorf("cancel of a removed message = %v, want a conflict", err)
+		}
+		if response, err := cancelAt("cm-moved", 0, entries[2]); err != nil || response.RemovedText != "moved up" {
+			t.Errorf("the repeated cancel got %q (%v), want its first answer", response.RemovedText, err)
+		}
+		if response, err := cancelAt("cm-moved", 0, entries[1]); err == nil {
+			t.Errorf("a cancel of another message got %q, the answer of the first", response.RemovedText)
+		}
+		return agenttest.FinalResponse("done")
+	})
+	queueOneMutation(t, sess, "cm-runs", "runs")
+	queueOneMutation(t, sess, "cm-waits", "waits")
+	queueOneMutation(t, sess, "cm-moved-up", "moved up")
+	entries = sess.QueueIDs()
+
+	runServeProbes(t, sess)
+	assertTurnsSaid(t, sess, []string{"runs"}, []string{"waits"})
+}
+
 func TestHeadlessInputThatMeetsATurnIsAccepted(t *testing.T) {
 	t.Parallel()
 	actor := schema.SessionActor{Kind: "human"}
@@ -349,13 +390,13 @@ func TestHeadlessInputThatMeetsATurnIsAccepted(t *testing.T) {
 		}
 	}
 
-	acceptHeadlessStart(t, store, "running", "running", false)
+	acceptHeadlessStart(t, store, "running", "[answers]\n1. [Old] → \"no\"", false)
+	if _, err := store.AcceptTurnStart(appwire.TurnStartParams{ClientMutationID: "reply", Input: headlessTextInput("[answers]\n1. [Old] → \"yes\"")}, actor, false); !isClientMutationConflict(err) {
+		t.Fatalf("a reply behind another = %v, want a conflict", err)
+	}
 	running := claim("running")
 	queue("before")
 	acceptHeadlessStart(t, store, "start", "start", false)
-	if _, err := store.AcceptTurnStart(appwire.TurnStartParams{ClientMutationID: "reply", Input: headlessTextInput("[answers]\n1. [Old] → \"yes\"")}, actor, false); !isClientMutationConflict(err) {
-		t.Fatalf("a reply beside a running turn = %v, want a conflict", err)
-	}
 	queue("after")
 	queue("last")
 	seen, _ := store.QueueProjection()

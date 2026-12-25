@@ -25,6 +25,8 @@ import {
   pendingEntryPreview,
   reconcilePendingEntries,
   recordedInputLineage,
+  sessionPlaces,
+  sessionSeats,
   skillMarkers,
   textualInput,
   transcriptMutationIds,
@@ -48,6 +50,7 @@ export type PendingMessageState =
   | "delivering"
   | "uncertain"
   | "canceled"
+  | "ended"
   | "refused"
   | "orphaned";
 
@@ -452,6 +455,8 @@ function entryState(state: string, method: PendingMethod): PendingMessageState {
       return "uncertain";
     case "canceled":
       return "canceled";
+    case "ended":
+      return "ended";
     default:
       return methodState(method, false);
   }
@@ -619,15 +624,17 @@ const BEHIND_QUEUE = Number.MAX_SAFE_INTEGER;
 // position first and only rows sharing one compare by time, which keeps the
 // order total. A queue entry's position is its index; what the session has
 // already taken stands ahead. Any other row stands before the first message
-// known to be written after it, or behind the queue when there is none.
+// known to be written after it, or behind the queue when there is none. Rows
+// sharing a position follow the session's order the same way (sessionSeats).
 function orderRows<A extends MutationAttachmentRef>(
   rows: readonly PendingMessage<A>[],
-  takenBySession: (row: PendingMessage<A>) => boolean,
+  takenPosition: (row: PendingMessage<A>) => number | undefined,
+  places: ReadonlyMap<string, number>,
 ): PendingMessage<A>[] {
   const positions = new Map<PendingMessage<A>, number>();
   for (const row of rows) {
-    if (row.queueIndex !== undefined) positions.set(row, row.queueIndex);
-    else if (takenBySession(row)) positions.set(row, AHEAD_OF_QUEUE);
+    const position = row.queueIndex ?? takenPosition(row);
+    if (position !== undefined) positions.set(row, position);
   }
   // A steer that names a queue entry is timed by its press, which says nothing
   // about when the message at that position was written.
@@ -637,9 +644,29 @@ function orderRows<A extends MutationAttachmentRef>(
     const later = written.filter(([other]) => compareWritten(row, other) < 0).map(([, position]) => position);
     positions.set(row, Math.min(BEHIND_QUEUE, ...later));
   }
+  const placeOf = (row: PendingMessage<A>): number | undefined =>
+    [row.id, ...row.queueEntryIds].map((id) => places.get(id)).find((place) => place !== undefined);
+  // What the session accepted before another input stands no further back.
+  // Messages that one steer took share its place and keep their own order.
+  const accepted = rows.flatMap((row) => {
+    const place = placeOf(row);
+    return place === undefined ? [] : [{ row, place }];
+  });
+  for (const { row, place } of accepted) {
+    if (row.queueIndex !== undefined) continue;
+    const from = accepted.filter((other) => other.row === row || other.place > place);
+    positions.set(row, Math.min(...from.map((other) => positions.get(other.row) ?? BEHIND_QUEUE)));
+  }
+  const seats = sessionSeats(
+    rows,
+    placeOf,
+    (row, other) =>
+      positions.get(row) === positions.get(other) && other.createdAt !== undefined && compareWritten(row, other) < 0,
+  );
   return [...rows].sort(
     (left, right) =>
       (positions.get(left) ?? BEHIND_QUEUE) - (positions.get(right) ?? BEHIND_QUEUE) ||
+      compareKnownNumber(seats.get(left), seats.get(right)) ||
       compareWritten(left, right) ||
       left.id.localeCompare(right.id),
   );
@@ -849,28 +876,17 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   }
   const mutationStateAuthoritative = input.mutationStateAuthoritative === true;
   const mutationSnapshotCurrent = input.mutationSnapshotCurrent === true;
-  // A consumed row this client never owned stays until a current snapshot
-  // proves the replacement landed, or names it again in the queue.
+  // A consumed row this client never owned stays until the transcript records
+  // the message, the queue or a pending mutation names it, or a current
+  // snapshot retires it.
   const carriedConsumed = (input.consumedQueueEntries ?? []).filter(
     (entry) =>
       !queuedEntryIds.has(entry.entryId) &&
       !pendingEntryIds.has(entry.entryId) &&
-      // A retired input normally means nothing more will arrive, but the
-      // daemon also retires a FAILED input whose failure turn it recorded. A
-      // recorded item for this identity means the reader can already see what
-      // happened, so the row is not the only copy and must not be the one
-      // deleted.
-      !(
-        mutationStateAuthoritative &&
-        mutationSnapshotCurrent &&
-        retiredInputs.has(entry.clientMutationId) &&
-        !transcriptIds.has(entry.clientMutationId)
-      ) &&
-      !(
-        mutationStateAuthoritative &&
-        mutationSnapshotCurrent &&
-        (transcriptIds.has(entry.clientMutationId) || recordedOwnerOf(entry))
-      ),
+      // The transcript already shows it, whatever else is current.
+      !transcriptIds.has(entry.clientMutationId) &&
+      !recordedOwnerOf(entry) &&
+      !(mutationStateAuthoritative && mutationSnapshotCurrent && retiredInputs.has(entry.clientMutationId)),
   );
 
   const families = new Map<string, LocalFamily<A>>();
@@ -915,13 +931,32 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     input.isOwnMutationRecord,
   ).filter((entry) => !isDelivered(wireByStorageKey.get(entry.id) ?? entry.id));
 
+  // An accepted drain has only the words typed with it until the session names
+  // it with the words of every message it took. Until then those messages keep
+  // their own rows. `drained` lists their entry ids, each drain's own id after
+  // the entries it took: the order in which the turn reads them. An older
+  // daemon's receipt names no entries, and then no row changes. `wordless`
+  // holds the entries of each drain sent without content of its own.
+  const drained: string[] = [];
+  const wordless = new Map<string, readonly string[]>();
   const rows = new Map<string, PendingMessage<A>>();
   for (const entry of base) {
     const wireId = wireByStorageKey.get(entry.id) ?? entry.id;
-    rows.set(
-      wireId,
-      rowFromBase({ ...entry, id: wireId }, families, pendingById, inputCache, resolveAttachmentPreviewUrl),
-    );
+    const row = rowFromBase({ ...entry, id: wireId }, families, pendingById, inputCache, resolveAttachmentPreviewUrl);
+    if (row.method === "drain" && row.optimistic && !pendingById.has(wireId)) {
+      if (row.queueEntryIds.length > 0) drained.push(...row.queueEntryIds, wireId);
+      if (row.displayText === "") wordless.set(wireId, row.queueEntryIds);
+      const { queueEntryId: _taken, ...own } = row;
+      rows.set(wireId, { ...own, queueEntryIds: [] });
+    } else rows.set(wireId, row);
+  }
+  // The daemon's pending input can still list a taken message as queued after
+  // the queue let go of it.
+  for (const [id, row] of rows) {
+    if (row.method !== "queue" || row.recovery || locallyEnded(row)) continue;
+    if (!row.queueEntryIds.some((entryId) => drained.includes(entryId))) continue;
+    const { queueEntryId: _taken, ...left } = row;
+    rows.set(id, { ...left, state: "delivering" });
   }
 
   // Recovery and blocked/canceled control rows have no transport entry, but
@@ -1091,12 +1126,17 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     const pending = mutationId ? pendingById.get(mutationId) : undefined;
     const id = mutationId ?? (entryId ? `queue:${entryId}` : `queue:${index}`);
     if (isDelivered(id)) continue;
+    // The steer that took the entry can be recorded before the queue without
+    // the entry arrives.
+    if (entryId && recordedOwnerOf({ entryId, clientMutationId: id })) continue;
+    // An entry a drain took is no longer the queue's to steer, edit or remove.
+    const taken = entryId !== undefined && drained.includes(entryId);
     const createdAt = (mutationId ? input.submittedHere?.get(mutationId) : undefined) ?? familyCreatedAt(local);
     const row: PendingMessage<A> = {
       id,
       ref,
       method: "queue",
-      state: queueHeld ? "held" : "queued",
+      state: taken ? "delivering" : queueHeld ? "held" : "queued",
       text,
       displayText:
         fullText !== undefined
@@ -1128,8 +1168,8 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
         ? (input.submittedHere?.has(mutationId) ?? false) ||
           (localRecord ? input.isOwnMutationRecord(localRecord) : false)
         : false,
-      queueIndex: index,
-      ...(entryId ? { queueEntryId: entryId } : {}),
+      ...(taken ? {} : { queueIndex: index }),
+      ...(entryId && !taken ? { queueEntryId: entryId } : {}),
       queueEntryIds: entryId ? [entryId] : [],
       ...(queue?.revision !== undefined ? { queueRevision: queue.revision } : {}),
       ...(localRecord ? { outbox: local?.outbox, optimistic: local?.optimistic } : {}),
@@ -1291,12 +1331,22 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   // Being absent from the queue is not proof of having left it: an accepted
   // message can be known here before the queue frame that lists it.
   const consumedEntryIds = new Set((input.consumedQueueEntries ?? []).map((entry) => entry.entryId));
-  const takenBySession = (row: PendingMessage<A>): boolean =>
-    pendingById.get(row.id)?.executionState === "claimed" ||
-    row.queueEntryIds.some((id) => consumedEntryIds.has(id) || pendingEntryIds.has(id));
+  const takenPosition = (row: PendingMessage<A>): number | undefined => {
+    const place = drained.findIndex((id) => id === row.id || row.queueEntryIds.includes(id));
+    if (place >= 0) return AHEAD_OF_QUEUE + (place + 1) / (drained.length + 1);
+    // An ended send stands ahead of the queue too: its turn is over.
+    return pendingById.get(row.id)?.executionState === "claimed" ||
+      row.state === "ended" ||
+      row.queueEntryIds.some((id) => consumedEntryIds.has(id) || pendingEntryIds.has(id))
+      ? AHEAD_OF_QUEUE
+      : undefined;
+  };
+  // A steer without content of its own adds nothing beside the messages it took.
+  const shownEntryIds = new Set([...ownedEntryIds, ...carriedRows.flatMap((row) => row.queueEntryIds)]);
+  const own = all.filter((row) => !wordless.get(row.id)?.some((entryId) => shownEntryIds.has(entryId)));
   // Carried rows are already deduped against every owned entry id above, so
   // there is nothing left for the lineage merge to join.
-  return orderRows([...all, ...carriedRows], takenBySession).map((row) => {
+  return orderRows([...own, ...carriedRows], takenPosition, sessionPlaces(model?.pendingMutations)).map((row) => {
     const displayId = row.queueEntryIds.map((id) => sourceIdByEntryId.get(id)).find((id) => id !== undefined);
     return displayId ? { ...row, displayId } : row;
   });

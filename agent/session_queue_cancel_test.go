@@ -4,16 +4,14 @@ package agent
 // follow-up can be removed from the FIFO input queue so it is never
 // consumed. The primitive returns the removed entry's full text and image
 // count so the caller (the web UI's edit action) can restore the text into
-// the composer and warn about dropped attachments. Like promote (issue
-// #22, review F1), a non-empty expectedID must match the entry at index so
-// a queue that shifted under the client's snapshot is rejected instead of
-// removing the wrong message. Neither promote nor cancel requires an active
-// turn: a queued entry is cancellable whenever it is still queued, including
-// entries buffered on an idle session.
+// the composer and warn about dropped attachments. Like promote, a non-empty
+// expectedID names the entry wherever it stands, so a queue that shifted under
+// the client's snapshot never loses the wrong message. Neither promote nor
+// cancel requires an active turn: a queued entry is cancellable whenever it is
+// still queued, including entries buffered on an idle session.
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -154,7 +152,7 @@ func TestSession_CancelQueued_IndexOutOfRange(t *testing.T) {
 	}
 }
 
-func TestSession_CancelQueued_ExpectedIDMismatchLeavesQueueIntact(t *testing.T) {
+func TestSession_CancelQueued_UnknownExpectedIDLeavesQueueIntact(t *testing.T) {
 	t.Parallel()
 	sess := newPromoteTestSession(t)
 	for _, msg := range []string{"alpha", "bravo"} {
@@ -162,18 +160,11 @@ func TestSession_CancelQueued_ExpectedIDMismatchLeavesQueueIntact(t *testing.T) 
 			t.Fatalf("Enqueue %s: %v", msg, err)
 		}
 	}
-	ids := sess.QueueIDs()
-	if len(ids) != 2 {
-		t.Fatalf("QueueIDs = %#v, want 2 ids", ids)
-	}
-	// Review F1 shape: the id belongs to the OTHER entry (a stale snapshot
-	// after the queue shifted). The cancel must fail and remove nothing.
-	_, _, err := sess.CancelQueued(context.Background(), 0, ids[1])
-	if err == nil || !strings.Contains(err.Error(), "no longer matches") {
-		t.Fatalf("CancelQueued mismatch err=%v, want 'no longer matches'", err)
+	if _, _, err := sess.CancelQueued(context.Background(), 0, "no-such-entry"); !isClientMutationConflict(err) {
+		t.Fatalf("CancelQueued of an unknown entry = %v, want a conflict", err)
 	}
 	if preview := sess.QueuePreview(); len(preview) != 2 {
-		t.Fatalf("QueuePreview after mismatch: got %#v, want both entries intact", preview)
+		t.Fatalf("QueuePreview after the refusal: got %#v, want both entries intact", preview)
 	}
 }
 

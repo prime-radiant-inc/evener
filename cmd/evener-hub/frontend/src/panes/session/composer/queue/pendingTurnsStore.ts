@@ -193,6 +193,12 @@ function endKeptRows(): void {
   );
 }
 
+function sessionLeft(threads: ReadonlyMap<string, ThreadModel>, previous: ReadonlyMap<string, ThreadModel>): boolean {
+  if (threads === previous || recordedElsewhere.size() === 0) return false;
+  for (const ref of previous.keys()) if (!threads.has(ref)) return true;
+  return false;
+}
+
 subscribeRecordedElsewhere((change) => {
   if (change.kind === "read") {
     dropKeptRows(recordedElsewhere.endCovered(change.ref, change.readSequence));
@@ -987,6 +993,7 @@ export function publishOutboxRecordForTests(record: MutationOutboxRecord): void 
 // Delivery and dispatch both follow the live thread, even without a mounted composer.
 threadsStore.subscribe((state, previous) => {
   if (state.threads === previous.threads && state.mutationAuthorityRefs === previous.mutationAuthorityRefs) return;
+  let keptRowsMayEnd = false;
   // A notification names the refs its own publication rewrote, so a reply
   // chunk costs the sessions it touched rather than every tracked session.
   // Authority can change on its own write, with no notification transition to
@@ -997,9 +1004,12 @@ threadsStore.subscribe((state, previous) => {
     const before = previous.threads.get(ref);
     // A committed outline can trim the delivery before the pane reopens.
     // Reply deltas change the display but leave recorded turns alone.
-    if ((thread.history?.turns ?? thread.turns) !== (before?.history?.turns ?? before?.turns)) {
+    const recordedChanged = (thread.history?.turns ?? thread.turns) !== (before?.history?.turns ?? before?.turns);
+    if (recordedChanged) {
       for (const id of transcriptIdsFor(thread)) deliveredHere.add(id);
     }
+    if (recordedChanged || thread.instanceId !== before?.instanceId || thread.threadId !== before?.threadId)
+      keptRowsMayEnd = true;
     if (
       !before ||
       thread.instanceId !== before.instanceId ||
@@ -1012,5 +1022,7 @@ threadsStore.subscribe((state, previous) => {
       void refreshPendingTurnsProjection(ref);
     }
   }
-  if (state.threads !== previous.threads) endKeptRows();
+  // Ending kept rows reads every turn of their sessions, so a frame that can end
+  // none, such as an output delta, must not ask for it.
+  if (keptRowsMayEnd || sessionLeft(state.threads, previous.threads)) endKeptRows();
 });

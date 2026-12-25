@@ -189,16 +189,13 @@ func (s *Session) PromoteQueuedAsSteer(ctx context.Context, index int, expectedI
 // UI's edit-as-cancel-and-recompose action). Other queued messages stay
 // queued in FIFO order. Unlike PromoteQueuedAsSteer, cancel does NOT
 // require an in-flight turn: a queued entry is cancellable whenever it is
-// still queued, including entries buffered on an idle session. When
-// expectedID is non-empty it must match the id of the entry currently at
-// index — the queue head can be consumed mid-turn, so a bare index captured
-// from an earlier snapshot may otherwise resolve to the wrong message
-// (review F1). On success it returns the removed entry's full untruncated
+// still queued, including entries buffered on an idle session. A non-empty
+// expectedID names the message wherever it stands in the queue, and index is
+// then not used. On success it returns the removed entry's full untruncated
 // text and image count so the caller can restore the text into a composer
 // (edit) and warn about dropped attachments. It returns an error — leaving
-// the queue untouched — when the session is closed, index is out of range,
-// or the id mismatches, so a failed cancel never silently removes the wrong
-// follow-up.
+// the queue untouched — when the session is closed or the queue holds no such
+// message.
 func (s *Session) CancelQueued(ctx context.Context, index int, expectedID string) (string, int, error) {
 	release, admissionErr := s.beginRetirementMutation("input")
 	if admissionErr != nil {

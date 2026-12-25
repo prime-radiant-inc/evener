@@ -726,6 +726,81 @@ func TestToolsOnlyAskUserRootOnlyAndPendingSnapshot(t *testing.T) {
 	}
 }
 
+// A harness session answers for its questions as a native one does: one reply
+// each, also after a restart.
+func TestToolsOnlyAQuestionTakesOneReply(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	open := func(resume bool) *Session {
+		t.Helper()
+		s, err := NewSession(nil, provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"}),
+			execenv.NewLocalExecutionEnvironment(t.TempDir()),
+			SessionConfig{ToolsOnly: true, ToolsOnlyResume: resume, StateDir: stateDir, testOnly: testConfig{skipGitSnapshot: true}})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(s.Close)
+		return s
+	}
+	const answer = "[answers]\n1. [Region] → \"us-east-1\""
+	s := open(false)
+	args, err := json.Marshal(askUserArgsValid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(turnID, callID string) {
+		t.Helper()
+		res, err := s.InvokeExternalTool(WithExternalTurnID(t.Context(), turnID), callID, askUserToolName, args)
+		if err != nil || res.IsError {
+			t.Fatalf("ask: %+v %v", res, err)
+		}
+	}
+	turn := func(turnID, text string) {
+		message := HeadlessUserInputTurn("cm-"+turnID, turnID, text, schema.SessionActor{Kind: "human"})
+		message.TurnID = turnID
+		s.NoteExternalRecorded(message)
+		s.ClearExternalPendingAsk()
+	}
+	want := func(s *Session, replied bool, when string) {
+		t.Helper()
+		if got := s.QuestionReplied(); got != replied {
+			t.Errorf("%s the question has its reply: %v, want %v", when, got, replied)
+		}
+	}
+	ask("turn-1", "call-1")
+	want(s, false, "once it is asked")
+	turn("turn-2", "go on")
+	want(s, false, "after a message that is no reply")
+	turn("turn-3", answer)
+	want(s, true, "after the reply")
+	s.NoteExternalRecorded(schema.Turn{Kind: schema.TurnCompletion, TurnID: "turn-3"})
+	want(s, false, "after a reply that the harness never got to")
+	turn("turn-4", answer)
+	s.NoteExternalRecorded(schema.NewTurn(schema.TurnAssistant, llm.Assistant("I see")))
+	s.NoteExternalRecorded(schema.Turn{Kind: schema.TurnCompletion, TurnID: "turn-4"})
+	turn("turn-5", "and then")
+	want(s, true, "after the message behind the reply")
+	ask("turn-5", "call-2")
+	turn("turn-6", "never mind")
+	want(s, false, "once the session asked again")
+
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	w, err := transcript.NewWriter(path, transcript.Header{SessionID: s.ID(), WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Record(HeadlessUserInputTurn("cm-answer", "turn-3", answer, schema.SessionActor{Kind: "human"}),
+		transcript.RecordOptions{Door: transcript.DoorSynced, Place: transcript.PlaceInTurn("turn-3")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored := open(true)
+	restored.RestoreExternalPendingAskFromTranscript(path)
+	want(restored, true, "after a restart")
+}
+
 func TestToolsOnlyCodeModeOnlySurfaceAndNonInteractiveAgentPlan(t *testing.T) {
 	t.Parallel()
 	workDir := t.TempDir()

@@ -423,6 +423,14 @@ func (s *Session) BeginExternalTurn(claim HeadlessInputClaim) {
 	s.replaceActiveProvenance(lineage)
 }
 
+// NoteExternalRecorded tells a ToolsOnly session of an entry its harness's
+// transcript took: whether a question has had its reply follows from those.
+func (s *Session) NoteExternalRecorded(turn schema.Turn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conversation.reply = s.conversation.reply.after(turn)
+}
+
 // ClearExternalPendingAsk clears any pending ask_user questions on a ToolsOnly
 // session when the human replies or interrupts.
 func (s *Session) ClearExternalPendingAsk() {
@@ -462,7 +470,8 @@ func (s *Session) RebindExternalPendingAskCallID(oldCallID, newCallID string) {
 
 // RestoreExternalPendingAskFromTranscript scans a resumed full-mode ACP
 // transcript and restores any unanswered ask_user questions onto this
-// ToolsOnly session so PendingQuestion and PendingAsk survive restart.
+// ToolsOnly session so PendingQuestion, PendingAsk and QuestionReplied survive
+// restart.
 func (s *Session) RestoreExternalPendingAskFromTranscript(path string) {
 	if s == nil || !s.cfg.ToolsOnly || s.cfg.ToolsOnlyChild || strings.TrimSpace(path) == "" {
 		return
@@ -491,13 +500,17 @@ func (s *Session) RestoreExternalPendingAskFromTranscript(path string) {
 		}
 		turns = append(turns, entry.Turn)
 	}
-	pending := deriveExternalRestoredAskPending(turns)
-	if len(pending) == 0 {
-		return
+	var reply questionReply
+	for _, turn := range turns {
+		reply = reply.after(turn)
 	}
+	pending := deriveExternalRestoredAskPending(turns)
 	s.mu.Lock()
-	s.setAskPendingLocked(pending)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	s.conversation.reply = reply
+	if len(pending) > 0 {
+		s.setAskPendingLocked(pending)
+	}
 }
 
 // deriveExternalRestoredAskPending collects unanswered ask_user questions from

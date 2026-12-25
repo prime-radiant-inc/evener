@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -265,6 +266,130 @@ func TestAConversationClearedThreeTimesIsOneConversation(t *testing.T) {
 		if _, err := os.Stat(schema.SessionTranscriptPath(stateDir, id)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("messages of session %s outlive the deletion: %v", id, err)
 		}
+	}
+}
+
+// A replaced replacement is open under its own ref as that session's history.
+// Deleting it there takes nothing from the conversation, which stays one row and
+// ends whole when it is deleted itself.
+func TestSessionDeleteOfAReplacedReplacementLeavesTheConversation(t *testing.T) {
+	cfg, sources, stateDir, sessions := threeTimesClearedFixture(t)
+	cfg.Roster = hubcore.NewRosterWithEntries()
+	web := NewWebServer(cfg)
+	replaced, newest := sessions[1], sessions[len(sessions)-1]
+	left := []string{sessions[0], sessions[2], newest}
+	conversation := appwire.ThreadReadParams{Ref: localAppRef(coldPreClearThreadID), IncludeTurns: true, ItemLimit: 40}
+	before := itemTexts(dispatchColdThreadRead(t, cfg, sources, conversation).Thread.Turns)
+
+	response := mustDeleteSession(t, web, replaced)
+	if !slices.Equal(response.Deleted, []string{replaced}) || len(response.Skipped) != 0 {
+		t.Fatalf("delete = %+v, want session %s alone", response, replaced)
+	}
+	if _, err := os.Stat(schema.SessionTranscriptPath(stateDir, replaced)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("messages of the deleted session remain: %v", err)
+	}
+	for _, id := range left {
+		if _, ok := cfg.Past.Find(id); !ok {
+			t.Errorf("session %s went with the deleted one", id)
+		}
+	}
+	thread := dispatchColdThreadRead(t, cfg, sources, conversation).Thread
+	if after := itemTexts(thread.Turns); thread.ID != newest || !slices.Equal(after, before) {
+		t.Errorf("the conversation reads session %s with %q, want %s with %q", thread.ID, after, newest, before)
+	}
+	list := dispatchColdRPC[appwire.ThreadListResponse](t, cfg, sources, appwire.MethodThreadList, appwire.ThreadListParams{})
+	if len(list.Data) != 1 || list.Data[0].ID != newest || list.Data[0].Evener.Ref != localAppRef(coldPreClearThreadID) {
+		t.Errorf("thread list = %+v, want session %s alone under the conversation's ref", list.Data, newest)
+	}
+	found, err := hubSearch(t.Context(), cfg, appwire.SearchParams{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := searchIDs(found.Past); !slices.Equal(got, []string{newest}) {
+		t.Errorf("search found %q, want the current session %q", got, newest)
+	}
+
+	response = mustDeleteSession(t, web, coldPreClearThreadID)
+	if !slices.Equal(slices.Sorted(slices.Values(response.Deleted)), slices.Sorted(slices.Values(left))) || len(response.Skipped) != 0 {
+		t.Errorf("delete = %+v, want the sessions left in the conversation %q", response, left)
+	}
+	if remain := cfg.Past.All(); len(remain) != 0 {
+		t.Errorf("index still holds %d sessions of the deleted conversation", len(remain))
+	}
+}
+
+// A session deleted alone takes nothing from the conversation it was replaced
+// in, also when this hub stopped and resumed that session earlier: the
+// conversation still resumes, for a person and for a message, and the deleted
+// session does not.
+func TestAConversationResumesAfterAReplacedReplacementWasDeleted(t *testing.T) {
+	for name, resume := range map[string]func(context.Context, hubcore.WebConfig, *appsource.Registry, appwire.ThreadResumeParams) error{
+		"for a person": func(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) error {
+			_, err := hubThreadResume(ctx, cfg, sources, params)
+			return err
+		},
+		"for a message": func(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) error {
+			_, err := hubThreadAutoResumeWithModel(ctx, cfg, sources, params, "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, sources, stateDir := clearedConversationFixture(t)
+			replaced, newest := coldReplacementThreadID, identifier.MustNewSessionID()
+			cfg.RunDir, cfg.Roster, cfg.ResumeLocks = t.TempDir(), hubcore.NewRosterWithEntries(), hubcore.NewResumeLocks()
+			stopAndResume(t, cfg.ResumeLocks, coldPreClearThreadID, replaced)
+			clearAgain(t, cfg, stateDir, newest, 1)
+			var launched []string
+			cfg.Spawner = &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
+				launched = append(launched, req.SessionID)
+				return rendezvous.Entry{}, errors.New("launch observed")
+			}}
+			web := NewWebServer(cfg)
+			if response := mustDeleteSession(t, web, replaced); !slices.Equal(response.Deleted, []string{replaced}) {
+				t.Fatalf("delete = %+v, want session %s alone", response, replaced)
+			}
+
+			if err := resume(t.Context(), web.cfg, sources, appwire.ThreadResumeParams{Ref: localAppRef(coldPreClearThreadID)}); err == nil {
+				t.Fatal("the observed launch reported success")
+			}
+			if !slices.Equal(launched, []string{newest}) {
+				t.Fatalf("resume of the conversation launched %q, want its current session %q", launched, newest)
+			}
+			if err := resume(t.Context(), web.cfg, sources, appwire.ThreadResumeParams{Ref: localAppRef(replaced)}); err == nil || len(launched) != 1 {
+				t.Errorf("resume of the deleted session = %v with launches %q, want it refused", err, launched)
+			}
+		})
+	}
+}
+
+// stopAndResume leaves locks as a force stop of the daemon that served current
+// under conversation's ref does, once the conversation was resumed again.
+func stopAndResume(t *testing.T, locks *hubcore.ResumeLocks, conversation, current string) {
+	t.Helper()
+	aliases := []string{conversation, current}
+	fence := locks.BeginForceStop(aliases)
+	if _, err := locks.PersistForceStop(aliases, current, daemonprocess.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := locks.ConfirmForceStop(current); err != nil {
+		t.Fatal(err)
+	}
+	fence.Finish(true)
+	epoch := locks.RecoveryState(conversation).Epoch
+	if err := locks.ExplicitResumeCompleted(conversation, epoch); err != nil {
+		t.Fatal(err)
+	}
+	locks.RecordResolvedSession(conversation, current, epoch)
+}
+
+// The ID of the session that answers now names the conversation as well as its
+// ref does.
+func TestSessionDeleteByTheCurrentSessionRemovesTheConversation(t *testing.T) {
+	cfg, _, _, sessions := threeTimesClearedFixture(t)
+	cfg.Roster = hubcore.NewRosterWithEntries()
+	response := mustDeleteSession(t, NewWebServer(cfg), sessions[len(sessions)-1])
+	if !slices.Equal(slices.Sorted(slices.Values(response.Deleted)), slices.Sorted(slices.Values(sessions))) || len(response.Skipped) != 0 {
+		t.Errorf("delete = %+v, want every session of the conversation %q", response, sessions)
 	}
 }
 
@@ -590,5 +715,41 @@ func TestEveryReaderOfAnEndedClearedConversationHearsOfItsNewName(t *testing.T) 
 				t.Errorf("name change = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// A session that a later clear replaced answers for itself alone. Its new name
+// reaches the readers of that session and no reader of the conversation, who
+// have another session open.
+func TestTheNewNameOfAReplacedSessionIsNoNewsOfItsConversation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg, sources, stateDir := clearedConversationFixture(t)
+	current := identifier.MustNewSessionID()
+	clearAgain(t, cfg, stateDir, current, 1)
+	hub := httptest.NewServer(http.HandlerFunc(newHubAppServer(testWebConfig(t, cfg), sources).ServeWebSocket))
+	t.Cleanup(hub.Close)
+	conversation, replaced := localAppRef(coldPreClearThreadID), localAppRef(coldReplacementThreadID)
+	readers := map[string]*appwire.Client{conversation: dialHubRPCInitialized(t, hub), replaced: dialHubRPCInitialized(t, hub)}
+	for ref, reader := range readers {
+		if _, err := reader.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renamer := dialHubRPCInitialized(t, hub)
+	// The conversation is renamed last, so the first change its reader hears of
+	// shows whether the other one reached it.
+	for _, rename := range []appwire.ThreadNameSetParams{{Ref: replaced, Name: "before"}, {Ref: conversation, Name: "now"}} {
+		if err := renamer.Request(ctx, appwire.MethodEvenerThreadNameSet, rename, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []appwire.ThreadNameChangedParams{
+		{ThreadID: current, Ref: conversation, Name: "now", Source: "user"},
+		{ThreadID: coldReplacementThreadID, Ref: replaced, Name: "before", Source: "user"},
+	} {
+		if got := awaitThreadNameChanged(ctx, t, want.Ref, readers[want.Ref]); got != want {
+			t.Errorf("the reader of %s first heard of %+v, want %+v", want.Ref, got, want)
+		}
 	}
 }

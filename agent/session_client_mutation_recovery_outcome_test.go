@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"runtime"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -120,7 +121,7 @@ func TestHeadlessRecoveryStopFenceHonorsRecordedCompletion(t *testing.T) {
 
 func TestHeadlessRecoveryStartOutcomeSurvivesReplayUntilAcknowledged(t *testing.T) {
 	t.Parallel()
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	acceptHeadlessStart(t, store, "start-unrecorded", "unrecorded work", false)
 	claim, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok {
@@ -128,6 +129,19 @@ func TestHeadlessRecoveryStartOutcomeSurvivesReplayUntilAcknowledged(t *testing.
 	}
 	if claim.ClientMutationID != "start-unrecorded" {
 		t.Fatalf("claim = %+v", claim)
+	}
+	died := make(chan struct{})
+	go func() {
+		defer close(died)
+		_, err := store.InterruptTurn(appwire.TurnInterruptParams{
+			ClientMutationID: "stop-unrecorded", ExpectedInstanceID: headlessSessionID,
+		}, HeadlessInterruptSample{Running: true, CancelAndWait: runtime.Goexit})
+		t.Errorf("the owner outlived its Stop: %v", err)
+	}()
+	<-died
+	store, err = NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+	if err != nil {
+		t.Fatal(err)
 	}
 	index := HeadlessTranscriptIndex{
 		Turns:       map[string]HeadlessTranscriptTurn{},

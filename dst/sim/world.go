@@ -65,7 +65,6 @@ type World struct {
 	backs    []*back                  // requests to take a waiting message back
 	first    map[string]int64         // when a mutation was asked for the first time
 	said     map[string]telling       // by recording, entry and version
-	misread  bool                     // an index of a record was damaged, and may say anything of an old entry
 	unnamed  map[string]bool          // notices that do not say what they are
 	Recorded map[string]Shown         // the model's words and calls that clients were told are recorded
 	Warned   map[string]time.Duration // what sessions warned people of, as templates, and when first

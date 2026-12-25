@@ -333,6 +333,9 @@ public final class MutationRuntime {
                 settleIdentities(settledMutationIds(params))
             } else if let params = try? notification.params(as: .threadPendingMutationsChanged) {
                 try? store.pruneRefusedPromotions(params.ref, pending: params.pendingMutations)
+                // No turn comes of a message that has ended, so the next one
+                // does not wait behind this phone's copy of it.
+                settleIdentities(params.pendingMutations.filter(\.hasEnded).map(\.clientMutationId))
             } else if let params = try? notification.params(as: .evenerThreadResync),
                 restingStops.contains(params.ref) || !store.accepted(for: params.ref).isEmpty {
                 // The hub asks for a new read once a daemon serves the session,
@@ -945,6 +948,7 @@ public final class MutationRuntime {
         )
         projected.attachmentItems = attachments
         if case .promote(let params) = record.payload { projected.promotedEntryId = params.expectedEntryId }
+        if kind == .drain { projected.takenEntryIds = record.queueEntryIds ?? [] }
         return projected
     }
 }

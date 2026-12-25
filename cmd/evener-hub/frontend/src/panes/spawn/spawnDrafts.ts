@@ -597,14 +597,37 @@ export function forgetStartedForm(clientMutationId: string): void {
   }
 }
 
-// A tab that shows the same untouched form takes the key another tab started it
-// under, so Start here finds that session and makes no second one.
-function adoptStartFromOtherTab(event: StorageEvent): void {
+function holdsSameMessage(left: SavedSpawnBody, right: SavedSpawnBody): boolean {
+  return compositionKey({ ...left, pendingStart: null }) === compositionKey({ ...right, pendingStart: null });
+}
+
+/** Saves the message this tab shows again, under an id of its own, when another
+ * tab has put a different one in its record. The tab whose write is in storage
+ * keeps the record, so of two that both wrote only the other one moves. */
+function keepReplacedMessage(draft: SpawnDraft, replaced: SavedSpawnDraft, record: SavedSpawnDraft): void {
+  const { saved } = draft;
+  const body = draftBody(draft);
+  if (holdsSameMessage(record, body) || !holdsSameMessage(replaced, body)) return;
+  if (readSavedDraft(record.id)?.revision === saved.revision) return;
+  const own = { id: createSecureUUID(), revision: createSecureUUID() };
+  if (!writeSavedDraft({ ...replaced, ...own })) return;
+  Object.assign(saved, own, { storedBytes: new Set() });
+  if (spawnDraftsStore.getState().current?.fields === draft.fields) rememberOpenDraft(own.id);
+  saveNewBytes(draft, body);
+}
+
+// What another tab writes over a record this tab shows. A tab that shows the
+// same untouched form takes the key another tab started it under, so Start here
+// finds that session and makes no second one.
+function followOtherTab(event: StorageEvent): void {
   if (!event.key?.startsWith(SPAWN_DRAFT_PREFIX)) return;
   const record = parseSavedDraft(event.newValue);
-  if (!record?.pendingStart) return;
+  if (!record) return;
+  const replaced = parseSavedDraft(event.oldValue);
   for (const draft of spawnDraftsStore.getState().drafts.values()) {
-    if (draft.saved.id !== record.id || draft.busyRef.current) continue;
+    if (draft.saved.id !== record.id) continue;
+    if (replaced) keepReplacedMessage(draft, replaced, record);
+    if (!record.pendingStart || draft.saved.id !== record.id || draft.busyRef.current) continue;
     const body = draftBody(draft);
     if (compositionKey(body) !== draft.saved.composition) continue;
     // A copy still waiting for left-out settings is known by the digest it was
@@ -1097,7 +1120,7 @@ export function applySpawnURL(onNavigation = false): void {
 // protects. A remount with no intervening navigation fires no popstate and
 // keeps the marker, so its suppression of a redundant re-apply survives.
 if (typeof window !== "undefined") {
-  window.addEventListener("storage", adoptStartFromOtherTab);
+  window.addEventListener("storage", followOtherTab);
   window.addEventListener("popstate", () => {
     const state = spawnDraftsStore.getState();
     if (window.location.pathname === "/new") {

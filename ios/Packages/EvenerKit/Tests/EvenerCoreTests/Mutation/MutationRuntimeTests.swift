@@ -757,7 +757,8 @@ struct MutationRuntimeTests {
         #expect(await settled { runtime.store.accepted(queued.clientMutationId) != nil })
 
         connection.on(.turnDrainAsSteer) {
-            TurnDrainAsSteerResponse(receipt: receipt($0.clientMutationId, consumed: [queued.clientMutationId]))
+            TurnDrainAsSteerResponse(
+                receipt: receipt($0.clientMutationId, queueEntryIds: ["q1"], consumed: [queued.clientMutationId]))
         }
         let drain = try runtime.submit(.drain(expectedQueueRevision: 7), to: testTarget, input: text("now"), barrier: barrier)
         #expect(await settled { connection.calls(to: .turnDrainAsSteer).count == 1 })
@@ -766,6 +767,9 @@ struct MutationRuntimeTests {
         #expect(sent.expectedQueueRevision == 7)
         #expect(sent.clientMutationId == drain.clientMutationId)
         #expect(sent.input == text("now"))
+        // The steer's own copy says which queue entries left with it.
+        #expect(await settled { runtime.store.accepted(drain.clientMutationId) != nil })
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.takenEntryIds) == [["q1"]])
     }
 
     @Test func aPromoteNamesItsQueuedEntryAndShowsTheQueuedText() async throws {
@@ -865,6 +869,32 @@ struct MutationRuntimeTests {
         connection.on(.evenerThreadHistoryRead) { _ in historyRead(authoritative: false, pending: [record.clientMutationId]) }
         await runtime.settle([testTarget.ref])
         #expect(runtime.store.accepted(record.clientMutationId) == nil)
+    }
+
+    /// An accepted start counts as this phone's own send on its way, and the
+    /// next message queues behind it. One whose turn ended before the
+    /// conversation held it is on its way to nothing: a message queued behind it
+    /// would wait with what the Stop parked.
+    @Test func aStartThatEndedHoldsBackNoLaterMessage() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        runtime.start()
+        #expect(await settled { connection.isFollowed })
+        let ref = testTarget.ref
+        let start = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: ref))
+        #expect(await settled { runtime.store.accepted(start.clientMutationId) != nil })
+        func push(executionState: String) throws {
+            let pending = PendingMutation(clientMutationId: start.clientMutationId, method: "turn/start", executionState: executionState)
+            try connection.push(
+                .threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-1", ref: ref, pendingMutations: [pending]))
+        }
+
+        try push(executionState: "claimed")
+        for _ in 0..<50 { await Task.yield() }
+        #expect(runtime.hasPendingSend(to: ref))
+
+        try push(executionState: "failureRecording")
+        #expect(await settled { !runtime.hasPendingSend(to: ref) })
     }
 
     @Test func aNonAuthoritativeReadNeverRetiresAnAcceptedCopy() async throws {

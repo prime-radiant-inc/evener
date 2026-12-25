@@ -102,7 +102,7 @@ func TestOpenClientHoldsTheWaitingInputsAReadReturns(t *testing.T) {
 	call(appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: ref, ClientMutationID: "stop", ExpectedInstanceID: sess.ID()})
 	compare("steer parked by Stop", "steer")
 	call(appwire.MethodTurnQueue, appwire.TurnQueueParams{Ref: ref, ClientMutationID: "queued", ExpectedInstanceID: sess.ID(), Input: text("later")})
-	compare("input queued", "queued", "steer")
+	compare("input queued", "steer", "queued")
 	entry := readThreadOverWire(t, s, ref).Evener.Queue.IDs[0]
 	call(appwire.MethodTurnCancelQueued, appwire.TurnCancelQueuedParams{Ref: ref, ClientMutationID: "cancel", ExpectedInstanceID: sess.ID(), Index: 0, ExpectedEntryID: entry})
 	compare("queued input removed", "steer")

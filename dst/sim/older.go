@@ -613,7 +613,7 @@ func (h *half) request(m map[string]any, method string) (changed bool) {
 			h.note(name, method)
 		}
 		for _, s := range n.strict {
-			if of, field, _ := strings.Cut(s, " "); of == method && p[field] != nil {
+			if of, field, _ := strings.Cut(s, " "); of == method && p[field] != nil && (field != "catalog" || placed(p)) {
 				p[field+foreign], changed = p[field], true
 				delete(p, field)
 				h.note(name, s)
@@ -621,6 +621,14 @@ func (h *half) request(m map[string]any, method string) (changed bool) {
 		}
 	}
 	return changed
+}
+
+// placed reports whether these are the parameters or the answer of the kind
+// that "locations" is about: a read of one project, or where a session is. The
+// name of a catalog is older everywhere else.
+func placed(x map[string]any) bool {
+	of, _ := x["resource"].(string)
+	return strings.HasPrefix(of, "project") || x["top_level_ref"] != nil
 }
 
 // answer changes what a server answers or tells.
@@ -663,7 +671,7 @@ func (h *half) answer(m map[string]any, to asked) (changed bool) {
 				drop(about, name, n.facts)
 				drop(can, name, n.caps)
 				drop(x, name, n.anywhere)
-				if rows {
+				if rows && (name != "locations" || placed(x)) {
 					drop(x, name, n.rows)
 				}
 			}

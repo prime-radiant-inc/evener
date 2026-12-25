@@ -672,9 +672,8 @@ it("reads the catalog again when the hub announces a refreshed model list", asyn
 	}
 });
 
-// A resync closes the service's binding while it reads. The catalog's answer
-// belongs to the binding that asked, so it is dropped, and the screen asks
-// once more for the binding the resync opened.
+// The session stays open while a resync reads it again, so the catalog it asked
+// for before is still its own.
 describe("a catalog reply that a resync overtakes", () => {
 	const named = { data: [{ provider: "lunaroute", model: "deepseek-4.1-flash", displayName: "DeepSeek 4.1 Flash" }] };
 	const read = { ...thread, modelProvider: "lunaroute/deepseek-4.1-flash" };
@@ -701,9 +700,9 @@ describe("a catalog reply that a resync overtakes", () => {
 			catalog,
 			resyncs,
 			modelReads: () => modelReads,
-			async resync() {
+			async resync(threadId = read.id) {
 				const before = resyncs.length;
-				act(() => notify({ method: "evener/thread/resync", params: { threadId: read.id, ref } } as AnyNotification));
+				act(() => notify({ method: "evener/thread/resync", params: { threadId, ref } } as AnyNotification));
 				await settle();
 				expect(resyncs).toHaveLength(before + 1);
 				return resyncs[before];
@@ -720,28 +719,44 @@ describe("a catalog reply that a resync overtakes", () => {
 			await settle();
 		}
 		expect({ reads: modelReads(), label: sessionInfoHost().modelLabel }).toEqual({
-			reads: 2,
+			reads: 1,
 			label: "DeepSeek 4.1 Flash",
 		});
 		await act(async () => tree.unmount());
 	});
 
-	it("asks again while the resync's read is out, and needs none of the reads to land", async () => {
-		const { tree, catalog, resync, resyncs, modelReads } = await overtaken();
+	it("names the model while the resync's read is out, and when that read fails", async () => {
+		const { tree, catalog, resync, modelReads } = await overtaken();
 		const failing = await resync();
+		const shown = () => ({ reads: modelReads(), label: sessionInfoHost().modelLabel });
 		catalog.resolve(named);
 		await settle();
-		expect(modelReads()).toBe(2);
+		expect(shown()).toEqual({ reads: 1, label: "DeepSeek 4.1 Flash" });
 		failing.reject(new Error("read failed"));
 		await settle();
-		// The screen has read the session again by itself.
-		expect(resyncs).toHaveLength(2);
-		expect({ reads: modelReads(), label: sessionInfoHost().modelLabel }).toEqual({
-			reads: 2,
-			label: "DeepSeek 4.1 Flash",
-		});
+		expect(shown()).toEqual({ reads: 1, label: "DeepSeek 4.1 Flash" });
 		await act(async () => tree.unmount());
 	});
+
+	it.each(["before", "after"] as const)(
+		"names the model of a session replaced elsewhere when the reply lands %s its read",
+		async (order) => {
+			const { tree, catalog, resync } = await overtaken();
+			const replacement = {
+				...read,
+				id: "replacement",
+				evener: { ...read.evener, instanceId: "replacement" },
+			};
+			const pending = await resync(replacement.id);
+			const replies = [() => catalog.resolve(named), () => pending.resolve({ thread: replacement })];
+			for (const reply of order === "before" ? replies : replies.reverse()) {
+				reply();
+				await settle();
+			}
+			expect(sessionInfoHost().modelLabel).toBe("DeepSeek 4.1 Flash");
+			await act(async () => tree.unmount());
+		},
+	);
 
 	it("does not ask again on each resync for a catalog the hub refused", async () => {
 		const { tree, catalog, resync, modelReads } = await overtaken();

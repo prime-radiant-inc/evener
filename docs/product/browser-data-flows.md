@@ -113,6 +113,11 @@ owner releases it. A later visit checks for moves
 and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
+The hub's list of pin sections decides which sections exist. Once every page of
+that list has been read, the store drops the rows it holds for a section the
+list leaves out and no longer asks for them. A list that failed, was not read or
+has more pages says nothing about the sections it does not name, so their rows
+are kept.
 [Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
 pins, archives and deletions with hub replies and invalidations. A successful
 session archive reply confirms the write. An empty target list does not mean
@@ -124,6 +129,11 @@ deadline covers confirmation, even if new broadcasts restart individual
 reads. A deferred, failed or timed-out refresh releases the temporary hide
 and leaves the cache alone. The sidebar can catch up on a later invalidation
 or reconnect without repeating the write.
+
+The rail shows a confirmed change, such as a new pin, before its refresh lands.
+If the refresh fails, the change stays shown until the hub's lists it affects
+have been read again. Then the rail shows what the hub answers, even when the
+hub no longer has the change.
 
 Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
@@ -185,10 +195,11 @@ all of them.
 A client that opens a stopped session subscribes to saved history, which no
 daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
 whether for somebody's message, setting or goal, for a schedule or after a hub
-start, it sends every subscriber of the session and of its delegates
-`evener/thread/resync`, and the client's re-read subscribes it to the new daemon. The hub does not subscribe on a
-client's behalf, because a daemon takes a subscription for somebody who can
-answer an approval.
+start, it sends every subscriber of the session `evener/thread/resync`, and the
+client's re-read subscribes it to the new daemon. The subscribers of a delegate
+get that signal [once the daemon serves the delegate](session-activity.md). The
+hub does not subscribe on a client's behalf, because a daemon takes a
+subscription for somebody who can answer an approval.
 
 A session whose daemon speaks another protocol is read from saved history too,
 and that read withholds every action. When that daemon is gone, by a forced
@@ -268,6 +279,10 @@ for the background queue.
    [snapshot of the occupied slots](../internals/evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
+   An answer of whole rows, as a daemon without outline history sends it, names
+   only its latest page. Updates that arrived during the read still refresh the
+   older rows the page holds. A read that fails or is replaced leaves them to the
+   next one. Row versions decide, so no row returns to an older state.
    The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
    stops at the first matching item for a single update. A second lookup in
    the same turn builds an identity index for the rest of the merge. Display
@@ -320,7 +335,13 @@ for the background queue.
    [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
-   protect detail; failed reads leave summaries available for another attempt.
+   protect detail. A failed read keeps the summary on screen. While its row stays
+   open, the body is asked for again after pauses that grow from 1 to 30 seconds,
+   and at once when the connection comes back. Closing the row or the
+   conversation ends that. A position the hub reports missing is not asked for
+   again unless the row gets a newer version. An open tool, thought, scaffold or
+   memory row then says that the step is no longer in the transcript, until a
+   body arrives. Each session sends at most two reads of 64 bodies at a time.
    If a local page fails to load in either direction, the reader keeps its
    place. Retry requests the same range without another scroll. Search Older
    can also retry a failed older page.
@@ -384,17 +405,28 @@ for the background queue.
   Queue updates and recorded items replace local previews. A cancellation can leave no
   transcript item. The store uses `retiredInputs` from an authoritative
   `thread/conversation-provenance/changed` event to settle the pending row.
+  Notifications that arrive while a session read is out join the conversation
+  with its answer. A `history/updated` among them settles the stored row at once,
+  and the row [stays in memory](message-recovery.md#one-message-in-several-tabs)
+  until the conversation names the message.
   An accepted message that an authoritative page of rows does not name, such as
   one filled by a long turn's tool calls, is settled by the daemon journal's
   answer. The store asks once until the outbox or the named messages change.
   A row that left the queue stays drawn until the transcript names it or a later
   authoritative page of rows lists it as neither queued nor pending.
+  The receipt of a steer that took waiting messages settles their saved copies.
+  Their rows stay, as delivering, until the session names the steer with their
+  words.
   A late read cannot discard a newer local commit. Reconnect reconciles
   pending refs before dispatch.
 - **Resolve uncertainty.** A lost reply can hold later sends behind a status
   check (`evener/mutation/status`). [Recovery](message-recovery.md) compares
   uncertain rows with history. An unchanged Retry reuses the identity. Edits
-  live in IndexedDB with the recovered attachments. Sending edited text
+  live in IndexedDB with the recovered attachments. An edit of a message in the
+  daemon's queue commits its text with the cancellation and
+  [shows it once the daemon let the message go](message-recovery.md#editing-a-message-in-the-daemons-queue).
+  A cancellation with no answer stays open until a daemon answers it, and lets
+  later messages pass where no daemon runs. Sending edited text
   consumes the durable source and enqueues the replacement atomically. Stop
   cancels unattempted sends as it records the session interrupt.
   An interrupt with no answer goes out again on a live read only while the turn it
@@ -440,7 +472,7 @@ for the background queue.
 | --- | --- |
 | [Attention](attention-navigation.md) | `evener/attention/changed` supplies changes and a summary through navigation. [Notifications](../../cmd/evener-hub/frontend/src/notifications/index.ts) compare transitions, rebaseline on reconnect and update each tab's title and favicon. Web Locks select one tab for eligible sound and desktop alerts. Without locks each tab can alert. |
 | [Rail rows and hover cards](../../cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx) | A card reuses a canonical or watched model or reads metadata once without turns or a subscription. Working rows and cards [share a pulse sample](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts) per ref. While visible and connected, the rail groups `evener/activity/read` by source, up to 500 refs per request, on first demand and every 10 seconds. It skips pending refs and falls back to row facts after 20 seconds without a fresh answer. Each local batch costs one [roster scan](../../cmd/evener-hub/app_activity.go). When Overview moves the rail offscreen, these reads pause while Live transcripts keep updating. |
-| [Seen marks](../../cmd/evener-hub/frontend/src/panes/session/markSeen.ts) | A session in front updates local read progress and sends the hub its seen mark for other devices. Opening or returning to the visible pane samples [motion](pulse-meter.md); a failed read leaves the turn end as evidence. New turn ends advance the mark. |
+| [Seen marks](../../cmd/evener-hub/frontend/src/panes/session/markSeen.ts) | A session in front updates local read progress and sends the hub its seen mark for other devices. Opening or returning to the visible pane samples [motion](pulse-meter.md); a failed read leaves the turn end as evidence. New turn ends advance the mark. A mark the hub has not answered waits in the page's memory with [read progress](../../cmd/evener-hub/frontend/src/stores/readProgress.ts), the newest one per session, also after its pane closes. It goes again when a connection becomes ready, or with the next mark. The wait ends when the hub accepts the mark or refuses it for good (invalid, or a hub without the method), when the hub's row already covers it, when the session is deleted, or when the page is reloaded or closed. A refused mark leaves the row as the hub reports it. A mark the hub has not answered is sent again, so it can clear an "unread" that another device set in between. |
 | [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
 | Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. Either repeats a failed tail read with growing pauses while it stays open. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |

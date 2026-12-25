@@ -884,6 +884,7 @@ type ViewState struct {
 	Projects []struct {
 		Key      string `json:"key"`
 		Favorite bool   `json:"favorite"`
+		Folded   bool   `json:"folded"`
 	} `json:"projects"`
 }
 
