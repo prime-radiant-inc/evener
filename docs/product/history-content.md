@@ -876,7 +876,12 @@ history; the fold's replay tail and merged-back turns are re-appended only
 after their marker lands. A served session fails closed — one diagnostic,
 every later input refused — only when the transcript cannot record what it
 announces (a COMMUNICATE message or a turn completion was not recorded);
-ordinary append failures keep the session running with a warning. The stopped
+ordinary append failures keep the session running with a warning. The results of
+a tool round are kept when the disk refuses them and written once, in the turn
+that ran the round and before any later entry: results the disk still refuses
+refuse the entry behind them too. The exceptions are results whose effect is
+undone with the write (a delegate's delivery, a loaded skill, a code workspace
+change) and the acknowledged question of a canceled round. The stopped
 session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
 its recovery: it retries with backoff while it stays open, reopening a poisoned
 writer, and admits input again once the transcript takes entries and holds the

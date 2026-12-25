@@ -108,6 +108,9 @@ func (s *Session) repairStoppedTranscript() (completed bool, err error) {
 	if owed := s.failedClosed.owedCompletion; owed != nil {
 		stop.turnCompleted = owed.Completion.Status == schema.TurnCompleted
 	}
+	if err := s.recordOwedResultsLocked(); err != nil {
+		return false, err
+	}
 	if err := s.recordOwedCompletionLocked(); err != nil {
 		return false, err
 	}
