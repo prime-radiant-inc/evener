@@ -1080,11 +1080,15 @@ type ThreadResumeResponse struct {
 }
 
 type ThreadForkParams struct {
-	Ref           string `json:"ref"`
-	EditedInput   string `json:"editedInput,omitempty"`
-	Label         string `json:"label,omitempty"`
-	ModelProvider string `json:"modelProvider,omitempty"`
-	Model         string `json:"model,omitempty"`
+	Ref string `json:"ref"`
+	// ClientMutationID names this request so that asking again with the same
+	// parameters answers with the session the first request made. Only a server
+	// that announces FeatureSet.ThreadForkIdempotency accepts it.
+	ClientMutationID string `json:"clientMutationId,omitempty"`
+	EditedInput      string `json:"editedInput,omitempty"`
+	Label            string `json:"label,omitempty"`
+	ModelProvider    string `json:"modelProvider,omitempty"`
+	Model            string `json:"model,omitempty"`
 	// DeferInput forks at the source turn WITHOUT appending a replacement
 	// message: the child thread holds only the entries before the turn, and
 	// the turn's original text comes back in ThreadForkResponse.OriginalInput
@@ -1255,6 +1259,19 @@ type PendingMutation struct {
 	TurnID           string                  `json:"turnId,omitempty"`
 	QueueEntryIDs    []string                `json:"queueEntryIds,omitempty"`
 	ProjectionState  MutationProjectionState `json:"projectionState"`
+}
+
+// PendingMutationsChangedParams is the params shape for
+// thread/pending-mutations/changed. PendingMutations is the complete set, the
+// value a thread/read answers in EvenerThread.PendingMutations but for the Data
+// of its image items, which only a read carries. It replaces what a client held,
+// except that a client keeps the image bytes it has for the same item of the
+// same ClientMutationID. It is never omitted: an empty set says nothing waits. A
+// daemon that sends no such frame reports the set only through reads.
+type PendingMutationsChangedParams struct {
+	ThreadID         string            `json:"threadId"`
+	Ref              string            `json:"ref"`
+	PendingMutations []PendingMutation `json:"pendingMutations"`
 }
 
 type TurnSteerResponse struct {

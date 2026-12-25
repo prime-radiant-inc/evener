@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -391,6 +392,26 @@ func activityJobEligible(record *jobstore.JobRecord) bool {
 	return record != nil && record.Type == jobstore.JobShell && record.Background
 }
 
+// showsJob reports whether the scope shows the record in holder's journal. A
+// journal also holds copies its children forwarded. Session scope shows none of
+// them; subtree scope shows one only when the owner's journal cannot state the
+// job itself. readable reports whether the scope read a session's journal.
+func (read *sessionActivityRead) showsJob(holder string, record *jobstore.JobRecord, readable func(owner string) bool) bool {
+	owner := record.OwnerSessionID
+	if activityJobOwnedBy(holder, owner) {
+		return true
+	}
+	if read.scope == appwire.SessionActivityScopeSession {
+		return false
+	}
+	source := read.index.jobs[owner]
+	if source == nil || !readable(owner) {
+		return true
+	}
+	stated := source.Jobs[record.JobID]
+	return stated == nil || !activityJobOwnedBy(owner, stated.OwnerSessionID)
+}
+
 func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
 	result := appwire.SessionJobsResponse{Context: read.context, Scope: read.scope}
 	token, walk, err := read.index.token(params, appwire.SessionActivityResourceJobs, read.context.SessionID)
@@ -414,6 +435,10 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 		_, walk.Highwater, _ = read.nextKey(walk, sessionActivityKey{}, false)
 		walk.Ready = true
 	}
+	readable := func(owner string) bool {
+		_, found := slices.BinarySearch(walk.Owners, owner)
+		return found && !walk.UnavailableSources[owner]
+	}
 	for read.budget > 0 && len(result.Jobs) < params.Limit {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -426,10 +451,12 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 		read.budget--
 		source := read.index.jobs[owner]
 		record := source.Jobs[key.ID]
-		if !activityJobEligible(record) || source.CreationOffsets["job:"+key.ID] > walk.Cutoffs[owner] || walk.Highwater.before(key) {
+		if !activityJobEligible(record) || source.CreationOffsets["job:"+key.ID] > walk.Cutoffs[owner] || walk.Highwater.before(key) || !read.showsJob(owner, record, readable) {
 			token.After = key
 			continue
 		}
+		// OwnerRef names the journal that answers for the row, which for a
+		// forwarded copy is its holder; OwnerSessionID names who ran the job.
 		row := projectActivityJob(record, encodeRef("", owner))
 		if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
 			jm := runtime.jobManager
@@ -443,7 +470,7 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 			}
 			jm.mu.Unlock()
 		}
-		row.OwnerSessionID = owner
+		row.OwnerSessionID = cmp.Or(row.OwnerSessionID, owner)
 		row.Description = activitybound.Truncate(row.Description, activityMaxDelegateProseRunes)
 		row.Command = activitybound.Truncate(row.Command, activityMaxDelegateProseRunes)
 		row.Task = activitybound.Truncate(row.Task, activityMaxDelegateProseRunes)

@@ -446,9 +446,7 @@ public final class MutationOutboxStore {
             guard var source = fromOutbox ?? fromRecovery ?? fromAccepted else { return false }
             Self.discardSupersededNoteRecovery(by: source, in: &snapshot)
             if case .clear = source.payload {
-                snapshot.outbox.removeAll {
-                    $0.targetRef == source.targetRef && $0.state == .canceled && $0.intentSequence < source.intentSequence
-                }
+                Self.returnHeldMessages(before: source, in: &snapshot)
             }
             if source.retainsAcceptedCopy(projectionState: projectionState) {
                 if !queueEntryIds.isEmpty { source.queueEntryIds = queueEntryIds }
@@ -469,6 +467,25 @@ public final class MutationOutboxStore {
             snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
             snapshot.recovery.removeAll { $0.clientMutationId == clientMutationId }
             return true
+        }
+    }
+
+    /// Moves the messages a Stop held before `clear` to recovery: the
+    /// conversation they were written for is gone, so only the person can say
+    /// where they belong. A held control of that conversation ends with it.
+    private static func returnHeldMessages(before clear: MutationRecord, in snapshot: inout Snapshot) {
+        let held = snapshot.outbox.filter {
+            $0.targetRef == clear.targetRef && $0.state == .canceled && $0.intentSequence < clear.intentSequence
+        }
+        let ids = Set(held.map(\.clientMutationId))
+        snapshot.outbox.removeAll { ids.contains($0.clientMutationId) }
+        snapshot.recovery += held.filter(\.canRestoreDraft).map { row in
+            var row = row
+            row.provisional = nil
+            row.recoveryKind = .rejected
+            row.deliveryUncertain = row.attempted
+            row.settleRefusal = row.attempted ? nil : .instanceChanged
+            return row
         }
     }
 

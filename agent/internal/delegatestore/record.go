@@ -68,6 +68,10 @@ const (
 // ended.
 const ReasonStoppedByParent = "stopped_by_parent"
 
+// ReasonInputPersistFailed is the outcome reason of a generation whose input
+// never reached the child's transcript, so none of it ran.
+const ReasonInputPersistFailed = "input_persist_failed"
+
 type ExhaustionBudget string
 
 const (

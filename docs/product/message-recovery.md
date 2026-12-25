@@ -27,6 +27,8 @@ Controls follow that ownership, not the preview text or connection status.
   restarted, and never clears twice. The receipts are in
   `thread-clear-journal.json`, which the daemons of a project share: each
   changes only the records of the ref it serves, under a file lock.
+- Once a Clear has settled, the iPhone offers a message that a Stop held before it
+  with Edit instead of **Send now**, because its conversation is gone.
 - A delivery-uncertain message is otherwise one local message like any other:
   **Edit message** and **Remove from queue** reach it, and its row carries
   "Delivery uncertain" as a subtitle. That row is the browser's own
@@ -77,7 +79,13 @@ Opening a retained conversation starts its queued read or reuses the read
 already in flight. Once the pane reconciles with the current connection,
 its durable queue can drain even if messages arrived during that read or
 another session is still recovering. Recovery of previously accepted copies
-still waits for the connection-wide check.
+still waits for the connection-wide check. An accepted copy's check that fails
+while the connection stays up is asked again on the next recovery scan or
+resync, at first at once and then up to a minute apart, also after the session
+has ended. A saved session's copy is only asked about, never sent again; a hub
+that cannot answer such a question leaves the check to be repeated. For a live
+session the first resync after each reconnect repeats an answered check, and
+later resyncs do not.
 
 The shared pending-message projection owns row membership and ordering. The
 browser's pending stack adds the controls for the message's current owner.
@@ -163,6 +171,28 @@ Encoding blocks the Edit claim before it can move a row. Typing during a storage
 wait survives, and a completion cannot replace a disposed pane or a newer goal
 draft. Send stays disabled while recovery ownership is being consolidated.
 
+## A Clear among a client's messages
+
+The browser and the iPhone send a Clear from the same durable line as the
+messages, so the messages behind it wait for its outcome. The Android client asks
+for it directly, and nothing queues behind it.
+
+- A session that runs a turn, holds a queue or waits for an answer does not
+  offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
+  not to be retried. It leaves the line as a refused control and the messages
+  behind it go out, also the answer that the session waits for. The person
+  presses Clear again when it is offered.
+- While the session is still being resumed there is no refusal: the Clear is
+  offered until a daemon answers it. A session whose daemon is on its way out
+  refuses it to be retried automatically.
+- A hub that refuses with `actionUnavailable` and names neither the mutation nor
+  an outcome ends the Clear as well, because a hub checks the action before it
+  does anything. For another mutation such an answer settles nothing: a hub also
+  withholds a note save from a session that is closing.
+- A Clear offered again after its answer was lost finds another instance behind
+  the ref than the one it names. The hub then leaves the answer to the daemon's
+  journal, whatever the new conversation offers.
+
 ## Transactions and races
 
 The press captures the durable row and Stop epoch together. Storage revalidates
@@ -181,6 +211,13 @@ including its images. Two bounds match the platform's existing behavior:
 rows recorded before a resume rewrote the conversation ref do not follow the
 resumed conversation, and keystrokes typed inside a crash window are
 best-effort.
+
+What the browser's storage refuses in this outbox, such as a send behind a waiting
+message, a Stop, a Clear or a queue action, is reported in the app's words, never
+the browser's (`MutationStorageError` in
+[mutationOutboxIndexedDB.ts](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts)
+keeps the browser's error as its cause). A refused send keeps its draft. A hub's
+refusal keeps the hub's own text.
 
 ### Browser seat and selection ownership
 

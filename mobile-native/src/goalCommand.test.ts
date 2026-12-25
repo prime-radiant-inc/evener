@@ -893,11 +893,11 @@ it("blocks unavailable aside creation before the wire and rejects a parent retur
 	};
 	try {
 		await service.open("local:test");
-		await expect(service.forkAside()).rejects.toThrow();
+		await expect(service.forkAside(null)).rejects.toThrow();
 		expect(requests).toBe(0);
 		thread.evener.capabilities.forkFromTurn = true;
 		await service.open("local:test");
-		await expect(service.forkAside()).rejects.toThrow();
+		await expect(service.forkAside(null)).rejects.toThrow();
 		expect(requests).toBe(1);
 	} finally {
 		service.close();
