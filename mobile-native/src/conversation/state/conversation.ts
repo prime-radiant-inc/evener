@@ -41,6 +41,7 @@ import {
 	mergeSavedViewPage,
 	oldestConnectedPosition,
 	olderPageBefore,
+	refreshHeldRows,
 	refuseOlderCursor,
 	notificationsPastRead,
 	notificationTargetsThread,
@@ -591,6 +592,29 @@ export function trimBoundary(
 	return state.conversation?.items.find(
 		(row) => row.position !== undefined && (gap === undefined || comparePositions(row.position, gap.to) > 0),
 	)?.position;
+}
+
+// The most pages one read's unfinished rows are looked up in.
+const UNFINISHED_PAGE_LIMIT = 10;
+
+/** The held row that follows the newest unfinished one above `reached`: a page
+ * before it begins with that one. */
+function afterNewestUnfinished(
+	conversation: MobileConversation,
+	reached: ThreadItemPosition,
+): ThreadItemPosition | undefined {
+	let newest: ThreadItemPosition | undefined;
+	let after = reached;
+	const items = (conversation.history?.turns ?? []).flatMap((turn) => turn.items);
+	for (const { position, status } of items) {
+		if (!position || status !== "inProgress" || comparePositions(position, reached) >= 0) continue;
+		if (!newest || comparePositions(position, newest) > 0) newest = position;
+	}
+	if (!newest) return undefined;
+	for (const { position } of items) {
+		if (position && comparePositions(position, newest) > 0 && comparePositions(position, after) < 0) after = position;
+	}
+	return after;
 }
 
 type OlderPageState = Pick<ConversationState, "olderCursor" | "trimmedAbove" | "conversation"> &
@@ -1333,6 +1357,75 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 			if (!get().loadingOlder) return { trimmedAbove: true, ...resumedSavedView };
 			loadOlderToken += 1;
 			return { trimmedAbove: true, loadingOlder: false, ...resumedSavedView };
+		};
+		/** Publishes a model whose rows changed: projected at the user's
+		 * display config, the same level every other publish projects at. */
+		const publishRows = (applied: MobileConversation): void => {
+			const { displayConfig } = get();
+			const projected = projectConversation(applied, undefined, displayConfig ?? undefined);
+			const { conversation: bounded, trimmed } = capAndTruncate(projected);
+			// A row-changing frame can repopulate a compacted
+			// turn's entire payload (a completion's full view)
+			// with no applier pass left to bound it — the keep-window is
+			// the level-independent retention set (retentionWindowItems:
+			// the capped level rows plus the show-everything cap), so a
+			// coarse level never sheds a turn it merely hides; the active
+			// turn is exempted inside the helper (its payloads are the
+			// live working set).
+			const conversation: MobileConversation = {
+				...bounded,
+				turns: boundRetainedTurns(
+					bounded.turns,
+					retentionWindowItems(applied, bounded.items, displayConfig),
+					bounded.activeTurnId,
+				),
+			};
+			set({ conversation, ...trimmedState(trimmed) });
+		};
+
+		/** Reads the rows again that the phone holds as unfinished above the window
+		 * of a read. Such a read names no change outside its window, so a row that
+		 * ended while no update reached the phone would stay unfinished. Only held
+		 * rows change, and older paging stays where it is. What a failed page
+		 * leaves is read again after the next read. */
+		const rereadUnfinished = async (
+			service: ConversationService,
+			current: () => boolean,
+			windowStart: ThreadItemPosition | undefined,
+			olderCursor: string | null,
+		): Promise<void> => {
+			let reached = windowStart;
+			let cursor = olderCursor;
+			for (let pages = 0; pages < UNFINISHED_PAGE_LIMIT && reached !== undefined; pages += 1) {
+				const state = get();
+				if (state.conversation === null) return;
+				const before = afterNewestUnfinished(state.conversation, reached);
+				if (before === undefined || (!state.pagesBefore && cursor === null)) return;
+				const { turnsPage: page } = await (state.pagesBefore
+					? service.loadOlder(null, before)
+					: service.loadOlder(cursor));
+				const held = get().conversation;
+				if (!current() || !held || page.bootGeneration === undefined || page.snapshot === undefined) return;
+				const items = page.data.flatMap((turn) => (turn.items ?? []).map((item) => ({ ...item, turnId: turn.id })));
+				const refreshed = refreshHeldRows(held, [
+					{
+						method: "history/updated",
+						params: {
+							threadId: held.threadId,
+							ref: held.ref,
+							bootGeneration: page.bootGeneration,
+							epoch: page.epoch ?? 0,
+							snapshot: page.snapshot,
+							items,
+						},
+					},
+				]);
+				if (refreshed !== held) publishRows(refreshed);
+				cursor = page.nextCursor ?? null;
+				reached = undefined;
+				for (const { position } of items)
+					if (position && (!reached || comparePositions(position, reached) < 0)) reached = position;
+			}
 		};
 		// send and queue are one submission that differs only in the availability
 		// check the caller's kind demands.
@@ -2228,6 +2321,13 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						set(commitBase);
 					}
 					if (get().latestReadState === "ready") retireDeliveredPromotes();
+					if (mergesHeldHistory && !fallback && !deltaOnly && changes === undefined) {
+						// A resume is still opening here, so the operation binding is not
+						// there to be captured.
+						const current = () =>
+							entryEpoch === bindingEpoch && get().conversationGeneration === gen && token === rehydrateToken;
+						rereadUnfinished(service, current, oldestConnectedPosition(conversation), olderCursor).catch(() => {});
+					}
 				} catch (err) {
 					// R1: failure may set error only if error/page/mutation owners all
 					// remain unchanged. Check binding epoch, generation, token, page
@@ -2961,27 +3061,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 						: null;
 				if (applied !== state.conversation) {
 					if (changesRows(state.conversation, applied) || unplacedWarningNotice !== null) {
-						// The frame's rows project at the user's display config — the
-						// same level every other publish projects at.
-						const projected = projectConversation(applied, undefined, get().displayConfig ?? undefined);
-						const { conversation: bounded, trimmed } = capAndTruncate(projected);
-						// #1919 follow-up: a row-changing frame can repopulate a
-						// compacted turn's entire payload (a completion's full view)
-						// with no applier pass left to bound it — the keep-window is
-						// the level-independent retention set (retentionWindowItems:
-						// the capped level rows plus the show-everything cap), so a
-						// coarse level never sheds a turn it merely hides; the active
-						// turn is exempted inside the helper (its payloads are the
-						// live working set).
-						const conversation: MobileConversation = {
-							...bounded,
-							turns: boundRetainedTurns(
-								bounded.turns,
-								retentionWindowItems(applied, bounded.items, get().displayConfig),
-								bounded.activeTurnId,
-							),
-						};
-						set({ conversation, ...trimmedState(trimmed) });
+						publishRows(applied);
 					} else {
 						// The model advanced — the frame is the authority on whatever it
 						// carried, and lastFrameAt moved — but no row changed, so the rows
