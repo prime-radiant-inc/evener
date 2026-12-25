@@ -39,7 +39,7 @@ export function lines(root, skip = () => false) {
   const out = [];
   const visit = (el, said, place) => {
     // Notices go away by themselves.
-    if (el.tag === "TEXT" || el.isHidden || idOf(el).startsWith("toast:") || skip(el)) return;
+    if (el.tag === "TEXT" || el.isHidden || idOf(el).startsWith("toast:") || kept(el) || skip(el)) return;
     const { props } = el;
     const label = props.accessibilityLabel;
     if (props.testID === "composer-card") place = "composer";
@@ -59,6 +59,13 @@ export function lines(root, skip = () => false) {
   visit(root, "", null);
   return out;
 }
+// What this phone holds back or could not deliver, which nobody else knows of. A row whose outcome is not known stays in
+// the comparison, because it has to end.
+function kept(el) {
+  const [, state] = /^ghost:(held|parked|refused)$/.exec(idOf(el)) ?? [];
+  return state !== undefined && (state !== "held" || propsAbove(el, (p) => p.ghost?.origin !== undefined)?.ghost.origin.kind !== "queue");
+}
+
 // A draft is this phone's: its pictures and their marks in the composer, and the tag on its session's row.
 const DRAFT = { composer: /^(?:(?:Remove image|Image) \d+: |\[image \d+\]$)/, row: /^Draft$/ };
 
