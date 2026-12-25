@@ -13,7 +13,9 @@ import (
 
 // Film is a recording of a run for people: what every client showed at every
 // moment, which processes were up, what was done to them, and what was on
-// disk. Filming only looks, so a filmed run is the same run.
+// disk. Filming only looks, but it draws from the random numbers of the
+// simulator itself, and in some runs a goroutine of a program then takes its
+// turn elsewhere: compare the trace before you say that a failure is gone.
 type Film struct {
 	Seed     uint64      `json:"seed"`
 	Trace    string      `json:"trace"`

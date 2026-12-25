@@ -1,0 +1,51 @@
+{
+	"seed": 2710110,
+	"lag": 800,
+	"think": 200,
+	"clients": [
+		{
+			"id": "web-1",
+			"kind": "web"
+		},
+		{
+			"id": "web-2",
+			"kind": "web",
+			"profile": "p-web-1"
+		}
+	],
+	"steps": [
+		{
+			"at": 242,
+			"do": "start",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m1 [say 6 12]"
+		},
+		{
+			"at": 1373,
+			"do": "send",
+			"on": "web-2",
+			"chat": 1,
+			"text": "m2 [say 5 93]",
+			"mode": "queue"
+		},
+		{
+			"at": 3055,
+			"do": "open",
+			"on": "web-1",
+			"chat": 1
+		},
+		{
+			"at": 3062,
+			"do": "send",
+			"on": "web-2",
+			"chat": 2,
+			"text": "m5 [say 4 122]"
+		}
+	],
+	"uses": [
+		"tidy",
+		"eyes"
+	],
+	"wake": true
+}
