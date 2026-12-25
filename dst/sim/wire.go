@@ -690,8 +690,13 @@ func (r *Runner) repliedBefore(x Refusal) bool {
 			asked = c.Ended
 		}
 	}
+	waited := func(s *Submission) bool { // it was there before the question, and runs right behind it
+		return !slices.ContainsFunc(r.W.Provider.Calls, func(c *Call) bool {
+			return c.Session == chat.ID && c.Marker == s.Marker && c.At <= asked
+		})
+	}
 	return asked >= 0 && (slices.ContainsFunc(r.Sent, func(s *Submission) bool {
-		return s.Chat == chat.Slot && s.Taken && (s.Client != x.Client || x.Client == "peer") && s.At > asked && s.At <= x.At
+		return s.Chat == chat.Slot && s.Taken && (s.Client != x.Client || x.Client == "peer") && s.At <= x.At && (s.At > asked || waited(s))
 	}) || slices.ContainsFunc(r.W.replies, func(y ask) bool {
 		return y.thread == x.Thread && y.client != x.Client && y.at > asked && y.at <= x.At
 	}))
