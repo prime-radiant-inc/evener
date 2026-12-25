@@ -614,10 +614,15 @@ func (s *Server) ensureAppProjectorLocked(threadID string) {
 
 // compactingStatusLocked is status with the running compaction in it: a thread
 // that rests between turns is active while its session compacts at a client's
-// request. Every status the root publishes or serves goes through it. Callers
-// hold s.mu.
+// request, also one whose last turn ended by waiting for an answer. Only an open
+// question still shows as awaiting: a person can answer it meanwhile. Every
+// status the root publishes or serves goes through it. Callers hold s.mu.
 func (s *Server) compactingStatusLocked(status string) string {
-	if s.appCompactingThreadID != "" && appwire.IsRestingThreadStatus(status) {
+	if s.appCompactingThreadID == "" {
+		return status
+	}
+	awaitsMessage := status == appwire.ThreadStatusAwaiting && s.appEnvelope.PendingQuestion == nil
+	if awaitsMessage || appwire.IsRestingThreadStatus(status) {
 		return appwire.ThreadStatusActive
 	}
 	return status
