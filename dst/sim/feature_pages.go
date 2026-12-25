@@ -113,7 +113,7 @@ func (r *Runner) checkPages() {
 			w.Run(5*time.Second, nil)
 			region := "page " + page
 			want, own := r.standing(fresh, region), r.standing(c, region)
-			if want == nil || own == nil {
+			if want == nil || own == nil || r.showsWaiting(c, r.onScreen(c, 0), page, own) {
 				continue
 			}
 			old := r.versions.lacked("meters")

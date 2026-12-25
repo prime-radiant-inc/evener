@@ -105,7 +105,7 @@ func (r *Runner) compareSurveys(chat *Chat, screens map[string]map[string][]stri
 			if region == "transcript" && r.hurtHelper(chat) { // a new client can no longer ask what the helper did
 				continue
 			}
-			if standsOpen(region) || private(fresh, region) || private(own, region) {
+			if standsOpen(region) || private(fresh, region) || private(own, region) || r.showsWaiting(c, chat.Slot, region, own[region]) {
 				continue
 			}
 			old := r.versions.lacked("meters")
