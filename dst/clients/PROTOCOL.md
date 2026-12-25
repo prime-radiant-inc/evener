@@ -202,7 +202,7 @@ A survey ends with `taken:false` when something never finished loading: `reason`
 or which answer it still lacks. It waits ten seconds for each such thing, once, and stops after six of them, so it always
 ends within two minutes. `screen` has what was read all the same, loading marks included.
 
-`screen` answers `{region: [line, ...]}`. `of` limits a survey to some regions, or to groups of them such as
+`screen` answers `{region: [line, ...]}`; a region that is `null` depends on what only this device has, and is not compared. `of` limits a survey to some regions, or to groups of them such as
 `"overview"` or `"settings"`.
 
 A page that a visit left open is read first, as it stands, into `page <name>`. The survey then closes it, reads
@@ -232,6 +232,7 @@ the page's own region, which is read with everything open.
 | `page <name>` | the page in front when the survey began, as it stood |
 | `sessions` | the Board: chips, bands, pinned categories, projects with every page of them, archived sessions |
 | `session` | the open conversation without its messages: header, notices, notes bar, questions, composer controls |
+| `session send` | what Send does; `null` while the phone holds messages of its own, which change it |
 | `transcript`, `transcript waiting` | the messages at the level of detail in use; the whole queue when the screen shows only its start |
 | `transcript full` | the messages at the fullest level, every row open |
 | `session menu` | what the session's menu offers |
@@ -251,6 +252,7 @@ buttons and error notes are lines like any other. All of it is read from the ren
 Left out, because it belongs to one device or to the moment. Each entry hides a kind of bug, so the list stays short:
 
 - the draft in the composer, its images, and whether Send is enabled
+- waiting messages that only this device knows of: not sent yet, refused, held by Stop before they left, or unconfirmed
 - what is folded, which tab is selected, scroll positions, the unread divider, the card under the pointer
 - ages: a time prints as its moment, `<2026-01-01T00:00:00.000Z>`; where the page holds only an age or a running clock,
   `<ago>`, `<elapsed>` or `<now>` stands for it (ages in the session list, how long something has been running, quiet, up

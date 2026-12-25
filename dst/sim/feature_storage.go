@@ -26,6 +26,13 @@ var _ = Register(&Feature{
 			return s, true
 		}},
 	},
+	Settle: func(r *Runner) { // the phone asks the person to save a draft again
+		for _, c := range r.W.Clients {
+			if c.Host.Kind == "expo" && c.Running() {
+				r.act(c, map[string]any{"do": "press", "label": "Retry saving"})
+			}
+		}
+	},
 	Do: map[string]func(r *Runner, c *Client, s Step){
 		"draft": func(r *Runner, c *Client, s Step) {
 			if c == nil || !c.Running() || r.pressAgain(c, false, "") != "" {

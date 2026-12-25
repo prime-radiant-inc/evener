@@ -4,7 +4,7 @@
 import { changes, outdated, Survey } from "../lib/survey.mjs";
 import { describe } from "../lib/pictures.mjs";
 import { button, enabled, find, findAll, labelOf, modals, propsAbove, screens, testId, textOf } from "./screen.mjs";
-import { isRow, moreQueued, transcript } from "./view.mjs";
+import { isOwn, isRow, moreQueued, transcript, waiting } from "./view.mjs";
 
 // ---- reading ----
 
@@ -40,6 +40,7 @@ export function lines(root, skip = () => false) {
   const visit = (el, said, place) => {
     // Notices go away by themselves.
     if (el.tag === "TEXT" || el.isHidden || idOf(el).startsWith("toast:") || skip(el)) return;
+    if (idOf(el).startsWith("ghost:") && isOwn(propsAbove(el, (p) => p.ghost !== undefined).ghost)) return;
     const { props } = el;
     const label = props.accessibilityLabel;
     if (props.testID === "composer-card") place = "composer";
@@ -286,7 +287,9 @@ export async function survey(phone, of, open) {
 }
 
 // The screen in front, without the messages and the composer, whose controls come and go with its focus.
-const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card");
+const front = ({ screen }) => lines(screen, (el) => el === transcript(screen) || idOf(el) === "composer-card" || isJump(el));
+// The offer to scroll down to the latest message.
+const isJump = (el) => el.type === "Pressable" && / new below, /.test(labelOf(el));
 async function list(s) {
   const { phone } = s;
   if (s.wants("sessions")) await s.read("sessions", () => (phone.route?.name === "Sessions" ? phone.screen : null));
@@ -302,7 +305,12 @@ async function session(s) {
     const focused = field !== undefined && phone.device.focused === field;
     field?.focus();
     await phone.settled();
-    await s.read("session", at, isTranscript);
+    // What Send does depends on the messages that only this phone still holds.
+    const holds = waiting(at()).some(({ ghost }) => isOwn(ghost));
+    const isSend = (el) => el.type === "Pressable" && propsAbove(el, (p) => p.sendLabel !== undefined)?.sendLabel === labelOf(el);
+    await s.read("session", at, (el) => isTranscript(el) || isJump(el) || isSend(el));
+    const sends = find(at(), isSend);
+    regions["session send"] = holds || sends === null ? null : [labelOf(sends)];
     if (!focused) field?.blur();
     await phone.settled();
   }
@@ -356,14 +364,17 @@ async function messages(s, at) {
     phone.device.event(() => scroller.drag(0));
     await s.rest();
   }
-  regions.transcript = lines(list());
+  // The list draws the first waiting messages and only counts the others, which have a page of their own.
   const more = moreQueued(at());
+  const isMore = (el) => el === moreQueued(at());
+  regions.transcript = lines(list(), isMore);
   if (more !== null) await s.page("transcript waiting", more);
+  if (waiting(at()).some(({ ghost }) => isOwn(ghost))) regions["transcript waiting"] = null;
   const items = await menu(s, at);
   if (items?.level !== null && items !== null) {
     await phone.press(await choose(phone, at, (name) => name === "Full"));
     await s.rest();
-    await s.read("transcript full", list);
+    await s.read("transcript full", list, isMore);
     await phone.press(await choose(phone, at, (name) => name === items.level));
   }
   phone.device.event(() => (atEnd ? scroller.scrollToEnd() : scroller.moveTo(from)));

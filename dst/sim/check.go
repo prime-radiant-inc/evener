@@ -163,13 +163,13 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 				unsure = unsure || x.State == "uncertain"
 			}
 			for _, x := range p.Pending {
-				if x.State == "sending" && unsure {
+				if (x.State == "sending" || x.State == "waiting") && unsure {
 					continue // it waits for the person to decide about the one before
 				}
 				if m := markersIn(x.Text); c.Daemon != nil && c.Daemon.Exited && len(m) > 0 && accepted[m[0]] {
 					continue // it runs when the session is resumed
 				}
-				if x.State == "sending" || x.State == "queued" {
+				if x.State == "sending" || x.State == "queued" || x.State == "waiting" {
 					w.fault("stuck", fmt.Sprintf("%s: message %q in chat %d is %s for ever", id, x.Text, c.Slot, x.State))
 				}
 			}

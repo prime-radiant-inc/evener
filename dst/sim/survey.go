@@ -47,6 +47,9 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 		}
 		w.Run(time.Second, nil)
 	}
+	if w.stopped() {
+		return
+	}
 	screens := map[string]map[string][]string{}
 	for _, c := range asked {
 		if !ended[c] {
@@ -63,12 +66,22 @@ func (r *Runner) survey(chat *Chat, whole bool) {
 			continue
 		}
 		for _, region := range regionsOf(fresh, own) {
+			if unknown(fresh, region) || unknown(own, region) {
+				continue
+			}
 			a, b := readable(fresh[region]), readable(own[region])
 			if d := diff(a, b); d != "" {
 				w.fault("disagree", fmt.Sprintf("%s, chat %d open: %q of a fresh client and of this one: %s", c.ID, chat.Slot, region, d))
 			}
 		}
 	}
+}
+
+// unknown reports whether a client says itself that a region depends on what
+// only this device has.
+func unknown(screen map[string][]string, region string) bool {
+	lines, named := screen[region]
+	return named && lines == nil
 }
 
 // contextUse is a reading that an open client takes only when it reads the

@@ -208,6 +208,9 @@ export function waiting(screen) {
   throw new Error(`${folded} waiting messages cannot be read`);
 }
 
+// Whether only this phone knows of a waiting message: it never left, was refused, or nobody can say where it is.
+export const isOwn = ({ state, origin }) => origin.kind !== "queue" && state !== "steering" && state !== "queued";
+
 // The control that opens the messages the list only counts.
 export const moreQueued = (screen) => find(transcript(screen), (el) => el.type === "Pressable" && keyAbove(el, (k) => k === "ghost:moreQueued") !== null);
 

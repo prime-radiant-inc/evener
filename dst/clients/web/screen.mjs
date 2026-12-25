@@ -36,10 +36,13 @@ const squeeze = (text) => text.replace(/\s+/g, " ").trim();
 const wordless = (text) => !/[\p{L}\p{N}\p{S}]/u.test(text);
 const startsLine = (el) => !INLINE.has(el.localName) || el.hasAttribute("role") || el.hasAttribute("data-testid");
 
-// What this device alone knows: the unread divider, a draft's images, notices that go away by themselves, and
-// announcements for screen readers, which tell what just happened and are not seen.
+// What this device alone knows: the unread divider, a draft's images, messages and presses that only this browser still
+// holds, notices that go away by themselves, and announcements for screen readers, which tell what just happened and are
+// not seen.
 function own(el) {
   const testid = el.getAttribute("data-testid") ?? "";
+  // Of the waiting messages, the session has those it queued and those on their way, which have no kind.
+  if (el.localName === "li" && !["queued", null].includes(el.getAttribute("data-kind")) && el.parentElement.getAttribute("data-testid") === "pending-row-stack") return true;
   if (el.hasAttribute("data-seen-divider") || testid === "attachment-tile" || el.getAttribute("aria-label") === "Notifications") return true;
   return el.getAttribute("role") === "status" && (el.getAttribute("aria-atomic") === "true" || /announcements?$/.test(testid));
 }
