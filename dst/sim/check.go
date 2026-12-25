@@ -516,6 +516,7 @@ func (r *Runner) accepted() map[string]bool {
 func (r *Runner) checkAnswers(records map[int]*Record) {
 	w := r.W
 	count := map[string]int{}
+	interrupted := map[string]bool{} // messages whose turn is saved as stopped
 	for _, c := range r.chats() {
 		rec := records[c.Slot]
 		if rec == nil {
@@ -536,6 +537,7 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		results := map[string]int{}
 		calls := map[string]bool{}
 		broken := map[string]bool{} // turns that ended before all tools had
+		stops := map[string]bool{}  // turns that ended because a person stopped them
 		for _, e := range rec.Entries {
 			if e.Kind == "ASSISTANT" {
 				for _, m := range e.marks() {
@@ -543,6 +545,7 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 				}
 			}
 			broken[e.Turn] = broken[e.Turn] || e.Broken != ""
+			stops[e.Turn] = stops[e.Turn] || e.Broken == "interrupted"
 			for _, x := range e.Calls {
 				if x.Result {
 					results[x.ID]++
@@ -551,6 +554,13 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 						w.fault("repeated", fmt.Sprintf("tool call %s is saved twice in chat %d", x.ID, c.Slot))
 					}
 					calls[x.ID] = true
+				}
+			}
+		}
+		for _, e := range rec.Entries {
+			if e.Kind == "USER_INPUT" || e.Kind == "STEERING" {
+				for _, m := range markersIn(e.Text) {
+					interrupted[m] = interrupted[m] || stops[e.Turn]
 				}
 			}
 		}
@@ -581,7 +591,7 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		}
 	}
 	for _, c := range w.Provider.Calls {
-		if c.Side || !c.Done || c.Marker == "" || c.Marker[0] != 'm' || count[AnswerMark(c)] > 0 || r.disturbed(c) {
+		if c.Side || !c.Done || c.Marker == "" || c.Marker[0] != 'm' || count[AnswerMark(c)] > 0 || r.disturbed(c, interrupted[c.Marker]) {
 			continue
 		}
 		what := fmt.Sprintf("answer %s, given at %.3fs, is not saved", AnswerMark(c), float64(c.At)/1e6)
@@ -594,12 +604,17 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 }
 
 // disturbed reports whether the daemon that asked for this answer was killed
-// or told to stop before it can be expected to have saved the answer.
-func (r *Runner) disturbed(c *Call) bool {
+// or told to stop before it can be expected to have saved the answer. A stop
+// that the turn itself records may have been pressed long before the model was
+// asked, because a slow disk held up both.
+func (r *Runner) disturbed(c *Call, interrupted bool) bool {
 	for _, d := range r.Ends {
 		from := c.At
 		if d.Why == "stopped" { // pressed a moment before the model was asked
 			from -= 1e6
+			if interrupted {
+				from = 0
+			}
 		}
 		if d.Session == c.Session && d.At >= from && d.At <= c.Ended+2e6 {
 			return true
