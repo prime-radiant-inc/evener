@@ -1,12 +1,7 @@
 import { openDatabaseSync } from "expo-sqlite";
 import * as Crypto from "expo-crypto";
 import type { AppwireClientLike, ThreadReadResponse } from "@evener/appwire-client";
-import {
-	collectAuthoritativeMutationIds,
-	isThreadNotFound,
-	mutationErrorData,
-	needsHarnessReconnect,
-} from "@evener/appwire-client";
+import { collectAuthoritativeMutationIds, needsHarnessReconnect } from "@evener/appwire-client";
 import {
 	COMPOSER_METHODS,
 	DIRECT_FALLBACK_METHODS,
@@ -57,9 +52,6 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		discardRecovery(clientMutationId: string, targetRef: string): Promise<boolean>;
 		discardUndelivered(clientMutationId: string, targetRef: string): Promise<boolean>;
 		cancelUnattempted(targetRef: string): void;
-		/** Moves a gone session's unsettled messages to recovery and returns the
-		 * ids that moved. */
-		orphanTarget(targetRef: string): Promise<string[]>;
 		releaseCanceled(clientMutationId: string, targetRef: string, barrier: MutationStopBarrier): Promise<boolean>;
 		/** Moves a resumed session's waiting rows to its resolved identity and
 		 * returns the ids that moved. */
@@ -173,12 +165,6 @@ export type NativeMutationRequest = ConversationMutationRequest;
 // lets it feed createMutationProjectionFence with no adapter.
 export interface NativeMutationPersistenceRead {
 	read(targetRef: string): Promise<MutationPersistenceSnapshot<MutationAttachmentRef>>;
-}
-
-/** Whether a refused read says that no later one can serve the session: it was
- * deleted, or the hub finds neither a daemon nor saved history for it. */
-function sessionIsGone(error: unknown): boolean {
-	return mutationErrorData(error)?.mutationOutcome === "targetDeleted" || isThreadNotFound(error);
 }
 
 export class NativeMutationRuntime implements ConversationMutationSubmitter, NativeMutationPersistenceRead {
@@ -673,12 +659,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	 * history (allowsPastFallbackAfterLiveReadFailure, cmd/evener-hub). That
 	 * answer isn't mutation-authoritative and lists no pending mutations, so
 	 * it settles only records its transcript shows landed, and otherwise marks
-	 * unconfirmed records blockedUnknown, never proving one absent.
-	 *
-	 * "retry" says this settle learned nothing: a read, or the caller's own
-	 * storage, failed. Nothing announces that either works again, so the caller
-	 * has to ask again for whatever still waits. A refusal that says the session
-	 * is gone is final instead: its messages go back to the person. */
+	 * unconfirmed records blockedUnknown, never proving one absent. */
 	async settleTarget(
 		hubId: string,
 		targetRef: string,
@@ -700,14 +681,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 				itemsView: "fragment",
 				itemLimit: READ_ITEM_LIMIT,
 			});
-		} catch (error) {
-			if (!sessionIsGone(error) || !this.#isCurrentRead(lease)) return "retry";
-			try {
-				const orphaned = await this.storage.orphanTarget(targetKey);
-				if (orphaned.length > 0) this.#notifyStorageChange([targetKey]);
-			} catch {
-				return "retry";
-			}
+		} catch {
 			return "blocked";
 		}
 		// A fenced target that still holds a waiting message resumes here, so an

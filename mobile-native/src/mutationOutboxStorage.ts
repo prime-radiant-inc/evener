@@ -641,29 +641,6 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		});
 	}
 
-	/** Moves to recovery every message the phone holds for a session that no read
-	 * can serve again: still to be sent, sent without an answer, or accepted and
-	 * not yet seen recorded. A message a Stop held stays, since it already waits
-	 * for the person. Returns the ids that moved. */
-	async orphanTarget(targetRef: string): Promise<string[]> {
-		return this.transaction("mutation_outbox_orphan_target", () => {
-			const unsettled = this.list<MutationOutboxRecord<A>>(TABLES.outbox, targetRef).filter(
-				(record) => record.state !== "canceled",
-			);
-			const accepted = this.list<MutationOptimisticRecord<A>>(TABLES.optimistic, targetRef)
-				.filter((record) => PENDING_TURN_METHODS.includes(record.method))
-				// Accepted is as far as anyone can now tell.
-				.map((record): MutationOutboxRecord<A> => ({ ...record, state: "blockedUnknown", attempted: true }));
-			const orphaned = [...unsettled, ...accepted];
-			for (const record of orphaned) {
-				this.replace(TABLES.recovery, { ...record, recoveryKind: "orphaned" });
-				this.delete(TABLES.outbox, record.clientMutationId);
-				this.delete(TABLES.optimistic, record.clientMutationId);
-			}
-			return orphaned.map((record) => record.clientMutationId);
-		});
-	}
-
 	// Read methods required by MutationOutboxStorage.
 
 	/** Moves every waiting row from one ref to the ref a resume returned, in

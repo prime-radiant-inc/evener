@@ -153,8 +153,7 @@ draft. Send stays disabled while recovery ownership is being consolidated.
 ## A Clear among a client's messages
 
 The browser and the iPhone send a Clear from the same durable line as the
-messages, so the messages behind it wait for its outcome. The Android client asks
-for it directly, and nothing queues behind it.
+messages, so the messages behind it wait for its outcome.
 
 - A session that runs a turn, holds a queue or waits for an answer does not
   offer Clear. The hub and the daemon refuse such a Clear by name: not accepted,
@@ -175,8 +174,7 @@ for it directly, and nothing queues behind it.
 - When the answer to a Clear is lost behind the send, the hub offers that Clear
   once more itself. If that fails too, it reports the outcome as unknown, to be
   retried automatically, whatever stopped the second offer. The browser and the
-  iPhone keep the Clear in line and offer it again. Android shows it as not
-  confirmed, and the person looks at the session.
+  iPhone keep the Clear in line and offer it again.
 - A Clear whose session the hub cannot read is refused too, because the person
   may have gone on by the time a retry would empty the session. A daemon on its
   way out refuses the read only until the next offer resumes the session, so
@@ -193,8 +191,8 @@ daemon:
 - When the session was resumed for the request and then cannot be read, nothing
   is decided. The hub answers not accepted, to be retried automatically, unless
   the read itself got a definite refusal. A message, and the browser's note
-  save, stay in the outbox and go out again. The phone clients save notes and
-  remove links directly: they show the failure and keep the note as a draft.
+  save, stay in the outbox and go out again. The iPhone saves notes and
+  removes links directly: it shows the failure and keeps the note as a draft.
 
 ## Transactions and races
 
@@ -266,8 +264,7 @@ offers it again, in order with the messages behind it, until the session starts.
   start no daemon of their own when it fails.
 - The cause may never pass, for example when the session's working directory is
   gone. The person can take the message back between two attempts: the browser
-  and the Android client keep its Edit and Remove, and the iPhone offers Discard
-  on touch and hold.
+  keeps its Edit and Remove, and the iPhone offers Discard on touch and hold.
 - A session that waits for a person keeps its fence, and the hub reports its
   messages as blocked: it was force-stopped, its daemon must be restarted, it
   runs an [ACP harness](acp-harnesses.md) that is disconnected, it is a delegate
@@ -342,13 +339,6 @@ stopped by then, the message resumes it like any other.
 A message is delivery-uncertain only once its request was on the way to that
 machine and no answer came back.
 
-The Android client also reads a session that no screen holds again while a
-message for it waits, after 1 second and then doubling to every 30 seconds. The
-message therefore goes out when the machine returns, not when someone opens the
-session. These timed looks take only the sessions it could not read, so one
-machine that is away never makes the client resume another session, whose resume
-was refused, again and again.
-
 ## Android development client
 
 The following SQLite and native screen contracts apply to the deferred Android
@@ -360,16 +350,7 @@ current work; Remove deletes only the selected durable identity. Local Edit
 waits for a loaded, saved, non-submitting draft and completed image encoding.
 Remove does not require an empty or ready composer. Queue-sheet Edit closes the
 sheet before returning to the composer. The three-row transcript limit and More
-count include local queue entries, not delivery-uncertain recovery. A message
-behind a delivery-uncertain one says that it waits for the person to check or
-discard that one, not that it is sending.
-
-When a read finds that the session is gone, because it was deleted or the hub
-knows neither a daemon nor saved history for it, no later read can send or
-settle what the phone still has for it. Every such message then waits with the
-refused ones, whether it was unsent, sent without an answer, or accepted and not
-yet recorded. The row says that the session is gone and offers Discard, and Edit
-for a message without attachments. A message a Stop held stays as it is.
+count include local queue entries, not delivery-uncertain recovery.
 
 The native screen passes the complete composition through online, offline and
 command submission: text, image bytes and names, selections, mentions and exact
