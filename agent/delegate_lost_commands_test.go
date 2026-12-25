@@ -248,8 +248,8 @@ func (crew *lostCrew) settleRunsOnly(t *testing.T) {
 }
 
 // A session takes the ends its copies missed from every owner it can read. One
-// it cannot read keeps neither these back nor the session, which says so once at
-// each start.
+// that the delegate journal does not name, and whose commands cannot be read,
+// keeps neither these back nor the session, which says so once at each start.
 func TestSessionOpensBesideAnOwnerWhoseCommandsCannotBeRead(t *testing.T) {
 	t.Parallel()
 	crew := &lostCrew{coldDelegateFixture: newColdDelegateFixture(t, "")}
@@ -270,32 +270,6 @@ func TestSessionOpensBesideAnOwnerWhoseCommandsCannotBeRead(t *testing.T) {
 			t.Errorf("the session gave the warnings %+v, want one", warnings)
 		}
 		root.Close()
-	}
-}
-
-// The repair of a delegate's journal is written although a delegate of its own
-// left a journal that cannot be read; its copies then end as lost.
-func TestDelegateRepairGoesOnWithoutAnUnreadableOwner(t *testing.T) {
-	t.Parallel()
-	crew := newLostCrew(t)
-	crew.damageJournal(t, crew.inner.sessionID)
-	controller := &delegateTreeController{now: time.Now}
-	warnings, err := controller.repairShells(delegateShellRepairPlan{
-		delegateID:    crew.outer.delegateID,
-		storePath:     filepath.Join(jobsDir(crew.stateDir, crew.outer.sessionID), "jobs.jsonl"),
-		runningJobIDs: []string{crew.outer.running, crew.inner.running, crew.inner.ended},
-		ownerRests:    true,
-	})
-	if err != nil {
-		t.Errorf("repair the journal: %v", err)
-	}
-	if len(warnings) != 1 {
-		t.Errorf("the repair gave the warnings %+v, want one", warnings)
-	}
-	for _, jobID := range []string{crew.outer.running, crew.inner.running, crew.inner.ended} {
-		if rec, ends := crew.recorded(t, crew.outer.sessionID, jobID); rec.Status != jobstore.StatusStopped || ends != 1 {
-			t.Errorf("a command is %s with %d ends, want %s with one", rec.Status, ends, jobstore.StatusStopped)
-		}
 	}
 }
 

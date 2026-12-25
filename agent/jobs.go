@@ -1555,28 +1555,27 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 
 	localRecs := make(map[string]*jobstore.JobRecord, len(recs))
 	copies := make(map[string]*jobstore.JobRecord)
+	setAside := jm.delegateController.unavailableDelegateSessions()
 	for jobID, rec := range recs {
 		if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
-			copies[jobID] = rec
+			if !setAside[rec.OwnerSessionID] {
+				copies[jobID] = rec
+			}
 			continue
 		}
 		localRecs[jobID] = rec
 	}
 	// The owner forwards an end once, when it has one. A copy that missed it
 	// takes it from the owner's journal, whether or not the owner opens again.
-	// Where that cannot be read, the copy stays as it is for the next restore.
-	ends, err := endsRecordedByOwners(jm.dir, copies, jm.now())
-	if unread, ok := errors.AsType[unreadJobOwnersError](err); ok {
-		if jm.emit != nil {
-			jm.emit(events.EventWarning, unread.warning(), nil)
-		}
-	} else if err != nil {
+	// The copies of a delegate that is set aside get their ends when it comes
+	// back. Another journal that cannot be read belongs to a delegate the tree no
+	// longer knows: its copies stay as they are for the next restore.
+	unread, err := jm.adoptOwnerEnds(copies)
+	if err != nil {
 		return err
 	}
-	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
-		if err := jm.forwardEvent(ends[jobID]); err != nil {
-			return err
-		}
+	if unread != nil && jm.emit != nil {
+		jm.emit(events.EventWarning, warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", unread), nil)
 	}
 
 	for _, finished := range jobstore.Reconcile(localRecs, live, jm.now()) {
