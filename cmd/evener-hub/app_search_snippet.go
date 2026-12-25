@@ -17,9 +17,11 @@ const (
 	searchSnippetRunes = 160
 )
 
-// searchWord is one word of a snippet's line: runes [start, end).
+// searchWord is one word of a snippet's line: runes [start, end), and the
+// word lower-cased for matching.
 type searchWord struct {
 	start, end int
+	lower      string
 	match      bool
 }
 
@@ -44,7 +46,7 @@ func searchSnippet(text string, tokens, phrase []string) []appwire.SearchSnippet
 	// below never lands inside the match.
 	last := first
 	if len(phrase) > 0 {
-		if at := searchPhraseAt(line, words, phrase); at >= 0 {
+		if at := searchPhraseAt(words, phrase); at >= 0 {
 			first, last = at, at+len(phrase)-1
 		}
 	}
@@ -132,7 +134,7 @@ func searchWords(line []rune, tokens []string) []searchWord {
 				break
 			}
 		}
-		words = append(words, searchWord{start: start, end: i, match: match})
+		words = append(words, searchWord{start: start, end: i, lower: lower, match: match})
 	}
 	return words
 }
@@ -140,12 +142,11 @@ func searchWords(line []rune, tokens []string) []searchWord {
 // searchPhraseAt is where phrase's words first run consecutively through
 // words, or -1. The index matches a phrase as exactly such a run, letter case
 // aside, so that run is where the search matched.
-func searchPhraseAt(line []rune, words []searchWord, phrase []string) int {
+func searchPhraseAt(words []searchWord, phrase []string) int {
 	for i := 0; i+len(phrase) <= len(words); i++ {
 		runs := true
 		for k, want := range phrase {
-			word := words[i+k]
-			if strings.ToLower(string(line[word.start:word.end])) != want {
+			if words[i+k].lower != want {
 				runs = false
 				break
 			}
