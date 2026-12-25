@@ -289,8 +289,8 @@ journal holds and the transcript does not.
   explicit resume, held input never blocks it: the hub may have
   [stopped trying](#a-session-that-crashed-with-messages-to-run).
 - The Swift iPhone client shows the held queue and other held input, such as a
-  message that was starting a turn, in the transcript. It offers no actions on
-  them.
+  message that was starting a turn, in the transcript, and says of input that
+  ended that it did not run. It offers no actions on them.
 
 ## A session that crashed with messages to run
 
@@ -907,6 +907,8 @@ copies, because another client's Clear reaches it that way.
 Each authoritative read of an open conversation on the iPhone also retires the
 copies accepted before that read started which it does not name. A read of only
 the changed rows counts the rows the phone holds as named.
+A message that the session lists as ended (`failureRecording`) is described too:
+it did not run, so its copy retires at once and holds back no later message.
 
 An ordinary native submit stores its full `unconfirmed` composition with a local
 capture token. If enqueue commits but draft confirmation fails, or the app dies

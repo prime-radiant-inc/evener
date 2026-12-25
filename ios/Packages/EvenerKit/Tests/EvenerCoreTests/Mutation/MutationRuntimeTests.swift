@@ -871,6 +871,32 @@ struct MutationRuntimeTests {
         #expect(runtime.store.accepted(record.clientMutationId) == nil)
     }
 
+    /// An accepted start counts as this phone's own send on its way, and the
+    /// next message queues behind it. One whose turn ended before the
+    /// conversation held it is on its way to nothing: a message queued behind it
+    /// would wait with what the Stop parked.
+    @Test func aStartThatEndedHoldsBackNoLaterMessage() async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        runtime.start()
+        #expect(await settled { connection.isFollowed })
+        let ref = testTarget.ref
+        let start = try runtime.submit(.send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: ref))
+        #expect(await settled { runtime.store.accepted(start.clientMutationId) != nil })
+        func push(executionState: String) throws {
+            let pending = PendingMutation(clientMutationId: start.clientMutationId, method: "turn/start", executionState: executionState)
+            try connection.push(
+                .threadPendingMutationsChanged, PendingMutationsChangedParams(threadId: "thread-1", ref: ref, pendingMutations: [pending]))
+        }
+
+        try push(executionState: "claimed")
+        for _ in 0..<50 { await Task.yield() }
+        #expect(runtime.hasPendingSend(to: ref))
+
+        try push(executionState: "failureRecording")
+        #expect(await settled { !runtime.hasPendingSend(to: ref) })
+    }
+
     @Test func aNonAuthoritativeReadNeverRetiresAnAcceptedCopy() async throws {
         let runtime = try makeRuntime()
         answerReadsAndStarts()
