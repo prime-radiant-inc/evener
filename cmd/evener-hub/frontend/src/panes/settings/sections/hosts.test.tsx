@@ -75,6 +75,7 @@ beforeEach(() => {
   resetConnectionStoreForTests();
   hostsStore.getState().resetForTests();
   hostOpsStore.getState().resetForTests();
+  resetToastStoreForTests();
 });
 
 test("lists each host as one row that opens its sheet, where the host's actions live", async () => {
@@ -1872,7 +1873,6 @@ test("an operation from a previous incarnation is not rendered, and still settle
 });
 
 test("a dedup hit that is still running does not toast a fresh start", async () => {
-  resetToastStoreForTests();
   const fake = connectReadyFakeClient();
   fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
   fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
@@ -2718,7 +2718,6 @@ test("connecting a detached host replaces a previously loaded failed operation w
 });
 
 test("a failed Connect toast on HostSheet shows only the concise summary, not the raw sshconn refusal", async () => {
-  resetToastStoreForTests();
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   const rawAttachError =
@@ -2767,7 +2766,6 @@ test("a failed Connect toast on HostSheet shows only the concise summary, not th
 });
 
 test("a failed Connect toast falls back to normalizing the raw RPC refusal when the row carries no diagnostic", async () => {
-  resetToastStoreForTests();
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   const rawAttachError =
@@ -2997,7 +2995,6 @@ test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the
 });
 
 test("HostSheet shows a retryable Connect SSH refusal behind Technical details and clears it on retry and attach", async () => {
-  resetToastStoreForTests();
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   const rawHostKeyErr = "sshconn: ssh channel start failed: exit status 255: Host key verification failed.";
@@ -3170,23 +3167,19 @@ test("RestartDialog folds a raw sshconn refusal behind Technical details", async
   await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawRestartRefusal));
 });
 
-test("DeployDialog renders structured diagnostics for target-path-mismatch and endpoint-migration without heal buttons", async () => {
+test.each([
+  { reason: "target-path-mismatch", attached: true, action: "Retry plan" },
+  { reason: "endpoint-migration", attached: true, action: "Retry plan" },
+  { reason: "endpoint-migration", attached: false, action: "Connect and plan" },
+])("DeployDialog explains $reason (attached: $attached) and offers only its own recovery", async (scenario) => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   fake.on("evener/host/list", () => ({ hosts: [row({ name: "m5max", address: "m5max.ts.net", attached: true })] }));
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
     terminal: false,
-    staleFacts: {
-      reason: "target-path-mismatch",
-      attached: true,
-      message: "path mismatch summary",
-    },
-    diagnostic: {
-      code: "evener-path-mismatch",
-      summary: "path mismatch summary",
-      detail: "raw path mismatch detail",
-    },
+    staleFacts: { reason: scenario.reason, attached: scenario.attached, message: "plan refused summary" },
+    diagnostic: { code: scenario.reason, summary: "plan refused summary", detail: "raw refusal detail" },
   }));
 
   render(<HostsSection sectionId="hosts" />);
@@ -3194,12 +3187,17 @@ test("DeployDialog renders structured diagnostics for target-path-mismatch and e
   await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
   const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
 
-  await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe("path mismatch summary"));
+  await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe("plan refused summary"));
+  const recoveries = ["Retry plan", "Retry deploy", "Connect and plan"].filter(
+    (name) => within(dialog).queryByRole("button", { name }) !== null,
+  );
+  expect(recoveries).toEqual([scenario.action]);
+  expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
   const disclosure = dialog.querySelector('[data-testid="deploy-no-token-diagnostic:m5max"]') as HTMLDetailsElement;
   expect(disclosure).not.toBeNull();
   expect(disclosure.open).toBe(false);
   fireEvent.click(disclosure.querySelector("summary")!);
-  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe("raw path mismatch detail"));
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe("raw refusal detail"));
 });
 
 test("removed host sheet keeps its historical failure summary visible", async () => {

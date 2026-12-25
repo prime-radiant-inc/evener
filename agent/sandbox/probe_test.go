@@ -389,3 +389,48 @@ func TestRealProberOptIn(t *testing.T) {
 	}
 	t.Logf("real host facts: %+v", facts)
 }
+
+// TestTrimTrailingNewlineDropsLineEndingsOnly: a command's trailing line endings
+// (either style, any number) are removed and interior or leading ones are kept.
+func TestTrimTrailingNewlineDropsLineEndingsOnly(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"kernel\r\n":    "kernel",
+		"kernel\n\n":    "kernel",
+		"kernel":        "kernel",
+		"\nkernel\nx\n": "\nkernel\nx",
+		"\r\n":          "",
+		"":              "",
+	} {
+		if got := string(trimTrailingNewline([]byte(in))); got != want {
+			t.Errorf("trimTrailingNewline(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestBwrapSupportsOverlayReadsTheHelpListing: overlay support is whatever the
+// bwrap build's help lists, and a help that cannot be read means no overlay (the
+// caches then fall back to the private redirect rather than a persistent write).
+func TestBwrapSupportsOverlayReadsTheHelpListing(t *testing.T) {
+	t.Parallel()
+	if !bwrapSupportsOverlay(overlayProbeSystem{help: []byte("  --overlay-src PATH\n")}, "/usr/bin/bwrap") {
+		t.Error("a help listing --overlay-src must report overlay support")
+	}
+	if bwrapSupportsOverlay(overlayProbeSystem{help: []byte("  --bind SRC DEST\n")}, "/usr/bin/bwrap") {
+		t.Error("a help without --overlay-src must report no overlay support")
+	}
+	if bwrapSupportsOverlay(failingHelpSystem{help: []byte("  --overlay-src PATH\n")}, "/usr/bin/bwrap") {
+		t.Error("a help that fails must report no overlay support even when it printed the flag")
+	}
+}
+
+// failingHelpSystem prints a help text and then fails, as a bwrap killed by a
+// timeout or signal after writing part of its output.
+type failingHelpSystem struct {
+	stubProbeSystem
+	help []byte
+}
+
+func (s failingHelpSystem) combinedOutput(context.Context, string, ...string) ([]byte, error) {
+	return s.help, errors.New("killed")
+}

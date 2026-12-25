@@ -24,7 +24,7 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 | --- | --- |
 | `distribution` | The signing and TestFlight controls hold against a local Apple API fixture, and the design boards match their sources. |
 | `kit` | Every `EvenerKit` test, one at a time. |
-| `pairing` | The Swift client pairs with a hub built from the same commit and loads its empty Board. |
+| `pairing` | Against a hub built from the same commit, the Swift client pairs, loads the empty Board, reconnects, and reads and edits settings. |
 | `archive` | The app and share extension archive in Release and the bundles carry the shipping identity. |
 | `simulator` | In a new iPhone Duo simulator: opening a session and sending a line, and in a second runner the share and view tests. |
 
@@ -32,7 +32,11 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 reads, and the `changes` job compares a change with those lists
 (`ios/scripts/ci-lanes.py`). A pull request skips each lane that reads none of
 it. A merge group runs every lane if any lane reads some of it, and otherwise
-none. `main` does not require this workflow, so the merge queue does not wait
+none. Either way both skip `kit`, `archive` and `simulator` if one run in the last
+7 days passed all three on exactly the files they read. A later failure on the
+same files does not withdraw that pass. Re-running all jobs tests again, and a
+push to `main` always does, which is also when a new runner image gets noticed.
+`main` does not require this workflow, so the merge queue does not wait
 for it: the pull request's run is the one to read before merging, and a lane
 skipped wrongly there shows on `main`. A path under `ios/` that no list holds
 runs every lane.

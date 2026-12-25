@@ -328,6 +328,8 @@ func TestRestoreSessionFromMetaWithConfig_LayersOpenAIResponsesContinuation(t *t
 	}{
 		{name: "global auto overrides persisted off", id: "01JRESTORECONTINUATION000000001", persisted: "off", override: "auto", want: "auto"},
 		{name: "global off overrides persisted auto", id: "01JRESTORECONTINUATION000000002", persisted: "auto", override: "off", want: "off"},
+		{name: "global value is trimmed", id: "01JRESTORECONTINUATION000000003", persisted: "off", override: " auto ", want: "auto"},
+		{name: "blank global value keeps the persisted one", id: "01JRESTORECONTINUATION000000004", persisted: "auto", override: "  ", want: "auto"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

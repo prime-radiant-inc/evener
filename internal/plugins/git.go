@@ -15,10 +15,8 @@ import (
 )
 
 var (
-	gitLookPath = exec.LookPath
-	gitMkdirAll = os.MkdirAll
-	gitRun      = git
-	gitStdout   = gitStdoutImpl
+	gitRun    = git
+	gitStdout = gitStdoutImpl
 
 	// gitCommandTimeout bounds one git invocation whose caller supplied no
 	// deadline of its own. A stalled remote fetch must not hold its caller
@@ -36,7 +34,7 @@ func withDefaultGitTimeout(ctx context.Context) (context.Context, context.Cancel
 }
 
 func gitAvailable() bool {
-	_, err := gitLookPath("git")
+	_, err := exec.LookPath("git")
 	return err == nil
 }
 
@@ -228,7 +226,7 @@ func gitClone(ctx context.Context, url, dir, ref, sha string) error {
 	if err := validateRef("sha", sha); err != nil {
 		return err
 	}
-	if err := gitMkdirAll(filepath.Dir(dir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
 	args := []string{"clone", "--quiet", "--origin", "origin"}
@@ -267,7 +265,7 @@ func gitSparseClone(ctx context.Context, url, dir, subdir, ref, sha string) erro
 	if err := validateRef("sha", sha); err != nil {
 		return err
 	}
-	if err := gitMkdirAll(filepath.Dir(dir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
 	args := []string{"clone", "--quiet", "--origin", "origin", "--filter=blob:none", "--no-checkout", "--", url, dir}

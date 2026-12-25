@@ -19,6 +19,7 @@ import type {
 	AnyNotification,
 	AppwireClient,
 	AppwireClientLike,
+	ForkParent,
 	ThreadSubscriptionLease,
 	InputItem,
 	MethodName,
@@ -37,7 +38,13 @@ import type {
 	TranscriptDisplayConfigV1,
 	TurnCancelQueuedResponse,
 } from "@evener/appwire-client";
-import { acquireThreadSubscription, hydrateThread, isStaleCursorError } from "@evener/appwire-client";
+import {
+	acquireThreadSubscription,
+	hydrateThread,
+	isStaleCursorError,
+	supportsForkIdempotency,
+	UnansweredForks,
+} from "@evener/appwire-client";
 import type { MobileConversation } from "../../projectedRows";
 import { projectConversation } from "../../projectedRows";
 
@@ -196,17 +203,28 @@ export interface ConversationGoalActions {
 }
 
 export interface ConversationForkActions {
-	forkAside(): Promise<ThreadForkResponse>;
+	/** `parent` is what the client holds of the session, which tells a repeated
+	 * request from one made after another message. */
+	forkAside(parent: ForkParent | null): Promise<ThreadForkResponse>;
 }
 
 export interface ConversationTurnForkActions {
-	forkFromTurn(transcriptEntryIndex: number): Promise<ThreadForkResponse>;
+	/** Whether the hub answers a request repeated under its id with the fork it
+	 * already made. */
+	supportsForkIdempotency(): boolean;
+	/** clientMutationId is the caller's saved id for this request; pass it only
+	 * to a hub that supports it. */
+	forkFromTurn(transcriptEntryIndex: number, clientMutationId?: string): Promise<ThreadForkResponse>;
 }
 
 export interface ConversationClearActions {
 	clear(): Promise<ThreadClearResponse>;
 	adoptClear(response: ThreadClearResponse): ConversationReadProjection;
 }
+
+// Asides whose answer never came. They outlive the service, which is replaced
+// with every connection, and a lost connection is how an answer goes missing.
+const unansweredAsides = new UnansweredForks();
 
 let defaultIdCounter = 0;
 function defaultIdFactory(): string {
@@ -922,7 +940,11 @@ export function createConversationService<ReadLease = unknown>(
 			return { conversation, olderCursor: null };
 		},
 
-		async forkFromTurn(transcriptEntryIndex) {
+		supportsForkIdempotency() {
+			return supportsForkIdempotency(client);
+		},
+
+		async forkFromTurn(transcriptEntryIndex, clientMutationId) {
 			if (!Number.isSafeInteger(transcriptEntryIndex) || transcriptEntryIndex <= 0)
 				throw new Error("The selected message has no persisted fork position.");
 			requireCap("forkFromTurn", "forkFromTurn");
@@ -931,19 +953,17 @@ export function createConversationService<ReadLease = unknown>(
 				ref: parentRef,
 				sourceItemKey: forkEntrySourceItemKey(transcriptEntryIndex),
 				deferInput: true,
+				...(clientMutationId === undefined ? {} : { clientMutationId }),
 			});
 			const childRef = nonemptyString(response.thread?.evener?.ref, "fork session reference");
 			if (childRef === parentRef) throw new Error("The fork response did not identify a new session.");
 			return response;
 		},
 
-		async forkAside() {
+		async forkAside(parent) {
 			requireCap("forkFromTurn", "forkAside");
 			const parentRef = requireRef();
-			const response = await client.request("thread/fork", {
-				ref: parentRef,
-				aside: true,
-			});
+			const response = await unansweredAsides.send(client, { ref: parentRef, aside: true }, parent, idFactory);
 			const childRef = nonemptyString(response.thread?.evener?.ref, "aside session reference");
 			if (childRef === parentRef) throw new Error("The aside response did not identify a new session.");
 			return response;

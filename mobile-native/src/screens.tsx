@@ -1,4 +1,4 @@
-import { canWriteSharedNotes, sessionHosts } from "@evener/appwire-client";
+import { canWriteSharedNotes, sessionHosts, sessionTitle } from "@evener/appwire-client";
 import { isValidTranscriptRef, qualifySessionRef } from "@evener/appwire-client";
 import { reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
 import type { FileReference } from "@evener/appwire-client/docContent";
@@ -198,7 +198,7 @@ import { SessionNotice } from "./session/SessionNotice";
 import { useSessionRestart } from "./session/sessionRestart";
 import { canDeleteSavedSession, canOpenModelSheet, latestForkPoint, modelChipLabel } from "./session/sessionFacts";
 import { type ChipKind, contextChips, SHUT_DOWN } from "./session/sessionState";
-import { NotesController, notesBarPreview, type SaveOutcome } from "./session/sessionNotes";
+import { NotesController, notesBarPreview, readOnlyNote, type SaveOutcome } from "./session/sessionNotes";
 import { hasFinishedSubagentRow } from "./session/subagentLine";
 import { LiveSessionTitle } from "./session/LiveSessionTitle";
 import { useActivityPoll } from "./board/useActivityPoll";
@@ -1050,7 +1050,7 @@ function ConversationScreenView({
 				navigation.navigate("SessionDeletion", {
 					hubId: route.params.hubId,
 					ref: route.params.ref,
-					title: current.name || route.params.title,
+					title: route.params.title,
 				});
 				return;
 			}
@@ -1308,7 +1308,7 @@ function ConversationScreenView({
 			case "aside":
 				if (!service) return null;
 				try {
-					const aside = await startAside(service);
+					const aside = await startAside(service, store.getState().conversation);
 					if (screenInFront(navigation, route.key)) openAside(aside.ref, aside.title);
 					return null;
 				} catch {
@@ -1487,10 +1487,17 @@ function ConversationScreenView({
 		canShutDown,
 		canStop,
 	]);
-	const currentName = snapshot.conversation?.name;
+	// The route's title belongs to the conversation that had the ref when the
+	// title was set. A Clear gives the ref to another one, and the title ends.
+	const titledThread = conversation?.threadId;
+	const [titled, setTitled] = useState({ title: route.params.title, threadId: titledThread });
+	if (titled.title !== route.params.title || (!titled.threadId && titledThread))
+		setTitled({ title: route.params.title, threadId: titledThread });
+	const titleEnded = titled.threadId && titledThread && titled.threadId !== titledThread;
+	const currentTitle = sessionTitle(conversation?.name, fleetRow?.title, titleEnded ? undefined : route.params.title);
 	useEffect(() => {
-		if (currentName && currentName !== route.params.title) navigation.setParams({ title: currentName });
-	}, [navigation, currentName, route.params.title]);
+		if (currentTitle && currentTitle !== route.params.title) navigation.setParams({ title: currentTitle });
+	}, [navigation, currentTitle, route.params.title]);
 	// The conversation's rows are already level-correct: the store projected
 	// them at displayConfig (D24-6's seam routing), so the presentation layer
 	// only reshapes (member unrolling, attachment adjacency) and computes the
@@ -2360,6 +2367,18 @@ function ConversationScreenView({
 		notes.sync();
 	}, [conversation?.humanNote, notes]);
 	const writable = conversation ? canWriteSharedNotes(conversation) : false;
+	// The notes bar and the Session sheet's row name what the Notes sheet would
+	// show: words still unsaved count as your note while the session can't take
+	// them. The snapshot is a string, so typing in the editor renders nothing here.
+	const savedNote = conversation?.humanNote ?? "";
+	const shownNote = useSyncExternalStore(notes.subscribe, () =>
+		writable ? savedNote : readOnlyNote(notes.getSnapshot(), savedNote).text,
+	);
+	const notedConversation = useMemo(
+		() =>
+			conversation && conversation.humanNote !== shownNote ? { ...conversation, humanNote: shownNote } : conversation,
+		[conversation, shownNote],
+	);
 	// A note kept on this phone because its save failed sends once the
 	// session is open, connected, in front and still takes notes; otherwise
 	// it stays on this phone. The controller is watched, not
@@ -2456,9 +2475,9 @@ function ConversationScreenView({
 		() =>
 			// Provided while the screen lives, with or without controls, so a
 			// connection blip never closes an open sheet or loses its input.
-			conversation
+			notedConversation
 				? {
-						session: conversation,
+						session: notedConversation,
 						messageRef: () => currentIdentity.current,
 						controls,
 						host,
@@ -2471,7 +2490,7 @@ function ConversationScreenView({
 						toast: toaster.show,
 					}
 				: undefined,
-		[conversation, controls, host, modelLabel, runMs, ready, toaster.show],
+		[notedConversation, controls, host, modelLabel, runMs, ready, toaster.show],
 	);
 	useProvideSheetHost(sessionInfoHosts, sheetKey(route.params.hubId, route.params.ref), sessionInfoHost);
 	// The model sheet's host (ruling 37).
@@ -2533,7 +2552,7 @@ function ConversationScreenView({
 	// then.
 	const restartSettled = `${snapshot.status}\u0000${snapshot.latestReadState}\u0000${snapshot.latestReadAttempt}`;
 	const restart = useSessionRestart(controls, restartSettled);
-	const notesPreview = conversation ? notesBarPreview(conversation) : null;
+	const notesPreview = notedConversation ? notesBarPreview(notedConversation) : null;
 	const [stopping, setStopping] = useState(false);
 	const stopBusy = useRef(false);
 	// What became of the stop, for a typed /interrupt: "stopping" when one is
@@ -3699,7 +3718,7 @@ function ConversationScreenView({
 		>
 			{sessionMenuOpen ? (
 				<SessionMenu
-					title={conversation?.name || route.params.title}
+					title={currentTitle ?? route.params.title}
 					hubName={activeProfile?.name ?? "Hub"}
 					menu={menuFacts}
 					deletionAvailable={deletionAvailable}

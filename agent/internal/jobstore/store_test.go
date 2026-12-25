@@ -352,6 +352,10 @@ func TestStoreOpenTruncatesTrailingPartialJSONCuts(t *testing.T) {
 			name:    "string",
 			partial: "{\"kind\":\"job_started\",\"seq\":2,\"job_id\":\"job_",
 		},
+		{
+			name:    "key",
+			partial: "{\"seq\":2,\"kind\":",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "jobs.jsonl")

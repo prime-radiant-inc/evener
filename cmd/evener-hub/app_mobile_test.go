@@ -23,7 +23,7 @@ func TestHubMobilePairingUsesExplicitSafeOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dispatch mobile pairing: %v", err)
 	}
-	if response.AuthURL != "http://192.168.1.20:9180/auth/mobile-secret" {
+	if linkSecret(response.AuthURL, "http://192.168.1.20:9180") == "" {
 		t.Fatalf("auth URL = %q", response.AuthURL)
 	}
 }
@@ -40,7 +40,7 @@ func TestHubMobilePairingConfiguredBaseURLTakesPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dispatch mobile pairing: %v", err)
 	}
-	if response.AuthURL != "https://hub.example.test:9443/auth/mobile-secret" {
+	if linkSecret(response.AuthURL, "https://hub.example.test:9443") == "" {
 		t.Fatalf("auth URL = %q", response.AuthURL)
 	}
 }
@@ -50,8 +50,8 @@ func TestPublicURLMobilePairingCanonicalOrigin(t *testing.T) {
 		{"HTTPS://BÜCHER.EXAMPLE:443/", "https://xn--bcher-kva.example"},
 		{"https://[2001:DB8::20]:443/", "https://[2001:db8::20]"},
 	} {
-		response, err := mobilePairing(hubcore.WebConfig{AuthToken: "synthetic-token", PublicURL: tc.raw}, appwire.MobilePairingParams{})
-		if err != nil || response.AuthURL != tc.want+"/auth/synthetic-token" {
+		response, err := dispatchMobilePairing(t, NewWebServer(hubcore.WebConfig{AuthToken: "synthetic-token", PublicURL: tc.raw}), appwire.MobilePairingParams{})
+		if err != nil || linkSecret(response.AuthURL, tc.want) == "" {
 			t.Fatalf("origin %q: URL %q, err %v", tc.raw, response.AuthURL, err)
 		}
 	}
@@ -106,7 +106,7 @@ func TestHubMobilePairingDiscoversListenerOrigin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if response.AuthURL != tt.want+"/auth/mobile-secret" {
+			if linkSecret(response.AuthURL, tt.want) == "" {
 				t.Fatalf("auth URL = %q, want origin %q", response.AuthURL, tt.want)
 			}
 		})
@@ -138,7 +138,7 @@ func TestHubMobilePairingPrefersRoutedInterfaceOverContainerBridge(t *testing.T)
 				if tailnet {
 					want = "100.87.98.83"
 				}
-				if response.AuthURL != "http://"+net.JoinHostPort(want, "9180")+"/auth/mobile-secret" {
+				if linkSecret(response.AuthURL, "http://"+net.JoinHostPort(want, "9180")) == "" {
 					t.Fatalf("auth URL = %q; want interface %s (tailnet %t)", response.AuthURL, want, tailnet)
 				}
 			}
@@ -207,7 +207,7 @@ func TestPublicURLUnsafeInvitationDoesNotDisableDirectHub(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("authenticated direct request status %d", response.StatusCode)
 	}
-	if _, err := mobilePairing(hubcore.WebConfig{AuthToken: "synthetic-token", PublicURL: "http://127.0.0.1:9180"}, appwire.MobilePairingParams{}); err == nil {
+	if _, err := dispatchMobilePairing(t, web, appwire.MobilePairingParams{}); err == nil {
 		t.Fatal("unsafe mobile origin permitted")
 	}
 }
@@ -287,6 +287,17 @@ func TestSafeMobileOriginRejectsInvalidIDNAHostname(t *testing.T) {
 	if got, ok := safeMobileOrigin(origin); ok {
 		t.Fatalf("safeMobileOrigin(%q) = %q, true; want rejection", origin, got)
 	}
+}
+
+// linkSecret returns the secret in a direct pairing link to origin, read the way
+// the native apps read it: everything after /auth/, as one path segment. It
+// returns "" for any other link.
+func linkSecret(authURL, origin string) string {
+	secret, ok := strings.CutPrefix(authURL, origin+"/auth/")
+	if !ok || strings.ContainsAny(secret, "/?#%") {
+		return ""
+	}
+	return secret
 }
 
 func dispatchMobilePairing(t *testing.T, web *WebServer, params appwire.MobilePairingParams) (appwire.MobilePairingResponse, error) {
