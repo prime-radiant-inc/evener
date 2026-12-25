@@ -202,12 +202,6 @@ whether the hub replaced a daemon that was retiring. The hub does not subscribe
 on a client's behalf, because a daemon takes a subscription for somebody who can
 answer an approval.
 
-That holds for a session of the hub's own machine. For a session of a remote
-host the resync brings the client a fresh read, which reaches the host as a
-snapshot. The hub's own [subscription at the host](../../cmd/evener-hub/internal/appsource/remote_hub_subscription.go)
-stays on the saved history, so the new daemon's frames arrive only after the
-hub's relay attaches to the host again.
-
 A session of a remote host is read first and subscribed when the answer is in.
 What the host sent meanwhile is in neither the answer nor a later frame, so a
 client that joins a [running relay](../../cmd/evener-hub/app_relay_start.go)
@@ -219,16 +213,6 @@ that read withholds every action. When that daemon is gone, by a forced shutdown
 an exit or a crash, or a daemon of the hub's own version serves the session
 instead, the hub sends `evener/thread/resync` to the readers of the session and of
 its delegates, and they read again.
-
-A client that opens a stopped session subscribes to saved history, which no
-daemon feeds. When the hub [resumes a session](../../cmd/evener-hub/app_threadlifecycle.go),
-whether for somebody's message, setting or goal, for a schedule or after a hub
-start, it sends every subscriber `evener/thread/resync`, and the client's
-re-read subscribes it to the new daemon. It does not matter whether the client
-that asked for the daemon lost its connection before the daemon was ready, or
-whether the hub replaced a daemon that was retiring. The hub does not subscribe
-on a client's behalf, because a daemon takes a subscription for somebody who can
-answer an approval.
 
 A hub that relays a session of a remote host is a subscriber of that host's
 hub, and its clients' re-reads reach the host as snapshots. Its
