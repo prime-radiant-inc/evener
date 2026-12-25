@@ -176,7 +176,9 @@ draft. Send stays disabled while recovery ownership is being consolidated.
 
 Every client shows the session's queue in the session's order, whichever client
 wrote each message. In the browser, a message the session has already taken from
-the queue or started stands ahead of it. A message of this client that is not in
+the queue or started stands ahead of it. On the iPhone, a message that left the
+queue stands ahead of the rest of it at once, at rest too, before the session
+says which turn took it. In the browser, a message of this client that is not in
 the queue, such as one still being sent, uncertain or refused, stands before the
 first message this client wrote after it, and behind the whole queue when there
 is none.

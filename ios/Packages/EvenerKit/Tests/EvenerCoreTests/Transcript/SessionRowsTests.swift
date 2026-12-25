@@ -466,10 +466,41 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         let half = PendingRows(
             queue: QueueState(depth: 1, ids: ["queue_10"], texts: ["words of queue_10"]), statusType: "active",
             pending: [], projected: named)
-        #expect(half.shown.map(\.id) == ["queue:queue_10", "pending:b"])
+        #expect(half.shown.map(\.id) == ["pending:b", "queue:queue_10"])
         // A queue that names none of its entries proves nothing about them.
         let unnamed = PendingRows(queue: QueueState(depth: 2), statusType: "active", pending: [], projected: named)
         #expect(unnamed.shown.allSatisfy { $0.state == .queued })
+    }
+
+    private func queued(_ id: String, _ entry: String, state: String = "accepted") -> PendingMutation {
+        PendingMutation(
+            clientMutationId: id, method: "turn/queue", input: [InputItem(type: "text", text: id)],
+            executionState: state, queueEntryIds: [entry])
+    }
+
+    /// The queue runs from its front, so a message that left it stands ahead
+    /// of the rest from the first frame without it, in every status and
+    /// whichever phone sent it.
+    @Test(arguments: ["active", "idle"], [true, false])
+    func aMessageThatLeftTheQueueStandsAheadOfTheRest(status: String, sentHere: Bool) {
+        let own = PendingInput(id: "m1", text: "m1", attachmentCount: 0, delivery: .queued, kind: .queue)
+        for state in ["accepted", "claimed", "failureRecording"] {
+            let rows = PendingRows(
+                queue: QueueState(depth: 1, ids: ["queue_10"]), statusType: status, pending: sentHere ? [own] : [],
+                projected: [queued("m1", "queue_9", state: state), queued("m2", "queue_10")])
+            #expect(rows.shown.map(\.id) == ["pending:m1", "queue:queue_10"], "\(state)")
+        }
+    }
+
+    /// The session can name a message it has just queued before the queue
+    /// with it arrives.
+    @Test(arguments: ["active", "idle"], [true, false])
+    func aMessageTheQueueDoesNotListYetStandsBehindIt(status: String, sentHere: Bool) {
+        let own = PendingInput(id: "m2", text: "m2", attachmentCount: 0, delivery: .queued, kind: .queue)
+        let rows = PendingRows(
+            queue: QueueState(depth: 1, ids: ["queue_9"]), statusType: status, pending: sentHere ? [own] : [],
+            projected: [queued("m1", "queue_9"), queued("m2", "queue_10")])
+        #expect(rows.shown.map(\.id) == ["queue:queue_9", "pending:m2"])
     }
 
     /// The steer's receipt says which entries it took. Until the session names
