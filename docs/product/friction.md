@@ -43,7 +43,7 @@ and should not be presented as reproduced production incidents.
 | [C12](#c12-remote-credential-transfer-outcomes) | Medium | Reconnecting hides a completed credential-transfer report; uncertain transfers require manual investigation | S02, S05, S07, S15 |
 | [C13](#c13-storage-unavailable-send-fallback-ordering-and-stop-fence) | High (deferred) | A storage wedge lets a web or phone send reorder, escape a Stop, or duplicate | S02, S11 |
 | [C14](#c14-staged-image-attachments-across-identity-changes) | Medium | An image staged in the composer is lost silently when the session identity changes, while the typed draft survives | S02, S11 |
-| [R01](#r01-transcript-durability-stop) | Medium | A turn a storage failure cut short is not resumed, and a chat whose transcript was never created stays stopped | S08, S09, S10 |
+| [R01](#r01-transcript-durability-stop) | Medium | A chat whose transcript was never created stays stopped | S08, S09, S10 |
 | [R02](#r02-finished-turn-ownership) | High | A finished turn continues blocking new messages | S09, S11 |
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
@@ -547,33 +547,20 @@ scenario here.
 
 **Current behavior.** A served session whose transcript cannot record what it
 announces stops, retries its transcript with backoff for as long as it is open,
-and admits input again by itself (see
-[survive-and-reconcile](history-content.md#summary-failure-diagnostics)). Two
-restrictions remain. A turn the stop interrupted before its answer was recorded
-ends interrupted and is not run again: its work continues with the user's next
-message. A session whose transcript could not be created at launch has no file
-to retry, so it refuses input until a restart creates one.
+and goes on by itself, with the turn the stop cut short first (see
+[survive-and-reconcile](history-content.md#summary-failure-diagnostics)). One
+restriction remains: a session whose transcript could not be created at launch
+has no file to retry, so it refuses input until a restart creates one.
 
-**Evidence.** [retryDisk](../../agent/session_disk_wait.go) and
-[repairStoppedTranscript](../../agent/session_fail_closed.go) end a stop;
-`TestAStoppedSessionResumesAfterEveryTranscriptFailure` shows the interrupted
-turn, and `TestAServedSessionWithNoTranscriptFailsClosed` the missing file.
+**Evidence.** [retryDisk](../../agent/session_disk_wait.go) retries only a file
+that exists; `TestAServedSessionWithNoTranscriptFailsClosed` shows the missing
+one.
 
-**Decision.** Once persistence works and the interrupted state is reconciled,
-automatically resume the already-authorized task, including after a prolonged
-outage. Honor existing budgets, explicit Stop and newer instructions. Distinguish
-absent records, retained unsynced records and ambiguous completion; inspect
-actual results instead of blindly replaying uncertain tool effects. Preserve
-damaged evidence when a remaining uncertainty needs resolution. Implementation
-remains pending for both restrictions.
+**Decision.** Once persistence works, the session goes on by itself. Implementation
+remains pending for the missing transcript.
 
-**Acceptance.** Interrupt a turn by refusing its message's transcript entry, then
-heal storage. The same chat resumes the authorized work without a restart or
-another user message; retained output appears once and uncertain completed
-actions are not duplicated. Explicit Stop, exhausted budgets and superseding
-instructions remain effective. A chat launched while storage refused its
-transcript accepts input once storage recovers. Genuinely damaged authoritative
-history remains preserved for resolution.
+**Acceptance.** A chat launched while storage refused its transcript accepts
+input once storage recovers, without a restart.
 
 ### R02 Finished turn ownership
 

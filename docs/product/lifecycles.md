@@ -150,6 +150,23 @@ with its next write, a retry of its own, or at close. A stopped session admits
 input only after the store holds it. A daemon that dies before any of them
 settles the message on restore, from the recorded answer or completion.
 
+A turn that only the disk cut short is not over. When a [stopped
+session](../../agent/session_fail_closed.go) finds its disk taking records
+again, it reads back what the transcript holds of the turn and settles it as
+restore does: a recorded final answer finishes it, an accepted Stop ends it
+`interrupted`, and any other turn is reclaimed for its message and reopens. The
+output it had recorded stays, every tool call has one result — the real one
+where the session still had it, otherwise one that says the outcome is unknown —
+and no tool is run again on the turn's behalf. A reply of the model that the disk
+refused is kept with the stop, recorded before the turn goes on, and used instead
+of asking again; a Stop, or a steer sent meanwhile, takes that use from it, and
+after a crash the model is asked again. Tool rounds it had recorded, before
+a crash or a stop, count against its round limit, and its message is not charged
+again. A steer sent meanwhile joins the turn before the next model call; starts
+and queued messages run behind it in the order they were accepted. A turn that
+ran for no client message ends `interrupted` instead, and an active goal
+continues with a turn of its own.
+
 ### Job
 
 States: `running`, `completed`, `command_exited_nonzero`, `command_killed`,
@@ -370,7 +387,7 @@ check.
 
 | Family and authority | Recovery owner and preserved work | Preservation tests |
 | --- | --- | --- |
-| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts every call it left unanswered, and then the results its last round misses. Results the disk refused are recorded in their turn before any later entry. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go), [refused results](../../agent/session_refused_results_test.go) |
+| Execution spans — [`Session` execution bookkeeping and transcript](../../agent/session_execution.go) | Restore finishes an execution whose final answer is recorded and closes abandoned ones, each once, but leaves reclaimable pending work for its owner; a reclaimed execution records its reopen, which interrupts every call it left unanswered, and then the results its last round misses. Results the disk refused are recorded in their turn before any later entry. A completion the transcript refused stays owed by the [stopped session](../../agent/session_fail_closed.go), which records it before it admits input again; a client message's turn that the stop cut short stays owed instead and is reclaimed the same way as after a crash. | [Crash closure, answered turns, pending work and same-ID reopen](../../agent/session_execution_resume_test.go), [cut-off calls after a rerun and after a crash at any point in it](../../agent/session_restore_reopen_test.go), [owed completion](../../agent/session_fail_closed_test.go), [turns the disk cut short](../../agent/session_cut_turn_test.go), [refused results](../../agent/session_refused_results_test.go) |
 | Questions — [captured answer evidence](../../agent/session_client_mutation_ask.go) | Session admission compares the ask boot/revision pair. Fenced consumption and restore resolve only captured calls and the captured legacy count, preserving later asks. Unfenced input, legacy records, accepted interrupt and close retain whole-set behavior. See [session questions](session-questions.md). | [Refusal, consumption and replay preservation](../../agent/session_ask_fence_consumption_test.go) |
 | Mutation delivery — [session journal](../../agent/session_client_mutation.go) and [client dispatcher](../../appwire-client/typescript/state/mutation/dispatcher.ts) | The daemon owns admission receipts; web/native storage retains local intent and attempt identity. Reconciliation and transactional Stop epochs decide redispatch, not transport reconnection alone. | [Response-loss recovery](../../server/appwire_mutation_recovery_test.go), [shared storage conformance](../../appwire-client/typescript/testing/mutationOutboxStorageConformance.ts) |
 | Job and delegate attention — [job notification owner](../../agent/jobs.go), [delegate delivery](../../agent/delegate_delivery.go) and receiver transcript | Durable delivery acknowledgment is not attention consumption. Restore re-arms owned job notifications; persisted owner reads can consume them without consuming separate watch frames. Delegate attention survives compaction until presented and consumed. The [delegate journal](../../agent/internal/delegatestore) owns the child-delegate pending-attention queue and its `NeedsAttention` projection in one `Apply`, while the receiver transcript remains the rendered message history; the journal also records which stopped-generation holds a newer wake released, so a restore neither presents a quieted row nor rebuilds a hold a release already ended. Idle-runtime restore preserves an unreleased hold, and daemon bootstrap can re-arm a pending row without a journaled release. A checkpoint beside a delegate transcript (`<transcript>.attention`) holds the lines that decide its attention, so a restore need not read the whole transcript; the transcript stays the authority, and a checkpoint that is missing, damaged or out of date is ignored. | [Job consumption](../../agent/job_notify_consume_test.go), [attention across compaction](../../agent/attention_survives_compaction_test.go), [checkpoint fallback](../../agent/attention_checkpoint_test.go) |

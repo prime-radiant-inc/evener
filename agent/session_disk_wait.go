@@ -53,18 +53,17 @@ func (s *Session) retryDisk() (again bool) {
 	s.mu.Unlock()
 	defer s.sendersWG.Done()
 	stopped := s.failedClosedRefusal() != nil
-	// A stopped turn that is still unwinding does not know yet which completion
-	// it will owe.
+	// A stopped turn that is still unwinding does not know yet what it will owe.
 	if stopped && s.inputsInFlight.Load() > 0 {
 		return true
 	}
 	if s.clientMutations != nil && s.clientMutations.saveUnsaved() != nil {
 		return true
 	}
-	completed := false
+	goalDue := false
 	if stopped {
 		var err error
-		if completed, err = s.repairStoppedTranscript(); err != nil {
+		if goalDue, err = s.repairStoppedTranscript(); err != nil {
 			return true
 		}
 	}
@@ -75,7 +74,7 @@ func (s *Session) retryDisk() (again bool) {
 	if s.nonMutationWorkPending() {
 		s.notify()
 	}
-	if completed {
+	if goalDue {
 		s.settleGoalAfterStop()
 	}
 	return false

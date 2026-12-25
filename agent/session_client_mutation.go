@@ -1550,6 +1550,9 @@ func (s *Session) InterruptClientMutation(
 		return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")
 	}
 	defer lookup.Lease.Release()
+	if cut := s.failedClosed.cutTurn.Load(); cut != nil {
+		cut.reply.Store(nil) // the Stop ends the turn that waits with it
+	}
 
 	if cancelAndWait != nil && !s.clientMutations.interruptCallbackCompleted(params.ClientMutationID) {
 		cancelAndWait()
@@ -1612,6 +1615,10 @@ func (s *Session) InterruptClientMutation(
 	}
 	s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 	s.steeringMarked(recordedIDs)
+	if s.failedClosedRefusal() == nil {
+		// The turn may have been waiting to run again: nothing will end it now.
+		s.closeAbandonedExecutions(func(err error) { s.emit(events.WarningData{Message: err.Error()}) })
+	}
 	if returnedClaim {
 		// The durable queue grew a claimed-but-unrun message back. queueDepth
 		// and WireState read the process-local copy, so without this
