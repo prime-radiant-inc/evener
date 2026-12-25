@@ -164,6 +164,11 @@ jobs:
           name: crash-sim-program-${{ github.run_id }}
           path: .build
 
+      # The packed bundle counts only while every file that it was made of is there.
+      - name: Install the web client's packages
+        if: contains(inputs.clients, 'web')
+        run: npm ci --prefix cmd/evener-hub/frontend
+
       # Every run mounts a disk in memory for itself, which takes root.
       - name: Run
         env:
