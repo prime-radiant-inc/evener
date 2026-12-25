@@ -29,6 +29,7 @@ import (
 // answer carries the marker, the round and how often the provider has been
 // asked for that round, so each piece of text in a transcript can be traced.
 type Provider struct {
+	second bool // it offers a second model
 	w      *World
 	Calls  []*Call
 	asked  map[string]int
@@ -74,7 +75,11 @@ func (p *Provider) run(*kernel.Proc) int {
 
 func (p *Provider) models(rw http.ResponseWriter, _ *http.Request) {
 	rw.Header().Set("Content-Type", "application/json")
-	fmt.Fprint(rw, `{"object":"list","data":[{"id":"sim-1","object":"model","context_length":200000}]}`)
+	second := ""
+	if p.second {
+		second = `,{"id":"sim-2","object":"model","context_length":200000}`
+	}
+	fmt.Fprintf(rw, `{"object":"list","data":[{"id":"sim-1","object":"model","context_length":200000}%s]}`, second)
 }
 
 type chatMessage struct {
