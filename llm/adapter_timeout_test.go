@@ -330,6 +330,29 @@ func TestAdapterTransport_NoTransportTimeoutReturnsNil(t *testing.T) {
 	}
 }
 
+func TestStreamReadSSEOptions(t *testing.T) {
+	t.Parallel()
+	for name, at := range map[string]*AdapterTimeout{
+		"nil":      nil,
+		"zero":     {},
+		"negative": {StreamRead: -time.Second},
+	} {
+		if got := StreamReadSSEOptions(at); got != nil {
+			t.Errorf("%s: StreamReadSSEOptions = %d options, want none", name, len(got))
+		}
+	}
+
+	opts := StreamReadSSEOptions(&AdapterTimeout{StreamRead: 3 * time.Second})
+	if len(opts) != 1 {
+		t.Fatalf("StreamReadSSEOptions(positive) = %d options, want 1", len(opts))
+	}
+	var applied sseOptions
+	opts[0](&applied)
+	if applied.streamReadTimeout != 3*time.Second {
+		t.Fatalf("option sets stream read timeout %v, want 3s", applied.streamReadTimeout)
+	}
+}
+
 func TestClientWithAdapterTimeout_ConfiguresStandardTransport(t *testing.T) {
 	// Not parallel: inspects the shared http.DefaultTransport.
 	originalTransport := http.DefaultTransport.(*http.Transport).Clone()

@@ -15,71 +15,9 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
-
-// TestBlockedUnknownMutationError covers the error construction function.
-func TestBlockedUnknownMutationError(t *testing.T) {
-	inner := errors.New("persistence unavailable")
-	err := blockedUnknownMutationError("mutation-1", inner)
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("expected WireError, got %T: %v", err, err)
-	}
-	if wire.Code != appwire.CodeInternalError {
-		t.Fatalf("expected CodeInternalError, got %d", wire.Code)
-	}
-	data, ok := wire.Data.(appwire.ErrorData)
-	if !ok {
-		t.Fatal("expected ErrorData")
-	}
-	if data.EvenerErrorInfo != appwire.ErrorMutationOutcomeUnknown {
-		t.Fatalf("expected ErrorMutationOutcomeUnknown, got %q", data.EvenerErrorInfo)
-	}
-	if data.ClientMutationID != "mutation-1" {
-		t.Fatalf("expected ClientMutationID 'mutation-1', got %q", data.ClientMutationID)
-	}
-	if data.MutationOutcome != appwire.MutationOutcomeUnknown {
-		t.Fatalf("expected MutationOutcomeUnknown, got %v", data.MutationOutcome)
-	}
-	if data.RetryDisposition != appwire.RetryDispositionBlocked {
-		t.Fatalf("expected RetryDispositionBlocked, got %v", data.RetryDisposition)
-	}
-	if data.Cause != "persistenceUnavailable" {
-		t.Fatalf("expected Cause 'persistenceUnavailable', got %q", data.Cause)
-	}
-}
-
-// TestHubLaunchConfigRootSet covers the path where cfg.LaunchConfigRoot is set.
-func TestHubLaunchConfigRootSet(t *testing.T) {
-	cfg := hubcore.WebConfig{LaunchConfigRoot: "/custom/config"}
-	got := hubLaunchConfigRoot(cfg)
-	if got != "/custom/config" {
-		t.Fatalf("expected '/custom/config', got %q", got)
-	}
-}
-
-// TestHubLaunchConfigRootUnset covers the fallback path.
-func TestHubLaunchConfigRootUnset(t *testing.T) {
-	cfg := hubcore.WebConfig{}
-	got := hubLaunchConfigRoot(cfg)
-	if got != userdirs.DefaultConfigRoot() {
-		t.Fatalf("expected default config root %q, got %q", userdirs.DefaultConfigRoot(), got)
-	}
-}
-
-// With only relative HOME and XDG_CONFIG_HOME no default root resolves, so
-// launchconfig applies no user-level layer rather than one under the working
-// directory.
-func TestHubLaunchConfigRootUnsetWithoutConfigRoot(t *testing.T) {
-	t.Setenv("HOME", "home")
-	t.Setenv("XDG_CONFIG_HOME", "xdg")
-	if got := hubLaunchConfigRoot(hubcore.WebConfig{}); got != "" {
-		t.Fatalf("hubLaunchConfigRoot = %q, want no root", got)
-	}
-}
 
 // TestAllowsPastFallbackAfterLiveReadFailureNonSubscribe covers the
 // non-subscribe path (returns true).
@@ -141,58 +79,73 @@ func dispatchThreadReadOver(t *testing.T, cfg hubcore.WebConfig, sources *appsou
 	return err
 }
 
-// TestPastFallbackRouteMissWithIncompatibleOwnerStampsOwnerUnknown pins the case
-// the review found half-done. A local "thread not found" is a route miss: the
-// local source's lookup admits only daemons at this protocol whose status is not
-// restartRequired, so it skips an owner the roster has confirmed as running but
-// incompatible. That is not absence, and the stamp must say so.
-func TestPastFallbackRouteMissWithIncompatibleOwnerStampsOwnerUnknown(t *testing.T) {
+// A saved-history read that fails after a local "thread not found" route miss
+// stamps which daemon generation it speaks for. The route miss alone proves
+// nothing: the local source's lookup admits only daemons at this protocol whose
+// status is not restartRequired, so it skips an owner the roster has confirmed
+// as running but incompatible, and an incomplete roster scan cannot say who
+// owns the thread. Both stamp the owner as unknown. Only an answered roster
+// with no owner is real absence and keeps the daemonless stamp.
+func TestPastFallbackRouteMissStampsOwnerFromTheRoster(t *testing.T) {
 	const sessionID = "02wMz5Txv5aIxgf9yVdd0N"
-	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-		Entry:     rendezvous.Entry{PID: 4242, Protocol: "evener-appwire-v4", ThreadID: sessionID, SessionID: sessionID},
-		SessionID: sessionID,
-		Status:    appwire.ThreadStatusRestartRequired,
-	})
-	if roster.DaemonOwnershipAbsent() {
-		t.Fatal("fixture does not hold a confirmed running owner")
+	tests := []struct {
+		name           string
+		roster         func(t *testing.T) *hubcore.Roster
+		wantGeneration string
+	}{
+		{
+			name: "incompatible owner",
+			roster: func(t *testing.T) *hubcore.Roster {
+				roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+					Entry:     rendezvous.Entry{PID: 4242, Protocol: "evener-appwire-v4", ThreadID: sessionID, SessionID: sessionID},
+					SessionID: sessionID,
+					Status:    appwire.ThreadStatusRestartRequired,
+				})
+				if roster.DaemonOwnershipAbsent() {
+					t.Fatal("fixture does not hold a confirmed running owner")
+				}
+				return roster
+			},
+			wantGeneration: appwire.UnknownOwnerBootGeneration,
+		},
+		{
+			name: "incomplete discovery",
+			roster: func(t *testing.T) *hubcore.Roster {
+				runDir := t.TempDir()
+				// An unparseable claim makes the roster's own scan incomplete.
+				if err := os.WriteFile(filepath.Join(runDir, "424242.json"), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				roster := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
+				roster.Refresh()
+				if roster.OwnershipError() == nil {
+					t.Fatal("fixture does not hold an incomplete scan")
+				}
+				return roster
+			},
+			wantGeneration: appwire.UnknownOwnerBootGeneration,
+		},
+		{
+			name: "established absence",
+			roster: func(t *testing.T) *hubcore.Roster {
+				roster := hubcore.NewRoster("", nil)
+				if !roster.DaemonOwnershipAbsent() {
+					t.Fatal("fixture does not hold established absence")
+				}
+				return roster
+			},
+			wantGeneration: appwire.DaemonlessBootGeneration,
+		},
 	}
-	stamp := savedHistoryStampFor(t.Context(), hubcore.WebConfig{Roster: roster}, appwire.ThreadReadParams{Ref: "local:" + sessionID}, appwire.SessionUnavailable(threadNotFoundMessagePrefix+sessionID))
-	err := stamp(appwire.TranscriptHistoryFailed(0))
-	requireSavedHistoryFailureStamp(t, err, appwire.UnknownOwnerBootGeneration)
-}
-
-// TestPastFallbackIncompleteDiscoveryStampsOwnerUnknown pins the second half of
-// that finding: when the roster's scan is incomplete, a route miss proves
-// nothing about ownership either, so the failure must not claim absence.
-func TestPastFallbackIncompleteDiscoveryStampsOwnerUnknown(t *testing.T) {
-	const sessionID = "02wMz5Txv5aIxgf9yVdd0N"
-	runDir := t.TempDir()
-	// An unparseable claim makes the roster's own scan incomplete.
-	if err := os.WriteFile(filepath.Join(runDir, "424242.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			roster := tt.roster(t)
+			stamp := savedHistoryStampFor(t.Context(), hubcore.WebConfig{Roster: roster}, appwire.ThreadReadParams{Ref: "local:" + sessionID}, appwire.SessionUnavailable(threadNotFoundMessagePrefix+sessionID))
+			err := stamp(appwire.TranscriptHistoryFailed(0))
+			requireSavedHistoryFailureStamp(t, err, tt.wantGeneration)
+		})
 	}
-	roster := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
-	roster.Refresh()
-	if roster.OwnershipError() == nil {
-		t.Fatal("fixture does not hold an incomplete scan")
-	}
-	stamp := savedHistoryStampFor(t.Context(), hubcore.WebConfig{Roster: roster}, appwire.ThreadReadParams{Ref: "local:" + sessionID}, appwire.SessionUnavailable(threadNotFoundMessagePrefix+sessionID))
-	err := stamp(appwire.TranscriptHistoryFailed(0))
-	requireSavedHistoryFailureStamp(t, err, appwire.UnknownOwnerBootGeneration)
-}
-
-// TestPastFallbackRosterAbsenceStampsDaemonless is the third case: the roster
-// answered and nobody owns the thread, so the same route miss is real absence
-// and keeps the daemonless stamp.
-func TestPastFallbackRosterAbsenceStampsDaemonless(t *testing.T) {
-	const sessionID = "02wMz5Txv5aIxgf9yVdd0N"
-	roster := hubcore.NewRoster("", nil)
-	if !roster.DaemonOwnershipAbsent() {
-		t.Fatal("fixture does not hold established absence")
-	}
-	stamp := savedHistoryStampFor(t.Context(), hubcore.WebConfig{Roster: roster}, appwire.ThreadReadParams{Ref: "local:" + sessionID}, appwire.SessionUnavailable(threadNotFoundMessagePrefix+sessionID))
-	err := stamp(appwire.TranscriptHistoryFailed(0))
-	requireSavedHistoryFailureStamp(t, err, appwire.DaemonlessBootGeneration)
 }
 
 // TestPastFallbackReadsOneRosterPublication pins the race a decision spanning

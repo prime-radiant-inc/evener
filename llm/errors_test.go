@@ -689,3 +689,43 @@ func TestNewUnsupportedToolChoiceError(t *testing.T) {
 		t.Fatal("an empty mode renders no text")
 	}
 }
+
+// Errors that did not come from an HTTP response carry no status, code or raw
+// body, and never a retry hint, and each stays reachable through the Error
+// interface and its cause.
+func TestNonHTTPErrorsHaveNoHTTPFacts(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("cause")
+	cases := []struct {
+		name         string
+		err          error
+		wantProvider string
+		hasCause     bool
+	}{
+		{"configuration", &ConfigurationError{Message: " bad ", Cause: cause}, "", true},
+		{"abort", NewAbortError("", cause), "", true},
+		{"stream", NewStreamError("p", "", cause), "p", true},
+		{"no object", NewNoObjectGeneratedError("bad", "raw", cause), "", true},
+		{"unsupported tool choice", NewUnsupportedToolChoiceError("p", ""), "p", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var e Error
+			if !errors.As(tc.err, &e) {
+				t.Fatalf("%T does not satisfy Error", tc.err)
+			}
+			if e.Provider() != tc.wantProvider || e.StatusCode() != 0 || e.ErrorCode() != "" || e.RetryAfter() != nil || e.Raw() != nil {
+				t.Fatalf("%T carries HTTP facts: provider=%q status=%d code=%q retryAfter=%v raw=%v",
+					tc.err, e.Provider(), e.StatusCode(), e.ErrorCode(), e.RetryAfter(), e.Raw())
+			}
+			if errors.Is(tc.err, cause) != tc.hasCause {
+				t.Fatalf("errors.Is(cause) = %v, want %v", !tc.hasCause, tc.hasCause)
+			}
+		})
+	}
+	var cfg Error = &ConfigurationError{Message: "bad"}
+	if cfg.Retryable() {
+		t.Fatal("a configuration error must not be retryable")
+	}
+}

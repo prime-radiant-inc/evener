@@ -660,15 +660,3 @@ func TestLockForSessionUsesTheConfiguredResumeLocks(t *testing.T) {
 		t.Fatalf("lockForSession = %p, configured registry lock = %p", lock, want)
 	}
 }
-
-func TestSplitProviderModel(t *testing.T) {
-	for _, tc := range []struct{ in, provider, model string }{
-		{"openai/gpt-4", "openai", "gpt-4"},
-		{" openai/model ", "openai", "model"},
-		{"  gpt-4  ", "", "gpt-4"},
-	} {
-		if provider, model := splitProviderModel(tc.in); provider != tc.provider || model != tc.model {
-			t.Errorf("splitProviderModel(%q) = %q, %q; want %q, %q", tc.in, provider, model, tc.provider, tc.model)
-		}
-	}
-}

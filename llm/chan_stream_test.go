@@ -49,6 +49,24 @@ func TestChanStream_Close_UnblocksBlockedSend(t *testing.T) {
 	}
 }
 
+// Once Close has signalled senders to stop, Send drops the event instead of
+// queueing it into the buffer, even while the producer has not called CloseSend.
+func TestChanStream_SendAfterCloseSignalDropsEvents(t *testing.T) {
+	t.Parallel()
+	s := NewChanStream(nil)
+	go func() { _ = s.Close() }()
+	<-s.closing
+
+	// A select that ignored the signal would queue about half of these.
+	for range 100 {
+		s.Send(StreamEvent{Type: StreamEventProviderEvent})
+	}
+	s.CloseSend()
+	for ev := range s.Events() {
+		t.Fatalf("event %+v was queued after Close signalled senders to stop", ev)
+	}
+}
+
 func TestChanStream_SendAfterClose_DoesNotPanic(t *testing.T) {
 	t.Parallel()
 	_, cancel := context.WithCancel(context.Background())
