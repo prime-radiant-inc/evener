@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import X from "lucide-react/icons/x";
 import { ICON_STROKE } from "../internal/iconStroke";
 import { requireClass } from "../internal/requireClass";
 import styles from "./failureglyph.module.css";

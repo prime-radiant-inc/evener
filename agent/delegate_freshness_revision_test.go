@@ -209,35 +209,62 @@ func TestProbeReturnsTheAnswerToItsCaller(t *testing.T) {
 	}
 }
 
-// TestProbeSkipsWorkItCouldNotUse pins the two short-circuits, which are what
-// keep the request path from paying for an answer nothing reads.
+// TestProbeSkipsWorkItCouldNotUse pins the short-circuits that keep the request
+// path from paying for an answer nothing reads. With no classified CLI names the
+// exclusion could not remove anything, and with an unverifiable plugin source
+// the CLI half is never applied. In both cases a probe on every model round
+// would be pure cost, and on a stalled mount it would be the full budget of it.
 //
-// Neither is a behavioural nicety: with no classified CLI names the exclusion
-// could not remove anything, and with an unverifiable plugin source the CLI half
-// is never applied. In both cases a probe on every model round would be pure
-// cost, and on a stalled mount it would be the full budget of it.
+// The environment's git never answers, so a probe that runs is seen to start.
 func TestProbeSkipsWorkItCouldNotUse(t *testing.T) {
-	t.Parallel()
-
-	// Nothing classified: no probe, and the answer is the safe one.
-	noNames := &Session{}
-	if noNames.probeCLIEvidenceFresh(context.Background(), nil) {
-		t.Error("a session with no classified CLI names probed anyway")
-	}
-
-	// A configured plugin directory: the child reloads it from disk, so the CLI
-	// half cannot be applied and the probe's answer would be discarded.
-	withPlugin := &Session{cfg: SessionConfig{PluginDirs: []string{t.TempDir()}}}
-	withPlugin.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	if withPlugin.probeCLIEvidenceFresh(context.Background(), nil) {
-		t.Error("a session with an unverifiable plugin source probed anyway")
-	}
-
-	// A plugin config, even with no configured directory, is the same case.
-	withPluginConfig := &Session{pluginMCPConfigs: []mcpconfig.ServerConfig{{Name: "plugin_svc"}}}
-	withPluginConfig.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	if withPluginConfig.probeCLIEvidenceFresh(context.Background(), nil) {
-		t.Error("a session whose plugin MCP configs cannot be fingerprinted probed anyway")
+	// Not parallel: hermeticInfraEnv calls t.Setenv.
+	hermeticInfraEnv(t)
+	named := map[string]bool{"svc__echo": true}
+	for _, tc := range []struct {
+		name  string
+		sess  *Session
+		names map[string]bool
+		probe bool
+	}{
+		{name: "classified names and nothing unverifiable", sess: &Session{}, names: named, probe: true},
+		{name: "no classified names", sess: &Session{}},
+		{
+			// The child reloads the directory from disk, so the CLI half cannot be
+			// applied and the probe's answer would be discarded.
+			name: "configured plugin directory", names: named,
+			sess: &Session{cfg: SessionConfig{PluginDirs: []string{t.TempDir()}}},
+		},
+		{
+			name: "plugin MCP config", names: named,
+			sess: &Session{pluginMCPConfigs: []mcpconfig.ServerConfig{{Name: "plugin_svc"}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := realTempDirForTest(t)
+			runInfraGit(t, root, "init", "-q")
+			local := execenv.NewLocalExecutionEnvironment(root)
+			env := stalledGitEnv{ExecutionEnvironment: local, started: make(chan struct{})}
+			tc.sess.setCLIMCPToolNames(tc.names)
+			tc.sess.setCLIMCPServers(map[string]bool{"svc": true}, evidenceFor(t, local))
+			ctx, cancel := context.WithCancel(context.Background())
+			answered := make(chan bool, 1)
+			go func() { answered <- tc.sess.probeCLIEvidenceFresh(ctx, env) }()
+			started := false
+			select {
+			case <-env.started:
+				started = true
+				cancel()
+				<-answered
+			case current := <-answered:
+				cancel()
+				if current {
+					t.Error("skipped probe reported current evidence")
+				}
+			}
+			if started != tc.probe {
+				t.Errorf("probe started = %t, want %t", started, tc.probe)
+			}
+		})
 	}
 }
 

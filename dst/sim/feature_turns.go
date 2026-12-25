@@ -50,7 +50,7 @@ var _ = Register(&Feature{
 			}
 			w := &When{On: "daemon", Op: r.in(1, 60), After: r.one(50), For: int64(r.in(5, 1500)), Limit: 5000}
 			if r.one(60) { // one save is up to four calls
-				w.File, w.Op = r.pick("mutations/", "mutations/", "transcript.jsonl"), r.in(1, 40)
+				w.File, w.Op = r.pick("mutations/", "mutations/", "transcript.jsonl$"), r.in(1, 40)
 			}
 			if r.one(50) { // where one turn ends and the next may begin
 				w = g.brink("said")

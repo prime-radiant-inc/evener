@@ -1,0 +1,15 @@
+diff --git a/appwire-client/typescript/sessionActivityStore.ts b/appwire-client/typescript/sessionActivityStore.ts
+index 3596fc08e0..0a285efe04 100644
+--- a/appwire-client/typescript/sessionActivityStore.ts
++++ b/appwire-client/typescript/sessionActivityStore.ts
+@@ -627,8 +627,8 @@ export class SessionActivityStore {
+         const last = rows[rows.length - 1];
+         // A stale cursor/reconnect restarts the fresh walk, not its original
+         // displayed boundary: provisional rows must not extend that boundary.
+-        read.boundary ??= last ? rowIdentity(resource, last) : undefined;
+-        read.refresh = read.boundary ? { advance: false, rows: [], index: new Map(), issues: [] } : null;
++        read.boundary = undefined;
++        read.refresh = null;
+       }
+       const cursor = root ? undefined : read.cursor;
+       let generation = this.generation;

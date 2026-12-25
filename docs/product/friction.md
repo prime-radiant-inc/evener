@@ -117,7 +117,22 @@ while the draft stays unchanged, clear or refresh it on edits or host switches,
 clear it on `notAccepted` and `blocked`, and leave older hubs and older or offline
 remote hosts keyless using `features.threadStartIdempotency` and
 `hubapi.Source.threadStartIdempotency` (keyed remote forwarding refuses
-unsupported or offline remote hosts as `notAccepted`).
+unsupported or offline remote hosts as `notAccepted`). A `sessionUnavailable`
+refusal speaks only for the press it answers: after an earlier press under the
+same key whose outcome is unknown, the browser, native and iPhone clients keep
+the key and the start stays unconfirmed, so the next Start reuses the key.
+
+Keyed `thread/fork` uses the same store, announced by
+`features.threadForkIdempotency`. The hub records the new session's id before it
+writes the session, and a session's saved metadata is the last file a fork
+writes, so after a restart the same request finds the finished fork, or clears a
+half-written one and makes it again under the same id. A deleted fork answers
+`targetDeleted`. A remote fork's key is forwarded only to a hub that announces the
+feature; an older one receives the request without it. The browser and the iPhone
+app keep an unanswered fork's key in memory and the Expo app keeps a message
+fork's in its saved fork request; each reuses it while the request is unchanged
+and drops it on an answer, `notAccepted` or `targetDeleted`. On a hub without the
+feature a repeated fork makes another session, and the Expo app asks first.
 
 **Evidence.** [ThreadStartParams and ValidateOptionalClientMutationID](../../appwire/types_turn.go),
 [CreationStore](../../cmd/evener-hub/internal/hubcore/creation_store.go),
@@ -171,7 +186,9 @@ rebuild a failed projection, so deduplicate concurrent recovery and pace
 expensive rebuilds as well as network retries. Restore missing content and clear
 the error on success. Classify persistent source damage separately; preserving
 its diagnostic need not prohibit a later appropriate health check or justify
-discarding the recorded history. Implementation remains pending.
+discarding the recorded history. The Swift iPhone client implements this for an
+open conversation's [latest read](../../ios/Packages/EvenerKit/Sources/EvenerCore/Thread/ThreadStore.swift);
+implementation remains pending elsewhere.
 
 **Acceptance.** Fail an already-open transcript read, repair its backing
 condition, and leave the session idle. Content recovers without reopening or

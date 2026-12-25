@@ -622,6 +622,24 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// The person's own message still waiting to be sent, settled or shown.
+    public func waitingInput(_ clientMutationId: String, targetRef: String) -> MutationRecord? {
+        (snapshot.outbox + snapshot.accepted).first {
+            $0.clientMutationId == clientMutationId && $0.targetRef == targetRef
+                && $0.state != .canceled && $0.displayInput != nil
+        }
+    }
+
+    /// Drops what `waitingInput` finds, whatever its delivery.
+    func withdraw(_ clientMutationId: String, targetRef: String) throws -> Bool {
+        guard waitingInput(clientMutationId, targetRef: targetRef) != nil else { return false }
+        return try commit { snapshot in
+            snapshot.outbox.removeAll { $0.clientMutationId == clientMutationId }
+            snapshot.accepted.removeAll { $0.clientMutationId == clientMutationId }
+            return true
+        }
+    }
+
     /// "Send now" on a message a Stop held: moves it to the back of its
     /// target's line, so it never overtakes the interrupt, unless a Stop
     /// landed after the press `barrier` captured.

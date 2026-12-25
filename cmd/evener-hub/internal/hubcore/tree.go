@@ -353,7 +353,7 @@ func SessionArchived(decisions map[ArchiveKey]bool, sessionID, projectID, source
 // ID/path across hosts, so a different host archiving the shared project ID
 // does not archive this host's still-live session.
 func LiveSessionArchived(decisions map[ArchiveKey]bool, entry LiveEntry, lastActivity, now time.Time) bool {
-	return SessionArchived(decisions, decisionID(entry.SessionID, entry.WorkspaceRef), entry.Project.ID, liveEntrySource(entry), lastActivity, now)
+	return SessionArchived(decisions, SessionDecisionID(decisions, entry.SessionID, entry.WorkspaceRef), entry.Project.ID, liveEntrySource(entry), lastActivity, now)
 }
 
 // classifySession returns a session's sidebar tier from its last activity and
@@ -1066,7 +1066,7 @@ func (b *treeBuilder) markArchivedTree(nodes []TreeNode, projectKeyFor func(Tree
 			if _, hasMeta := b.lv.metaMap[node.ID]; hasMeta {
 				lastActivity = node.UpdatedAt
 			}
-			node.Archived = SessionArchived(b.decisions, decisionID(node.ID, node.Ref), projectKeyFor(*node), source, lastActivity, b.now)
+			node.Archived = SessionArchived(b.decisions, SessionDecisionID(b.decisions, node.ID, node.Ref), projectKeyFor(*node), source, lastActivity, b.now)
 			walk(node.Children)
 		}
 	}
@@ -1309,7 +1309,7 @@ func (b *treeBuilder) buildProject(acc *projectAccum, workingRoots map[string]bo
 	// the auto rule, otherwise inactivity > 2 weeks auto-archives.
 	var current, recent, archived []TreeNode
 	for _, row := range sessions {
-		switch classifySession(decisionFor(b.decisions, decisionID(row.ID, row.Ref)), row.UpdatedAt, b.now) {
+		switch classifySession(decisionFor(b.decisions, SessionDecisionID(b.decisions, row.ID, row.Ref)), row.UpdatedAt, b.now) {
 		case "current":
 			current = append(current, row)
 		case "recent":
@@ -1620,14 +1620,20 @@ func BuildProjectTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions 
 	return tree.ArchivedProjects[0], true
 }
 
-// decisionID is the ID a session's decisions are stored under. A decision names
-// the row it was made on, and a row keeps its conversation's ref across a
-// thread/clear while the session behind it changes.
-func decisionID(sessionID, rowRef string) string {
-	if ref, err := appwire.ParseRef(rowRef); err == nil && ref.SourceID == appwire.LocalSourceID {
-		return ref.ThreadID
+// SessionDecisionID is the ID the archive decision on a session's row is stored
+// under. A decision names the row it was made on, and a row keeps its
+// conversation's ref across a thread/clear while the session behind it changes.
+// A decision on the session itself, made while a hub listed the replacement as
+// its own row, stands until the conversation has one.
+func SessionDecisionID(decisions map[ArchiveKey]bool, sessionID, rowRef string) string {
+	ref, err := appwire.ParseRef(rowRef)
+	if err != nil || ref.SourceID != appwire.LocalSourceID {
+		return sessionID
 	}
-	return sessionID
+	if _, decided := decisions[ArchiveKey{Kind: "session", ID: ref.ThreadID}]; !decided {
+		return sessionID
+	}
+	return ref.ThreadID
 }
 
 // decisionFor returns the explicit archive decision for a session ID as a

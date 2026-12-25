@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -198,14 +199,14 @@ func outlineLine(entries []transcript.Entry, seq int, idx *resultIndex) (string,
 
 	if t.Kind == schema.TurnAssistant {
 		segs = append(segs, assistantOutlineSegments(t, idx)...)
-		return strings.Join(joinNonEmpty(segs), " · "), true
+		return strings.Join(lineSegments(segs), " · "), true
 	}
 
 	// Non-assistant turns: just the first line of their text, if any.
 	if text := firstLineClamp(turnPlainText(t), 100); text != "" {
 		segs = append(segs, text)
 	}
-	return strings.Join(joinNonEmpty(segs), " · "), true
+	return strings.Join(lineSegments(segs), " · "), true
 }
 
 // assistantOutlineSegments builds the assistant-specific trailing segments of an
@@ -416,11 +417,15 @@ func turnPlainText(t schema.Turn) string {
 	return strings.Join(parts, " ")
 }
 
-// joinNonEmpty drops empty strings from segs, preserving order.
-func joinNonEmpty(segs []string) []string {
+// lineSegments returns segs flattened to one line each, preserving order and
+// dropping the empty ones. A segment can carry provider- or model-chosen text
+// (a tool name, a job's status or child ref), and the outline is one line per
+// turn, so a line break in a segment becomes a space rather than a forged
+// line.
+func lineSegments(segs []string) []string {
 	out := make([]string, 0, len(segs))
 	for _, s := range segs {
-		if s != "" {
+		if s = runetrim.OneLine(s); s != "" {
 			out = append(out, s)
 		}
 	}

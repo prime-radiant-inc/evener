@@ -66,16 +66,19 @@ func TestRunMainBootResumeRestoresTheSessionThePreviousHubLost(t *testing.T) {
 	}
 
 	// A stub evener: launch-check answers the wire contract, and serve
-	// records its arguments, registers a rendezvous file so the resume
-	// completes, and stays up a moment for any post-spawn probe.
+	// registers a rendezvous file so the resume completes, records its
+	// arguments, and stays up a moment for any post-spawn probe. The marker
+	// comes last because it ends the test: a hub that shuts down before the
+	// daemon registers kills the shell, and a write the shell had already
+	// forked would land while the test directories are being removed.
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
 	marker := filepath.Join(dir, "serve-args")
-	writeResumeFakeEvener(t, bin, "  printf '%s\\n' \"$@\" >> "+marker+"\n"+
-		"  mkdir -p \"$EVENER_RUN_DIR\"\n"+
+	writeResumeFakeEvener(t, bin, "  mkdir -p \"$EVENER_RUN_DIR\"\n"+
 		"  cat > \"$EVENER_RUN_DIR/$$.json\" <<EOF\n"+
 		"{\"pid\":$$,\"address\":\"127.0.0.1:1\",\"started_at\":\"2999-01-01T00:00:00Z\"}\n"+
 		"EOF\n"+
+		"  printf '%s\\n' \"$@\" >> "+marker+"\n"+
 		"  sleep 2\n"+
 		"  exit 0\n")
 

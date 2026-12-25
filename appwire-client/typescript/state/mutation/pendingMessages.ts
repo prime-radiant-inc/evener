@@ -374,7 +374,13 @@ function addLocal<A extends MutationAttachmentRef>(
   const family = families.get(id) ?? {};
   if ("recoveryKind" in record) family.recovery = record as MutationRecoveryRecord<A>;
   else if ("state" in record && record.state === "accepted") family.optimistic = record as MutationOptimisticRecord<A>;
-  else family.outbox = record as MutationOutboxRecord<A>;
+  else {
+    // A reopened send's live record keeps its place in the order, so its
+    // retired copy can come after it. The live record owns the row and its
+    // controls.
+    const outbox = record as MutationOutboxRecord<A>;
+    if (outbox.state !== "superseded" || !family.outbox) family.outbox = outbox;
+  }
   families.set(id, family);
 }
 
@@ -599,12 +605,43 @@ function mergeQueueContent<A extends MutationAttachmentRef>(
   return row;
 }
 
-function compareRows(left: PendingMessage, right: PendingMessage): number {
+function compareWritten(left: PendingMessage, right: PendingMessage): number {
   return (
-    compareKnownNumber(left.createdAt, right.createdAt) ||
-    compareKnownNumber(left.intentSequence, right.intentSequence) ||
-    compareKnownNumber(left.queueIndex, right.queueIndex) ||
-    left.id.localeCompare(right.id)
+    compareKnownNumber(left.createdAt, right.createdAt) || compareKnownNumber(left.intentSequence, right.intentSequence)
+  );
+}
+
+const AHEAD_OF_QUEUE = -1;
+const BEHIND_QUEUE = Number.MAX_SAFE_INTEGER;
+
+// The session orders its queue, and other clients' rows carry no time here, so
+// times cannot be compared across the whole list. Every row therefore gets a
+// position first and only rows sharing one compare by time, which keeps the
+// order total. A queue entry's position is its index; what the session has
+// already taken stands ahead. Any other row stands before the first message
+// known to be written after it, or behind the queue when there is none.
+function orderRows<A extends MutationAttachmentRef>(
+  rows: readonly PendingMessage<A>[],
+  takenBySession: (row: PendingMessage<A>) => boolean,
+): PendingMessage<A>[] {
+  const positions = new Map<PendingMessage<A>, number>();
+  for (const row of rows) {
+    if (row.queueIndex !== undefined) positions.set(row, row.queueIndex);
+    else if (takenBySession(row)) positions.set(row, AHEAD_OF_QUEUE);
+  }
+  // A steer that names a queue entry is timed by its press, which says nothing
+  // about when the message at that position was written.
+  const written = [...positions].filter(([row]) => row.method === "queue" && row.createdAt !== undefined);
+  for (const row of rows) {
+    if (positions.has(row)) continue;
+    const later = written.filter(([other]) => compareWritten(row, other) < 0).map(([, position]) => position);
+    positions.set(row, Math.min(BEHIND_QUEUE, ...later));
+  }
+  return [...rows].sort(
+    (left, right) =>
+      (positions.get(left) ?? BEHIND_QUEUE) - (positions.get(right) ?? BEHIND_QUEUE) ||
+      compareWritten(left, right) ||
+      left.id.localeCompare(right.id),
   );
 }
 
@@ -1251,9 +1288,15 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
       queueEntryIds: [entry.entryId],
     }));
 
+  // Being absent from the queue is not proof of having left it: an accepted
+  // message can be known here before the queue frame that lists it.
+  const consumedEntryIds = new Set((input.consumedQueueEntries ?? []).map((entry) => entry.entryId));
+  const takenBySession = (row: PendingMessage<A>): boolean =>
+    pendingById.get(row.id)?.executionState === "claimed" ||
+    row.queueEntryIds.some((id) => consumedEntryIds.has(id) || pendingEntryIds.has(id));
   // Carried rows are already deduped against every owned entry id above, so
   // there is nothing left for the lineage merge to join.
-  return [...all, ...carriedRows].sort(compareRows).map((row) => {
+  return orderRows([...all, ...carriedRows], takenBySession).map((row) => {
     const displayId = row.queueEntryIds.map((id) => sourceIdByEntryId.get(id)).find((id) => id !== undefined);
     return displayId ? { ...row, displayId } : row;
   });

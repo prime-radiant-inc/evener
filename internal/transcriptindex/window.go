@@ -1139,6 +1139,13 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 				// into the displayed message or change the item type.
 				continue
 			}
+			if !identity && apptranscript.EndsWaitForResults(entry) {
+				// The session moved on without a result for a legacy call
+				// (builder.endWait). One recorded after all, as a later
+				// contributor, still says how the call ended.
+				item.Status = appwire.TurnStatusInterrupted
+				continue
+			}
 			switch entry.Kind {
 			case schema.TurnCompletion, schema.TurnReopen:
 				// The execution's run ended with no results for the call:

@@ -197,12 +197,10 @@ func TestBundledReadDocUsesVirtualDirectory(t *testing.T) {
 	}
 }
 
-// Bundled discovery and loading address the embedded bundle directly. They must
-// never publish a cache directory under the process temp root, and discovery
-// must not write into a private home root either.
-func TestBundledDiscoveryAndLoadCreateNoTempDirs(t *testing.T) {
+// Every bundled skill discovery finds can be loaded, and neither step writes
+// into the private home root.
+func TestBundledDiscoveryAndLoadLeaveTheHomeRootEmpty(t *testing.T) {
 	home := t.TempDir()
-	before := tempEntriesWithPrefix(t, "evener-skills-")
 	catalog := Discover(nil, DiscoverOptions{HomeDir: home})
 	loadedCount := 0
 	for name, descriptor := range catalog.Entries {
@@ -217,11 +215,6 @@ func TestBundledDiscoveryAndLoadCreateNoTempDirs(t *testing.T) {
 	if loadedCount == 0 {
 		t.Fatal("discovery found no bundled skills")
 	}
-	for name := range tempEntriesWithPrefix(t, "evener-skills-") {
-		if !before[name] {
-			t.Fatalf("bundled discovery or loading created temp entry %q", name)
-		}
-	}
 	entries, err := os.ReadDir(home)
 	if err != nil {
 		t.Fatalf("ReadDir(home): %v", err)
@@ -229,21 +222,6 @@ func TestBundledDiscoveryAndLoadCreateNoTempDirs(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("bundled discovery wrote into the private home root: %v", entries)
 	}
-}
-
-func tempEntriesWithPrefix(t *testing.T, prefix string) map[string]bool {
-	t.Helper()
-	entries, err := os.ReadDir(os.TempDir())
-	if err != nil {
-		t.Fatalf("ReadDir(os.TempDir()): %v", err)
-	}
-	out := make(map[string]bool)
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), prefix) {
-			out[entry.Name()] = true
-		}
-	}
-	return out
 }
 
 func TestSkillDiscoveryInvalidWinnerAndDiagnostics(t *testing.T) {

@@ -1,0 +1,38 @@
+diff --git a/appwire-client/typescript/state/mutation/outbox.ts b/appwire-client/typescript/state/mutation/outbox.ts
+index 2b03c7fab7..4dc88e5530 100644
+--- a/appwire-client/typescript/state/mutation/outbox.ts
++++ b/appwire-client/typescript/state/mutation/outbox.ts
+@@ -351,18 +351,15 @@ export class MutationOutbox<A extends MutationAttachmentRef = MutationAttachment
+   // half-initialized outbox.
+   async start(): Promise<void> {
+     if (this.#started) return;
+-    try {
++    this.#started = true;
++    {
+       this.#channel = this.#createChannel?.(CHANNEL_NAME);
+       this.#channel?.addEventListener("message", this.#handleBroadcast);
+       this.#lifecycleTarget?.addEventListener("online", this.#handleOnline);
+       this.#lifecycleTarget?.addEventListener("focus", this.#handleFocus);
+       this.#visibilityTarget?.addEventListener("visibilitychange", this.#handleVisibility);
+       this.#intervalId = this.#setInterval?.(this.#handleInterval, SCAN_INTERVAL_MS);
+-    } catch (error) {
+-      this.#releaseAcquired();
+-      throw error;
+     }
+-    this.#started = true;
+     this.#noteActivity();
+     // Submissions need the runtime's listeners, not a scan of earlier work.
+     // Queue startup discovery so a stalled read cannot delay their own commit.
+diff --git a/mobile-native/src/nativeMutationRuntime.ts b/mobile-native/src/nativeMutationRuntime.ts
+index c2d172aba3..05d605798c 100644
+--- a/mobile-native/src/nativeMutationRuntime.ts
++++ b/mobile-native/src/nativeMutationRuntime.ts
+@@ -271,7 +271,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
+ 			// because no authoritative read can ever name them again.
+ 			await this.#recoverRetainedConsumed();
+ 		} catch (error) {
+-			if (this.#startGeneration === generation) this.#started = false;
++			if (this.#startGeneration === generation) 
+ 			throw error;
+ 		} finally {
+ 			if (this.#startGeneration === generation) this.#startup = undefined;

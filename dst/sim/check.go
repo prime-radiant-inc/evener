@@ -171,7 +171,7 @@ func (r *Runner) look(records map[int]*Record) (map[int]map[string]*PaneState, m
 				if x.State == "sending" && unsure {
 					continue // it waits for the person to decide about the one before
 				}
-				if m := markersIn(x.Text); c.Daemon != nil && c.Daemon.Exited && len(m) > 0 && accepted[m[0]] {
+				if c.Daemon != nil && c.Daemon.Exited && slices.ContainsFunc(append(markersIn(x.Text), x.Text), func(m string) bool { return accepted[m] }) {
 					continue // it runs when the session is resumed
 				}
 				if x.State == "sending" || x.State == "queued" {
@@ -424,7 +424,7 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 			w.fault("hidden", fmt.Sprintf("message %s of %s waits in the journal of chat %d, but no client shows it", s.Marker, s.Client, s.Chat))
 		} else if c := r.client(s.Client); s.starting && s.Taken && saved[s.Marker] == 0 && kept[s.Marker] == "" && c.Host.Kind == "web" && c.Boot != s.boot {
 			w.known("C02", fmt.Sprintf("message %s was lost with the page of %s, which was starting a session with it", s.Marker, s.Client))
-		} else if s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && kept[s.Marker] == "" {
+		} else if s.Taken && s.Withdrawn == "" && !s.leaving && saved[s.Marker] == 0 && kept[s.Marker] == "" {
 			w.fault("lost", fmt.Sprintf("message %s, taken by %s for chat %d, is neither saved nor shown", s.Marker, s.Client, s.Chat))
 		}
 		if c := r.Chats[s.Chat]; s.Taken && s.Withdrawn == "" && saved[s.Marker] == 0 && accepted[s.Marker] && c != nil && c.Daemon != nil && !c.Daemon.Exited && !r.endedSince(c, s.At-5e6) {
@@ -462,7 +462,8 @@ func (r *Runner) endedSince(c *Chat, from int64) bool {
 	return slices.ContainsFunc(r.Ends, func(e End) bool { return e.Session == c.ID && e.At >= from })
 }
 
-// accepted returns the messages that daemons have taken over but not finished.
+// accepted returns the messages that daemons have taken over but not finished,
+// by marker and by text: an answer to a question has no marker.
 func (r *Runner) accepted() map[string]bool {
 	out := map[string]bool{}
 	var files []string
@@ -487,7 +488,7 @@ func (r *Runner) accepted() map[string]bool {
 		}
 		for _, e := range j.Journal {
 			for _, x := range e.Payload.Input {
-				for _, m := range markersIn(x.Text) {
+				for _, m := range append(markersIn(x.Text), x.Text) {
 					out[m] = out[m] || e.State != "terminal"
 				}
 			}

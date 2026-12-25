@@ -374,6 +374,8 @@ export {
   stepMatch,
   textMatchesFind,
 } from "./findInSession";
+export type { ForkRequestClient } from "./forkRequests";
+export { forkRefusedForGood, supportsForkIdempotency, UnansweredForks } from "./forkRequests";
 export type { FrameworkFreeStore, StoreListener } from "./frameworkFreeStore";
 export { createFrameworkFreeStore } from "./frameworkFreeStore";
 export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
@@ -620,6 +622,7 @@ export type {
   ItemModel,
   ModelRetryState,
   OlderFrontier,
+  OlderGap,
   OutlineCacheWrite,
   OutlineWriteMode,
   ThreadDiagnostics,
@@ -1089,10 +1092,13 @@ export {
   mergeTranscriptTurnVersioned,
   olderFrontierOf,
   olderHistoryExhausted,
+  olderPageBefore,
+  oldestConnectedPosition,
   prependOlderTurns,
   pruneBackgroundHistoryBodies,
   readDisposition,
   readWindowBounds,
+  refuseOlderCursor,
   withDisplay,
   withOlderFrontier,
   withoutEphemeralFlushRows,

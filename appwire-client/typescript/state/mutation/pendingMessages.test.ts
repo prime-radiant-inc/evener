@@ -1244,6 +1244,23 @@ test("a retargeted Stop-canceled row stays visible under the displayed ref", () 
   expect(rows[0]).toMatchObject({ id: "m1", ref: "ref_a", state: "canceled", text: "hello" });
 });
 
+test.each([
+  ["before", 1],
+  ["after", 3],
+])("a reopened send's row carries the live record when its retired copy sorts %s it", (_order, retiredSequence) => {
+  const retired = local("m_wire", "turn/start", "hello", { state: "superseded", intentSequence: retiredSequence });
+  const live = local("m_live", "turn/start", "hello", {
+    state: "blockedUnknown",
+    intentSequence: 2,
+    payload: { ref: "ref_a", input: textInput("hello"), clientMutationId: "m_wire" },
+  });
+  const outbox = [retired, live].sort((left, right) => left.intentSequence - right.intentSequence);
+  const rows = project({ outbox });
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ id: "m_wire", state: "uncertain", intentSequence: 2 });
+  expect(rows[0]?.outbox?.clientMutationId).toBe("m_live");
+});
+
 test("a Retry-minted row is suppressed by its wire id", () => {
   const record = local("fresh", "turn/start", "hello", {
     payload: { ref: "ref_a", input: textInput("hello"), clientMutationId: "m1" },
@@ -1829,6 +1846,122 @@ test("a refused promote for a removed entry still renders its refusal", () => {
   });
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ id: "promote", method: "promote", state: "refused" });
+});
+
+// A queue two clients write into: entry `q_<id>` for each message, in the order
+// the session runs them.
+function sharedQueue(...ids: string[]) {
+  return {
+    queue: {
+      depth: ids.length,
+      revision: 1,
+      ids: ids.map((id) => `q_${id}`),
+      clientMutationIds: ids,
+      texts: ids,
+      preview: ids,
+    },
+    pendingMutations: ids.map((id) => pending(id, "turn/queue", id, { queueEntryIds: [`q_${id}`] })),
+  };
+}
+
+test("queued rows follow the session's queue, whichever client wrote them", () => {
+  const order = ["m22", "m23", "m25", "m24", "m26", "m29", "m30", "m31", "m32"];
+  const model = threadModel(sharedQueue(...order));
+  const optimistic = ["m31", "m24", "m30"].map((id) =>
+    accepted(id, "turn/queue", id, { createdAt: Number(id.slice(1)), queueEntryIds: [`q_${id}`] }),
+  );
+  expect(project({ model, optimistic }).map((row) => row.id)).toEqual(order);
+  // The same holds once a read has settled the durable copies away.
+  const submittedHere = new Map([
+    ["m24", 24],
+    ["m30", 30],
+    ["m31", 31],
+  ]);
+  expect(project({ model, submittedHere }).map((row) => row.id)).toEqual(order);
+});
+
+test("a row outside the queue stands around it by when it was written", () => {
+  // Time and queue position disagree here (own2 was written before own1), so
+  // only a position shared by every comparison yields one order.
+  const model = threadModel(sharedQueue("foreign1", "own1", "foreign2", "own2", "foreign3"));
+  const optimistic = [
+    accepted("own1", "turn/queue", "own1", { createdAt: 40 }),
+    accepted("own2", "turn/queue", "own2", { createdAt: 20 }),
+  ];
+  const outbox = [
+    local("unsent", "turn/queue", "unsent", { createdAt: 60, attempted: false }),
+    local("before", "turn/start", "before", { createdAt: 10, state: "blockedUnknown" }),
+  ];
+  const refused = [recovery("refused", "rejected", "turn/queue", "refused", { createdAt: 50 })];
+  const expected = ["foreign1", "before", "own1", "foreign2", "own2", "foreign3", "refused", "unsent"];
+  expect(project({ model, optimistic, outbox, recovery: refused }).map((row) => row.id)).toEqual(expected);
+  expect(
+    project({
+      model,
+      optimistic: [...optimistic].reverse(),
+      outbox: [...outbox].reverse(),
+      recovery: refused,
+    }).map((row) => row.id),
+  ).toEqual(expected);
+});
+
+test("a promotion in flight does not pull an unsent row into the queue", () => {
+  // The promotion's time is the press, not when its message was written.
+  const model = threadModel(sharedQueue("own", "foreign1", "foreign2"));
+  const rows = project({
+    model,
+    outbox: [
+      local("own", "turn/queue", "own", { createdAt: 10 }),
+      local("unsent", "turn/queue", "unsent", { createdAt: 20, attempted: false }),
+      local("promote", "turn/promoteQueuedAsSteer", "foreign1", {
+        createdAt: 30,
+        payload: { ref: "ref_a", input: textInput("foreign1"), expectedEntryId: "q_foreign1" },
+        queueEntryIds: ["q_foreign1"],
+      }),
+    ],
+  });
+  expect(rows.map((row) => row.queueEntryId ?? row.id)).toEqual(["q_own", "q_foreign1", "q_foreign2", "unsent"]);
+});
+
+test("a message the session has taken stands ahead of its queue", () => {
+  const { queue, pendingMutations } = sharedQueue("foreign2", "own2");
+  const consumed = (id: string) => ({
+    entryId: `q_${id}`,
+    clientMutationId: id,
+    text: id,
+    textComplete: true,
+    imageCount: 0,
+    skillNames: [],
+    commandNames: [],
+  });
+  const own2 = accepted("own2", "turn/queue", "own2", { createdAt: 20 });
+  // Consumed from the queue: this client's own message and another client's.
+  const carried = project({
+    model: threadModel({ queue, pendingMutations }),
+    optimistic: [own2, accepted("own1", "turn/queue", "own1", { createdAt: 30 })],
+    consumedQueueEntries: [consumed("foreign1"), consumed("own1")],
+  });
+  expect(carried.map((row) => row.id)).toEqual(["own1", "queue:q_foreign1", "foreign2", "own2"]);
+  // Named by the session as claimed, or as a steer that consumed its entry.
+  const taken = project({
+    model: threadModel({
+      queue,
+      pendingMutations: [
+        ...pendingMutations,
+        pending("send", "turn/start", "send", { executionState: "claimed" }),
+        pending("promote", "turn/promoteQueuedAsSteer", "foreign1", { queueEntryIds: ["q_foreign1"] }),
+      ],
+    }),
+    optimistic: [own2],
+    submittedHere: new Map([["send", 40]]),
+  });
+  expect(taken.map((row) => row.id)).toEqual(["send", "promote", "foreign2", "own2"]);
+  // Accepted, but not in a queue frame yet: nothing says it left the queue.
+  const arriving = project({
+    model: threadModel({ queue, pendingMutations }),
+    optimistic: [own2, accepted("own3", "turn/queue", "own3", { createdAt: 30, queueEntryIds: ["q_own3"] })],
+  });
+  expect(arriving.map((row) => row.id)).toEqual(["foreign2", "own2", "own3"]);
 });
 
 test("known submission times order first, unknown times after them", () => {

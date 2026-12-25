@@ -22,9 +22,6 @@ const (
 	SessionMetaSuffix = ".meta.json"
 	// SessionMetaLockSuffix names the cross-process lock beside the meta.json.
 	SessionMetaLockSuffix = SessionMetaSuffix + ".lock"
-	// SessionMetaDamagedSuffix names a damaged meta.json kept beside the one
-	// that replaced it; further distinct ones carry a number after it.
-	SessionMetaDamagedSuffix = SessionMetaSuffix + damagedFileSuffix
 	// SessionAPILogSuffix names a session's provider API log.
 	SessionAPILogSuffix = ".api.jsonl"
 	// SessionLogSuffix names a session's event log.
@@ -42,7 +39,6 @@ const sessionDelegateJournalName = "delegates.jsonl"
 var SessionArtifactSuffixes = []string{
 	SessionMetaSuffix,
 	SessionMetaLockSuffix,
-	SessionMetaDamagedSuffix,
 	SessionTranscriptSuffix,
 	SessionTranscriptSuffix + SessionAttentionCheckpointSuffix,
 	SessionAPILogSuffix,

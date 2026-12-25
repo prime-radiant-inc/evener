@@ -76,9 +76,10 @@ change it, edit the catalog and/or the prose template
 4. **Notifications.** While subscribed, the server pushes the notifications in
    the catalog below (turn/item lifecycle, deltas, queue and status changes,
    jobs, warnings).
-5. **Reconnect + resynchronize.** On a dropped socket, authenticate and
-   initialize again, restore subscriptions, then hydrate from authoritative
-   snapshots. A replacing subscription is appropriate only when the caller owns
+5. **Reconnect + resynchronize.** Bound every connection attempt, opening the
+   socket included: a silent network reports neither success nor failure. On a
+   dropped socket, authenticate and initialize again, restore subscriptions, then
+   hydrate from authoritative snapshots. A replacing subscription is appropriate only when the caller owns
    the connection's subscription set. Recorded history repairs the view, but
    transient events are not guaranteed to replay without loss. Fence results
    from the old connection generation instead of merging them into new state.
@@ -125,9 +126,11 @@ distinguish three conditions:
   with no server-owned repair in flight. `data.retryDisposition` is `automatic`.
   Retry the read after a delay rather than starting another repair.
 - **`transcriptHistoryFailed`:** the history has failed, and the error identifies
-  its last recorded entry. This is terminal, not an automatic-retry signal.
-  Stop retrying and inspect the error and saved history with
-  [Doctor](cli.md#doctor-session-selectors) before choosing a recovery action.
+  its last recorded entry. The error carries no automatic-retry signal. A client
+  showing the conversation may reread it with capped backoff, because storage
+  can recover on its own. If it keeps failing, inspect the error and saved
+  history with [Doctor](cli.md#doctor-session-selectors) before choosing a
+  recovery action.
 
 A retry-safe mutation arriving on a connection whose inbound request queue is
 at high-water depth is refused in band as `connectionBackpressure` with
@@ -214,6 +217,7 @@ no router (reserved).
 | `evener/runtime/session/unwatch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request, detaches one Manager observation lease from its bound connection. |
 | `evener/runtime/session/cancel` | connection | [SessionRuntimeCancel](#sessionruntimecancel) | [EmptyResponse](#emptyresponse) | Private reverse request, cancels the identified negative requestId on this authenticated binding. Available at operation capacity, completed calls are no-ops. |
 | `evener/hub/session-tools/input` | hub | [SessionToolsInput](#sessiontoolsinput) | [Value](#value) | Private identified bridge input for a bound Manager; its fixed method and target are admitted by the hosting hub, not arbitrary remote RPC. |
+| `evener/hub/session-tools/peer` | hub | [SessionOperationRequest](#sessionoperationrequest) | [SessionOperationResponse](#sessionoperationresponse) | Private identified bridge request for the host's own sessions, limited to the peers and message operations. |
 | `thread/list` | both | [ThreadListParams](#threadlistparams) | [ThreadListResponse](#threadlistresponse) | Lists threads; the daemon returns its single session. |
 | `thread/read` | both | [ThreadReadParams](#threadreadparams) | [ThreadReadResponse](#threadreadresponse) | Reads one thread and optionally subscribes to its live updates; includeTurns returns the newest bounded atomic projected items, and itemLimit caps items. |
 | `evener/thread/history/read` | both | [ThreadReadParams](#threadreadparams) | [ThreadHistoryReadResponse](#threadhistoryreadresponse) | Reads history with branch-derived serving facts, the served view's execution frontier and serving instance identity. Older sources omit unavailable facts rather than guessing. |
@@ -224,7 +228,7 @@ no router (reserved).
 | `thread/turns/items/list` | unimplemented | [ThreadTurnItemsListParams](#threadturnitemslistparams) | [ThreadTurnItemsListResponse](#threadturnitemslistresponse) | Codex-parity: paginated items for one turn. Experimental even in Codex (returns method-not-supported) and served by no evener router. |
 | `thread/start` | hub | [ThreadStartParams](#threadstartparams) | [ThreadStartResponse](#threadstartresponse) | Starts a new thread and attaches a live-update relay. |
 | `thread/resume` | hub | [ThreadResumeParams](#threadresumeparams) | [ThreadResumeResponse](#threadresumeresponse) | Resumes an existing session and attaches its relay. |
-| `thread/fork` | hub | [ThreadForkParams](#threadforkparams) | [ThreadForkResponse](#threadforkresponse) | Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. |
+| `thread/fork` | hub | [ThreadForkParams](#threadforkparams) | [ThreadForkResponse](#threadforkresponse) | Forks a thread from a source item (sourceItemKey), either replacing the turn with edited input or deferring the original input back to the client for editing (deferInput, mutually exclusive with editedInput). With `aside: true` (local evener threads only; mutually exclusive with sourceItemKey/editedInput/deferInput/label), forks the session at its tip into a side thread that inherits the parent's permissions and config. Optional `model` and `modelProvider` override the child thread's model. An optional `clientMutationId` (features.threadForkIdempotency) makes the request safe to repeat: the same id with the same parameters answers with the fork it already made, and with other parameters it is refused. |
 | `thread/clear` | both | [ThreadClearParams](#threadclearparams) | [ThreadClearResponse](#threadclearresponse) | Clears the thread's conversation when no turn, queued, or approval work is unresolved. |
 | `thread/model/set` | both | [ThreadModelSetParams](#threadmodelsetparams) | [EmptyResponse](#emptyresponse) | Changes the session's model/provider. |
 | `evener/thread/name/set` | both | [ThreadNameSetParams](#threadnamesetparams) | [EmptyResponse](#emptyresponse) | Sets a user-chosen session title (rename). |
@@ -266,7 +270,7 @@ no router (reserved).
 | `evener/projects/recent` | hub | [ProjectsRecentParams](#projectsrecentparams) | [ProjectsRecentResponse](#projectsrecentresponse) | Lists the most recently used project working directories (session creation path-dropdown options; default cap 15). |
 | `evener/path/validate` | hub | [PathValidateParams](#pathvalidateparams) | [PathValidateResponse](#pathvalidateresponse) | Validates a launch path. |
 | `evener/git/head` | hub | [GitHeadParams](#githeadparams) | [GitHeadResponse](#githeadresponse) | Reads a working directory's git HEAD, and its sanitized origin remote URL when requested. |
-| `evener/mobile/pairing` | hub | [MobilePairingParams](#mobilepairingparams) | [MobilePairingResponse](#mobilepairingresponse) | Creates a validated mobile pairing URL for the authenticated web application. |
+| `evener/mobile/pairing` | hub | [MobilePairingParams](#mobilepairingparams) | [MobilePairingResponse](#mobilepairingresponse) | Creates a pairing link that gives one phone its own revocable sign-in. An unused link stops working after 30 days. |
 | `evener/devicePairing/create` | hub | [DevicePairingCreateParams](#devicepairingcreateparams) | [DevicePairingInvitation](#devicepairinginvitation) | Creates a short-lived device pairing invitation. |
 | `evener/devicePairing/read` | hub | [DevicePairingParams](#devicepairingparams) | [DevicePairingStatus](#devicepairingstatus) | Lists pending device claims for explicit comparison. |
 | `evener/devicePairing/approve` | hub | [DevicePairingApproveParams](#devicepairingapproveparams) | [DevicePairingStatus](#devicepairingstatus) | Approves one device key for encrypted credential delivery. |
@@ -409,7 +413,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `thread/model/changed` | [ThreadModelChangedParams](#threadmodelchangedparams) | The session's model/provider changed mid-session (thread/model/set or an equivalent switch). |
 | `thread/reasoning-effort/changed` | [ThreadReasoningEffortChangedParams](#threadreasoningeffortchangedparams) | The session's reasoning effort changed mid-session (thread/reasoning-effort/set). |
 | `thread/vision-model/changed` | [ThreadVisionModelChangedParams](#threadvisionmodelchangedparams) | The session's vision side-channel routing changed mid-session (thread/vision-model/set). |
-| `warning` | [WarningParams](#warningparams) | Non-fatal diagnostic. Also used for cancelled turns and relay-attach failures. |
+| `warning` | [WarningParams](#warningparams) | Non-fatal diagnostic. Also used for cancelled turns. |
 | `evener/thread/modelRetry` | [ThreadModelRetryParams](#threadmodelretryparams) | A model call failed with a retryable error and will be retried after a wait. Ephemeral liveness state, not a thread item. |
 | `evener/job/started` | [EvenerJobParams](#evenerjobparams) | A background job started. |
 | `evener/job/finished` | [EvenerJobParams](#evenerjobparams) | A background job finished; the job carries status/reason/exitCode/output. |
@@ -1558,6 +1562,7 @@ Underlying Go kind: `string` (no struct fields).
 | `transcriptDisplaySettings` | bool | yes |  |
 | `keybindingsSettings` | bool | yes |  |
 | `threadStartIdempotency` | bool | yes |  |
+| `threadForkIdempotency` | bool | yes |  |
 | `fileInput` | bool | yes |  |
 | `mutationStatusV1` | bool | yes |  |
 | `historyOutlineV1` | bool | yes |  |
@@ -5136,6 +5141,7 @@ Underlying Go kind: `string` (no struct fields).
 | `clientMutationId` | string |  |  |
 | `text` | string |  |  |
 | `provenance` | \*provenance.Causal | yes |  |
+| `from` | \*[appwire.SessionMessageSender](#sessionmessagesender) | yes |  |
 
 
 ### `SessionMessageResponse`
@@ -5144,6 +5150,15 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `delivery` | [appwire.SessionMessageDelivery](#sessionmessagedelivery) |  |  |
 | `messageId` | string |  |  |
+
+
+### `SessionMessageSender`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `name` | string |  |  |
+| `project` | string | yes |  |
 
 
 ### `SessionObservationMetadata`
@@ -5253,6 +5268,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `search` | string | yes |  |
 | `cursor` | string | yes |  |
+| `source` | string | yes |  |
 
 
 ### `SessionPeersResponse`
@@ -5261,6 +5277,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `peers` | [][appwire.SessionPeer](#sessionpeer) |  |  |
 | `nextCursor` | string | yes |  |
+| `unreachable` | []string | yes |  |
 
 
 ### `SessionPinAssignParams`
@@ -5653,6 +5670,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `id` | string |  |  |
+| `name` | string | yes |  |
 | `userAgent` | string |  |  |
 | `createdAt` | int64 |  |  |
 | `lastUsedAt` | int64 |  |  |
@@ -5952,6 +5970,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `ref` | string |  |  |
+| `clientMutationId` | string | yes |  |
 | `editedInput` | string | yes |  |
 | `label` | string | yes |  |
 | `modelProvider` | string | yes |  |

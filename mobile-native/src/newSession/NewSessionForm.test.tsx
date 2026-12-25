@@ -101,6 +101,8 @@ interface Options {
 	defaults?: Record<string, unknown>;
 	/** evener/launch/resolve fails, so the hub's defaults stay unknown. */
 	refuseDefaults?: boolean;
+	/** The saved draft can't be read until the test sets `works`. */
+	storage?: { works: boolean };
 	/** The hub's launch schema for the chosen host; null while unanswered. */
 	schema?: LaunchOptionSchemaResponse | null;
 	initializeResult?: InitializeResponse | null;
@@ -171,7 +173,10 @@ async function mount(options: Options = {}) {
 			...options.draft,
 		});
 	const repository = {
-		read: (hubId: string) => drafts.get(hubId) ?? null,
+		read: (hubId: string) => {
+			if (options.storage?.works === false) throw new Error("storage unavailable");
+			return drafts.get(hubId) ?? null;
+		},
 		write: (hubId: string, draft: CreationDraft) => void drafts.set(hubId, structuredClone(draft)),
 		clear: (hubId: string) => void drafts.delete(hubId),
 	};
@@ -566,6 +571,23 @@ it("puts the Host row's note under WHERE when the project moved with the host", 
 	await act(async () => form.store.setState({ hostNote: "evener isn't on paradise-park. Choose a project." }));
 	expect(form.text()).toContain("evener isn't on paradise-park. Choose a project.");
 	form.dispose();
+});
+
+it("opens no picker before the saved draft was read, and every one after", async () => {
+	const storage = { works: false };
+	const { tree, navigation, store, dispose } = await mount({ storage, draft: { cwd: "/home/jesse/git/evener" } });
+	const pickers = () => {
+		navigation.navigate.mockClear();
+		for (const row of tree.root.findAll((node) => node.type === ("Pressable" as never) && !node.props.disabled))
+			if (row.props.accessibilityLabel !== "Attach images") act(() => row.props.onPress());
+		return navigation.navigate.mock.calls.map(([name]) => name);
+	};
+	expect(pickers()).toEqual([]);
+	storage.works = true;
+	act(() => store.getState().retryStorage());
+	await settle();
+	expect(pickers()).toEqual(["Host", "Project", "Model", "Plugins", "Access", "MoreOptions"]);
+	dispose();
 });
 
 it("opens nothing when the form lost focus while the start was on its way", async () => {

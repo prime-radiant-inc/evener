@@ -80,8 +80,9 @@ var _ = Register(&Feature{
 			g.p.Steps = append(g.p.Steps, Step{At: g.at, Do: "send", On: g.p.Clients[c].ID, Chat: chat,
 				Text: fmt.Sprintf("m%d [%s] [meddle %d %d] [look] [say]", g.marker, treeWork(g), r.n(4), r.n(6))})
 			s := Step{Do: r.pick("hold", "stop", "send", "send"), On: g.p.Clients[c].ID, Chat: chat, When: g.brink(r.pick("called", "helper"))}
-			if s.Do == "send" { // or the person has it do something else with that helper just then
+			if s.Do == "send" { // or the person has it do something else with that helper just then, not after it
 				g.marker++
+				s.Mode = "steer"
 				s.Text = fmt.Sprintf("m%d [%s] [say]", g.marker, r.pick("stopwork", "stopwork", fmt.Sprintf("meddle %d %d", r.n(4), r.n(6)), fmt.Sprintf("follow %d 0 50", r.n(4))))
 			}
 			return s, true

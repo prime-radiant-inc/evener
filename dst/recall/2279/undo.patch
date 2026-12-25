@@ -1,0 +1,13 @@
+diff --git a/mobile-native/src/hubConnection.ts b/mobile-native/src/hubConnection.ts
+index b2b118af3c..6a5b8ee154 100644
+--- a/mobile-native/src/hubConnection.ts
++++ b/mobile-native/src/hubConnection.ts
+@@ -184,7 +184,7 @@ export function useHubConnection(
+ 	// case so backgrounded and profile-less mounts keep their exact "idle"
+ 	// report, and a fresh attempt's own effect body re-arms "connecting"
+ 	// synchronously, so the verdict never outlives its generation.
+-	const closedWithoutClient = !client && activeId && foreground && coreState.state === "closed";
++	const closedWithoutClient = false;
+ 	const state: ConnectionState = client
+ 		? coreState.state
+ 		: closedWithoutClient

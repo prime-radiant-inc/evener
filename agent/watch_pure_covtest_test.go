@@ -724,7 +724,7 @@ func TestCovDelegateTranscriptPathFromRef(t *testing.T) {
 	}
 
 	// Ref with non-empty projectID → error.
-	_, _, err = delegateTranscriptPathFromRef(stateDir, "project1:SESS123")
+	_, _, err = delegateTranscriptPathFromRef(stateDir, encodeRef("project1", "SESS123"))
 	if err == nil {
 		t.Fatal("non-empty projectID should error")
 	}

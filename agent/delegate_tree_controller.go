@@ -363,7 +363,11 @@ type delegateLiveState struct {
 	// encountered a finalization failure has completed all retained-runtime writes,
 	// and again for the length of each retry.
 	recoveryRunnerPending bool
-	activityAt            time.Time
+	// failedStart is the settlement of a committed start that failed while the
+	// journal refused it. A paced retry appends it, or a stop closes the
+	// generation; nothing else may finish it.
+	failedStart *delegateFailedStart
+	activityAt  time.Time
 	// activityReports counts the activity reports that advanced activityAt, so a
 	// reader can tell new progress from the passing of time.
 	activityReports      uint64

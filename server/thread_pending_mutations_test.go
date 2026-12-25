@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -117,11 +120,13 @@ func TestTakenInputIsRecordedBeforeItStopsWaiting(t *testing.T) {
 	s.SetRetrySafeTurnFunctions(RetrySafeTurnFunctions{Start: sess.AcceptClientMutationStart, Steer: sess.AcceptClientMutationSteer})
 	ref := "local:" + sess.ID()
 	text := func(value string) []appwire.InputItem { return []appwire.InputItem{{Type: "text", Text: value}} }
+	asked, steered := make(chan struct{}), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(steered) })
+	defer answer()
 	script.script(
 		func(llm.Request) (llm.Response, error) {
-			if _, err := s.handleAppTurnSteer(context.Background(), appwire.TurnSteerParams{Ref: ref, ClientMutationID: "steer", ExpectedInstanceID: sess.ID(), Input: text("also this")}); err != nil {
-				t.Errorf("steer: %v", err)
-			}
+			close(asked)
+			<-steered
 			return parityCommunicate("first", "Looking.", false), nil
 		},
 		step(parityCommunicate("second", "Done with both.", true)),
@@ -130,7 +135,24 @@ func TestTakenInputIsRecordedBeforeItStopsWaiting(t *testing.T) {
 	if _, err := s.handleAppTurnStart(context.Background(), appwire.TurnStartParams{Ref: ref, ClientMutationID: "start", ExpectedInstanceID: sess.ID(), Input: text("begin")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := sess.ProcessClientMutationStart(context.Background(), func(string, agent.ClientMutationStartPhase) {}); err != nil {
+	ran := make(chan error, 1)
+	go func() {
+		_, _, err := sess.ProcessClientMutationStart(context.Background(), func(string, agent.ClientMutationStartPhase) {})
+		ran <- err
+	}()
+	<-asked
+	if _, err := s.handleAppTurnSteer(context.Background(), appwire.TurnSteerParams{Ref: ref, ClientMutationID: "steer", ExpectedInstanceID: sess.ID(), Input: text("also this")}); err != nil {
+		t.Fatalf("steer: %v", err)
+	}
+	// An input accepted and taken within one announcement never waits on a
+	// client's screen, so the turn goes on once clients have heard of this one.
+	testwait.Until(t, "the steer is announced as waiting", func() bool {
+		return slices.ContainsFunc(pendingInputsAnnounced(t, s, cursor, nil), func(pending appwire.PendingMutation) bool {
+			return pending.ClientMutationID == "steer"
+		})
+	})
+	answer()
+	if err := <-ran; err != nil {
 		t.Fatal(err)
 	}
 	ps.await(t, events.EventSessionEnd, nil)

@@ -293,7 +293,7 @@ func pastArchived(e hubcore.PastEntry, decisions map[hubcore.ArchiveKey]bool, no
 	// applying one the tree would not (#2775).
 	projectID, _ := stateDirProjectID(e.StateDir)
 	row := e.Row()
-	return hubcore.SessionArchived(decisions, row.Ref().ThreadID, projectID, "", hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt), now)
+	return hubcore.SessionArchived(decisions, hubcore.SessionDecisionID(decisions, row.ID, row.Ref().String()), projectID, "", hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt), now)
 }
 
 // searchRoster is the live roster's view of session lineage, the data
