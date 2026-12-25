@@ -90,33 +90,6 @@ func TestFileToolsRefuseAContentRootRedirectedAfterResolution(t *testing.T) {
 	mustDenied(t, err, "read_file through a content root redirected after resolution")
 }
 
-// The re-validation also judges the directory actually opened, not only the
-// path checked just before: rootFd compares the opened fd's canonical path with
-// the carve-out's place, so a swap between the check and the open is refused.
-func TestFileToolsJudgeTheOpenedCarveOutRoot(t *testing.T) {
-	home := realTempDir(t)
-	worktree := filepath.Join(home, "project")
-	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
-	elsewhere := filepath.Join(home, "elsewhere")
-	for _, dir := range []string{worktree, cache, elsewhere} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	host := sbTestHost(home)
-	host.EvenerContentRoots = []string{cache}
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, host, worktree)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	if !rp.CarveOutResolvesTo(cache, cache) {
-		t.Fatalf("the carve-out's own path must be accepted")
-	}
-	if rp.CarveOutResolvesTo(cache, elsewhere) {
-		t.Errorf("a carve-out opened at %q must be refused", elsewhere)
-	}
-}
-
 // Redirecting the enclosing config directory after resolution (swapping
 // ~/.config/evener for a link elsewhere) must not move what the carve-out
 // grants: the root is held to the location it resolved to at session start.

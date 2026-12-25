@@ -361,3 +361,75 @@ func TestSessionScratchAllocationLeavesCacheBaseAloneWhenTempBaseWorks(t *testin
 		t.Error("allocation reached for the user cache base while the temp base was usable")
 	}
 }
+
+func TestNilSessionScratchCleanupIsANoop(t *testing.T) {
+	var scratch *SessionScratch
+	if err := scratch.Cleanup(); err != nil {
+		t.Fatalf("Cleanup of no scratch = %v, want nil", err)
+	}
+}
+
+// TestNewSessionScratchSkipsAFileAsABase: a base that exists but is not a
+// directory cannot hold scratch. Allocation moves on to the next base and, with
+// none left, fails without creating anything.
+func TestNewSessionScratchSkipsAFileAsABase(t *testing.T) {
+	fileBase := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(fileBase, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldCache := sessionScratchUserCacheDir
+	t.Cleanup(func() { sessionScratchUserCacheDir = oldCache })
+
+	cacheBase := t.TempDir()
+	sessionScratchUserCacheDir = func() (string, error) { return cacheBase, nil }
+	scratch, err := NewSessionScratch(fileBase, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSessionScratch with a usable fallback base: %v", err)
+	}
+	t.Cleanup(func() { _ = scratch.Cleanup() })
+	if got := filepath.Dir(scratch.Dir); got != identifier.ResolveClean(cacheBase) {
+		t.Errorf("scratch allocated in %q, want the fallback base %q", got, cacheBase)
+	}
+
+	sessionScratchUserCacheDir = func() (string, error) { return fileBase, nil }
+	if scratch, err := NewSessionScratch(fileBase, t.TempDir()); err == nil {
+		t.Fatalf("NewSessionScratch allocated under a file: %+v", scratch)
+	}
+}
+
+// vanishedEntry is a directory entry that was listed but is gone by the time
+// its age is read, as when a concurrent sweep removes it.
+type vanishedEntry struct{ name string }
+
+func (e vanishedEntry) Name() string             { return e.name }
+func (vanishedEntry) IsDir() bool                { return true }
+func (vanishedEntry) Type() os.FileMode          { return os.ModeDir }
+func (vanishedEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
+
+// TestSweepSkipsAnEntryThatVanishedMidSweep: a candidate whose age cannot be read
+// belongs to someone else and is neither an error nor a reason to stop reclaiming
+// the stale directories after it. Entries only vanish between a listing and its
+// stat, so the listing is swapped.
+func TestSweepSkipsAnEntryThatVanishedMidSweep(t *testing.T) {
+	base := t.TempDir()
+	stale := filepath.Join(base, sessionScratchPrefix+"stale")
+	if err := os.Mkdir(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	prev := sessionScratchReadDir
+	t.Cleanup(func() { sessionScratchReadDir = prev })
+	sessionScratchReadDir = func(dir string) ([]os.DirEntry, error) {
+		entries, err := os.ReadDir(dir)
+		return append([]os.DirEntry{vanishedEntry{sessionScratchPrefix + "vanished"}, vanishedEntry{"." + sessionScratchPrefix + "x" + crashedSessionScratchTombstoneSuffix}}, entries...), err
+	}
+	if err := sweepCrashedSessionScratch(base); err != nil {
+		t.Fatalf("sweep = %v, want nil", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("stale directory after the vanished entry survived the sweep: %v", err)
+	}
+}

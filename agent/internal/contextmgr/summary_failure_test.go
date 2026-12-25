@@ -329,3 +329,37 @@ func TestSummaryFailureLaterCompactionRecovers(t *testing.T) {
 		}
 	}
 }
+
+// Only a provider's refusal of the model or endpoint moves the summarizer on to
+// the next route. Transient and unrelated failures, the caller's own
+// cancellation and a cancelled run do not.
+func TestSummarizationFallbackDecision(t *testing.T) {
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"no error", context.Background(), nil, false},
+		{"invalid request", context.Background(), llm.ErrorFromHTTPStatus("openai", 400, "bad request", nil, nil), true},
+		{"access denied", context.Background(), llm.ErrorFromHTTPStatus("openai", 403, "denied", nil, nil), true},
+		{"not found", context.Background(), llm.ErrorFromHTTPStatus("openai", 404, "gone", nil, nil), true},
+		{"endpoint not found", context.Background(), llm.ErrorFromHTTPStatus("openai", 404, "/v1/responses unavailable", nil, nil), true},
+		{"unauthorized", context.Background(), llm.ErrorFromHTTPStatus("openai", 401, "unauthorized", nil, nil), false},
+		{"server error", context.Background(), llm.ErrorFromHTTPStatus("openai", 503, "busy", nil, nil), false},
+		{"ordinary error", context.Background(), errors.New("ordinary"), false},
+		{"canceled error", context.Background(), context.Canceled, false},
+		{"deadline error", context.Background(), context.DeadlineExceeded, false},
+		{"refusal on a cancelled run", cancelled, llm.ErrorFromHTTPStatus("openai", 400, "bad request", nil, nil), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := shouldFallbackSummarizationModel(tc.ctx, tc.err); got != tc.want {
+				t.Fatalf("shouldFallbackSummarizationModel = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

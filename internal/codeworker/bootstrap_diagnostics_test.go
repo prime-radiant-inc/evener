@@ -2,11 +2,12 @@ package codeworker_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
 )
@@ -1054,73 +1055,8 @@ return {
 		}
 	})
 
-	t.Run("Promise.all over 40 tools.* calls queues client-side to <=16 in-flight", func(t *testing.T) {
-		h.send(codemodewire.FrameEvalCell, 3, "cell-queue", codemodewire.EvalCellPayload{
-			Code: `
-const ids = Array.from({ length: 40 }, (_, i) => "f" + i);
-const results = await Promise.all(ids.map((p) => tools.read_file({ file_path: p, intent: "read" })));
-return { count: results.length, last: results[39].raw };
-`,
-		})
-
-		frameCh := make(chan codemodewire.Frame, 64)
-		go func() {
-			for {
-				f := h.readFrame()
-				frameCh <- f
-				if f.Type == codemodewire.FrameCellDone {
-					return
-				}
-			}
-		}()
-
-		var pending []codemodewire.Frame
-		maxInFlight := 0
-		totalCalls := 0
-		var done codemodewire.CellDonePayload
-		replyOne := func(f codemodewire.Frame) {
-			h.send(codemodewire.FrameHostResponse, 3, f.ReqID, codemodewire.HostResponsePayload{
-				OK:     true,
-				Result: json.RawMessage(`{"content":"1\tok"}`),
-			})
-		}
-		for {
-			select {
-			case f := <-frameCh:
-				switch f.Type {
-				case codemodewire.FrameHostCall:
-					pending = append(pending, f)
-					totalCalls++
-					if len(pending) > maxInFlight {
-						maxInFlight = len(pending)
-					}
-				case codemodewire.FrameCellDone:
-					if err := codemodewire.DecodePayload(f, &done); err != nil {
-						t.Fatalf("decode cell_done: %v", err)
-					}
-					goto gotQueue
-				}
-			case <-time.After(25 * time.Millisecond):
-				if len(pending) > 0 {
-					replyOne(pending[0])
-					pending = pending[1:]
-				}
-			}
-		}
-	gotQueue:
-		if !done.OK {
-			t.Fatalf("queue cell failed: %+v", done)
-		}
-		if totalCalls != 40 {
-			t.Fatalf("totalCalls = %d, want 40", totalCalls)
-		}
-		if maxInFlight > 16 {
-			t.Fatalf("maxInFlight = %d, want <= 16 (client-side concurrency queue)", maxInFlight)
-		}
-	})
-
 	t.Run("chunks rejects fractional widths that floor to zero or zero step", func(t *testing.T) {
-		done, calls := evalWithRealBootstrap(t, h, 4, `
+		done, calls := evalWithRealBootstrap(t, h, 3, `
 const checkErr = (fn) => {
   try { fn(); return "no-error"; } catch (e) { return e.name; }
 };
@@ -1153,86 +1089,87 @@ return {
 		}
 	})
 
-	t.Run("Promise.all over 40 artifacts.read and 40 tools.describe calls queues client-side to <=16 in-flight", func(t *testing.T) {
+	t.Run("40 parallel calls keep exactly 16 in flight", func(t *testing.T) {
+		const calls, limit = 40, 16
 		for _, tc := range []struct {
-			name    string
-			cellGen uint64
-			code    string
-			reply   json.RawMessage
+			name  string
+			call  string
+			reply json.RawMessage
 		}{
 			{
-				name:    "artifacts.read",
-				cellGen: 5,
-				code: `
-const pages = await Promise.all(Array.from({ length: 40 }, (_, i) => artifacts.read("artifact:a", { offsetBytes: i, maxBytes: 1 })));
-return { count: pages.length };
-`,
+				name:  "tools.read_file",
+				call:  `tools.read_file({ file_path: "f" + i, intent: "read" })`,
+				reply: json.RawMessage(`{"content":"1\tok"}`),
+			},
+			{
+				name:  "artifacts.read",
+				call:  `artifacts.read("artifact:a", { offsetBytes: i, maxBytes: 1 })`,
 				reply: json.RawMessage(`{"data":"x","encoding":"utf8","offsetBytes":0,"bytesRead":1,"totalBytes":40,"eof":false}`),
 			},
 			{
-				name:    "tools.describe",
-				cellGen: 6,
-				code: `
-const specs = await Promise.all(Array.from({ length: 40 }, (_, i) => tools.describe("tool_" + i)));
-return { count: specs.length };
-`,
+				name:  "tools.describe",
+				call:  `tools.describe("tool_" + i)`,
 				reply: json.RawMessage(`"declare function tool_0(): Promise<any>;"`),
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				h.send(codemodewire.FrameEvalCell, tc.cellGen, "cell-queue-"+tc.name, codemodewire.EvalCellPayload{
-					Code: tc.code,
+				// A failed row leaves its cell open, so no row shares a worker.
+				h, gen := stdlibNodeWorker(t), uint64(1)
+				// Printed output and host calls leave the worker in the order the
+				// cell makes them, so each print marks the end of the calls made
+				// before it.
+				h.send(codemodewire.FrameEvalCell, gen, "cell-queue-"+tc.name, codemodewire.EvalCellPayload{
+					Code: fmt.Sprintf(`
+const all = Promise.all(Array.from({ length: %d }, (_, i) => %s.then(() => print("settled"))));
+print("requested");
+await all;
+`, calls, tc.call),
 				})
-				frameCh := make(chan codemodewire.Frame, 64)
-				go func() {
+				callsUntilPrint := func() []string {
+					t.Helper()
+					var ids []string
 					for {
-						f := h.readFrame()
-						frameCh <- f
-						if f.Type == codemodewire.FrameCellDone {
-							return
-						}
-					}
-				}()
-
-				var pending []codemodewire.Frame
-				maxInFlight := 0
-				totalCalls := 0
-				var done codemodewire.CellDonePayload
-				for {
-					select {
-					case f := <-frameCh:
-						switch f.Type {
+						switch f := h.readFrame(); f.Type {
 						case codemodewire.FrameHostCall:
-							pending = append(pending, f)
-							totalCalls++
-							if len(pending) > maxInFlight {
-								maxInFlight = len(pending)
-							}
-						case codemodewire.FrameCellDone:
-							if err := codemodewire.DecodePayload(f, &done); err != nil {
-								t.Fatalf("decode cell_done: %v", err)
-							}
-							goto gotSubQueue
-						}
-					case <-time.After(15 * time.Millisecond):
-						if len(pending) > 0 {
-							h.send(codemodewire.FrameHostResponse, tc.cellGen, pending[0].ReqID, codemodewire.HostResponsePayload{
-								OK:     true,
-								Result: tc.reply,
-							})
-							pending = pending[1:]
+							ids = append(ids, f.ReqID)
+						case codemodewire.FrameCellOutput:
+							return ids
+						default:
+							t.Fatalf("got a %q frame while calls were still open", f.Type)
 						}
 					}
 				}
-			gotSubQueue:
+
+				pending := callsUntilPrint()
+				if len(pending) != limit {
+					t.Fatalf("%d calls in flight before any reply, want %d", len(pending), limit)
+				}
+				for replied := range calls {
+					h.send(codemodewire.FrameHostResponse, gen, pending[replied], codemodewire.HostResponsePayload{
+						OK:     true,
+						Result: tc.reply,
+					})
+					started := callsUntilPrint()
+					want := 0
+					if len(pending) < calls {
+						want = 1
+					}
+					if len(started) != want {
+						t.Fatalf("reply %d started %d calls, want %d", replied+1, len(started), want)
+					}
+					pending = append(pending, started...)
+				}
+
+				f := h.readFrame()
+				if f.Type != codemodewire.FrameCellDone {
+					t.Fatalf("got a %q frame after the last reply, want the cell to finish", f.Type)
+				}
+				var done codemodewire.CellDonePayload
+				if err := codemodewire.DecodePayload(f, &done); err != nil {
+					t.Fatalf("decode cell_done: %v", err)
+				}
 				if !done.OK {
-					t.Fatalf("%s queue cell failed: %+v", tc.name, done)
-				}
-				if totalCalls != 40 {
-					t.Fatalf("%s totalCalls = %d, want 40", tc.name, totalCalls)
-				}
-				if maxInFlight > 16 {
-					t.Fatalf("%s maxInFlight = %d, want <= 16 (client-side concurrency queue)", tc.name, maxInFlight)
+					t.Fatalf("cell failed: %+v", done)
 				}
 			})
 		}
@@ -1529,4 +1466,81 @@ try {
 			t.Fatalf("frozen/throwing decorator result = %s", string(done3.Result))
 		}
 	})
+}
+
+func TestWorker_BootstrapTextTimerAndProgressHelpers(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "test-helpers", 1)
+	h.send(codemodewire.FrameInit, 0, "init-helpers", codemodewire.InitPayload{
+		ProtocolVersion: codemodewire.ProtocolVersion,
+		BuildID:         "test-helpers",
+		BootstrapJS:     readEmbeddedBootstrapForWorkerTest(t),
+	})
+	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
+		t.Fatalf("expected ready, got %q", rf.Type)
+	}
+
+	for i, tc := range []struct {
+		name  string
+		code  string
+		want  string
+		calls []string
+	}{
+		{
+			name: "lines drops the final newline and keeps blank lines",
+			code: `return [lines("a\r\nb\n\nc\n"), lines("\n"), lines(""), lines(null)];`,
+			want: `[["a","b","","c"],[""],[],[]]`,
+		},
+		{
+			// A global pattern carries lastIndex from line to line unless it is reset.
+			name: "grepLines returns each matching line with its number",
+			code: `const text = "alpha\nalbum\nbeta\n"; return [grepLines(text, /al/g), grepLines(text, "^b"), grepLines(text, "z")];`,
+			want: `[[{"line":1,"text":"alpha"},{"line":2,"text":"album"}],[{"line":3,"text":"beta"}],[]]`,
+		},
+		{
+			name: "setTimeout runs its callback after the delay and clearTimeout stops it",
+			code: `
+const ran = [];
+setTimeout((a, b) => ran.push(a + b), 7.9, "x", "y");
+clearTimeout(setTimeout(() => ran.push("cleared"), 8));
+const before = ran.length;
+await sleep(9);
+return [before, ran];
+`,
+			want:  `[0,["xy"]]`,
+			calls: []string{`sleep {"ms":7}`, `sleep {"ms":8}`, `sleep {"ms":9}`},
+		},
+		{
+			name: "log carries the active phase",
+			code: `await log("early"); await phase("parse"); await log({ rows: 3 }); return null;`,
+			want: `null`,
+			calls: []string{
+				`log {"message":"early","phase":""}`,
+				`phase {"phase":"parse"}`,
+				`log {"message":"{\"rows\":3}","phase":"parse"}`,
+			},
+		},
+		{
+			name: "communicate is refused inside a cell",
+			code: `try { communicate("hi"); } catch (err) { return [err instanceof ToolError, err.tool, err.code]; }`,
+			want: `[true,"communicate","outer_tool_only"]`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done, calls := evalWithRealBootstrap(t, h, uint64(i+1), tc.code)
+			if !done.OK {
+				t.Fatalf("cell failed: %+v", done)
+			}
+			if got := string(done.Result); got != tc.want {
+				t.Errorf("result = %s, want %s", got, tc.want)
+			}
+			var got []string
+			for _, call := range calls {
+				got = append(got, call.Method+" "+string(call.Args))
+			}
+			if !slices.Equal(got, tc.calls) {
+				t.Errorf("host calls = %v, want %v", got, tc.calls)
+			}
+		})
+	}
 }

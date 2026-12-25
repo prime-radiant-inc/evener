@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -29,20 +28,9 @@ func TestClientMutationProjection_QueueEntrySkillNames(t *testing.T) {
 		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
 	}}
 	s := newSkillSelectionSession(t, root, adapter)
-	// The captureEvents helper's slice is only safe to read after its drain,
-	// but this test must poll WHILE events land, so collect behind a mutex.
 	var mu sync.Mutex
 	var captured []events.SessionEvent
-	drained := make(chan struct{})
-	go func() {
-		defer close(drained)
-		for ev := range s.Events() {
-			mu.Lock()
-			captured = append(captured, ev)
-			mu.Unlock()
-		}
-	}()
-	defer func() { s.Close(); <-drained }()
+	drained := startEventDrain(s, &mu, &captured)
 
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		ClientMutationID: "skill-only-queue-entry",
@@ -76,27 +64,13 @@ func TestClientMutationProjection_QueueEntrySkillNames(t *testing.T) {
 	}
 
 	// The event-driven snapshot carries the same per-entry names: a client
-	// that never re-fetches the projection still learns the selections. The
-	// capture goroutine drains asynchronously, so poll for the depth-2
-	// snapshot rather than assuming it landed.
+	// that never re-fetches the projection still learns the selections.
+	s.Close()
+	<-drained
 	var latest *events.QueueChangedData
-	deadline := time.Now().Add(5 * time.Second)
-	for latest == nil {
-		mu.Lock()
-		for i := range captured {
-			if captured[i].Kind == events.EventQueueChanged {
-				if data, ok := captured[i].Data.(events.QueueChangedData); ok && data.Depth == 2 {
-					snapshot := data
-					latest = &snapshot
-				}
-			}
-		}
-		mu.Unlock()
-		if latest == nil {
-			if time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
+	for i := range captured {
+		if data, ok := captured[i].Data.(events.QueueChangedData); ok && data.Depth == 2 {
+			latest = &data
 		}
 	}
 	if latest == nil {

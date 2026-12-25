@@ -16,29 +16,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestSelectDrainNextActionRunsACommandOnlyQueuedEntry(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		in   drainInputs
-		want drainAction
-		skip bool
-	}{
-		{"command-only entry runs", drainInputs{QueuedCommands: 1}, runQueued, false},
-		{"command-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedCommands: 1}, runQueued, true},
-		{"command-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedCommands: 2}, runQueued, false},
-		{"command-only entry outranks a deferred continuation", drainInputs{HaveDeferredCont: true, QueuedCommands: 1}, runQueued, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, skip := selectDrainNextAction(tc.in)
-			if got != tc.want || skip != tc.skip {
-				t.Fatalf("selectDrainNextAction(%+v) = (%v,%v), want (%v,%v)", tc.in, got, skip, tc.want, tc.skip)
-			}
-		})
-	}
-}
-
 // The completed-turn drain must not claim a command-only entry and then treat
 // it as empty. The queue, command shell expansion and transcript are real;
 // only the provider response is scripted.

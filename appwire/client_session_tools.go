@@ -65,8 +65,20 @@ func (c *Client) IdentifySessionToolsPeer(ctx context.Context, params SessionToo
 	if params.HubID == "" {
 		return response, InvalidParams("hub identity is required")
 	}
-	err := c.Request(ctx, MethodHubSessionToolsIdentify, params, &response)
-	return response, err
+	if err := c.Request(ctx, MethodHubSessionToolsIdentify, params, &response); err != nil {
+		return response, err
+	}
+	c.peerHubID.Store(&response.HubID)
+	return response, nil
+}
+
+// PeerHubID is the ID the hub at the other end gave when this client
+// identified itself, or empty before that.
+func (c *Client) PeerHubID() string {
+	if id := c.peerHubID.Load(); id != nil {
+		return *id
+	}
+	return ""
 }
 
 func (c *Client) sendSessionFrame(ctx context.Context, message Message) error {

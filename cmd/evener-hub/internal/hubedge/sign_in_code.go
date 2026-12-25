@@ -21,25 +21,24 @@ const (
 	signInCodeLifetime = 10 * time.Minute
 )
 
-// signInCode is an unused code. It works only while the browser that made it is
-// signed in, so signing that browser out takes its links along.
+// signInCode is an unused code. It works only while the browser or device that
+// made it is signed in, so signing that one out takes its links along.
 type signInCode struct {
-	creator string // the browser session's key; empty for the terminal or a bearer client
+	creator string // the sign-in's ID; empty for the terminal or a hub-token bearer
 	expires time.Time
 }
 
 // CreateSignInCode returns a link, relative to the hub, that signs in one
 // browser once, and when it stops working. Codes do not outlive the hub
-// process, nor the sign-in of the browser that ctx's request came from.
+// process, nor the sign-in that ctx's request came from.
 func (b *BrowserSessions) CreateSignInCode(ctx context.Context) (path string, expires time.Time) {
 	code := rand.Text()
-	creator, _ := ctx.Value(browserSessionContextKey{}).(string)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
 	maps.DeleteFunc(b.codes, func(_ string, c signInCode) bool { return !now.Before(c.expires) })
 	expires = now.Add(signInCodeLifetime)
-	b.codes[hashBrowserSecret(code)] = signInCode{creator: creator, expires: expires}
+	b.codes[hashBrowserSecret(code)] = signInCode{creator: SignInID(ctx), expires: expires}
 	return SignInCodePath + code, expires
 }
 

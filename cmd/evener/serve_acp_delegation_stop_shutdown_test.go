@@ -369,12 +369,15 @@ func TestServeACPDelegationJobsStopRefusals(t *testing.T) {
 // already_settled for a settled latest run, refuses a stale after_run and
 // publishes a schema requiring child_id, after_run and request_id.
 func TestServeACPDelegationDelegateStopSettlesCancelled(t *testing.T) {
-	const harnessID = "child-delegate-stop"
-	recordDir := t.TempDir()
+	// Each child records into its own directory, so one child's files cannot
+	// stand in for the other's.
+	const harnessID, wireHarnessID = "child-delegate-stop", "child-delegate-stop-wire"
+	recordDir, wireRecordDir := t.TempDir(), t.TempDir()
 	f := newACPMCPFixture(t)
 	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
 		f.delegationChildHarness(harnessID, recordDir, "block") +
-		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
+		f.delegationChildHarness(wireHarnessID, wireRecordDir, "block") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q, %q]\n", harnessID, wireHarnessID))
 	client, entry, session, closeDelegationRoot := bootDelegationRoot(t, f)
 	defer closeDelegationRoot()
 
@@ -459,10 +462,10 @@ func TestServeACPDelegationDelegateStopSettlesCancelled(t *testing.T) {
 
 	// The AppWire single-run stop answers stopping and settles the same way.
 	second := startDelegation(t, session, 80, map[string]any{
-		"harness": harnessID, "name": "delegate-stop-wire",
+		"harness": wireHarnessID, "name": "delegate-stop-wire",
 		"brief": "stay inside the run", "request_id": "req-delegate-stop-5",
 	})
-	waitDelegationChildRecord(t, recordDir, "prompt-seen.json")
+	waitDelegationChildRecord(t, wireRecordDir, "prompt-seen.json")
 	var wireResponse appwire.DelegateStopResponse
 	if err := client.Request(f.ctx, appwire.MethodEvenerDelegateStop, appwire.DelegateStopParams{
 		Ref:        entry.WorkspaceRef,
@@ -473,6 +476,7 @@ func TestServeACPDelegationDelegateStopSettlesCancelled(t *testing.T) {
 	if wireResponse.Outcome != appwire.DelegateStopStopping {
 		t.Fatalf("evener/delegate/stop answer = %+v, want outcome %q", wireResponse, appwire.DelegateStopStopping)
 	}
+	waitDelegationChildRecord(t, wireRecordDir, "cancel-seen.json")
 	wireSettled := waitDelegationSettled(t, session, 90, second.Run)
 	if wireSettled.Outcome != "cancelled" || wireSettled.Reason != "parent_interrupt" {
 		t.Fatalf("wire-stopped run = %q/%q, want cancelled/parent_interrupt", wireSettled.Outcome, wireSettled.Reason)

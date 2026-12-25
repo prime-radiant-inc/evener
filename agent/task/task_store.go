@@ -334,11 +334,6 @@ func (s *TaskStore) ensureAvailableLocked() error {
 	return s.loadErrorLocked()
 }
 
-// save writes the task list to disk atomically.
-func (s *TaskStore) save() error {
-	return s.saveTasks(s.tasks)
-}
-
 // saveTasks writes a supplied task snapshot atomically without changing the
 // in-memory store. It lets a combined mutation persist its fully validated
 // staged state before committing that state under the data lock. The snapshot

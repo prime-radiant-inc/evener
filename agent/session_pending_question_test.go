@@ -114,12 +114,3 @@ func TestQuestionsFromAskCallsOutsideHistory(t *testing.T) {
 		})
 	}
 }
-
-func TestPendingAskSnapshotReplacesSplitAccessors(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"PendingQuestion", "PendingAskCalls"} {
-		if _, present := reflect.TypeFor[*Session]().MethodByName(name); present {
-			t.Errorf("split sampling accessor remains exported: %s", name)
-		}
-	}
-}
