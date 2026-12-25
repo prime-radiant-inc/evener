@@ -189,7 +189,8 @@ func TestHubRPCThreadReadRoutesToDaemon(t *testing.T) {
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.Ref != "local:th_1" {
-			t.Fatalf("ref=%q", params.Ref)
+			t.Errorf("ref=%q", params.Ref)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "th_1", SessionID: "sess_1", Evener: appwire.EvenerThread{Ref: "local:th_1"}}}, nil
 	})
@@ -222,7 +223,7 @@ func TestSessionOperationsExactWindowPreservesEmptyCheckpointTurn(t *testing.T) 
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "empty-checkpoint-incarnation", Length: 1},
 		}, nil
 	}, func(_ context.Context, _ appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-		t.Fatal("exact empty checkpoint window unexpectedly paged daemon history")
+		t.Error("exact empty checkpoint window unexpectedly paged daemon history")
 		return appwire.ThreadTurnsListResponse{}, nil
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
@@ -268,7 +269,8 @@ func TestSessionOperationsCompatibilityWindowPreservesPagedEmptyTurn(t *testing.
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	appserver.HandleThreadHistory(daemon.Router(), func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.TurnWindow != nil {
-			t.Fatalf("older daemon received turn window: %+v", params.TurnWindow)
+			t.Errorf("older daemon received turn window: %+v", params.TurnWindow)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{
@@ -279,7 +281,8 @@ func TestSessionOperationsCompatibilityWindowPreservesPagedEmptyTurn(t *testing.
 		}, nil
 	}, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 		if params.Cursor != "older" || params.TurnWindow != nil {
-			t.Fatalf("older daemon page params = %+v", params)
+			t.Errorf("older daemon page params = %+v", params)
+			return appwire.ThreadTurnsListResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadTurnsListResponse{Data: []appwire.Turn{empty}}, nil
 	})
@@ -332,7 +335,7 @@ func TestManagerTurnsPublishesPerTurnElisionFollowUp(t *testing.T) {
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "window-default-incarnation", Length: int64(len(items))},
 		}, nil
 	}, func(_ context.Context, _ appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-		t.Fatal("exact default-limit window unexpectedly paged daemon history")
+		t.Error("exact default-limit window unexpectedly paged daemon history")
 		return appwire.ThreadTurnsListResponse{}, nil
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
@@ -493,7 +496,7 @@ func TestSessionOperationsFetchesServingDaemonItem(t *testing.T) {
 		fetch, err := appitempaging.BuildFetchResponse(item, identity, cursor)
 		return appwire.ThreadReadResponse{Thread: thread, Snapshot: snapshot, Fetch: &fetch}, err
 	}, func(_ context.Context, _ appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-		t.Fatal("exact turn window unexpectedly paged daemon history")
+		t.Error("exact turn window unexpectedly paged daemon history")
 		return appwire.ThreadTurnsListResponse{}, nil
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
@@ -1673,7 +1676,8 @@ func TestSessionOperationsContinuesHubCompatibilityIntraTurnCapForward(t *testin
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "old-daemon", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if params.TurnWindow != nil {
-			t.Fatal("old daemon received window fields")
+			t.Error("old daemon received window fields")
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{ID: "compat-cap", SessionID: "compat-cap", Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{{
@@ -1837,10 +1841,12 @@ func TestSessionOperationsFetchesHubCompatibilityItemFromNewestLegacyPage(t *tes
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		requests.Add(1)
 		if params.FetchCursor != "" {
-			t.Fatalf("old daemon received fetch cursor")
+			t.Errorf("old daemon received fetch cursor")
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		if params.ItemLimit != appwire.TranscriptItemPageLimit {
-			t.Fatalf("compat fetch item limit = %d, want %d", params.ItemLimit, appwire.TranscriptItemPageLimit)
+			t.Errorf("compat fetch item limit = %d, want %d", params.ItemLimit, appwire.TranscriptItemPageLimit)
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{ID: "compat-fetch", SessionID: "compat-fetch", Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{{
@@ -1928,7 +1934,8 @@ func TestSessionOperationsRejectsHubCompatibilityCursorWithoutCanonicalBytes(t *
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		reads.Add(1)
 		if params.FetchCursor != "" {
-			t.Fatal("old daemon received fetch cursor")
+			t.Error("old daemon received fetch cursor")
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{ID: "compat-page-back", SessionID: "compat-page-back", Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{{
@@ -1940,7 +1947,8 @@ func TestSessionOperationsRejectsHubCompatibilityCursorWithoutCanonicalBytes(t *
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadTurnsList, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 		pages.Add(1)
 		if params.Before == nil || *params.Before != *newer[0].Position || params.Cursor != "" {
-			t.Fatalf("compat page params = %+v, want exclusive before %+v without cursor", params, *newer[0].Position)
+			t.Errorf("compat page params = %+v, want exclusive before %+v without cursor", params, *newer[0].Position)
+			return appwire.ThreadTurnsListResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadTurnsListResponse{
 			Data:     []appwire.Turn{{ID: "turn-target", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFragment, Items: []appwire.ThreadItem{target}}},
@@ -1988,7 +1996,8 @@ func TestSessionOperationsBoundsPreBeforeHubCompatibilityFetchToNewestPage(t *te
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		reads.Add(1)
 		if params.FetchCursor != "" {
-			t.Fatal("old daemon received fetch cursor")
+			t.Error("old daemon received fetch cursor")
+			return appwire.ThreadReadResponse{}, errCallbackCheckFailed
 		}
 		return appwire.ThreadReadResponse{
 			Thread: appwire.Thread{ID: "compat-pre-before", SessionID: "compat-pre-before", Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{{
@@ -2071,7 +2080,8 @@ func TestSessionOperationsBoundsUnreachableHubCompatibilityFetch(t *testing.T) {
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadTurnsList, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
 		pages.Add(1)
 		if params.Before == nil || params.Cursor != "" {
-			t.Fatalf("compat traversal params = %+v, want exclusive before without cursor", params)
+			t.Errorf("compat traversal params = %+v, want exclusive before without cursor", params)
+			return appwire.ThreadTurnsListResponse{}, errCallbackCheckFailed
 		}
 		eligible := make([]appwire.ThreadItem, 0, appwire.TranscriptItemPageLimit)
 		for _, item := range items {
@@ -2200,7 +2210,8 @@ func TestSessionOperationsFetchesTranslatedRemoteItem(t *testing.T) {
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(params, &read); err != nil {
-				t.Fatal(err)
+				t.Error(err)
+				return appwire.InternalError(err.Error())
 			}
 			if read.FetchCursor != "" {
 				cursor, identity, err := appitempaging.DecodeFetchCursorForRef(read.FetchCursor, "local:remote")
@@ -2499,7 +2510,8 @@ func TestSessionOperationsDefersRemoteFetchUnavailability(t *testing.T) {
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(params, &read); err != nil {
-				t.Fatal(err)
+				t.Error(err)
+				return appwire.InternalError(err.Error())
 			}
 			turns := allTurns[len(allTurns)-1:]
 			if read.TurnWindow != nil {
@@ -2688,7 +2700,8 @@ func TestSessionOperationsContinuesCurrentRemoteHubWindow(t *testing.T) {
 		case appwire.MethodThreadRead:
 			var read appwire.ThreadReadParams
 			if err := json.Unmarshal(params, &read); err != nil {
-				t.Fatal(err)
+				t.Error(err)
+				return appwire.InternalError(err.Error())
 			}
 			if read.FetchCursor != "" {
 				fetch, err := serveScriptedRemoteRetainedFetch(flattenTestItems(turns), read.FetchCursor)

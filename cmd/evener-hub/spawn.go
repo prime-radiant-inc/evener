@@ -1383,16 +1383,6 @@ func launchRefusal(err error) error {
 	return wireRefusal(appwire.HubLaunchError, err)
 }
 
-func envLookup(env []string, key string) (string, bool) {
-	prefix := key + "="
-	for _, entry := range slices.Backward(env) {
-		if rest, ok := strings.CutPrefix(entry, prefix); ok {
-			return rest, true
-		}
-	}
-	return "", false
-}
-
 func envToMap(env []string) map[string]string {
 	out := make(map[string]string, len(env))
 	for _, kv := range env {

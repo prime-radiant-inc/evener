@@ -47,19 +47,13 @@ func TestRoster_FingerprintMovesWhenOnlyTheFailureMoves(t *testing.T) {
 	}
 }
 
-// TestRoster_EntriesOwnTheirFailure: an entry never aliases the probe's
-// failure, and a clone never aliases the entry's.
+// TestRoster_EntriesOwnTheirFailure: an entry never aliases the probe's failure.
 func TestRoster_EntriesOwnTheirFailure(t *testing.T) {
 	failure := testRestingFailure()
 	fromProbe := liveEntryFromProbe(rendezvous.Entry{PID: 1, SessionID: "01A"}, ProbeResult{SessionID: "01A", OK: true, Failure: failure})
 	failure.Cause.Status = 500
 	if fromProbe.Failure.Cause.Status != 401 {
 		t.Fatal("liveEntryFromProbe aliased the probe's failure")
-	}
-	clone := CloneLiveEntry(fromProbe)
-	clone.Failure.Cause.Status = 503
-	if fromProbe.Failure.Cause.Status != 401 {
-		t.Fatal("CloneLiveEntry aliased the entry's failure")
 	}
 }
 

@@ -979,6 +979,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionMessageRequest.self, from: json)
     case "SessionMessageResponse":
         return try reencode(SessionMessageResponse.self, from: json)
+    case "SessionMessageSender":
+        return try reencode(SessionMessageSender.self, from: json)
     case "SessionObservationMetadata":
         return try reencode(SessionObservationMetadata.self, from: json)
     case "SessionOperationRequest":
@@ -1165,6 +1167,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(ThreadListResponse.self, from: json)
     case "ThreadMetadataReadParams":
         return try reencode(ThreadMetadataReadParams.self, from: json)
+    case "ThreadMeters":
+        return try reencode(ThreadMeters.self, from: json)
     case "ThreadModelChangedParams":
         return try reencode(ThreadModelChangedParams.self, from: json)
     case "ThreadModelRetryParams":
@@ -1429,6 +1433,8 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<SessionRuntimeCancel, EmptyResponse>.evenerRuntimeSessionCancel, named: method, from: json)
     case "evener/hub/session-tools/input":
         return try decodeParams(WireMethod<SessionToolsInput, JSONValue>.evenerHubSessionToolsInput, named: method, from: json)
+    case "evener/hub/session-tools/peer":
+        return try decodeParams(WireMethod<SessionOperationRequest, SessionOperationResponse>.evenerHubSessionToolsPeer, named: method, from: json)
     case "thread/list":
         return try decodeParams(WireMethod<ThreadListParams, ThreadListResponse>.threadList, named: method, from: json)
     case "thread/read":
@@ -1810,6 +1816,8 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<SessionRuntimeCancel, EmptyResponse>.evenerRuntimeSessionCancel, named: method, from: json)
     case "evener/hub/session-tools/input":
         return try decodeResult(WireMethod<SessionToolsInput, JSONValue>.evenerHubSessionToolsInput, named: method, from: json)
+    case "evener/hub/session-tools/peer":
+        return try decodeResult(WireMethod<SessionOperationRequest, SessionOperationResponse>.evenerHubSessionToolsPeer, named: method, from: json)
     case "thread/list":
         return try decodeResult(WireMethod<ThreadListParams, ThreadListResponse>.threadList, named: method, from: json)
     case "thread/read":
@@ -2764,6 +2772,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionMessageDelivery? = nil
     let _: SessionMessageRequest? = nil
     let _: SessionMessageResponse? = nil
+    let _: SessionMessageSender? = nil
     let _: SessionObservationMetadata? = nil
     let _: SessionOperationRequest? = nil
     let _: SessionOperationResponse? = nil
@@ -2857,6 +2866,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: ThreadListParams? = nil
     let _: ThreadListResponse? = nil
     let _: ThreadMetadataReadParams? = nil
+    let _: ThreadMeters? = nil
     let _: ThreadModelChangedParams? = nil
     let _: ThreadModelRetryParams? = nil
     let _: ThreadModelSetParams? = nil

@@ -322,8 +322,8 @@ func TestReattachedSteerAppendsOneEntryPerAcceptedMutation(t *testing.T) {
 // TestSteerDrainedIntoARunningStartAppendsOneEntryPerMutation covers a steer
 // and a turn/start carrying the same words landing under ONE running turn.
 //
-// The steer is accepted and left pending, then the start claims and runs a
-// turn whose tool round drains the pending steering into itself. Both entries
+// The steer is accepted behind the start and left pending, then the start claims
+// and runs a turn that drains the pending steering into itself. Both entries
 // then carry the start's turn id, and the steering entry's OwningTurnID names
 // that same turn. A dedup scoped to one owning turn has to drop the second
 // entry here, and that is a bug: the steer and the start are two accepted
@@ -341,19 +341,18 @@ func TestSteerDrainedIntoARunningStartAppendsOneEntryPerMutation(t *testing.T) {
 	)
 	s := newTestSessionForEnvctx(t)
 	serveSessionWithMutationStore(t, s)
-	// The steer is accepted and stays pending: nothing drains it until the
-	// start's own tool round does.
-	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
-		ClientMutationID: steerID,
-		Input:            []appwire.InputItem{{Type: "text", Text: shared}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationSteer: %v", err)
-	}
 	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: startID,
 		Input:            []appwire.InputItem{{Type: "text", Text: shared}},
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	// The steer stays pending: nothing drains it until the start's own turn does.
+	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		ClientMutationID: steerID,
+		Input:            []appwire.InputItem{{Type: "text", Text: shared}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationSteer: %v", err)
 	}
 	if _, _, err := s.ProcessClientMutationStart(t.Context(), nil); err != nil {
 		t.Fatalf("client mutation start: %v", err)

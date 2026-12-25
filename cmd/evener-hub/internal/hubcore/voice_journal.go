@@ -38,6 +38,9 @@ type VoiceBinding struct {
 	Voice      string    `json:"voice"`
 	ExpiresAt  time.Time `json:"expiresAt"`
 	Active     bool      `json:"active"`
+	// SignIn is the sign-in that armed the binding, which ends with it. It is
+	// empty for a client that presented the hub token.
+	SignIn string `json:"signIn,omitempty"`
 }
 
 type VoiceTurn struct {

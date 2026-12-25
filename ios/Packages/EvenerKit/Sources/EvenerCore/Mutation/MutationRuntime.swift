@@ -51,10 +51,24 @@ public protocol MutationThreadSource: AnyObject {
     /// Lets the runtime hear latest-window read failures, including those
     /// started by the conversation's own resync reads.
     func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?)
+    /// Lets the runtime hear every latest-window read once `thread` holds it,
+    /// with a moment no later than the read's start.
+    func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?)
 }
 
 public extension MutationThreadSource {
     func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {}
+    func observeReads(_ observer: (@MainActor (ThreadHistoryReadResponse, Date) -> Void)?) {}
+}
+
+private extension ThreadHistoryReadResponse {
+    /// Whether the read lists all input that still waits, so that a message
+    /// it does not name waits no longer.
+    var listsAllWaitingInput: Bool {
+        thread.evener.mutationStateAuthoritative && !thread.evener.resumeRequired
+            && thread.status.type != ThreadStatusValue.restartRequired
+            && thread.status.type != ThreadStatusValue.notLoaded
+    }
 }
 
 /// The identity a mutation is sent against.
@@ -148,6 +162,7 @@ public final class MutationRuntime {
 
     private struct WeakSource {
         weak var source: (any MutationThreadSource)?
+        let refused: (@MainActor (String) -> Void)?
     }
 
     public init(store: MutationOutboxStore, connection: any MutationConnection, clock: any SessionClock) {
@@ -161,7 +176,8 @@ public final class MutationRuntime {
                 guard let source = self?.sources[ref]?.source else { return }
                 Task { _ = try? await source.reread() }
             },
-            onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil }
+            onBlocked: { [weak self] targetRef in self?.openTargets[targetRef] = nil },
+            onRefused: { [weak self] record in self?.noteRefused(record) }
         )
     }
 
@@ -208,18 +224,30 @@ public final class MutationRuntime {
     }
 
     /// Lets `source` do the settle reads for `ref`, so the read that settles
-    /// mutations is the one the conversation folds. Held weakly.
-    public func attach(_ source: any MutationThreadSource, to ref: String) {
-        sources[ref]?.source?.observeReadFailures(nil)
-        sources[ref] = WeakSource(source: source)
+    /// mutations is the one the conversation folds. Held weakly. `refused`
+    /// hears the id of each message to `ref` that the hub refused for good
+    /// and that provably did not land.
+    public func attach(
+        _ source: any MutationThreadSource, to ref: String, refused: (@MainActor (String) -> Void)? = nil
+    ) {
+        detach(ref)
+        sources[ref] = WeakSource(source: source, refused: refused)
         source.observeReadFailures { [weak self] error in
             self?.recoverTerminalReadFailure(error, for: ref)
+        }
+        source.observeReads { [weak self] read, started in
+            self?.readLanded(read, started: started, for: ref)
         }
     }
 
     public func detach(_ ref: String) {
         sources[ref]?.source?.observeReadFailures(nil)
+        sources[ref]?.source?.observeReads(nil)
         sources[ref] = nil
+    }
+
+    private func noteRefused(_ record: MutationRecord) {
+        sources[record.targetRef]?.refused?(record.clientMutationId)
     }
 
     /// Whether calls go straight out now.
@@ -326,8 +354,8 @@ public final class MutationRuntime {
             guard isCurrent() else { return }
             settleFailed(targetRef)
             // No later read of a deleted session, or of a history the hub
-            // reports failed for good, can bind a provisional message or
-            // confirm an accepted one; both wait with the refused ones.
+            // reports failed for good, can open the target or confirm an
+            // accepted message; everything waits with the refused ones.
             recoverTerminalReadFailure(error, for: targetRef)
             return
         }
@@ -352,14 +380,19 @@ public final class MutationRuntime {
         let resumeRequired = read.thread.evener.resumeRequired
         do {
             try dispatcher.reconcileIdentities(ids)
-            if read.thread.evener.mutationStateAuthoritative, !restartRequired, !notLoaded, !resumeRequired {
+            if read.listsAllWaitingInput {
                 // The projection is complete: a parked row it does not name
                 // never landed, and an accepted copy it does not name has.
                 try store.restoreProvenAbsent(targetRef, authoritativeIds: ids)
                 try store.pruneUnlistedAccepted(targetRef, acceptedBefore: readStarted, authoritativeIds: ids)
             } else {
                 // Without a complete projection, a request that went out is
-                // of unknown outcome; it waits for a read that can tell.
+                // of unknown outcome; it waits for a read that can tell. A
+                // Stop that holds an unsent message settles once no daemon
+                // runs the session, because only that message can start one.
+                // Any other Stop stays: the turn it was to end runs again
+                // when the session next starts, and the Stop then ends it.
+                if read.servedWithoutDaemon { try store.settleUnansweredStops(targetRef) }
                 for row in store.outbox(for: targetRef) where row.state == .submitting && row.attempted {
                     try store.markUnknown(row.clientMutationId, onlyAttempted: true)
                 }
@@ -417,12 +450,27 @@ public final class MutationRuntime {
         return nil
     }
 
+    /// Retires the accepted copies that an open conversation's own read shows
+    /// are no longer waiting. A delta names only changed rows, so the rows the
+    /// phone holds count as named too.
+    private func readLanded(_ read: ThreadHistoryReadResponse, started: Date, for targetRef: String) {
+        guard !closed, read.listsAllWaitingInput, read.thread.evener.ref == targetRef,
+            !store.accepted(for: targetRef).isEmpty else { return }
+        var ids = authoritativeMutationIds(thread: read.thread, changes: read.changes)
+        if read.deltaOnly {
+            let held = sources[targetRef]?.source?.thread?.history?.turns ?? []
+            ids.formUnion(held.flatMap(\.items).compactMap(\.clientMutationId))
+        }
+        // Display copies only: a write that fails leaves them for the next read.
+        _ = try? store.pruneUnlistedAccepted(targetRef, acceptedBefore: started, authoritativeIds: ids)
+    }
+
     /// Makes unsent or unconfirmed messages actionable when no read can serve
     /// their session again. Transient failures leave them retryable.
     private func recoverTerminalReadFailure(_ error: any Error, for targetRef: String) {
         guard let refusal = error as? WireCallError, let kind = terminalReadRecovery(refusal) else { return }
         let reason = kind == .orphaned ? nil : refusal.message
-        try? store.refuseProvisional(targetRef, kind: kind, reason: reason)
+        try? store.refuseUnsettled(targetRef, kind: kind, reason: reason)
         try? store.refuseAccepted(targetRef, kind: kind, reason: reason)
     }
 
@@ -485,7 +533,8 @@ public final class MutationRuntime {
             kick(thread.evener.ref)
         } catch let refusal as WireCallError {
             if requested() {
-                _ = try? store.transferToRecovery(send.clientMutationId, kind: .rejected, reason: refusal.message)
+                let moved = try? store.transferToRecovery(send.clientMutationId, kind: .rejected, reason: refusal.message)
+                if let moved, !moved.attempted { noteRefused(moved) }
             }
         } catch {
             settleFailed(source)

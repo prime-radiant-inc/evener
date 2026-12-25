@@ -10,27 +10,14 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
-// The omission-count listings must count ripgrep's --files output without
-// retaining it: a listing of any size costs its delimiters' count and one
-// pipe block, never the listing itself (#4574 round 6, HIGH — the captured
-// listing was the OOM class this PR closes, reached through the disclosure
-// feature). The red-asserted property is the count path's retained memory: a
-// large listing of NUL-delimited paths must stream through without the listing
-// staying live, while the count still comes back exact — the pre-fix path
-// materialized the whole listing in the captured stdout buffer before counting,
-// so its footprint was the listing's size. Total allocation is the measure:
-// each listed path is stat'd and then dropped, so the count costs one path's
-// bytes at a time and never the stream.
-//
-// The listing names one real over-cap file, then repeats one path that does
-// not exist: every delimiter is a path the arm stats, so the per-path work a
-// real listing does is exercised, while the count it must return stays a
-// number this fixture knows exactly.
-func TestRgListingCountRetainsNothing(t *testing.T) {
-	// Not parallel: the allocation measurement is only meaningful without
-	// other tests running against it.
+// The listing names one real over-cap file, then many paths that do not exist:
+// each is stat'd, and only the file counts.
+func TestRgListingCountsOnlyOverCapFiles(t *testing.T) {
+	// Not parallel: stubGrepMaxFileBytes swaps the package's cap.
 	root := t.TempDir()
 	rg := filepath.Join(root, "rg")
 	// The listing prints the over-cap file, then a path that does not exist
@@ -60,9 +47,7 @@ func TestRgListingCountRetainsNothing(t *testing.T) {
 // The counter itself retains nothing: whatever chunk sizes the listing's bytes
 // arrive in, it holds at most one path and one pipe block, and its result does
 // not depend on how the stream was split. Materializing the listing instead
-// would cost the stream. This is the retention assertion the listing test above
-// cannot make, because stat only one path at a time and its cost per path is
-// the filesystem's, not the counter's.
+// would cost the stream.
 func TestRgListingCounterRetainsNothing(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "over"), make([]byte, 100), 0o644); err != nil {
@@ -141,20 +126,15 @@ func TestRgArmReportsCancellationDuringTheOmissionListings(t *testing.T) {
 		_, err := env.Grep(ctx, "needle", root, "", false, 100, "content")
 		done <- err
 	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("omission listing never started")
-		}
+	testwait.Until(t, "the omission listing to start", func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("search ended before the listing could be cancelled: %v", err)
-		case <-time.After(2 * time.Millisecond):
+		default:
 		}
-	}
+		_, err := os.Stat(marker)
+		return err == nil
+	})
 	cancel()
 	select {
 	case err := <-done:

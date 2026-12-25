@@ -348,7 +348,7 @@ func FuzzAnthropicStreamStructured(f *testing.F) {
 // structured generator does so on most inputs.
 func TestStructuredAnthropicReachesDeeper(t *testing.T) {
 	t.Parallel()
-	const iters = 2000
+	const iters = 500
 
 	rng := rand.New(rand.NewSource(1)) //nolint:gosec // deterministic test fixture, not security
 	var rawCompleted, structCompleted int

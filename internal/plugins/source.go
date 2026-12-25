@@ -14,14 +14,6 @@ import (
 	"strings"
 )
 
-var (
-	sourceRemoveAll   = os.RemoveAll
-	sourceGitClone    = gitClone
-	sourceGitHeadSHA  = gitHeadSHA
-	sourceSparseClone = gitSparseClone
-	sourcePathTree    = gitPathTree
-)
-
 type SourceKind string
 
 const (
@@ -114,7 +106,7 @@ func gitRemoteURL(src Source) string {
 func fetchPluginSource(ctx context.Context, src Source, repository, destDir string) (string, error) {
 	switch {
 	case src.Rel:
-		sha, err := sourcePathTree(ctx, repository, src.Path)
+		sha, err := gitPathTree(ctx, repository, src.Path)
 		if err != nil {
 			return "", err
 		}
@@ -123,10 +115,10 @@ func fetchPluginSource(ctx context.Context, src Source, repository, destDir stri
 		}
 		return sha, nil
 	case src.Kind == SourceGitHub || src.Kind == SourceURL:
-		if err := sourceGitClone(ctx, gitRemoteURL(src), destDir, src.Ref, src.Sha); err != nil {
+		if err := gitClone(ctx, gitRemoteURL(src), destDir, src.Ref, src.Sha); err != nil {
 			return "", err
 		}
-		sha, err := sourceGitHeadSHA(ctx, destDir)
+		sha, err := gitHeadSHA(ctx, destDir)
 		if err != nil {
 			return "", err
 		}
@@ -138,14 +130,14 @@ func fetchPluginSource(ctx context.Context, src Source, repository, destDir stri
 		return sha, nil
 	case src.Kind == SourceGitSubdir:
 		clone := destDir + ".clone"
-		defer func() { _ = sourceRemoveAll(clone) }()
-		if err := sourceSparseClone(ctx, gitRemoteURL(src), clone, src.Path, src.Ref, src.Sha); err != nil {
+		defer func() { _ = os.RemoveAll(clone) }()
+		if err := gitSparseClone(ctx, gitRemoteURL(src), clone, src.Path, src.Ref, src.Sha); err != nil {
 			return "", err
 		}
 		if err := copyTree(clone, filepath.Join(clone, src.Path), destDir); err != nil {
 			return "", err
 		}
-		return sourceGitHeadSHA(ctx, clone)
+		return gitHeadSHA(ctx, clone)
 	default:
 		return "", fmt.Errorf("unsupported plugin source %q", src.Kind)
 	}

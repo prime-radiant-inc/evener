@@ -73,3 +73,38 @@ func TestNotifyStrategyAfterAction_DedupsRepeatedFailureAndClearsOnRecovery(t *t
 		t.Fatalf("expected exactly 2 degradation warnings (one per failing streak), got %d: %v", got, col.messages())
 	}
 }
+
+// failingManageContextStrategy is a context strategy whose ManageContext always
+// fails, to drive request preparation through a strategy error.
+type failingManageContextStrategy struct{ toggledDegradeStrategy }
+
+func (*failingManageContextStrategy) ManageContext(context.Context, *[]schema.Turn, int, func(events.EventKind, events.EventData)) error {
+	return errors.New("context management failed")
+}
+
+// A strategy that fails to manage context degrades to a warning: the round
+// still prepares and sends its request.
+func TestPrepareModelRequest_ManageContextFailureWarnsAndStillPreparesTheRequest(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withConfig(SessionConfig{
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{contextStrategyOverride: &failingManageContextStrategy{}},
+	}))
+	col := newChanCollector()
+	go col.drain(sess)
+
+	var timings events.RoundTimings
+	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError returned err = %v, want nil (warning only)", err)
+	}
+	if len(req.Messages) == 0 {
+		t.Fatal("the request was prepared with no messages")
+	}
+
+	sess.Close()
+	<-col.done
+	if got := len(col.warnings()); got != 1 {
+		t.Fatalf("expected exactly 1 warning for the failed ManageContext, got %d: %v", got, col.messages())
+	}
+}

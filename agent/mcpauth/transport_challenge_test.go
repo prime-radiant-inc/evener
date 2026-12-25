@@ -214,7 +214,6 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 		releaseReq2 := make(chan struct{})
 		var releaseOnce sync.Once
 		unblockReq2 := func() { releaseOnce.Do(func() { close(releaseReq2) }) }
-		t.Cleanup(unblockReq2)
 
 		var srvURL, endpoint, headerPRM string
 		var anonCount atomic.Int32
@@ -232,6 +231,12 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 				}
 				if anonCount.Add(1) == 1 {
 					// First cold request receives bare 401 and binds via well-known PRM.
+					// Its 401 waits for the second request: once a token is bound, a
+					// request that has not been sent yet carries it.
+					select {
+					case <-req2Held:
+					case <-releaseReq2:
+					}
 					w.Header().Set("WWW-Authenticate", "Bearer")
 					w.WriteHeader(http.StatusUnauthorized)
 					return
@@ -246,6 +251,7 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 			}
 		}))
 		t.Cleanup(srv.Close)
+		t.Cleanup(unblockReq2) // runs before Close, which waits for held requests
 		srvURL = srv.URL
 		endpoint = srvURL + "/mcp"
 		headerPRM = srvURL + "/header-only-cold-after-bind-prm"
@@ -1091,6 +1097,7 @@ func TestAuthenticator_DispatchedRefreshTimeoutPersistsChallengeAndFingerprint(t
 					_ = store.DeleteChallenge(endpoint)
 					startOnce.Do(func() { close(tokenStarted) })
 					<-r.Context().Done()
+					panic(http.ErrAbortHandler) // returning would send an empty 200
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
