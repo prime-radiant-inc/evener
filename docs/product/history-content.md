@@ -992,11 +992,15 @@ itself, and reopening the transcript rebuilds the writer from the complete
 records the file still holds, truncating a torn tail a crash may have left.
 Until then the transcript reads as it stands: wherever a crash ended it, inside
 a line or between a call and its result, readers serve its complete lines, and
-at most one index repair makes every later read work. A
+at most one index repair makes every later read work. A compaction is one write:
+its markers, the copies of the turns it keeps and its steering are recorded
+together or not at all. One that a crash cut off inside a line is not recorded:
+readers leave its complete lines out too, and the next resume takes them out of
+the file and goes on from before the compaction, so every message it would have
+kept is still there. A
 fold that fails to publish runs neither commit phase, so a restart anchors on
 the last compaction marker that did land and brings back the pre-compaction
-history; the fold's replay tail and merged-back turns are re-appended only
-after their marker lands. A served session fails closed — one diagnostic,
+history. A served session fails closed — one diagnostic,
 every later input refused — only when the transcript cannot record what it
 announces (a COMMUNICATE message or a turn completion was not recorded) or what
 the turn of a client's message or of an active goal needs to go on (the model's

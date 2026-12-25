@@ -445,7 +445,7 @@ func rawLinesForRange(ctx context.Context, path, root string, startSeq, endSeq i
 	}
 	defer func() { _ = f.Close() }()
 
-	reader := bufio.NewReaderSize(f, 64*1024)
+	reader := bufio.NewReaderSize(transcript.SettledReader(f), 64*1024)
 
 	// The first non-empty complete line is the header. This matches every v2
 	// semantic reader and keeps accepted leading blanks out of returned JSONL.
