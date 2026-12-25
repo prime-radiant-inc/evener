@@ -235,8 +235,8 @@ process is left to that process.
 A daemon can also die after the swap and before it announces the replacement.
 Its marker then names the replacement, so the hub reads that session's record
 before it tells subscribers to read again. Subscriptions belong to the ref or
-thread a client named, not to the session that answers, and a resync reaches
-both.
+thread a client named, not to the session that answers. Whatever the hub itself
+tells the readers of a conversation, such as a resync or a new name, reaches both.
 
 A daemon from before `workspace_ref` drops the record when it resumes a
 replacement and saves it. The conversation then returns to the newest session

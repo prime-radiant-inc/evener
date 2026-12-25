@@ -218,24 +218,18 @@ func (r *hubRelay) resyncResumedThread(thread appwire.Thread) {
 	if threadID == "" {
 		return
 	}
-	source, err := sourceForThread(r.sources, ref, threadID)
-	if err != nil {
-		return // best-effort: an unresolvable source means nothing to signal
-	}
-	// A client subscribed under the identity its own read named: the session,
-	// or the ref of a conversation the session took over.
-	sessionKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref, ThreadID: threadID})
-	if err != nil {
-		return
-	}
-	keys := []string{sessionKey}
-	if refKey, _, err := relayDeliveryTarget(source, appwire.ThreadReadParams{Ref: ref}); err == nil && refKey != sessionKey {
-		keys = append(keys, refKey)
-	}
-	for _, key := range keys {
-		r.server.Broadcast(key, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
-			ThreadID: threadID,
-			Ref:      ref,
-		})
+	broadcastLocalThread(r.server, ref, threadID, appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
+		ThreadID: threadID,
+		Ref:      ref,
+	})
+}
+
+// broadcastLocalThread tells every client that has a local session open. A
+// client is subscribed under the identity its own read named: the session, or
+// the ref of a conversation the session took over.
+func broadcastLocalThread(server *appserver.Server, ref, threadID, method string, params any) {
+	server.Broadcast(ref, method, params)
+	if session := localAppRef(threadID); session != ref {
+		server.Broadcast(session, method, params)
 	}
 }
