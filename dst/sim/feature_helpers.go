@@ -72,7 +72,7 @@ var _ = Register(&Feature{
 			note, saved := "", stateOf(c)
 			for _, x := range rec.Entries {
 				for _, call := range x.Calls {
-					if !call.Result && call.Name == "notes_agent_set" {
+					if !call.Result && !x.Old && call.Name == "notes_agent_set" { // a copy begins without a note
 						note = noteMark.FindString(x.Raw)
 					}
 				}
@@ -152,7 +152,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 		text := plain.Replace(told.String())
 		for _, x := range rec.Entries {
 			for _, call := range x.Calls {
-				if !call.Result {
+				if !call.Result || x.Old { // jobs and helpers of its source do not report to a copy
 					continue
 				}
 				if m := jobID.FindStringSubmatch(call.Text); m != nil && !strings.Contains(text, `<job-notification job_id="`+m[1]) && !sawEnd(text, m[1]) {

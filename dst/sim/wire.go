@@ -60,7 +60,7 @@ var setters = map[string][2]string{
 	"evener/thread/name/set":            {"title", "name"},
 	"evener/archive/set":                {"archived", "archived"},
 	"evener/favorite/set":               {"favorite", "favorited"},
-	"evener/session-pin/assign":         {"section", "sectionName"},
+	"evener/session-pin/assign":         {"section", "sectionName sectionId"},
 	"evener/session-pin/unpin":          {"section", ""},
 	"evener/session/delete":             {"deleted", ""},
 	"evener/jobs/stop":                  {"halted", ""},
@@ -98,7 +98,7 @@ func (w *World) decision(method, client string, params json.RawMessage) *Decisio
 		p = job
 	}
 	of := text("escalationId", "jobId", "delegateId", "ref", "sessionRef", "id")
-	d := &Decision{What: s[0], Of: of[strings.LastIndex(of, ":")+1:], Value: text(s[1]), Client: client, Asked: w.Now()}
+	d := &Decision{What: s[0], Of: of[strings.LastIndex(of, ":")+1:], Value: text(strings.Fields(s[1])...), Client: client, Asked: w.Now()}
 	w.Decided = append(w.Decided, d)
 	return d
 }
