@@ -204,7 +204,7 @@ func TestStoreRollbackTruncatesTouchedAppend(t *testing.T) {
 		t.Fatalf("write partial append: %v", err)
 	}
 	writeErr := errors.New("write failed")
-	err = s.appendFailureLocked("write event", writeErr, startOffset)
+	err = s.appendFailureLocked("write event", writeErr, startOffset, []byte("{partial"))
 	s.mu.Unlock()
 	if !errors.Is(err, writeErr) {
 		t.Fatalf("rollback error = %v, want wrapped write error", err)

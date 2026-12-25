@@ -538,6 +538,9 @@ func pastEntryItemReadResponseOwned(
 		}
 		thread = attachPastThreadSkills(meta, projected, fullDiagnostics)
 	}
+	if !isMetadataRead(ctx) {
+		thread = stampUnfinishedInput(ctx, cfg, entry, thread)
+	}
 	if query := params.AnswerContinuation; query != nil {
 		verdict := appwire.AnswerContinuationVerdict{AncestorTurnID: query.AncestorTurnID, CandidateTurnID: query.CandidateTurnID}
 		var snapshot appwire.SnapshotIdentity
@@ -2340,6 +2343,29 @@ func stampPastHumanNote(entry hubcore.PastEntry, thread appwire.Thread) appwire.
 		return thread
 	}
 	thread.Evener.HumanNote = note
+	return thread
+}
+
+// stampUnfinishedInput stamps the input a stopped session accepted and never
+// recorded, which only its journal still holds, so a client shows it as waiting
+// instead of losing it. A running daemon is the only authority over its own
+// queue: the journal is read first and the roster asked second, so a daemon
+// that started in between leaves the stamp off rather than have its input
+// reported from the file it is changing. That answer, and the one for a journal
+// that cannot be read, says that it does not know what waits; the read still
+// serves the history.
+func stampUnfinishedInput(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	sessionID := entry.Row().ID
+	queue, pending, err := agent.ReadPersistedClientMutationProjection(ctx, entry.StateDir, sessionID)
+	if err == nil && queue.Depth == 0 && len(pending) == 0 {
+		return thread
+	}
+	if err != nil || (cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: localAppRef(sessionID)})) {
+		thread.Evener.WaitingInputUnknown = true
+		return thread
+	}
+	thread.Evener.Queue = queue
+	thread.Evener.PendingMutations = pending
 	return thread
 }
 
