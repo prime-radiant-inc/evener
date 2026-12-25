@@ -567,6 +567,10 @@ stay closed until then, so no read replaces a newer edit, and what was typed in
 the shortcut editor stays there. A saved change that was read but makes no sense
 still waits for **Discard unreadable draft**.
 
+A session screen whose saved messages could not be opened or read tries again the
+same way. What the person asked for is not repeated by itself: a refused send
+keeps its draft, and a refused Discard keeps its message, until they press again.
+
 Replacing a recovered draft with a goal command parks the previous composition —
 its text, images and recovery source IDs — in the native draft record instead of
 re-appending it, so reconciliation leaves the goal composition alone and `/goal`
@@ -656,8 +660,10 @@ under `queued-message-identity:v1:` plus the composite hub/ref key. Reads, write
 and null-client registration belong to effects. A current matching conversation
 supersedes this cache. The cache is local Edit/Remove authority only: it does not
 restore a conversation, enable Send, acquire transport or grant capabilities.
-Invalid or failed storage remains visible through Retry; a failed write is not
-durable success. No selected outbox row supplies this identity.
+Failed storage is tried again by itself after the drafts' pauses, and its message
+stays until a try works; Retry does the same without the wait. An invalid record
+stays visible until Retry finds a valid one. A failed write is not durable
+success. No selected outbox row supplies this identity.
 
 Older native records may retain wire image bytes but lack their original composer
 image-reference associations. Edit preserves their stored prose, including literal
