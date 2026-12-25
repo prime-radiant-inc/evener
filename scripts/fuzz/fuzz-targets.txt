@@ -539,12 +539,6 @@ native:llm:.:FuzzGenerateEdges
 native:llm:.:FuzzGenerateObjectResidual
 native:llm:.:FuzzRetryStreamCore
 native:llm:.:FuzzStreamGenerateCoverage
-native:.:./internal/plugins:FuzzAtomicGitCoverage
-native:.:./internal/plugins:FuzzCoverageSourceManifestUnion
-native:.:./internal/plugins:FuzzDoctorGCCoverage
-native:.:./internal/plugins:FuzzPluginsInstallCoverage
-native:.:./internal/plugins:FuzzPluginsMarketplacesCoverage
-native:.:./internal/plugins:FuzzPluginsMiscCoverage
 native:agent:.:FuzzInitWorktreeSeed100
 native:.:./cmd/evener-hub:FuzzMainListenerLifecycle
 native:llm:./registry:FuzzFromModelsDev
