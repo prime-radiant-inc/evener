@@ -1176,8 +1176,12 @@ What is cached, and where it is saved:
   saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
   both.
 - **Go module cache, one entry for every kind**, `gomod-…`, saved by
-  `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
-  module the entry lacks downloads it on each run.
+  `static-build` alone (go-cache-save's `modules`), when it passed. A job that
+  needs a module the entry lacks downloads it on each run. The key ends in a
+  hash of every `go.mod` and `go.sum`, not the commit, so only a dependency
+  change replaces the entry: a job that restores between the delete and the
+  save finds none and downloads every module.
+  `TestModuleCacheKeyFollowsDependencies` pins the key.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
   `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary
   beside the analysis results, saved by the two lint lanes on main. With both it
@@ -1248,8 +1252,8 @@ The rules that keep the budget:
   a main run wrote less than an hour earlier reads as used and rides along.
 - **A failed step does not skip a save.** Every save runs under
   `if: ${{ !cancelled() }}` and go-cache-save gets `job-status: ${{ job.status }}`.
-  A failed job saves everything it restored plus what it built, untrimmed, so a
-  run that stopped early never shrinks the entry; a lane that failed only by
+  A failed job saves its whole build cache, untrimmed, but no module cache, so a
+  run that stopped early never shrinks either entry; a lane that failed only by
   running cold saves a warm cache for the next run. The timing budget is checked
   in a job that saves nothing, so a budget breach still saves trimmed entries.
   `TestCacheSavesRunAfterAFailedStep` and `TestEveryRestoredGoCacheKindIsSaved`
