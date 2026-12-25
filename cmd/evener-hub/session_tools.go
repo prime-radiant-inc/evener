@@ -1540,6 +1540,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		}
 		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
 	}
+	readStart := relays.beginRead(ctx, source, sourceParams)
 	read, err := liveThreadRead(ctx, relays, source, sourceParams, params.LiveOnly, func(readCtx context.Context) (*hubThreadReadResult, error) {
 		return readSource(readCtx, source, sourceParams)
 	})
@@ -1915,7 +1916,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// An answer-continuation read is a verdict-only query: it must never
 		// attach a relay, because SubscribeThread reissues the read with a
 		// subscription the query's own validation forbids.
-		if err := relays.startRelay(ctx, source, sourceParams, resp.Thread); err != nil {
+		if err := relays.startRelayAfterRead(ctx, source, sourceParams, resp.Thread, readStart); err != nil {
 			return appwire.ThreadReadResponse{}, err
 		}
 	}
