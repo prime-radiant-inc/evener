@@ -349,3 +349,57 @@ func TestConnectedHubCanOnlyListAndMessage(t *testing.T) {
 		t.Fatalf("delivered %+v, want %+v", controller.delivered, want)
 	}
 }
+
+// Listing reads git and a message can resume a session, so neither holds the
+// requests behind it on the bridge both hubs share.
+func TestSlowPeerRequestDoesNotHoldTheBridge(t *testing.T) {
+	t.Parallel()
+	server := appserver.NewServer(appserver.ServerConfig{ConcurrentRequest: concurrentForwardedRequest})
+	entered, release := make(chan struct{}), make(chan struct{})
+	appserver.HandleTyped(server.Router(), appwire.MethodHubSessionToolsPeer, func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+		close(entered)
+		<-release
+		return appwire.SessionOperationResponse{}, nil
+	})
+	appserver.HandleTyped(server.Router(), appwire.MethodThreadModelSet, func(context.Context, appwire.ThreadModelSetParams) (appwire.EmptyResponse, error) {
+		return appwire.EmptyResponse{}, nil
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
+	defer upstream.Close()
+	client := dialHubRPC(t, upstream)
+	defer client.Close()
+	mustInitializeHubClient(t, client)
+
+	slow := make(chan error, 1)
+	go func() {
+		var out appwire.SessionOperationResponse
+		slow <- client.Request(t.Context(), appwire.MethodHubSessionToolsPeer, appwire.SessionOperationRequest{Peers: &appwire.SessionPeersRequest{Source: "alpha"}}, &out)
+	}()
+	<-entered
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := client.ThreadModelSet(ctx, appwire.ThreadModelSetParams{Ref: "local:session", ModelProvider: "p", Model: "m"})
+	close(release)
+	if err != nil {
+		t.Errorf("a request behind a slow peer request: %v", err)
+	}
+	if err := <-slow; err != nil {
+		t.Error(err)
+	}
+}
+
+// A host entry can point back at the hub that holds it.
+func TestAHubIsNotItsOwnPeer(t *testing.T) {
+	t.Parallel()
+	hub := newMessageHub(t)
+	connectHubs(t, hub.owner, "self-id", hub.owner, "self")
+	if refs, _ := listedRefs(t, hub.owner, "local:caller", appwire.SessionPeersRequest{}); !slices.Equal(refs, []string{hub.receiver}) {
+		t.Errorf("listed %v, want %s alone", refs, hub.receiver)
+	}
+	for _, source := range []string{"self", "self-id"} {
+		ref := source + strings.TrimPrefix(hub.receiver, "local")
+		if _, err := hub.send(t, appwire.SessionMessageRequest{Ref: ref, ClientMutationID: "m-" + source, Text: "x"}); err == nil {
+			t.Errorf("a message to %s reached this hub", ref)
+		}
+	}
+}

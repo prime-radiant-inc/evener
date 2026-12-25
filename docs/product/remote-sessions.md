@@ -47,7 +47,9 @@ the bridge.
 The controller opens the bridge and identifies itself, then either hub can send
 requests over it. The controller answers a host's hub for two operations only:
 listing sessions and messaging one. Each hub answers for its own sessions, so
-two hosts of the same controller cannot reach each other through it.
+two hosts of the same controller cannot reach each other through it. A slow
+listing or a message that resumes a session does not hold other requests on the
+bridge.
 
 | Reader | Session it reads about | Ref |
 | --- | --- | --- |

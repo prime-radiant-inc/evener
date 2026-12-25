@@ -84,7 +84,7 @@ func (o *sessionOperations) registerPeerHubs() {
 		if err := appserver.IdentifySessionToolsPeer(ctx, params.HubID); err != nil {
 			return out, err
 		}
-		if client, lifetime := appserver.SessionToolsPeerClient(ctx); client != nil && validPeerHubID(params.HubID) {
+		if client, lifetime := appserver.SessionToolsPeerClient(ctx); client != nil && validPeerHubID(params.HubID) && params.HubID != o.hubID {
 			o.controllers.add(params.HubID, client, lifetime)
 		}
 		return appwire.SessionToolsPeerResponse{HubID: o.hubID}, nil
@@ -93,6 +93,13 @@ func (o *sessionOperations) registerPeerHubs() {
 		peer := appserver.SessionToolsPeerID(ctx)
 		if hostRoutingOrigin(ctx) != hostRoutingOriginBridge || !validPeerHubID(peer) {
 			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("identified hub bridge required")
+		}
+		// A host entry can lead back here. This hub's sessions are already local.
+		if peer == o.hubID {
+			if request.Peers != nil {
+				return appwire.SessionOperationResponse{Peers: &appwire.SessionPeersResponse{Peers: []appwire.SessionPeer{}}}, nil
+			}
+			return appwire.SessionOperationResponse{}, appwire.InvalidRequest("that host is this hub; use the session's local ref")
 		}
 		return o.answerHub(ctx, peer, request)
 	})
