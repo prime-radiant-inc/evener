@@ -62,13 +62,13 @@ it("keeps a queued message on screen from the receipt of the steer that took it 
       <PendingRowStack ref={REF} />
     </ClientProvider>,
   );
-  await act(flushPendingTurnsProjectionForTests);
+  await flushPendingTurnsProjectionForTests();
 
   await act(async () => {
     await threadsStore.getState().queue(REF, "QUEUED_TOKEN");
     await vi.waitFor(async () => expect(await acceptedIds()).toEqual([queued]));
-    await flushPendingTurnsProjectionForTests();
   });
+  await flushPendingTurnsProjectionForTests();
   const base = { threadId: `thr_${REF}`, ref: REF };
   act(() =>
     fake.emitNotification({
@@ -91,8 +91,8 @@ it("keeps a queued message on screen from the receipt of the steer that took it 
   await act(async () => {
     await threadsStore.getState().drainAsSteer(REF, "TYPED_TOKEN");
     await vi.waitFor(async () => expect(await acceptedIds()).toEqual([steer]));
-    await flushPendingTurnsProjectionForTests();
   });
+  await flushPendingTurnsProjectionForTests();
   expect(bubbles()).toHaveLength(2);
   expect(bubbles()[0]).toContain("QUEUED_TOKEN");
   expect(bubbles()[1]).toContain("TYPED_TOKEN");
@@ -133,8 +133,8 @@ it("keeps a queued message on screen from the receipt of the steer that took it 
   await act(async () => {
     read.resolve();
     await vi.waitFor(() => expect(threadsStore.getState().threads.get(REF)?.pendingMutations).toHaveLength(1));
-    await flushPendingTurnsProjectionForTests();
   });
+  await flushPendingTurnsProjectionForTests();
   expect(bubbles()).toHaveLength(1);
   expect(bubbles()[0]).toContain("QUEUED_TOKEN");
 });
