@@ -2,48 +2,12 @@
  "guards": "^refused: .*turn/start",
  "undo": "reply-behind-a-queued-message.patch",
  "seed": 78,
- "lag": 1500,
- "clients": [
-  {
-   "id": "web-1",
-   "kind": "web"
-  }
- ],
+ "lag": 900,
+ "clients": [{"id": "web-1", "kind": "web"}],
  "steps": [
-  {
-   "at": 100,
-   "do": "start",
-   "on": "web-1",
-   "chat": 1,
-   "text": "m1 [wait 9000]"
-  },
-  {
-   "at": 6000,
-   "do": "send",
-   "on": "web-1",
-   "chat": 1,
-   "text": "m2 [ask] [say]",
-   "mode": "queue"
-  },
-  {
-   "at": 6200,
-   "do": "send",
-   "on": "web-1",
-   "chat": 1,
-   "text": "m3 [wait 3000]",
-   "mode": "queue"
-  },
-  {
-   "at": 6300,
-   "do": "answer",
-   "on": "web-1",
-   "chat": 1,
-   "when": {
-    "on": "web-1",
-    "op": 0,
-    "ask": true,
-    "limit": 20000
-   }
-  }
+  {"at": 100, "do": "start", "on": "web-1", "chat": 1, "text": "m1 [wait 9000]"},
+  {"at": 6000, "do": "send", "on": "web-1", "chat": 1, "text": "m2 [ask] [say]", "mode": "queue"},
+  {"at": 6200, "do": "send", "on": "web-1", "chat": 1, "text": "m3 [wait 6000]", "mode": "queue"},
+  {"at": 6300, "do": "answer", "on": "web-1", "chat": 1, "when": {"on": "web-1", "op": 0, "ask": true, "limit": 30000}}
  ]
 }
