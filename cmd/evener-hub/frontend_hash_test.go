@@ -1,6 +1,8 @@
 package hub
 
 import (
+	"errors"
+	"io/fs"
 	"regexp"
 	"testing"
 	"testing/fstest"
@@ -92,5 +94,51 @@ func TestFrontendDistHash_EmptyFS(t *testing.T) {
 	}
 	if len(hash) != 12 {
 		t.Fatalf("empty FS hash length: got %d, want 12", len(hash))
+	}
+}
+
+var errFrontendDistUnreadable = errors.New("frontend dist unreadable")
+
+// openFailFS fails every Open, so the walk of its root fails.
+type openFailFS struct{}
+
+func (openFailFS) Open(string) (fs.File, error) { return nil, errFrontendDistUnreadable }
+
+func TestFrontendDistHash_WalkErrorIsReturned(t *testing.T) {
+	t.Parallel()
+	hash, err := frontendDistHash(openFailFS{})
+	if !errors.Is(err, errFrontendDistUnreadable) {
+		t.Fatalf("frontendDistHash error = %v, want the walk failure", err)
+	}
+	if hash != "" {
+		t.Fatalf("frontendDistHash hash = %q alongside an error, want empty", hash)
+	}
+}
+
+// readFailFS lists its files normally but fails reading one of them.
+type readFailFS struct {
+	fstest.MapFS
+	failPath string
+}
+
+func (f readFailFS) ReadFile(name string) ([]byte, error) {
+	if name == f.failPath {
+		return nil, errFrontendDistUnreadable
+	}
+	return f.MapFS.ReadFile(name)
+}
+
+func TestFrontendDistHash_ReadErrorIsReturned(t *testing.T) {
+	t.Parallel()
+	fsys := readFailFS{
+		MapFS:    fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>")}},
+		failPath: "index.html",
+	}
+	hash, err := frontendDistHash(fsys)
+	if !errors.Is(err, errFrontendDistUnreadable) {
+		t.Fatalf("frontendDistHash error = %v, want the read failure", err)
+	}
+	if hash != "" {
+		t.Fatalf("frontendDistHash hash = %q alongside an error, want empty", hash)
 	}
 }

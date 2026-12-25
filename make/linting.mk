@@ -313,19 +313,15 @@ lint-prompt-eval:
 # tree notices one reappearing - and each one is a line that has to be
 # rewritten again the next time the package moves, which is the coupling the
 # SDK migration exists to remove.
-## Fail if a web or native import names the AppWire TypeScript package by
-## path instead of by its package name, or native imports the web app's source.
-## proves: Every import specifier under cmd/evener-hub/frontend/src,
-##   mobile-native spells the package @evener/appwire-client
-##   (or a subpath its exports map publishes), with no file exempt but the resolver
-##   configs and mobile-native/src/metroResolver.test.ts, which asserts that
-##   mapping - each named one by one. No mobile-native import reaches into
-##   cmd/evener-hub/frontend/src; code both apps need lives in the package.
+## Fail if a web import names the AppWire TypeScript package by path instead
+## of by its package name.
+## proves: Every import specifier under cmd/evener-hub/frontend/src spells the
+##   package @evener/appwire-client (or a subpath its exports map publishes),
+##   with no file exempt.
 ## trigger: Required CI (via make lint); local pre-merge. Well under a second.
 ## requires: None beyond a POSIX shell and grep.
-## fails-when: Any import specifier in those trees names the package directory
-##   or the protocol/ directory it moved out of, a mobile-native import names
-##   the web app's source tree, or a swept tree is missing.
+## fails-when: Any import specifier in that tree names the package directory
+##   or the protocol/ directory it moved out of, or the tree is missing.
 lint-package-imports:
 	$(call run_quiet_lint,scripts/sdk/package-import-paths-check.sh)
 
@@ -351,7 +347,7 @@ lint-go-module-consumer:
 	$(call run_quiet_lint,go mod download all && scripts/gate/go-module-consumer-check.sh)
 
 # lint-js-toolchain-pins keeps the shared JavaScript toolchain on one pin. The
-# frontend, mobile-native and the AppWire package compile, format and test the
+# frontend and the AppWire package compile, format and test the
 # same client sources, so a range or a different minor of Biome, Vitest
 # or TypeScript in one tree means two toolchains disagree about one file,
 # and nothing else notices until a formatter or test run differs between them.
@@ -380,8 +376,7 @@ lint-js-toolchain-pins:
 ##   coverage scripts count through covstmt; the e2e and UI runners isolate
 ##   through the shared helpers; and no script or recipe mints scratch outside
 ##   TMPDIR or deletes recursively from a variable beyond the reviewed
-##   allowlists; mobile-native/.gitignore keeps the
-##   mobile-native/build derived-data tree untracked; no TypeScript test or
+##   allowlists; no TypeScript test or
 ##   Vitest config lets a fake clock follow wall time (shouldAdvanceTime); only
 ##   agent/internal/mcphttp builds an MCP http or sse transport; every
 ##   registered knob has a consumer; the execsupport packages stay library
@@ -399,9 +394,7 @@ lint-repo-audit: build-dev
 # The frontend's Biome check runs from `make test-web` (cmd/evener-dev's
 # web-checks calls the frontend's own `npm run lint`), not from `make lint`:
 # one command, one owner. Running Biome from the repository root is wrong for a
-# second reason — no `biome` binary is installed there. mobile-native carries
-# its own @biomejs/biome for the native tree, which a root `npx biome` never
-# resolves, so a root `npx biome` downloads the unrelated `biome@0.3.3`, which
+# second reason — no `biome` binary is installed there, so a root `npx biome` downloads the unrelated `biome@0.3.3`, which
 # ignores its arguments and exits 0 (issue #1406: every root-scoped "biome both
 # scopes" invocation reported green while checking nothing).
 
@@ -413,7 +406,7 @@ LINT_TARGETS := lint-naming lint-gofmt lint-goimports lint-evenerfuzz lint-eval 
 ## proves: TOML naming; gofmt and goimports over every tracked .go file; the
 ##   evenerfuzz and eval compile floors; the internal-type check; golangci-lint across every
 ##   workspace module; generated-output freshness; the fuzz registry check;
-##   that no web or native import names the AppWire TypeScript package by
+##   that no web import names the AppWire TypeScript package by
 ##   path; that Biome, Vitest, TypeScript and React are pinned to one exact
 ##   version across the npm trees; the repository source audits in
 ##   internal/devtool/repoaudit; the prompt-eval harness's own tests; and the

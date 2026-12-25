@@ -64,6 +64,19 @@ struct AcpProjectionTests {
         #expect(held.harnessFailedTitle == nil)
     }
 
+    /// A native session resting on an ordinary failed turn carries the same
+    /// envelope title. Its transcript shows that failure, and no harness has
+    /// failed.
+    @Test(arguments: ["", "evener"])
+    func aNativeSessionsFailedTurnIsNotAHarnessFailure(harness: String) {
+        var failed = read(harness: harness)
+        failed.thread.status = ThreadStatus(type: ThreadStatusValue.systemError)
+        failed.thread.evener.failure = ThreadFailure(title: "FAILURE-TITLE-MARKER")
+        let model = K.hydrate(failed).model
+        #expect(model.failureTitle == "FAILURE-TITLE-MARKER")
+        #expect(model.harnessFailedTitle == nil)
+    }
+
     @Test func aFreshReadWithoutAFailureClearsTheHeldTitle() {
         var failed = read(harness: "codex")
         failed.thread.status = ThreadStatus(type: ThreadStatusValue.systemError)

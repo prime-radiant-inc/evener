@@ -47,12 +47,6 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	// beside one would otherwise requeue whole and retry forever, because every
 	// retry sees the same pair.
 	jobNotifs = s.deferUnleasedWatchNotices(ctx, jobNotifs)
-	if sessionLifecycleFault(ctx, "inject_watch_notification") != nil {
-		jobNotifs = append(jobNotifs, deliverableJobNotification{
-			notification: jobNotification{Kind: jobNotificationKindWatch, JobID: "injected-watch", Status: jobNotificationEventWatch},
-			watchJM:      &jobManager{},
-		})
-	}
 	hasSteering := s.hasPendingSteering()
 	hasRootAttention := s.hasPendingRootDelegateAttention()
 	// A delegate parked in its finalization drain is woken for its own
@@ -321,11 +315,7 @@ func (s *Session) endTurnForJobNotificationsAwaitingRequest(admitted bool) {
 }
 
 func (s *Session) settleDeliveredWatchNotification(ctx context.Context, d deliverableJobNotification) {
-	err := sessionLifecycleFault(ctx, "settle_watch")
-	if err == nil {
-		err = d.watchJM.settleWatchSendDelivered(d.watchCfg, d.watchState)
-	}
-	if err != nil {
+	if err := d.watchJM.settleWatchSendDelivered(d.watchCfg, d.watchState); err != nil {
 		s.emit(events.WarningData{Message: "watch send settle failed: " + err.Error()})
 	}
 }

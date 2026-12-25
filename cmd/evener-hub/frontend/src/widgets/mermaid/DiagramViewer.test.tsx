@@ -87,10 +87,12 @@ describe("DiagramViewer", () => {
   it("Reset zoom restores the initial transform", () => {
     render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
     const content = screen.getByRole("dialog").querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
+    const initial = content.style.transform;
+    expect(initial).toContain("scale(1)");
     fireEvent.wheel(content.parentElement!, { deltaY: -100, clientX: 0, clientY: 0 });
     expect(content.style.transform).not.toContain("scale(1)");
     fireEvent.click(screen.getByRole("button", { name: /reset zoom/i }));
-    expect(content.style.transform).toContain("translate(0px, 0px) scale(1)");
+    expect(content.style.transform).toBe(initial);
   });
 
   it("ignores a horizontal wheel and stops a zoom from chain-scrolling the page", () => {
