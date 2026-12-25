@@ -1433,7 +1433,7 @@ describe("ConversationStore", () => {
 			expect((rowById(store, "item-a") as { streaming?: boolean } | undefined)?.streaming).toBe(false);
 		});
 
-		it("a full turn completion withdraws a page-loaded item it omits", async () => {
+		it("a full turn completion keeps a page-loaded item it omits", async () => {
 			const { service, store } = await openRunningTurn([], {}, true);
 			await loadFillerPage(store, service);
 
@@ -1445,9 +1445,7 @@ describe("ConversationStore", () => {
 			);
 			expect(rowById(store, "pagey")).toBeDefined();
 
-			// The turn's full completion omits the item: the reducer withdraws
-			// it, and the page-history layer must not resurrect the row (RoboRev
-			// round 18).
+			// The frame names only what changed, so an item it omits is unchanged.
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [
@@ -1460,18 +1458,17 @@ describe("ConversationStore", () => {
 					items: [userMessageItem("other", "kept")].map((it) => ({ ...it, turnId: it.turnId ?? "t1" })),
 				}),
 			);
-			expect(rowById(store, "pagey")).toBeUndefined();
+			expect(rowById(store, "pagey")).toBeDefined();
 
-			// And no later frame restores it either.
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
 				}),
 			);
-			expect(rowById(store, "pagey")).toBeUndefined();
+			expect(rowById(store, "pagey")).toBeDefined();
 		});
 
-		it("a full turn completion with no items list withdraws them all", async () => {
+		it("a full turn completion with no items list keeps them all", async () => {
 			const { service, store } = await openRunningTurn([], {}, true);
 			await loadFillerPage(store, service);
 			store.getState().applyNotification(
@@ -1481,9 +1478,7 @@ describe("ConversationStore", () => {
 			);
 			expect(rowById(store, "pagey")).toBeDefined();
 
-			// The stamp's item list is OMITTED, not empty-bracketed — Go's
-			// omitempty drops an empty list, and the reducer reads it as one:
-			// every item is withdrawn (RoboRev round 19).
+			// A frame that restamps only the turn carries no item list at all.
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [
@@ -1495,14 +1490,14 @@ describe("ConversationStore", () => {
 					],
 				}),
 			);
-			expect(rowById(store, "pagey")).toBeUndefined();
+			expect(rowById(store, "pagey")).toBeDefined();
 
 			store.getState().applyNotification(
 				historyUpdated({
 					turns: [{ id: "t2", itemsView: "default", status: "inProgress" }],
 				}),
 			);
-			expect(rowById(store, "pagey")).toBeUndefined();
+			expect(rowById(store, "pagey")).toBeDefined();
 		});
 
 		it("a missed completion's stale active flag does not keep the discarded items", async () => {

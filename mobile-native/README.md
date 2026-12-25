@@ -94,6 +94,13 @@ at every level. See the [shared-notes guide](../docs/web-ui/shared-notes.md).
 
 The dated 8 September execution checkpoint remains in the development archive. Its simulator and controller results identify earlier artifacts; use the current acceptance index for the joined checkpoint journey.
 
+### Live transcript updates
+
+A `history/updated` frame carries only the items and turns that changed. The
+[conversation store](src/conversation/state/conversation.ts) keeps every held
+item a frame omits, also when the frame's turn says `itemsView: "full"`, so a
+long running answer keeps its earlier rows.
+
 ### Older-history recovery
 
 A session opens at the **latest** (live end), never at a saved reading position

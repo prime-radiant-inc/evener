@@ -70,7 +70,12 @@ const noticeOverlay: OverlayItem = {
 	item: { type: "warning", id: "notice:1", turnId: "t1", text: "Notice" },
 };
 
-function served(thread: Thread, length: number, overlay: OverlayItem[] = []): ConversationReadProjection {
+function served(
+	thread: Thread,
+	length: number,
+	overlay: OverlayItem[] = [],
+	olderCursor: string | null = null,
+): ConversationReadProjection {
 	return readServing(
 		projectConversation(
 			hydrateThread(
@@ -79,7 +84,7 @@ function served(thread: Thread, length: number, overlay: OverlayItem[] = []): Co
 				0,
 			),
 		),
-		null,
+		olderCursor,
 	);
 }
 
@@ -181,7 +186,26 @@ describe("live overlay across store merges", () => {
 		expect(messages(store)).toEqual([{ id: "answer", text: "One two" }]);
 	});
 
-	it("keeps a streaming answer the overlay still holds when a full turn frame withdraws a recorded row", async () => {
+	it("keeps a running answer's earlier rows through incremental updates and a read of only the newest ones", async () => {
+		const steps = [1, 2, 3, 4].map((entry) =>
+			recorded({ type: "agentMessage", id: `step-${entry}`, text: `Step ${entry}`, status: "completed" }, entry),
+		);
+		const { store, service } = await opened(running(steps.slice(0, 3), 4));
+		const held = () => messages(store).map((row) => row.id);
+		store.getState().applyNotification(
+			historyUpdated({
+				snapshot: { incarnation: "inc-1", length: 5 },
+				turns: [{ id: "t1", status: "inProgress", itemsView: "full", version: 5 }],
+				items: steps.slice(3),
+			}),
+		);
+		expect(held()).toEqual(["step-1", "step-2", "step-3", "step-4"]);
+
+		await reread(store, service, served(runningTurnThread(steps.slice(2)), 5, [], "older-items"));
+		expect(held()).toEqual(["step-1", "step-2", "step-3", "step-4"]);
+	});
+
+	it("keeps a streaming answer the overlay still holds when a turn frame omits a recorded row", async () => {
 		const { store, service } = await opened(running([question, runningTool], 3, [previewOverlay("One")]));
 		store.getState().applyNotification(
 			historyUpdated({
@@ -190,7 +214,7 @@ describe("live overlay across store merges", () => {
 				items: [{ ...question, version: 4 }],
 			}),
 		);
-		expect(modelItems(store, "tool")).toEqual([]);
+		expect(modelItems(store, "tool")).toHaveLength(1);
 		append(store, "preview:call-1", "text", " two");
 		expect(messages(store)).toEqual([{ id: "preview:call-1", text: "One two" }]);
 
